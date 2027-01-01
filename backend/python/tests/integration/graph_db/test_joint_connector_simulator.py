@@ -443,13 +443,13 @@ async def test_notion_record_type_and_created_filter_with_text(org: Org, monkeyp
     await org.full_sync(connector)
     docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "WEBPAGE"]
     ids = _by_external(docs)
-    assert set(made) <= set(ids), sorted(set(made) - set(ids))
+    assert fresh <= set(ids), sorted(fresh - set(ids))
     await org.index(connector, kinds={"WEBPAGE"})
     apps = [connector.connector_id]
     marked = {ids[e] for e, phrase in zip(made, seeded, strict=True) if phrase}
     await _ask_and_check(org, asker, apps, [{"field": "record_type", "in": ["WEBPAGE"]},
                                             {"field": "created", "from": today}],
-                         want={ids[e] for e in fresh if e in ids}, marked=marked, label="pages made today")
+                         want={ids[e] for e in fresh}, marked=marked, label="pages made today")
 
 
 def _today() -> str:
@@ -568,25 +568,44 @@ async def test_slack_channel_type_filter_with_text(org: Org, monkeypatch: pytest
     assert set(by_channel) <= {public, private}, sorted(by_channel)
     await org.index(connector, kinds={"MESSAGE"})
     # Messages a few minutes apart are stored as one record, so a record is found by the text it streamed, never by
-    # a message's ts. Every message Slack serves in the two channels is in a record of its channel.
+    # a message's ts. The stream is JSON, so a message is looked for as JSON writes it.
     text_of = {org.text.owner[v]: t for v, t in org.text.text.items()}
-    for channel in (public, private):
-        served: list[str] = []
+
+    def held_in(text: str, records: set[str]) -> set[str]:
+        written = json.dumps(text)[1:-1]
+        return {r for r in records if written in text_of.get(r, "")}
+
+    async def read_all(method: str, form: dict[str, str]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
         cursor = ""
         while True:
-            page = await sim.call("POST", "/api/conversations.history", headers={"Authorization": f"Bearer {bot}"},
-                                  form={"channel": channel, "limit": "200", **({"cursor": cursor} if cursor else {})})
-            served += [m["text"] for m in page["messages"] if m.get("text") and not m.get("subtype")]
+            page = await sim.call("POST", f"/api/{method}", headers={"Authorization": f"Bearer {bot}"},
+                                  form={**form, "limit": "200", **({"cursor": cursor} if cursor else {})})
+            out += page["messages"]
             cursor = (page.get("response_metadata") or {}).get("next_cursor") or ""
             if not cursor:
-                break
-        assert {t for c, t in texts if c == channel} <= set(served), channel
+                return out
+
+    holders: set[str] = set()
+    for channel in (public, private):
+        served = await read_all("conversations.history", {"channel": channel})
+        for m in [m for m in served if m.get("reply_count")]:
+            served += [r for r in await read_all("conversations.replies", {"channel": channel, "ts": m["ts"]})
+                       if r["ts"] != m["ts"]]
+        texts_served = [m["text"] for m in served if m.get("text") and not m.get("subtype")]
+        records = by_channel.get(channel, set())
+        # What was seeded is served, and each seeded message is in exactly one record of its channel; the phrase's
+        # records are those holding a seeded phrase message, found from what was seeded, not from the search.
+        for c, t in texts:
+            if c == channel:
+                assert t in texts_served, (channel, t)
+                found = held_in(t, records)
+                assert len(found) == 1, (channel, t, len(found))
+                holders |= found if PHRASE in t else set()
         # Text with Slack markup (mentions, emoji, formatting) streams rewritten, so only plain text is looked for.
-        plain = [t for t in served if not set(t) & set("<>&:*_~`")]
-        kept = [text_of.get(r, "") for r in by_channel.get(channel, set())]
-        missing = [t for t in plain if not any(t in k for k in kept)]
+        plain = [t for t in texts_served if not set(t) & set("<>&*_~`") and ":" not in t.replace(": ", "")]
+        missing = [t for t in plain if not held_in(t, records)]
         assert not missing, (channel, len(plain), missing[:3])
-    holders = {r for r, t in text_of.items() if PHRASE in t}
     asker = users[author[public]]["email"]
     # The asker reads the private channel too only when a member of it.
     apps = [connector.connector_id]
