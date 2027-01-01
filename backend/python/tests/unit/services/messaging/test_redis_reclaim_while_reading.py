@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import random
+import time
 from logging import getLogger
 from unittest.mock import AsyncMock
 
@@ -29,6 +31,7 @@ from app.services.messaging.redis_streams.indexing_consumer import (
 )
 from app.services.messaging.scheduling.interface import FairSchedulerConfig
 from tests.support.fake_redis_connection_provider import FakeRedisConnectionProvider
+from tests.support.log_capture import logged_line
 
 GROUP = "records_consumer_group"
 LANE = "record-events.0"
@@ -263,6 +266,66 @@ class TestReclaimWhileReading:
 
         assert len(await _owned(consumer, "replaced")) == 2
 
+
+class TestQueueAgeOfWhatAStoppedConsumerLeft:
+    """While the buffer is full nothing is reclaimed, however long that lasts: the queue age must say so."""
+
+    @staticmethod
+    async def _read_by(consumer, name: str, *ages_s: int) -> list[str]:
+        """One entry per age, first queued that long ago, delivered to ``name`` and not acknowledged."""
+        now_ms = int(time.time() * 1000)
+        for i, age_s in enumerate(ages_s):
+            payload = {"recordId": f"r-{i}", "orgId": "org-1", "connectorId": "conn-a", "_first_enqueued_ms": now_ms - age_s * 1000}
+            await consumer.redis.xadd(LANE, {"value": json.dumps({"eventType": "newRecord", "payload": payload})})
+        read = await consumer.redis.xreadgroup(GROUP, name, {LANE: ">"}, count=len(ages_s))
+        return [message_id for _stream, entries in read for message_id, _fields_ in entries]
+
+    @staticmethod
+    async def _age(consumer) -> dict[str, float]:
+        consumer._queue_age_read_at = float("-inf")
+        await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+        return consumer.queue_age()["lanes"]
+
+    @staticmethod
+    def _server_clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+        """The fake server's clock, moved only by the test; it starts at the real time, which the ages are read against."""
+        clock = {"ms": int(time.time() * 1000)}
+        monkeypatch.setattr(fake_stream, "current_time", lambda: clock["ms"])
+        return clock
+
+    async def test_it_counts_and_the_warning_names_the_place(
+        self, consumer, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = self._server_clock(monkeypatch)
+        await _fill_with_new_events(consumer, BUFFER)
+        await self._read_by(consumer, "replaced", 400, 900)  # the older one was handed back, so its id is the newer
+        clock["ms"] += STOPPED_MS * 2
+        await _look(consumer)
+
+        with caplog.at_level(logging.WARNING, logger="test_reclaim_while_reading"):
+            lanes = await self._age(consumer)
+
+        assert 899 <= lanes[LANE] <= 960
+        logged_line(
+            caplog.records, logging.WARNING, "indexing.queue_age_high", f"lane={LANE}", "oldest_waits_in=stopped_consumer",
+        )
+        left = await _owned(consumer, "replaced")
+        assert [entry["times_delivered"] for entry in left] == [1, 1]  # only looked at: not claimed, no delivery counted
+
+    async def test_what_a_live_consumer_works_on_does_not_count(self, consumer, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The server's clock stands still, so a slow runner cannot make the peer look stopped.
+        monkeypatch.setattr(fake_stream, "current_time", lambda: 1_000_000)
+        await self._read_by(consumer, "live-peer", 900)
+
+        assert LANE not in await self._age(consumer)
+
+    async def test_an_entry_whose_body_was_trimmed_does_not_count(self, consumer, monkeypatch: pytest.MonkeyPatch) -> None:
+        clock = self._server_clock(monkeypatch)
+        trimmed, _kept = await self._read_by(consumer, "replaced", 900, 400)
+        clock["ms"] += STOPPED_MS * 2
+        await consumer.redis.xdel(LANE, trimmed)
+
+        assert 399 <= (await self._age(consumer))[LANE] <= 460
 
 
 class TestSmallBuffers:
