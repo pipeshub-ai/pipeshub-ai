@@ -171,6 +171,7 @@ export const HIDDEN_STREAM_FRAMES: Readonly<Record<string, string>> = Object.fre
   REASONING_START: 'The reasoning row opens on REASONING_MESSAGE_START.',
   'CUSTOM:tool_unavailable':
     "The search step's own result names each tool, live and saved alike; its Connect rows are drawn from that (UX-06).",
+  'CUSTOM:dashboard_proposed': 'A dashboard the run suggests: no card shows one yet, and the tools that suggest it are off.',
   'CUSTOM:retrieval_context': 'A measurement frame for evaluation clients, not for people.',
   'CUSTOM:run_usage': 'A measurement frame for evaluation clients, not for people.',
   'STATE_SNAPSHOT:running': "A sub-agent's progress shows on its own card.",
