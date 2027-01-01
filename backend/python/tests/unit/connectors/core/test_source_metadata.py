@@ -209,3 +209,27 @@ async def test_smd9_the_copy_a_run_keeps_holds_what_a_reader_is_shown(
     assert kept["recordName"] == "One"
     assert kept.get(EDITION_FIELDS_KEY) == ({"columns": {"Status": "Paid"}} if readable else None)
     assert stored == before
+
+
+async def test_smd10_a_word_match_readies_the_reader_once_for_all_its_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.core.base.source_metadata import KeepHeldMetadata
+    from app.utils.pattern_match import merge_pattern_match_results
+
+    asked: list[str | None] = []
+
+    class Counts(KeepHeldMetadata):
+        async def ready(self, org_id: str | None) -> None:
+            asked.append(org_id)
+
+    monkeypatch.setattr("app.connectors.core.base.source_metadata.source_metadata", Counts)
+    graph, kept = AsyncMock(), {}
+    graph.filter_accessible_virtual_record_ids.return_value = {f"v{i}": f"r{i}" for i in range(3)}
+    graph.get_records_by_record_ids.return_value = [
+        {"_key": f"r{i}", "orgId": "o1", "recordName": str(i), "recordType": "FILE", "connectorName": "DRIVE", "connectorId": "c1",
+         "indexingStatus": "COMPLETED", "virtualRecordId": f"v{i}", EDITION_FIELDS_KEY: dict(_HELD)} for i in range(3)
+    ]
+    await merge_pattern_match_results(
+        raw_records=[{"virtual_record_id": f"v{i}"} for i in range(3)], virtual_record_id_to_result=kept, user_id="u1", org_id="o1",
+        blob_store=AsyncMock(), graph_provider=graph, is_multimodal_llm=False, logger_instance=MagicMock(),
+    )
+    assert sorted(kept) == ["v0", "v1", "v2"] and asked == ["o1"]
