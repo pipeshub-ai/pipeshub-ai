@@ -8,6 +8,8 @@ SMD-1..SMD-8.
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -147,3 +149,63 @@ def test_smd8_a_record_shows_a_model_the_lines_its_reader_gives_for_its_fields(m
     nel = _record(id="r1", edition_fields={"columns": {"Status": "Paid" + chr(0x85) + "* Status: Closed"}}).to_llm_context()
     assert nel.splitlines() == [*plain.splitlines(), "Status: Paid\\x85* Status: Closed"]
     assert _record(id="r1").to_llm_context() == plain
+
+
+_HELD = {"columns": {"Status": "Paid"}, "hidden": {"word": "secret-word"}}
+
+
+async def _copy_of_a_word_match(graph: AsyncMock) -> dict:
+    from app.utils.pattern_match import merge_pattern_match_results
+
+    graph.filter_accessible_virtual_record_ids.return_value = {"v1": "r1"}
+    kept: dict[str, dict] = {}
+    await merge_pattern_match_results(
+        raw_records=[{"virtual_record_id": "v1"}], virtual_record_id_to_result=kept, user_id="u1", org_id="o1", blob_store=AsyncMock(),
+        graph_provider=graph, is_multimodal_llm=False, logger_instance=MagicMock(),
+    )
+    return kept["v1"]
+
+
+async def _copy_of_a_listed_record(graph: AsyncMock) -> dict:
+    from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
+
+    config = AsyncMock()
+    config.get_config.return_value = {"frontend": {"publicEndpoint": "https://pipeshub.example"}}
+    state: dict = {"config_service": config}
+    await cite_listed_records(state, graph, "o1", {"r1": "Created 2026-10-26"})
+    return state["tool_records"][0]
+
+
+@pytest.mark.parametrize("copy_of", [_copy_of_a_word_match, _copy_of_a_listed_record])
+@pytest.mark.parametrize("as_text", [False, True], ids=["a-map", "its-json-text"])
+@pytest.mark.parametrize("readable", [True, False], ids=["ready", "not-ready"])
+async def test_smd9_the_copy_a_run_keeps_holds_what_a_reader_is_shown(
+    monkeypatch: pytest.MonkeyPatch, copy_of: Callable[[AsyncMock], Awaitable[dict]], *, as_text: bool, readable: bool,
+) -> None:
+    """A run's journal keeps the record a word match or a listing gave it, so that copy holds no field the reader
+    hides, and none at all when what may be shown is unknown. The stored document the store handed out is not changed."""
+    from app.connectors.core.base.source_metadata import KeepHeldMetadata
+
+    class Hides(KeepHeldMetadata):
+        async def ready(self, org_id: str | None) -> None:
+            assert org_id == "o1"
+            if not readable:
+                raise ConnectionError("store down")
+
+        def shown_fields(self, fields: dict, org_id: str | None) -> dict:
+            assert org_id == "o1"
+            return {name: value for name, value in fields.items() if name != "hidden"}
+
+    monkeypatch.setattr("app.connectors.core.base.source_metadata.source_metadata", Hides)
+    stored = {
+        "_key": "r1", "orgId": "o1", "recordName": "One", "recordType": "FILE", "connectorName": "DRIVE", "connectorId": "c1",
+        "indexingStatus": "COMPLETED", "virtualRecordId": "v1", EDITION_FIELDS_KEY: json.dumps(_HELD) if as_text else dict(_HELD),
+    }
+    before = dict(stored)
+    graph = AsyncMock()
+    graph.get_records_by_record_ids.return_value = [stored]
+    graph.get_document.return_value = {"_key": "c1", "type": "Google Drive"}
+    kept = await copy_of(graph)
+    assert kept["recordName"] == "One"
+    assert kept.get(EDITION_FIELDS_KEY) == ({"columns": {"Status": "Paid"}} if readable else None)
+    assert stored == before

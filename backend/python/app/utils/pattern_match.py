@@ -30,6 +30,7 @@ from app.agents.chat_modes.private_mode import side_call_allowed, side_call_labe
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
+from app.connectors.core.base.source_metadata import keep_shown_fields
 from app.models.entities import (
     USER_EMAIL_PLACEHOLDER,
     answered_link,
@@ -2544,6 +2545,7 @@ async def merge_pattern_match_results(
             continue
         graph_rec = {**graph_rec}
         graph_rec.pop("sourceAttributes", None)  # the run's journal keeps this copy
+        await keep_shown_fields([graph_rec])
         if graph_rec.get("webUrl"):
             graph_rec["webUrl"] = substitute_user_email(
                 graph_rec["webUrl"], viewer_email, graph_rec.get("connectorName")
