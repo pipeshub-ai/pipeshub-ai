@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from dropbox.files import FileMetadata, FileSharingInfo, FolderMetadata
 
-from app.config.constants.arangodb import CollectionNames, Connectors
+from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.box.connector import BoxConnector
@@ -43,31 +43,22 @@ logger = logging.getLogger("file-connector-fields-it")
 WHEN = datetime(2026, 1, 1, tzinfo=timezone.utc)
 ANN_ACCOUNT = "dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc"
 OUTSIDER_ACCOUNT = "dbid:AAB00000000000000000000000000000000"
-FILE_CONNECTORS = (Connectors.BOX, Connectors.DROPBOX, Connectors.GOOGLE_DRIVE_WORKSPACE)
 
 
 @pytest.fixture(params=["neo4j", "arango", "postgres"])
 async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[rq.Graph]:
     async with rq.seeded_graph(request.param, monkeypatch) as g:
-        apps = {c: f"{g.org}-app-{c.value.lower().replace(' ', '-')}" for c in FILE_CONNECTORS}
-        await g.graph.batch_upsert_nodes([
-            {"id": key, "orgId": g.org, "name": c.value, "type": c.value, "appGroup": c.value, "scope": "team",
-             "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
-            for c, key in apps.items()
-        ], CollectionNames.APPS.value)
-        # Read by the record query's access context, and removed with the org's other nodes.
-        g.connectors.update(apps)
         yield g
 
 
 async def _store(g: rq.Graph, built: dict[str, FileRecord]) -> None:
-    """Each built record under the test's own id and group, readable by ann, with its people linked as a sync links
-    them."""
+    """Each built record under the test's own id, in the seeded world's group and app (as the mail tests store theirs),
+    readable by ann, with its people linked as a sync links them. The connector's name stays the builder's."""
     for name, record in built.items():
         record.id = g.rid(name)
         record.org_id = g.org
         record.record_group_id = g.gid("jira")
-        record.connector_id = g.app(Connectors(record.connector_name))
+        record.connector_id = g.app(Connectors.JIRA)
     await rq._add_to_jira(g, list(built.values()), set(built))
     for record in built.values():
         await link_record_people(record, g.graph, logger)
@@ -146,21 +137,28 @@ async def test_dropbox_file_fields_and_editor_read_back_on_every_store(world: rq
     assert (await _ids(g, dropbox, _role("editor")))[0] == ["dbx-plan"]
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Dropbox stale editor (#9605): a file last changed by someone Dropbox names but the team list does not (an "
-    "outsider or a deleted account) keeps the editor edge written by an earlier sync, so the earlier editor still "
-    "matches as exact. The fix waits for a ruling."))
-async def test_dropbox_editor_who_is_no_longer_named_does_not_match_as_exact(world: rq.Graph) -> None:
-    g = world
+async def _dropbox_changed_by_an_outsider(g: rq.Graph) -> None:
+    """ann's file, then the same file changed since by an account the team list does not name."""
     conn = _dropbox(g)
     await _store(g, {"dbx-plan": await _dropbox_record(conn, _dropbox_file(ANN_ACCOUNT))})
-    # The same file, changed since by an account the team list does not name.
-    changed = await _dropbox_record(conn, _dropbox_file(OUTSIDER_ACCOUNT, size=4))
-    await _store(g, {"dbx-plan": changed})
-    dropbox = _of(Connectors.DROPBOX)
-    assert await _ids(g, dropbox, {"field": "size_bytes", "from": 4, "to": 4}) == (["dbx-plan"], {})
+    await _store(g, {"dbx-plan": await _dropbox_record(conn, _dropbox_file(OUTSIDER_ACCOUNT, size=4))})
+
+
+async def test_dropbox_file_changed_by_an_outsider_reads_its_new_fields(world: rq.Graph) -> None:
+    g = world
+    await _dropbox_changed_by_an_outsider(g)
+    assert await _ids(g, _of(Connectors.DROPBOX), {"field": "size_bytes", "from": 4, "to": 4}) == (["dbx-plan"], {})
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "Dropbox stale editor (#9605): a file last changed by an account the team list does not name (an outsider or a "
+    "deleted account) keeps the editor edge an earlier sync wrote, so the earlier editor still matches as exact. The "
+    "fix waits for a ruling."))
+async def test_dropbox_editor_who_is_no_longer_named_does_not_match_as_exact(world: rq.Graph) -> None:
+    g = world
+    await _dropbox_changed_by_an_outsider(g)
     # Not ann's as a fact: Dropbox now names someone else.
-    assert (await _ids(g, dropbox, _role("editor")))[0] == []
+    assert (await _ids(g, _of(Connectors.DROPBOX), _role("editor")))[0] == []
 
 
 # ---------------------------------------------------------------- Box
