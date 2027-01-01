@@ -3384,6 +3384,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
 
             self.logger.info("✅ Thread-growth detection complete")
 
+        except AppSkipBoundNotStoredError:
+            raise
         except Exception as exc:
             log_skipped_part(self.logger, exc, f"❌ Thread-growth detection failed: {exc}")
 
@@ -3542,6 +3544,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 await self._reconcile_channel_window(
                     channel_id, lookback_msgs, f"{reconcile_from:.6f}", now_ts,
                 )
+            except AppSkipBoundNotStoredError:
+                raise
             except Exception as exc:
                 # Nothing more is deleted: the stored records stay until a later read.
                 self.logger.warning(
@@ -4723,16 +4727,24 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
 
     async def _store_app_skip_bound(self) -> None:
         """Store the run's bound where it fell below the stored one; called before the records read with the skipped
-        messages are saved and before any sync point moves. A failed write raises and fails the run."""
-        lowered = self._app_skip_from
-        if lowered is None or (self._app_skip_from_stored is not None and lowered >= self._app_skip_from_stored):
-            return
-        try:
-            await self.data_entities_processor.lower_app_messages_skipped_from(self.connector_id, lowered)
-        except Exception as exc:
-            raise AppSkipBoundNotStoredError("app message skip bound not stored") from exc
-        if self._app_skip_from_stored is None or lowered < self._app_skip_from_stored:
+        messages are saved and before any sync point moves. A failed write raises and fails the run. Channels sync
+        side by side: the compare, the write and the stored copy are one step under the lock, so a worker holding a
+        higher value cannot write after one holding a lower."""
+        async with self._app_skip_lock():
+            lowered = self._app_skip_from
+            if lowered is None or (self._app_skip_from_stored is not None and lowered >= self._app_skip_from_stored):
+                return
+            try:
+                await self.data_entities_processor.lower_app_messages_skipped_from(self.connector_id, lowered)
+            except Exception as exc:
+                raise AppSkipBoundNotStoredError("app message skip bound not stored") from exc
             self._app_skip_from_stored = lowered
+
+    def _app_skip_lock(self) -> asyncio.Lock:
+        lock = self.__dict__.get("_app_skip_write_lock")
+        if lock is None:
+            lock = self.__dict__["_app_skip_write_lock"] = asyncio.Lock()
+        return lock
 
     async def _settle_app_messages_mark(self) -> None:
         """After a run with app messages indexed: clear the mark and its bound together when this run read every

@@ -138,6 +138,7 @@ from app.modules.retrieval.record_query.policy import (
     RECORDS_TAKE_IDS,
     ROLE_NOT_CHECKED,
     ROLE_NOT_WRITTEN,
+    SHOWN_WHEN_STOPPED,
     SOURCE_NOT_A_RECORD,
     STOPPED_BEFORE_ANY_MSG,
     TOP_GROUPS_CAPPED,
@@ -1316,10 +1317,11 @@ def _at_least(result: RecordQueryResult) -> bool:
 
 
 def _total_note(result: RecordQueryResult, exact: str) -> str:
+    standing = "".join(f" ({line})" for line in result.not_exact if line in SHOWN_WHEN_STOPPED)
     if result.approximate and (unbounded := _unbounded(result)):
-        return f" ({'; '.join(unbounded)}; {_STOPPED_NO_BOUND[result.stopped or 'limit']}; {_NARROWER})"
+        return f" ({'; '.join(unbounded)}; {_STOPPED_NO_BOUND[result.stopped or 'limit']}; {_NARROWER})" + standing
     if result.approximate:
-        return _APPROXIMATE_NOTE[result.stopped or "limit"]
+        return _APPROXIMATE_NOTE[result.stopped or "limit"] + standing
     return f" ({'; '.join(result.not_exact)})" if result.not_exact else f" ({exact})"
 
 

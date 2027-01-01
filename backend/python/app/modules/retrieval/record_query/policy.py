@@ -39,6 +39,8 @@ COMMENTERS_NOT_ALL_READ = "at least: not every commenter of a source in scope is
 # record and no person, so it tells nothing about what the asker cannot open.
 CHAT_AUTHORS_NOT_ALL_READ = "at least: some chat records of a source in scope may not name every author"
 APP_MESSAGES_NOT_INDEXED = "messages posted only by apps are not indexed for this source"
+# Qualifiers that say what the source holds, not how far the count got: a count that stopped early still says them.
+SHOWN_WHEN_STOPPED: frozenset[str] = frozenset({APP_MESSAGES_NOT_INDEXED})
 # The same, when a condition that an unlinked author makes true (nobody wrote it, not written by someone) is asked: the copy of
 # such an author can take a record out, so the total is no lower bound either.
 CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND = "not exact: some chat records of a source in scope may not name every author"

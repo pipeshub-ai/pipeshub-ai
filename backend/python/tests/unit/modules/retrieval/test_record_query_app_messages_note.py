@@ -67,3 +67,14 @@ async def test_the_access_context_carries_the_connectors_that_skipped_app_messag
     ]})
     context = await _load_access_context(graph, "org-1", "user-1", (), frozenset())
     assert context.apps_skipping_app_messages == frozenset({"s"})
+
+
+@pytest.mark.parametrize("stopped", ["limit", "incomplete"])
+def test_a_count_that_stopped_early_still_says_app_messages_are_not_indexed(stopped: str) -> None:
+    """A stopped count drops the qualifiers about how far it got; this one says what the source holds."""
+    from app.agents.actions.knowledge_graph.ops.record_query import _total_note
+    from app.modules.retrieval.record_query.model import RecordQueryResult
+    result = RecordQueryResult(total=3, approximate=True, stopped=stopped, not_exact=list(NOTE))
+    assert policy.APP_MESSAGES_NOT_INDEXED in _total_note(result, "exact")
+    assert policy.APP_MESSAGES_NOT_INDEXED in _total_note(
+        result.model_copy(update={"not_exact": [*NOTE, policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND]}), "exact")

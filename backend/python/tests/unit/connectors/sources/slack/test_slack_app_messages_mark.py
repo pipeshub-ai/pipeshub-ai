@@ -270,3 +270,44 @@ async def test_a_failed_bound_write_stops_the_run_before_the_page_is_saved_or_th
         await c.run_sync()
     saved.assert_not_awaited()
     c.messages_sync_point.update_sync_point.assert_not_awaited()
+
+
+async def test_a_failed_bound_write_in_thread_growth_stops_the_run_and_leaves_its_checkpoint() -> None:
+    """The growth phase logs and goes on past any other failure; this one must reach the run."""
+    from app.connectors.sources.slack.team.connector import AppSkipBoundNotStoredError
+    c = _skipping_connector(None)
+    c.channel_groups_cache["C1"] = "rg"
+    c._members_unread_channel_ids = set()
+    c._note_app_skip({"ts": "1700000300.000000", "bot_id": "B1"})
+    c.data_entities_processor.lower_app_messages_skipped_from = AsyncMock(side_effect=RuntimeError("store down"))
+    with (
+        patch.object(SlackConnector, "_refresh_user_caches", new_callable=AsyncMock),
+        patch.object(SlackConnector, "_scan_channel_thread_growth", new_callable=AsyncMock, return_value=True),
+        pytest.raises(AppSkipBoundNotStoredError),
+    ):
+        await c._sync_thread_growth()
+    c.audit_log_sync_point.update_sync_point.assert_not_awaited()
+
+
+async def test_channels_storing_the_bound_side_by_side_never_leave_a_higher_one_stored() -> None:
+    """Two channel workers: the one holding the higher value must not write after the one holding the lower."""
+    import asyncio
+    c = _skipping_connector(3000)
+    stored: list[int] = []
+    gate = asyncio.Event()
+
+    async def write(_cid: str, value: int) -> None:
+        if value == 2000:
+            await gate.wait()    # the higher value's write is slow, so the lower one lands first without the lock
+        stored.append(value)
+
+    c.data_entities_processor.lower_app_messages_skipped_from = AsyncMock(side_effect=write)
+    c._note_app_skip({"ts": "2.0", "bot_id": "B1"})          # 2000: the first worker's value
+    first = asyncio.create_task(c._store_app_skip_bound())
+    await asyncio.sleep(0)
+    c._note_app_skip({"ts": "1.0", "bot_id": "B1"})          # 1000 while the first write waits
+    second = asyncio.create_task(c._store_app_skip_bound())
+    await asyncio.sleep(0)
+    gate.set()
+    await asyncio.gather(first, second)
+    assert stored[-1] == 1000 and c._app_skip_from_stored == 1000
