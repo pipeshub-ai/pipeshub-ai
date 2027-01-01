@@ -131,6 +131,7 @@ from app.modules.retrieval.retrieved_review import (
 )
 from app.modules.retrieval.search_admission import SearchAdmission
 from app.modules.retrieval.selection_scope import (
+    ROW_NARROWING_FIELDS,
     SELECTION_EMPTY_MESSAGE,
     SELECTION_NOT_READY_MESSAGE,
     SELECTION_TOO_LARGE_MESSAGE,
@@ -922,11 +923,22 @@ def _narrowed_vrids(narrowing: VectorNarrowing | None) -> frozenset[str] | None:
 
 
 def _narrowing_scopes(narrowing: VectorNarrowing | None) -> tuple[NarrowingScope, ...]:
-    """The admission's share of a narrowing on another field: its ids cannot be read as record ids, so each cited copy is
-    held to them by the access check. Empty when ``_narrowed_vrids`` already bounds the admission, or nothing narrows."""
+    """The admission's share of a narrowing on a field an access-check row holds (``ROW_NARROWING_FIELDS``): its ids cannot
+    be read as record ids, so each cited copy is held to them by the access check. Empty when ``_narrowed_vrids`` already
+    bounds the admission, nothing narrows, or the field is one no row holds (``_narrowing_unchecked``)."""
     if _narrowed_vrids(narrowing) is not None or narrowing is None or not (narrowing.key and narrowing.values):
         return ()
+    if narrowing.key not in ROW_NARROWING_FIELDS:
+        return ()
     return (NarrowingScope(narrowing.key, frozenset(narrowing.values)),)
+
+
+def _narrowing_unchecked(narrowing: VectorNarrowing | None) -> bool:
+    """A narrowing on a field no access-check row holds (a root group, a block type): the vector query holds the search's
+    own hits to it, so they stand, but no other record can be shown to satisfy it (``SearchAdmission.handed_over``)."""
+    if _narrowed_vrids(narrowing) is not None or narrowing is None or not (narrowing.key and narrowing.values):
+        return False
+    return narrowing.key not in ROW_NARROWING_FIELDS
 
 
 def _with_narrowing(must: dict[str, Any], narrowing: VectorNarrowing | None) -> dict[str, Any] | None:
@@ -2368,7 +2380,7 @@ class RetrievalService:
                 time_range=dict(time_range) if time_range else None, scopes=(*scopes, *_narrowing_scopes(narrowing)),
                 connector_ids=requested_scope_ids(filters),
                 caller_vrids=frozenset(virtual_record_ids_from_tool) if virtual_record_ids_from_tool is not None else None,
-                narrowed_vrids=_narrowed_vrids(narrowing),
+                narrowed_vrids=_narrowed_vrids(narrowing), unchecked_narrowing=_narrowing_unchecked(narrowing),
                 cache_pin=frozenset(cache_pin) if cache_pin is not None else None,
                 entity_filters=filter_groups.get("entityFilters"), strict_scope=bool(filters.get(STRICT_SCOPE_FILTER_KEY)),
                 caller_user_id=caller_user_id,
@@ -2557,8 +2569,11 @@ class RetrievalService:
                     )
 
             # A search that found nothing still admitted its scope: a review may name a record it would admit.
+            # What a review is handed is held to the hits the search admitted, when a narrowing no access-check row can
+            # show bounds what else it may admit. The search's own later checks (a deeper read) keep the admission itself.
+            handed = admission.handed_over(_hit_vrids(search_results))
             if admission_sink is not None:
-                admission_sink.append(admission)
+                admission_sink.append(handed)
             if not search_results:
                 self.logger.debug("No search results found")
                 return empty(NO_RELEVANT_DOCUMENTS_MESSAGE, Status.EMPTY_RESPONSE)
@@ -2566,7 +2581,7 @@ class RetrievalService:
             under_chunks = _narrowing is not None or (_chunk_sink is not None and _chunk_sink.get("narrowing") is not None)
             # Only the hits this search admitted: a point the store returned outside its own filter is not one.
             review = self._start_review(
-                admission,
+                handed,
                 [h for h in search_results if isinstance(h, dict) and hit_record_id(h) in accessible_virtual_id_to_record_id],
                 call_id, review_clock(),
                 not_after=_deadline if under_chunks else None,
@@ -3863,7 +3878,7 @@ class RetrievalService:
             time_range=dict(time_range) if time_range else None, scopes=(*scopes, *_narrowing_scopes(narrowing)),
             connector_ids=requested_scope_ids(filters),
             caller_vrids=frozenset(virtual_record_ids_from_tool) if virtual_record_ids_from_tool is not None else None,
-            narrowed_vrids=_narrowed_vrids(narrowing),
+            narrowed_vrids=_narrowed_vrids(narrowing), unchecked_narrowing=_narrowing_unchecked(narrowing),
             _service=self,
         ).on_record_ids(enumerated)
         accessible = (await admission.admit(_hit_vrids(results))).records
@@ -4673,8 +4688,10 @@ class RetrievalService:
             # Both: a watch cancelled before it first ran never reaches its own cancellation of the review.
             review.watch.cancel()
             review.task.cancel()
-            # A watch that already ended keeps what it raised: read it, so it is not reported as never retrieved.
-            review.watch.add_done_callback(lambda watch: watch.cancelled() or watch.exception())
+            # A watch or a review that already ended, or raises as it is cancelled, keeps what it raised: read it, so it
+            # is not reported as never retrieved.
+            for ended in (review.watch, review.task):
+                ended.add_done_callback(lambda done: done.cancelled() or done.exception())
             return
         try:
             answer = await review.watch

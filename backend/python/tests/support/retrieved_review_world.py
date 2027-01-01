@@ -3,7 +3,8 @@
 ``World`` stands in for the retrieval service as the knowledge tools call it: records with copies, an app, a
 source date and a score; a search that applies the call's filters, date bounds and narrowing the way the real
 search does (an empty narrowing list names no record, so it finds nothing); and a ``SearchAdmission`` look-alike
-that answers ``admit`` by the same rules, given only by a search that found something, so a reference model can be written over hits and non-hits alike.
+that answers ``admit`` by the same rules, given by a search whose scope admits a record (whether or not its query matched
+one), so a reference model can be written over hits and non-hits alike.
 """
 
 from __future__ import annotations
@@ -78,12 +79,13 @@ class World:
         found = sorted(
             (v for v in self.records if self.admits(v, kwargs) and (v not in self.hidden or narrowing)), key=lambda v: -self.records[v].score,
         )[: min(kwargs.get("limit") or 50, self.cap or 50)]
-        if not found:
-            # As the retrieval service: a search that found nothing gives no admission.
-            return {"status_code": 404, "searchResults": [], "message": "none"}
         sink = kwargs.get("admission_sink")
-        if sink is not None:
+        # As the retrieval service: a scope that admits a record hands its admission over even when the query matched
+        # nothing (a review may name that record); a scope that admits nothing gives none.
+        if sink is not None and any(self.admits(v, kwargs) for v in self.records):
             sink.append(_Admission(self, kwargs))
+        if not found:
+            return {"status_code": 404, "searchResults": [], "message": "none"}
         return {
             "status_code": 200,
             "searchResults": [

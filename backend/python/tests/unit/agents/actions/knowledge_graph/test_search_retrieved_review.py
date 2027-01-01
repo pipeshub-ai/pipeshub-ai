@@ -495,3 +495,218 @@ class TestTheSearchCallKeepsEveryOption:
         for call in w.calls:
             assert call.get("code_vector_scope") == scope
             assert ("admission_sink" in call) is reviewing
+
+
+BUILDER = "app.modules.retrieval.context.builder"
+
+
+def _resolving(state: dict[str, Any], vrid_of: dict[str, str]) -> None:
+    state["graph_provider"].get_virtual_record_ids_for_record_ids = AsyncMock(
+        side_effect=lambda ids, *_a, **_k: {rid: vrid_of[rid] for rid in ids if rid in vrid_of},
+    )
+
+
+class TestWhatTheReviewLeftOutIsNotNamedInsideAKeptRecord:
+    """A kept record's header names its parent, its relations and the records that link to it: none of them is one
+    the review left out, though the person could read it."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", ["search", "timeline"])
+    async def test_no_enrichment_admits_a_record_the_review_dropped(self, monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
+        w = World({
+            "v0": Rec("v0", ("r-v0",), created="2026-03-05", score=0.9),
+            "v_old": Rec("v_old", ("r-old",), created="2026-03-06", score=0.8),
+        })
+        install(monkeypatch, keep_all_but("v_old"))
+        state = search_state(w)
+        _resolving(state, {"r-v0": "v0", "r-old": "v_old"})
+        links, graph = AsyncMock(), AsyncMock()
+        with Rendering(), patch(f"{BUILDER}.enrich_records_with_address_links", links), \
+                patch(f"{BUILDER}.enrich_records_with_graph_context", graph):
+            if tool == "search":
+                await execute_search(state, "q")
+            else:
+                await execute_timeline_search(state, "q", start="2026-03-01", end="2026-04-30")
+        for enrich in (links, graph):
+            admit = enrich.await_args.kwargs["admit_ids"]
+            assert await admit({"r-old", "r-v0", "folder-1"}) == {"r-v0", "folder-1"}
+
+    @pytest.mark.asyncio
+    async def test_a_record_that_cannot_be_resolved_fails_the_enrichment_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        install(monkeypatch, keep_all_but("v_old"))
+        state = search_state(world())
+        state["graph_provider"].get_virtual_record_ids_for_record_ids = AsyncMock(side_effect=RuntimeError("down"))
+        links = AsyncMock()
+        with Rendering(), patch(f"{BUILDER}.enrich_records_with_address_links", links):
+            await execute_search(state, "q")
+        with pytest.raises(RuntimeError):
+            await links.await_args.kwargs["admit_ids"]({"r-v0"})
+
+    @pytest.mark.asyncio
+    async def test_a_record_the_second_review_rejected_is_withheld_too(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        w = copies_world()
+        w.cap = 2
+
+        async def review(results: RetrievedResults) -> RetrievalReview:
+            if results.allow_requery:
+                await results.admission.admit(["vc"])
+                return RetrievalReview(requery_record_ids=["r-c"])
+            return RetrievalReview(keep_vrids=frozenset())
+
+        install(monkeypatch, review)
+        state = search_state(w)
+        _resolving(state, {"r-v0": "v0", "r-a1": "va", "r-c": "vc"})
+        links = AsyncMock()
+        with Rendering(), patch(f"{BUILDER}.enrich_records_with_address_links", links):
+            text = await execute_search(state, "q")
+        assert "r-c" not in text
+        assert await links.await_args.kwargs["admit_ids"]({"r-c", "r-v0"}) == {"r-v0"}
+
+
+class TestTheChosenCopyInEveryChannel:
+    @pytest.mark.asyncio
+    async def test_a_keyword_only_match_is_merged_as_the_copy_the_review_chose(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        w = World({"v0": Rec("v0", ("r-v0",), score=0.9), "g": Rec("g", ("r-g1", "r-g2"))}, hidden=frozenset({"g"}))
+        install(monkeypatch, lambda results: RetrievalReview(cite_as={"g": "r-g2"}))
+        state = search_state(w, config_service=MagicMock())
+        asked: list[Any] = []
+
+        async def merge(**kwargs: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+            asked.append(kwargs.get("cite_as"))
+            return []
+
+        with Rendering(), patch(f"{SEARCH}.run_pattern_match_with_llm_grep", AsyncMock(return_value=[{"virtual_record_id": "g"}])), \
+                patch(f"{SEARCH}.merge_pattern_match_results", side_effect=merge):
+            await execute_search(state, "q")
+        assert asked and asked[0].get("g") == "r-g2"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("searchable", [False, True])
+    async def test_a_match_by_name_shows_the_copy_the_review_chose(self, monkeypatch: pytest.MonkeyPatch, searchable: bool) -> None:
+        w = World({"v0": Rec("v0", ("r-v0",), score=0.9), "u": Rec("u", ("r-u1", "r-u2"))}, hidden=frozenset({"u"}))
+        install(monkeypatch, lambda results: RetrievalReview(cite_as={"u": "r-u2"}))
+        state = search_state(w, entity_vector_store=object())
+        read = state["graph_provider"].get_records_by_record_ids
+
+        async def with_status(record_ids: list[str], org_id: str, *a: Any, **k: Any) -> list[dict]:  # noqa: ANN401
+            docs = await read(record_ids, org_id, *a, **k)
+            return [{**d, "indexingStatus": "COMPLETED" if searchable else "QUEUED"} for d in docs]
+
+        state["graph_provider"].get_records_by_record_ids = with_status
+        titles = [UnindexedMatch("r-u1", "Plan one", 0.9, "QUEUED", virtual_record_id="u")]
+        with Rendering(), patch(f"{SEARCH}.load_entity_access_context", AsyncMock(return_value=MagicMock())), \
+                patch(f"{SEARCH}.find_title_matches", AsyncMock(return_value=titles)):
+            text = await execute_search(state, "q")
+        assert "r-u1" not in text and "Plan one" not in text
+        # A copy whose content is searchable is no match by name only.
+        assert ("r-u2" in text) is not searchable
+
+
+class TestWhatTheReviewLeftOutIsNotPending:
+    @pytest.mark.asyncio
+    async def test_a_picked_record_the_review_dropped_is_not_named_as_still_indexing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        install(monkeypatch, keep_all_but("u_old"))
+        state = search_state(world(), entity_vector_store=object())
+        titles = [UnindexedMatch("r-u_old", "Old plan", 0.9, "QUEUED", virtual_record_id="u_old")]
+        pending = AsyncMock(return_value=[])
+        with Rendering(), patch(f"{SEARCH}.load_entity_access_context", AsyncMock(return_value=MagicMock())), \
+                patch(f"{SEARCH}.find_title_matches", AsyncMock(return_value=titles)), \
+                patch(f"{SEARCH}.targeted_records", return_value=["r-u_old", "r-pick"]), \
+                patch(f"{SEARCH}.pending_records", pending):
+            await execute_search(state, "q")
+        assert pending.await_args_list
+        assert all(call.args[1] == ["r-pick"] for call in pending.await_args_list)
+
+
+class TestAFailedSecondSearchKeepsTheMatchesOutsideTheDates:
+    def _world(self) -> World:
+        return World({
+            "v0": Rec("v0", ("r-v0",), created="2026-03-05", score=0.9),
+            "o_ok": Rec("o_ok", ("r-o_ok",), created="2025-02-01", score=0.7),
+        })
+
+    def _install(self, monkeypatch: pytest.MonkeyPatch, w: World) -> None:
+        async def review(results: RetrievalReview) -> RetrievalReview:
+            await results.admission.admit(["v0"])
+            return RetrievalReview(keep_vrids=frozenset({"o_ok"}), requery_record_ids=["r-v0"])
+
+        install(monkeypatch, review)
+        original = w.search_with_filters
+
+        async def failing(**kwargs: Any) -> Any:  # noqa: ANN401
+            if kwargs.get("virtual_record_ids_from_tool") == ["v0"]:
+                raise RuntimeError("down")
+            return await original(**kwargs)
+
+        w.search_with_filters = failing  # type: ignore[method-assign]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", ["search", "timeline"])
+    async def test_the_kept_match_is_shown_with_the_notice(self, monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
+        w = self._world()
+        self._install(monkeypatch, w)
+        state = search_state(w)
+        with Rendering():
+            if tool == "search":
+                text = await execute_search(state, "q", created_after="2026-03-01", created_before="2026-03-10")
+            else:
+                text = await execute_timeline_search(state, "q", start="2026-03-01", end="2026-04-30")
+        assert "r-o_ok" in text
+        assert DEFAULT_REVIEW_NOTICE in text
+        assert "r-v0" not in text
+
+
+class TestALocationNamesNoParentTheReviewLeftOut:
+    @staticmethod
+    async def _located(records: dict[str, Any], admit: Any) -> dict[str, Any]:  # noqa: ANN401
+        from app.modules.retrieval.context.builder import keep_locations_not_withheld
+
+        await keep_locations_not_withheld(records.values(), admit)
+        return records
+
+    @staticmethod
+    def _records() -> dict[str, Any]:
+        return {
+            "va": {"context_metadata": "Record ID: r-a\nLocation: Parent B (Record ID: r-b)\nName: A"},
+            "vc": {"context_metadata": "Record ID: r-c\nLocation: Docs (Record Group ID: g-1)\nName: C"},
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_withheld_parent_leaves_the_location_and_a_folder_stays(self) -> None:
+        from app.modules.retrieval.context.builder import withholding
+
+        graph = AsyncMock()
+        graph.get_virtual_record_ids_for_record_ids = AsyncMock(return_value={"r-b": "vb"})
+        records = await self._located(self._records(), withholding(None, frozenset({"vb"}), graph))
+        assert "r-b" not in records["va"]["context_metadata"] and "Name: A" in records["va"]["context_metadata"]
+        assert "Location: Docs (Record Group ID: g-1)" in records["vc"]["context_metadata"]
+
+    @pytest.mark.asyncio
+    async def test_when_the_ids_cannot_be_resolved_no_location_stays(self) -> None:
+        from app.modules.retrieval.context.builder import withholding
+
+        graph = AsyncMock()
+        graph.get_virtual_record_ids_for_record_ids = AsyncMock(side_effect=RuntimeError("down"))
+        records = await self._located(self._records(), withholding(None, frozenset({"vb"}), graph))
+        assert all("Location:" not in r["context_metadata"] for r in records.values())
+
+    @pytest.mark.asyncio
+    async def test_the_search_drops_the_location_naming_a_record_the_review_left_out(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from tests.support.retrieved_review_world import flatten_world
+
+        async def located(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+            units = await flatten_world(*args, **kwargs)
+            vr_map = args[4]
+            if "v0" in vr_map:
+                vr_map["v0"]["context_metadata"] += "\nLocation: Old plan (Record ID: r-old)"
+            return units
+
+        install(monkeypatch, keep_all_but("v_old"))
+        state = search_state(world())
+        _resolving(state, {"r-v0": "v0", "r-old": "v_old"})
+        with Rendering(), patch(f"{BUILDER}.get_flattened_results", side_effect=located):
+            text = await execute_search(state, "q")
+        assert "Record ID: r-v0" in text
+        assert "r-old" not in text

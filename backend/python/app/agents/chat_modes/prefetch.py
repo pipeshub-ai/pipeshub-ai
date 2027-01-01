@@ -48,6 +48,7 @@ from app.modules.retrieval.retrieved_review import (
     reviewing,
     vrids_of,
     with_cited_docs,
+    withheld_by,
 )
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget, is_base64_image
@@ -312,12 +313,11 @@ async def prefetch_retrieval(
                 review_notice=review.notice,
             )
         if review.keep is not None or review.cite_docs or review.requery_vrids:
-            not_kept = {vrid for vrid in vrids_of(search_results) if not review.keeps(vrid)}
 
             async def _requery(vrids: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
                 again = await retrieval_service.search_with_filters(
                     queries=[query], org_id=org_id, user_id=user_id, limit=limit, filter_groups=filters,
-                    caller_user_id=caller_user_id, virtual_record_ids_from_tool=vrids,
+                    caller_user_id=caller_user_id, virtual_record_ids_from_tool=vrids, time_range=time_range,
                     **({"code_vector_scope": code_vector_scope} if code_vector_scope else {}), **sink,
                 )
                 if again.get("status_code", 200) in _RETRIEVAL_ERROR_STATUS_CODES | {_FILTER_REFUSED_STATUS_CODE}:
@@ -325,8 +325,8 @@ async def prefetch_retrieval(
                 return again.get("searchResults", []), again.get("virtual_to_record_map", {})
 
             again = await requery_chosen(review_context, call_id, review, _requery, narrowing=None)
-            # A dropped hit the second review accepted is shown after all.
-            not_kept -= set(vrids_of(again.hits))
+            # A dropped hit the second review accepted is shown after all; one it rejected is withheld too.
+            not_kept = set(withheld_by(review, vrids_of(search_results), again))
             search_results, virtual_to_record_map = merge_requeried(
                 keep_items(review, search_results), with_cited_docs(review, virtual_to_record_map), again,
             )

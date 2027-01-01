@@ -643,20 +643,48 @@ async def test_a_review_runs_beside_the_rest_of_the_search_not_after_it(service:
     assert review_saw_records.is_set()
 
 
+class _HeldClock:
+    """``review_clock`` and its wait, held by the test: a wait for a positive time blocks until ``release``, then moves
+    the clock on by that time. No real time passes, so a slow host cannot spend a deadline before the test looks."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+        self.waiting = asyncio.Event()
+        self.release = asyncio.Event()
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        if seconds <= 0:
+            await asyncio.sleep(0)
+            return
+        self.waiting.set()
+        await self.release.wait()
+        self.now += seconds
+
+
 async def _pending_once_its_work_is_done(service: Any, behave: Any, budget: float) -> tuple[set[str], set[str], float]:  # noqa: ANN401
-    """The search, checked once its record fetch is done and every step ready to run has run: it is still waiting,
-    so what holds it is the review's deadline, not how long the rest of the search took."""
+    """The search, checked once its record fetch is done and it waits on the review's deadline: it is still pending, so
+    what holds it is that deadline, not how long the rest of the search took. Returns the time the search's review
+    clock moved on before it answered."""
+    from app.modules.retrieval import retrieved_review as rr
+
     fetched = asyncio.Event()
 
     async def records() -> None:
         fetched.set()
 
-    task = asyncio.ensure_future(_with_review(service, WITH_HITS[0], behave, budget=budget, records_wait=records))
-    await settle(fetched.wait())
-    for _ in range(50):
-        await asyncio.sleep(0)
-    assert not task.done(), "the search returned before its review's deadline"
-    return await settle(task)
+    clock = _HeldClock()
+    with patch.object(rr, "_monotonic", clock), patch.object(rr, "_sleep", clock.sleep):
+        task = asyncio.ensure_future(_with_review(service, WITH_HITS[0], behave, budget=budget, records_wait=records))
+        await settle(fetched.wait())
+        await settle(clock.waiting.wait())
+        assert not task.done(), "the search returned before its review's deadline"
+        started = clock.now
+        clock.release.set()
+        hits, expected, _ = await settle(task)
+    return hits, expected, clock.now - started
 
 
 @pytest.mark.asyncio
@@ -874,6 +902,21 @@ def _split_by_connector(world: World, req: Req, expected: set[str]) -> str | Non
     return next((a for a in APPS if any(a in s for s in apps_of) and any(a not in s for s in apps_of)), None)
 
 
+def _citable_in(world: World, req: Req, expected: set[str], app: str) -> set[str]:
+    """Of the admitted records, those with a copy in ``app`` the search may cite (readable, indexed, in the request's
+    apps and selection). Left out where a publication or a delegated caller decides the copy instead."""
+    if req.publications or req.delegated:
+        return set()
+    return {
+        v for v in expected
+        if any(
+            r.vrid == v and r.app == app and "u" in r.readers and r.indexed and not r.placeholder
+            and (req.apps is None or r.app in req.apps) and (req.group is None or req.group in r.groups)
+            for r in world.records
+        )
+    }
+
+
 def _connector_narrowable(seed: int) -> bool:
     world, req = _world(seed)
     return bool(req.group) and not req.leaky and _split_by_connector(world, req, reference(world, req)) is not None
@@ -901,9 +944,21 @@ async def test_a_vector_narrowing_to_connectors_bounds_what_the_admission_admits
         assert set(admitted) <= expected, f"seed={seed}"
         app_of = {r.rid: r.app for r in world.records}
         assert {app_of[rid] for rid in admitted.values()} <= {kept}, f"seed={seed} admitted={admitted}"
+        # Never narrower either: a record with a copy it may cite in that connector stays admitted.
+        assert _citable_in(world, req, expected, kept) <= set(admitted), f"seed={seed} admitted={admitted}"
     finally:
         for patcher in service._patches:
             patcher.stop()
+
+
+def test_a_connector_narrowed_world_has_a_record_the_narrowing_keeps() -> None:
+    """The check that a narrowing is never narrower than the search has a case to check (seed 22: ``v1``)."""
+    seeds = [s for s in FIXED if _connector_narrowable(s)][:20]
+    kept = {
+        s: _citable_in(world, req, reference(world, req), _split_by_connector(world, req, reference(world, req)) or "")
+        for s in seeds for world, req in [_world(s)]
+    }
+    assert any(kept.values()), kept
 
 
 @pytest.mark.parametrize(
@@ -943,10 +998,8 @@ def test_the_admission_reads_a_vector_narrowing_as_the_query_applies_it(
         ({"key": "connectorIds", "values": ["c1"]}, {"connectorId": "c1"}, True),
         ({"key": "connectorIds", "values": ["c1"]}, {"connectorId": "c2"}, False),
         ({"key": "recordGroupIds", "values": ["g1"]}, {"groupIds": ["g1"]}, True),
-        ({"key": "rootRecordGroupIds", "values": ["g0"]}, {"groupIds": ["g1"], "ancestorIds": ["g0"]}, True),
-        ({"key": "rootRecordGroupIds", "values": ["g0"]}, {"groupIds": ["g1"]}, False),
-        # A field the access check's rows do not carry admits nothing.
-        ({"key": "departments", "values": ["hr"]}, {"connectorId": "c1", "departments": ["hr"]}, False),
+        # The vector field holds a record's own groups: a group above them is no match.
+        ({"key": "recordGroupIds", "values": ["parent"]}, {"groupIds": ["child"], "ancestorIds": ["parent"]}, False),
         ({"key": "connectorIds", "values": ["c1"], "incomplete": True}, {"connectorId": "c2"}, False),
     ],
 )
@@ -958,6 +1011,58 @@ def test_a_narrowing_on_another_field_holds_each_cited_copy_to_it(
 
     (scope,) = _narrowing_scopes(VectorNarrowing(**narrowing))
     assert scope.admits(row) is admitted
+
+
+@pytest.mark.parametrize("key", ["rootRecordGroupIds", "metadata.blockType", "departments"])
+def test_a_narrowing_on_a_field_no_row_holds_rejects_no_row_and_bounds_the_handed_admission(key: str) -> None:
+    """A root group or a block type is not on an access-check row: a scope on it would refuse every hit the query
+    matched. The search's own hits stand; what it hands a review admits those hits only."""
+    from app.modules.retrieval.retrieval_service import (
+        _narrowing_scopes,
+        _narrowing_unchecked,
+    )
+    from app.modules.retrieval.search_admission import SearchAdmission
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    narrowing = VectorNarrowing(key=key, values=["x"])
+    assert _narrowing_scopes(narrowing) == ()
+    assert _narrowing_unchecked(narrowing) is True
+    admission = SearchAdmission(org_id=ORG, user_id="u", user_key="k", unchecked_narrowing=True)
+    handed = admission.handed_over(["v1", "v2"])
+    assert handed.narrowed_vrids == frozenset({"v1", "v2"})
+    assert handed._asked(["v1", "v3"]) == ["v1"]
+    assert SearchAdmission(org_id=ORG, user_id="u", user_key="k").handed_over(["v1"]).narrowed_vrids is None
+
+
+@pytest.mark.parametrize("key", ["connectorIds", "recordGroupIds", "virtualRecordId"])
+def test_a_narrowing_a_row_holds_is_not_unchecked(key: str) -> None:
+    from app.modules.retrieval.retrieval_service import _narrowing_unchecked
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    assert _narrowing_unchecked(VectorNarrowing(key=key, values=["x"])) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", [s for s in FIXED if _has_hits(s)][:10])
+async def test_a_narrowing_on_a_field_no_row_holds_keeps_the_searchs_hits(service: Any, seed: int) -> None:  # noqa: ANN401
+    """The store applies the condition (this one returns every point, as if all matched): the hits are what the
+    search admits without it, and the admission a review is handed admits nothing but them."""
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    world, req = _world(seed)
+    _install(service, world, req, [])
+    try:
+        expected = reference(world, req)
+        narrowing = VectorNarrowing(key="metadata.blockType", values=["record_summary"])
+        sink: list[Any] = []
+        with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=narrowing)):
+            hits = await _search(service, req, sink=sink)
+        assert hits == expected, f"seed={seed}"
+        assert len(sink) == 1, f"seed={seed}"
+        assert set((await sink[0].admit(VRIDS)).records) <= hits, f"seed={seed}"
+    finally:
+        for patcher in service._patches:
+            patcher.stop()
 
 
 @pytest.mark.parametrize(
@@ -1052,6 +1157,59 @@ async def test_a_record_whose_enumerated_copy_is_denied_is_admitted_by_its_reada
         admitted = await sink[0].admit(["v0"])
         assert admitted.records == {"v0": "r01"}
         assert admitted.copies == {"v0": ("r01",)}
+    finally:
+        for patcher in service._patches:
+            patcher.stop()
+
+
+def _plain_with_hits(seed: int) -> bool:
+    """An edition's narrowing is asked for only when the search carries a selection request, so the seed needs a group."""
+    _, req = _world(seed)
+    return _has_hits(seed) and bool(req.group) and not req.publications and not req.delegated
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", [s for s in FIXED if _plain_with_hits(s)][:5])
+async def test_the_deeper_read_keeps_the_admission_the_review_bound_is_only_what_is_handed_over(
+    service: Any, seed: int,  # noqa: ANN401
+) -> None:
+    """Under a narrowing no row holds, only what a review is handed is held to the first hits: the search's deeper read
+    for source variety checks its own candidates with the admission itself, so a record only it finds can be admitted."""
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    world, req = _world(seed)
+    _install(service, world, req, [])
+    deeper: list[Any] = []
+
+    async def candidates(*_a: Any, **kw: Any) -> tuple[list, dict]:  # noqa: ANN401
+        deeper.append(kw.get("admission"))
+        return [], {}
+
+    diversity = MagicMock()
+    diversity.fetch_limit = lambda limit: limit + 10
+    service._diversity_candidates = candidates
+    try:
+        groups = _filters(req)
+        if req.group:
+            groups["recordGroups"] = [req.group]
+        if req.entity_vrids is not None:
+            groups["entityFilters"] = {"ids": ["e1"]}
+        sink: list[Any] = []
+        narrowing = VectorNarrowing(key="metadata.blockType", values=["record_summary"])
+        hook = AsyncMock(return_value=narrowing)
+        with patch("app.edition_services.extra_vector_narrowing", hook), \
+                patch.object(mod, "active_source_diversity", lambda **_: diversity), \
+                patch.object(mod, "_vary_sources", lambda _d, hits, records, _p: (hits, records, None)):
+            result = await service.search_with_filters(
+                queries=["q"], user_id="u", org_id=ORG, filter_groups=groups or None, limit=20,
+                virtual_record_ids_from_tool=list(req.caller_vrids) if req.caller_vrids is not None else None,
+                time_range=req.time_range, admission_sink=sink, knowledge_search=True,
+            )
+        hits = {r["metadata"]["virtualRecordId"] for r in result.get("searchResults", [])}
+        assert hook.await_count == 1, f"seed={seed}: the search did not ask for the narrowing"
+        assert deeper, f"seed={seed}: the deeper read did not run"
+        assert deeper[0].unchecked_narrowing and deeper[0].narrowed_vrids is None, f"seed={seed}"
+        assert len(sink) == 1 and sink[0].narrowed_vrids == frozenset(hits), f"seed={seed}"
     finally:
         for patcher in service._patches:
             patcher.stop()

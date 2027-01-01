@@ -270,6 +270,10 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         'search hits: stored_link_fields and hides_web_url answer the link before it is set on a hit',
         ("files.get('webUrl')", "link['webUrl']", "mail.get('webUrl')", "r.get('webUrl')", "r['webUrl']"),
     ),
+    ('modules/retrieval/retrieved_review.py', '_with_viewer_links'): (
+        VIEWER,
+        ("doc['webUrl']", "doc.get('webUrl')"),
+    ),
     ('modules/retrieval/selection_scope.py', '<module>'): (
         PROJECTION,
         ("'webUrl'", "'webUrl'"),

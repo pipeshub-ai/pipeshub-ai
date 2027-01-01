@@ -15,6 +15,7 @@ neighbours are added as without a plan.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -27,9 +28,12 @@ from app.utils.chat_helpers import (
     enrich_records_with_address_links,
     enrich_records_with_graph_context,
     enrich_virtual_record_id_to_result_with_fk_children,
+    folders_named,
     get_flattened_results,
     keep_record_text_inside_connection,
 )
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping
@@ -54,6 +58,43 @@ class KnowledgeContext:
     storage_incomplete: bool = False
     """A record of the results could not be read from storage (not one the store says is gone): the context is partial,
     and whoever shows it to the model must say so."""
+
+
+def withholding(
+    admit_ids: AdmitIds | None, withheld: Collection[str], graph_provider: IGraphDBProvider | None,
+) -> AdmitIds:
+    """``admit_ids`` that also leaves out every record whose virtual record id is in ``withheld``. A record with none
+    (a folder, a group) is not one a review can name, and stays. Raises when the ids cannot be resolved, so the
+    enrichment asking names nothing."""
+
+    async def _admit(ids: set[str]) -> set[str] | None:
+        held = await admit_ids(ids) if admit_ids is not None else None
+        kept = set(ids if held is None else held)
+        if not kept:
+            return kept
+        if graph_provider is None:
+            raise RuntimeError("no graph to resolve the withheld records")
+        vrid_of = await graph_provider.get_virtual_record_ids_for_record_ids(sorted(kept), raise_on_error=True)
+        return {rid for rid in kept if (vrid_of or {}).get(rid) not in withheld}
+
+    return _admit
+
+
+async def keep_locations_not_withheld(records: Iterable[Any], admit: AdmitIds) -> None:
+    """Takes the ``Location`` line out of each record's text that names a parent ``admit`` leaves out (a record the review
+    withheld); a folder stays. When that cannot be told, no such line stays."""
+    located = [r for r in records if isinstance(r, dict) and folders_named(r.get("context_metadata"))]
+    if not located:
+        return
+    try:
+        kept = await admit({i for r in located for i in folders_named(r["context_metadata"])})
+    except Exception as exc:
+        logger.warning("context.location_withheld_check_unavailable", extra={"error_class": type(exc).__name__})
+        kept = set()
+    for record in located:
+        record["context_metadata"] = "\n".join(
+            line for line in record["context_metadata"].split("\n") if kept is None or folders_named(line) <= kept
+        )
 
 
 class KnowledgeContextBuilder:
@@ -99,8 +140,9 @@ class KnowledgeContextBuilder:
         get only the slots the hits left, as they always did.
 
         ``include_fk_children`` adds the DDL of tables related by foreign key
-        to any SQL table that was kept; never one in ``withheld`` (virtual record
-        ids a review of the search left out).
+        to any SQL table that was kept. ``withheld``: virtual record ids a review
+        of the search left out; no enrichment names one (a related table, a
+        parent, a relation or an address link).
         """
         records: dict[str, Any] = {}
         with degraded_notice.collect() as noted:
@@ -140,6 +182,11 @@ class KnowledgeContextBuilder:
 
         kept = {unit.get("virtual_record_id") for unit in ranked}
         records = {vrid: record for vrid, record in records.items() if vrid in kept}
+        admit_ids, admit_links = self._admit_ids, self._admit_links
+        if withheld:
+            # A record the review left out is not named inside a kept one either: not as its parent, relation or link.
+            admit_ids = withholding(admit_ids, withheld, self._graph_provider)
+            admit_links = withholding(admit_links, withheld, self._graph_provider)
         if include_fk_children:
             await enrich_virtual_record_id_to_result_with_fk_children(
                 records, self._blob_store, self._org_id, self._graph_provider, ranked,
@@ -157,17 +204,19 @@ class KnowledgeContextBuilder:
                 config_service=self._config_service,
                 user_id=self._user_id,
                 connection_sources=self._connection_sources,
-                admit_ids=self._admit_ids,
+                admit_ids=admit_ids,
             )
             await enrich_records_with_address_links(
                 records, self._graph_provider, self._org_id, user_id=self._user_id,
-                connection_sources=self._connection_sources, admit_ids=self._admit_links,
+                connection_sources=self._connection_sources, admit_ids=admit_links,
             )
         await keep_record_text_inside_connection(
             records.values(), self._graph_provider, self._user_id, self._org_id, self._connection_sources,
-            admit_ids=self._admit_ids,
+            admit_ids=admit_ids,
         )
         await keep_shown_locations(self._choice, records.values())
+        if withheld:
+            await keep_locations_not_withheld(records.values(), withholding(None, withheld, self._graph_provider))
         if selection is not None and evidence is not None and evidence.evidence_tokens is not None:
             # Enrichment appended related tables and record headers past the first cut: the budget holds for what is shown.
             selection.units = ranked
