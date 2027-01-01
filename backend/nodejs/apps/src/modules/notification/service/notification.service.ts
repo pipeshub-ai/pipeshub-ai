@@ -63,6 +63,13 @@ interface QueuedNotification {
 
 let queuedSeq = 0;
 
+/** A notice (`newNotification`) is stored before it is pushed and its reader finds it in their list, so a full queue
+ * loses nothing with it; any other event exists only in the queue. */
+const droppedLevel = (
+  dropped: readonly (QueuedNotification | undefined)[],
+): 'info' | 'warn' =>
+  dropped.every((item) => item?.event === 'newNotification') ? 'info' : 'warn';
+
 /**
  * Between replicas, with Redis: a user has just connected on the replica that sends it, so each other replica sends
  * them now what it holds for them.
@@ -468,7 +475,7 @@ export class NotificationService {
     if (queue.length >= this.MAX_QUEUE_SIZE_PER_USER) {
       // Remove oldest notification (FIFO)
       const removed = queue.shift();
-      this.logger.warn(
+      this.logger[droppedLevel([removed])](
         'Notification queue full, dropping oldest notification',
         {
           target_user_id: userId,
@@ -620,7 +627,7 @@ export class NotificationService {
     const items = [...unordered].sort((a, b) => a.seq - b.seq);
     const over = items.length - this.MAX_QUEUE_SIZE_PER_USER;
     if (over > 0) {
-      this.logger.warn(
+      this.logger[droppedLevel(items.slice(0, over))](
         'Notification queue full, dropping oldest notifications',
         {
           target_user_id: userId,

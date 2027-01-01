@@ -328,6 +328,34 @@ describe('NotificationService', () => {
       expect(queue[0].event).to.equal('event-5')
     })
 
+    for (const [event, level] of [['newNotification', 'info'], ['inboxCount', 'warn']] as const) {
+      it(`logs a full queue at ${level} when the dropped item is ${event}`, () => {
+        const lines = { info: sinon.stub(Logger.prototype, 'info'), warn: sinon.stub(Logger.prototype, 'warn') }
+        const maxSize = (service as any).MAX_QUEUE_SIZE_PER_USER
+        ;(service as any).queueNotification('user-1', event, {})
+        for (let i = 0; i < maxSize; i++) {
+          ;(service as any).queueNotification('user-1', 'other', {})
+        }
+        const full = (['info', 'warn'] as const).filter((l) => lines[l].calledWith('Notification queue full, dropping oldest notification'))
+        expect(full).to.deep.equal([level])
+      })
+    }
+
+    for (const [name, events, level] of [
+      ['only stored notices are dropped', ['newNotification', 'newNotification'], 'info'],
+      ['another event is among the dropped', ['newNotification', 'inboxCount'], 'warn'],
+    ] as const) {
+      it(`logs items held again past the limit at ${level} when ${name}`, () => {
+        const lines = { info: sinon.stub(Logger.prototype, 'info'), warn: sinon.stub(Logger.prototype, 'warn') }
+        const maxSize = (service as any).MAX_QUEUE_SIZE_PER_USER
+        const kept = Array.from({ length: maxSize }, () => 'other')
+        ;(service as any).holdAgain('user-1', [...events, ...kept].map((event, seq) => ({ userId: 'user-1', event, data: {}, seq })))
+        const full = (['info', 'warn'] as const).filter((l) => lines[l].calledWith('Notification queue full, dropping oldest notifications'))
+        expect(full).to.deep.equal([level])
+        expect((service as any).notificationQueue.get('user-1')).to.have.lengthOf(maxSize)
+      })
+    }
+
     it('should accumulate notifications for the same user', () => {
       ;(service as any).queueNotification('user-1', 'event-1', {})
       ;(service as any).queueNotification('user-1', 'event-2', {})
