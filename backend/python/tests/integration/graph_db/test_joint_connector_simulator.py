@@ -50,7 +50,7 @@ from tests.integration.real_graph import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(1800)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(1200)]
 
 logger = logging.getLogger("joint-connector-sim")
 # Words no generated text holds, so the phrase's count is the seeded records alone.
@@ -66,7 +66,7 @@ class Sim:
     """The simulator over HTTP: its control routes, and a vendor route as one account."""
 
     def __init__(self, headers: dict[str, str] | None = None) -> None:
-        self.http = httpx.AsyncClient(base_url=SIM, timeout=600, headers=headers or {})
+        self.http = httpx.AsyncClient(base_url=SIM, timeout=120, headers=headers or {})
 
     async def call(self, method: str, path: str, body: Any = None, *, headers: dict[str, str] | None = None,  # noqa: ANN401
                    form: dict[str, str] | None = None, ok: tuple[int, ...] = ()) -> Any:  # noqa: ANN401
@@ -544,37 +544,6 @@ async def test_slack_channel_type_filter_with_text(org: Org, monkeypatch: pytest
     public, private = pick("public_channel"), pick("private_channel")
     author = {c: next(m for m in expected["channels"][c]["members"] if users.get(m, {}).get("active")
                       and users[m].get("email")) for c in (public, private)}
-    # (channel, phrase): two phrase posts in the public channel, one in the private one, one plain post in each.
-    # Each text is its own, so every seeded message can be found in the record that holds it.
-    seeded = [(public, True), (public, True), (public, False), (private, True), (private, False)]
-    texts = [(c, f"Post {n}. Seen near the dock: {PHRASE}." if phrase else f"Post {n}. Nothing of note.")
-             for n, (c, phrase) in enumerate(seeded)]
-    await sim.call("POST", "/_sim/slack/ops", [{"op": "post", "channel": c, "user": author[c], "text": t}
-                                               for c, t in texts])
-
-    connector = await org.add_connector(
-        SlackConnector, Connectors.SLACK.value, "Slack", auth={"authType": "API_TOKEN", "apiToken": bot},
-        sync={"channel_ids": {"operator": "in", "type": "list", "value": [public, private]}})
-    await org.full_sync(connector)
-    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "MESSAGE"]
-
-    def channel_of(doc: dict[str, Any]) -> str:
-        group = str(doc.get("externalGroupId") or "")
-        return group.split("_")[1] if group.startswith("thread_") else group
-
-    by_channel: dict[str, set[str]] = {}
-    for d in docs:
-        by_channel.setdefault(channel_of(d), set()).add(d["id"])
-    assert set(by_channel) <= {public, private}, sorted(by_channel)
-    await org.index(connector, kinds={"MESSAGE"})
-    # Messages a few minutes apart are stored as one record, so a record is found by the text it streamed, never by
-    # a message's ts. The stream is JSON, so a message is looked for as JSON writes it.
-    text_of = {org.text.owner[v]: t for v, t in org.text.text.items()}
-
-    def held_in(text: str, records: set[str]) -> set[str]:
-        written = json.dumps(text)[1:-1]
-        return {r for r in records if written in text_of.get(r, "")}
-
     async def read_all(method: str, form: dict[str, str]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         cursor = ""
@@ -586,35 +555,60 @@ async def test_slack_channel_type_filter_with_text(org: Org, monkeypatch: pytest
             if not cursor:
                 return out
 
-    holders: set[str] = set()
+    async def served(channel: str) -> list[dict[str, Any]]:
+        top = await read_all("conversations.history", {"channel": channel})
+        replies = [r for m in top if m.get("reply_count")
+                   for r in await read_all("conversations.replies", {"channel": channel, "ts": m["ts"]})
+                   if r["ts"] != m["ts"]]
+        return top + replies
+
+    # The two channels are emptied first, so what they hold is exactly what is seeded here: the expected records
+    # come from the seeds alone, whatever the generated history held (markup, bot posts, threads).
     for channel in (public, private):
-        served = await read_all("conversations.history", {"channel": channel})
-        for m in [m for m in served if m.get("reply_count")]:
-            served += [r for r in await read_all("conversations.replies", {"channel": channel, "ts": m["ts"]})
-                       if r["ts"] != m["ts"]]
-        texts_served = [m["text"] for m in served if m.get("text") and not m.get("subtype")]
-        records = by_channel.get(channel, set())
-        # What was seeded is served, and each seeded message is in exactly one record of its channel; the phrase's
-        # records are those holding a seeded phrase message, found from what was seeded, not from the search.
-        for c, t in texts:
-            if c == channel:
-                assert t in texts_served, (channel, t)
-                found = held_in(t, records)
-                assert len(found) == 1, (channel, t, len(found))
-                holders |= found if PHRASE in t else set()
-        # Text with Slack markup (mentions, emoji, formatting) streams rewritten, so only plain text is looked for.
-        plain = [t for t in texts_served if not set(t) & set("<>&*_~`") and ":" not in t.replace(": ", "")]
-        missing = [t for t in plain if not held_in(t, records)]
-        assert not missing, (channel, len(plain), missing[:3])
+        old = await served(channel)
+        if old:
+            # Replies before their parent: a parent deleted while it has replies stays as a placeholder.
+            await sim.call("POST", "/_sim/slack/ops", [{"op": "delete", "channel": channel, "ts": m["ts"]}
+                                                       for m in reversed(old)])
+        assert not await served(channel), channel
+    # (channel, phrase): two phrase posts in the public channel, one in the private one, one plain post in each.
+    # Each text is its own, so every seeded message can be found in the record that holds it.
+    seeded = [(public, True), (public, True), (public, False), (private, True), (private, False)]
+    texts = [(c, f"Post {n}. Seen near the dock: {PHRASE}." if phrase else f"Post {n}. Nothing of note.")
+             for n, (c, phrase) in enumerate(seeded)]
+    await sim.call("POST", "/_sim/slack/ops", [{"op": "post", "channel": c, "user": author[c], "text": t}
+                                               for c, t in texts])
+    for channel in (public, private):
+        assert sorted(m["text"] for m in await served(channel)) == sorted(t for c, t in texts if c == channel)
+
+    connector = await org.add_connector(
+        SlackConnector, Connectors.SLACK.value, "Slack", auth={"authType": "API_TOKEN", "apiToken": bot},
+        sync={"channel_ids": {"operator": "in", "type": "list", "value": [public, private]}})
+    await org.full_sync(connector)
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "MESSAGE"]
+    await org.index(connector, kinds={"MESSAGE"})
+    # Messages a few minutes apart are stored as one record, so a record is found by the text it streamed, never by
+    # a message's ts. The stream is JSON, so a message is looked for as JSON writes it.
+    text_of = {org.text.owner[v]: t for v, t in org.text.text.items()}
+    records = {d["id"] for d in docs}
+    holding: dict[str, set[str]] = {}
+    for _, t in texts:
+        found = {r for r in records if json.dumps(t, ensure_ascii=False)[1:-1] in text_of.get(r, "")}
+        assert len(found) == 1, (t, len(found))
+        holding[t] = found
+    # Every record is one of the seeds' records: none is missing, none is left over.
+    by_channel = {c: set().union(*(holding[t] for cc, t in texts if cc == c)) for c in (public, private)}
+    assert records == by_channel[public] | by_channel[private], len(records)
+    assert not by_channel[public] & by_channel[private]
+    holders = set().union(*(holding[t] for _, t in texts if PHRASE in t))
     asker = users[author[public]]["email"]
     # The asker reads the private channel too only when a member of it.
     apps = [connector.connector_id]
     await _ask_and_check(org, asker, apps, [{"field": "channel_type", "in": ["PUBLIC"]}],
-                         want=by_channel.get(public, set()), marked=holders & by_channel.get(public, set()),
-                         label="public channel")
+                         want=by_channel[public], marked=holders & by_channel[public], label="public channel")
     private_asker = users[author[private]]["email"]
     await _ask_and_check(org, private_asker, apps, [{"field": "channel_type", "in": ["PRIVATE"]}],
-                         want=by_channel.get(private, set()), marked=holders & by_channel.get(private, set()),
+                         want=by_channel[private], marked=holders & by_channel[private],
                          label="private channel")
 
 

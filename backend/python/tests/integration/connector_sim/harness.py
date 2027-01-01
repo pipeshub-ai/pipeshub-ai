@@ -8,7 +8,9 @@ an index built from those streams (``StreamedText``), so the phrases are looked 
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import io
 import os
 import re
 import uuid
@@ -47,11 +49,14 @@ from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable
 
     import pytest
 
 SIM = os.environ.get("CONNSIM_URL", "").rstrip("/")
+# How long one phase (a sync, the indexing pass) may take before the run shows where every task waits and fails.
+# A stall inside the event loop never trips the test's timeout soon: the loop is idle, not blocked.
+PHASE_S = 420
 TS = 1_700_000_000_000
 LOCAL = {"127.0.0.1", "localhost", "::1"}
 _WORD = re.compile(r"\w+")
@@ -118,6 +123,23 @@ def point_google_at(monkeypatch: pytest.MonkeyPatch, base: str) -> None:
     monkeypatch.setattr(service_account.Credentials, "from_service_account_info", classmethod(credentials))
     monkeypatch.setattr(google_client, "build", build)
     monkeypatch.setattr(google_client, "install_send_safe_http", install)
+
+
+async def bounded(name: str, work: Awaitable[Any], seconds: float = PHASE_S) -> Any:  # noqa: ANN401
+    """``work``, or an AssertionError naming ``name`` and the stack of every task still waiting after ``seconds``."""
+    task = asyncio.ensure_future(work)
+    done, _ = await asyncio.wait({task}, timeout=seconds)
+    if task in done:
+        return task.result()
+    out = io.StringIO()
+    for t in asyncio.all_tasks():
+        if t is not asyncio.current_task():
+            print(f"--- {t.get_name()}", file=out)
+            t.print_stack(limit=12, file=out)
+    task.cancel()
+    with contextlib.suppress(BaseException):
+        await task
+    raise AssertionError(f"{name} did not end in {seconds:.0f} s; waiting tasks:\n{out.getvalue()[-6000:]}")
 
 
 class Router:
@@ -328,7 +350,7 @@ class Org:
         await self.p.delete_sync_points_by_connector_id(connector_id=app_id)
         processor, seen = _begin_full_sync_run(connector, app_id)
         try:
-            await connector.run_sync()
+            await bounded("sync", connector.run_sync())
             await _unlink_what_full_sync_missed(connector, app_id, self.p, self.logger, seen)
         finally:
             with contextlib.suppress(Exception):
@@ -351,9 +373,12 @@ class Org:
                 continue
             record = await self.processor.get_record_by_external_id(connector.connector_id, doc["externalRecordId"])
             assert record is not None, doc["externalRecordId"]
-            with streaming_for_indexing():
-                response = await connector.stream_record(record)
-                chunks = [c async for c in response.body_iterator]
+            async def read(record: Any = record) -> list[Any]:  # noqa: ANN401
+                with streaming_for_indexing():
+                    response = await connector.stream_record(record)
+                    return [c async for c in response.body_iterator]
+
+            chunks = await bounded(f"stream {doc['externalRecordId']}", read(), 120)
             text = b"".join(c if isinstance(c, bytes) else str(c).encode() for c in chunks).decode(errors="replace")
             vrid = doc.get("virtualRecordId") or f"vr-{doc['id']}"
             await self.p.update_node(doc["id"], CollectionNames.RECORDS.value,
