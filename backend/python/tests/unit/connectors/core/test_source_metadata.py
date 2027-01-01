@@ -7,6 +7,7 @@ SMD-1..SMD-8.
 
 from __future__ import annotations
 
+import copy
 import json
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
@@ -197,14 +198,15 @@ async def test_smd9_the_copy_a_run_keeps_holds_what_a_reader_is_shown(
 
         def shown_fields(self, fields: dict, org_id: str | None) -> dict:
             assert org_id == "o1"
+            fields["hidden"].clear()  # a reader may change what it is given, nested values included
             return {name: value for name, value in fields.items() if name != "hidden"}
 
     monkeypatch.setattr("app.connectors.core.base.source_metadata.source_metadata", Hides)
     stored = {
         "_key": "r1", "orgId": "o1", "recordName": "One", "recordType": "FILE", "connectorName": "DRIVE", "connectorId": "c1",
-        "indexingStatus": "COMPLETED", "virtualRecordId": "v1", EDITION_FIELDS_KEY: json.dumps(_HELD) if as_text else dict(_HELD),
+        "indexingStatus": "COMPLETED", "virtualRecordId": "v1", EDITION_FIELDS_KEY: json.dumps(_HELD) if as_text else copy.deepcopy(_HELD),
     }
-    before = dict(stored)
+    before = copy.deepcopy(stored)
     graph = AsyncMock()
     graph.get_records_by_record_ids.return_value = [stored]
     graph.get_document.return_value = {"_key": "c1", "type": "Google Drive"}
