@@ -352,12 +352,11 @@ async def test_a_replace_says_which_person_it_saved_the_record_without(world: Wo
     assert {a[0] for a in await w.authors(rid)} == {w.id("ann")}
 
 
+@pytest.mark.parametrize("world", ["postgres"], indirect=True)    # a PostgreSQL plan; chosen at collection, as CI fails a skip
 async def test_each_page_of_chat_records_is_read_by_primary_key_on_postgresql(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """The page reads of chat records by id take the primary key, never a partial index of the records led by the org alone
     (``nodes_record_*``), which on the statistics of a first sync reads every record of the org for each page."""
     w = world
-    if w.store != "postgres":
-        pytest.skip("a PostgreSQL plan")
     from app.core.db import uow
     from app.services.graph_db.postgres import record_query as pg
 
