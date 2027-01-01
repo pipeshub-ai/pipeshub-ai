@@ -22,6 +22,7 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -37,6 +38,7 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.sources.github import issue_labels
+from app.connectors.sources.github.label_attributes import LabelAttributes
 from app.core.org_context import OrgContext, bind
 from app.models import entities
 from app.models.entities import (
@@ -64,7 +66,9 @@ from tests.integration.real_graph import (
     connect_neo4j,
     connect_postgres,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
+from tests.unit.connectors.sources.test_github_teams.conftest import ok_response
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -222,7 +226,16 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 @pytest.fixture
 async def ask(world: World, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
     """``find_records`` as Ann, over the real graph, with every GitHub key ``indexed`` (a finished label pass)."""
-    w = world
+    run = _asker(world, monkeypatch)
+    # What a process loads once, on its first question of a kind, is not part of any answer compared below.
+    for warm in USES:
+        await run(**_use(warm, world.key(104)))
+    return run
+
+
+def _asker(w: World, monkeypatch: pytest.MonkeyPatch, config: Any = None) -> Any:  # noqa: ANN401
+    """``find_records`` as Ann. With ``config``, the catalog and its coverage are the ones stored there, read as every
+    question reads them (``record_attributes.load_catalog``); without, every seeded key is ``indexed``."""
     context = EntityAccessContext(org_id=w.org, user_key=f"{w.org}-ann", app_level_app_ids=frozenset(),
                                   record_level_app_ids=frozenset({w.app}), record_group_ids=frozenset(),
                                   app_names={w.app: "GitHub"})
@@ -234,7 +247,8 @@ async def ask(world: World, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: AN
     async def catalog(_state: object, asker: EntityAccessContext) -> ra.Catalog:
         return ra.Catalog(attr.visible(every, asker.app_ids), every, coverage)
 
-    monkeypatch.setattr(op, "load_catalog", catalog)
+    if config is None:
+        monkeypatch.setattr(op, "load_catalog", catalog)
     monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=context))
     monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
     monkeypatch.setattr(op, "remember_record_ids", MagicMock())
@@ -245,14 +259,13 @@ async def ask(world: World, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: AN
     state["user_id"] = f"{w.org}-ann"
     state["current_time"] = "2025-12-20T10:00:00+00:00"
     state["timezone"] = "UTC"
+    if config is not None:
+        state["config_service"] = config
 
     async def run(**args: Any) -> tuple[bool, str]:  # noqa: ANN401
         with use_clock(NOW), bind(OrgContext(w.org, f"{w.org}-ann", "user", "jwt", "it")):
             return await op.execute_find_records(state, **args)
 
-    # What a process loads once, on its first question of a kind, is not part of any answer compared below.
-    for warm in USES:
-        await run(**_use(warm, w.key(104)))
     return run
 
 
@@ -401,3 +414,46 @@ async def test_issues_of_another_repository_are_outside_a_repository_s_label_key
     ok, text = await ask(group_by={"field": key})
     # They are grouped as outside the key, never as holding no label.
     assert ok and f"- ({key} does not apply): 4 (exact)" in text and f"(no {key})" not in text, text
+
+
+async def test_a_label_pass_and_a_sweep_from_the_first_issue_make_a_total_exact(
+        world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The connector's own path, end to end: the label pass saves the catalog (``LabelAttributes.load``), each issue is
+    given its values and its claims are written after the upsert, a sweep from the first issue completes, and coverage
+    is recorded. The question then reads that catalog and coverage as every question does. Before coverage is recorded
+    the key is not ``indexed``, and the same question is no total."""
+    w = world
+    config = InMemoryConfigService()
+    c = MagicMock()
+    c.connector_id, c.connector_name, c.config_service, c.logger = w.app, Connectors.GITHUB, config, logger
+    c.repo_scope = SimpleNamespace(hides_by_grants=False)  # as the personal connector sets it
+    c.repos = SimpleNamespace(git=None)
+    c.data_entities_processor.org_id = w.org
+    c.data_entities_processor.data_store_provider = GraphDataStore(logger, w.graph)
+    c.record_sync_point = SimpleNamespace(read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock())
+
+    async def ds_call(_method: object, repo_id: int, **kwargs: Any) -> Any:  # noqa: ANN401
+        page = _labels(repo_id, [i for i, _ in REPOS[repo_id][2]]) if kwargs["page"] == 1 else []
+        return ok_response(page)
+
+    c.runtime.ds_call = ds_call
+    repo = SimpleNamespace(id=101, full_name="acme/web", has_issues=True)
+    labels = LabelAttributes(c)
+    await labels.load([repo], complete=True)
+    assert labels.found is not None and labels.found.fetched
+    key = next(iter(labels.found.fetched.values())).key
+    tickets = []
+    for name in ("a", "b", "c"):
+        ticket = _ticket(w, name)
+        labels.set_values(repo, {"labels": _labels(101, ISSUES[name][1])}, ticket)
+        tickets.append(ticket)
+    assert await labels.write_claims(tickets)
+    run = _asker(w, monkeypatch, config)
+
+    ok, text = await run(where=[{"field": key, "in": ["bug"]}], limit=0)
+    assert ok and "(exact)" not in text.splitlines()[0], text
+
+    await labels.sweep_done(repo, {}, from_first=True, claims_written=True)
+    await labels.record_coverage()
+    ok, text = await run(where=[{"field": key, "in": ["bug"]}], limit=0)
+    assert ok and text.splitlines()[0] == "Total: 2 matching records you can open (exact)", text
