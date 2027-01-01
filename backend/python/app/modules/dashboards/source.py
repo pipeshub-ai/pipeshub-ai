@@ -205,7 +205,7 @@ class _Noting:
         outcome = await self.inner.run(viewer, run, deadline)
         if outcome.result is not None:
             counted = outcome.result.matched_ids
-            (self.read.told if len(counted) >= outcome.result.total else self.read.untold).update(run.tiles)
+            (self.read.told if counted and len(counted) >= outcome.result.total else self.read.untold).update(run.tiles)
             if counted:
                 self.read.ids |= counted
                 self.read.one_of[run.query] = min(counted)

@@ -522,7 +522,7 @@ def _entry(group: list[dict[str, Any]], mine: set[tuple[str, str]]) -> dict[str,
     ordered = sorted(group, key=lambda u: (u["collection"] != _USERS, str(u["id"])))
     pick = next((u for u in ordered if (u["collection"], u["id"]) in mine), ordered[0])
     name = next((full for u in ordered if (full := (u.get("fullName") or "").strip())
-                 and (u["collection"] == _USERS or not is_address(full))), "")
+                 and (u["collection"] == _USERS or not is_address(full, u.get("email")))), "")
     if not name and _members(ordered):
         # A member's email is the org's own directory; a non-member is never given one.
         name = next((u["email"] for u in _members(ordered) if u.get("email")), "")

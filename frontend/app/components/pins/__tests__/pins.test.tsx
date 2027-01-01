@@ -407,6 +407,25 @@ describe("a file's menu", () => {
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     expect((await open()).some((text) => text?.endsWith('Pin')), 'there the next time').toBe(true);
   });
+
+  it('nor when they turn out to be off: the entry stays, and can’t be pressed', async () => {
+    usePinsStore.setState({ items: [] });
+    menu();
+    const before = await open();
+    const entry = () => screen.getByRole('menuitem', { name: /Pin$/ });
+    expect(entry().getAttribute('aria-disabled')).not.toBe('true');
+    act(() => flag(false));
+    expect(entries()).toEqual(before);
+    expect(entry().getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(entry());
+    await settle();
+    expect(api.put).not.toHaveBeenCalled();
+    act(() => flag(true));
+    expect(entry().getAttribute('aria-disabled'), 'on again while the menu is open').not.toBe('true');
+    act(() => flag(false));
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    expect((await open()).join(), 'gone the next time').not.toContain('Pin');
+  });
 });
 
 describe('the end of a session', () => {

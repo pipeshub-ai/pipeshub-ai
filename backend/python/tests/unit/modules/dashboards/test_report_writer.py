@@ -150,8 +150,8 @@ async def test_one_such_number_among_others_is_the_only_cause(monkeypatch: pytes
 
 
 @pytest.mark.parametrize(("runs", "known"), [
-    ([(2, "ab")], True), ([(2, "a")], False), ([(2, "")], False), ([(0, "")], True),
-    ([(2, "ab"), (2, "ab")], True), ([(2, "ab"), (2, "b")], False), ([(2, "b"), (2, "ab")], False), ([(2, "ab"), (2, "")], False),
+    ([(2, "ab")], True), ([(2, "a")], False), ([(2, "")], False), ([(0, "")], False),
+    ([(2, "ab"), (2, "ab")], True), ([(2, "ab"), (2, "b")], False), ([(2, "b"), (2, "ab")], False), ([(2, "ab"), (2, "")], False), ([(2, "ab"), (0, "")], False),
     ([(2, ""), (2, "ab")], False),
 ])
 async def test_a_tile_is_known_only_if_every_run_of_it_named_all_it_counted(runs: list[tuple[int, str]], *, known: bool) -> None:

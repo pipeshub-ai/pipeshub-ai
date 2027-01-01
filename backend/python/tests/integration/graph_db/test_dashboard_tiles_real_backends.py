@@ -48,6 +48,7 @@ from app.modules.dashboards.contract import Definition, read_stored
 from app.modules.dashboards.describe import NamesUnread
 from app.modules.dashboards.evaluator import Asked, answer, answer_description
 from app.modules.dashboards.limits import Limits
+from app.modules.dashboards.source import RecordsSource
 from app.modules.dashboards.viewer import Viewer
 from app.modules.demo_data import access as demo
 from app.modules.demo_data.chat import EXCLUDED_APP_IDS_STATE_KEY
@@ -457,10 +458,41 @@ async def test_names_are_those_the_person_may_see(store: IGraphDBProvider) -> No
                      "hidden": nothing, "nothing": nothing}
 
 
-async def test_an_address_sent_as_a_name_is_shown_nowhere(store: IGraphDBProvider) -> None:
-    """Of two people outside the organisation, one with the address in both fields and one with it as the name alone."""
-    one, other = ({"role": w.ASSIGNEE, "collection": C.PEOPLE.value, "id": i, "name": f"{i}@customer.example", "email": email}
-                  for i, email in (("p-one", "p-one@customer.example"), ("p-other", None)))
+@pytest.fixture
+def names_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tile is sent without its sentence when its number is there before the names are, which depends on the store and on how
+    busy it is. Here a run begins once the names of its request are read."""
+    with_people, run, begun = evaluator.with_people, RecordsSource.run, list[asyncio.Event]()
+
+    def naming(*asked: Any, **how: Any) -> Any:  # noqa: ANN401
+        begun.append(read := asyncio.Event())
+
+        async def named() -> Any:  # noqa: ANN401
+            try:
+                return await with_people(*asked, **how)
+            finally:
+                read.set()
+        return named()
+
+    async def later(*asked: Any) -> Any:  # noqa: ANN401
+        for read in begun:
+            await read.wait()
+        return await run(*asked)
+
+    monkeypatch.setattr(evaluator, "with_people", naming)
+    monkeypatch.setattr(RecordsSource, "run", later)
+
+
+@pytest.mark.usefixtures("names_first")
+@pytest.mark.parametrize(("spelled", "known"), [
+    ("{}@customer.example", ("p-one",)), ("{} @\u200acustomer. example", ("p-one",)), ("{}\uff20customer\u3002example", ("p-one",)),
+    ("{}@customer", ("p-one",)), ("{} at customer.example", ("p-one", "p-other")),
+], ids=["as it is", "with spaces", "in other signs", "without a dot", "in words"])
+async def test_an_address_sent_as_a_name_is_shown_nowhere(store: IGraphDBProvider, spelled: str, known: tuple[str, ...]) -> None:
+    """Of two people outside the organisation, one with the address in both fields and one with it as the name alone. In words it is
+    one only for whoever's own it is."""
+    one, other = ({"role": w.ASSIGNEE, "collection": C.PEOPLE.value, "id": i, "name": spelled.format(i),
+                   "email": f"{i}@customer.example" if i in known else None} for i in ("p-one", "p-other"))
     records = [*tickets("one", 2, people=[one]), *tickets("other", 1, people=[other])]
     bar = {"type": "bar", "title": "b", "width": "half", "query": "all", "group_by": {"person_role": "assignee"}}
     async with written(store, records) as world:
@@ -472,7 +504,8 @@ async def test_an_address_sent_as_a_name_is_shown_nowhere(store: IGraphDBProvide
             answer_description(definition, lambda: world.viewer(t.Request(w.RESTRICTED)), Limits(served.Leases()), started=clock.monotonic(), **more),
             *(answer(Asked(definition, (ref,)), lambda: world.viewer(t.Request(w.RESTRICTED)), Limits(served.Leases()),
                      started=clock.monotonic(), **more) for ref in ("t1", "t2")))]
-    assert "@" not in json.dumps(bodies)
+    told = json.dumps(bodies, ensure_ascii=False)
+    assert "customer" not in told and "@" not in told
     described, number, bars = bodies
     assert {n["id"]: n["name"] for n in described["names"]} == {"p-one": "", "p-other": ""}
     for tile in (described["tiles"][0], number["tiles"][0]):
@@ -481,6 +514,27 @@ async def test_an_address_sent_as_a_name_is_shown_nowhere(store: IGraphDBProvide
     shown = [(g["label"], g["count"]) for g in bars["tiles"][0]["groups"]]
     assert [count for _, count in shown] == [2, 1] and len({label for label, _ in shown}) == 2
     assert all(label.startswith("unnamed (not a member") for label, _ in shown)
+
+
+@pytest.mark.usefixtures("names_first")
+async def test_a_members_address_is_no_name_where_emails_are_hidden(store: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A member whose stored name is their address, as an account made by an invitation has it."""
+    monkeypatch.setenv("HIDE_EMAIL", "true")
+    person_on = w.person_on
+    monkeypatch.setattr(w, "person_on", lambda role, who: {**person_on(role, who), "name": w.EMAILS[who]})
+    bar = {"type": "bar", "title": "b", "width": "half", "query": "q", "group_by": {"person_role": "assignee"}}
+    async with written(store, tickets("one", 2, people=[w.person_on(w.ASSIGNEE, w.COLLEAGUE)])) as world:
+        definition = world.asked(served.definition(
+            [{"type": "number", "title": "a", "width": "half", "query": "q"}, bar], {"q": ({"person": {"role": "assignee", "ids": [w.COLLEAGUE]}},)}))
+        more = {"org_id": world.org, "user_id": world.id(w.RESTRICTED)}
+        bodies = [(await answer(Asked(definition, (ref,)), lambda: world.viewer(t.Request(w.RESTRICTED)), Limits(served.Leases()),
+                                started=clock.monotonic(), **more)).body for ref in ("t1", "t2")]
+    told = json.dumps(bodies, ensure_ascii=False)
+    assert "@" not in told
+    number, bars = bodies
+    assert number["tiles"][0]["value"] == 2
+    assert "".join(word["text"] for word in number["tiles"][0]["sentence"]).endswith("assignee is a person")
+    assert [(g["label"], g["count"]) for g in bars["tiles"][0]["groups"]] == [("unnamed", 2)]
 
 
 async def test_a_chat_is_offered_the_tools_and_counts_with_them(store: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch) -> None:

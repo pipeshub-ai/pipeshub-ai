@@ -122,6 +122,6 @@ test('made from tickets the other cannot open: not shared with them, and nothing
   for (const asked of [`/artifacts/${id}/report`, '/artifacts?']) {
     await expect.poll(async () => (await answers.all()).some((a) => a.url.includes(asked)), { message: `${asked} was answered`, ...COUNTED }).toBe(true);
   }
-  for (const { url, body } of await answers.all()) for (const word of [closed, ...seed.expected.admin.myTitles]) expect(body, url).not.toContain(word);
+  for (const { url, text } of await answers.all()) for (const word of [closed, ...seed.expected.admin.myTitles]) expect(text, url).not.toContain(word);
   await others.dispose();
 });

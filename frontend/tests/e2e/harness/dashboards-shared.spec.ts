@@ -72,7 +72,7 @@ test('the owner reads what the other will read, then shares it', async ({ page }
 test('the reader sees their own numbers and no word only the owner can open, in the dashboard and in their copy of it', async ({ page }) => {
   const answers = answersOf(page);
   const nothingOfTheOwners = async () => {
-    for (const { url, body } of await answers.all()) for (const word of ownersWords) expect(body, url).not.toContain(word);
+    for (const { url, text } of await answers.all()) for (const word of ownersWords) expect(text, url).not.toContain(word);
   };
   const api = await signedIn(page, ADMIN);
   await page.goto('/dashboards/');

@@ -1,12 +1,15 @@
 /**
- * What a journey looks through to say that somebody was told nothing: every answer of the API, every event stream, also one that
- * is still open, and every frame of the live-update socket.
+ * What a journey looks through to say that somebody was told nothing: every answer of the API or of another address that the page
+ * asked, every event stream, also one that is still open, and every frame of the live-update socket.
  */
 import type { CDPSession, Page, Request } from '@playwright/test';
 
 export interface Answer {
   url: string;
+  /** As it came. */
   body: string;
+  /** To look for a word in: `body`, and after it each text that is in it as a reader sees it, put together where it came in pieces. */
+  text: string;
 }
 
 export interface Answers {
@@ -25,6 +28,8 @@ const FOLLOWED_MS = 2_000;
 const REDIRECTS = [301, 302, 303, 307, 308];
 const SOCKET = '/socket.io/';
 const EVENTS = 'text/event-stream';
+/** What the page is built of, the same for everybody. */
+const BUILT = /\/_next\/|[?&]_rsc=/;
 
 /** An event stream, as the browser's own protocol gives it: Playwright has the body of one that has ended, and only that. */
 interface Stream {
@@ -34,7 +39,7 @@ interface Stream {
 }
 
 /**
- * The answers of the API from now on: call it before the page is opened, as a socket or a stream that is open by then is not seen.
+ * The answers to the page from now on: call it before the page is opened, as a socket or a stream that is open by then is not seen.
  * One that is not looked at could hold the very word a journey says is in none, so none is left out silently but a redirect, and an
  * answer the page broke off and so never had.
  */
@@ -62,7 +67,7 @@ export function answersOf(page: Page, withinMs = WITHIN_MS): Answers {
     if (response.status() === 304) throw new Error('the page was told to take what it has');
     if ((response.headers()['content-type'] ?? '').startsWith(EVENTS)) return followed(request.url());
     try {
-      whole.push({ url: request.url(), body: await response.text() });
+      whole.push(answer(request.url(), await response.text()));
     } catch (error) {
       if (!request.failure()) throw error;
     }
@@ -79,7 +84,7 @@ export function answersOf(page: Page, withinMs = WITHIN_MS): Answers {
   }
 
   page.on('request', (request) => {
-    if (request.url().includes('/api/')) track(request, request.url(), read(request));
+    if (isAsked(request)) track(request, request.url(), read(request));
   });
   page.on('response', (response) => void begun.add(response.request()));
   // Where no WebSocket can be had the socket asks again and again, and each of those waits until there is something to say.
@@ -96,7 +101,7 @@ export function answersOf(page: Page, withinMs = WITHIN_MS): Answers {
     const browser = await page.context().newCDPSession(page);
     const live = new Map<string, Stream>();
     browser.on('Network.responseReceived', ({ requestId, response }) => {
-      if (response.mimeType !== EVENTS || !response.url.includes('/api/')) return;
+      if (response.mimeType !== EVENTS) return;
       const stream: Stream = { url: response.url, first: Buffer.alloc(0), later: [] };
       live.set(requestId, stream);
       streams.push(stream);
@@ -113,6 +118,9 @@ export function answersOf(page: Page, withinMs = WITHIN_MS): Answers {
     await browser.send('Network.enable');
     await browser.send('Page.enable');
   }
+  // It could answer the page itself, and nothing here would see it. There is none.
+  for (const worker of page.context().serviceWorkers()) unread.push(`${worker.url()}: a service worker`);
+  page.context().on('serviceworker', (worker) => void unread.push(`${worker.url()}: a service worker`));
   const watching = watchStreams();
   // Said by `all`, or by the next page that is opened.
   watching.catch(() => undefined);
@@ -151,11 +159,18 @@ export function answersOf(page: Page, withinMs = WITHIN_MS): Answers {
       if (unread.length > 0) throw new Error(`answers that could not be read: ${unread.join('; ')}`);
       return [
         ...whole,
-        ...streams.map(({ url, first, later }) => ({ url, body: withWords(Buffer.concat([first, ...later]).toString()) })),
-        ...sockets.map(({ url, frames }) => ({ url, body: withWords(frames.join('\n')) })),
+        ...streams.map(({ url, first, later }) => answer(url, Buffer.concat([first, ...later]).toString())),
+        ...sockets.map(({ url, frames }) => answer(url, frames.join('\n'))),
       ];
     },
   };
+}
+
+/** What the page's code asked for, and whatever the API sent, an image too. The socket's own are told apart by their answers. */
+function isAsked(request: Request): boolean {
+  const url = request.url();
+  if (url.includes(SOCKET)) return false;
+  return url.includes('/api/') || (['fetch', 'xhr', 'eventsource'].includes(request.resourceType()) && !BUILT.test(url));
 }
 
 /** A stream and a poll of the socket are followed from their answer on, and by that. */
@@ -173,28 +188,49 @@ async function begin(browser: CDPSession, requestId: string): Promise<Buffer> {
   }
 }
 
+const answer = (url: string, body: string): Answer => ({ url, body, text: [body, ...textsOf(body)].join('\n') });
+
 /**
- * Lines of events, and after them their texts put together: a chat says a word in pieces, one in each event. The pieces of one text
- * are in events of one name, at one place in them.
+ * The texts in an answer. One that is JSON may be written with signs for its letters. In lines of events a chat says a word in
+ * pieces, one in each event: the pieces of one text are in events of one name, at one place in them.
  */
-function withWords(lines: string): string {
+function textsOf(body: string): string[] {
+  const whole = parsed(body);
+  if (whole !== undefined) return strings(whole);
   const texts = new Map<string, string>();
+  const names = new Set<string>();
   const gather = (value: unknown, place: string): void => {
     if (typeof value === 'string') texts.set(place, (texts.get(place) ?? '') + value);
-    else if (value && typeof value === 'object') for (const [key, inner] of Object.entries(value)) gather(inner, `${place}.${key}`);
+    else if (value && typeof value === 'object') {
+      for (const [key, inner] of Object.entries(value)) {
+        names.add(key);
+        gather(inner, `${place}.${key}`);
+      }
+    }
   };
   let event = '';
-  for (const line of lines.split(/\r?\n/)) {
+  for (const line of body.split(/\r?\n/)) {
     if (line.startsWith('event:')) event = line;
     // `data: {…}` of a stream, and `42["name",{…}]` of the socket.
-    const json = /^(?:data: ?|\d+(?:\/[^,]*,)?\d*)([[{].*)$/.exec(line)?.[1];
-    if (!json) continue;
-    try {
-      const said: unknown = JSON.parse(json);
-      gather(said, Array.isArray(said) ? String(said[0]) : event);
-    } catch {
-      // Not an event of ours: the line itself is there as it came.
-    }
+    const said = /^data: ?(.*)$/.exec(line)?.[1] ?? /^\d+(?:\/[^,]*,)?\d*([[{].*)$/.exec(line)?.[1];
+    if (said === undefined) continue;
+    const value = parsed(said);
+    // A piece may be a text as it is, and a number or a bracket is one too.
+    gather(typeof value === 'string' || (value && typeof value === 'object') ? value : said, Array.isArray(value) ? String(value[0]) : event);
   }
-  return [lines, ...texts.values()].join('\n');
+  return [...names, ...texts.values()];
+}
+
+/** Every text and every name of a field in `value`. */
+function strings(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  return value && typeof value === 'object' ? Object.entries(value).flatMap(([key, inner]) => [key, ...strings(inner)]) : [];
+}
+
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
 }

@@ -15,10 +15,13 @@ email has no access rule a label could check: a member is named with their email
 
 from __future__ import annotations
 
+import html
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote
 
 from app.config.constants.arangodb import CollectionNames
 from app.utils.hide_email import emails_hidden
@@ -80,14 +83,60 @@ class Viewer:
         return cls(shows_member_email=not emails_hidden())
 
 
-_ADDRESS = re.compile(r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+")
-# Control characters, line ends and marks of direction: nobody sees them, so an address cut by one still reads as one.
-_UNSEEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]")
+# What nobody sees, beside controls, marks and spaces (``_seen``): fillers and a blank pattern that count as letters or symbols.
+_BLANK = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+_WRITTEN_AT = re.compile(r"[(\[{]\s*at\s*[)\]}]", re.IGNORECASE)
+_WRITTEN_DOT = re.compile(r"[(\[{]\s*dot\s*[)\]}]", re.IGNORECASE)
+# Before an @ these begin something new, as a handle: "Zoe (@zoe)", "Support @Acme".
+_BEGINS = frozenset(" ([{<|/,;:\"'")
+_WORDS = re.compile(r"\w+")
 
 
-def is_address(name: str) -> bool:
-    """Whether a stored name is, or carries, an e-mail address: no name to list or label a non-member by."""
-    return bool(_ADDRESS.search(_UNSEEN.sub("", name)))
+def _seen(char: str) -> bool:
+    return char == " " or not (unicodedata.category(char)[0] in "CMZ" or char in _BLANK)
+
+
+def _as_read(text: str) -> str:
+    """``text`` with every spelling of an address made one: nothing unseen or combining, look-alikes of a letter, an @ or a dot
+    as the plain one, and what is written as code or as "(at)" as what it stands for. To judge by, never to show."""
+    plain = html.unescape(unquote(text))
+    plain = unicodedata.normalize("NFKC", "".join(filter(_seen, plain))).replace("\u3002", ".")
+    return _WRITTEN_DOT.sub(".", _WRITTEN_AT.sub("@", plain)).casefold()
+
+
+def _words(text: str) -> list[str]:
+    return [word for word in _WORDS.findall(text) if word not in ("at", "dot")]
+
+
+def _spells(name: str, email: str) -> bool:
+    """Whether ``name`` holds ``email``, both as read: as it stands but for spaces, or its words in their order, as in
+    "zoe at corp.example". The words of an address without a dot are those of a name: "Zoe Corp"."""
+    local, _, domain = email.strip().rpartition("@")
+    if not _words(local) or not _words(domain):
+        return False
+    if email.replace(" ", "") in name.replace(" ", ""):
+        return True
+    return "." in domain and f" {' '.join(_words(email))} " in f" {' '.join(_words(name))} "
+
+
+def is_address(name: str, email: str | None = None) -> bool:
+    """Whether a stored name is, or carries, an e-mail address: no name to list or label a non-member by. ``email``, where it is
+    known, is the person's own, which is found however it is spelled. In doubt it is one. On purpose:
+
+    - ``zoe@corp`` is one: account names of a directory read so. So is a name somebody writes with an @ inside, as "M@tt".
+    - "Dana @ Acme", "Support @Acme" and "Zoe (@zoe)" are names: a space or a bracket before the @, and no dot inside what
+      follows. With one, as in "Dana @ Acme.io", it is an address with a space in it.
+    - "Zoe at Corp" is a name, and so is "zoe at corp.example" unless that is their own ``email``: people are called so."""
+    read = _as_read(name)
+    if email and _spells(read, _as_read(email)):
+        return True
+    parts = read.split("@")
+    for before, after in zip(parts, parts[1:], strict=False):
+        if not (any(map(str.isalnum, before)) and any(map(str.isalnum, after))):
+            continue
+        if before[-1] not in _BEGINS or any(map(str.isalnum, after.partition(".")[2])):
+            return True
+    return False
 
 
 def _cut(name: str) -> str:
@@ -95,12 +144,13 @@ def _cut(name: str) -> str:
 
 
 def _named(person: Person, viewer: Viewer) -> tuple[str, str]:
-    """Their name and their email as ``viewer`` may see them, each empty when there is none to show. A non-member has no
-    email, and no name either when the one a source sent is an address."""
+    """Their name and their email as ``viewer`` may see them, each empty when there is none to show. Whoever's email is not
+    shown, a non-member or a member while the install hides emails, has no name either when the one that is stored is an address."""
+    shown = person.member and viewer.shows_member_email
     name = person.name.strip()
-    if not person.member and is_address(name):
+    if not shown and is_address(name, person.email):
         name = ""
-    return name, person.email if person.member and viewer.shows_member_email else ""
+    return name, person.email if shown else ""
 
 
 def name_of(person: Person, viewer: Viewer) -> str:

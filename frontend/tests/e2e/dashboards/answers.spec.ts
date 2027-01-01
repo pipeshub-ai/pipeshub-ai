@@ -19,6 +19,8 @@ const asked: { url: string; known: string | undefined }[] = [];
 const PAGES: Record<string, string> = {
   '/first': `fetch('/api/first').then((r) => r.text())`,
   '/same-document': `fetch('/api/held').then((r) => r.text()).then((text) => document.body.append(text)); setTimeout(() => history.pushState({}, '', '/elsewhere'), 50)`,
+  '/elsewhere-asked': `fetch('/store/kept.json').then((r) => r.json()).then((said) => document.body.append(said.told)); fetch('/_next/static/build.js')`,
+  '/worker': `navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(() => document.body.append('there'))`,
   '/leaving': `addEventListener('beforeunload', () => void fetch('/api/never'))`,
   '/second': `fetch('/api/second').then((r) => r.text())`,
   '/kept': `fetch('/api/kept').then((r) => r.json()).then((said) => document.body.append(said.told))`,
@@ -35,6 +37,14 @@ const PAGES: Record<string, string> = {
 
 function serve(request: IncomingMessage, response: ServerResponse): void {
   const url = request.url!;
+  if (url === '/store/kept.json') {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    return void response.end('{"told":"Ren\\u00e9e \\/ Zo\\u00eb"}');
+  }
+  if (url.endsWith('.js')) {
+    response.writeHead(200, { 'content-type': 'text/javascript' });
+    return void response.end('// nothing');
+  }
   if (!url.startsWith('/api/')) {
     response.writeHead(200, { 'content-type': 'text/html' });
     return void response.end(`<h1>here</h1><script>${PAGES[url] ?? ''}</script>`);
@@ -132,7 +142,7 @@ test('one the page kept by itself is named as not read', async ({ page }) => {
 
 test('a stream that is still open is looked at, a word in pieces too, and stays when its page is left', async ({ page }) => {
   const answers = answersOf(page);
-  const said = async () => (await answers.all()).map((a) => a.body.includes('Quasar relaunch'));
+  const said = async () => (await answers.all()).map((a) => a.text.includes('Quasar relaunch'));
   await page.goto(`${origin}/stream`);
   await expect(page.getByText('relaunch')).toBeVisible();
   expect(await said()).toEqual([true]);
@@ -144,7 +154,21 @@ test('a stream the page broke off is looked at: it had what came before', async 
   const answers = answersOf(page);
   await page.goto(`${origin}/broken-off`);
   await expect(page.getByText('stopped')).toBeVisible();
-  expect((await answers.all()).map((a) => a.body.includes('Quasar relaunch'))).toEqual([true]);
+  expect((await answers.all()).map((a) => a.text.includes('Quasar relaunch'))).toEqual([true]);
+});
+
+test('what the page asked another address than the API is looked at, a word in signs for its letters too', async ({ page }) => {
+  const answers = answersOf(page);
+  await page.goto(`${origin}/elsewhere-asked`);
+  await expect(page.getByText('Renée / Zoë')).toBeVisible();
+  expect((await answers.all()).map((a) => [a.url, a.text.includes('Renée / Zoë')])).toEqual([[`${origin}/store/kept.json`, true]]);
+});
+
+test('a service worker, which could answer unseen, is named', async ({ page }) => {
+  const answers = answersOf(page);
+  await page.goto(`${origin}/worker`);
+  await expect(page.getByText('there')).toBeVisible();
+  await expect(answers.all()).rejects.toThrow(`${origin}/sw.js: a service worker`);
 });
 
 test('what the live-update socket was told is looked at', async ({ page }) => {
@@ -154,5 +178,5 @@ test('what the live-update socket was told is looked at', async ({ page }) => {
     const socket = new WebSocket(url);
     socket.onmessage = ({ data }) => { if (data === 'heard') done(); };
   }), `${origin.replace('http', 'ws')}/socket.io/?transport=websocket`);
-  expect((await answers.all()).map((a) => a.body.includes('Kept for one'))).toEqual([true]);
+  expect((await answers.all()).map((a) => a.text.includes('Kept for one'))).toEqual([true]);
 });

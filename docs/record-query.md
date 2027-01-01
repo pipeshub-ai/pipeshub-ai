@@ -460,7 +460,8 @@ place a person becomes text: `Person.label`, `group_by` person groups
 `people` argument's replies (`people_args`) all call it. The sentences and
 stored reports of dashboards take the name alone, by the same rule
 (`person_identity.name_of`): nothing for a non-member whose name is an address,
-who then reads "a person". A member is their
+or for a member with such a name while emails are hidden; they then read
+"a person". A member is their
 name, with their email only while the install shows emails (`HIDE_EMAIL` is
 not exactly `true`, read by `app/utils/hide_email.py` as Node reads it). A
 non-member is their name and "not a member", never an email, whatever their
@@ -482,7 +483,10 @@ emails hidden it matches and prints names only
 
 A person who is not a member and has no name is not listed in entity search or in
 people filters. No name means a node with no name, or with a name that carries an
-e-mail address: it gets no entity point (a point stored before is left out when
+e-mail address (`person_identity.is_address`, which also knows one by its other
+spellings: spaces and unseen characters in it, look-alikes of the @ and the dot,
+`%40`, "(at)", no dot at all; "Dana @ Acme" and "Zoe at Corp" are names): it
+gets no entity point (a point stored before is left out when
 read), is not shown as a result's author or last modifier, and the assistant's
 people lookups label it "unnamed (not a member)".
 

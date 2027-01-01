@@ -23,6 +23,13 @@ SENT: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
     "in both fields": ({"name": f"Ada@{DOMAIN}", "email": f"ada@{DOMAIN}"}, {"name": f"bob@{DOMAIN}", "email": f"bob@{DOMAIN}"}),
     "as the name alone": ({"name": f"ada@{DOMAIN}", "email": None}, {"name": f"bob@{DOMAIN}", "email": ""}),
     "beside a name": ({"name": f"Ada <ada@{DOMAIN}>", "email": None}, {"name": f" bob@{DOMAIN} (Bob)", "email": None}),
+    **{how: ({"name": spelled.format("ada"), "email": None}, {"name": spelled.format("bob"), "email": None}) for how, spelled in {
+        "with a thin space": "{}@\u200acustomer.example", "with a space that does not break": "{}@\u00a0customer.example",
+        "with spaces": "{} @ customer.example", "with a space after the dot": "{}@customer. example", "without a dot": "{}@customer",
+        "with another @": "{}\uff20customer.example", "with a small @": "{}\ufe6bcustomer.example", "with another dot": "{}@customer\u3002example",
+        "with a wide dot": "{}@customer\uff0eexample", "with brackets inside": "{}@<customer.example>", "as code": "{}%40customer.example",
+    }.items()},
+    "in words": ({"name": f"ada at {DOMAIN}", "email": f"ada@{DOMAIN}"}, {"name": f"Bob, {DOMAIN}", "email": f"bob@{DOMAIN}"}),
     "with what nobody sees in it": ({"name": f"ada@\n{DOMAIN}", "email": None}, {"name": f"bob\u202e@\u2028{DOMAIN}", "email": None}),
 }
 ONE, OTHER = "p-one", "p-other"
@@ -57,9 +64,9 @@ def _definition(*tiles: dict[str, Any]) -> Any:  # noqa: ANN401
 
 def _holds_no_address(sent: object) -> None:
     """Looked for in all of it, whatever it is called there, and as a page shows it."""
-    text = REFUSED_CHARACTERS.sub("", json.dumps(sent, ensure_ascii=False).replace("\\n", ""))
-    assert DOMAIN not in text.casefold(), text
-    assert "@" not in text
+    text = REFUSED_CHARACTERS.sub("", json.dumps(sent, ensure_ascii=False).replace("\\n", "")).casefold()
+    assert "customer" not in text, text
+    assert not [at for at in "@\uff20\ufe6b" if at in text]
 
 
 def _said(tile: dict[str, Any]) -> str:
@@ -147,12 +154,29 @@ async def test_what_the_chat_is_told_and_what_its_card_is_sent(monkeypatch: pyte
 
 
 async def test_whoever_has_a_name_or_is_a_member_is_called_by_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The control: a name without an address stays, and so does a member's own, whatever it holds."""
+    """The control, while the installation shows emails: a name without an address stays, and so does a member's own, whatever it holds."""
     asked = {"definition": _definition({**NUMBER, "query": "both"}).data, "timezone": "UTC"}
     names = []
     with web(monkeypatch):
-        for of in (Directory(({"name": "Ada", "email": f"ada@{DOMAIN}"}, {"name": "B@b", "email": None})),
+        for of in (Directory(({"name": "Ada", "email": f"ada@{DOMAIN}"}, {"name": "Bob @ Acme", "email": None})),
                    Directory(SENT["in both fields"], CollectionNames.USERS.value)):
             body = (await Service(of).post("describe", asked, who=READER)).json()
             names.append([n["name"] for n in body["names"]])
-    assert names == [["Ada", "B@b"], [f"Ada@{DOMAIN}", f"bob@{DOMAIN}"]]
+    assert names == [["Ada", "Bob @ Acme"], [f"Ada@{DOMAIN}", f"bob@{DOMAIN}"]]
+
+
+async def test_a_members_address_is_no_name_where_emails_are_hidden(monkeypatch: pytest.MonkeyPatch, store: Directory) -> None:
+    """Accounts made by an invitation often have it for a name. One with a name of their own keeps it."""
+    monkeypatch.setenv("HIDE_EMAIL", "true")
+    members = Directory(tuple({k: v for k, v in node.items() if k in ("name", "email")} for node in store.nodes), CollectionNames.USERS.value)
+    asked = {"definition": _definition(NUMBER, {**BAR, "query": "q"}).data, "timezone": "UTC"}
+    with web(monkeypatch):
+        service = Service(members)
+        described = (await service.post("describe", asked, who=READER)).json()
+        number, bar = [(await service.post("evaluate", {**asked, "tiles": [ref]}, who=READER)).json()["tiles"][0] for ref in ("t1", "t2")]
+        _holds_no_address([described, number, bar])
+        assert _said(number).endswith("assignee is a person")
+        assert [(g["label"], g["count"]) for g in bar["groups"]] == [(f"unnamed (in Tracker, id {i})", 2) for i in (ONE, OTHER)]
+        named = Service(Directory(({"name": "Ada", "email": f"ada@{DOMAIN}"}, {"name": "Bob", "email": None}), CollectionNames.USERS.value))
+        names = (await named.post("describe", asked, who=READER)).json()["names"]
+    assert [n["name"] for n in names] == ["Ada"]

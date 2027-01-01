@@ -65,7 +65,7 @@ test('each reads their own numbers, and the project of one is in no answer to th
   expect(hidden).toEqual(missing);
   const [shown, never] = await Promise.all(['In one project', 'In a project that never was'].map(async (title) => (await tile(page, title).innerText()).replace(title, '')));
   expect(shown).toBe(never);
-  for (const { url, body } of await answers.all()) expect(body, url).not.toContain(seed.hidden);
+  for (const { url, text } of await answers.all()) expect(text, url).not.toContain(seed.hidden);
   await expect(page.getByText(seed.hidden)).toHaveCount(0);
   await api.dispose();
 });
@@ -101,6 +101,6 @@ test('after one signs out, the other finds nothing of the first in the same brow
   await expect(page.getByText(membersTitle)).toHaveCount(0);
   await page.goto(`/dashboards/?dashboardId=${ofMember}`);
   await expect(page.getByText("You can't open this any more.")).toBeVisible(COUNTED);
-  for (const { url, body } of await answers.all()) for (const word of [membersTitle, seed.hidden]) expect(body, url).not.toContain(word);
+  for (const { url, text } of await answers.all()) for (const word of [membersTitle, seed.hidden]) expect(text, url).not.toContain(word);
   await second.dispose();
 });

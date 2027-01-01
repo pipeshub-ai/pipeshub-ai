@@ -397,9 +397,11 @@ def test_the_words_of_a_query_say_what_the_record_query_is_asked(query: dict[str
 # Of somebody outside the organisation: their address as a source sends it for a name, alone, in other words or cut in two.
 _ADDRESSES = ("ada@out.example", "Bo.B+x@Sub.Out.Example")
 _outsiders = st.builds(
-    lambda around, address, at, cut, email: {"name": f"{around[0]}{address[:at]}{cut}{address[at:]}{around[1]}", "email": email and address},
+    lambda around, address, at, cut, sign, email: {
+        "name": f"{around[0]}{address[:at]}{cut}{address[at:]}{around[1]}".replace("@", sign), "email": email and address},
     st.tuples(*[st.sampled_from(["", " ", "<", ">", "(", *HOSTILE]) | st.text(max_size=3)] * 2), st.sampled_from(_ADDRESSES), st.integers(0, 15),
-    st.sampled_from(["", "\n", "\t", "\x85", chr(0x2028), chr(0x202E), chr(0x2069)]), st.booleans())
+    st.sampled_from(["", " ", "\n", "\t", "\x85", *map(chr, (0xA0, 0x200A, 0x200B, 0x2028, 0x202E, 0x2069, 0x3000, 0x3164))]),
+    st.sampled_from(["@", "\uff20", "\ufe6b", "%40", " (at) "]), st.booleans())
 
 
 @MANY

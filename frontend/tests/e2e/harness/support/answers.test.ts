@@ -24,15 +24,17 @@ class Protocol extends EventEmitter {
 class Browser extends EventEmitter {
   left: string[] = [];
   protocol = new Protocol();
-  context = () => ({ newCDPSession: async () => this.protocol });
+  workers: { url: () => string }[] = [];
+  around = new EventEmitter();
+  context = () => Object.assign(this.around, { newCDPSession: async () => this.protocol as unknown, serviceWorkers: () => this.workers });
   goto = async (to: string) => void this.left.push(to);
   reload = async () => void this.left.push('again');
 
   /** The page asks; the answer comes when the test says so, or has `begun`: its head is there, its body is not. */
-  asks(url: string, { status = 200, type = 'application/json', failed = false, begun = false } = {}) {
+  asks(url: string, { status = 200, type = 'application/json', failed = false, begun = false, by = 'fetch' } = {}) {
     let answer!: (body: Body | null) => void;
     const body = new Promise<Body | null>((done) => (answer = done));
-    const request = { url: () => url, isNavigationRequest: () => false, failure: () => (failed ? { errorText: 'net::ERR_ABORTED' } : null), response: async () => ((await body) === null ? null : response) };
+    const request = { url: () => url, isNavigationRequest: () => false, resourceType: () => by, failure: () => (failed ? { errorText: 'net::ERR_ABORTED' } : null), response: async () => ((await body) === null ? null : response) };
     const response = {
       url: () => url, status: () => status, request: () => request, headers: () => ({ 'content-type': type }),
       text: async () => {
@@ -85,7 +87,7 @@ describe('every answer the browser was given', () => {
     const { browser, answers } = await open();
     const late: Promise<string> = new Promise((done) => setTimeout(() => done('late'), 30));
     browser.asks(list)(late);
-    expect(await answers.all()).toEqual([{ url: list, body: 'late' }]);
+    expect(await answers.all()).toEqual([{ url: list, body: 'late', text: 'late' }]);
   });
 
   it('waits for one that was asked for and has no answer yet, and for what is asked meanwhile', async () => {
@@ -152,7 +154,9 @@ describe('every answer the browser was given', () => {
     browser.asks('/api/broken-off')(null);
     browser.asks('/api/half', { failed: true })(new Error('aborted'));
     for (const status of [301, 302, 303, 307, 308]) browser.asks('/api/moved', { status })(new Error('no body'));
-    browser.asks('/static/logo.svg');
+    browser.asks('/static/logo.svg', { by: 'image' });
+    browser.asks('/_next/static/chunks/page.js');
+    browser.asks('/chat/index.txt?_rsc=1x2y3');
     browser.asks(list)('whole');
     expect((await answers.all()).map((a) => a.url)).toEqual([list]);
   });
@@ -161,6 +165,57 @@ describe('every answer the browser was given', () => {
     const { browser, answers } = await open();
     browser.asks(list, { status })(new Error('no body'));
     await expect(answers.all()).rejects.toThrow(/could not be read: \/api\/v1\/artifacts\?page=1/);
+  });
+});
+
+describe('a word, however it was written', () => {
+  it.each([
+    ['as a sign for its letter', '{"told":"Ren\\u00e9e \\/ Zo\\u00eb"}', 'Renée / Zoë'],
+    ['between quote marks', '[{"a":["the \\"Quasar\\" plan"]}]', 'the "Quasar" plan'],
+    ['as the name of a field', '{"Ren\\u00e9e":1}', 'Renée'],
+    ['as the whole answer', '"Ren\\u00e9e"', 'Renée'],
+  ])('is found %s', async (_how, body, word) => {
+    const { browser, answers } = await open();
+    browser.asks(list)(body);
+    expect((await answers.all())[0]!.text).toContain(word);
+    expect((await answers.all())[0]!.body, 'and the answer is there as it came').toBe(body);
+  });
+
+  it('is not made of two that stand in different places of one answer', async () => {
+    const { browser, answers } = await open();
+    browser.asks(list)('{"items":["Qua","sar"]}');
+    expect((await answers.all())[0]!.text).not.toContain('Quasar');
+  });
+
+  it.each([
+    ['plain', 'data: Qua\n\ndata: sar\n\n'],
+    ['texts in quote marks', 'data: "Qua"\n\ndata: "sar"\n\n'],
+    ['beside other events', 'event: answer\ndata: Qua\n\nevent: status\ndata: busy\n\nevent: answer\ndata: sar\n\n'],
+  ])('is found in pieces of a stream that are %s', async (_how, held) => {
+    const { browser, answers } = await open();
+    browser.streams(chat, held);
+    await soon();
+    expect((await answers.all())[0]!.text).toContain('Quasar');
+  });
+});
+
+describe('an address that is not the API’s', () => {
+  const store = 'https://files.example/report.json';
+  it.each(['fetch', 'xhr'])('is looked at when the page’s code asked for it (%s)', async (by) => {
+    const { browser, answers } = await open();
+    browser.asks(store, { by })('kept');
+    browser.asks('/api/v1/thumbnail', { by: 'image' })('of the API, whoever asked');
+    expect((await answers.all()).map((a) => a.url)).toEqual([store, '/api/v1/thumbnail']);
+  });
+
+  it('is named when a service worker could have answered', async () => {
+    const before = new Browser();
+    before.workers = [{ url: () => '/early.js' }];
+    await expect(answersOf(before as unknown as Page).all()).rejects.toThrow('/early.js: a service worker');
+    const { browser, answers } = await open();
+    expect(await answers.all()).toEqual([]);
+    browser.around.emit('serviceworker', { url: () => '/sw.js' });
+    await expect(answers.all()).rejects.toThrow('/sw.js: a service worker');
   });
 });
 
@@ -173,9 +228,9 @@ describe('what is pushed to the page', () => {
     more('ta: {"chunk":"ar relaunch"}\n\n');
     const [now] = await answers.all();
     expect(now!.url).toBe(chat);
-    expect(now!.body).toContain('Quasar relaunch');
+    expect(now!.text).toContain('Quasar relaunch');
     await page.goto('/next');
-    expect((await answers.all())[0]!.body, 'also once its page was left').toContain('Quasar relaunch');
+    expect((await answers.all())[0]!.text, 'also once its page was left').toContain('Quasar relaunch');
   });
 
   it('has one that was over at once, and every one of the same address', async () => {
@@ -204,7 +259,7 @@ describe('what is pushed to the page', () => {
     says('42["other",{"title":"!"}]');
     says(Buffer.from('42["notification",{"title":" one"}]'));
     const [now] = await answers.all();
-    expect([now!.url, now!.body.includes('Kept for one')]).toEqual([wire, true]);
+    expect([now!.url, now!.text.includes('Kept for one')]).toEqual([wire, true]);
   });
 
   it('has what the socket is told where it has to ask again and again, and does not wait for the one that is held', async () => {
@@ -218,7 +273,8 @@ describe('what is pushed to the page', () => {
 
   it('is no answer at all where streams cannot be followed', async () => {
     const browser = new Browser();
-    browser.context = () => ({ newCDPSession: async () => Promise.reject(new Error('CDP session is only available in Chromium')) });
+    const { context } = browser;
+    browser.context = () => Object.assign(context(), { newCDPSession: async () => Promise.reject(new Error('CDP session is only available in Chromium')) });
     const answers = answersOf(browser as unknown as Page);
     await expect(answers.all()).rejects.toThrow(/only available in Chromium/);
     await expect((browser as unknown as Page).goto('/next')).rejects.toThrow(/only available in Chromium/);
