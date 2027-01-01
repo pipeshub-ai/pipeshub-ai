@@ -244,8 +244,11 @@ def _use(use: dict[str, Any], key: str) -> dict[str, Any]:
 
 
 def _lines(caplog: pytest.LogCaptureFixture, *, replace: dict[str, str]) -> list[tuple[str, int, str]]:
+    """The product's own log lines: a store driver's debug lines follow its connection pool, not the question."""
     out = []
     for r in caplog.records:
+        if not r.name.startswith("app."):
+            continue
         text = str(r.msg)
         for old, new in replace.items():
             text = text.replace(old, new)
