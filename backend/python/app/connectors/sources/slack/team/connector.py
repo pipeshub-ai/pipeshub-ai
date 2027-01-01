@@ -379,6 +379,11 @@ class RateLimiter:
 
 # ── Connector declaration ──────────────────────────────────────────────────────
 
+class AppSkipBoundNotStoredError(RuntimeError):
+    """The lowered ``appMessagesSkippedFrom`` was not written: the run stops before it saves or moves a sync point past
+    the messages it left out."""
+
+
 @ConnectorBuilder("Slack Workspace")\
     .in_group("Slack")\
     .with_description("Sync messages and channels from Slack")\
@@ -494,11 +499,6 @@ class RateLimiter:
             description="Enable indexing of links shared in messages", default_value=True))
     )\
     .build_decorator()
-class AppSkipBoundNotStoredError(RuntimeError):
-    """The lowered ``appMessagesSkippedFrom`` was not written: the run stops before it saves or moves a sync point past
-    the messages it left out."""
-
-
 class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
     """
     Slack Connector — full graph-aware implementation.
