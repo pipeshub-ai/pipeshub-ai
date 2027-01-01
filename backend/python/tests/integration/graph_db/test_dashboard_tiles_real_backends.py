@@ -74,6 +74,7 @@ from tests.integration.real_graph import (
 )
 from tests.support.bound_org import another_request
 from tests.support.eventually import until
+from tests.support.log_capture import assert_event_absent
 from tests.unit.modules.dashboards import in_run, run_limits, served
 from tests.unit.modules.dashboards.test_tiles_against_reference import (
     said_by_a_dashboard,
@@ -327,7 +328,7 @@ async def test_every_person_is_shown_what_the_reference_says(store: IGraphDBProv
     assert not found, f"{len(found)} wrong; the first, of seed {found[0][0]}: {found[0][1:]}"
     assert WORLDS < 20 or len(seen) >= 4, seen
     # No tile met a value that the store was not asked for: its number would be right, and read the slow way.
-    assert "record_query.counted_one_by_one" not in {r.getMessage() for r in caplog.records}
+    assert_event_absent(caplog.records, "record_query.counted_one_by_one")
 
 
 @pytest.mark.parametrize("kind", ["a collection", "a folder", "a file", "one file alone", "a strict scope with nothing in it"])

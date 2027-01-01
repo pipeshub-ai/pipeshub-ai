@@ -53,6 +53,7 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres import record_query as postgres
 from app.utils import clock
 from app.utils.logger import log_record_fields
+from tests.support.log_capture import assert_not_logged
 from tests.unit.modules.retrieval.record_query_reference import world as w
 from tests.unit.modules.retrieval.record_query_reference.memory_store import (
     GrantsProvider,
@@ -537,7 +538,7 @@ async def test_a_question_that_meets_a_value_not_asked_for_is_read_record_by_rec
     assert line.levelno == logging.WARNING
     said = log_record_fields(line)
     assert said["field"] == "priority"
-    assert not {"HIGH", "LOW", "r0"} & {str(v) for v in said.values()}
+    assert_not_logged(caplog.records, "HIGH", "LOW", "r0")
 
 
 @pytest.mark.usefixtures("forgotten")

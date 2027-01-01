@@ -348,6 +348,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if min(args.sizes) < 20 * PEOPLE:
         parser.error(f"--sizes: at least {20 * PEOPLE} tickets")
+    if args.runs < 1:
+        parser.error("--runs: at least 1")
     if not 1 <= args.labels <= LABELS:
         parser.error(f"--labels: 1 to {LABELS}")
     require_store(args.store)
