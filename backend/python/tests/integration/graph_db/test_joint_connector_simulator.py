@@ -14,7 +14,7 @@ with ``-k``:
   rtest-remote.sh --stores neo4j,postgres --sim main --sim-serve jira oss <branch> <label> -- \\
     tests/integration/graph_db/test_joint_connector_simulator.py -m integration -k jira
 
-Served names (``connsim list``): jira, linear, github.
+Served names (``connsim list``): jira, linear, github, confluence, notion, zendesk, slack.
 """
 from __future__ import annotations
 
@@ -54,7 +54,8 @@ logger = logging.getLogger("joint-connector-sim")
 PHRASE = "violet harbor kestrel"
 LABEL = "joint-sim-flag"
 # The simulator each case needs, by the word after ``test_`` in its name.
-SERVED = {"jira": "jira", "linear": "linear", "github": "github"}
+SERVED = {"jira": "jira", "linear": "linear", "github": "github", "confluence": "confluence", "notion": "notion",
+          "zendesk": "zendesk", "slack": "slack"}
 
 
 class Sim:
@@ -64,8 +65,8 @@ class Sim:
         self.http = httpx.AsyncClient(base_url=SIM, timeout=600, headers=headers or {})
 
     async def call(self, method: str, path: str, body: Any = None, *, headers: dict[str, str] | None = None,  # noqa: ANN401
-                   ok: tuple[int, ...] = ()) -> Any:  # noqa: ANN401
-        r = await self.http.request(method, path, json=body, headers=headers)
+                   form: dict[str, str] | None = None, ok: tuple[int, ...] = ()) -> Any:  # noqa: ANN401
+        r = await self.http.request(method, path, json=body, data=form, headers=headers)
         if r.status_code >= 400 and r.status_code not in ok:
             raise AssertionError(f"simulator {method} {path}: {r.status_code} {r.text[:300]}")
         return r.json() if r.content and r.status_code != 204 else None
@@ -324,3 +325,253 @@ async def test_github_label_and_record_type_filter_with_text(org: Org, monkeypat
     await _ask_and_check(org, sync_email, apps, [{"field": "labels", "in": [LABEL]}, {"field": "status", "in": ["OPEN"]}],
                          want={ids[e] for e in labelled & open_}, marked={ids[e] for e in marked_ext & open_},
                          label="label and open")
+
+
+# ---- Confluence Cloud ------------------------------------------------------------------------------------------
+
+
+async def test_confluence_record_type_filter_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.sources.atlassian.confluence_cloud.connector import (
+        ConfluenceConnector,
+    )
+
+    Router(monkeypatch, _atlassian).install()
+    basic = "Basic " + base64.b64encode(f"{JIRA_SA}:sim-token".encode()).decode()
+    sim = Sim({"Authorization": basic})
+    await sim.call("DELETE", "/_sim/faults")
+    await sim.call("POST", "/_sim/reset")
+    people = [p for p in await sim.call("GET", "/_sim/users?detail=true") if p["email"] and p["account_type"] != "app"]
+    await org.setup([(p["email"], p["display_name"]) for p in people] + [(JIRA_SA, "Sync")])
+
+    async def listing(path: str) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        while path:
+            page = await sim.call("GET", path)
+            out += page["results"]
+            path = (page.get("_links") or {}).get("next") or ""
+        return out
+
+    spaces = [s for s in await listing("/wiki/api/v2/spaces?limit=250") if s.get("type") != "personal"]
+    space = spaces[0]
+    # (kind, phrase): two pages and two blog posts hold the phrase, one blog post does not.
+    seeded = [("pages", True), ("pages", True), ("blogposts", True), ("blogposts", True), ("blogposts", False)]
+    made: dict[str, str] = {}
+    for n, (kind, phrase) in enumerate(seeded):
+        body = f"<p>Seen near the dock: {PHRASE}.</p>" if phrase else "<p>Nothing of note.</p>"
+        out = await sim.call("POST", f"/wiki/api/v2/{kind}", {
+            "spaceId": space["id"], "status": "current", "title": f"Joint {kind} {n} {uuid.uuid4().hex[:6]}",
+            "body": {"representation": "storage", "value": body}})
+        made[str(out["id"])] = kind
+    marked_ext = {i for i, (kind, phrase) in zip(made, seeded, strict=True) if phrase}
+    blogposts = {str(b["id"]) for b in await listing(f"/wiki/api/v2/spaces/{space['id']}/blogposts?limit=250")}
+    pages = {str(p["id"]) for p in await listing(f"/wiki/api/v2/spaces/{space['id']}/pages?limit=250")}
+    assert set(made) <= blogposts | pages
+
+    connector = await org.add_connector(
+        ConfluenceConnector, Connectors.CONFLUENCE.value, "Atlassian",
+        auth={"authType": "API_TOKEN", "baseUrl": ATLASSIAN_SITE, "email": JIRA_SA, "apiToken": "sim-token"},
+        sync={"space_keys": {"operator": "in", "type": "list", "value": [space["key"]]}})
+    await org.full_sync(connector)
+    kinds = {"CONFLUENCE_PAGE", "CONFLUENCE_BLOGPOST"}
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") in kinds]
+    ids = _by_external(docs)
+    assert set(ids) == blogposts | pages, (sorted(set(ids) ^ (blogposts | pages)))[:10]
+    await org.index(connector, kinds=kinds)
+    apps = [connector.connector_id]
+
+    await _ask_and_check(org, JIRA_SA, apps, [{"field": "record_type", "in": ["CONFLUENCE_BLOGPOST"]}],
+                         want={ids[e] for e in blogposts}, marked={ids[e] for e in marked_ext & blogposts},
+                         label="blog posts")
+    await _ask_and_check(org, JIRA_SA, apps, [{"field": "record_type", "in": ["CONFLUENCE_PAGE"]}],
+                         want={ids[e] for e in pages}, marked={ids[e] for e in marked_ext & pages}, label="pages")
+
+
+# ---- Notion ----------------------------------------------------------------------------------------------------
+
+NOTION_TOKEN = "connsim-token"
+NOTION_VERSION = "2025-09-03"
+
+
+async def test_notion_record_type_and_created_filter_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.sources.notion.connector import NotionConnector
+
+    Router(monkeypatch, lambda h: (h or "").lower() == "api.notion.com").install()
+    sim = Sim({"Authorization": f"Bearer {NOTION_TOKEN}", "Notion-Version": NOTION_VERSION, "Host": "api.notion.com"})
+    await sim.call("DELETE", "/_sim/faults")
+    await sim.call("POST", "/_sim/reset")
+
+    async def search(kind: str) -> list[dict[str, Any]]:
+        out, cursor = [], None
+        while True:
+            page = await sim.call("POST", "/v1/search", {"filter": {"property": "object", "value": kind}, "page_size": 100,
+                                                         **({"start_cursor": cursor} if cursor else {})})
+            out += page["results"]
+            if not page.get("has_more"):
+                return out
+            cursor = page["next_cursor"]
+
+    users = (await sim.call("GET", "/v1/users?page_size=100"))["results"]
+    await org.setup([(u["person"]["email"], u.get("name") or "") for u in users
+                     if u.get("type") == "person" and (u.get("person") or {}).get("email")])
+    asker = next(iter(org.user_key))
+    parent = next(p for p in await search("page") if (p.get("parent") or {}).get("type") in ("workspace", "teamspace"))
+    seeded = [True, True, False]
+    made = []
+    for n, phrase in enumerate(seeded):
+        text = f"Seen near the dock: {PHRASE}." if phrase else "Nothing of note."
+        out = await sim.call("POST", "/v1/pages", {
+            "parent": {"page_id": parent["id"]},
+            "properties": {"title": {"title": [{"text": {"content": f"Joint page {n}"}}]}},
+            "children": [{"object": "block", "type": "paragraph",
+                          "paragraph": {"rich_text": [{"type": "text", "text": {"content": text}}]}}]})
+        made.append(str(out["id"]))
+    today = _today()
+    # What Notion serves as created today: the seeded pages, and any the simulated workspace made today.
+    fresh = {str(p["id"]) for p in await search("page") if p["created_time"][:10] >= today}
+    assert set(made) <= fresh
+
+    connector = await org.add_connector(NotionConnector, Connectors.NOTION.value, "Notion",
+                                        auth={"authType": "API_TOKEN", "apiToken": NOTION_TOKEN})
+    await org.full_sync(connector)
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "WEBPAGE"]
+    ids = _by_external(docs)
+    assert set(made) <= set(ids), sorted(set(made) - set(ids))
+    await org.index(connector, kinds={"WEBPAGE"})
+    apps = [connector.connector_id]
+    marked = {ids[e] for e, phrase in zip(made, seeded, strict=True) if phrase}
+    await _ask_and_check(org, asker, apps, [{"field": "record_type", "in": ["WEBPAGE"]},
+                                            {"field": "created", "from": today}],
+                         want={ids[e] for e in fresh if e in ids}, marked=marked, label="pages made today")
+
+
+def _today() -> str:
+    import datetime as dt
+
+    return dt.datetime.now(dt.UTC).date().isoformat()
+
+
+# ---- Zendesk ---------------------------------------------------------------------------------------------------
+
+ZENDESK_SUFFIXES = (".zendesk.com", ".zdusercontent.com", ".zendeskusercontent.com")
+ZENDESK_OAUTH = {"client_id": "pipeshub-client", "client_secret": "pipeshub-secret", "access_token": "zd-sim-access-1",
+                 "refresh_token": "zd-sim-refresh-1", "user": "admin", "scope": "read",
+                 "redirect_uri": "http://localhost:3001/connectors/oauth/callback/Zendesk"}
+
+
+async def test_zendesk_priority_and_status_filter_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.sources.zendesk.connector import ZendeskConnector
+
+    Router(monkeypatch, lambda h: (h or "").lower().endswith(ZENDESK_SUFFIXES)).install()
+    sim = Sim()
+    await sim.call("DELETE", "/_sim/faults")
+    await sim.call("DELETE", "/_sim/zendesk/behaviours")
+    # (status, priority, phrase) per ticket, in an account of the test's own.
+    seeded = [("open", "high", True), ("open", "high", True), ("pending", "high", False), ("open", "low", True),
+              ("solved", "normal", False)]
+    await sim.call("PUT", "/_sim/zendesk/scenario", {
+        "subdomain": "jointsim", "seed": 3, "clock": "real", "oauth": dict(ZENDESK_OAUTH),
+        "groups": [{"key": "support", "name": "Support", "default": True}],
+        "organizations": [{"key": "org", "name": "Org", "shared_tickets": True}],
+        "users": [{"key": "admin", "name": "Admin", "email": "admin@corp.example", "role": "admin", "groups": ["support"]},
+                  {"key": "alice", "name": "Alice", "email": "alice@customer.example", "organization": "org"}],
+        "tickets": [{"key": f"t{n}", "subject": f"Joint ticket {n}", "requester": "alice", "group": "support",
+                     "status": status, "priority": priority,
+                     "description": f"Seen near the dock: {PHRASE}." if phrase else "Nothing of note."}
+                    for n, (status, priority, phrase) in enumerate(seeded)]})
+    api = {"Host": "jointsim.zendesk.com", "Authorization": f"Bearer {ZENDESK_OAUTH['access_token']}"}
+    served = (await sim.call("GET", "/api/v2/tickets.json?per_page=100", headers=api))["tickets"]
+    assert len(served) == len(seeded), [t["subject"] for t in served]
+    number = {str(t["id"]): int(t["subject"].rsplit(" ", 1)[1]) for t in served}
+    high = {e for e, t in zip(number, served, strict=True) if t["priority"] == "high"}
+    open_ = {str(t["id"]) for t in served if t["status"] == "open"}
+    marked_ext = {e for e, n in number.items() if seeded[n][2]}
+    await org.setup([("admin@corp.example", "Admin"), ("alice@customer.example", "Alice")])
+
+    connector = await org.add_connector(
+        ZendeskConnector, Connectors.ZENDESK.value, "Zendesk",
+        auth={"authType": "OAUTH", "subdomain": "jointsim", "clientId": ZENDESK_OAUTH["client_id"],
+              "clientSecret": ZENDESK_OAUTH["client_secret"], "redirectUri": ZENDESK_OAUTH["redirect_uri"]},
+        credentials={"access_token": ZENDESK_OAUTH["access_token"], "refresh_token": ZENDESK_OAUTH["refresh_token"]},
+        created_by=f"user-{org.user_key['admin@corp.example']}")
+    await org.full_sync(connector)
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "TICKET"]
+    ids = _by_external(docs)
+    assert set(ids) == set(number), (sorted(ids), sorted(number))
+    await org.index(connector, kinds={"TICKET"})
+    apps, asker = [connector.connector_id], "admin@corp.example"
+
+    await _ask_and_check(org, asker, apps, [{"field": "priority", "in": ["HIGH"]}], want={ids[e] for e in high},
+                         marked={ids[e] for e in marked_ext & high}, label="priority")
+    await _ask_and_check(org, asker, apps, [{"field": "priority", "in": ["HIGH"]}, {"field": "source_status", "in": ["open"]}],
+                         want={ids[e] for e in high & open_}, marked={ids[e] for e in marked_ext & high & open_},
+                         label="priority and status")
+
+
+# ---- Slack -----------------------------------------------------------------------------------------------------
+
+
+async def test_slack_channel_type_filter_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    import slack_sdk
+
+    import app.sources.client.slack.slack as slack_client
+    from app.connectors.sources.slack.team.connector import SlackConnector
+
+    # The connector builds WebClient(token=...) with Slack's own address and has no setting for another.
+    monkeypatch.setattr(slack_client, "WebClient", lambda **kw: slack_sdk.WebClient(base_url=SIM + "/api/", **kw))
+    Router(monkeypatch, lambda h: (h or "").lower().endswith("slack.com")).install()
+    sim = Sim()
+    await sim.call("DELETE", "/_sim/faults")
+    await sim.call("POST", "/_sim/reset")
+    expected = await sim.call("GET", "/_sim/slack/expected?messages=false")
+    bot = (await sim.call("GET", "/_sim/slack/tokens"))["bot"]
+    users = expected["users"]
+    await org.setup([(u["email"], uid) for uid, u in users.items() if u.get("email") and u["active"]])
+    readable = set(expected["bot"]["channels"])
+
+    def pick(kind: str) -> str:
+        return next(c for c, ch in sorted(expected["channels"].items()) if ch["type"] == kind and c in readable
+                    and not ch["archived"] and not ch["ext_shared"]
+                    and any(users.get(m, {}).get("active") and users[m].get("email") for m in ch["members"]))
+
+    public, private = pick("public_channel"), pick("private_channel")
+    author = {c: next(m for m in expected["channels"][c]["members"] if users.get(m, {}).get("active")
+                      and users[m].get("email")) for c in (public, private)}
+    # (channel, phrase): two phrase posts in the public channel, one in the private one, one plain post in each.
+    seeded = [(public, True), (public, True), (public, False), (private, True), (private, False)]
+    await sim.call("POST", "/_sim/slack/ops", [
+        {"op": "post", "channel": c, "user": author[c],
+         "text": f"Seen near the dock: {PHRASE}." if phrase else "Nothing of note."} for c, phrase in seeded])
+
+    connector = await org.add_connector(
+        SlackConnector, Connectors.SLACK.value, "Slack", auth={"authType": "API_TOKEN", "apiToken": bot},
+        sync={"channel_ids": {"operator": "in", "type": "list", "value": [public, private]}})
+    await org.full_sync(connector)
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "MESSAGE"]
+
+    def channel_of(doc: dict[str, Any]) -> str:
+        group = str(doc.get("externalGroupId") or "")
+        return group.split("_")[1] if group.startswith("thread_") else group
+
+    by_channel: dict[str, set[str]] = {}
+    for d in docs:
+        by_channel.setdefault(channel_of(d), set()).add(d["id"])
+    assert set(by_channel) <= {public, private}, sorted(by_channel)
+    await org.index(connector, kinds={"MESSAGE"})
+    # The phrase's messages as Slack serves them, matched to records by their ts.
+    said: set[str] = set()
+    for channel in (public, private):
+        history = await sim.call("POST", "/api/conversations.history", headers={"Authorization": f"Bearer {bot}"},
+                                 form={"channel": channel, "limit": "1000"})
+        said |= {m["ts"] for m in history["messages"] if PHRASE in (m.get("text") or "")}
+    holders = {d["id"] for d in docs if any(ts in str(d["externalRecordId"]) for ts in said)}
+    assert len(said) == len(holders) == sum(1 for _, p in seeded if p), (sorted(said), len(holders))
+    asker = users[author[public]]["email"]
+    # The asker reads the private channel too only when a member of it.
+    apps = [connector.connector_id]
+    await _ask_and_check(org, asker, apps, [{"field": "channel_type", "in": ["PUBLIC"]}],
+                         want=by_channel.get(public, set()), marked=holders & by_channel.get(public, set()),
+                         label="public channel")
+    private_asker = users[author[private]]["email"]
+    await _ask_and_check(org, private_asker, apps, [{"field": "channel_type", "in": ["PRIVATE"]}],
+                         want=by_channel.get(private, set()), marked=holders & by_channel.get(private, set()),
+                         label="private channel")
