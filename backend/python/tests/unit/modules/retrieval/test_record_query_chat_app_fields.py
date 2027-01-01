@@ -130,3 +130,17 @@ def test_a_posting_app_condition_is_decided_by_the_evaluator_not_pushed_as_a_tic
         for entry in pushdown(query).get("lists") or []:
             assert pushed_list_property(entry) in PUSHED_LIST_PROPERTIES
         assert "appIds" not in {e["property"] for e in pushdown(query).get("lists") or []}
+
+
+def test_every_value_describe_shows_selects_the_records_it_described() -> None:
+    """Describe showed the bare stored key, which the filter reads as a name since the group value took its own form."""
+    from app.modules.retrieval.record_query.engine import _described
+    rows = [_apps("k", ["A1"], ["Deploy Bot"]), _apps("n", ["A2"], ["A1"], updated=2), _apps("h", [], [], "HUMAN")]
+    for name in ("posting_app", "writer_kind"):
+        shown = _described(q(describe=[name]), rows)[name]
+        assert shown
+        for value in shown:
+            hits = [r["_key"] for r in rows if evaluate_all(_wanted(name, value.key), r).value]
+            assert len(hits) == value.count, (name, value.key)
+    apps = {g.key: g.label for g in _described(q(describe=["posting_app"]), rows)["posting_app"]}
+    assert apps == {"app:A1": "Deploy Bot", "app:A2": "A1"}

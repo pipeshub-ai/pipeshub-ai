@@ -489,6 +489,12 @@ def _posting_app_keys(row: Row) -> list[tuple[str, str]]:
             for i, key in enumerate(keys)]
 
 
+def described_values(name: str, row: Row) -> list[tuple[str, str]] | None:
+    """The values ``describe`` shows for a field whose group value is not its stored value, each with its label, in
+    the form a condition on the field takes back; None for the other fields, whose stored value is that form."""
+    return _posting_app_keys(row) if name == POSTING_APP else None
+
+
 def _one_label_per_app(members: dict[tuple[str, str], list[Row]]) -> dict[tuple[str, str], list[Row]]:
     """One group per app key across a rename, labelled with the name on its newest record."""
     rows_by_key: dict[str, list[Row]] = defaultdict(list)

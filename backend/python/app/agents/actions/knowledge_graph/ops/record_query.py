@@ -1497,7 +1497,9 @@ def render(
     lines += [type_fields_guide(record_type) for record_type in query.described_types]
     for name, values in result.described.items():
         lines.append(f"Values of {name} among the matches: " + (
-            ", ".join(f"{g.key} ({g.count})" for g in values) or "none"))
+            # The value first, in the form a condition takes back; a label of its own (a posting app's name) after it.
+            ", ".join(f"{g.key} ({g.count})" if g.label == g.key else f"{g.key} {g.label!r} ({g.count})"
+                      for g in values) or "none"))
     lines += attribute_lines or []
     if query.text is not None:
         lines += _text_lines(query, result, cite_refs, shortener, attributes)

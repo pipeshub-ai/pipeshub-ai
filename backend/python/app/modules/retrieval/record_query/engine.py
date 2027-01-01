@@ -85,6 +85,7 @@ from app.modules.retrieval.record_query.evaluate import (
     STATE_CATEGORY,
     aggregate_value,
     bounded_groups,
+    described_values,
     edge_may_be_untold,
     evaluate,
     field_value,
@@ -1602,13 +1603,25 @@ def _described(query: RecordQuery, matched: list[Row]) -> dict[str, list[Group]]
             # which the answer explains how to ask for.
             continue
         counts: Counter[str] = Counter()
+        labels: dict[str, tuple[int, str]] = {}
         for row in matched:
+            shown = described_values(name, row)
+            if shown is not None:
+                # A value passed back must select what it described: a posting app by its group value, labelled with
+                # the name on its newest record.
+                counts.update({k for k, _ in shown})
+                stamp = row.get("updatedAt") or 0
+                for k, label in shown:
+                    if k not in labels or stamp >= labels[k][0]:
+                        labels[k] = (stamp, label)
+                continue
             value = field_value(row, name)
             if isinstance(value, list):
                 counts.update(set(value))
             elif value is not None:
                 counts[str(value)] += 1
-        out[name] = [Group(key=k, label=k, count=n) for k, n in counts.most_common(MAX_DESCRIBED_VALUES)]
+        out[name] = [Group(key=k, label=labels[k][1] if k in labels else k, count=n)
+                     for k, n in counts.most_common(MAX_DESCRIBED_VALUES)]
     return out
 
 
