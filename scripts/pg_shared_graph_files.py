@@ -36,35 +36,8 @@ def _names_postgres(node: ast.AST) -> bool:
     )
 
 
-def _postgres_fixtures(tree: ast.AST) -> set[str]:
-    return {
-        node.name
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        for d in node.decorator_list
-        if isinstance(d, ast.Call) and (d.func.attr if isinstance(d.func, ast.Attribute) else getattr(d.func, "id", "")) == "fixture"
-        and any(k.arg == "params" and _names_postgres(k.value) for k in d.keywords)
-    }
-
-
-def _imports_postgres_fixture(tree: ast.AST, suite: Path) -> bool:
-    """Whether the file takes a backend-parametrised fixture from another file of the suite, whose PostgreSQL case then
-    runs under this file's name too."""
-    package = ".".join(SUITE.parts)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.ImportFrom) or not (node.module or "").startswith(package + "."):
-            continue
-        sibling = suite / (node.module.removeprefix(package + ".").replace(".", "/") + ".py")
-        if sibling.is_file() and {a.name for a in node.names} & _postgres_fixtures(ast.parse(sibling.read_text(encoding="utf-8"))):
-            return True
-    return False
-
-
-def has_postgres_case(source: str, suite: Path = SUITE) -> bool:
-    tree = ast.parse(source)
-    if _imports_postgres_fixture(tree, suite):
-        return True
-    for node in ast.walk(tree):
+def has_postgres_case(source: str) -> bool:
+    for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
