@@ -3621,6 +3621,11 @@ async def test_an_outlook_mail_answers_each_mail_field_from_its_own_write_and_an
     assert _names(g, told) == ["o-new", "o-personal"]
     told = await _told(g, mails, {"field": "content_state", "in": ["draft"]})
     assert told.total == 0
+    # The older mail and Gmail's hold no draft flag the query reads: their state is not known, so neither lacks it.
+    told = await _told(g, mails, {"field": "content_state", "missing": True})
+    assert (told.total, told.unknown) == (0, {"content_state": 2})
+    told = await _told(g, mails, {"field": "content_state", "missing": False})
+    assert (told.total, _names(g, told), told.unknown) == (2, ["o-new", "o-personal"], {"content_state": 2})
 
 
 # ------------------------------------------------- Linear "No priority" rewrite
