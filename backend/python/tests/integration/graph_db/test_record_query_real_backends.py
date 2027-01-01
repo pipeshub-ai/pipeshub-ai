@@ -827,7 +827,8 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
                             "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "mail", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "version",
                             "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities",
-                            "commenterCount", "commenterEdges", "authorsPartial", "assigneeStated", "file", "sizeInBytes", "channel", "message", "attachedFile"}
+                            "commenterCount", "commenterEdges", "authorsPartial", "assigneeStated", "file", "sizeInBytes", "channel", "message", "webpage",
+                            "attachedFile"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
     # A file's own facts come from the record and its file node, and read as the fields name them.
     assert by_key["f1"]["file"] == {"extension": "pdf", "isFile": True, "sizeInBytes": None}
