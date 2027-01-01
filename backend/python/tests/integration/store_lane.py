@@ -5,11 +5,10 @@
 Starts ``pxh-storelane-<id>-{neo4j,qdrant,redis}`` (labelled ``pxh.lane=storelane``, published on loopback ports
 the host picks), runs what backend-matrix runs against them, and removes them however the run ends:
 
-- graph: every file under tests/integration that reads ``NEO4J_IT_URI`` or ``ARANGO_IT_URL``, or the harness
-  suites' ``NEO4J_TEST_URI`` or ``ARANGO_TEST_URL``, or connects through ``tests/integration/real_graph.py``, its
-  ``neo4j`` cases (the seeded-tenant access parity, the
-  harness's agent, toolset, knowledge and record-access suites among them), with Redis and Qdrant for the cases that
-  also index or publish;
+- graph: the files backend-matrix's graph jobs run (``scripts/graph_shards.py``: every file under tests/integration
+  that reads a graph endpoint or connects through ``tests/integration/real_graph.py``, less the suites those jobs
+  leave to others), their ``neo4j`` cases (the seeded-tenant access parity, the harness's agent, toolset, knowledge
+  and record-access suites among them), with Redis and Qdrant for the cases that also index or publish;
 - vector: tests/integration/vector_db and the multimodal indexing suite, their ``qdrant`` cases.
 
 As in CI, a case that skips fails the lane: the service was there, so a skip is a case that did not run. Exit 0 only
@@ -21,7 +20,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
-import re
 import signal
 import socket
 import subprocess
@@ -52,8 +50,9 @@ IMAGES = {
     ),
     "redis": ("redis:7.2-alpine", "redis:7-alpine", "redis:7.4-alpine", "redis:7"),
 }
-# backend-matrix's graph jobs' ``discover``.
-DISCOVER = re.compile(r"NEO4J_IT_URI|ARANGO_IT_URL|NEO4J_TEST_URI|ARANGO_TEST_URL|tests\.integration\.real_graph")
+# backend-matrix's graph jobs choose their files with scripts/graph_shards.py; the lane asks it rather than keep a copy
+# of its pattern, which missed its exclusions (a simulator suite, a memory preset, a job of its own) and so skipped.
+SCRIPTS = PYTHON_ROOT.parents[1] / "scripts"
 
 
 @dataclass
@@ -161,12 +160,14 @@ def _env(boxes: dict[str, Box]) -> dict[str, str]:
     }
 
 
-def discovered(pattern: re.Pattern[str] = DISCOVER) -> list[str]:
-    return [
-        path.relative_to(PYTHON_ROOT).as_posix()
-        for path in sorted((PYTHON_ROOT / "tests" / "integration").rglob("test_*.py"))
-        if pattern.search(path.read_text(encoding="utf-8", errors="replace"))
-    ]
+def discovered() -> list[str]:
+    """The real-graph test files backend-matrix's graph jobs run, relative to backend/python."""
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        import graph_shards
+    finally:
+        sys.path.remove(str(SCRIPTS))
+    return sorted(graph_shards.discovered())
 
 
 @dataclass

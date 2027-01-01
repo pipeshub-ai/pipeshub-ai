@@ -72,6 +72,7 @@ from app.connectors.core.base.data_processor.chat_authors import (
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
 )
+from app.connectors.core.base.data_processor.partial_marks import partial_mark
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
 from app.core.db import writes_refused
 from app.core.org_context import (
@@ -143,7 +144,6 @@ from app.modules.retrieval.record_fields import (
     MAIL_FIELDS_NOT_ANSWERED,
     MAIL_LIST_CUT_AT,
     recipients_partial_stored,
-    row_node_values,
 )
 from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.schema.arango.documents import (
@@ -597,7 +597,6 @@ if TYPE_CHECKING:
     )
 
     from app.modules.retrieval.entity_permissions import AdmittedIds
-    from app.modules.retrieval.record_query.folded import RowFields
     from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
     from app.services.graph_db.common.record_filter_spec import PeopleSpec
     from app.services.graph_db.copy_fence import CopyFence
@@ -28411,6 +28410,11 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         FILTER IS_SAME_COLLECTION("{CollectionNames.MAILS.value}", v) LIMIT 1 RETURN v)
                     LET fl = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                         FILTER IS_SAME_COLLECTION("{CollectionNames.FILES.value}", v) LIMIT 1 RETURN v)
+                    LET mg = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
+                        FILTER IS_SAME_COLLECTION("{CollectionNames.MESSAGES.value}", v) LIMIT 1 RETURN v)
+                    LET cg = r.rootRecordGroupId == null ? null
+                        : FIRST(FOR g IN {CollectionNames.RECORD_GROUPS.value} FILTER g._key == r.rootRecordGroupId AND g.orgId == @org_id
+                                LIMIT 1 RETURN g)
                     LET people = {people}
                     LET organizations = {organizations}
                     LET links = {links}
@@ -28430,19 +28434,46 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "version": r.version, "sourceAttributes": r.sourceAttributes,
                         "extractedAttributes": r.extractedAttributes, "valuesAsOf": r.valuesAsOf,
                         "sourceVersion": r.sourceVersion, "contentState": r.contentState,
-                        "ticket": t == null ? null : {{{self._RECORD_QUERY_VALUES["ticket"]}}},
-                        "project": pj == null ? null : {{{self._RECORD_QUERY_VALUES["project"]}}},
-                        "pullRequest": pull == null ? null : {{{self._RECORD_QUERY_VALUES["pullRequest"]}}},
-                        "deal": d == null ? null : {{{self._RECORD_QUERY_VALUES["deal"]}}},
-                        "mail": ml == null ? null : {{{self._RECORD_QUERY_VALUES["mail"]}}},
-                        "file": fl == null ? null : {{{self._RECORD_QUERY_VALUES["file"]}}},
+                        "ticket": t == null ? null : {{
+                            status: t.status, sourceStatus: t.sourceStatus, priority: t.priority,
+                            resolvedAt: t.resolvedAtTimestamp, dueAt: t.dueDateTimestamp,
+                            stateCategory: t.stateCategory, type: t.type, labels: t.labels,
+                            milestone: t.milestone, fixVersions: t.fixVersions, components: t.components,
+                            iterations: t.iterations, iterationIds: t.iterationIds, storyPoints: t.storyPoints,
+                        }},
+                        "project": pj == null ? null : {{
+                            status: pj.status, priority: pj.priority, leadName: pj.leadName, health: pj.health,
+                            progress: pj.progress, startAt: pj.startDateTimestamp,
+                            targetAt: pj.targetDateTimestamp, completedAt: pj.completedAtTimestamp,
+                            stateCategory: pj.stateCategory,
+                        }},
+                        "pullRequest": pull == null ? null : {{
+                            status: pull.status, stateCategory: pull.stateCategory, labels: pull.labels,
+                            milestone: pull.milestone, closedAt: pull.closedAtTimestamp,
+                            mergedAt: pull.mergedAtTimestamp,
+                        }},
+                        "deal": d == null ? null : {{
+                            amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed,
+                        }},
+                        "mail": ml == null ? null : {{
+                            subject: ml.subject, fromAddress: ml.fromAddress, fromDomain: ml.fromDomain,
+                            toAddresses: ml.toAddresses, ccAddresses: ml.ccAddresses,
+                            recipientDomains: ml.recipientDomains, hasAttachments: ml.hasAttachments,
+                            isDraft: ml.isDraft, mailboxId: ml.mailboxId, threadId: ml.threadId,
+                            recipientsPartial: ml.recipientsPartial,
+                        }},
+                        "file": fl == null ? null : {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}},
+                        "message": mg == null ? null : {{inThread: mg.inThread}},
+                        "channel": cg == null ? null : {{channelType: cg.channelType, channelSharing: cg.channelSharing}},
                         "people": people, "organizations": organizations, "links": links,
                         "extractionStatus": r.extractionStatus, "indexingStatus": r.indexingStatus,
                         "hasIndexedCopy": r.hasIndexedCopy,
                         "virtualRecordId": r.virtualRecordId, "contentRev": r.contentRev, "mimeType": r.mimeType,
                         "sizeInBytes": r.sizeInBytes,
                         "commenterCount": r.commenterCount, "commenterEdges": commenterEdges,
-                        "assigneeStated": {self._RECORD_QUERY_ASSIGNEE_STATED},
+                        "assigneeStated": t != null
+                            ? ((t.assignee || "") != "" OR (t.assigneeEmail || "") != "" OR LENGTH(t.assignee_source_id || []) > 0)
+                            : (pull != null ? (LENGTH(pull.assignee || []) > 0 OR LENGTH(pull.assigneeEmail || []) > 0) : null),
                         "entities": entities,{parent_ids}
                     }}"""
 
@@ -28585,6 +28616,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         for i, edges in enumerate(pushed.get("role_missing", [])):
             bind_vars[f"role_missing_{i}"] = list(edges)
             where.append(fragments_for(Dialect.AQL).role_missing("rec", f"role_missing_{i}", "org_id"))
+        if pushed.get("partial_mark"):
+            # Not false: an absent mark reads as true.
+            where.append(f"rec.{partial_mark(pushed['partial_mark'])} != false")
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             bind_vars[f"orgs_{i}"], bind_vars["org_edges"] = list(org_ids), list(ORGANIZATION_EDGES)
             bind_vars["undecided_extraction"] = list(CLASSIFICATION_UNDECIDED)
@@ -29345,77 +29379,6 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
         )
         return [dict(r) for r in rows or [] if r]
-
-    # What the row read takes from each type node, by the variable it is bound to there.
-    _RECORD_QUERY_VALUES: ClassVar[dict[str, str]] = {
-        "ticket": row_node_values("ticket", "t"), "project": row_node_values("project", "pj"),
-        "pullRequest": row_node_values("pullRequest", "pull"), "deal": row_node_values("deal", "d"),
-        "mail": row_node_values("mail", "ml"), "file": row_node_values("file", "fl"),
-    }
-    _RECORD_QUERY_NODES: ClassVar[dict[str, CollectionNames]] = {
-        "ticket": CollectionNames.TICKETS, "project": CollectionNames.PROJECTS,
-        "pullRequest": CollectionNames.PULLREQUESTS, "deal": CollectionNames.DEALS,
-        "file": CollectionNames.FILES, "mail": CollectionNames.MAILS,
-    }
-
-    # Whether the ticket ``t`` or else the pull request ``pull`` names an assignee, linked or not; null for a record with neither.
-    _RECORD_QUERY_ASSIGNEE_STATED: ClassVar[str] = """(t != null
-                            ? ((t.assignee || "") != "" OR (t.assigneeEmail || "") != "" OR LENGTH(t.assignee_source_id || []) > 0)
-                            : (pull != null ? (LENGTH(pull.assignee || []) > 0 OR LENGTH(pull.assigneeEmail || []) > 0) : null))"""
-
-    def _count_record_query_aql(self, fields: RowFields) -> str:
-        """Each combination of ``fields`` with its count. The hash method is named, as the sorted one takes some lists that differ for one
-        (``[null]`` and ``[]``)."""
-        held = ["@record_fields[* RETURN r[CURRENT]]"]
-        held += [f"""FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
-                        FILTER IS_SAME_COLLECTION("{self._RECORD_QUERY_NODES[name].value}", v) LIMIT 1
-                        RETURN @fields_of_{name}[* RETURN v[CURRENT]])""" for name in fields.sections]
-        if fields.commenter_edges:
-            held.append(f"""LENGTH(FOR cp, ce IN 1..1 OUTBOUND r {CollectionNames.ENTITY_RELATIONS.value}
-                        FILTER ce.edgeType == "{EntityRelations.COMMENTED_BY.value}" AND cp.orgId == @org_id
-                            AND (IS_SAME_COLLECTION("{CollectionNames.USERS.value}", cp) OR IS_SAME_COLLECTION("{CollectionNames.PEOPLE.value}", cp))
-                        RETURN 1)""")
-        if fields.assignee_stated:
-            node = f"""FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value} FILTER IS_SAME_COLLECTION("%s", v) LIMIT 1 RETURN v)"""
-            held.append(f"""FIRST(LET t = {node % CollectionNames.TICKETS.value}
-                        LET pull = {node % CollectionNames.PULLREQUESTS.value}
-                        RETURN {self._RECORD_QUERY_ASSIGNEE_STATED})""")
-        if fields.person:
-            person = {"role": "pr.edgeType", "id": "p._key", "collection": "PARSE_IDENTIFIER(p).collection", "name": "p.fullName",
-                      "email": "p.email"}
-            held.append(f"""(FOR p, pr IN 1..1 ANY r {CollectionNames.ENTITY_RELATIONS.value}
-                        FILTER (IS_SAME_COLLECTION("{CollectionNames.USERS.value}", p) OR IS_SAME_COLLECTION("{CollectionNames.PEOPLE.value}", p))
-                            AND p.orgId == @org_id AND pr.edgeType IN @person_edges
-                            AND (p._key IN @fact_people OR pr.edgeType IN @fact_person_edges)
-                        SORT pr.edgeType, p._key
-                        RETURN [{", ".join(person[name] for name in fields.person)}])""")
-        return f"""
-            FOR rid IN @record_ids
-                LET r = DOCUMENT(CONCAT("{CollectionNames.RECORDS.value}/", rid))
-                FILTER r != null AND r.orgId == @org_id AND r.isDeleted != true
-                COLLECT held = [{", ".join(held)}] WITH COUNT INTO n OPTIONS {{ method: "hash" }}
-                RETURN [held, n]
-            """
-
-    async def count_record_query_rows(
-        self, org_id: str, *, admitted: AdmittedIds, pushdown: Pushdown, fields: RowFields, timeout_seconds: float | None = None,
-    ) -> list[tuple[dict[str, Any], int]]:
-        """See :meth:`IGraphDBProvider.count_record_query_rows`."""
-        admitted.check_org(org_id)
-        if not org_id or not admitted.ids:
-            return []
-        facts = pushdown.get("facts") or {}
-        found = await self.execute_query(
-            self._count_record_query_aql(fields),
-            bind_vars={
-                "org_id": org_id, "record_ids": list(dict.fromkeys(admitted.ids)), "record_fields": fields.record_properties,
-                **{f"fields_of_{name}": fields.section_properties(name) for name in fields.sections},
-                **({"person_edges": list(PERSON_EDGES), "fact_people": list(facts.get("people") or ()),
-                    "fact_person_edges": list(facts.get("person_edges") or ())} if fields.person else {}),
-            },
-            **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
-        )
-        return [(fields.named(held), int(n)) for held, n in found or []]
 
     async def get_taxonomy_entity_membership(
         self,

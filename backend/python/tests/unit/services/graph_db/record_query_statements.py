@@ -55,11 +55,12 @@ _STARTS = (
     EVERY, Pushdown(), Pushdown(record_types=["TICKET"]), Pushdown(records=[["r"]]), Pushdown(containers=[["group"]]), Pushdown(people=[PushedPeople(edges=["ASSIGNED_TO"], ids=["ann"])]),
     Pushdown(links=[PushedLinks(ids=["other"], relation=None)]), Pushdown(organizations=[["acme"]]), *(Pushdown(entities=[{"type": t, "id": t}]) for t in ENTITIES),
     Pushdown(walk={"ids": ["root"], "record_types": ["TICKET"], "link_relations": ["BLOCKS"], "link_direction": "any", "depth": 2}),
+    Pushdown(partial_mark="commentersPartial", record_types=["TICKET"]),
 )
 
 # Questions a store answers by combinations: of the record alone, of every type node, and of people with their commenter edges.
 COUNTED = (
-    {}, *({"group_by": {"field": f}} for f in ("state_category", "labels", "health", "extension", "deal_outcome", "subject")),
+    {}, *({"group_by": {"field": f}} for f in ("state_category", "labels", "health", "extension", "deal_outcome", "subject", "channel_type", "in_thread")),
     {"group_by": {"person_role": "commenter"}},
 )
 

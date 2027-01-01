@@ -44,7 +44,6 @@ from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import aiohttp
 import pytest
 
 from app.core import org_context
@@ -144,7 +143,6 @@ def watch(env: pytest.MonkeyPatch, graph: Any, meter: Meter) -> None:  # noqa: A
     for name, step in (("tally", "judging"), ("bounded_groups", "grouping"), ("_result", "result")):
         env.setattr(engine, name, meter.of(step, getattr(engine, name)))
     _watch_neo4j(env, meter)
-    _watch_arango(env, meter)
 
 
 def _watch_neo4j(env: pytest.MonkeyPatch, meter: Meter) -> None:
@@ -161,22 +159,6 @@ def _watch_neo4j(env: pytest.MonkeyPatch, meter: Meter) -> None:
         return out
 
     env.setattr(Neo4jClient, "_rows", staticmethod(rows))
-
-
-def _watch_arango(env: pytest.MonkeyPatch, meter: Meter) -> None:
-    whole = aiohttp.ClientResponse.json
-
-    async def body(self: aiohttp.ClientResponse, **kw: Any) -> Any:  # noqa: ANN401
-        await self.read()
-        cost, began = meter.step, time.thread_time()
-        out = await whole(self, **kw)
-        cost.unpack += time.thread_time() - began
-        if isinstance(out, dict) and "result" in out:
-            cost.store += float(((out.get("extra") or {}).get("stats") or {}).get("executionTime") or 0)
-            cost.rows += len(out["result"] or [])
-        return out
-
-    env.setattr(aiohttp.ClientResponse, "json", body)
 
 
 def changed(page: Callable[[Source], Definition], labels: int, *, by_time: bool) -> Callable[[Source], Definition]:

@@ -151,6 +151,7 @@ from app.connectors.core.base.data_processor.chat_authors import (
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
 )
+from app.connectors.core.base.data_processor.partial_marks import partial_mark
 from app.core.org_context import (
     MissingOrgContext,
     current_org_id,
@@ -31892,6 +31893,14 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                     MATCH (rec)-[:IS_OF_TYPE]->(fl:File)
                     RETURN {{{self._RECORD_QUERY_VALUES["file"]}}} LIMIT 1
                   }}),
+                  message: head(COLLECT {{
+                    MATCH (rec)-[:IS_OF_TYPE]->(mg:Message)
+                    RETURN {{{self._RECORD_QUERY_VALUES["message"]}}} LIMIT 1
+                  }}),
+                  channel: head(COLLECT {{
+                    MATCH (cg:RecordGroup {{id: rec.rootRecordGroupId}}) WHERE cg.orgId = $org_id
+                    RETURN {{{self._RECORD_QUERY_VALUES["channel"]}}} LIMIT 1
+                  }}),
                   people: {people},
                   organizations: {organizations},
                   links: {links},
@@ -31994,6 +32003,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         for i, edges in enumerate(pushed.get("role_missing", [])):
             params[f"role_missing_{i}"] = list(edges)
             where.append(fragments_for(Dialect.CYPHER).role_missing("rec", f"role_missing_{i}", "org_id"))
+        if pushed.get("partial_mark"):
+            # Not false: an absent mark reads as true.
+            where.append(f"coalesce(rec.{partial_mark(pushed['partial_mark'])}, true) = true")
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             params[f"orgs_{i}"] = list(org_ids)
             # A record not classified yet lacks the MENTIONS edges classification
@@ -32365,9 +32377,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         "ticket": row_node_values("ticket", "t"), "project": row_node_values("project", "pj"),
         "pullRequest": row_node_values("pullRequest", "pr"), "deal": row_node_values("deal", "d"),
         "mail": row_node_values("mail", "ml"), "file": row_node_values("file", "fl"),
+        "message": row_node_values("message", "mg"), "channel": row_node_values("channel", "cg"),
     }
     _RECORD_QUERY_NODES: ClassVar[dict[str, str]] = {"ticket": "Ticket", "project": "Project", "pullRequest": "Prs", "deal": "Deals",
-                                               "file": "File", "mail": "Mail"}
+                                               "file": "File", "mail": "Mail", "message": "Message"}
 
     # Whether the record's own node names an assignee, linked or not; null for a record with neither node.
     _RECORD_QUERY_ASSIGNEE_STATED: ClassVar[str] = """head(COLLECT {
@@ -32382,8 +32395,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         """Each combination of ``fields`` with its count. The names of the properties are parameters, so that the text, and with it the
         plan, is one for all questions about the same nodes."""
         held = ["[p IN $record_fields | rec[p]]"]
-        # vocabulary: closed (a section is a key of _RECORD_QUERY_NODES, any other raises KeyError here)
-        held += [f"head(COLLECT {{ MATCH (rec)-[:IS_OF_TYPE]->(n:{self._RECORD_QUERY_NODES[name]}) RETURN [p IN $fields_of_{name} | n[p]] LIMIT 1 }})"
+        held += ["head(COLLECT { MATCH (n:RecordGroup {id: rec.rootRecordGroupId}) WHERE n.orgId = $org_id RETURN [p IN $fields_of_channel | n[p]] LIMIT 1 })"
+                 if name == "channel" else
+                 # vocabulary: closed (a section is a key of _RECORD_QUERY_NODES, any other raises KeyError here)
+                 f"head(COLLECT {{ MATCH (rec)-[:IS_OF_TYPE]->(n:{self._RECORD_QUERY_NODES[name]}) RETURN [p IN $fields_of_{name} | n[p]] LIMIT 1 }})"
                  for name in fields.sections]
         if fields.commenter_edges:
             held.append(f"""COUNT {{ MATCH (rec)-[ce:ENTITYRELATIONS]->(cp:User|Person)

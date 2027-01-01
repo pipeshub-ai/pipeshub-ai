@@ -1,4 +1,4 @@
-"""``count_record_query_rows`` on Neo4j 5.26, ArangoDB 3.12 and PostgreSQL 17 and 18: it says of the admitted records what their rows say, each
+"""``count_record_query_rows`` on Neo4j 5.26 and PostgreSQL 17 and 18, the stores that have a statement for it: it says of the admitted records what their rows say, each
 combination once with its count; values that a tile can tell apart are never one; and the plan is the one it was written for.
 
 Started as ``test_record_query_real_backends.py`` is, whose records it reads.
@@ -15,10 +15,13 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames as C
 from app.config.constants.arangodb import Connectors, OriginTypes, ProgressStatus
+from app.connectors.core.base.data_processor import commenters
 from app.models.entities import (
     FileRecord,
     MessageRecord,
     PullRequestRecord,
+    RecordGroup,
+    RecordGroupType,
     RecordType,
     TicketRecord,
 )
@@ -40,10 +43,12 @@ from tests.integration.graph_db.test_record_query_real_backends import (
     SPECS,
     WORK_SPECS,
     Graph,
+    _add_to_jira,
     _commenter_edges,
     _context,
     _operators,
     _seed_mail_fields,
+    _writer_context,
     seeded,  # noqa: F401 - the fixture
 )
 from tests.unit.modules.retrieval.test_record_query_folded import (
@@ -57,7 +62,7 @@ if TYPE_CHECKING:
     from app.modules.retrieval.record_query.evaluate import Row
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
-every_store = pytest.mark.parametrize("seeded", ["neo4j", "arango", "postgres"], indirect=True)
+every_store = pytest.mark.parametrize("seeded", ["neo4j", "postgres"], indirect=True)
 
 
 def admitted(g: Graph, ids: list[str]) -> AdmittedIds:
@@ -96,11 +101,37 @@ async def _seed_pulls_and_a_folder(g: Graph) -> list[str]:
     return [*PULLS, "folder"]
 
 
+# Chat records: the channel each is in, by its name below (None: in none), and whether it is part of a thread (None: not stored).
+CHANNELS: dict[str, dict[str, str]] = {"partners": {"channel_type": "PUBLIC", "channel_sharing": "EXTERNAL"}, "two": {"channel_type": "DM", "channel_sharing": "NONE"},
+                                       "older": {}, "theirs": {"channel_type": "PRIVATE", "channel_sharing": "ORG"}}
+CHATS: dict[str, tuple[str | None, bool | None]] = {
+    "c-reply": ("partners", True), "c-top": ("partners", False), "c-two": ("two", False), "c-older": ("older", None), "c-theirs": ("theirs", True), "c-none": (None, None)}
+
+
+async def _seed_chats(g: Graph) -> list[str]:
+    """Those, and a file sent in a channel. The channel "theirs" is another organization's: no record of ours reads it."""
+    def channel(name: str, org: str) -> RecordGroup:
+        return RecordGroup(id=g.gid(name), org_id=org, name=name, external_group_id=name, connector_name=Connectors.SLACK_WORKSPACE, connector_id=g.app(Connectors.JIRA),
+                           group_type=RecordGroupType.SLACK_CHANNEL, **CHANNELS[name])
+
+    def base(name: str, kind: RecordType, root: str | None) -> dict[str, Any]:
+        return {"id": g.rid(name), "org_id": g.org, "external_record_id": name, "record_name": name, "record_type": kind, "origin": OriginTypes.CONNECTOR,
+                "connector_name": Connectors.SLACK_WORKSPACE, "connector_id": g.app(Connectors.JIRA), "version": 1, "source_created_at": DAY, "source_updated_at": DAY,
+                "record_group_id": g.gid("jira"), "root_record_group_id": root and g.gid(root),
+                "indexing_status": ProgressStatus.COMPLETED.value, "extraction_status": ProgressStatus.COMPLETED.value}
+
+    await g.graph.batch_upsert_record_groups([channel(name, g.org) for name in CHANNELS if name != "theirs"])
+    await g.of(g.other).batch_upsert_record_groups([channel("theirs", g.other)])
+    chats = [MessageRecord(**base(name, RecordType.MESSAGE, root), **({} if in_thread is None else {"in_thread": in_thread})) for name, (root, in_thread) in CHATS.items()]
+    await _add_to_jira(g, [*chats, FileRecord(**base("c-file", RecordType.FILE, "partners"), is_file=True, extension="pdf")], {*CHATS, "c-file"})
+    return [*CHATS, "c-file"]
+
+
 @every_store
 async def test_the_counts_say_what_the_rows_say_for_every_field(seeded: Graph) -> None:  # noqa: F811
     g = seeded
     await _seed_mail_fields(g)  # drafts, a list as long as a writer keeps, a mail without its fields, and one of a source that answers none
-    ids = [g.rid(name) for name in [*SPECS, *WORK_SPECS, *_MAIL_FIELDS, *await _seed_pulls_and_a_folder(g)]]
+    ids = [g.rid(name) for name in [*SPECS, *WORK_SPECS, *_MAIL_FIELDS, *await _seed_pulls_and_a_folder(g), *await _seed_chats(g)]]
     rows = await g.graph.get_record_query_rows(g.org, admitted=admitted(g, ids), pushdown=Pushdown())
     assert 5 < len(rows) < len(ids)  # a deleted one and one of another organization are named too, and counted nowhere
     # The rows and their count take the names of the properties from one table: that these are the right ones is said here.
@@ -110,6 +141,11 @@ async def test_the_counts_say_what_the_rows_say_for_every_field(seeded: Graph) -
     assert by_id["w1"]["ticket"] == WORK_SPECS["w1"].ticket
     assert by_id["d1"]["deal"] == SPECS["d1"].deal
     assert (by_id["m-ann"]["mail"]["subject"], by_id["folder"]["file"]["isFile"]) == ("About m-ann", False)
+    for name, (root, in_thread) in CHATS.items():
+        kind = CHANNELS[root] if root and root != "theirs" else {}
+        held = by_id[name]["channel"] or {}
+        assert (held.get("channelType"), held.get("channelSharing")) == (kind.get("channel_type"), kind.get("channel_sharing")), name
+        assert (by_id[name]["message"] or {}).get("inThread") is in_thread, name
     for name in STORED:
         for query in queries(name):
             fields = row_fields(query)
@@ -141,6 +177,47 @@ async def test_a_whole_question_gets_one_answer_folded_and_not(seeded: Graph, as
         said.append(ordered(result.model_dump(exclude={"not_classified"})))
     assert said[0] == said[1]
     assert said[0]["total"]
+
+
+@every_store
+@pytest.mark.parametrize(("name", "groups", "not_known"), [
+    ("channel_type", {"PUBLIC": 2, "DM": 1}, 3), ("shared_channel", {"EXTERNAL": 2, "NONE": 1}, 3), ("in_thread", {"TRUE": 2, "FALSE": 2}, 2)])
+async def test_a_question_about_chat_gets_one_answer_folded_and_not(seeded: Graph, name: str, groups: dict[str, int], not_known: int) -> None:  # noqa: F811
+    """A channel of another organization is not known, as one is that was stored before its kind was; the file sent in a channel is in no group."""
+    g = seeded
+    await _seed_chats(g)
+    first, *_ = groups
+    for asked in ({"group_by": {"field": name}}, {"where": [{"field": name, "in": [first]}]}, {"where": [{"not": {"field": name, "in": [first]}}]},
+                  {"where": [{"field": name, "missing": True}]}):
+        query = RecordQuery.model_validate({**asked, "limit": 0})
+        said = []
+        for folded in (True, False):
+            result = await run_record_query(g.graph, _context(g), query, folded=folded, window=3)
+            assert (result.matched_ids is None, result.checked_all) == (folded, True)
+            said.append(ordered(result.model_dump(exclude={"not_classified"})))
+        assert said[0] == said[1], asked
+        if "group_by" in asked:
+            assert {group["label"]: group["count"] for group in said[0]["groups"]} == groups
+            assert sum(line["count"] for line in said[0]["unassigned"]) == not_known
+        elif "in" in asked["where"][0]:
+            assert (said[0]["total"], said[0]["unknown"]) == (groups[first], {name: not_known})
+
+
+@every_store
+async def test_a_named_person_is_at_least_in_the_same_cases_folded_and_not(seeded: Graph, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """While a record the reader can open may lack a commenter; one they cannot open changes nothing."""
+    g = seeded
+    apps = [g.app(Connectors.ZENDESK), g.app(Connectors.JIRA)]
+    monkeypatch.setattr(commenters, "COMMENTER_WRITERS", frozenset({Connectors.ZENDESK, Connectors.JIRA}))
+    await g.graph.batch_update_nodes([{"id": app, "commentersBackfilled": commenters.COMMENTERS_BACKFILL_VERSION} for app in apps], C.APPS.value)
+    query = RecordQuery.model_validate({"where": [{"person": {"ids": [g.nid("bob")]}}], "limit": 0})
+    for marks, at_least in (({}, True), ({"t1": False, "t3": False, "t4": False, "t5": False}, False), ({"t2": True}, False), ({"t4": True}, True)):
+        if marks:
+            await g.graph.batch_update_nodes([{"id": g.rid(name), "commentersPartial": mark} for name, mark in marks.items()], C.RECORDS.value)
+        said = [await run_record_query(g.graph, _writer_context(g), query, people_and_companies=True, folded=folded, window=4) for folded in (True, False)]
+        assert [r.matched_ids is None for r in said] == [True, False]
+        assert [r.not_exact for r in said] == [[policy.COMMENTERS_NOT_ALL_READ] if at_least else []] * 2, marks
+        assert ordered(said[0].model_dump(exclude={"not_classified"})) == ordered(said[1].model_dump(exclude={"not_classified"})), marks
 
 
 NOT_BY_ME = {"not": {"person": {"role": "commenter", "ids": ["me"]}}}
@@ -265,20 +342,15 @@ async def _set_on_ticket(g: Graph, record: str, prop: str, value: Any) -> None: 
         await g.graph.client.execute_query(
             f"MATCH (:Record {{id: $id}})-[:IS_OF_TYPE]->(t:Ticket) SET t.{prop} = $value", {"id": record, "value": value})
         return
-    if g.store == "postgres":
-        await g.sql("""UPDATE graph.nodes n SET doc = n.doc || $4::text::jsonb FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'isOfType' AND e.from_id = $2
-            AND e.to_coll = $3 AND n.org_id = $1 AND n.coll = $3 AND n.id = e.to_id""", record, C.TICKETS.value, json.dumps({prop: value}))
-        return
-    await g.graph.http_client.execute_aql(
-        f"""FOR v IN 1..1 OUTBOUND @start {C.IS_OF_TYPE.value} FILTER IS_SAME_COLLECTION("{C.TICKETS.value}", v)
-            UPDATE v WITH {{ {prop}: @value }} IN {C.TICKETS.value} OPTIONS {{ keepNull: true }}""",
-        bind_vars={"start": f"{C.RECORDS.value}/{record}", "value": value})
+    await g.sql("""UPDATE graph.nodes n SET doc = n.doc || $4::text::jsonb FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'isOfType' AND e.from_id = $2
+        AND e.to_coll = $3 AND n.org_id = $1 AND n.coll = $3 AND n.id = e.to_id""", record, C.TICKETS.value, json.dumps({prop: value}))
 
 
 # On PostgreSQL the plan is held by postgres/test_record_query_plans_pg.py.
-@pytest.mark.parametrize("seeded", ["neo4j", "arango"], indirect=True)
-@pytest.mark.parametrize("asked", [{"group_by": {"field": "priority"}}, {"group_by": {"person_role": "assignee"}}, {"group_by": {"field": "state_category"}}])
-async def test_the_plan_seeks_each_record_by_its_id_and_groups_by_hash(seeded: Graph, asked: dict[str, Any]) -> None:  # noqa: F811
+@pytest.mark.parametrize("seeded", ["neo4j"], indirect=True)
+@pytest.mark.parametrize("asked", [{"group_by": {"field": "priority"}}, {"group_by": {"person_role": "assignee"}}, {"group_by": {"field": "state_category"}},
+                                   {"group_by": {"field": "channel_type"}}])
+async def test_the_plan_seeks_each_record_by_its_id(seeded: Graph, asked: dict[str, Any]) -> None:  # noqa: F811
     g = seeded
     query = RecordQuery.model_validate({**asked, "limit": 0})
     fields = row_fields(query)
@@ -286,29 +358,12 @@ async def test_the_plan_seeks_each_record_by_its_id_and_groups_by_hash(seeded: G
              **{f"fields_of_{s}": fields.section_properties(s) for s in fields.sections}}
     if fields.person:
         names |= {"person_edges": [], "fact_people": [], "fact_person_edges": []}
-    if isinstance(g.graph, Neo4jProvider):
-        for statement in g.graph._generate_performance_indexes():
-            if "Record" in statement:
-                await g.graph.client.execute_query(statement)
-        await g.graph.client.execute_query("CALL db.awaitIndexes(300)")
-        async with g.graph.client.driver.session(database=g.graph.client.database) as session:
-            summary = await (await session.run(f"EXPLAIN {g.graph._count_record_query_cypher(fields)}", names)).consume()
-        operators = [op["operatorType"].split("@")[0] for op in _operators(summary.plan)]
-        assert "NodeUniqueIndexSeek" in operators, operators
-        assert not [op for op in operators if "Scan" in op], operators
-        return
-    client = g.graph.http_client
-    session = await client._get_session()
-    async with session.post(f"{client.base_url}/_db/{client.database}/_api/explain",
-                            json={"query": g.graph._count_record_query_aql(fields), "bindVars": names}) as resp:
-        nodes = (await resp.json())["plan"]["nodes"]
-    assert [n["collectOptions"]["method"] for n in nodes if n["type"] == "CollectNode"] == ["hash"]
-    assert not [n for n in nodes if n["type"] == "EnumerateCollectionNode"]
-
-
-def test_questions_about_the_same_nodes_are_one_text_to_a_store() -> None:
-    """A store plans each new text once, which takes longer than reading: Neo4j half a second to one and a half."""
-    provider = object.__new__(Neo4jProvider)
-    asked = [row_fields(q) for name in STORED for q in queries(name)]
-    texts = {provider._count_record_query_cypher(fields) for fields in asked}
-    assert len(texts) == len({tuple(fields.sections) for fields in asked}) <= 9  # the record alone, and one for each set of nodes that a field is told by
+    for statement in g.graph._generate_performance_indexes():
+        if "Record" in statement:
+            await g.graph.client.execute_query(statement)
+    await g.graph.client.execute_query("CALL db.awaitIndexes(300)")
+    async with g.graph.client.driver.session(database=g.graph.client.database) as session:
+        summary = await (await session.run(f"EXPLAIN {g.graph._count_record_query_cypher(fields)}", names)).consume()
+    operators = [op["operatorType"].split("@")[0] for op in _operators(summary.plan)]
+    assert "NodeUniqueIndexSeek" in operators, operators
+    assert not [op for op in operators if "Scan" in op], operators

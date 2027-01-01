@@ -266,7 +266,7 @@ def row_fields(query: RecordQuery, *, people_known: bool = True) -> RowFields:
         if name in _OF_A_MAIL:
             on_its(ROW_SECTIONS[Store.MAIL], *_OF_A_MAIL[name])
         if name in MAIL_CUT_LISTS and recipients_partial_stored():
-            sections[ROW_SECTIONS[Store.MAIL]].add((RECIPIENTS_PARTIAL_PROPERTY, RECIPIENTS_PARTIAL_PROPERTY))
+            on_its(ROW_SECTIONS[Store.MAIL], RECIPIENTS_PARTIAL_PROPERTY)
         if spec.store is Store.MAIL or name == "milestone":
             record.add(_SOURCE)
     grouped_by_person = by is not None and (by.by_person or by.person_role is not None)

@@ -67,6 +67,9 @@ class Store(str, Enum):
     # admits it: a parent the asker cannot open reads as no parent.
     PARENT = "parent"
     DERIVED = "derived"  # computed from other fields, never stored
+    # The record's root record group (a chat record's channel), found by the record's rootRecordGroupId.
+    CHANNEL = "channel"
+    MESSAGE = "message"  # the Message node the record IS_OF_TYPE
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,8 @@ class RecordField:
     unknown_values: tuple[str, ...] = ()
     # Every record of the field's types has a value at its source, so one stored with none is not known, not "none".
     missing_is_unknown: bool = False
+    # A boolean stored on the node, offered as TRUE or FALSE (``FLAG_VALUES``); anything else stored is no value.
+    flag: bool = False
     # The field that holds the same in the source's own words (by record type where there are two), named when one of those
     # words is asked of this field.
     own_words_in: str | None = None
@@ -119,8 +124,23 @@ MAIL_FIELDS_NOT_ANSWERED = frozenset({Connectors.GOOGLE_MAIL.value, Connectors.G
 # The records whose labels, milestone and resolved date are read: tickets and pull requests. A pull request's status is
 # not among them: GitLab stores its own words there, so its state is ``state_category``.
 TICKET_OR_PULL_REQUEST_TYPES = TICKET_TYPES | PULL_REQUEST_TYPES
+CHAT_TYPES = frozenset({"MESSAGE"})
+CHANNEL_TYPES = ("PUBLIC", "PRIVATE", "DM", "GROUP_DM")
+CHANNEL_SHARINGS = ("EXTERNAL", "ORG", "NONE")
+FLAG_VALUES = ("TRUE", "FALSE")
 
-FIELDS: dict[str, RecordField] = {f.name: f for f in (
+def by_name(fields: tuple[RecordField, ...]) -> dict[str, RecordField]:
+    """The registry, keyed by name. A taken name raises: a dict built from the tuple would keep the later field and
+    drop the earlier one unseen."""
+    out: dict[str, RecordField] = {}
+    for f in fields:
+        if f.name in out:
+            raise ValueError(f"record field {f.name!r} is registered twice")
+        out[f.name] = f
+    return out
+
+
+FIELDS: dict[str, RecordField] = by_name((
     RecordField("source", FieldKind.VALUE, Store.RECORD, "connectorName", None,
                 description="the system the record came from, e.g. JIRA, ZENDESK, SALESFORCE"),
     RecordField("record_type", FieldKind.VALUE, Store.RECORD, "recordType", None,
@@ -235,6 +255,22 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 unknown_values=(MimeTypes.UNKNOWN.value,), missing_is_unknown=True,
                 description="a file's media type as its source reports it, lower case: application/pdf, image/png, "
                             "...; a source's own document types keep their own (application/vnd.google-apps.document)"),
+    # Every channel has a kind and a sharing at its source: a channel group stored before they were read holds none, and
+    # that is not known, never "none".
+    RecordField("channel_type", FieldKind.VALUE, Store.CHANNEL, "channelType", CHAT_TYPES, CHANNEL_TYPES,
+                missing_is_unknown=True,
+                description="the kind of chat conversation a message is in: PUBLIC or PRIVATE channel, DM (two people) "
+                            "or GROUP_DM; not known for a channel stored before it was read"),
+    RecordField("shared_channel", FieldKind.VALUE, Store.CHANNEL, "channelSharing", CHAT_TYPES, CHANNEL_SHARINGS,
+                missing_is_unknown=True,
+                description="whether a message's chat conversation is shared: EXTERNAL (with another organisation), "
+                            "ORG (across workspaces of one organisation) or NONE; not known for a channel stored before "
+                            "it was read"),
+    # Every chat record is in a thread or not at its source: a message node saved before inThread was written is not known.
+    RecordField("in_thread", FieldKind.VALUE, Store.MESSAGE, "inThread", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
+                description="TRUE for a chat record that is part of a thread (its replies, and the thread's copy of "
+                            "the message that started it), FALSE for one posted in the channel itself"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
@@ -245,15 +281,17 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="the record directly above this one in its source's hierarchy (a story's epic, a "
                             'sub-task\'s story, a page\'s parent page): "in": [record ids] is their direct children '
                             '(as inside at depth 1), "missing": true is records with no parent you can open'),
-)}
+))
 
 # Fields only an extension's resolution names, never offered to the model. They
 # are kept out of FIELDS, so the find_records description, describe, the record
 # index and domain-pack aliases never list them; only their exact name reaches them.
-INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
+INTERNAL_FIELDS: dict[str, RecordField] = by_name((
     RecordField("iteration_id", FieldKind.VALUE, Store.TICKET, "iterationIds", TICKET_TYPES, multi=True,
                 description="the external record ids of the ITERATION records a ticket's iterations name"),
-)}
+))
+if _shared := set(FIELDS) & set(INTERNAL_FIELDS):
+    raise ValueError(f"record fields {sorted(_shared)!r} are both offered and internal")
 
 # A file's own facts: a question on one is about files, so it scans FILE records only (``pushdown``).
 FILE_FIELDS: frozenset[str] = frozenset({"extension", "size_bytes", "mime_type"})
@@ -275,8 +313,9 @@ MAIL_LIST_CUT_AT = MAIL_RECIPIENTS_STORED_MAX
 MAIL_RECIPIENT_LISTS: tuple[str, ...] = (*MAIL_RECIPIENT_PROPERTIES, "recipientDomains")
 # True on a mail whose To or Cc named an entry that is not an address; written beside the lists, never for Bcc.
 RECIPIENTS_PARTIAL_PROPERTY = "recipientsPartial"
-# Off until the mail schema stores the mark: read before then, its absence would make every mail partial.
-RECIPIENTS_PARTIAL_STORED = False
+# The mail schema stores the mark, and a writer of the lists writes it beside them, so its absence beside a stored list
+# reads as partial. Kept as one switch so every reader and store prune turn together.
+RECIPIENTS_PARTIAL_STORED = True
 
 
 def recipients_may_be_missing(mail: Mapping[str, Any]) -> bool:
@@ -293,10 +332,13 @@ def recipients_partial_stored() -> bool:
 THREAD_KEY_SEPARATOR = ":"
 
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
-ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.FILE: "file", Store.MAIL: "mail"}
+ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.FILE: "file", Store.MAIL: "mail",
+                                  Store.CHANNEL: "channel", Store.MESSAGE: "message"}
+# A chat record's own fields: a question on one is about chat messages, so it scans MESSAGE records only (``pushdown``).
+CHAT_FIELDS: frozenset[str] = frozenset(f.name for f in FIELDS.values() if f.store in (Store.CHANNEL, Store.MESSAGE))
 
 # What each of those parts, and the one of a pull request, holds: the name in the row -> the property on the node. The one place
-# that says so: the row read of every store and the count of rows (``record_query.folded``) are built from it. Spelled out, not
+# that says so: the row reads of Neo4j and PostgreSQL and their counts of rows (``record_query.folded``) are built from it. Spelled out, not
 # derived, so the query-text guard can prove that what it writes into a statement is a closed set.
 ROW_NODES: dict[str, dict[str, str]] = {
     "ticket": {
@@ -319,13 +361,16 @@ ROW_NODES: dict[str, dict[str, str]] = {
     "mail": {
         "subject": "subject", "fromAddress": "fromAddress", "fromDomain": "fromDomain", "toAddresses": "toAddresses",
         "ccAddresses": "ccAddresses", "recipientDomains": "recipientDomains", "hasAttachments": "hasAttachments", "isDraft": "isDraft",
-        "mailboxId": "mailboxId", "threadId": "threadId",
+        "mailboxId": "mailboxId", "threadId": "threadId", "recipientsPartial": "recipientsPartial",
     },
+    "message": {"inThread": "inThread"},
+    # Not a node of the record's own type: its root record group (``Store.CHANNEL``).
+    "channel": {"channelType": "channelType", "channelSharing": "channelSharing"},
 }
 
 
 def row_node_values(section: str, node: str) -> str:
-    """The part ``section`` read off the variable ``node``, as the inside of a map: the same text in Cypher and in AQL."""
+    """The part ``section`` read off the variable ``node``, as the inside of a map in Cypher."""
     return ", ".join(f"{name}: {node}.{prop}" for name, prop in ROW_NODES[section].items())
 
 
@@ -517,6 +562,7 @@ __all__ = [
     "DEAL_OUTCOMES",
     "EDGES_FROM_PERSON",
     "FIELDS",
+    "FLAG_VALUES",
     "FIELD_ALIASES",
     "FILE_FIELDS",
     "HIERARCHY_WORDS",
@@ -549,6 +595,8 @@ __all__ = [
     "ROW_NODES",
     "ROW_SECTIONS",
     "TICKET_OR_PULL_REQUEST_TYPES",
+    "CHAT_FIELDS",
+    "CHAT_TYPES",
     "VALUE_ALIASES",
     "FieldKind",
     "RecordField",

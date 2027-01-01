@@ -29,6 +29,9 @@ OWN_SHARD = {
 ELSEWHERE = OWN_SETUP | OWN_SHARD
 # The custom source suites have a step of their own in pg-runtime.yml, which runs every file of this name.
 OWN_STEP = "test_custom_source_"
+# A suite against the connectors simulator, which no step serves: its PostgreSQL case could only skip, and a skip fails
+# pg-runtime.yml. It is run by hand against a simulator, as backend-matrix's graph jobs leave it (graph_shards.py GRAPH_NOT).
+SIMULATOR = "CONNSIM_URL"
 
 
 def _names_postgres(node: ast.AST) -> bool:
@@ -54,7 +57,8 @@ def shared_files(suite: Path = SUITE, *, leave_out: set[str] = ELSEWHERE) -> lis
     return [
         str(path)
         for path in sorted(suite.glob("test_*.py"))
-        if path.name not in leave_out and not path.name.startswith(OWN_STEP) and has_postgres_case(path.read_text(encoding="utf-8"))
+        if path.name not in leave_out and not path.name.startswith(OWN_STEP)
+        and SIMULATOR not in (source := path.read_text(encoding="utf-8")) and has_postgres_case(source)
     ]
 
 

@@ -9,12 +9,18 @@ import json
 import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
 
 from app.config.constants.arangodb import Connectors
+from app.connectors.core.base.data_processor import commenters
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTERS_BACKFILL_VERSION,
+)
 from app.modules.retrieval import record_fields
+from app.modules.retrieval.entity_permissions import AdmittedIds
 from app.modules.retrieval.record_fields import (
     FIELDS,
     MAIL_CUT_LISTS,
@@ -24,7 +30,7 @@ from app.modules.retrieval.record_fields import (
     FieldKind,
     Store,
 )
-from app.modules.retrieval.record_query import engine
+from app.modules.retrieval.record_query import engine, policy
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.folded import (
     AskedRow,
@@ -35,10 +41,13 @@ from app.modules.retrieval.record_query.folded import (
     row_fields,
 )
 from app.modules.retrieval.record_query.model import RecordQuery
+from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
     RecordCandidates,
 )
+from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres import record_query as postgres
 from app.utils import clock
 from app.utils.logger import log_record_fields
@@ -63,18 +72,21 @@ NODES = {
     "deal": {"amount": 12.5, "closeDate": "2026-05-01", "isWon": True, "isClosed": True},
     "file": {"extension": "PDF", "isFile": True, "sizeInBytes": 700},
     "mail": {"subject": "Report", "fromAddress": "ada@example.com", "fromDomain": "example.com", "toAddresses": ["bob@example.org", "ada@example.com"],
-             "ccAddresses": [], "recipientDomains": ["example.org", "example.com"], "hasAttachments": True, "isDraft": True, "mailboxId": "m1", "threadId": "t1"},
+             "ccAddresses": [], "recipientDomains": ["example.org", "example.com"], "hasAttachments": True, "isDraft": True, "mailboxId": "m1", "threadId": "t1",
+             "recipientsPartial": False},
+    "message": {"inThread": True},
+    "channel": {"channelType": "PUBLIC", "channelSharing": "EXTERNAL"},
 }
 PEOPLE = [{"role": "ASSIGNED_TO", "id": "u1", "collection": "users", "name": "Ada", "email": "ada@example.com"},
           {"role": "REPORTED_BY", "id": "u2", "collection": "users", "name": "Bob", "email": None},
           {"role": "COMMENTED_BY", "id": "u1", "collection": "users", "name": "Ada", "email": "ada@example.com"}]
 # Sources that differ in what a missing value means: of a milestone, of a mail's subject, of who commented.
 SOURCES = {"pullRequest": (Connectors.GITHUB, Connectors.GITLAB), "mail": (Connectors.OUTLOOK, Connectors.GOOGLE_MAIL),
-           "ticket": (Connectors.JIRA, Connectors.SERVICENOW)}
+           "ticket": (Connectors.JIRA, Connectors.SERVICENOW), "message": (Connectors.SLACK,), "channel": (Connectors.SLACK,)}
 WANTED = {FieldKind.DATE: {"from": "1970-01-05"}, FieldKind.NUMBER: {"from": 1}}
 # Of a field that takes a value of one form only.
 OF_ITS_FORM = {"sender_address": ["ada@example.com"], "sender_domain": ["example.com"], "recipient_address": ["ada@example.com"],
-               "recipient_domain": ["example.com"], "thread": ["m1:t1"]}
+               "recipient_domain": ["example.com"], "thread": ["m1:t1"], "channel_type": ["PUBLIC"], "shared_channel": ["EXTERNAL"], "in_thread": ["TRUE"]}
 STORED = [name for name, spec in FIELDS.items() if spec.store not in (Store.EDGE, Store.PARENT)]
 
 
@@ -82,7 +94,7 @@ def records() -> list[Row]:
     """A record of each type with each node, without it, and with a node that holds nothing; a folder; chat messages; and mails."""
     out = []
     of_type = {"ticket": "TICKET", "project": "PROJECT", "pullRequest": "PULL_REQUEST", "deal": "DEAL", "file": "FILE",
-               "mail": "MAIL"}
+               "mail": "MAIL", "message": "MESSAGE", "channel": "MESSAGE"}
     for n, (node, held, state) in enumerate(itertools.product(
             NODES, ("full", "blank", "none"), (("COMPLETED", None, None), ("FAILED", None, "ARCHIVED"), (None, True, "LIVE")))):
         nodes = dict.fromkeys(NODES)
@@ -104,9 +116,13 @@ def records() -> list[Row]:
     # stored, and one that has a file too.
     long = [f"p{i}@example.com" for i in range(MAIL_LIST_CUT_AT)]
     held = {"cut": {"toAddresses": long}, "unread": {"ccAddresses": None}, "to nobody": {"toAddresses": [], "recipientDomains": []}, "unflagged": {"isDraft": None},
-            "sent": {"isDraft": False, "threadId": ""}}
+            "sent": {"isDraft": False, "threadId": ""}, "unparsed": {"recipientsPartial": True}, "unmarked": {"recipientsPartial": None}}
     mails = [{**mail, "_key": k, "mail": {**NODES["mail"], **said}} for k, said in held.items()] + [{**mail, "_key": "both", "mail": dict.fromkeys(NODES["mail"]), "file": NODES["file"]}]
-    return [*out, *mails, {**folder, "_key": "folder", "mimeType": None, "sizeInBytes": 5, "file": {**NODES["file"], "isFile": False}},
+    # Chat: one outside a thread in a channel that is not shared, one with a file and nothing known of it, and a file sent in a channel,
+    # whose channel says nothing of the file.
+    chats = [{**bare, "_key": "top", "message": {"inThread": False}, "channel": {"channelType": "DM", "channelSharing": "NONE"}, "people": []},
+             {**bare, "_key": "with a file", "file": NODES["file"], "people": []}, {**folder, "_key": "sent file", "channel": NODES["channel"]}]
+    return [*out, *mails, *chats, {**folder, "_key": "folder", "mimeType": None, "sizeInBytes": 5, "file": {**NODES["file"], "isFile": False}},
             {**bare, "_key": "written", "people": [{**PEOPLE[0], "role": "AUTHORED_BY"}]}, {**bare, "_key": "unwritten", "people": []}]
 
 
@@ -186,9 +202,10 @@ def test_the_table_of_the_row_reads_and_the_registry_of_fields_name_one_property
             assert postgres._RECORD[spec.row_name] == spec.property, spec.name
 
 
+@pytest.mark.parametrize("stored", [True, False])
 @pytest.mark.parametrize("name", sorted(MAIL_CUT_LISTS))
-def test_the_mark_of_an_unread_recipient_is_read_once_it_is_stored(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(record_fields, "RECIPIENTS_PARTIAL_STORED", True)
+def test_the_mark_of_an_unread_recipient_is_read_once_it_is_stored(name: str, stored: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(record_fields, "RECIPIENTS_PARTIAL_STORED", stored)
     rows = [{**r, "mail": {**r["mail"], "recipientsPartial": n % 2 == 0}} if r["mail"] else r for n, r in enumerate(records())]
     for query in queries(name):
         assert ordered(answered(query, combined(row_fields(query), rows), named=False)) == ordered(answered(query, rows, named=True)), query
@@ -255,6 +272,28 @@ def test_whether_an_assignee_is_named_is_asked_only_where_it_is_told() -> None:
         assert not row_fields(RecordQuery.model_validate({**asked, "limit": 0})).assignee_stated
 
 
+async def test_a_store_without_a_statement_reads_the_rows_and_says_the_same() -> None:
+    """ArangoDB has none of its own."""
+    store = object.__new__(ArangoHTTPProvider)
+    assert type(store).count_record_query_rows is IGraphDBProvider.count_record_query_rows
+    rows, admitted = records(), AdmittedIds.for_system_job("org", ["r0"])
+    store.get_record_query_rows = AsyncMock(return_value=rows)
+    for query in (q for name in STORED for q in queries(name)):
+        fields = row_fields(query)
+        found = await store.count_record_query_rows("org", admitted=admitted, pushdown={}, fields=fields, timeout_seconds=3)
+        classes = [fields.asked_row(row, times) for row, times in found]
+        assert ordered(answered(query, classes, named=False)) == ordered(answered(query, rows, named=True)), query
+    store.get_record_query_rows.assert_awaited_with("org", admitted=admitted, pushdown={}, timeout_seconds=3)
+
+
+def test_questions_about_the_same_nodes_are_one_text_to_a_store() -> None:
+    """A store plans each new text once, which takes longer than reading: Neo4j half a second to one and a half."""
+    provider = object.__new__(Neo4jProvider)
+    asked = [row_fields(q) for name in STORED for q in queries(name)]
+    texts = {provider._count_record_query_cypher(fields) for fields in asked}
+    assert len(texts) == len({tuple(fields.sections) for fields in asked}) <= 11  # the record alone, and one for each set of nodes that a field is told by
+
+
 def test_values_that_python_calls_equal_stay_apart() -> None:
     fields = RowFields((("v", "v"),))
     awkward = [1, True, "1", None, "", [], [None], [1], ["1"], "a", "A", "a ", "\u00e9", "e\u0301", "\ud800", 10**400]
@@ -308,6 +347,41 @@ async def test_many_records_come_back_as_few_rows_and_each_is_checked_once() -> 
         b.total, [(g.key, g.count) for g in b.groups], b.stopped, b.checked_all) == (1300, [("HIGH", 650), ("LOW", 650)], None, True)
     assert folded.asked == whole.asked
     assert folded.counters.combinations == [2, 2, 2]
+
+
+class Commented(Many):
+    """A source that writes who commented. Of the records that may lack a commenter, ``marked``, the reader can open those in ``open_ones``."""
+
+    def __init__(self, *, stamp: int | None, marked: tuple[str, ...], open_ones: tuple[str, ...]) -> None:
+        super().__init__(3)
+        self.stamp, self.marked, self.open_ones = stamp, marked, open_ones
+
+    async def get_commenter_backfill_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        return dict.fromkeys(app_ids, self.stamp)
+
+    async def get_record_query_candidates(self, org_id: str, *, scan_cap: int, pushdown: Any = None, **more: Any) -> RecordCandidates:  # noqa: ANN401
+        if (pushdown or {}).get("partial_mark"):
+            return RecordCandidates([CandidateKey(i, 0) for i in self.marked])
+        return await super().get_record_query_candidates(org_id, scan_cap=scan_cap, **more)
+
+    async def check_access(self, user_key: str, org_id: str, *, node_ids: Any, **more: Any) -> Any:  # noqa: ANN401
+        return await super().check_access(user_key, org_id, node_ids=[i for i in node_ids if i not in self.marked or i in self.open_ones], **more)
+
+
+@pytest.mark.parametrize(("stamp", "marked", "open_ones", "at_least"), [
+    (COMMENTERS_BACKFILL_VERSION, (), (), False), (COMMENTERS_BACKFILL_VERSION, ("m1",), (), False),
+    (COMMENTERS_BACKFILL_VERSION, ("m1", "m2"), ("m2",), True), (COMMENTERS_BACKFILL_VERSION - 1, (), (), True), (None, (), (), True),
+], ids=["every commenter is known", "the one that may lack some is closed", "one that may lack some is open", "an older read", "not read yet"])
+async def test_a_named_person_is_at_least_in_the_same_cases_folded_and_not(
+        stamp: int | None, marked: tuple[str, ...], open_ones: tuple[str, ...], at_least: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(commenters, "COMMENTER_WRITERS", frozenset(Connectors))
+    asker = context(w.ADMIN)
+    asker = replace(asker, app_types=dict.fromkeys({*asker.app_level_app_ids, *asker.record_level_app_ids, *asker.app_names}, Connectors.JIRA.value))
+    query = RecordQuery.model_validate({"where": [{"person": {"ids": ["u1"]}}], "limit": 0})
+    said = [await run_record_query(Commented(stamp=stamp, marked=marked, open_ones=open_ones), asker, query, folded=folded) for folded in (True, False)]
+    assert [r.matched_ids is None for r in said] == [True, False]
+    assert [policy.COMMENTERS_NOT_ALL_READ in r.not_exact for r in said] == [at_least] * 2
+    assert ordered(said[0].model_dump(mode="json")) == ordered(said[1].model_dump(mode="json"))
 
 
 class Assigned(Many):

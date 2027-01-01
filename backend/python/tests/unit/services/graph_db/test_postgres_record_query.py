@@ -77,6 +77,20 @@ def test_the_seed_of_records_not_classified_yet_asks_for_an_order_only_its_index
     same_order = {name for name, ix in _online_indexes().items() if ix["table"] == "graph.nodes" and ix["cols"] == "org_id, (id COLLATE ucs_basic)"}
     assert same_order == {"nodes_record_unclassified_c", "nodes_record_refresh_intent"}
     assert "refreshIntentId' IS NOT NULL" in _online_indexes()["nodes_record_refresh_intent"]["where"]      # a condition the seed does not state
+    assert "commentersPartial" not in pg._UNDECIDED_SEED
+
+
+def test_the_probe_keeps_a_record_whose_mark_is_true_or_absent() -> None:
+    # Absent reads as true; JSON false alone drops the record. No seed and no index of its own: a filter on the question's scan.
+    assert pg._partially_marked("commentersPartial") == "r.doc->'commentersPartial' IS DISTINCT FROM 'false'::jsonb"
+    assert not hasattr(pg, "_PARTIAL_MARK_SEEDS")
+
+
+def test_the_marked_records_go_down_as_a_condition_too() -> None:
+    p = Params([ORG, None, None, None])
+    where = pg._conditions(Pushdown(partial_mark="commentersPartial", record_types=["TICKET"]), p, ["app"], None, None)
+    assert where is not None and pg._partially_marked("commentersPartial") in where
+    assert pg._partially_marked("commentersPartial") not in (pg._conditions(Pushdown(record_types=["TICKET"]), Params([ORG, None, None, None]), ["app"], None, None) or "")
 
 
 def test_the_index_the_seed_no_longer_reads_is_dropped() -> None:
@@ -325,3 +339,10 @@ async def test_a_walk_stops_between_two_levels_when_the_time_is_up_and_says_so()
     store = _Slow(step=8.0)
     found = await store.candidates(walk, 22)
     assert (store.sent.count("walk"), found.walk_capped) == (3, False)
+
+
+def test_a_scan_of_marked_records_has_no_start_of_its_own() -> None:
+    from tests.unit.services.graph_db.record_query_statements import sent_statements
+
+    tags = set(sent_statements().values())
+    assert "graph.record_query_seed_commenters_partial" not in tags

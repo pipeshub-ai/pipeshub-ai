@@ -36,6 +36,17 @@ describe('SettingsTab: who can see synced pages', () => {
     expect(screen.getByText(expected)).toBeTruthy();
   });
 
+  it('warns in red what the workspace option means, and not for connected people only', () => {
+    renderInTheme(<SettingsTab instance={notion} config={config('workspace')} />);
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain("including pages they can't open in Notion");
+    expect(alert.getAttribute('data-accent-color')).toBe('red');
+    cleanup();
+
+    renderInTheme(<SettingsTab instance={notion} config={config('per_user')} />);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('has no access section for a connector without the setting', () => {
     renderInTheme(<SettingsTab instance={makeInstance({ scope: 'team' })} config={makeConfig()} />);
 
@@ -43,10 +54,23 @@ describe('SettingsTab: who can see synced pages', () => {
   });
 });
 
-describe('German access help', () => {
-  it('says Konnektor, like the rest of the German interface', () => {
-    const { help } = deDE.workspace.connectors.fields.notion.accessMode;
-    expect(help).toContain('dieser Konnektor');
-    expect(help).not.toContain('Connector');
+describe('German access strings', () => {
+  it('say Konnektor, like the rest of the German interface', () => {
+    const { help, warning } = deDE.workspace.connectors.fields.notion.accessMode;
+    expect(warning).toContain('dieser Konnektor');
+    expect(`${help} ${warning}`).not.toContain('Connector');
   });
+});
+
+/** The warning and the help name the options the way the field's list does, so people can find them. */
+describe('access strings name the options exactly', () => {
+  it.each(Object.entries(import.meta.glob<typeof deDE>('@/lib/i18n/locales/*.json', { eager: true, import: 'default' })))(
+    '%s',
+    (_file, locale) => {
+      const { help, warning, options } = locale.workspace.connectors.fields.notion.accessMode;
+      expect(warning).toContain(options.per_user);
+      expect(help).toContain(options.per_user);
+      expect(help).toContain(options.workspace);
+    }
+  );
 });

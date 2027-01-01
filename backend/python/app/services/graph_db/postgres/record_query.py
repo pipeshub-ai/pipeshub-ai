@@ -36,6 +36,7 @@ from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_EDGES_ROW_KEY,
     COMMENTERS_BACKFILLED_FIELD,
 )
+from app.connectors.core.base.data_processor.partial_marks import partial_mark
 from app.core.org_context import current_org_id
 from app.models.entities import EntityType, RecordType
 from app.models.source_dates import (
@@ -139,6 +140,14 @@ _hierarchy = hierarchy_fragments_for(Dialect.SQL)
 _PEOPLE = f"('{CollectionNames.USERS.value}', '{CollectionNames.PEOPLE.value}')"
 # As the predicate of the index graph_0059 builds spells it, so that the planner reads the index.
 _UNDECIDED = "coalesce(r.doc->>'extractionStatus', 'NOT_STARTED') IN (" + ", ".join(f"'{s}'" for s in CLASSIFICATION_UNDECIDED) + ")"
+
+
+def _partially_marked(field: str) -> str:
+    """The record's mark is not false: true, or absent, which reads as true (an older build's write, or a path that
+    missed it). A filter on the question's own scan, which bounds it; no index of the mark could find an absent one."""
+    return f"r.doc->'{partial_mark(field)}' IS DISTINCT FROM 'false'::jsonb"
+
+
 # The type nodes that store a state category.
 _CATEGORISED = f"('{CollectionNames.TICKETS.value}', '{CollectionNames.PROJECTS.value}', '{CollectionNames.PULLREQUESTS.value}')"
 
@@ -345,6 +354,8 @@ def _conditions(pushed: Pushdown, p: Params, connector_ids: list[str], within: l
     where += [_has_person(p, person["ids"], person["edges"]) for person in pushed.get("people", [])]
     if role_types := sorted({t for types in pushed.get("role_missing", []) for t in types}):
         where.append(_sql.role_missing("r", p.add(role_types), "$1"))
+    if pushed.get("partial_mark"):
+        where.append(_partially_marked(pushed["partial_mark"]))
     where += [f"({_UNDECIDED} OR {_has_organization(p, ids, ORGANIZATION_EDGES)})" for ids in pushed.get("organizations", [])]
     where += [_has_link(p, link["ids"], link.get("relation")) for link in pushed.get("links", [])]
     for entity in pushed.get("entities", []):
@@ -382,7 +393,7 @@ def _walk_level(spec: PushedWalk, frontier: list[str], limit: int, *, first: boo
 # The part of a row each type node fills: (collection, row key -> stored property).
 _TYPED = {section: (collection.value, ROW_NODES[section]) for section, collection in {
     "ticket": CollectionNames.TICKETS, "project": CollectionNames.PROJECTS, "pullRequest": CollectionNames.PULLREQUESTS,
-    "deal": CollectionNames.DEALS, "file": CollectionNames.FILES, "mail": CollectionNames.MAILS}.items()}
+    "deal": CollectionNames.DEALS, "file": CollectionNames.FILES, "mail": CollectionNames.MAILS, "message": CollectionNames.MESSAGES}.items()}
 _TYPED_COLLECTIONS = "(" + ", ".join(f"'{collection}'" for collection, _ in _TYPED.values()) + ")"
 _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "recordType": "recordType", "connectorName": "connectorName", "connectorId": "connectorId",
            "recordGroupId": "recordGroupId", "webUrl": "webUrl", "createdAt": "sourceCreatedAtTimestamp", "updatedAt": "sourceLastModifiedTimestamp", "version": "version",
@@ -449,6 +460,15 @@ def _commenter_edges_of_row(p: Params) -> str:
     return f"(SELECT count(*) FROM (SELECT 1 {edges}) c)"
 
 
+# The kind and sharing of the record's root record group (a chat record's channel), by its key in the org.
+_GROUPS = f"(SELECT '{CollectionNames.RECORD_GROUPS.value}'::text)"
+_CHANNEL_OF_ROW = (f"(SELECT jsonb_build_object({', '.join(f"'{key}', g.doc->'{prop}'" for key, prop in ROW_NODES['channel'].items())}) "
+                   f"FROM {sql_node('g', _GROUPS, "r.doc->>'rootRecordGroupId'")})")
+# The same for the count, which takes the key first: row security keeps a condition on ``->>`` (not leakproof) out of the index, and every
+# record group of the org would be read for each record.
+_FROM_ITS_CHANNEL = f"FROM (SELECT r.doc->>'rootRecordGroupId' AS id OFFSET 0) k CROSS JOIN {sql_node('g', _GROUPS, 'k.id')}"
+
+
 # What names an assignee on a ticket or a pull request, and the json values that name nobody.
 _ASSIGNEE = ("assignee", "assigneeEmail", "assignee_source_id")
 _NAMES_NOBODY = """ARRAY['null', '""', '[]', '{}', 'false', '0']::jsonb[]"""
@@ -468,13 +488,14 @@ def _combination(p: Params, facts: PushedFacts, fields: RowFields) -> tuple[str,
         return f"jsonb_build_array({', '.join(f'{doc}->{p.add(name)}::text' for name in properties)})"
 
     held, joined = [values("r.doc", fields.record_properties)], ""
-    if fields.sections:
-        nodes = {section: _TYPED[section][0] for section in fields.sections}
+    nodes = {section: _TYPED[section][0] for section in fields.sections if section != "channel"}
+    if nodes:
         of_each = " ".join(f"WHEN '{collection}' THEN {values('w.doc', fields.section_properties(section))}" for section, collection in nodes.items())
         kinds = ", ".join(f"'{collection}'" for collection in nodes.values())
         edges = sql_edges_at("e", "from", "r.id", f"e.coll = 'isOfType' AND e.to_coll IN ({kinds})", joined=f" CROSS JOIN {sql_node('w', 'e.to_coll', 'e.to_id')}")
         joined = f" CROSS JOIN LATERAL (SELECT jsonb_object_agg(t.coll, t.held) AS nodes FROM (SELECT w.coll, CASE w.coll {of_each} END AS held {edges}) t) typed"
-        held += [f"typed.nodes->'{collection}'" for collection in nodes.values()]
+    held += [f"(SELECT {values('g.doc', fields.section_properties(section))} {_FROM_ITS_CHANNEL})" if section == "channel" else f"typed.nodes->'{nodes[section]}'"
+             for section in fields.sections]
     if fields.commenter_edges:
         held.append(_commenter_edges_of_row(p))
     if fields.assignee_stated:
@@ -815,7 +836,7 @@ class RecordQueryMixin(PgBase):
         # Which classified entities the query names each row links to: the scan also passes rows not classified yet, which the evaluator must tell apart.
         named = [(entity, held) for entity in classified_entities(pushdown) if (held := _has_entity(p, str(entity["type"]), str(entity["id"]))) is not None]
         columns = [f"{_people_of_row(p, facts)} AS people", f"{_organizations_of_row(p, facts)} AS organizations", f"{_links_of_row(p, facts)} AS links",
-                   f"{_commenter_edges_of_row(p)} AS commenter_edges",
+                   f"{_commenter_edges_of_row(p)} AS commenter_edges", f"{_CHANNEL_OF_ROW} AS channel",
                    *(f"{held} AS entity_{i}" for i, (_, held) in enumerate(named))]
         if facts.get("parents"):
             parents = _hierarchy.parent_ids("r", p.add(_j(family_type_sets())), p.add(containment_param()), p.add(sorted(CONTENT_TYPES)), admitted=admitted)
@@ -830,6 +851,7 @@ class RecordQueryMixin(PgBase):
             row = _row(r["id"], _doc(r["doc"]), _doc(r["typed"]) if r["typed"] else {})
             row |= {key: _items(r[key]) for key in ("people", "organizations", "links")}
             row[COMMENTER_EDGES_ROW_KEY] = int(r["commenter_edges"])
+            row["channel"] = _doc(r["channel"]) if r.get("channel") else None
             row["entities"] = [{"type": e["type"], "id": e["id"]} for i, (e, _) in enumerate(named) if r[f"entity_{i}"]]
             if facts.get("parents"):
                 row["parentIds"] = list(r["parents"])
