@@ -189,13 +189,13 @@ TOO_LARGE = (413, {"code": "HTTP_PAYLOAD_TOO_LARGE", "message": "m", "reasonCode
 OFF = (404, {"code": "HTTP_NOT_FOUND", "message": "Coding session search is not turned on for this server."})
 
 
-def days_pass(laptop: Laptop) -> None:
-    """Every refusal is now more than a day old."""
+def days_pass(laptop: Laptop, hours: float = 25) -> None:
+    """Every refusal is now this much older, more than a day by default."""
     for path in [*(laptop.data / "refused").glob("*.json"), laptop.data / "last_error.json"]:
         if path.exists():
             kept = json.loads(path.read_text())
             for entry in kept["parts"].values() if "parts" in kept else [kept]:
-                entry["at"] -= 25 * 3600
+                entry["at"] -= hours * 3600
             path.write_text(json.dumps(kept))
 
 
@@ -267,15 +267,48 @@ def test_what_else_makes_it_worth_another_try(laptop: Laptop, hub: PipesHub, ans
 @pytest.mark.parametrize("answer,words", [
     (OFF, "turned on for this PipesHub: an admin can"), ((403, {"code": "HTTP_FORBIDDEN", "message": "Insufficient scope."}), "kb:upload scope"),
 ])
-def test_a_missing_scope_or_the_feature_off_is_asked_once_a_day(laptop: Laptop, hub: PipesHub, answer: object, words: str) -> None:
+def test_a_missing_scope_or_the_feature_off_is_asked_once_an_hour(laptop: Laptop, hub: PipesHub, answer: object, words: str) -> None:
     hub.answers = [answer]
     laptop.queue()
     later_starts(laptop)
     status = laptop.run("status")
-    assert len(hub.got) == 1 and "Waiting: 1" in status and words in status and "once a day" in status
-    days_pass(laptop)
+    assert len(hub.got) == 1 and "Waiting: 1" in status and words in status and "once an hour" in status
+    days_pass(laptop, 0.9)
+    laptop.run("upload")
+    assert len(hub.got) == 1
+    days_pass(laptop, 0.2)
     laptop.run("upload")
     assert len(hub.got) == 2 and "Last problem" not in laptop.run("status")
+
+
+def test_an_hour_does_not_bring_back_a_session_that_is_too_large(laptop: Laptop, hub: PipesHub) -> None:
+    hub.answers = [TOO_LARGE]
+    laptop.queue()
+    laptop.run("upload")
+    days_pass(laptop, 23)
+    laptop.run("upload")
+    assert len(hub.got) == 1
+
+
+@pytest.mark.parametrize("by", ["hour", "import"])
+def test_the_smallest_waiting_session_asks_whether_the_feature_is_on(laptop: Laptop, hub: PipesHub, by: str) -> None:
+    line = json.loads(laptop.session.read_text())
+    for name, turns in (("large-session", 300), ("small-session", 2), ("middle-session", 30)):
+        laptop.session.with_name(f"{name}.jsonl").write_text("".join(json.dumps({**line, "uuid": f"u{n}"}) + "\n" for n in range(turns)))
+    # The smallest file of all has nothing to send, so it says nothing about the feature.
+    laptop.session.write_text(json.dumps({"type": "ai-title", "aiTitle": "t", "cwd": str(laptop.project)}) + "\n")
+    laptop.run("import", "--projects", str(laptop.project))
+    hub.answers = [OFF, OFF]
+    laptop.run("upload")
+    for _ in range(2):  # refused once more, then the feature is on
+        if by == "hour":
+            days_pass(laptop, 1.1)
+        else:
+            laptop.run("import", "--projects", str(laptop.project))
+        later_starts(laptop, 2)
+    asked = [path.rsplit("/", 1)[1] for path, _, _ in hub.got[1:]]
+    assert asked[:2] == ["small-session", "small-session"] and sorted(asked[2:]) == ["large-session", "middle-session"]
+    assert laptop.waiting == 0 and "Last problem" not in laptop.run("status")
 
 
 def test_a_refused_session_does_not_hold_up_the_others(laptop: Laptop, hub: PipesHub) -> None:

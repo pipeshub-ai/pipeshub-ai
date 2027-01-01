@@ -10,7 +10,8 @@ Each upload is the whole session, trimmed and with secrets removed. The server l
 repeat costs little and a crash loses nothing: the note stays in the queue until the server has answered.
 
 A session the server refuses for good leaves the queue for ``refused/``, and is sent again once a day, when it got smaller,
-after ``import``, and after an update of the plugin or a change of the address or token.
+after ``import``, and after an update of the plugin or a change of the address or token. While the token lacks its scope or
+the server has this turned off, the queue waits, and the smallest session in it is sent once an hour to ask.
 """
 from __future__ import annotations
 
@@ -66,12 +67,15 @@ LOCK_STALE_S = 1800
 ATTEMPTS = 5
 #: How long a final refusal counts. The server does not say when an admin raised a limit, so one try a day finds out.
 REFUSAL_S = 24 * 3600
+#: The same for a missing scope or the feature being off, asked with the smallest session, which is a few kilobytes.
+STOPPED_S = 3600
 #: Answers to one session that may differ next time; every other 4xx is about the session itself.
 PASSING = {407, 408, 409, 425, 429}
 TOO_LARGE = "too large for this PipesHub. An admin can raise the limit in Workspace > Labs."
 TOO_LARGE_ELSEWHERE = "too large for this PipesHub, or for a proxy in front of it. Ask an admin to raise the upload limit."
 TOO_LARGE_HERE = "too large to upload, even with its long texts cut."
 RETRY_HINT = "tried again once a day, and when you run /pipeshub-sessions:import"
+STOPPED_HINT = "tried again once an hour, and when you run /pipeshub-sessions:import"
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{7,63}")
 
 
@@ -116,8 +120,8 @@ def refusal(why: str, to: str) -> dict:
     return {"error": why, "to": to, "version": plugin_version(), "at": time.time()}
 
 
-def still_refused(entry: dict, to: str) -> bool:
-    return entry.get("to") == to and entry.get("version") == plugin_version() and 0 <= time.time() - entry["at"] < REFUSAL_S
+def still_refused(entry: dict, to: str, counts_for: int = REFUSAL_S) -> bool:
+    return entry.get("to") == to and entry.get("version") == plugin_version() and 0 <= time.time() - entry["at"] < counts_for
 
 
 def refusals(data: Path, session: str) -> dict:
@@ -421,11 +425,25 @@ def receiver(server: str, token: str) -> str:
     return hashlib.sha256(f"{server}\n{token}".encode()).hexdigest()[:16]
 
 
-def upload_session(data: Path, note: dict, server: str, token: str) -> None:
+def size_to_send(data: Path, note: dict, to: str) -> int:
+    """The size of the file that would be sent first for this session, or 0."""
     path = Path(note["transcript"])
+    sent = read_json(data / "sent" / f"{path.stem}.json")
+    with contextlib.suppress(OSError):
+        for part, _ in session_parts(path):
+            stat = part.stat()
+            if sent.get("to") != to or sent.get(part.name) != [stat.st_size, stat.st_mtime_ns]:
+                return stat.st_size
+    return 0
+
+
+def upload_session(data: Path, note: dict, server: str, token: str) -> bool:
+    """Send what is new of a session. Whether the server took anything."""
+    path = Path(note["transcript"])
+    took = False
     if not path.is_file():
         keep_refusals(data, note, {})
-        return
+        return took
     sent_file = data / "sent" / f"{path.stem}.json"
     sent = read_json(sent_file)
     to = receiver(server, token)
@@ -448,17 +466,18 @@ def upload_session(data: Path, note: dict, server: str, token: str) -> None:
                 # A session grows with every turn, so only a smaller body is worth another try.
                 if before and still_refused(before, to) and size >= before["size"]:
                     if agent is None:
-                        return
+                        return took
                     continue
                 answer = put(f"{server}/api/v1/coding-sessions/{path.stem}", token, body)
+                took = True
                 if answer.get("deleted") and agent is None:
                     keep_refusals(data, note, {})
-                    return  # deleted in PipesHub: its subagents are not sent either
+                    return took  # deleted in PipesHub: its subagents are not sent either
         except Refused as e:
             entry = {**refusal(str(e), to), "size": size}
             if agent is None:  # its subagents alone would look like the whole session
                 keep_refusals(data, note, {part.name: entry})
-                return
+                return took
             refused[part.name] = entry
             keep_refusals(data, note, refused)
             continue
@@ -467,6 +486,7 @@ def upload_session(data: Path, note: dict, server: str, token: str) -> None:
         refused.pop(part.name, None)
         keep_refusals(data, note, refused)
     keep_refusals(data, note, refused)
+    return took
 
 
 @contextlib.contextmanager
@@ -491,7 +511,8 @@ def only_one(data: Path):  # noqa: ANN201
 def drain(data: Path, server: str, token: str, projects: str, lock: Path) -> None:
     to = receiver(server, token)
     last = read_json(data / "last_error.json")
-    if "to" in last and still_refused(last, to):
+    asking = "to" in last  # whether the scope is there, or the feature on, by now
+    if asking and still_refused(last, to, STOPPED_S):
         return
     for path in (data / "refused").glob("*.json"):
         note = read_json(path)
@@ -505,6 +526,9 @@ def drain(data: Path, server: str, token: str, projects: str, lock: Path) -> Non
             return
         os.utime(lock)
         path, note = min(notes, key=lambda item: item[1].get("at") or 0)
+        settled = [item for item in notes if (item[1].get("at") or 0) + SETTLE_S <= time.time()]
+        if asking and settled:
+            path, note = min(settled, key=lambda item: size_to_send(data, item[1], to))
         # Each turn renews the note, so a session is sent once it has been quiet for a while, not after every reply.
         if not included(str(note.get("cwd") or ""), projects):
             path.unlink()  # the person took this project out after the session was queued
@@ -515,7 +539,8 @@ def drain(data: Path, server: str, token: str, projects: str, lock: Path) -> Non
             time.sleep(min(quiet_in, 30))
             continue
         try:
-            upload_session(data, note, server, token)
+            if upload_session(data, note, server, token):
+                asking = False
         except Stop as e:
             write_json(data / "last_error.json", refusal(str(e), to) if e.final else {"error": str(e), "at": time.time()})
             return
@@ -525,8 +550,9 @@ def drain(data: Path, server: str, token: str, projects: str, lock: Path) -> Non
             continue
         if read_json(path) == note:  # else the session went on while it was sent
             path.unlink()
-        with contextlib.suppress(OSError):
-            (data / "last_error.json").unlink()
+        if not asking:
+            with contextlib.suppress(OSError):
+                (data / "last_error.json").unlink()
 
 
 def upload(data: Path, server: str, token: str, projects: str) -> None:
@@ -586,9 +612,9 @@ def import_all(data: Path, projects: str) -> int:
             if cwd and included(cwd, projects) and enqueue(data, path, cwd, wait=False):
                 keep_refusals(data, {"transcript": str(path)}, {})  # the person asks for another try
                 count += 1
-    if count:
-        with contextlib.suppress(FileNotFoundError):
-            (data / "last_error.json").unlink()
+    last = read_json(data / "last_error.json")
+    if count and "to" in last:
+        write_json(data / "last_error.json", {**last, "at": 0})  # asks again now, still with the smallest session
     return count
 
 
@@ -599,7 +625,7 @@ def status(data: Path) -> str:
         lines.append("Paused: nothing is uploaded until you resume")
     last = read_json(data / "last_error.json")
     if last.get("error"):
-        lines.append(f"Last problem: {last['error']}" + (f" ({RETRY_HINT})" if "to" in last else ""))
+        lines.append(f"Last problem: {last['error']}" + (f" ({STOPPED_HINT})" if "to" in last else ""))
     refused: dict[str, list[str]] = {}
     for path in sorted((data / "refused").glob("*.json")):
         for name, entry in refusals(data, path.stem).items():
