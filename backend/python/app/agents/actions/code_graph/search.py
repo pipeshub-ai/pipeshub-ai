@@ -11,14 +11,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import re._parser as sre_parse
-import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
-
-import regex
 
 from app.agents.agent_loop.public_error import public_error
 from app.config.constants.arangodb import Connectors
@@ -31,11 +27,6 @@ from app.utils.exact_text_index import (
     INDEX_CANDIDATE_CHUNKS,
     _word_specificity,
     anchor_words,
-)
-from app.utils.grep_lines import (
-    LINE_MATCH_TIMEOUT_SECS,
-    MAX_LINE_TIMEOUTS,
-    search_line,
 )
 
 from .neighbours import page_note
@@ -105,25 +96,9 @@ _line_cache_size = 0
 # A model-written regex runs in-process; these bound what one can cost.
 _MAX_PATTERN = 200
 _MAX_LINE = 1000
-# One search's line matching, from when it gets its thread; each line has its own limit too (LINE_MATCH_TIMEOUT_SECS).
-_MATCH_SECS = 10.0
 # A quantified group that is itself quantified, e.g. (a+)+ -- the classic
-# catastrophic-backtracking shape. Only an early, clear refusal: other shapes
-# are as costly, and the time limits are what bound them.
+# catastrophic-backtracking shape.
 _NESTED_QUANTIFIER = re.compile(r"\([^()]*[+*][^()]*\)\s*[+*{]")
-# The items a pattern may come to with its repeat counts multiplied out: ``regex`` can build a state per repetition,
-# and compiling has no time limit.
-_MAX_PATTERN_ITEMS = 5000
-_REPEATS = (sre_parse.MAX_REPEAT, sre_parse.MIN_REPEAT, sre_parse.POSSESSIVE_REPEAT)
-_REPEATS_TOO_MUCH = "the regex's repeat counts are too large; use smaller ones, or * or +"
-# Group 1: what holds a brace or bracket that is not plain text (a named character, an escape, a comment, a set, a repeat count).
-# Group 2: a flag that turns verbose mode on. What follows one has other rules (``# [`` is a comment there, not a set).
-_BRACE = re.compile(
-    r"(\\N\{[^}]*\}|\\.|\(\?#(?:\\.|[^)\\])*\)|\[\^?\]?(?:\\.|[^\]\\])*\]|\{(?:\d+(?:,\d*)?|,\d*)\})"
-    r"|(\(\?[aiLmsu]*x)|\{", re.DOTALL)
-_NO_VERBOSE = "verbose mode, the regex flag (?x), is not supported; write the regex without it, spaces and comments left out"
-_TOO_SLOW = ("Matching the pattern took too long, so some lines were not checked; use a simpler pattern or a "
-             "narrower `path`.")
 _RECORD_FIELDS = ["_key", "orgId", "connectorId", "recordGroupId", "virtualRecordId",
                   "updatedAtTimestamp", "indexingStatus", "connectorName", "externalRecordId", "recordType"]
 _NEEDS_PATH = ("Text and regex search without `path` need the keyword index, which is not "
@@ -137,34 +112,6 @@ _UNINDEXED_FILLER = ("Short spans outside function bodies (imports, short assign
 
 _GENERATED_NOTE = ("Matches marked `generated` are machine-written (e.g. gRPC stubs) and listed last; "
                    "edit their source (`generated_from`) instead.")
-
-
-def _line_matcher(pattern: str) -> regex.Pattern[str]:
-    """``pattern``, valid for ``re`` and not verbose, compiled by ``regex``: its searches take a time limit and can release the GIL.
-
-    ``regex`` reads a brace after a character as fuzzy matching (``"{e}`` is a quote with any errors), where ``re``
-    reads plain text, which source code is full of: such a brace is escaped, so the pattern means what it did."""
-    return regex.compile(_BRACE.sub(lambda m: m.group(1) or m.group(2) or r"\{", pattern))
-
-
-def _is_verbose(pattern: str) -> bool:
-    """Whether ``pattern`` turns verbose mode on, for all of it or for a group."""
-    return any(m.group(2) for m in _BRACE.finditer(pattern))
-
-
-def _pattern_items(node: Any) -> int:  # noqa: ANN401 - a parsed pattern, or the argument of one of its items
-    """How many items a parsed pattern comes to with its repeat counts, nested ones too, multiplied out."""
-    if isinstance(node, sre_parse.SubPattern):
-        items = 0
-        for op, arg in node:
-            if op in _REPEATS:
-                low, high, body = arg
-                times = low if high == sre_parse.MAXREPEAT else high
-                items += max(1, times) * max(1, _pattern_items(body))
-            else:
-                items += 1 + _pattern_items(arg)
-        return items
-    return sum(map(_pattern_items, node)) if isinstance(node, (tuple, list)) else 0
 
 
 async def search_code_impl(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401 - the arguments of ``_search_code``
@@ -208,7 +155,7 @@ async def _search_code(
         if out["matches"] or blob_store is None or len(pattern) > _MAX_PATTERN:
             return out
         # Models send grep lines (`foo(x)`, `self.foo = 1`) as names; their text matches beat an empty answer.
-        matcher = _line_matcher(re.escape(pattern))
+        matcher = re.compile(re.escape(pattern))
         if path:
             text = await _by_text(graph_provider, blob_store, org_id, connector_id, matcher, "text", path,
                                   repo, limit, include_tests=include_tests, access=access)
@@ -216,10 +163,6 @@ async def _search_code(
             text = await _by_index(graph_provider, retrieval_service, blob_store, org_id, user_id, connector_id,
                                    matcher, "text", repo, limit, include_tests=include_tests, access=access)
         if not text.get("matches"):
-            if text.get("truncated") and "error" not in text:
-                # The text search stopped short (time, or a file cap), so its finding nothing is no proof.
-                out["truncated"] = True
-                out["note"] = " ".join(filter(None, (out.get("note"), text.get("note"))))
             return out
         text["note"] = " ".join(filter(None, (
             "No definition has that name; these are text matches for the pattern.", text.get("note"))))
@@ -233,18 +176,11 @@ async def _search_code(
         if _NESTED_QUANTIFIER.search(pattern):
             return public_error("nested quantifiers like (a+)+ are not allowed; simplify the regex")
         try:
-            if _pattern_items(sre_parse.parse(pattern)) > _MAX_PATTERN_ITEMS:  # parsing does not expand a repeat
-                return public_error(_REPEATS_TOO_MUCH)
-            re.compile(pattern)  # decides what is valid, and words the error
-            if _is_verbose(pattern):
-                return public_error(_NO_VERBOSE)
-            matcher = _line_matcher(pattern)
-        except OverflowError:  # a count past what ``re`` can hold
-            return public_error(_REPEATS_TOO_MUCH)
-        except (re.error, regex.error) as exc:
+            matcher = re.compile(pattern)
+        except re.error as exc:
             return {"error": f"invalid regex: {exc}"}
     else:
-        matcher = _line_matcher(re.escape(pattern))
+        matcher = re.compile(re.escape(pattern))
     if blob_store is None:
         return {"error": "Blob storage is not available."}
     if not path:
@@ -411,7 +347,7 @@ def _no_external_callers_hint(name: str | None, *, capped: bool, hidden: bool) -
 
 async def _by_text(
     graph_provider: IGraphDBProvider, blob_store: BlobStorage, org_id: str, connector_id: str,
-    matcher: regex.Pattern[str], mode: str, path: str, repo: str | None, limit: int,
+    matcher: re.Pattern[str], mode: str, path: str, repo: str | None, limit: int,
     *, include_tests: bool, access: RecordAccess,
 ) -> dict[str, Any]:
     """Lines matching ``matcher`` in the stored source of the files ``path`` selects."""
@@ -427,8 +363,6 @@ async def _by_text(
     if grep.files_capped or scan_capped:
         out["note"] = " ".join(filter(None, (f"Only the first {_TEXT_SEARCH_FILES} files under {path!r} were read, so "
                                              "a match may be missing; narrow `path` to search the rest.", out.get("note"))))
-    if not grep.complete:
-        out["note"] = " ".join(filter(None, (_TOO_SLOW, out.get("note"))))
     if path != asked:
         out["path"] = path
     return out
@@ -436,7 +370,7 @@ async def _by_text(
 
 async def _by_index(
     graph_provider: IGraphDBProvider, retrieval_service: LexicalSearcher | None, blob_store: BlobStorage,
-    org_id: str, user_id: str, connector_id: str, matcher: regex.Pattern[str], mode: str, repo: str | None,
+    org_id: str, user_id: str, connector_id: str, matcher: re.Pattern[str], mode: str, repo: str | None,
     limit: int, *, include_tests: bool, access: RecordAccess,
 ) -> dict[str, Any]:
     """Lines matching ``matcher`` in the files the lexical index proposes, with whether any can be missing."""
@@ -476,8 +410,6 @@ async def _by_index(
         reasons.append(f"Only {_TEXT_SEARCH_FILES} of the files it proposed were read.")
     if grep.unreadable:
         reasons.append("Some files it proposed could not be read.")
-    if not grep.complete:
-        reasons.append(_TOO_SLOW)
     out["candidates"] = len(records)
     out["complete"] = not reasons
     if reasons:
@@ -612,7 +544,6 @@ class _Grep:
     hidden: int
     unreadable: int
     text_sources: set[str] = field(default_factory=set)
-    complete: bool = True  # False: a line, or the rest of the files, was given up on for time
 
     async def note_shown(
         self, graph_provider: IGraphDBProvider, org_id: str, limit: int, commits: dict[str, str | None],
@@ -631,7 +562,7 @@ class _Grep:
             "matches": self.matches[:limit],
             "total": len(self.matches),
             "files_searched": self.files_searched,
-            "truncated": len(self.matches) > limit or self.files_capped or capped or not self.complete,
+            "truncated": len(self.matches) > limit or self.files_capped or capped,
             "untrusted": UNTRUSTED_NOTE,
         }
         if self.hidden:
@@ -644,7 +575,7 @@ class _Grep:
 
 
 async def _grep(
-    graph_provider: IGraphDBProvider, blob_store: BlobStorage, org_id: str, matcher: regex.Pattern[str],
+    graph_provider: IGraphDBProvider, blob_store: BlobStorage, org_id: str, matcher: re.Pattern[str],
     paths: dict[str, str], records: dict[str, dict[str, Any]], *, include_tests: bool,
 ) -> _Grep:
     """Lines matching ``matcher`` in the stored source of ``records``, read in path order."""
@@ -688,41 +619,26 @@ async def _grep(
     loaded = await asyncio.gather(*(load(k) for k in ordered))
     # Matching every line of up to _TEXT_SEARCH_FILES files is CPU-bound: off the event loop, so the worker's
     # other requests are served meanwhile. The lists it reads are not changed while it runs. A cancelled
-    # request's match still runs to its end (bounded by _MATCH_SECS).
-    found, sources, searched, complete = await asyncio.get_running_loop().run_in_executor(
+    # request's match still runs to its end (bounded by _TEXT_SEARCH_FILES).
+    found, sources = await asyncio.get_running_loop().run_in_executor(
         _MATCH_POOL, _match_lines, matcher, paths, generated, loaded)
     unreadable = sum(lines is None for _, lines in loaded)
-    return _Grep([match for _, match in found], [key for key, _ in found], searched,
-                 files_capped, hidden, unreadable, sources - {None}, complete)
+    return _Grep([match for _, match in found], [key for key, _ in found], len(loaded) - unreadable,
+                 files_capped, hidden, unreadable, sources - {None})
 
 
 def _match_lines(
-    matcher: regex.Pattern[str], paths: dict[str, str], generated: set[str], loaded: list[tuple[str, "_Lines | None"]],
-) -> tuple[list[tuple[str, dict[str, Any]]], set[str | None], int, bool]:
-    """``((record id, match) in ``loaded``'s order, text sources, files searched, complete)`` for the lines of ``loaded``
-    that ``matcher`` finds. A line past its time limit is skipped; after ``MAX_LINE_TIMEOUTS`` of them, or
-    ``_MATCH_SECS`` in all, the rest is left unread. Either makes ``complete`` False."""
+    matcher: re.Pattern[str], paths: dict[str, str], generated: set[str], loaded: list[tuple[str, "_Lines | None"]],
+) -> tuple[list[tuple[str, dict[str, Any]]], set[str | None]]:
+    """``((record id, match) in ``loaded``'s order, text sources)`` for the lines of ``loaded`` that ``matcher`` finds."""
     found: list[tuple[str, dict[str, Any]]] = []
     sources: set[str | None] = set()
-    searched = timeouts = 0
-    deadline = time.monotonic() + _MATCH_SECS
     for key, lines in loaded:  # ``ordered``'s order (gather keeps it): hand-written files first, then by path
         if lines is None:
             continue
-        searched += 1
         head = "\n".join(text for _no, text in list(lines)[:40]).encode() if key in generated else None
-        for at, (line_no, text) in enumerate(lines):
-            budget = min(LINE_MATCH_TIMEOUT_SECS, deadline - time.monotonic())
-            if budget <= 0:  # at a file's first line, that file was not searched
-                return found, sources, searched if at else searched - 1, False
-            try:
-                hit = search_line(matcher, text[:_MAX_LINE], budget)
-            except TimeoutError:
-                timeouts += 1
-                if timeouts >= MAX_LINE_TIMEOUTS:
-                    return found, sources, searched, False
-                continue
-            if hit:
+        for line_no, text in lines:
+            if matcher.search(text[:_MAX_LINE]):
                 match = {"file_path": paths[key], "line": line_no, "text": text.strip()[:200]}
                 if key in generated:
                     _mark_generated(match, paths[key], head, snake=True)
@@ -730,7 +646,7 @@ def _match_lines(
                     match["source"] = lines.source
                 found.append((key, match))
                 sources.add(getattr(lines, "source", None))
-    return found, sources, searched, not timeouts
+    return found, sources
 
 
 async def _scoped_files(

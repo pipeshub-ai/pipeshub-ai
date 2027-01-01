@@ -1,10 +1,10 @@
 """CG12: the code tools mark generated code and list it after hand-written code."""
 from __future__ import annotations
 
+import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-import regex
 
 from app.agents.actions.code_graph import search
 from app.agents.actions.code_graph.ops import (
@@ -92,7 +92,7 @@ async def test_text_search_reads_hand_written_files_before_generated_ones_under_
          patch.object(search, "record_artifact_reader", MagicMock(return_value=reader)), \
          patch.object(search, "_loaded_lines", MagicMock(side_effect=lambda vrid: [(1, f"func GetUser() // {vrid}")])), \
          patch.object(search, "_TEXT_SEARCH_FILES", 1):
-        grep = await search._grep(MagicMock(), MagicMock(), "o", regex.compile("GetUser"), paths, records, include_tests=True)
+        grep = await search._grep(MagicMock(), MagicMock(), "o", re.compile("GetUser"), paths, records, include_tests=True)
     assert [m["file_path"] for m in grep.matches] == ["svc/z.go"]
     assert grep.files_capped
 
@@ -111,7 +111,7 @@ async def test_text_search_orders_files_sharing_a_path_by_record_id(monkeypatch:
         with patch.object(search, "get_record_roles", AsyncMock(return_value={})), \
              patch.object(search, "record_artifact_reader", MagicMock(return_value=reader)), \
              patch.object(search, "_loaded_lines", MagicMock(side_effect=lambda vrid: [(1, f"x = 1  # {vrid}")])):
-            grep = await search._grep(MagicMock(), MagicMock(), "o", regex.compile("x"), paths, records, include_tests=True)
+            grep = await search._grep(MagicMock(), MagicMock(), "o", re.compile("x"), paths, records, include_tests=True)
         assert [m["text"].split("# ")[1] for m in grep.matches] == ["v-r1", "v-r2"]
 
 
@@ -157,7 +157,7 @@ async def test_a_keyword_search_is_not_complete_while_generated_files_have_no_ke
          patch.object(search, "_residue_backfilled", AsyncMock(return_value=True)), \
          patch.object(search, "indexing_behind", AsyncMock(return_value=False)), \
          patch.object(search, "symbols_only_in_scope", AsyncMock(return_value=symbols_only)):
-        out = await search._by_index(MagicMock(), MagicMock(), MagicMock(), "o", "u", "c", regex.compile(r"\bGetUser\b"), "regex", None, 10,
+        out = await search._by_index(MagicMock(), MagicMock(), MagicMock(), "o", "u", "c", re.compile(r"\bGetUser\b"), "regex", None, 10,
                                      include_tests=True, access=None)
     assert out["complete"] is complete
     assert ("navigation only" in out.get("note", "")) is symbols_only

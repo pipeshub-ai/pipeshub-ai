@@ -164,7 +164,7 @@ async def test_lines_are_matched_off_the_event_loop() -> None:
     class Spy:
         pattern = "target"
 
-        def search(self, _text: str, **_limits: object) -> None:
+        def search(self, _text: str) -> None:
             seen.add(threading.get_ident())
             names.add(threading.current_thread().name)
 
