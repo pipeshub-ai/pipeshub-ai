@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
 import { fieldLabel, formatNumber } from './format';
-import type { TileDefinition, TileResult } from './types';
+import type { TileDefinition, TileDescription, TileResult } from './types';
 
 export interface TileWords {
   /** The state in one line; null when the values speak for themselves. */
@@ -12,6 +12,15 @@ export interface TileWords {
   atLeast: boolean;
   retry: boolean;
   notes: string[];
+}
+
+/**
+ * Whether the server has said of every one of these tiles what it counts; a text counts nothing. Only then may they be saved,
+ * from wherever that is done: without its sentence nobody can judge a tile.
+ */
+export function allDescribed(tiles: TileDefinition[], descriptions: TileDescription[]): boolean {
+  const said = new Set(descriptions.filter((d) => d.sentence?.length).map((d) => d.tile));
+  return tiles.every((tile) => tile.type === 'text' || said.has(tile.id));
 }
 
 /** Lines about records that were left out, for a tile whose counts may be shown. */

@@ -2,7 +2,8 @@
 import { randomBytes } from 'node:crypto';
 import { expect, request as playwrightRequest, type APIRequestContext, type Page } from '@playwright/test';
 import { apiBaseURL } from '../../fixtures/api-context.fixture';
-import { loginViaUI } from '../../helpers/login.helper';
+import { test } from '../../fixtures/base.fixture';
+import { loginViaUI, SIGN_IN_RETRIES } from '../../helpers/login.helper';
 
 export interface Expected {
   all: number;
@@ -49,14 +50,21 @@ export const ROUTES = '/api/v1/dashboards';
  */
 export const COUNTED = { timeout: 90_000 };
 
+/** The longest a sign-in lasts: all its tries, and a minute for the pages around them on a slow machine. */
+const SIGN_IN = SIGN_IN_RETRIES + 60_000;
+
 /** The person's own session, for what the page has no button for yet. */
 export async function signedIn(page: Page, who: Person): Promise<APIRequestContext> {
   // A new workspace shows its administrator a tour over the page: closed as a person would close it.
   await page.addLocatorHandler(page.getByRole('button', { name: 'Look around first' }), (button) => button.click());
-  // The whole sign-in lies between: on a slow machine more than the usual wait.
-  const token = page.waitForRequest((r) => /^Bearer /.test(r.headers().authorization ?? ''), { timeout: 60_000 });
-  await loginViaUI(page, who.email, who.password);
-  const { authorization } = (await token).headers();
+  // A journey keeps its own time for what it does once signed in. 0 is no limit, as under the debugger.
+  const { timeout } = test.info();
+  if (timeout) test.info().setTimeout(timeout + SIGN_IN);
+  const [request] = await Promise.all([
+    page.waitForRequest((r) => /^Bearer /.test(r.headers().authorization ?? ''), { timeout: SIGN_IN }),
+    loginViaUI(page, who.email, who.password),
+  ]);
+  const { authorization } = request.headers();
   return playwrightRequest.newContext({ baseURL: apiBaseURL(), extraHTTPHeaders: { Authorization: authorization! } });
 }
 

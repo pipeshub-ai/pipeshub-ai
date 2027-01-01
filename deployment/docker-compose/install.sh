@@ -1144,15 +1144,14 @@ fi
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
-# Generate a random hex string of length (output bytes) using only /dev/urandom
-# + tr. Produces strictly [a-f0-9] — safe for URIs, shell variables, and all
+# Generate a random hex string of length (output bytes) using only /dev/urandom,
+# od and tr. Produces strictly [a-f0-9] — safe for URIs, shell variables, and all
 # database auth strings (no @, $, :, #, etc.).
 gen_secret() {
   local length="${1:-32}"
-  # Run in a subshell with pipefail disabled: when head(1) exits after reading
-  # enough bytes, tr gets SIGPIPE (exit 141). pipefail would propagate that
-  # non-zero status and trip set -e in the caller.
-  ( set +o pipefail; LC_ALL=C tr -dc 'a-f0-9' < /dev/urandom 2>/dev/null | head -c "$((length * 2))" )
+  # Reads as many bytes as it needs. A tr that filters /dev/urandom is only ended by SIGPIPE, which a caller can have
+  # ignored: it then runs for ever on macOS.
+  head -c "$length" /dev/urandom | od -An -v -tx1 | LC_ALL=C tr -d ' \n'
 }
 
 # SEC-D-05: the checks the services make at start that a shell can make here (the services also refuse a key that

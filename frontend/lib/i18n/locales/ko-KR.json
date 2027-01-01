@@ -12873,6 +12873,7 @@
       "options": "{{title}} 옵션",
       "counts": "집계 기준",
       "hideCounts": "집계 기준 숨기기",
+      "notDescribed": "모든 타일에 집계 기준이 표시되면 저장할 수 있습니다.",
       "asTable": "표로 보기",
       "asChart": "차트로 보기",
       "asNumber": "숫자로 보기",

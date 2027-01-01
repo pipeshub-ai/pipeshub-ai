@@ -190,6 +190,30 @@ describe('changing a dashboard on its page', () => {
     expect(button('Save')).toHaveProperty('disabled', true);
   });
 
+  it('saves no tile that does not say what it counts, says why, and saves the rest once that tile is removed', async () => {
+    const why = 'This can be saved once every tile says what it counts.';
+    const without = kept();
+    without.description!.tiles[1] = { tile: 't2', status: 'unsupported', reason: 'collection_and_folder' };
+    api.open.mockResolvedValue(without);
+    await edit();
+    expect(screen.getByText(why)).toBeTruthy();
+    type(nameField(), 'Named');
+    expect(button('Save')).toHaveProperty('disabled', true);
+    await press('Remove "By a person"');
+    expect(screen.queryByText(why)).toBeNull();
+    await press('Save');
+    expect(sent().definition.tiles.map((one) => one.id)).toEqual(['t1', 't3']);
+  });
+
+  it('saves a tile to repair, which the server describes though it counts nothing', async () => {
+    const broken = kept();
+    Object.assign(broken.description!.tiles[1], { status: 'unsupported', reason: 'needs_repair' });
+    api.open.mockResolvedValue(broken);
+    await edit();
+    type(nameField(), 'Named');
+    expect(button('Save')).toHaveProperty('disabled', false);
+  });
+
   it('leaves without a question when nothing was changed, and asks before it throws a change away', async () => {
     await edit();
     await press('Cancel');

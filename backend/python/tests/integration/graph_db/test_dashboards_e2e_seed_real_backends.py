@@ -1,10 +1,10 @@
-"""The tickets of the dashboards journeys on real servers (Neo4j, ArangoDB and PostgreSQL): deployment/e2e/seed_dashboards.py
+"""The tickets of the dashboards journeys on real servers (Neo4j and PostgreSQL): deployment/e2e/seed_dashboards.py
 writes and checks them here as it does on the harness lane's stack, and the tiles of its dashboard give each of its two
 people the numbers it counted by itself. The journey in a browser then tests the page and the routes, and nothing that
 could have been seen here.
 
   docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
-    up -d --wait neo4j-graph-it arango-graph-it
+    up -d --wait neo4j-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_dashboards_e2e_seed_real_backends.py -m integration
   scripts/pg_graph_it_local.sh runs the PostgreSQL case on a throwaway server.
 """
@@ -36,7 +36,6 @@ from app.utils import clock
 from tests.integration.graph_db.test_record_query_real_backends import _cleanup
 from tests.integration.real_graph import (
     backend_unavailable,
-    connect_arango,
     connect_neo4j,
     connect_postgres,
 )
@@ -52,7 +51,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 logger = logging.getLogger("dashboards-seed-it")
 
 
-@pytest.fixture(params=["neo4j", "arango", "postgres"])
+@pytest.fixture(params=["neo4j", "postgres"])
 async def place(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[IGraphDBProvider, str]]:
     """A graph store and an organization of this test's own in it."""
     async with contextlib.AsyncExitStack() as stack:
@@ -61,7 +60,7 @@ async def place(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         else:
             org = f"org-ds-{uuid.uuid4().hex[:10]}"
             try:
-                graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j" else connect_arango(logger, "dashboards_seed_it"))
+                graph = await connect_neo4j(logger, monkeypatch)
             except Exception as exc:
                 backend_unavailable(request.param, exc)
             stack.push_async_callback(graph.disconnect)

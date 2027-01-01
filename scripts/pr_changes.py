@@ -182,6 +182,23 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "deployment/process_monitor.sh",
         ".github/workflows/main.yml",
     ),
+    # The installer on macOS (bash 3.2, BSD tools). What its suites read, without the rest of deployment/: few macOS
+    # runners run at a time.
+    "installer_macos": (
+        "install.sh",
+        f"{COMPOSE}/*.sh",
+        f"{COMPOSE}/scripts/*.sh",
+        f"{COMPOSE}/*.yml",
+        f"{COMPOSE}/env.template",
+        f"{COMPOSE}/ADVANCED_DEPLOYMENT.md",
+        f"{COMPOSE}/tests/installer_test.sh",
+        f"{COMPOSE}/tests/installer_day2_test.sh",
+        f"{COMPOSE}/tests/engines_installer_test.sh",
+        f"{COMPOSE}/tests/offline_bundle_test.sh",
+        f"{COMPOSE}/tests/in_terminal.py",
+        f"{COMPOSE}/tests/roomy_mac.sh",
+        ".github/workflows/main.yml",
+    ),
     "frontend": (
         "frontend/**",
         # What the server answers for a stored report, which the page's test draws

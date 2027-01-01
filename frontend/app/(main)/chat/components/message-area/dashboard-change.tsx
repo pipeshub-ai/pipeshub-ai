@@ -44,14 +44,16 @@ export interface DashboardChangeProps {
   /** As it was suggested, sent back word for word. */
   definition: Record<string, unknown>;
   suggestedIn: SaveRequest['suggestedIn'];
-  /** Every tile has said what it counts, and the answer is written: only then can it be judged and named. */
+  /** Every tile has its answer, and the chat's is written: only then can it be judged and named. */
   ready: boolean;
+  /** Every tile says what it counts: nothing is saved without that. */
+  described: boolean;
   /** Offers it as a dashboard of its own, for when the one it was made for is gone. */
   onGone: () => void;
 }
 
 /** What a suggestion changes in a dashboard the person has, and Save changes. It never saves over what somebody saved since. */
-export function DashboardChange({ dashboardId, baseVersion, definition, suggestedIn, ready, onGone }: DashboardChangeProps) {
+export function DashboardChange({ dashboardId, baseVersion, definition, suggestedIn, ready, described, onGone }: DashboardChangeProps) {
   const { t } = useTranslation();
   const { one, again } = useOneDashboard(dashboardId);
   const [saving, setSaving] = useState<Saving>('idle');
@@ -129,13 +131,15 @@ export function DashboardChange({ dashboardId, baseVersion, definition, suggeste
     );
   }
   const problem = dashboardProblemIn(now);
+  const savable = ready && canChange(now) && saving !== 'refused';
   return (
     <>
       {changes ? <Differences changes={changes} /> : null}
       {!canChange(now) ? <Line>{t(problem ? `dashboards.chat.${problem}` : 'dashboards.change.notNow')}</Line> : null}
       {saving === 'failed' ? <Line alert>{t('dashboards.edit.failed')}</Line> : null}
       {saving === 'refused' ? <Line alert>{t('dashboards.card.changed')}</Line> : null}
-      {ready && canChange(now) && saving !== 'refused' ? (
+      {savable && !described ? <Line>{t('dashboards.tile.notDescribed')}</Line> : null}
+      {savable && described ? (
         <LoadingButton
           ref={saveButton} size="2" className="touch-size" loading={saving === 'sending'} loadingLabel={t('action.saving')} onClick={() => void save()}
           style={{ alignSelf: 'flex-start' }}

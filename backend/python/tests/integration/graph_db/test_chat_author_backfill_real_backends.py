@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -22,9 +24,15 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
-from app.connectors.core.base.data_processor.chat_authors import CHAT_AUTHORS_VERSION
+from app.connectors.core.base.data_processor import chat_author_backfill as runner
+from app.connectors.core.base.data_processor.chat_authors import (
+    CHAT_AUTHORS_COPIED_VERSION,
+    CHAT_AUTHORS_VERSION,
+)
 from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.models.entities import FileRecord, MessageRecord, RecordType, SourcePerson
+from app.modules.retrieval.entity_permissions import AdmittedIds
+from app.modules.retrieval.record_query.pushdown import Pushdown
 from tests.integration.graph_db.postgres.pg_support import OrgBound
 from tests.integration.real_graph import (
     backend_unavailable,
@@ -34,7 +42,7 @@ from tests.integration.real_graph import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -158,7 +166,7 @@ async def test_older_chat_records_get_their_members_as_authors_and_the_connector
         pages += 1
         assert (await w.graph.get_chat_author_stamps(w.org, [w.app]))[w.app] is None
     assert pages >= 3
-    assert await w.graph.get_chat_author_stamps(w.org, [w.app]) == {w.app: CHAT_AUTHORS_VERSION}
+    assert await w.graph.get_chat_author_stamps(w.org, [w.app]) == {w.app: CHAT_AUTHORS_COPIED_VERSION}
 
     expected = {(w.id(m), "INFERRED", w.app, CREATED) for m in ("ann", "ben")}
     assert await w.authors(both) == expected
@@ -231,3 +239,152 @@ async def test_a_service_account_involved_in_an_older_record_is_never_copied_as_
     await w.backfill()
     assert await w.authors(mixed) == {(w.id("ann"), "INFERRED", w.app, CREATED)}
     assert await w.authors(machines) == set()
+
+
+async def _mark(w: World, record_id: str) -> object:
+    (row,) = await w.graph.get_record_query_rows(w.org, admitted=AdmittedIds.for_system_job(w.org, [record_id]), pushdown=Pushdown())
+    return row.get("authorsPartial")
+
+
+async def _saved(w: World, name: str, authors: list[SourcePerson] | None) -> str:
+    record = w.message(name, authors=authors)
+    await w.graph.batch_upsert_records([record])
+    w.made.setdefault(C.RECORDS.value, set()).add(record.id)
+    await link_record_people(record, w.graph, logger)
+    return record.id
+
+
+async def test_the_writer_marks_each_chat_record_and_the_row_carries_it(world: World) -> None:
+    w = world
+    linked = await _saved(w, "linked", [SourcePerson(source_id="U-ann", email=f"{w.id('ann')}@example.test")])
+    apps = await _saved(w, "apps", [SourcePerson(source_id="B1", is_service_account=True)])
+    nameless = await _saved(w, "nameless", [SourcePerson(source_id="U-ann", email=f"{w.id('ann')}@example.test"), SourcePerson()])
+    unread = await _saved(w, "unread", None)
+    old = await w.old_message("old", "ann")
+    assert [await _mark(w, r) for r in (linked, apps, nameless, unread, old)] == [False, False, True, None, None]
+    # An update that did not read the authors leaves the mark alone.
+    await link_record_people(w.message("nameless", authors=None).model_copy(update={"id": nameless}), w.graph, logger)
+    assert await _mark(w, nameless) is True
+
+
+async def test_the_probe_scan_keeps_only_the_marked_chat_records(world: World) -> None:
+    w = world
+    await _saved(w, "whole", [SourcePerson(source_id="U-ann", email=f"{w.id('ann')}@example.test")])
+    marked = await _saved(w, "partial", [SourcePerson()])
+    old = await w.old_message("old", "ann")
+    found = await w.graph.get_record_query_candidates(w.org, connector_ids=[w.app],
+                                                      pushdown=Pushdown(partial_mark="authorsPartial", record_types=["MESSAGE"]))
+    # A mark that is not false: true, or absent (stored before the mark), never a record settled whole.
+    assert sorted(k.id for k in found.keys) == sorted([marked, old])
+
+
+async def test_the_connector_is_stamped_for_the_record_query_only_when_every_chat_record_is_marked(world: World) -> None:
+    w = world
+    await _saved(w, "fresh", [SourcePerson(source_id="U-ann", email=f"{w.id('ann')}@example.test")])
+    old = await w.old_message("old", "ann")
+    assert await w.graph.chat_records_unmarked(w.org, w.app) is True
+    await runner._run(w.graph, w.org, w.app, logger)
+    assert await w.graph.get_chat_author_stamps(w.org, [w.app]) == {w.app: CHAT_AUTHORS_COPIED_VERSION}
+    # A sync rewrites the old record with its authors: nothing is left unmarked, and the next start stamps it.
+    await link_record_people(w.message("old", authors=[SourcePerson(source_id="U-ann", email=f"{w.id('ann')}@example.test")])
+                             .model_copy(update={"id": old}), w.graph, logger)
+    assert await w.graph.chat_records_unmarked(w.org, w.app) is False
+    await runner._run(w.graph, w.org, w.app, logger)
+    assert await w.graph.get_chat_author_stamps(w.org, [w.app]) == {w.app: CHAT_AUTHORS_VERSION}
+
+
+async def test_a_chat_record_unmarked_after_the_stamp_is_still_found_by_the_probe(world: World) -> None:
+    """A record written without the mark after the stamp (an older pod during a rolling deploy) is not read as whole: the
+    probe takes a mark that is not false, absent included, so a named author over it keeps the line."""
+    w = world
+    await _saved(w, "whole", [SourcePerson(source_id="U-ann", email=f"{w.id('ann')}@example.test")])
+    await runner._run(w.graph, w.org, w.app, logger)
+    await runner._run(w.graph, w.org, w.app, logger)
+    assert await w.graph.get_chat_author_stamps(w.org, [w.app]) == {w.app: CHAT_AUTHORS_VERSION}
+    late = await w.old_message("late", "ann")
+    found = await w.graph.get_record_query_candidates(w.org, connector_ids=[w.app],
+                                                      pushdown=Pushdown(partial_mark="authorsPartial", record_types=["MESSAGE"]))
+    assert [k.id for k in found.keys] == [late]
+
+
+async def test_a_connector_settled_before_a_late_claim_is_not_paged_again(world: World) -> None:
+    """A process that read the stamp before another settled it claims a connector already at ``CHAT_AUTHORS_VERSION``: it
+    pages nothing and the settled stamp stays."""
+    w = world
+    old = await w.old_message("old", "ann")
+    await w.graph.batch_upsert_nodes([{**w._app_doc(), "chatAuthorsVersion": CHAT_AUTHORS_VERSION}], collection=C.APPS.value)
+    assert await w.graph.backfill_chat_authors(w.org, w.app) is True
+    assert await w.authors(old) == set()
+    assert await w.graph.get_chat_author_stamps(w.org, [w.app]) == {w.app: CHAT_AUTHORS_VERSION}
+
+
+async def test_a_chat_record_the_writer_settled_gets_no_author_copied(world: World) -> None:
+    """An app's burst the writer settled (``authorsPartial`` false, no author edge) whose poster the source still lists as
+    involved keeps no author: the copy pass only fills records no write has settled."""
+    w = world
+    apps = await _saved(w, "apps", [SourcePerson(source_id="B1", is_service_account=True)])
+    await w.graph.batch_create_entity_relations([
+        {"_from": f"{C.USERS.value}/{w.id('ann')}", "_to": f"{C.RECORDS.value}/{apps}", "edgeType": "INVOLVED_IN",
+         "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "sourceTimestamp": CREATED}])
+    old = await w.old_message("old", "ben")
+    await w.backfill()
+    assert await w.authors(apps) == set()
+    assert await _mark(w, apps) is False
+    assert {a[0] for a in await w.authors(old)} == {w.id("ben")}
+
+
+async def test_a_replace_says_which_person_it_saved_the_record_without(world: World) -> None:
+    """A person removed after the writer looked it up: the record is saved without that link, and the replace returns it, so
+    the writer's mark is settled from the edges written."""
+    w = world
+    rid = await w.old_message("r")
+    gone_to = f"{C.PEOPLE.value}/{w.id('gone')}"
+    edges = [{"_from": f"{C.RECORDS.value}/{rid}", "_to": to, "edgeType": "AUTHORED_BY", "origin": "INFERRED", "source": w.app,
+              "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for to in (f"{C.USERS.value}/{w.id('ann')}", gone_to)]
+    for attempt in range(2):
+        try:
+            gone = await w.graph.replace_record_entity_relations(rid, [C.USERS.value, C.PEOPLE.value], "INFERRED", edges)
+            break
+        except Exception as exc:  # a store that runs its caller again from the look-up first: once per record and person
+            if attempt or type(exc).__name__ not in ("SerializationConflict", "LinkedPersonGone"):
+                raise
+    assert set(gone) == {gone_to}
+    assert {a[0] for a in await w.authors(rid)} == {w.id("ann")}
+
+
+@pytest.mark.parametrize("world", ["postgres"], indirect=True)    # a PostgreSQL plan; chosen at collection, as CI fails a skip
+async def test_each_page_of_chat_records_is_read_by_primary_key_on_postgresql(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The page reads of chat records by id take the primary key, never a partial index of the records led by the org alone
+    (``nodes_record_*``), which on the statistics of a first sync reads every record of the org for each page."""
+    w = world
+    from app.core.db import uow
+    from app.services.graph_db.postgres import record_query as pg
+
+    await w.old_message("old", "ann")
+    sent: dict[str, tuple[str, tuple[Any, ...]]] = {}
+    real = uow.Tx.fetch
+
+    async def fetch(self: Any, sql: str, *args: Any) -> Any:  # noqa: ANN401
+        if (tag := re.search(r"pipeshub:(graph\.(?:unmarked|lock)_chat_records)", sql)) is not None:
+            sent[tag.group(1)] = (sql, args)
+        return await real(self, sql, *args)
+    monkeypatch.setattr(uow.Tx, "fetch", fetch)
+    assert await w.graph.chat_records_unmarked(w.org, w.app) is True
+    await w.backfill()
+    monkeypatch.setattr(uow.Tx, "fetch", real)
+    assert set(sent) == {"graph.unmarked_chat_records", "graph.lock_chat_records"}, set(sent)
+    for tag, (sql, args) in sent.items():
+        (raw,) = await w.graph._q(lambda tx, sql=sql, args=args: tx.fetch("EXPLAIN (FORMAT JSON) " + sql, *args), None, custom_plan=True, settings=pg._BY_KEY)
+        # graph.nodes is partitioned: a read names its partition (nodes_h07) and the partition's copy of an index, so the primary key is its _pkey.
+        reads = [n for n in _plan_nodes(json.loads(raw[0])[0]["Plan"]) if n.get("Relation Name", "").startswith("nodes")]
+        assert reads, (tag, raw[0])
+        for read in reads:
+            assert read["Node Type"].startswith("Index"), (tag, read)
+            assert read.get("Index Name", "").endswith("_pkey"), (tag, read)
+            assert re.search(r"\bid = ANY", read.get("Index Cond", "")), (tag, read)
+
+
+def _plan_nodes(plan: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    yield plan
+    for child in plan.get("Plans", ()):
+        yield from _plan_nodes(child)
