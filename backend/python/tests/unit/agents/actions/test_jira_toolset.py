@@ -16,14 +16,15 @@ Covers:
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from app.agents.actions.jira.jira import (
     AddCommentInput,
     ConvertTextToAdfInput,
     CreateIssueInput,
-    GetCreateIssueFieldsInput,
     GetCommentsInput,
+    GetCreateIssueFieldsInput,
     GetIssueInput,
     GetIssuesInput,
     GetProjectInput,
@@ -34,7 +35,7 @@ from app.agents.actions.jira.jira import (
     UpdateIssueInput,
 )
 from app.sources.client.http.exception.exception import HttpStatusCode
-
+from tests.support.log_capture import assert_not_logged
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -959,6 +960,29 @@ class TestCreateIssue:
         assert ok is True
 
     @pytest.mark.asyncio
+    async def test_a_retry_that_times_out_is_not_reported_as_the_first_refusal(self) -> None:
+        jira = _build_jira()
+        refused = _mock_response(400, {"errors": {"assignee": "not assignable"}})
+        jira.client.create_issue = AsyncMock(side_effect=[refused, httpx.ReadTimeout("slow")])
+        ok, payload = await jira.create_issue("P", "s", "Task", assignee_account_id="aid")
+        assert ok is False
+        assert "may already have been created" in payload and "not assignable" not in payload
+
+    @pytest.mark.asyncio
+    async def test_a_create_cut_off_while_sending_may_have_been_created(self) -> None:
+        jira = _build_jira()
+        jira.client.create_issue = AsyncMock(side_effect=httpx.WriteTimeout(""))
+        ok, payload = await jira.create_issue("P", "s", "Task")
+        assert ok is False and "may already have been created" in payload
+
+    @pytest.mark.asyncio
+    async def test_a_create_that_never_reached_jira_is_not_called_possibly_created(self) -> None:
+        jira = _build_jira()
+        jira.client.create_issue = AsyncMock(side_effect=httpx.ConnectError("down"))
+        ok, payload = await jira.create_issue("P", "s", "Task")
+        assert ok is False and "could not be reached" in payload
+
+    @pytest.mark.asyncio
     async def test_api_error(self):
         jira = _build_jira()
         jira.client.create_issue = AsyncMock(return_value=_mock_response(500, {"error": "x"}))
@@ -1061,6 +1085,106 @@ class TestUpdateIssue:
             ok, _ = await jira.update_issue("P-1", summary="x", reporter_account_id="rid")
         assert ok is True
         assert jira.client.edit_issue.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_an_update_that_went_through_is_a_success_when_reading_it_back_fails(self) -> None:
+        jira = _build_jira()
+        jira.client.edit_issue = AsyncMock(return_value=_mock_response(204))
+        jira.client.get_issue = AsyncMock(side_effect=httpx.ReadTimeout(""))
+        with patch.object(jira, "_get_site_url", AsyncMock(return_value=None)):
+            ok, payload = await jira.update_issue("P-1", summary="x")
+        assert ok is True and json.loads(payload)["data"]["key"] == "P-1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("error", "says"), [
+        (httpx.ConnectTimeout(""), "Nothing was changed"),
+        (httpx.ReadTimeout(""), "may already have been made"),
+    ])
+    async def test_a_status_change_that_got_no_answer_is_never_a_success(self, error: Exception, says: str) -> None:
+        jira = _build_jira()
+        jira.client.get_issue = AsyncMock(return_value=_mock_response(200, {"key": "P-1", "fields": {"project": {"key": "P"}}}))
+        jira.client.get_transitions = AsyncMock(
+            return_value=_mock_response(200, {"transitions": [{"id": "5", "name": "Done", "to": {"name": "Done"}}]}))
+        jira.client.do_transition = AsyncMock(side_effect=error)
+        ok, payload = await jira.update_issue("P-1", status="Done")
+        assert jira.client.do_transition.await_count == 1
+        assert ok is False and says in payload
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("error", "says"), [
+        (httpx.ConnectTimeout(""), "could not be reached for the other changes"),
+        (httpx.ReadTimeout(""), "did not confirm the other changes"),
+    ])
+    async def test_a_type_change_that_went_through_is_told_when_the_next_edit_fails(self, error: Exception, says: str) -> None:
+        jira = _build_jira()
+        jira.client.get_issue = AsyncMock(return_value=_mock_response(200, {"key": "P-1", "fields": {"project": {"key": "P"}}}))
+        jira.client.edit_issue = AsyncMock(side_effect=[_mock_response(204), error])
+        ok, payload = await jira.update_issue("P-1", summary="x", issue_type_name="Story")
+        assert jira.client.edit_issue.await_count == 2
+        assert ok is False and "The issue type was changed" in payload and says in payload
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("status", "body", "says"), [
+        (400, {"errors": {"customfield_1": "required"}}, "customfield_1"),
+        (403, {"errorMessages": ["no"]}, "The issue type was changed"),
+        (504, {}, "may already have been made"),
+    ])
+    async def test_a_type_change_that_went_through_is_told_when_jira_refuses_the_next_edit(
+        self, status: int, body: dict, says: str,
+    ) -> None:
+        jira = _build_jira()
+        jira.client.get_issue = AsyncMock(return_value=_mock_response(200, {"key": "P-1", "fields": {"project": {"key": "P"}}}))
+        jira.client.edit_issue = AsyncMock(side_effect=[_mock_response(204), _mock_response(status, body)])
+        with patch.object(jira, "_fetch_and_cache_field_schema", AsyncMock(return_value={})):
+            ok, payload = await jira.update_issue("P-1", summary="x", issue_type_name="Story")
+        assert ok is False and "The issue type was changed" in payload and says in payload
+
+    @pytest.mark.asyncio
+    async def test_a_server_error_on_a_write_may_have_been_made(self) -> None:
+        jira = _build_jira()
+        jira.client.get_issue = AsyncMock(return_value=_mock_response(200, {"key": "P-1", "fields": {"project": {"key": "P"}}}))
+        jira.client.edit_issue = AsyncMock(return_value=_mock_response(504, {}))
+        jira.client.create_issue = AsyncMock(return_value=_mock_response(502, {}))
+        updated, update = await jira.update_issue("P-1", summary="x")
+        created, create = await jira.create_issue("P", "s", "Task")
+        assert not updated and "some or all of the changes may already have been made" in update and "issue type was changed" not in update
+        assert not created and "may already have been created" in create and json.loads(create)["status_code"] == 502
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("status", "body", "says"), [
+        (400, {"errorMessages": [], "errors": {"resolution": "Resolution is required"}}, "Nothing was changed: P-1 could not move to 'Done': Resolution is required"),
+        (409, {}, "Jira refused the status change (status 409)"),
+        (504, {}, "may already have been made"),
+    ])
+    async def test_a_refused_status_change_gives_the_reason(
+        self, status: int, body: dict, says: str, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        jira = _build_jira()
+        jira.client.get_issue = AsyncMock(return_value=_mock_response(200, {"key": "P-1", "fields": {"project": {"key": "P"}}}))
+        jira.client.get_transitions = AsyncMock(
+            return_value=_mock_response(200, {"transitions": [{"id": "5", "name": "Done", "to": {"name": "Done"}}]}))
+        jira.client.do_transition = AsyncMock(return_value=_mock_response(status, body))
+        ok, payload = await jira.update_issue("P-1", status="Done")
+        assert ok is False and says in json.loads(payload)["error"]
+        assert ("Nothing was changed" in payload) is (status < 500)
+        assert_not_logged(caplog.records, "Resolution is required")
+
+    @pytest.mark.asyncio
+    async def test_an_update_that_never_reached_jira_says_so(self) -> None:
+        jira = _build_jira()
+        jira.client.get_issue = AsyncMock(return_value=_mock_response(200, {"fields": {"project": {"key": "P"}}}))
+        jira.client.edit_issue = AsyncMock(side_effect=httpx.ConnectTimeout(""))
+        ok, payload = await jira.update_issue("P-1", summary="x")
+        assert ok is False and "could not be reached" in payload
+
+    @pytest.mark.asyncio
+    async def test_an_update_retry_that_fails_is_not_reported_as_the_first_refusal(self) -> None:
+        jira = _build_jira()
+        refused = _mock_response(400, {"errors": {"reporter": "not allowed"}})
+        jira.client.edit_issue = AsyncMock(side_effect=[refused, httpx.ReadTimeout("slow")])
+        ok, payload = await jira.update_issue("P-1", summary="x", reporter_account_id="rid")
+        assert ok is False
+        assert "may already have been made" in payload and "not allowed" not in payload
 
     @pytest.mark.asyncio
     async def test_update_fails_fetch_also_fails_minimal_response(self):
