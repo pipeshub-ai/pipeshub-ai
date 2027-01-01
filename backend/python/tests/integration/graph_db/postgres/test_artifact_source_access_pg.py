@@ -5,8 +5,9 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_P
 """
 from __future__ import annotations
 
+import json
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -101,6 +102,18 @@ async def test_a_file_is_found_by_name_with_one_read_a_hundred(world: cases.Sour
 
 async def test_every_grant_on_a_file_is_read_with_many(world: cases.SourceWorld) -> None:
     await cases.every_grant_on_a_file_is_read_with_many(world)
+
+
+async def test_a_file_is_a_chats_only_where_no_other_edge_gives_it(world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def one_more_edge(edge: dict[str, Any]) -> None:
+        """Beside those that are there: the store tells edges of one pair apart by a key that every write derives from the grant's type."""
+        ends = ("from_collection", "from_id", "to_collection", "to_id")
+        doc = {k: v for k, v in edge.items() if v is not None and k not in ends}
+        await world.graph._q(lambda tx: tx.execute(
+            "INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc) VALUES ($1, 'permission', $2, $3, $4, $5, $6, $7::jsonb)",
+            world.org_id, *(edge[end] for end in ends), uuid.uuid4().hex, json.dumps(doc)), None, write=True)
+
+    await cases.a_file_is_a_chats_only_where_no_other_edge_gives_it(world, one_more_edge, monkeypatch)
 
 
 async def test_opening_many_files_costs_the_statements_of_one(

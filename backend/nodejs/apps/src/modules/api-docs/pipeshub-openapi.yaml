@@ -26526,9 +26526,11 @@ components:
         definition:
           type: object
           nullable: true
+          additionalProperties: true
           description: |
-            Null when a newer version of PipesHub saved it. Beside `withheld` it is what draws the tiles, without `queries`, and tiles
-            without `query`: a definition is sent whole only to somebody who can see everything it names by its key.
+            As `DashboardDefinition`. Null when a newer version of PipesHub saved it. Beside `withheld` it is what draws the tiles,
+            without `queries`, and tiles without `query`: a definition is sent whole only to somebody who can see everything it names
+            by its key.
         withheld:
           type: string
           nullable: true
@@ -26581,6 +26583,25 @@ components:
           format: date-time
           nullable: true
           description: When you took it over from somebody who left. Null for one you made.
+    OpenedDashboard:
+      allOf:
+        - $ref: '#/components/schemas/Dashboard'
+        - type: object
+          required: [description]
+          properties:
+            description:
+              type: object
+              nullable: true
+              description: Null for a token that may not read records, beside a definition that is null, and with `descriptionReason`.
+              anyOf:
+                - $ref: '#/components/schemas/DashboardDescription'
+                - type: object
+                  nullable: true
+                  enum: [null]
+            descriptionReason:
+              type: string
+              enum: [unavailable, too_many_requests]
+              description: Why there is no description now, though there will be one later. The dashboard opens all the same; its tiles cannot be counted until then.
     DashboardOwner:
       type: object
       additionalProperties: false
@@ -26639,6 +26660,7 @@ components:
         version:
           type: integer
           minimum: 0
+          maximum: 2147483647
           description: The version whose words you were shown.
     DashboardTakeOutRequest:
       type: object
@@ -26648,12 +26670,15 @@ components:
         version:
           type: integer
           minimum: 0
+          maximum: 2147483647
         shareRevision:
           type: integer
           minimum: 0
+          maximum: 2147483647
         confirmAudience:
           type: integer
           minimum: 0
+          maximum: 2147483647
           description: As for a save. The `shareRevision` of the refusal whose new words you said yes to.
     DashboardPeopleRequest:
       type: object
@@ -26663,10 +26688,12 @@ components:
         version:
           type: integer
           minimum: 0
+          maximum: 2147483647
           description: The version whose words you were shown.
         shareRevision:
           type: integer
           minimum: 0
+          maximum: 2147483647
         people:
           type: array
           minItems: 1
@@ -26742,14 +26769,17 @@ components:
         version:
           type: integer
           minimum: 0
+          maximum: 2147483647
         shareRevision:
           type: integer
           minimum: 0
+          maximum: 2147483647
         definition:
           $ref: '#/components/schemas/DashboardDefinition'
         confirmAudience:
           type: integer
           minimum: 0
+          maximum: 2147483647
           description: |
             Your yes to a change that others read: the `shareRevision` of the readers you were told of. Not needed when nobody
             else reads the dashboard, or when only the order, a width or the refresh time changes.
@@ -26763,6 +26793,7 @@ components:
         version:
           type: integer
           minimum: 0
+          maximum: 2147483647
           description: The version that was opened. Another one answers 409.
         timezone:
           type: string
@@ -26775,6 +26806,8 @@ components:
           description: The tiles of one entry of `requests` in the description.
           items:
             type: string
+            minLength: 1
+            maxLength: 32
         pageMarks:
           type: array
           maxItems: 12
@@ -26786,8 +26819,11 @@ components:
             properties:
               tile:
                 type: string
+                minLength: 1
+                maxLength: 32
               mark:
                 type: string
+                minLength: 1
                 maxLength: 8192
         followUp:
           type: boolean
@@ -26818,8 +26854,11 @@ components:
           items:
             oneOf:
               - type: string
+                minLength: 1
+                maxLength: 32
               - type: integer
                 minimum: 0
+                maximum: 2147483647
         pageMarks:
           type: array
           maxItems: 12
@@ -26831,10 +26870,14 @@ components:
               tile:
                 oneOf:
                   - type: string
+                    minLength: 1
+                    maxLength: 32
                   - type: integer
                     minimum: 0
+                    maximum: 2147483647
               mark:
                 type: string
+                minLength: 1
                 maxLength: 8192
         followUp:
           type: boolean
@@ -92448,23 +92491,7 @@ paths:
             application/json:
               schema:
                 oneOf:
-                  - allOf:
-                      - $ref: '#/components/schemas/Dashboard'
-                      - type: object
-                        required: [description]
-                        properties:
-                          description:
-                            type: object
-                            nullable: true
-                            description: Null for a token that may not read records, beside a definition that is null, and with `descriptionReason`.
-                            oneOf:
-                              - $ref: '#/components/schemas/DashboardDescription'
-                              # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
-                              - { type: object, nullable: true, enum: [null] }
-                          descriptionReason:
-                            type: string
-                            enum: [unavailable, too_many_requests]
-                            description: Why there is no description now, though there will be one later. The dashboard opens all the same; its tiles cannot be counted until then.
+                  - $ref: '#/components/schemas/OpenedDashboard'
                   - $ref: '#/components/schemas/SharedDashboard'
         '400':
           description: >-

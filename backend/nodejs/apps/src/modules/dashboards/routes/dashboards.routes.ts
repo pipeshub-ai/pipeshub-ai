@@ -15,6 +15,7 @@ import type { AppConfig } from '../../tokens_manager/config/config';
 import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
 import { createDashboardsController } from '../controller/dashboards.controller';
 import { requirePerson } from '../middlewares/require-person.middleware';
+import { quietValidation } from '../refusals';
 import { TileService } from '../services/tile-service';
 import {
   adminUnshareSchema,
@@ -173,6 +174,8 @@ export function createDashboardsRouter(container: Container): Router {
     ValidationMiddleware.validate(adminUnshareSchema),
     dashboards.adminUnshare,
   );
+
+  router.use(quietValidation);
 
   return router;
 }

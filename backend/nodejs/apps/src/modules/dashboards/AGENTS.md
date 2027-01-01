@@ -37,10 +37,10 @@ flowchart LR
 ## Rules
 
 **A dashboard holds what to count, never what was counted.**
-No result is stored, cached or logged. Every answer, a refusal too, carries `Cache-Control: no-store`, and each question goes to the query service again. Pinned by `results.test.ts` ("keeps no answer itself", "no answer may be kept").
+No result is stored, cached or logged. Every answer, a refusal too, carries `Cache-Control: no-store`, and each question goes to the query service again. A body the app cannot read is refused before the router, so `noStoreForRefusedBodies` stands behind the app's body parsers. Pinned by `results.test.ts` ("keeps no answer itself", "no answer may be kept") and `app.test.ts`.
 
 **Everything is counted as the person who asks.**
-`TileService` passes the request's own token on and nothing else says who is asking. Never call the tile routes with a token Node signed, and never take a definition, a person or an organisation from the body of `/results`.
+`TileService` passes the request's own token on and nothing else says who is asking. For a session of the app, `AIServiceCommand` sends the run's copy of it: the same person, organisation and lifetime, signed by Node. That copy is the only token of Node's that the tile routes get. Never call them with a service's token or one made for somebody else, and never take a definition, a person or an organisation from the body of `/results`.
 
 **Only a person in the app writes.**
 A route that changes something stored takes `requireAppSession` straight after `authenticate`. `POST /preview` and `POST /:dashboardId/results` are reads that are posted; a new posted route is a write unless it joins `READS` in `openapi-parity.test.ts`. Pinned by `dashboard-routes.contract.ts` for every kind of token and state of the account, on both stores.
@@ -76,16 +76,16 @@ A dashboard of another person, of another organisation, a missing one and an id 
 `modules/pins` lists what a person pinned, dashboards and files, and is mounted behind the same switch. Nothing about files needs that switch: it is there because both kinds are shown as one group, so it can be lifted for files alone. Each item is asked for with the ordinary check of its own store, as the person, and what they cannot open now is left out. Closed or deleted is not to be told, so nothing stored may differ by it: **what becomes of an item never changes a pin.** Do not remove the pins of a deleted item: the room it leaves, the order and the limit would tell. Do not ask a store what is gone, and do not report a failure that only a closed item can have. The limit counts the pins the person sees; all of them have a second bound that nobody is told of, at which the oldest hidden one makes room (`room.ts`). Pinned by `tests/modules/pins/pins.test.ts`, which runs both fates side by side.
 
 **Off means an unknown address.**
-`whenDashboardsAreOn` is the only place that asks whether dashboards are served: the constant of the build and the organisation's flag, and a flag that cannot be read is off. The router itself always holds every route, so the scans of routes see them. `app.test.ts` asks the whole app: it fails when the router is mounted without the switch. A build that keeps settings per organisation calls `setDashboardsSettingsSource`.
+`feature.ts` is the only place that asks whether dashboards are served, for the router (`whenDashboardsAreOn`) and for a body refused before it: the constant of the build and the organisation's flag, and a flag that cannot be read is off. The router itself always holds every route, so the scans of routes see them. `app.test.ts` asks the whole app: it fails when the router is mounted without the switch. A build that keeps settings per organisation calls `setDashboardsSettingsSource`.
 
 **What a person kept can be opened without the query service.**
-`GET /:dashboardId` answers with the definition while the service is away or refuses for the number of questions (`notNow`): `description` is null and `descriptionReason` says why. Every other route that counts passes the failure on, and a refusal of the person or of the question is never hidden. Pinned by `results.test.ts` ("opens a dashboard while nothing can be counted").
+`GET /:dashboardId` answers with the definition while the service is away, gives an answer without tiles, or refuses for the number of questions (`notNow`): `description` is null and `descriptionReason` says why. Every other route that counts passes the failure on, and a refusal of the person or of the question is never hidden. Pinned by `results.test.ts` ("opens a dashboard while nothing can be counted").
 
 **The wait for an answer is not shortened, and its time is not logged where a key decides it.**
 Tiles that name a person, a container or a parent are answered at a time the query service chooses, so that nobody can tell "hidden" from "none". So `TILE_WAIT_MS` and `DESCRIBE_WAIT_MS` are each longer than its longest answer to that question (20 s and 3 s), a client that leaves aborts nothing, and `leaveTimeOutOfLogs` keeps `duration_ms` off the request's lines.
 
 **The author's words stay out of the log.**
-Titles, filter values, names of queries and the text of a search are the person's. A refusal's path can hold one, and so can the fields of a validation error, so refusals go through `refusals.ts`. Pinned by `logs.test.ts`.
+Titles, filter values, names of queries and the text of a search are the person's. A refusal's path can hold one, and so can the fields of a validation error, so refusals go through `refusals.ts`, and the router ends with its `quietValidation`. Pinned by `logs.test.ts`.
 
 **A definition reaches the reader as it was sent.**
 The app-wide markup filter leaves these bodies alone (`DASHBOARD_BODY_PATH` in `xss-sanitization.middleware.ts`): it would change `a < b` and drop a query named `constructor`. It does so only where the build serves dashboards, so that one without them treats their addresses as any unknown one; where only an organisation's flag is off, markup in a body gets 404 here and 400 at an unknown address, which tells nothing but that the build has them. The contract's reader checks every part instead, and the web app shows words as text only.
@@ -110,7 +110,7 @@ A limit of 0, a version of 1.5 or a key with a control character gets one answer
 ### Turning dashboards on
 
 - [ ] The constant here and in the query service, the scope and its texts, and the tests that say that nobody serves them.
-- [ ] `availability.test.ts` stays green: the routes stay off until every program's token is refused here.
+- [ ] `availability.test.ts` stays green: it sends a token handed to a program through every route, and the routes stay off until none that changes something takes it. Such a token may read.
 
 ## Tests
 

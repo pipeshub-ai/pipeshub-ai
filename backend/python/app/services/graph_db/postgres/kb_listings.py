@@ -337,7 +337,8 @@ class KbListingsMixin(PgBase):
               JOIN graph.nodes art ON art.org_id = u.org_id AND art.coll = 'artifacts' AND art.id = te.to_id
             WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2 AND rec.doc->>'orgId' = $3 AND rec.doc->>'recordType' = 'ARTIFACT'
               AND coalesce((rec.doc->>'isDeleted')::boolean, false) = false AND art.doc->>'artifactType' <> 'TOOL_RESULT'
-              AND coalesce((art.doc->>'isTemporary')::boolean, false) = false AND coalesce(art.doc->>'visibility', 'VISIBLE') = 'VISIBLE'""",
+              AND coalesce((art.doc->>'isTemporary')::boolean, false) = false AND coalesce(art.doc->>'visibility', 'VISIBLE') = 'VISIBLE'
+            ORDER BY rec.id, coalesce(perm.doc->>'role', '') <> 'OWNER'""",
                                                   org, user_id, org_id, list(dict.fromkeys(artifact_ids))), None)
         return [_artifact(r["rdoc"], r["adoc"], r["pdoc"]) for r in rows]
 

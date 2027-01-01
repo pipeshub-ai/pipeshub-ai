@@ -7,6 +7,7 @@ answers the same cases. Storage is the unit tests' fake: what is asked here is w
 
 from __future__ import annotations
 
+import itertools
 import uuid
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
@@ -35,7 +36,7 @@ from tests.unit.services.artifact_registry.fakes import FakeBlobStore
 
 if TYPE_CHECKING:
     import contextlib
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -384,6 +385,58 @@ async def every_grant_on_a_file_is_read_with_many(w: SourceWorld) -> None:
         assert held(many[record_id]) == held(alone)
     assert held(many[shared]) == sorted([(w.key("maker"), "OWNER"), (w.key("reader"), "READER"), (second, "READER")])
     assert not many.get("never there")
+
+
+async def a_file_is_a_chats_only_where_no_other_edge_gives_it(
+    w: SourceWorld, one_more_edge: Callable[[dict[str, Any]], Awaitable[None]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every pair of edges a person can hold onto one file, written in both orders, as each store returns another one first.
+    ``one_more_edge`` writes one beside those that are there. What the check says, the route for one file, the one for many
+    and the download must all say the same."""
+    chats, worlds = SharedChats(monkeypatch), {}
+
+    async def hold(artifact_id: str, who: str, *ways: str) -> None:
+        for way in ways:
+            edge = reader_edge(w.key(who), artifact_id, direct=way == "direct", chat=way == "chat", now=1)
+            await one_more_edge({**edge, "role": "OWNER"} if way == "owner" else edge)
+
+    for ways in itertools.product(("chat", "direct", "owner"), repeat=2):
+        worlds["reader", *ways] = artifact_id = await w.make(["src"])
+        await hold(artifact_id, "reader", *ways)
+    for ways in ((), ("chat", "owner"), ("owner", "chat")):
+        worlds["owner", *ways] = artifact_id = await w.make(["src"])
+        await w.lose(artifact_id, "maker")
+        await hold(artifact_id, "maker", *ways)
+        await hold(artifact_id, "reader", "chat")
+    another_way = {name for name in worlds if name[0] == "reader" and set(name[1:]) != {"chat"}}
+    has_owner = worlds.keys() - {("owner",)}
+    gallery, by_id = ArtifactGalleryService(w.graph), {artifact_id: name for name, artifact_id in worlds.items()}
+
+    async def opened() -> dict[str, set[tuple[str, ...]]]:
+        async def alone(artifact_id: str) -> bool:
+            try:
+                return bool(await gallery.get(w.reader, artifact_id))
+            except ArtifactNotFoundError:
+                return False
+
+        found = await w.graph.check_access(w.key("reader"), w.org_id, node_ids=list(by_id))
+        return {
+            "the check": {by_id[i] for i in found.node_ids},
+            "one": {by_id[i] for i in by_id if await alone(i)},
+            "many": {by_id[detail.artifact_id] for detail in await gallery.open_among(w.reader, list(by_id))},
+            "the download": {by_id[i] for i in by_id if await w.opens(i, w.reader)},
+        }
+
+    async def expect(names: set[tuple[str, ...]]) -> None:
+        for place, there in (await opened()).items():
+            assert there == names, (place, there ^ names)
+
+    await expect(another_way)      # the chat was taken away
+    chats.opens = {(w.org_id, w.reader.user_id, artifact_id) for artifact_id in by_id}
+    chats.held_for = dict.fromkeys(by_id, w.reader.user_id)      # only the reader's own message names the files
+    await expect(another_way)
+    chats.held_for = dict.fromkeys(by_id, w.maker.user_id)
+    await expect(another_way | has_owner)
 
 
 async def opening_many_files_costs_the_statements_of_one(

@@ -412,6 +412,7 @@ from app.services.graph_db.common.utils import (
     kh_author_edges,
     kh_modifier_edges,
     linked_people_args,
+    one_row_each,
     people_param,
     person_query_ref,
     record_created_at_insert_only,
@@ -23604,7 +23605,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
 
     async def get_artifact_details(self, user_id: str, org_id: str, artifact_ids: Sequence[str]) -> list[dict]:
         """See :meth:`IGraphDBProvider.get_artifact_details`."""
-        return await self.execute_query(
+        rows = await self.execute_query(
             f"{self._artifact_gallery_walk_aql('', named=True)}\n                RETURN {self._artifact_gallery_return_aql()}\n            ",
             bind_vars={
                 "user_from": f"users/{user_id}",
@@ -23613,7 +23614,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 "@permission": CollectionNames.PERMISSION.value,
                 "@is_of_type": CollectionNames.IS_OF_TYPE.value,
             },
-        ) or []
+        )
+        return one_row_each(rows or [])
 
     def _validation_error(self, code: int, reason: str) -> dict:
         """Helper to create validation error response."""

@@ -307,8 +307,7 @@ class ArtifactGalleryService:
             closed = (await closed_chat_files(self._graph, user_key, actor.org_id, ids, ask_about_all=True)).closed
         # Asked also when no id is left, as for a missing file.
         rows = await self._graph.get_artifact_details(user_key, actor.org_id, [i for i in ids if i not in closed])
-        # A person can have two edges onto one file: the first counts, as in `get`.
-        held = {str(row["id"]): row for row in reversed(rows)}
+        held = {str(row["id"]): row for row in rows}
         opened = await self._opened_among(actor, {artifact_id: held.get(artifact_id) for artifact_id in ids}, alike=True)
         return [opened[artifact_id] for artifact_id in ids if artifact_id in opened]
 

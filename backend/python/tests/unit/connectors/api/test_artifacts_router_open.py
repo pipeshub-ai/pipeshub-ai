@@ -18,8 +18,6 @@ from app.connectors.api.artifacts_router import (
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.authz.chat_content_access import NoChatContentAccess
 from app.modules.authz.shared_chat_files import closed_chat_files
-from app.services.artifact_registry.gallery import ArtifactGalleryService
-from app.services.artifact_registry.models import Actor
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.services.janitor.node_call import NodeCallError
 from tests.support.shared_chats import SharedChats
@@ -101,17 +99,6 @@ def test_answers_for_each_as_the_route_for_one_does(client: TestClient) -> None:
     assert set(answer.json()) == {"open"}
 
 
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("sources_open")
-async def test_a_file_with_two_rows_is_what_its_first_one_says_as_in_the_route_for_one(graph: AsyncMock) -> None:
-    rows = [_row("twice"), {**_row("twice", "READER"), "recordName": "second"}]
-    graph.get_artifact_details = AsyncMock(return_value=rows)
-    graph.get_artifact_detail = AsyncMock(return_value=rows[0])
-    gallery, actor = ArtifactGalleryService(graph), Actor(user_id="auth-user", org_id="org-1")
-    [among_many] = await gallery.open_among(actor, ["twice"])
-    assert among_many == await gallery.get(actor, "twice")
-
-
 @pytest.fixture
 def sources_open(monkeypatch: pytest.MonkeyPatch) -> None:
     """What the files were made from is open to the reader."""
@@ -169,6 +156,30 @@ def test_a_closed_file_and_a_missing_one_get_one_answer(client: TestClient, grap
     assert said[0][0] == (503 if node == "is down" else 200)
     if node != "is down":
         assert [item["artifactId"] for item in said[0][1]["open"]] == ["mine"]
+
+
+@pytest.mark.usefixtures("sources_open")
+@pytest.mark.parametrize(("owner", "opens"), [
+    pytest.param([], False, id="no owner's edge"),
+    pytest.param([("removed-key", "OWNER")], False, id="the owner's account is gone"),
+    pytest.param([("owner-key", "READER"), ("owner-key", "OWNER")], False, id="an owner with two edges, a chat's first"),
+    pytest.param([("user-key", "OWNER")], True, id="the reader's own beside the chat's"),
+])
+def test_a_chat_of_the_readers_own_that_names_a_file_opens_it_to_nobody(
+    client: TestClient, graph: AsyncMock, monkeypatch: pytest.MonkeyPatch, owner: list[tuple[str, str]], opens: bool,
+) -> None:
+    """The chat that gave them the file was taken away. Node holds it only for the reader, whose own message names its id."""
+    chats = SharedChats(monkeypatch)
+    chats.opens, chats.held_for = {("org-1", "u-user-key", "given")}, {"given": "u-user-key"}
+    _held_through_chats(graph)
+    people = graph.get_nodes_by_field_in.side_effect
+    graph.get_nodes_by_field_in = AsyncMock(side_effect=lambda collection, field, ids, **more: people(
+        collection, field, [i for i in ids if i != "removed-key"], **more))
+    _grant(graph, {"given": [{"from_id": key, "from_collection": "users", "role": role} for key, role in [*owner, ("user-key", "READER")]]})
+    among_many = client.post(PATH, json={"artifactIds": ["mine", "given"]})
+    assert among_many.status_code == 200
+    assert [item["artifactId"] for item in among_many.json()["open"]] == (["mine", "given"] if opens else ["mine"])
+    assert client.get("/api/v1/artifacts/given").status_code == (200 if opens else 404)
 
 
 @pytest.mark.usefixtures("sources_open")

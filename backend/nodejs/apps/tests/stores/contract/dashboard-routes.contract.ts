@@ -11,7 +11,7 @@ import { AuthMiddleware } from '../../../src/libs/middlewares/auth.middleware';
 import { AuthTokenService } from '../../../src/libs/services/authtoken.service';
 import { Logger } from '../../../src/libs/services/logger.service';
 import { DashboardsFeature } from '../../../src/modules/dashboards/feature';
-import { captureLogRecords } from '../../helpers/log-capture';
+import { captureLogRecords, newRequestId } from '../../helpers/log-capture';
 import { DashboardsHttp, OPERATIONS, RawBody, refusalOf, type Answer } from '../../modules/dashboards/support/dashboards-http';
 import { definition } from './dashboard.contract';
 
@@ -312,14 +312,17 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
 
     describe('at once', () => {
       const statuses = (answers: Answer[]): number[] => answers.map((a) => a.status).sort();
-      const create = (p: Person, key?: string, title = 'Mine'): Promise<Answer> =>
-        api.call('POST', '', { ...bearer(session(p)), ...(key === undefined ? {} : { 'idempotency-key': key }) }, { definition: definition(title) });
+      const create = (p: Person, key?: string, title = 'Mine', more: Record<string, string> = {}): Promise<Answer> =>
+        api.call('POST', '', { ...bearer(session(p)), ...(key === undefined ? {} : { 'idempotency-key': key }), ...more }, { definition: definition(title) });
 
       it('one key sent many times by two people: one dashboard each, said once each in the audit, and free again after a delete', async () => {
         const orgId = await world.newOrg();
         const people = [await world.newPerson(orgId), await world.newPerson(orgId)];
-        const records = captureLogRecords();
-        const made = await Promise.all(people.flatMap((p) => Array.from({ length: 6 }, () => create(p, 'one-key'))));
+        const ours = newRequestId('one-key');
+        const records = captureLogRecords((r) => String(r.request_id).startsWith(`${ours}-`));
+        let sent = 0;
+        const noted = (p: Person): Promise<Answer> => create(p, 'one-key', 'Mine', { 'x-request-id': `${ours}-${String((sent += 1))}` });
+        const made = await Promise.all(people.flatMap((p) => Array.from({ length: 6 }, () => noted(p))));
         expect(new Set(statuses(made))).to.deep.equal(new Set([201]));
         const ids = [new Set(made.slice(0, 6).map((a) => a.body.id)), new Set(made.slice(6).map((a) => a.body.id))];
         expect(ids.map((s) => s.size)).to.deep.equal([1, 1]);
@@ -327,7 +330,7 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
         expect(ids[1]!.has(first)).to.equal(false);
         // Of each person's six, one made it and the others say that it was there; nobody is told of another's key.
         for (const theirs of [made.slice(0, 6), made.slice(6)]) expect(theirs.filter((a) => a.body.repeated === true)).to.have.length(5);
-        const third = await create(await world.newPerson(orgId), 'one-key');
+        const third = await noted(await world.newPerson(orgId));
         expect(third.body).to.not.have.property('repeated');
         expect([...ids[0]!, ...ids[1]!]).to.not.include(third.body.id);
         expect(
