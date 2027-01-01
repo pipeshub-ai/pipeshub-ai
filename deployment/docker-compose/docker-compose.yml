@@ -67,6 +67,9 @@
 #
 # Requires Docker Compose v2.29.1 or later (install.sh MIN_COMPOSE; tests/compose_floor_test.sh renders every file with it).
 
+# The installer tells the Compose files of 2.x from those of 1.x by this line: keep it.
+x-pipeshub-files: 2
+
 # Every service starts from this baseline (ADR-OPS-02, SEC-D-02/SEC-D-10) and adds
 # back only what its image proves it needs, with the reason beside it. Docker's
 # own seccomp and AppArmor profiles stay on: no service may set them unconfined.

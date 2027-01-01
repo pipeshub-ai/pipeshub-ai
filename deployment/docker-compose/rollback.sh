@@ -41,6 +41,8 @@ trap on_exit EXIT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${PIPESHUB_ENV_FILE:-$SCRIPT_DIR/.env}"
+# Named in commands printed for later, which may be run from another folder.
+[[ "$ENV_FILE" == /* ]] || ENV_FILE="$PWD/$ENV_FILE"
 HISTORY_FILE="${PIPESHUB_HISTORY_FILE:-$SCRIPT_DIR/.pipeshub-image-history}"
 INSTALLER="$SCRIPT_DIR/install.sh"
 LOG_PREFIX="rollback"
@@ -312,15 +314,120 @@ fi
 
 [[ "$TARGET" != "$CURRENT" ]] || die "already running ${CURRENT}; nothing to roll back to"
 
-# The Compose files of 1.x start its older Qdrant (1.15) on the data that 2.x converted, with no check. The
-# installer of 2.x writes PIPESHUB_DATA_2X before it starts; older .env files name the Qdrant that opened the data. The tag
-# of an image built here can be any name.
+# Whether a Compose file is a 1.x release's: the same as in install.sh, which says why (the day-2 test compares them).
+COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yml"
+compose_is_1x() { # args: [the file's text; the Compose file here without]
+  local text="${1:-}"
+  [[ -n "$text" ]] || text="$(cat "$COMPOSE_FILE" 2>/dev/null)" || return 1
+  grep -qE '^[[:space:]]+pipeshub-ai:' <<<"$text" && ! grep -qE '^x-pipeshub-files:|APP_BIND_ADDRESS|DOC_STORE|pipeshub-qdrant-version' <<<"$text"
+}
+
+# Set for this run or saved in .env, as install.sh takes it.
+no_pull() { [[ "${PIPESHUB_NO_PULL:-}" =~ ^(1|true|yes)$ || "$(env_val PIPESHUB_NO_PULL || true)" =~ ^(1|true|yes)$ ]]; }
+
+# The major release the target is of. The image the tag leads to says it first (the registry's, else the copy here; with
+# PIPESHUB_NO_PULL only the copy here, which is what would run):
+# every image from 2.0 on carries ai.pipeshub.capabilities, whatever it is tagged or labelled, and a 0.x or 1.x version
+# label without it is that release (some 1.x ones have an empty label). Else the tag, when that is a version. Prints
+# nothing when neither says.
+release_major() { # args: tag image
+  local out version="" number="" caps="" readable=true
+  [[ ! "$1" =~ ^v?([0-9]+)\.[0-9] ]] || number="${BASH_REMATCH[1]}"
+  if ! no_pull \
+      && out="$(docker buildx imagetools inspect "$2" --format '{{ json .Image }}' 2>/dev/null)" && [[ "$out" == *'"config"'* ]]; then
+    version="$(grep -oE '"org\.opencontainers\.image\.version": *"[^"]*"' <<<"$out" | sed -n 1p | sed -E 's/.*: *"([^"]*)"$/\1/' || true)"
+    [[ "$out" != *'"ai.pipeshub.capabilities"'* ]] || caps=yes
+  elif out="$(docker image inspect "$2" --format 'labels:{{ index .Config.Labels "org.opencontainers.image.version" }}|{{ index .Config.Labels "ai.pipeshub.capabilities" }}' 2>/dev/null)" \
+      && [[ "$out" == labels:*"|"* ]]; then
+    out="${out#labels:}"; out="${out//<no value>/}"; version="${out%%|*}"; caps="${out#*|}"
+  else
+    readable=false
+  fi
+  [[ -z "$caps" ]] || { printf 2; return 0; }
+  # A version label says only 0.x or 1.x: another can be a base image's, like 24.04.
+  if [[ "$version" =~ ^v?([01])\. ]]; then printf '%s' "${BASH_REMATCH[1]}"
+  elif [[ -n "$number" ]]; then printf '%s' "$number"
+  elif $readable; then printf 1
+  fi
+}
+
+# What the Qdrant volume's own record says opened it, as install.sh reads it: "2x", "1x" (1.x ran Qdrant 1.15), "silent"
+# (no volume, no record, or an external Qdrant) or "unreadable".
+VOLUME_SAYS=""
+read_volume_record() {
+  local project volume names image id out record compose_image
+  local -a images=() pull=(--pull=never)
+  [[ -z "$VOLUME_SAYS" ]] || return 0
+  VOLUME_SAYS=silent
+  [[ "$(env_val PIPESHUB_COMPOSE_OVERRIDES || true)" != *docker-compose.external-qdrant.yml* ]] || return 0
+  project="${PIPESHUB_PROJECT:-$(env_val COMPOSE_PROJECT_NAME || true)}"; project="${project:-pipeshub-ai}"
+  volume="${project}_qdrant_storage"
+  if ! names="$(docker volume ls -q 2>/dev/null)"; then VOLUME_SAYS=unreadable; return 0; fi
+  grep -qxF "$volume" <<<"$names" || return 0
+  VOLUME_SAYS=unreadable
+  # Any image with a shell can read it.
+  id="$(docker ps -aq --filter "label=com.docker.compose.project=${project}" \
+    --filter "label=com.docker.compose.service=qdrant" 2>/dev/null | sed -n 1p)"
+  [[ -z "$id" ]] || images+=("$(docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null)")
+  compose_image="$(sed -n 's/^ *image: *\(qdrant\/qdrant:[^ }"]*\).*/\1/p' "$SCRIPT_DIR/docker-compose.yml" 2>/dev/null | sed -n 1p)"
+  images+=("$compose_image" "$IMAGE_OF_TARGET")
+  for image in "${images[@]}" pull; do
+    if [[ "$image" == pull ]]; then
+      [[ -n "$compose_image" ]] && ! no_pull || return 0
+      image="$compose_image"; pull=()
+    fi
+    [[ -n "$image" ]] || continue
+    out="$(docker run --rm ${pull[@]+"${pull[@]}"} --network none --cap-drop ALL --security-opt no-new-privileges:true \
+      -v "$volume:/qdrant/storage:ro" --entrypoint sh "$image" \
+      -c 'for f; do [ ! -e "$f" ] || printf "r:%s\n" "$(head -n 1 "$f" | tr -d "\000 \t\r")"; done' _ \
+      /qdrant/storage/.pipeshub-qdrant-version /qdrant/storage/.pipeshub-qdrant-opened 2>/dev/null)" || continue
+    VOLUME_SAYS=silent
+    # A record that is there and names nothing is not the same as none.
+    while IFS= read -r record; do
+      [[ "$record" == r:* ]] || continue
+      record="${record#r:}"
+      if [[ "$record" =~ ^v?1\.15(\.|$) ]]; then [[ "$VOLUME_SAYS" == 2x ]] || VOLUME_SAYS=1x
+      elif [[ "$record" =~ ^v?[0-9]+\.[0-9]+ ]]; then VOLUME_SAYS=2x
+      else VOLUME_SAYS=unreadable; return 0
+      fi
+    done <<<"$out"
+    return 0
+  done
+}
+
+# The Compose files of 1.x start its older Qdrant (1.15) on the data that 2.x converted, with no check. The installer of
+# 2.x writes PIPESHUB_DATA_2X=true before it starts (any other value says nothing); older .env files name the
+# Qdrant that opened the data. The tag of an image built here can be any name.
 refuse_return_to_1x() {
-  local opened; opened="$(env_val QDRANT_STORAGE_VERSION)"
-  [[ "$TARGET" =~ ^[01]\.[0-9] && "$(env_val IMAGE_SOURCE)" != local ]] || return 0
-  [[ "$(env_val PIPESHUB_DATA_2X)" == true || ( -n "$opened" && "$opened" != 1.15* ) \
-    || "$(env_val IMAGE_TAG)" =~ ^([2-9]|[1-9][0-9]+)\. ]] || return 0
-  die "cannot go back from ${CURRENT} to ${TARGET}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+  local opened data major repo env2x="" kept="" files=""
+  opened="$(env_val QDRANT_STORAGE_VERSION)"; data="$(env_val PIPESHUB_DATA_2X)"
+  # The files kept of the target go back with it. Those of a 1.x start its Qdrant, whatever the image is.
+  kept="$SCRIPT_DIR/.pipeshub-releases/v${TARGET%-slim}"
+  if [[ -s "$kept/docker-compose.yml" && -f "$kept/install.sh" ]] && compose_is_1x "$(cat "$kept/docker-compose.yml")"; then
+    files=" The files kept from ${TARGET%-slim} are of 1.x."
+  fi
+  [[ "$(env_val IMAGE_SOURCE)" != local || -n "$files" ]] || return 0
+  [[ ! ( "$data" == true || ( -n "$opened" && "$opened" != 1.15* ) \
+    || "$(env_val IMAGE_TAG)" =~ ^([2-9]|[1-9][0-9]+)\. ) ]] || env2x=yes
+  repo="$(env_val PIPESHUB_IMAGE || true)"
+  IMAGE_OF_TARGET="${repo:-pipeshubai/pipeshub-ai}:${TARGET}"
+  major="$(release_major "$TARGET" "$IMAGE_OF_TARGET")"
+  [[ -z "$files" ]] || major=1
+  [[ -z "$major" || "$major" == 0 || "$major" == 1 ]] || return 0
+  if [[ -z "$major" ]]; then
+    [[ -n "$env2x" ]] || return 0
+    die "cannot tell which release '${TARGET}' is: neither the registry nor this machine has labels for it that can be read. 2.0 has opened the data of this install, which a 1.x release must not run. Nothing was changed. Name the release: ./rollback.sh X.Y.Z"
+  fi
+  # The volume's own record says whether 2.x opened the data; .env counts where the volume says nothing.
+  read_volume_record
+  case "$VOLUME_SAYS" in
+    2x) ;;
+    1x) return 0 ;;
+    unreadable)
+      [[ -n "$env2x" ]] || die "Could not read the record of the Qdrant volume, so whether 2.x has converted the search data is not known. Nothing was changed. Run this again when Docker can read it." ;;
+    *) [[ -n "$env2x" ]] || return 0 ;;
+  esac
+  die "cannot go back from ${CURRENT} to ${TARGET}.${files} 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
 }
 refuse_return_to_1x
 
@@ -454,7 +561,8 @@ take_upgrade_lock
 # Looked at with the lock held: a restore that began meanwhile cannot be missed.
 [[ ! -e "$SCRIPT_DIR/.restore-incomplete" ]] \
   || die "a restore did not finish; run scripts/pipeshub-backup.sh restore <backup> --overwrite first"
-# An upgrade to 2.x can have finished while this one waited for an answer.
+# An upgrade to 2.x can have finished while this one waited for an answer: the volume is read again.
+VOLUME_SAYS=""
 refuse_return_to_1x
 _now="$(env_val IMAGE_TAG)"
 [[ "$_now" == "$CURRENT" ]] || die "another run changed the version from ${CURRENT} to ${_now} while this one waited. This run changed nothing; start it again."
@@ -513,6 +621,51 @@ begin_swap "$SCRIPT_DIR" "$_old" "${REPLACED##*/}" "${_mark##*/}" .env.before-ro
 # Removes what says this rollback is under way, once its outcome is settled.
 settled() { rm -f "$SCRIPT_DIR/.pipeshub-swap" "$_mark"; }
 
+# A command for this folder that works from any other.
+shown_script() { # args: script
+  local set="" name
+  [[ "$1" != rollback.sh || -z "${PIPESHUB_ENV_FILE:-}" ]] || set="PIPESHUB_ENV_FILE=$(printf '%q' "$ENV_FILE") "
+  name="${PIPESHUB_PROJECT:-}"
+  [[ -z "$name" ]] || set+="PIPESHUB_PROJECT=$(printf '%q' "$name") "
+  printf '%s%q' "$set" "$SCRIPT_DIR/$1"
+}
+# Ctrl-C, or TERM: says where things stand and what the next run does. Bash runs this once the installer it waits for has ended.
+stopped() { # args: status
+  {
+    if [[ -f "$SCRIPT_DIR/.pipeshub-swap" && -e "$_mark" ]]; then
+      log "stopped: ${TARGET} had begun to start, so .env and the files stay on it. To finish, run:"
+      printf '\n  %s\n\n' "$(shown_script install.sh)"
+    elif [[ -f "$SCRIPT_DIR/.pipeshub-swap" ]]; then
+      log "stopped: ${TARGET} was not started. The next run puts .env and the files of ${CURRENT} back first. To roll back after all, run:"
+      printf '\n  %s %s\n\n' "$(shown_script rollback.sh)" "$TARGET"
+    else
+      log "stopped: the rollback to ${TARGET} failed. .env and files of ${CURRENT} are back, but it may not be running yet. To start it, run:"
+      printf '\n  %s\n\n' "$(shown_script install.sh)"
+    fi
+  } >&2
+  exit "$1"
+}
+trap 'stopped 130' INT
+trap 'stopped 143' TERM
+
+# The app's container by Compose's labels, which every release's Compose file gives it.
+app_id() {
+  local name="${PIPESHUB_PROJECT:-}"
+  [[ -n "$name" ]] || name="$(env_val COMPOSE_PROJECT_NAME)"
+  { docker ps -aq --filter "label=com.docker.compose.project=${name:-pipeshub-ai}" \
+      --filter label=com.docker.compose.service=pipeshub-ai --filter label=com.docker.compose.oneoff=False 2>/dev/null || true; } \
+    | sed -n 1p
+}
+# Keeps what the container of the failed version logged: starting the newer one again replaces it. The container that
+# was there before the installer ran logged nothing about the target.
+FAILED_LOG="$SCRIPT_DIR/.pipeshub-rollback-failed.log"
+keep_app_log() { # args: the container that was there before
+  local id; id="$(app_id)"
+  rm -f "$FAILED_LOG"
+  [[ -n "$id" && "$id" != "$1" ]] || return 1
+  (umask 077 && docker logs --tail 500 "$id" >"$FAILED_LOG" 2>&1) || { rm -f "$FAILED_LOG"; return 1; }
+}
+
 if [[ -n "$KEPT" ]]; then
   use_files "$KEPT" || { put_back || true; settled; rm -f "${ENV_FILE}.before-rollback"
     die "could not put the files of ${TARGET} in place; the earlier ones are back"; }
@@ -527,8 +680,13 @@ printf '%s\n' "$_new_env" | write_env_file "$ENV_FILE" || {
 log "set IMAGE_TAG=${TARGET} (previous .env saved as ${ENV_FILE}.before-rollback)"
 
 log "re-running the installer's upgrade path"
+_app_before="$(app_id)"
 # PIPESHUB_REQUIRE_HEALTHY: without it the installer also ends with 0 when the app never becomes healthy.
 if ! (cd "$SCRIPT_DIR" && PIPESHUB_KEEP_FILES=1 PIPESHUB_REQUIRE_HEALTHY=1 PIPESHUB_STARTED_MARK="$_mark" bash ./install.sh --yes --upgrade); then
+  # Nothing may stop this run while it keeps the log and puts the files back.
+  trap '' INT TERM
+  _app_log=""
+  ! keep_app_log "$_app_before" || _app_log="$FAILED_LOG"
   if [[ -n "$REPLACED" ]]; then
     put_back || log "could not put every file back; they are in ${REPLACED}"
     [[ -z "$CURRENT_FILES" ]] || printf '%s\n' "$CURRENT_FILES" >"$RELEASE_MARKER"
@@ -536,14 +694,21 @@ if ! (cd "$SCRIPT_DIR" && PIPESHUB_KEEP_FILES=1 PIPESHUB_REQUIRE_HEALTHY=1 PIPES
   restore_env
   settled
   log "ROLLBACK FAILED: ${TARGET} did not start and become healthy (output above)."
+  [[ -z "$_app_log" ]] || log "what the app had logged when this failed: ${_app_log}"
   log ".env is back on ${CURRENT}; starting ${CURRENT} again"
+  trap 'stopped 130' INT
+  trap 'stopped 143' TERM
   # --no-pull: the image that ran before, not a newer one behind a rolling tag.
   if (cd "$SCRIPT_DIR" && PIPESHUB_KEEP_FILES=1 PIPESHUB_REQUIRE_HEALTHY=1 bash ./install.sh --yes --upgrade --no-pull); then
+    trap '' INT TERM
     die "rollback to ${TARGET} FAILED. PipesHub runs ${CURRENT} again, as before. If ${CURRENT} changed stored data, going back needs a backup from before it, not a rollback."
   fi
+  trap '' INT TERM
   die "rollback to ${TARGET} FAILED, and ${CURRENT} did not become healthy again either (output above). .env is back on ${CURRENT}. Read the app's log (docker compose logs pipeshub-ai), then run: ./install.sh"
 fi
 
+# The target runs: a Ctrl-C or TERM this late changes nothing, so the run finishes and says so.
+trap '' INT TERM
 settled
 [[ "$(env_val IMAGE_TAG)" == "$TARGET" ]] \
   || die "the installer ran, but ${ENV_FILE} names $(env_val IMAGE_TAG), not ${TARGET}: this was not rolled back"

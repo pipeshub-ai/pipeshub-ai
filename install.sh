@@ -572,6 +572,13 @@ if [[ -z "$_old" ]]; then
 fi
 _keep="$DEST/.pipeshub-releases/$(kept_name "$_old")"
 _replacing=false
+# Putting the files back removes the ones this run adds: left behind, a new release's file would be run with the old.
+remove_added() {
+  local file
+  for file in "${_staged[@]}"; do
+    [[ -f "$_keep/$file" ]] || remove_added_file "$DEST" "$file" || return 1
+  done
+}
 _mark="$DEST/.pipeshub-started.$$"
 if [[ -f "$DEST/install.sh" ]]; then
   _replacing=true
@@ -589,7 +596,7 @@ if $_replacing; then
 fi
 for _file in "${_staged[@]}"; do
   if ! mv -f "$_stage/$_file" "$DEST/$_file"; then
-    ! $_replacing || cp -Rp "$_keep/." "$DEST/" || true
+    ! $_replacing || { remove_added && cp -Rp "$_keep/." "$DEST/"; } || true
     err "Cannot replace $DEST/$_file; the files that were there are in $_keep."
   fi
 done
@@ -621,11 +628,15 @@ run_replacing() { # args: the installer's arguments
     rc=1
   fi
   if (( rc != 0 )) && [[ ! -e "$mark" && "$(saved_image_tag)" == "$tag" ]]; then
-    if cp -Rp "$_keep/." "$DEST/"; then
+    # An installer that leaves no mark (1.x's) may have started containers before it failed.
+    local said="Nothing was started, so the files that were there are back."
+    grep -q PIPESHUB_STARTED_MARK "$DEST/install.sh" \
+      || said="The files that were there are back. The installer that ran may have started some containers: ./install.sh --status shows them."
+    if remove_added && cp -Rp "$_keep/." "$DEST/"; then
       [[ -f "$_keep/.pipeshub-files.cksum" ]] || rm -f "$DEST/.pipeshub-files.cksum"
       if [[ "$_old" == previous ]]; then rm -f "$DEST/.pipeshub-release"; else printf '%s\n' "$_old" >"$DEST/.pipeshub-release"; fi
       put_pins_back "$DEST/.env" "$app_pin" "$sandbox_pin" "$migrate_pin" || note "Could not put the image digests back in $DEST/.env."
-      note "Nothing was started, so the files that were there are back."
+      note "$said"
     else
       note "Could not put every file back; they are in $_keep."
     fi

@@ -63,7 +63,12 @@ case "$*" in
     b=";${BASE_STATES:-}"; while [[ "$b" == *";"*"="* ]]; do b="${b#*;}"; echo "cid-${b%%=*}"; done; exit 0 ;;
   "inspect cid-"*) s="${2#cid-}"; all=";${BASE_STATES:-};"; all="${all#*;$s=}"; echo "${all%%;*}"; exit 0 ;;
   "inspect "*" cid-"*) s="${!#}"; s="${s#cid-}"; s="${s%-full}"; all=";${STORE_STATES:-};"; all="${all#*;$s=}"; echo "${all%%;*}"; exit 0 ;;
-  "ps -aq "*service=pipeshub-ai*) [[ -z "${STORE_RECORD:-}" || -n "${NO_APP:-}" ]] || echo appid; exit 0 ;;
+  # APP_IMAGE_ID: the image id of the app's container, which is there when this is set.
+  "inspect -f {{.Image}} "*) echo "${APP_IMAGE_ID:-}"; exit 0 ;;
+  # APP_ID_FILE: holds the id of the app's container.
+  "ps -aq "*service=pipeshub-ai*) [[ -z "${APP_IMAGE_ID:-}" ]] || { echo appid; exit 0; }
+    [[ -z "${APP_ID_FILE:-}" ]] || { cat "$APP_ID_FILE"; exit 0; }
+    [[ -z "${STORE_RECORD:-}" || -n "${NO_APP:-}" ]] || echo appid; exit 0 ;;
   "cp appid:"*/stores.record" "*)
     [[ "$2" == "appid:${STORE_DIR:-/data/pipeshub}/stores.record" && -f "${STORE_RECORD:-/nonexistent}" ]] && cp "$STORE_RECORD" "${!#}"; exit ;;
   "create "*_pipeshub_data:/data:ro*) echo recordid; exit 0 ;;
@@ -79,14 +84,24 @@ if [[ -n "${COPIES:-}" && " $* " == *" up "* ]]; then printf 'format=1\nkey-valu
 if [[ -n "${QVOL:-}" ]]; then
   last="${!#}"
   case " $* " in
-    *" config --images qdrant "*) echo "qdrant/qdrant:v1.20.2"; exit 0 ;;
+    # The image the first Compose file names, as Compose answers; that of 2.x for a file which is no more than a stub.
+    *" config --images qdrant "*)
+      image="$(sed -n 's/^ *image: *\(qdrant\/qdrant:[^ }"]*\).*/\1/p' "$(sed -E -e 's/^.* -f ([^ ]+).*$/\1/' -e t -e 's/.*/docker-compose.yml/' <<<"${*:1:4}")" 2>/dev/null | sed -n 1p)"
+      echo "${image:-qdrant/qdrant:v1.20.2}"; exit 0 ;;
     " volume inspect "*_qdrant_storage*|" image inspect qdrant/"*) exit 0 ;;
     *" stop pipeshub-ai qdrant "*) q_step stop; exit 0 ;;
     " run -d "*) v="${*: -2:1}"; q_step "open:${v##*:v}"; exit 0 ;;
     *" --entrypoint du "*) printf '10\t/qdrant/storage\n'; exit 0 ;;
     *" --entrypoint tar "*) q_step copy; echo copy; exit 0 ;;
     *" --entrypoint rm "*) q_step clear; rm -f "$QVOL/${last##*/}"; exit 0 ;;
-    *" --entrypoint sh "*":/qdrant/storage:ro "*) [[ ! -f "$QVOL/${last##*/}" ]] || cat "$QVOL/${last##*/}"; exit 0 ;;
+    " volume ls -q "*) [[ -z "${VOLUMES:-}" ]] || { echo "$VOLUMES"; exit 0; }; printf 'pxh-day2-test_qdrant_storage\npipeshub-ai_qdrant_storage\n'; exit 0 ;;
+    # Q_NO_READ=1: no image can be run to read the volume.
+    *":/qdrant/storage:ro --entrypoint sh "*)
+      [[ -z "${Q_NO_READ:-}" ]] || exit 125
+      while (( $# )) && [[ "$1" != -c ]]; do shift; done
+      script="$2"; shift 3; on_disk=()
+      for f in "$@"; do on_disk+=("${f/#\/qdrant\/storage/$QVOL}"); done
+      sh -c "$script" _ ${on_disk[@]+"${on_disk[@]}"}; exit ;;
     *" --entrypoint sh "*)
       case "${last##*/}" in *qdrant-version) [[ -e "$QVOL/${last##*/}" ]] || q_step marker ;; *upgrade-baseline) q_step baseline ;; esac
       printf '%s\n' "${*: -2:1}" >"$QVOL/${last##*/}"; exit 0 ;;
@@ -104,6 +119,27 @@ case "${1:-} ${2:-}" in
   "volume inspect") exit 1 ;;
   "volume "*|"ps "*) exit 0 ;;
   "image inspect")
+    # LABELS="version|capabilities" of the images here, those of a 2.x unless a test says otherwise; "unreadable", none.
+    # LABELS_PIN: those of a pinned digest, when they differ from the tag's.
+    [[ "$*" != *labels:* || "$*" != *@sha256:* || -z "${LABELS_PIN:-}" ]] || { echo "labels:${LABELS_PIN}"; exit 0; }
+    if [[ "$*" == *labels:* ]]; then
+      ref="$3"
+      # LOCAL_ONLY=1: an image that is not here has no labels to read, as with docker.
+      [[ -z "${LOCAL_ONLY:-}" || " ${HAVE:-} " == *" $ref "* ]] || grep -qxF "$ref" "${DOCKER_LOG}.pulled" 2>/dev/null || exit 1
+      # LABELS_PULLED: those of a tag once it has been pulled.
+      [[ -z "${LABELS_PULLED:-}" ]] || ! grep -qxF "$ref" "${DOCKER_LOG}.pulled" 2>/dev/null || { echo "labels:${LABELS_PULLED}"; exit 0; }
+      [[ "${LABELS-}" != unreadable ]] || exit 1
+      # Unless a test says otherwise, an image tagged 0.x or 1.x is one, and any other is a 2.x.
+      if [[ -n "${LABELS+set}" ]]; then echo "labels:${LABELS}"
+      elif [[ "${ref%@*}" =~ :v?([01]\.[0-9][^:/]*)$ ]]; then echo "labels:${BASH_REMATCH[1]}|"
+      else echo "labels:2.0.0|sandbox-broker"
+      fi
+      exit 0
+    fi
+    # IMAGE_IDS="ref=id;..." the ids of the images here.
+    if [[ "$*" == *"{{.Id}}"* ]]; then
+      ref="${!#}"; all=";${IMAGE_IDS:-};"; [[ "$all" == *";$ref="* ]] || exit 1; all="${all#*;$ref=}"; echo "${all%%;*}"; exit 0
+    fi
     # DIGESTS: the registry digest every image here has, for the runs that are to pin what they pulled.
     if [[ -n "${DIGESTS:-}" && "$*" == *RepoDigests* ]]; then ref="${!#}"; echo "${ref%:*}@${DIGESTS}"; exit 0; fi
     case "$*" in *ai.pipeshub.capabilities*) echo "sandbox-broker,secret-key-file,agent-harness"; exit 0 ;; esac
@@ -112,6 +148,7 @@ case "${1:-} ${2:-}" in
       if grep -qxF "$i" "${DOCKER_LOG}.pulled" 2>/dev/null; then exit 0; fi
     done; exit 1 ;;
   "manifest inspect") [[ "${MANIFEST_OK:-1}" == 1 ]]; exit ;;
+  "buildx imagetools") [[ -n "${REGISTRY_JSON:-}" ]] || exit 1; echo "$REGISTRY_JSON"; exit 0 ;;
   "buildx "*|"run "*) exit 1 ;;
 esac
 case " $* " in
@@ -120,7 +157,7 @@ case " $* " in
   *" config --services "*) printf 'pipeshub-ai\nredis\n'; exit 0 ;;
   *" config --images ") printf 'pipeshubai/pipeshub-ai:%s\nexample/built:1\nexample/off:1\nexample/scaled:1\nredis:7\nmongo:8\n' "${IMAGE_TAG:-latest}"; exit 0 ;;
   *" config --images "*) exit 0 ;;
-  *" config "*) printf 'services:\n  pipeshub-ai:\n    image: pipeshubai/pipeshub-ai:%s\n    x-note:\n      replicas: 0\n  redis:\n    image: "redis:7"\n  mongodb:\n    image: mongo:8\n' "${IMAGE_TAG:-latest}"
+  *" config "*) printf 'services:\n  pipeshub-ai:\n    image: %s\n    x-note:\n      replicas: 0\n  redis:\n    image: "redis:7"\n  mongodb:\n    image: mongo:8\n' "${OVERRIDE_IMAGE:-${PIPESHUB_APP_PINNED:-pipeshubai/pipeshub-ai:${IMAGE_TAG:-latest}}}"
     printf '  off:\n    deploy:\n      replicas: 0\n    image: example/off:1\n  scaled:\n    image: example/scaled:1\n    scale: 0\n  mongo-copy:\n    image: mongo:8\n    scale: 0\n  local:\n    image: example/built:1\n    pull_policy: build\n'; [[ -n "${PLANT:-}" ]] && cat "$PLANT"; exit 0 ;;
   *" logs "*) [[ -n "${PLANT:-}" ]] && cat "$PLANT"; echo "log line for ${!#}"; exit 0 ;;
   *" exec "*python3*) [[ "${HEALTHY:-0}" == 1 ]]; exit ;;
@@ -129,6 +166,7 @@ case " $* " in
   *" exec "*) [[ "${HEALTHY:-0}" == 1 ]] || exit 1; echo '{"services":{"query":"healthy"}}'; exit 0 ;;
   # A pull that works brings the images of the tag asked for.
   *" pull "*) [[ "${PULL_FAILS:-0}" != 1 ]] || exit 1
+    [[ "${1:-}" != pull ]] || printf '%s\n' "${!#}" >>"${DOCKER_LOG}.pulled"
     printf 'pipeshubai/pipeshub-ai:%s\npipeshubai/pipeshub-sandbox:%s\n' "${IMAGE_TAG:-latest}" "${IMAGE_TAG:-latest}" >>"${DOCKER_LOG}.pulled"; exit 0 ;;
   *" up "*) [[ "${UP_FAILS:-0}" != 1 ]]; exit ;;
 esac
@@ -147,6 +185,8 @@ done
 echo "$url" >>"${CURL_LOG:-/dev/null}"
 case "$url" in
   http://localhost*) exit 0 ;;
+  https://get.pipeshub.com/install)
+    if [[ -n "$out" ]]; then cp "${ONE_LINER:-/nonexistent}" "$out"; else cat "${ONE_LINER:-/nonexistent}"; fi; exit ;;
   */releases/latest) [[ -n "${LATEST:-}" ]] || exit 22; printf '{"tag_name": "%s"}\n' "$LATEST"; exit 0 ;;
 esac
 [[ -n "${URL_FAILS:-}" && "$url" == *"$URL_FAILS"* ]] && exit 22
@@ -675,6 +715,8 @@ ctrl_c() { # args: the step it is pressed in
 import os, pty, select, signal, sys, time
 pid, fd = pty.fork()
 if pid == 0:
+    # A suite started in the background hands down an ignored SIGINT, which bash then cannot trap.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     os.execvp("bash", ["bash", sys.argv[1]])
 seen, sent, deadline = b"", False, time.time() + 30
 while time.time() < deadline:
@@ -912,6 +954,8 @@ got="$(HOLD_UP="$hold" python3 -I - "$conv/run.sh" <<'PY'
 import os, pty, select, signal, sys, time
 pid, fd = pty.fork()
 if pid == 0:
+    # A suite started in the background hands down an ignored SIGINT, which bash then cannot trap.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     os.execvp("bash", ["bash", sys.argv[1]])
 seen, began, sent = b"", time.time(), False
 while time.time() - began < 25:
@@ -942,6 +986,8 @@ got="$(HEALTHY_AT=100000 python3 - "$conv/tty.sh" <<'PY'
 import os, pty, select, signal, sys, time
 pid, fd = pty.fork()
 if pid == 0:
+    # A suite started in the background hands down an ignored SIGINT, which bash then cannot trap.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     os.execvp("bash", ["bash", sys.argv[1]])
 seen, began, sent = b"", time.time(), False
 while time.time() - began < 25:
@@ -1362,7 +1408,7 @@ work="$TMP_ROOT/back-wizard"; new_install "$work" 2.0.0; before="$(state_sum "$w
 out="$(cd "$work" && printf '1.3.0\n%.0s' {1..30} | PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_GRAPH_DB=neo4j PIPESHUB_BROKER=redis PIPESHUB_KV_STORE=redis \
   PIPESHUB_STORES=classic PIPESHUB_IMAGE_SOURCE=prebuilt bash ./install.sh --reconfigure 2>&1)" || rc=$?
 check "the wizard asks for the tag" "$out" "Image tag to deploy?"; back_refused "1.3.0 as the wizard's answer" "$work"
-old_1x="$TMP_ROOT/release-1x"; make_release "$old_1x"; sed 's/pipeshub-qdrant-version/x/' "$old_1x/docker-compose.yml" >"$old_1x/c" && mv "$old_1x/c" "$old_1x/docker-compose.yml"
+old_1x="$TMP_ROOT/release-1x"; make_release "$old_1x"; sed '/^x-pipeshub-files:/d; s/pipeshub-qdrant-version/x/; s/APP_BIND_ADDRESS/x/g; s/DOC_STORE/x/; s#qdrant/qdrant:v[0-9.]*#qdrant/qdrant:v1.15#' "$old_1x/docker-compose.yml" >"$old_1x/c" && mv "$old_1x/c" "$old_1x/docker-compose.yml"
 for ask in "--upgrade --version 1.3.0" "--upgrade"; do
   work="$TMP_ROOT/back-one-line${ask//[^0-9]/}"; wrapper_install "$work"; : >"$DOCKER_LOG"
   cp "$COMPOSE_DIR/docker-compose.yml" "$work/pipeshub/"; printf 'IMAGE_TAG=2.0.0-rc.1\n' >"$work/pipeshub/.env"; before="$(state_sum "$work/pipeshub")"
@@ -1392,6 +1438,841 @@ for leave in --stop --doctor; do
 done
 work="$TMP_ROOT/back-new"; wrapper_install "$work"; rm "$work/pipeshub/.env" "$work/pipeshub/docker-compose.yml"
 TREE="$old_1x" wrapper "$work" --version 1.3.0 --yes; refute "a new install of 1.x is not refused" "$out" "cannot go back"
+
+echo "== A rolling tag or a typed one does not lead back to 1.x =="
+ONE_X='|' TWO_X='2.0.0|sandbox-broker'
+reg() { printf '{"linux/amd64":{"config":{"Labels":{%s}}}}' "$1"; }
+REG_1X="$(reg '"org.opencontainers.image.version":""')"
+REG_2X="$(reg '"ai.pipeshub.capabilities":"sandbox-broker","org.opencontainers.image.version":"2.0.0"')"
+no_up() { refute "$1: nothing is started" "$(cat "$DOCKER_LOG")" " up -d"; }
+for ask in "slim --upgrade --version latest" "latest --upgrade --version slim" "latest --no-pull --version latest" "slim --upgrade"; do
+  work="$TMP_ROOT/to1x-${ask//[^a-z0-9]/}"; new_install "$work" "${ask%% *}"; echo "$opened_by_2x" >>"$work/.env"
+  LABELS="$ONE_X" HEALTHY=1 run_in "$work" ${ask#* } --yes
+  check "./install.sh ${ask#* } on ${ask%% *}, the image is a 1.x: refused" "$rc:$out" "1:"; check "  and says why" "$out" "cannot go back"
+  no_up "  ${ask#* }"; check_exact "  .env keeps its tag" "$(val "$work" IMAGE_TAG)" "${ask%% *}"
+done
+for typed in 1.3.0 "'1.2.0'" v1.3.0-slim; do
+  for flags in "" --upgrade --no-pull; do
+    work="$TMP_ROOT/typed-${typed//[^a-z0-9]/}${flags}"; new_install "$work" 1.3.0; echo "$opened_by_2x" >>"$work/.env"; sed -i.bak "s/^IMAGE_TAG=.*/IMAGE_TAG=$typed/" "$work/.env"; before="$(state_sum "$work")"
+    HEALTHY=1 run_in "$work" $flags --yes; back_refused "./install.sh $flags with IMAGE_TAG=$typed typed into .env" "$work"
+  done
+done
+work="$TMP_ROOT/typed-over"; new_install "$work" 1.3.0; echo "$opened_by_2x" >>"$work/.env"
+HEALTHY=1 run_in "$work" --upgrade --version 9.9.9 --yes; check_exact "naming a 2.x release over it goes on" "$rc $(val "$work" IMAGE_TAG)" "0 9.9.9"
+for labels in "$TWO_X" '|sandbox-broker'; do
+  work="$TMP_ROOT/to2x${labels//[^a-z0-9]/x}"; new_install "$work" slim; echo "$opened_by_2x" >>"$work/.env"
+  LABELS="$labels" HEALTHY=1 run_in "$work" --upgrade --version latest --yes
+  check_exact "latest with labels '$labels' is 2.x: goes on" "$rc $(val "$work" IMAGE_TAG)" "0 latest"
+  refute "  without a warning about the release" "$out" "Cannot tell which release"
+done
+work="$TMP_ROOT/to2x-version-only"; new_install "$work" slim; echo "$opened_by_2x" >>"$work/.env"
+LABELS='2.0.0|' HEALTHY=1 run_in "$work" --upgrade --version latest --yes
+check "a version label alone does not make an image 2.x, since a base image can carry one" "$rc:$out" "1:"
+no_up "  a version label alone"
+for mark in "$opened_by_2x" PIPESHUB_DATA_2X=true; do
+  work="$TMP_ROOT/to-unknown-${mark%%=*}"; new_install "$work" slim; echo "$mark" >>"$work/.env"
+  LABELS=unreadable HEALTHY=1 run_in "$work" --no-pull --version latest --yes
+  check "labels that cannot be read, data marked by ${mark%%=*}: refused" "$rc:$out" "1:"
+  check "  asking for a release by number" "$out" "--upgrade --version X.Y.Z"
+  no_up "  unreadable labels"; check_exact "  .env keeps its tag" "$(val "$work" IMAGE_TAG)" slim
+done
+work="$TMP_ROOT/to-unknown-unmarked"; new_install "$work" slim
+for try in first second; do
+  LABELS=unreadable HEALTHY=1 run_in "$work" --no-pull --version latest --yes
+  check "labels that cannot be read on unmarked data, $try run: refused" "$rc:$out" "1:"
+  check "  says nothing shows the image is 2.x" "$out" "Cannot tell which release"
+  refute "  and does not say 2.0 has opened the data" "$out" "2.0 has opened the data"
+  no_up "  unmarked, unreadable, $try"
+done
+work="$TMP_ROOT/to-1x-1x"; new_install "$work" slim; echo PIPESHUB_DATA_2X=false >>"$work/.env"; before="$(state_sum "$work")"
+LABELS="$ONE_X" HEALTHY=1 run_in "$work" --upgrade --version latest --yes
+check "a mark that is not true says nothing: a 1.x to a 1.x is refused" "$rc:$out" "1:"
+check_exact "  and nothing changes" "$(state_sum "$work")" "$before"
+for mark in false 0 no; do
+  work="$TMP_ROOT/mark-$mark"; new_install "$work" 1.3.0; printf 'PIPESHUB_DATA_2X=%s\n%s\n' "$mark" "$opened_by_2x" >>"$work/.env"; before="$(state_sum "$work")"; : >"$DOCKER_LOG"
+  HEALTHY=1 run_in "$work" --upgrade --version 1.2.0 --yes; back_refused "PIPESHUB_DATA_2X=$mark beside data opened by Qdrant 1.20" "$work"
+  work="$TMP_ROOT/mark-rb-$mark"; rollback_install "$work"; printf 'PIPESHUB_DATA_2X=%s\n%s\n' "$mark" "$opened_by_2x" >>"$work/.env"; before="$(state_sum "$work")"; : >"$DOCKER_LOG"
+  rb "$work" 1.2.0; back_refused "rollback.sh with PIPESHUB_DATA_2X=$mark beside data opened by Qdrant 1.20" "$work"
+done
+
+for tag in latest slim; do
+  for src in registry local; do
+    work="$TMP_ROOT/rb-$tag-$src"; rollback_install "$work"; echo PIPESHUB_DATA_2X=true >>"$work/.env"; before="$(state_sum "$work")"
+    if [[ $src == registry ]]; then LABELS="$TWO_X" REGISTRY_JSON="$REG_1X" rb "$work" "$tag"; else LABELS="$ONE_X" rb "$work" "$tag"; fi
+    back_refused "rollback.sh $tag, a 1.x by the $src image" "$work"
+  done
+  work="$TMP_ROOT/rb-$tag-2x"; rollback_install "$work"; echo PIPESHUB_DATA_2X=true >>"$work/.env"
+  work="$TMP_ROOT/rb-$tag-nopull"; rollback_install "$work"; echo PIPESHUB_DATA_2X=true >>"$work/.env"
+  PIPESHUB_NO_PULL=true LABELS="$TWO_X" REGISTRY_JSON="$REG_1X" rb "$work" "$tag"
+  check_exact "rollback.sh $tag with PIPESHUB_NO_PULL: the 2.x here counts, not the registry's 1.x" "$rc $(val "$work" IMAGE_TAG)" "0 $tag"
+  work="$TMP_ROOT/rb-$tag-2x"
+  LABELS="$ONE_X" REGISTRY_JSON="$REG_2X" rb "$work" "$tag"; check_exact "rollback.sh $tag that leads to a 2.x, with an old copy here, goes on" "$rc $(val "$work" IMAGE_TAG)" "0 $tag"
+done
+work="$TMP_ROOT/rb-unknown"; rollback_install "$work"; echo PIPESHUB_DATA_2X=true >>"$work/.env"; before="$(state_sum "$work")"; : >"$DOCKER_LOG"
+LABELS=unreadable rb "$work" latest; check "rollback.sh latest that cannot be read, on data marked 2.x: refused" "$rc:$out" "1:"
+check "  asking for a release by number" "$out" "./rollback.sh X.Y.Z"
+check_exact "  .env and the files are as they were" "$(state_sum "$work")" "$before"; no_up "  rollback.sh latest"
+work="$TMP_ROOT/rb-unknown-unmarked"; rollback_install "$work"; printf 'IMAGE_TAG=slim\nAPP_PORT=3000\n' >"$work/.env"
+LABELS=unreadable rb "$work" latest; check_exact "on unmarked data it goes on" "$rc $(val "$work" IMAGE_TAG)" "0 latest"
+work="$TMP_ROOT/rb-mirror"; rollback_install "$work"; printf 'PIPESHUB_DATA_2X=true\nPIPESHUB_IMAGE=mirror.local/pipeshub\n' >>"$work/.env"; before="$(state_sum "$work")"
+: >"$DOCKER_LOG"; REGISTRY_JSON="$REG_1X" rb "$work" slim; back_refused "rollback.sh slim from a private mirror" "$work"
+check "which is the image it asked about" "$(cat "$DOCKER_LOG")" "imagetools inspect mirror.local/pipeshub:slim"
+
+echo "== A new install of 1.x is left to that release's own installer =="
+blank() { work="$TMP_ROOT/$1"; mkdir -p "$work"; cp "$INSTALLER" "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"; before="$(ls -A "$work")"; }
+first_run() { PIPESHUB_DEPLOY_TYPE=slim PIPESHUB_PROJECT=pxh-day2-test PIPESHUB_PORT=47391 PIPESHUB_STORES=classic HEALTHY=1 run_in "$work" --yes "$@"; }
+left_alone() { # args: what was asked
+  check "$1: refused" "$rc:$out" "1:"
+  check "  pointing at its own installer" "$out" "https://get.pipeshub.com/install"
+  check_exact "  nothing is written in the folder" "$(ls -A "$work")" "$before"
+  no_up "  $1"
+}
+for asked in 1.3.0 1.3.0-slim v1.2.0 0.9.1; do
+  blank "new-$asked"; first_run --version "$asked"; left_alone "a new install with --version $asked"
+  number="${asked#v}"; check "  by name" "$out" "PIPESHUB_REF=v${number%-slim} bash -s -- --version ${number}"
+done
+blank new-env; PIPESHUB_VERSION=1.3.0 first_run; left_alone "a new install with PIPESHUB_VERSION=1.3.0"
+blank new-print; first_run --version 1.3.0 --print-env-only; left_alone "--print-env-only of 1.3.0"
+blank new-typed; : >"$DOCKER_LOG"; rc=0
+# eval: its memory floor is low enough that no prompt about RAM comes before the tag on a small runner.
+out="$(cd "$work" && printf '1.3.0\n%.0s' {1..30} | PIPESHUB_DEPLOY_TYPE=eval PIPESHUB_GRAPH_DB=neo4j PIPESHUB_BROKER=redis PIPESHUB_KV_STORE=redis \
+  PIPESHUB_STORES=classic PIPESHUB_IMAGE_SOURCE=prebuilt bash ./install.sh 2>&1)" || rc=$?
+check "the wizard asks for the tag of a new install" "$out" "Image tag to deploy?"; left_alone "1.3.0 typed for a new install"
+for tag in slim latest; do
+  blank "new-$tag"; LABELS="$ONE_X" first_run --version "$tag"; left_alone "a new install of '$tag' whose image is a 1.x"
+  check "  after pulling the image to read it" "$(cat "$DOCKER_LOG")" "pull pipeshubai/pipeshub-ai:${tag}"
+  LABELS="$ONE_X" first_run --version "$tag"; left_alone "  and the run after it, with '$tag' again"
+done
+blank new-2x; LABELS="$TWO_X" first_run --version latest
+check_exact "a rolling tag that is a 2.x installs" "$rc $(val "$work" IMAGE_TAG)" "0 latest"
+blank new-unread; LABELS=unreadable first_run
+check "one whose labels cannot be read is not started" "$rc:$out" "1:"
+check "  and says why" "$out" "Cannot tell which release"
+no_up "  a new install of an image that says nothing"
+work="$TMP_ROOT/new-built/deployment/docker-compose"; mkdir -p "$work"; : >"$TMP_ROOT/new-built/Dockerfile"
+cp "$INSTALLER" "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$COMPOSE_DIR/docker-compose.build.neo4j.yml" "$work/"
+PIPESHUB_IMAGE_SOURCE=local first_run --version 1.3.0
+check_exact "a new build from source may be tagged 1.3.0" "$rc $(val "$work" IMAGE_TAG)" "0 1.3.0"
+
+echo "== An existing 1.x install is upgraded to 2.x or left as it is =="
+folder_sum() { (cd "$1" && find . -type f -exec cksum {} + | sort) | cksum; }
+on_1x() { # args: dir [IMAGE_TAG]
+  new_install "$1" "${2:-1.3.0}"; echo v1.3.0 >"$1/.pipeshub-release"; echo "# files of 1.3.0" >>"$1/docker-compose.yml"
+}
+left_as_is() { # args: what was asked, dir, then the arguments
+  local asked="$1" dir="$2" first; shift 2
+  before="$(folder_sum "$dir")"
+  HEALTHY=1 run_in "$dir" "$@"; first="$rc:$out"
+  check "$asked: refused" "$first" "1:"
+  check "  saying this runs 2.x only, and that nothing changed" "$out" "which runs 2.x only. Nothing was changed."
+  check_exact "  no file in the folder changes" "$(folder_sum "$dir")" "$before"
+  check_exact "  no container, volume or image changes" "$(grep -E ' (up|stop|down|rm|create|run|pull)( |$)' "$DOCKER_LOG")" ""
+  HEALTHY=1 run_in "$dir" "$@"
+  check_exact "  and the second run is the same" "$rc:$out" "$first"
+}
+for ask in "--yes" "--upgrade --yes" "--reconfigure --yes" "--upgrade --version 1.3.1 --yes" "--version 1.2.0 --yes" \
+    "--rotate-signing-secrets --yes" "--upgrade --store-users --yes"; do
+  work="$TMP_ROOT/is1x-${ask//[^a-z0-9]/}"; on_1x "$work"; left_as_is "./install.sh $ask on a 1.3.0 install" "$work" $ask
+done
+for ask in "--yes" "--reconfigure --yes"; do
+  work="$TMP_ROOT/is1x-slim${ask//[^a-z0-9]/}"; on_1x "$work" slim; LABELS="$ONE_X" left_as_is "./install.sh $ask on a slim install whose image is a 1.x" "$work" $ask
+done
+echo "-- what only reads or stops goes on --"
+for ask in "--status" "--status --json" "--logs" "--support-bundle" "--stop" "--doctor" "--help" "--print-env-only --yes" "--uninstall --yes"; do
+  work="$TMP_ROOT/read1x-${ask//[^a-z0-9]/}"; on_1x "$work"
+  HEALTHY=1 run_in "$work" $ask; refute "$ask on a 1.x install is not refused for its release" "$out" "which runs 2.x only"
+  case "$ask" in
+    --help) check_exact "  and succeeds" "$rc" 0 ;;
+    --stop) check "  and stops it" "$(cat "$DOCKER_LOG")" " down --remove-orphans" ;;
+    "--print-env-only --yes") check_exact "  and succeeds, on the same release" "$rc $(val "$work" IMAGE_TAG)" "0 1.3.0" ;;
+    "--uninstall --yes") check "  and removes it" "$(cat "$DOCKER_LOG")" " down" ;;
+    --logs) check "  and shows the logs" "$(cat "$DOCKER_LOG")" " logs " ;;
+  esac
+done
+echo "-- and it upgrades --"
+for ask in "--upgrade --version 2.0.0" "--version 2.0.0"; do
+  work="$TMP_ROOT/up2-${ask//[^a-z0-9]/}"; new_install "$work" 1.3.0
+  LABELS_PIN="$ONE_X" HEALTHY=1 run_in "$work" $ask --yes
+  check_exact "./install.sh $ask on a 1.3.0 install" "$rc $(val "$work" IMAGE_TAG)" "0 2.0.0"
+  check "  starts it" "$(cat "$DOCKER_LOG")" " up -d"
+done
+work="$TMP_ROOT/up2-slim"; new_install "$work" slim
+LABELS_PIN="$ONE_X" HEALTHY=1 run_in "$work" --upgrade --yes
+check_exact "--upgrade on a slim install of 1.x, where slim is now a 2.x" "$rc $(val "$work" IMAGE_TAG) $(grep -c ' up -d' "$DOCKER_LOG")" "0 slim 1"
+work="$TMP_ROOT/up2-helper"; new_install "$work" 1.3.0
+PIPESHUB_UPDATER_RUN=1 HEALTHY=1 run_in "$work" --upgrade --version 2.0.0 --yes
+check_exact "as the one-click helper runs it" "$rc $(val "$work" IMAGE_TAG)" "0 2.0.0"
+work="$TMP_ROOT/up2-bundle"; new_install "$work" 1.3.0; printf 'pipeshub-offline-bundle 1\nversion 2.0.0\n' >"$work/b.manifest"
+HEALTHY=1 run_in "$work" --upgrade --offline-bundle "$work/b.manifest" --yes
+refute "an offline upgrade to a 2.0.0 bundle is not refused for the release" "$out" "which runs 2.x only"
+check "  and reads the bundle" "$out" "b.manifest"
+work="$TMP_ROOT/up2-bundle-stay"; new_install "$work" 1.3.0; printf 'pipeshub-offline-bundle 1\nversion 2.0.0\n' >"$work/b.manifest"
+left_as_is "a 2.0.0 bundle without --upgrade, which does not move the install" "$work" --offline-bundle "$work/b.manifest" --yes
+work="$TMP_ROOT/up2-oneline"; wrapper_install "$work"
+LATEST=v2.0.0 TREE="$old_1x" wrapper "$work" --upgrade --version 2.0.0 --yes
+check_exact "the one-line installer, --upgrade --version 2.0.0 on a 1.x install" "$rc $(grep -c 'Installing from ref: v2.0.0' <<<"$out")" "0 1"
+echo "-- the two ways out work as printed --"
+as_printed() { # args: output, the line before -> the command under it
+  sed -n "/$2/{n;s/^ *//;p;}" <<<"$1"
+}
+two_x="$TMP_ROOT/release-2x"; make_release "$two_x"
+one_line() { # args: folder -> the start of the printed one-line upgrade
+  printf 'd="$(mktemp -d)" && curl -fsSL https://get.pipeshub.com/install -o "$d/install.sh" && PIPESHUB_DIR=%q bash "$d/install.sh" --upgrade --version' "$1"
+}
+for marker in "" v2.1.3; do
+  work="$TMP_ROOT/way-up$marker"; on_1x "$work" 1.3.0-slim; rm "$work/.pipeshub-release"; want=slim
+  if [[ -n "$marker" ]]; then echo "$marker" >"$work/.pipeshub-release"; want="${marker#v}-slim"; fi
+  HEALTHY=1 run_in "$work" --yes
+  cmd="$(as_printed "$out" "Either upgrade to 2.x")"
+  check_exact "the upgrade command of a folder, files ${marker:-not recorded}: the one-line installer, to this release" "$cmd" "$(one_line "$work") $want"
+  check "  nothing changed, it says" "$out" "Nothing was changed."
+  check "  staying is a section of the guide" "$out" "ADVANCED_DEPLOYMENT.md#stay-on-1x"
+  refute "  no command moves a file" "$out" "mv "
+  refute "  nor pipes a download into a shell" "$out" "| bash"
+  refute "  nor into one with settings" "$out" "| PIPESHUB"
+  rc=0; out="$(cd "$TMP_ROOT" && ONE_LINER="$ROOT_INSTALLER" RELEASE_TREE="$two_x" LATEST=v2.0.0 bash -c "${cmd:-false}" </dev/null 2>&1)" || rc=$?
+  check_exact "  as printed, from elsewhere, it upgrades" "$rc $(val "$work" IMAGE_TAG) $(grep -c "NEW args=\[--upgrade --version $want\]" <<<"$out")" "0 $want 1"
+done
+echo "-- the steps to stay on 1.x, as the guide prints them --"
+steps="$(sed -n '/^### Stay on 1\.x/,/^### Going back/p' "$COMPOSE_DIR/ADVANCED_DEPLOYMENT.md" | sed -n '/^```bash/,/^```$/p' | sed '1d;$d')"
+check_exact "the guide keeps the heading that released installers link to" "$(grep -cx '### Stay on 1\.x' "$COMPOSE_DIR/ADVANCED_DEPLOYMENT.md")" 1
+check "the guide has them" "$steps" "get.pipeshub.com/install"
+refute "  and they pipe no download into a shell" "$steps" "| bash"
+stay_folder() { # args: name -> a 1.x install that runs the files of 2.x
+  work="$TMP_ROOT/$1/pipeshub"; new_install "$work" 1.3.0; echo v2.0.0 >"$work/.pipeshub-release"; cp "$INSTALLER" "$work/install.sh"
+}
+follow() { # runs the guide's steps on $work
+  rc=0; out="$(cd "$TMP_ROOT" && ONE_LINER="${ONE_LINER_FILE:-$ROOT_INSTALLER}" RELEASE_TREE="$old_1x" bash -c "$(sed "s#cd ~/pipeshub.*#cd $(printf '%q' "$work")#" <<<"$steps")" </dev/null 2>&1)" || rc=$?
+}
+on_old() { grep -c '# release 9.9.9' "$work/docker-compose.yml"; }
+stay_folder steps-ok; follow
+check_exact "followed: 1.3.0's installer runs on 1.3.0's files" "$rc $(on_old) $(grep -c 'NEW args=\[--upgrade --version 1.3.0\]' <<<"$out")" "0 1 1"
+follow; check_exact "  and again" "$rc $(on_old)" "0 1"
+check "  the file of 2.x is kept" "$(cat "$work/docker-compose.yml.2x")" "pipeshub-qdrant-version"
+stay_folder steps-nonet; before="$(folder_sum "$work")"; ONE_LINER_FILE="$TMP_ROOT/none" follow
+check_exact "the installer cannot be downloaded: it stops, nothing changed" "$([[ $rc != 0 ]] && echo stopped) $(folder_sum "$work")" "stopped $before"
+follow; check_exact "  and works when run again" "$rc $(on_old)" "0 1"
+stay_folder steps-nofiles; URL_FAILS=v1.3.0 follow
+check_exact "the release files cannot be downloaded: it stops" "$([[ $rc != 0 ]] && echo stopped)" stopped
+check "  and the Compose file is back" "$(cat "$work/docker-compose.yml")" "pipeshub-qdrant-version"
+follow; check_exact "  and works when run again" "$rc $(on_old)" "0 1"
+stay_folder steps-edited; mv "$work/docker-compose.yml" "$work/docker-compose.yml.2x"; { cat "$old_1x/docker-compose.yml"; echo "# an edit of the owner"; } >"$work/docker-compose.yml"
+before="$(cksum <"$work/docker-compose.yml")"; URL_FAILS=v1.3.0 follow
+check_exact "  an edited 1.x Compose file is not written over" "$([[ $rc != 0 ]] && echo stopped) $(cksum <"$work/docker-compose.yml")" "stopped $before"
+stay_folder steps-cut; mv "$work/docker-compose.yml" "$work/docker-compose.yml.2x"; follow
+check_exact "cut off after the file was set aside: run again" "$rc $(on_old)" "0 1"
+
+# 1.3.0's installer runs and its start fails: the folder must not be left with files of two releases.
+old_1x_down="$TMP_ROOT/release-1x-down"; make_release "$old_1x_down" 1; cp "$old_1x/docker-compose.yml" "$old_1x_down/"
+of_2x() { (cd "$work" && cat install.sh docker-compose.yml .pipeshub-release | cksum); }
+stay_folder steps-down; before="$(of_2x)"; old_1x="$old_1x_down" follow
+check_exact "1.3.0 does not start: it fails" "$([[ $rc != 0 ]] && echo failed)" failed
+check_exact "  and the installer, the Compose file and the release file are all those of 2.x" "$(of_2x)" "$before"
+check "  saying containers of it may have started" "$out" "may have started some containers"
+refute "  not that nothing was started" "$out" "Nothing was started"
+HEALTHY=1 run_in "$work" --upgrade --version 2.0.0 --yes
+refute "  the next upgrade starts no 1.x Compose file" "$(cat "$work/docker-compose.yml")" "# release 9.9.9"
+# The download of the installer is cut off and reported as complete: it ran, did nothing and succeeded.
+printf '#!/usr/bin/env bash\n' >"$TMP_ROOT/empty-installer"
+stay_folder steps-short; before="$(of_2x)"; ONE_LINER_FILE="$TMP_ROOT/empty-installer" follow
+check_exact "an installer that does nothing: not reported as success" "$([[ $rc != 0 ]] && echo failed) $(of_2x)" "failed $before"
+check "a new 1.x install after deleting the data goes into a folder of its own" "$(sed -n '/^If you do not need the data/p' "$COMPOSE_DIR/ADVANCED_DEPLOYMENT.md")" 'mv pipeshub pipeshub-2.x'
+# An upgrade to 2.x that ends between the steps' look at the data and the installer's lock.
+mkdir -p "$TMP_ROOT/race-bin"
+cat >"$TMP_ROOT/race-bin/curl" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$*" == *get.pipeshub.com/install* ]]; then
+  { cat "$UPGRADED"; echo "# of the other upgrade"; } >docker-compose.yml; echo PIPESHUB_DATA_2X=true >>.env; echo 1.20.2 >"$QVOL/.pipeshub-qdrant-version"
+fi
+exec "$REAL_CURL" "$@"
+STUB
+chmod +x "$TMP_ROOT/race-bin/curl"
+stay_folder steps-race; export QVOL="$TMP_ROOT/q-steps-race"; mkdir -p "$QVOL"; echo 1.15.5 >"$QVOL/.pipeshub-qdrant-version"
+real_path="$PATH"; export UPGRADED="$COMPOSE_DIR/docker-compose.yml" REAL_CURL="$BIN/curl" PATH="$TMP_ROOT/race-bin:$PATH"
+follow; PATH="$real_path"; unset QVOL UPGRADED REAL_CURL
+check_exact "an upgrade to 2.x ends while the steps run: 1.x is not started" "$([[ $rc != 0 ]] && echo stopped) $(grep -c 'NEW args=' <<<"$out")" "stopped 0"
+check "  saying why" "$out" "This install cannot go back"
+check_exact "  and the other upgrade's Compose file stays" "$(tail -n 1 "$work/docker-compose.yml")" "# of the other upgrade"
+# One that has begun to convert the data needs the Compose file no more: it holds the lock, and ends during the download.
+cat >"$TMP_ROOT/race-bin/curl" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$*" == *get.pipeshub.com/install* ]]; then echo 1.20.2 >"$QVOL/.pipeshub-qdrant-version"; rm -rf .pipeshub-upgrade.lock; fi
+exec "$REAL_CURL" "$@"
+STUB
+for owner in "$$" ""; do
+  stay_folder "steps-locked${owner:+-live}"; export QVOL="$TMP_ROOT/q-steps-locked${owner:+-live}"; mkdir -p "$QVOL" "$work/.pipeshub-upgrade.lock"
+  echo 1.15.5 >"$QVOL/.pipeshub-qdrant-version"; [[ -z "$owner" ]] || echo "$owner" >"$work/.pipeshub-upgrade.lock/owner"; before="$(folder_sum "$work")"
+  export REAL_CURL="$BIN/curl" PATH="$TMP_ROOT/race-bin:$PATH"; follow; PATH="$real_path"; unset QVOL REAL_CURL
+  check_exact "an upgrade is converting the data (its lock ${owner:+has an owner}$([[ -n "$owner" ]] || echo "has no owner yet")): the steps stop" "$([[ $rc != 0 ]] && echo stopped) $(grep -c 'NEW args=' <<<"$out") $(folder_sum "$work")" "stopped 0 $before"
+  check "  saying why" "$out" "an upgrade, backup or restore is running"
+done
+# The file stays where the running upgrade needs it: nothing is moved, not even for a moment.
+stay_folder steps-locked-file; mkdir "$work/.pipeshub-upgrade.lock"; echo "$$" >"$work/.pipeshub-upgrade.lock/owner"
+printf '#!/bin/sh\necho "mv $*" >>"$MV_LOG"\nexec /bin/mv "$@"\n' >"$TMP_ROOT/race-bin/mv"; chmod +x "$TMP_ROOT/race-bin/mv"; export MV_LOG="$TMP_ROOT/mv.log"; : >"$MV_LOG"
+rm "$TMP_ROOT/race-bin/curl"; PATH="$TMP_ROOT/race-bin:$PATH"; follow; PATH="$real_path"
+check_exact "  and no file is moved while it runs" "$rc $(grep -c docker-compose "$MV_LOG")" "1 0"; rm "$TMP_ROOT/race-bin/mv"; unset MV_LOG
+# Cut off between the move and the installer: the file is back whatever ended them.
+for cut in "mktemp fails" "a signal"; do
+  stay_folder "steps-${cut//[^a-z]/}"; before="$(folder_sum "$work")"
+  if [[ "$cut" == mktemp* ]]; then tool=mktemp; printf '#!/bin/sh\nexit 1\n' >"$TMP_ROOT/race-bin/mktemp"
+  else tool=curl; printf '#!/bin/sh\nkill -TERM $PPID\n' >"$TMP_ROOT/race-bin/curl"; fi
+  chmod +x "$TMP_ROOT/race-bin/$tool"; PATH="$TMP_ROOT/race-bin:$PATH"; follow; PATH="$real_path"; rm "$TMP_ROOT/race-bin/$tool"
+  check_exact "$cut before the installer runs: the Compose file is back" "$([[ $rc != 0 ]] && echo stopped) $(folder_sum "$work")" "stopped $before"
+done
+# Another run took the lock after these steps looked, and is about to put its files in place.
+printf '#!/usr/bin/env bash\nmkdir -p "$PIPESHUB_DIR/.pipeshub-upgrade.lock"; echo %s >"$PIPESHUB_DIR/.pipeshub-upgrade.lock/owner"; exit 1\n' "$$" >"$TMP_ROOT/loses-the-lock"
+stay_folder steps-loser; ONE_LINER_FILE="$TMP_ROOT/loses-the-lock" follow
+check_exact "steps whose installer finds the lock taken leave the Compose file to the run that has it" "$([[ $rc != 0 ]] && echo stopped) $(ls "$work/docker-compose.yml" 2>/dev/null)" "stopped "
+stay_folder steps-dead-lock; with_updater "$work"; mkdir "$work/.pipeshub-upgrade.lock"; echo 99999999 >"$work/.pipeshub-upgrade.lock/owner"; follow
+check_exact "a lock whose run is gone does not stop them" "$rc $(on_old)" "0 1"
+echo "-- the steps look at the search data first --"
+for rec in "version 1.20.2" "opened 1.16.3" "version junk" "version blank" "noread" "mark" "tag" "storage" "exported mark" "commented project" "blanks project" "crlf project"; do
+  work_name="steps-${rec//[^a-z0-9]/}"; stay_folder "$work_name"
+  export QVOL="$TMP_ROOT/q-$work_name"; mkdir -p "$QVOL"
+  case "$rec" in
+    noread) echo 1.15.5 >"$QVOL/.pipeshub-qdrant-version"; export Q_NO_READ=1 ;;
+    mark) echo PIPESHUB_DATA_2X=true >>"$work/.env" ;;
+    "exported mark") echo '  export PIPESHUB_DATA_2X=true' >>"$work/.env" ;;
+    # As the installer reads it: the volume of this name is there, and no other.
+    "commented project") echo 'export COMPOSE_PROJECT_NAME="team" # primary' >>"$work/.env"; echo 1.20.2 >"$QVOL/.pipeshub-qdrant-version"; export VOLUMES=team_qdrant_storage ;;
+    tag) sed -i.bak 's/^IMAGE_TAG=.*/IMAGE_TAG=2.0.0/' "$work/.env" && rm -f "$work/.env.bak" ;;
+    storage) echo QDRANT_STORAGE_VERSION=1.20.2 >>"$work/.env" ;;
+    "blanks project") printf 'COMPOSE_PROJECT_NAME=team \t \n' >>"$work/.env"; echo 1.20.2 >"$QVOL/.pipeshub-qdrant-version"; export VOLUMES=team_qdrant_storage ;;
+    "crlf project") printf 'COMPOSE_PROJECT_NAME="team"  \r\n' >>"$work/.env"; echo 1.20.2 >"$QVOL/.pipeshub-qdrant-version"; export VOLUMES=team_qdrant_storage ;;
+    "version blank") : >"$QVOL/.pipeshub-qdrant-version" ;;
+    *) echo "${rec#* }" >"$QVOL/.pipeshub-qdrant-${rec%% *}" ;;
+  esac
+  before="$(folder_sum "$work")"; : >"$DOCKER_LOG"; follow; unset QVOL Q_NO_READ VOLUMES
+  check_exact "steps with $rec: they stop with nothing changed" "$([[ $rc != 0 ]] && echo stopped) $(folder_sum "$work")" "stopped $before"
+  check "  and say why" "$out" "Stopped before changing anything"
+done
+for rec in 1.15.5 none; do
+  stay_folder "steps-old-${rec//./}"; export QVOL="$TMP_ROOT/q-old-${rec//./}"; mkdir -p "$QVOL"
+  [[ $rec == none ]] || echo "$rec" >"$QVOL/.pipeshub-qdrant-version"
+  follow; unset QVOL; check_exact "steps with a volume of record $rec: go on" "$rc $(on_old)" "0 1"
+done
+if command -v zsh >/dev/null 2>&1; then
+  stay_folder steps-zsh; export QVOL="$TMP_ROOT/q-zsh"; mkdir -p "$QVOL"; echo 1.20.2 >"$QVOL/.pipeshub-qdrant-version"; before="$(folder_sum "$work")"
+  rc=0; out="$(cd "$TMP_ROOT" && ONE_LINER="$ROOT_INSTALLER" RELEASE_TREE="$old_1x" zsh -f -i -c "$(sed "s#cd ~/pipeshub.*#cd $(printf '%q' "$work")#" <<<"$steps")" </dev/null 2>&1)" || rc=$?
+  check "the steps pasted into macOS's zsh, where # starts no comment, look at the data" "$out" "Stopped before changing anything"
+  check_exact "  and stop too" "$([[ $rc != 0 ]] && echo stopped) $(folder_sum "$work")" "stopped $before"
+  unset QVOL
+fi
+
+echo "== A failed upgrade removes what it added, and nothing of the owner's =="
+work="$TMP_ROOT/added"; wrapper_install "$work"; echo "# mine" >"$work/pipeshub/docker-compose.override.yml"
+listing() { (cd "$work/pipeshub" && find . -type f ! -path './.pipeshub-releases/*' | sort && cat .env docker-compose.yml docker-compose.override.yml install.sh .pipeshub-release) | cksum; }
+before="$(listing)"; bad="$TMP_ROOT/release-bad"; make_release "$bad" 1
+TREE="$bad" wrapper "$work" --upgrade --version 9.9.9 --yes
+check_exact "after a failed upgrade the folder holds what it held" "$([[ $rc != 0 ]] && echo failed) $(listing)" "failed $before"
+
+echo "== A folder with files of two releases =="
+mixed() { # args: name -> 2.x installer and release file, the Compose file of 1.x
+  work="$TMP_ROOT/$1"; new_install "$work" 2.0.0; echo v2.0.0 >"$work/.pipeshub-release"; cp "$old_1x/docker-compose.yml" "$work/"
+}
+for ask in "--yes" "--version 2.0.0 --no-pull --yes" "--upgrade --no-pull --yes"; do
+  mixed "mixed${ask//[^a-z0-9]/}"; before="$(folder_sum "$work")"
+  HEALTHY=1 run_in "$work" $ask
+  check "./install.sh $ask on it: refused" "$rc:$out" "1:"
+  check "  saying the files are of two releases" "$out" "files of two releases"
+  check_exact "  nothing changes" "$(folder_sum "$work")" "$before"
+  no_up "  $ask"
+done
+mixed mixed-repair
+RELEASE_TREE="$two_x" HEALTHY=1 run_in "$work" --upgrade --version 2.0.0 --yes
+check "--upgrade fetches the release's files again" "$(cat "$work/docker-compose.yml")" "pipeshub-qdrant-version"
+check_exact "  and upgrades" "$rc" 0
+work="$TMP_ROOT/mixed-nomarker"; new_install "$work" 2.0.0; cp "$old_1x/docker-compose.yml" "$work/"; echo PIPESHUB_DATA_2X=true >>"$work/.env"
+HEALTHY=1 run_in "$work" --yes
+check "with no release file, data marked 2.x says the same" "$rc:$out" "1:"
+no_up "  no release file"
+# What an owner did to the Qdrant of a 2.x file says nothing about the file's release. args: what sed-or-awk-program
+own_file() {
+  work="$TMP_ROOT/own-file-$((++own_n))"; new_install "$work" 2.0.0; echo v2.0.0 >"$work/.pipeshub-release"
+  "${@:2}" "$COMPOSE_DIR/docker-compose.yml" >"$work/docker-compose.yml"
+  HEALTHY=1 run_in "$work" --yes
+  refute "$1: the file is not taken for one of 1.x" "$out" "files of two releases"
+}
+own_n=0
+no_guard='s/pipeshub-qdrant-version/x/g'
+own_file "Qdrant taken out" awk '/^  [a-z]/{skip = ($1 == "qdrant:")} /^[a-z]/{skip = 0} !skip'
+check_exact "  and the run goes on" "$rc" 0
+own_file "an own Qdrant without the guard" sed "$no_guard; s#qdrant/qdrant:v[0-9.]*#qdrant/qdrant:v1.18.0#"
+own_file "its release in a variable" sed "$no_guard; s#qdrant/qdrant:v[0-9.]*#qdrant/qdrant:\${QDRANT_TAG:-v1.20.2}#"
+own_file "a mirror without a release in the tag" sed "$no_guard; s#qdrant/qdrant:v[0-9.]*#registry.example.com:5000/vector-db#"
+# Only install.sh was replaced: nothing says 2.x yet, and this run would start the 2.x app on the services of 1.x.
+lone() { # args: name release-file installer-args... -> the 1.3.0 install with this installer
+  work="$TMP_ROOT/lone-$1"; new_install "$work" 1.3.0; cp "$old_1x/docker-compose.yml" "$work/"
+  [[ "$2" == none ]] || echo "$2" >"$work/.pipeshub-release"
+  shift 2; before="$(folder_sum "$work")"
+  HEALTHY=1 run_in "$work" "$@"
+}
+lone upgrade none --upgrade --version 2.0.0 --yes; lone_is() {
+  check "$1: refused" "$rc:$out" "1:"
+  check "  saying the files are of two releases" "$out" "files of two releases"
+  check_exact "  nothing changes" "$(folder_sum "$work")" "$before"
+  check_exact "  and no container, volume or image does" "$(grep -E ' (up|stop|down|rm|create|run)( |$)' "$DOCKER_LOG" | grep -v 'run --rm .*:ro ')" ""
+}
+lone_is "a 1.x Compose file under this installer, --upgrade"
+lone version none --version 2.0.0 --yes; lone_is "the same with --version"
+lone nopull v1.3.0 --upgrade --version 2.0.0 --no-pull --yes; lone_is "with a release file of 1.x and --no-pull"
+lone noenv none --yes; rm -f "$work/.env"; before="$(folder_sum "$work")"
+HEALTHY=1 run_in "$work" --version 2.0.0 --yes; lone_is "without an .env"
+lone status none --status; refute "--status there is not refused" "$out" "files of two releases"
+lone stop none --stop; check_exact "  nor is --stop" "$rc" 0
+# The command it prints names the version asked for, else the one of .env, and gets the owner out.
+way() { lone "way-$((++way_n))" "$@"; cmd="$(as_printed "$out" "after a backup of your data")"; }
+way_n=0
+way none --upgrade --version 2.0.0 --yes
+check "asked for 2.0.0, the command names it" "$cmd" "--upgrade --version 2.0.0"
+way none --upgrade --version 2.0.0-slim --yes
+check "asked for 2.0.0-slim, it names that" "$cmd" "--upgrade --version 2.0.0-slim"
+mixed way-saved; sed -i.bak 's/^IMAGE_TAG=.*/IMAGE_TAG=2.0.0-slim/' "$work/.env" && rm -f "$work/.env.bak"; HEALTHY=1 run_in "$work" --yes
+check "with nothing asked, the 2.x release of .env" "$out" "--upgrade --version 2.0.0-slim"
+work="$TMP_ROOT/way-slim"; new_install "$work" 1.3.0-slim; cp "$old_1x/docker-compose.yml" "$work/"; HEALTHY=1 run_in "$work" --upgrade --version slim --yes
+check "a slim install stays slim" "$out" "--upgrade --version slim"
+refute "  offline advice only for an offline run" "$out" "Without internet access"
+way none --upgrade --version 2.0.0 --no-pull --yes
+check "a run without downloads is told how to do it offline" "$out" "copy the deployment/docker-compose files"
+work="$TMP_ROOT/way-noenv"; new_install "$work" 1.3.0; cp "$old_1x/docker-compose.yml" "$work/"; rm -f "$work/.env"
+HEALTHY=1 run_in "$work" --version 2.0.0 --yes
+check "without an .env there is nothing to upgrade" "$out" "install.sh\" --version 2.0.0"
+refute "  so it does not say --upgrade" "$out" "--upgrade"
+
+# A checkout has its releases in git.
+src="$TMP_ROOT/way-src"; mkdir -p "$src/deployment/docker-compose"; : >"$src/Dockerfile"; cp "$ROOT_INSTALLER" "$src/install.sh"
+g() { git -C "$src" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false -c tag.gpgsign=false "$@" >/dev/null 2>&1; }
+printf '.env*\n.pipeshub*\n' >"$src/.gitignore"; printf '#!/usr/bin/env bash\necho "OLD args=[$*]"\n' >"$src/deployment/docker-compose/install.sh"
+chmod +x "$src/deployment/docker-compose/install.sh"; g init -q; g add -A; g commit -qm old; g tag v1.3.0
+new_install "$src/deployment/docker-compose" 1.3.0; mv "$src/deployment/docker-compose/.env" "$TMP_ROOT/way.env"
+cp "$COMPOSE_DIR/docker-compose.external-neo4j.yml" "$src/deployment/docker-compose/"; g add -A; g commit -qm new
+for remote in origin upstream; do
+  clone="$TMP_ROOT/way-clone-$remote"; git clone -q "$src" "$clone" >/dev/null 2>&1; work="$clone/deployment/docker-compose"; cp "$TMP_ROOT/way.env" "$work/.env"
+  fetch=""
+  if [[ $remote == upstream ]]; then
+    git -C "$clone" remote rename origin upstream; git -C "$clone" tag -d v1.3.0 >/dev/null
+    fetch="git -C $(printf '%q' "$clone") fetch upstream tag v1.3.0 && "
+  fi
+  HEALTHY=1 run_in "$work" --yes
+  cmd="$(as_printed "$out" "or stay on 1.x")"
+  check_exact "in a checkout with the remote $remote, staying is a checkout of that release" "$cmd" \
+    "${fetch}git -C $(printf '%q' "$clone") checkout v1.3.0 && $(printf '%q' "$work/install.sh") --upgrade --version 1.3.0"
+  check "  the upgrade is its own installer" "$out" "$(printf '%q' "$work/install.sh") --upgrade --version latest"
+  refute "  no override to warn of" "$out" "1.x does not ship"
+  rc=0; out="$(cd "$TMP_ROOT" && bash -c "${cmd:-false}" </dev/null 2>&1)" || rc=$?
+  check_exact "  as printed, it runs 1.3.0's installer" "$rc $(grep -o 'OLD args=\[--upgrade --version 1.3.0\]' <<<"$out")" "0 OLD args=[--upgrade --version 1.3.0]"
+  check_exact "  with .env kept" "$(val "$work" IMAGE_TAG)" 1.3.0
+done
+# A checkout of 2.x whose Compose file stayed 1.x's, as a merge can leave it: its installer fetches no files, git has them.
+clone="$TMP_ROOT/way-mixed"; git clone -q "$src" "$clone" >/dev/null 2>&1; work="$clone/deployment/docker-compose"
+cp "$TMP_ROOT/way.env" "$work/.env"; cp "$old_1x/docker-compose.yml" "$work/"
+HEALTHY=1 run_in "$work" --upgrade --version 2.0.0 --yes
+check "a checkout with a 1.x Compose file: refused" "$rc:$out" "1:"
+cmd="$(as_printed "$out" "after a backup of your data")"
+refute "  not sent back to the same installer" "$cmd" "install.sh"
+rc=0; (cd "$TMP_ROOT" && bash -c "${cmd:-false}") >/dev/null 2>&1 </dev/null || rc=$?
+check_exact "  as printed, the command puts 2.x's file there" "$rc $(cmp -s "$work/docker-compose.yml" "$COMPOSE_DIR/docker-compose.yml" && echo same)" "0 same"
+check_exact "  and git keeps the other" "$(git -C "$clone" show 'stash@{0}:deployment/docker-compose/docker-compose.yml' | cmp -s - "$old_1x/docker-compose.yml" && echo kept)" kept
+check "  it says to run the installer again" "$out" "Then run ./install.sh again"
+rc=0; (cd "$TMP_ROOT" && bash -c "${cmd:-false}") >/dev/null 2>&1 </dev/null || rc=$?
+check_exact "  a second paste loses nothing" "$rc $(git -C "$clone" stash list | wc -l | tr -d ' ')" "0 1"
+HEALTHY=1 run_in "$work" --upgrade --version 2.0.0 --yes
+check_exact "  after which the upgrade works" "$rc $(val "$work" IMAGE_TAG)" "0 2.0.0"
+# A checkout of 1.x that got only the installer of 2.x: 2.x's Compose file alone would miss the files it mounts.
+clone="$TMP_ROOT/way-old-head"; git clone -q "$src" "$clone" >/dev/null 2>&1; work="$clone/deployment/docker-compose"
+c() { git -C "$clone" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false -c tag.gpgsign=false "$@" >/dev/null 2>&1; }
+mkdir -p "$work/seccomp"; echo '{}' >"$work/seccomp/mounted.json"; c add -A; c commit -qm two; c tag v2.0.0
+c checkout -q v1.3.0; cp "$old_1x/docker-compose.yml" "$work/"; c add -A; c commit -qm one
+cp "$TMP_ROOT/way.env" "$work/.env"; cp "$INSTALLER" "$work/install.sh"; echo "# mine" >>"$work/docker-compose.yml"
+HEALTHY=1 run_in "$work" --upgrade --version latest --yes
+check "a checkout of 1.x with this installer, no release named: refused" "$rc:$out" "1:"
+check "  it says what to fill in" "$out" "in place of X.Y.Z"
+# Where the command cannot finish, this installer has to stay: 1.x's own would start the older Qdrant on the data.
+unfinished() { # args: what -> runs $cmd
+  rc=0; (cd "$TMP_ROOT" && bash -c "${cmd:-true}") >/dev/null 2>&1 </dev/null || rc=$?
+  check "  $1: the command fails" "$rc" "1"
+  check_exact "    this installer and the owner's edit are still there" "$(cmp -s "$work/install.sh" "$INSTALLER" && tail -1 "$work/docker-compose.yml")" "# mine"
+  HEALTHY=1 run_in "$work" --yes; check "    and it still refuses" "$rc:$out" "1:"
+  check "    with nothing changed" "$out" "Nothing was changed."; no_up "  $1"
+}
+cmd="$(as_printed "$out" "after a backup of your data")"; unfinished "X.Y.Z left as it is"
+HEALTHY=1 run_in "$work" --upgrade --version 2.0.7 --yes
+cmd="$(as_printed "$out" "after a backup of your data")"; unfinished "a release that is not there"
+HEALTHY=1 run_in "$work" --upgrade --version 2.0.0 --yes
+refute "  no advice for offline where git has the release" "$out" "Without internet access"
+cmd="$(as_printed "$out" "after a backup of your data")"
+echo older >"$work/older"; c add -A; c stash push -- deployment/docker-compose/older
+mkdir -p "$work/seccomp"; echo own >"$work/seccomp/mounted.json"; unfinished "a file of the owner's in the way"
+check_exact "    an older stash is left alone" "$(git -C "$clone" stash list | wc -l | tr -d ' ')" 1
+rm -rf "$work/seccomp"; c stash drop
+rc=0; (cd "$TMP_ROOT" && bash -c "${cmd:-false}") >/dev/null 2>&1 </dev/null || rc=$?
+check_exact "  as printed, the command brings the whole release" "$rc $(cmp -s "$work/docker-compose.yml" "$COMPOSE_DIR/docker-compose.yml" && echo same) $(ls "$work/seccomp")" "0 same mounted.json"
+check "  the owner's edit is in the stash" "$(git -C "$clone" show 'stash@{0}:deployment/docker-compose/docker-compose.yml')" "# mine"
+check "  and .env stays" "$(cat "$work/.env")" "IMAGE_TAG=1.3.0"
+HEALTHY=1 run_in "$work" --upgrade --version 2.0.0 --yes
+check_exact "  after which the upgrade works" "$rc $(val "$work" IMAGE_TAG)" "0 2.0.0"
+work="$TMP_ROOT/way-override"; on_1x "$work"; cp "$COMPOSE_DIR/docker-compose.external-neo4j.yml" "$work/"
+printf 'PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-neo4j.yml\nNEO4J_URI=bolt://db.local:7687\nNEO4J_USERNAME=neo4j\n' >>"$work/.env"
+HEALTHY=1 run_in "$work" --yes
+check "an override that 1.x lacks is named beside the way back" "$out" "1.x does not ship docker-compose.external-neo4j.yml"
+echo "-- a pull that fails --"
+blank pull-fails; PULL_FAILS=1 HAVE="redis:7" first_run
+refute "a new install whose pull fails is told about the pull, not about 1.x" "$out" "1.x release"
+check_exact "  and fails" "$rc" 1
+work="$TMP_ROOT/pull-fails-up"; new_install "$work" slim; before="$(folder_sum "$work")"
+PULL_FAILS=1 HAVE="redis:7" HEALTHY=1 run_in "$work" --upgrade --yes
+check_exact "an upgrade whose pull fails changes nothing" "$rc $(folder_sum "$work")" "1 $before"
+
+echo "== The data volume's own record decides before a way back is offered =="
+record() { QVOL="$TMP_ROOT/qv-$1"; mkdir -p "$QVOL"; shift; while (( $# )); do printf '%s\n' "$2" >"$QVOL/.pipeshub-qdrant-$1"; shift 2; done; }
+for rec in "version 1.20.2" "opened 1.20.2" "version 1.16.3 opened 1.15.5"; do
+  work="$TMP_ROOT/vol-${rec//[^a-z0-9]/}"; on_1x "$work"; record "${rec//[^a-z0-9]/}" $rec; before="$(folder_sum "$work")"
+  QVOL="$QVOL" HEALTHY=1 run_in "$work" --yes
+  check ".env from before the upgrade, the volume records $rec: cannot go back" "$rc:$out" "1:"
+  check "  and says so" "$out" "cannot go back"
+  refute "  and offers no stay" "$out" "stay on 1.x"
+  check_exact "  and nothing changes" "$(folder_sum "$work")" "$before"
+done
+for rec in "version 1.15.5" ""; do
+  work="$TMP_ROOT/vol-old${rec//[^a-z0-9]/}"; on_1x "$work"; record "old${rec//[^a-z0-9]/}" $rec
+  QVOL="$QVOL" HEALTHY=1 run_in "$work" --yes
+  check "a volume with ${rec:-no record}: staying is offered" "$out" "or stay on 1.x"
+done
+work="$TMP_ROOT/vol-hint"; on_1x "$work"; record hint version 1.20.2; QVOL="$QVOL" HEALTHY=1 run_in "$work" --yes
+check_exact "  and the way on is a command on a line of its own" "$(as_printed "$out" "To go on with 2.x instead:")" "$(one_line "$work") latest"
+work="$TMP_ROOT/vol-wins"; on_1x "$work"; echo PIPESHUB_DATA_2X=true >>"$work/.env"; record wins version 1.15.5
+QVOL="$QVOL" HEALTHY=1 run_in "$work" --yes
+check "the volume of 1.x put back under a marked .env: staying is offered" "$out" "or stay on 1.x"
+work="$TMP_ROOT/vol-noread"; on_1x "$work"; record noread version 1.20.2
+QVOL="$QVOL" Q_NO_READ=1 HEALTHY=1 run_in "$work" --yes
+check "a volume that cannot be read: refused" "$rc:$out" "1:"
+check "  says what could not be read" "$out" "Could not read the record of the volume pxh-day2-test_qdrant_storage"
+check "  offers the upgrade" "$out" "--upgrade --version"
+refute "  and no stay" "$out" "or stay on 1.x"
+work="$TMP_ROOT/vol-junk"; on_1x "$work"; record junk version "not a release"
+QVOL="$QVOL" HEALTHY=1 run_in "$work" --yes
+refute "a record that names no release: no stay" "$out" "or stay on 1.x"
+for empty in blank zeros; do
+  work="$TMP_ROOT/vol-$empty"; on_1x "$work"; record "$empty"
+  if [[ $empty == blank ]]; then : >"$QVOL/.pipeshub-qdrant-version"; else printf '\0\0\0\0\0\0' >"$QVOL/.pipeshub-qdrant-version"; fi
+  QVOL="$QVOL" HEALTHY=1 run_in "$work" --yes
+  check "a record that is there but $empty: cannot be read" "$out" "Could not read the record of the volume"
+  refute "  so no stay is offered" "$out" "or stay on 1.x"
+  work="$TMP_ROOT/vol-rb-$empty"; rollback_install "$work"; printf 'IMAGE_TAG=slim\nAPP_PORT=3000\n' >"$work/.env"; before="$(state_sum "$work")"
+  : >"$DOCKER_LOG"; QVOL="$QVOL" rb "$work" 1.2.0
+  check "  and rollback.sh refuses over it" "$rc:$out" "1:"
+  check_exact "  changing nothing" "$(state_sum "$work")" "$before"
+done
+work="$TMP_ROOT/vol-external"; on_1x "$work"; cp "$COMPOSE_DIR/docker-compose.external-qdrant.yml" "$work/"; record external version 1.20.2
+printf 'PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-qdrant.yml\nQDRANT_HOST=q.local\nQDRANT_API_KEY=k123456\n' >>"$work/.env"
+QVOL="$QVOL" HEALTHY=1 run_in "$work" --yes
+check "with an external Qdrant a volume left here says nothing" "$out" "or stay on 1.x"
+blank vol-new; record new version 1.20.2; QVOL="$QVOL" first_run --version 1.3.0
+check "a new 1.x over a converted volume: cannot go back" "$rc:$out" "1:"
+check "  says so" "$out" "cannot go back"
+refute "  and gives no command to install it" "$out" "get.pipeshub.com/install"
+# A tag that names no release says it is a 1.x only once it is pulled.
+for rec in 1.20.2 1.15.5; do
+  blank "vol-new-rolling-$rec"; record "newrolling$rec" version "$rec"; rm -f "$DOCKER_LOG.pulled"
+  QVOL="$QVOL" LABELS="1.3.0|" first_run --version latest
+  check "a new install whose latest is a 1.x, volume of $rec: refused" "$rc:$out" "1:"
+  if [[ "$rec" == 1.20* ]]; then
+    refute "  with no command to install 1.x" "$out" "get.pipeshub.com/install | PIPESHUB_REF"
+    check "  and where to read how to go back" "$out" "ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+  else check "  with the command to install 1.x" "$out" "get.pipeshub.com/install | PIPESHUB_REF"
+  fi
+done
+work="$TMP_ROOT/vol-rb"; rollback_install "$work"; printf 'IMAGE_TAG=slim\nAPP_PORT=3000\n' >"$work/.env"; record rb version 1.20.2; before="$(state_sum "$work")"
+: >"$DOCKER_LOG"; QVOL="$QVOL" rb "$work" 1.2.0; back_refused "rollback.sh over a converted volume with nothing in .env" "$work"
+work="$TMP_ROOT/vol-rb-old"; rollback_install "$work"; record rbold version 1.15.5
+QVOL="$QVOL" rb "$work" 1.2.0; check_exact "rollback.sh over a volume of 1.x goes on" "$rc $(val "$work" IMAGE_TAG)" "0 1.2.0"
+work="$TMP_ROOT/vol-rb-race"; rollback_install "$work"; record rbrace version 1.15.5; mkdir -p "$work/scripts"; before="$(state_sum "$work")"; : >"$DOCKER_LOG"
+printf '#!/bin/sh\necho 1.20.2 >"%s/.pipeshub-qdrant-version"\n' "$QVOL" >"$work/scripts/pipeshub-updater.sh"
+QVOL="$QVOL" rb "$work" 1.2.0; back_refused "rollback.sh when 2.x converts the volume as it takes the lock" "$work"
+# --print-env-only starts nothing, but the command it prints does.
+work="$TMP_ROOT/vol-print"; new_install "$work" slim; record print version 1.20.2; before="$(folder_sum "$work")"
+QVOL="$QVOL" Q_NO_READ=1 run_in "$work" --upgrade --version 1.3.0 --print-env-only --yes
+check "--print-env-only of 1.3.0 over a record that cannot be read: refused" "$rc:$out" "1:"
+check "  saying why" "$out" "Could not read the record of the volume"
+check_exact "  and nothing changes" "$(folder_sum "$work")" "$before"
+work="$TMP_ROOT/vol-print-same"; on_1x "$work"; QVOL="$QVOL" Q_NO_READ=1 run_in "$work" --print-env-only --yes
+check_exact "  of the release that is here: goes on" "$rc $(val "$work" IMAGE_TAG)" "0 1.3.0"
+
+echo "== An image that carries the capabilities label is 2.x, whatever its number =="
+mine=registry.local/pipeshub
+on_mine() { # args: dir tag [mark]
+  new_install "$1" "$2"; sed -i.bak '/_PINNED=/d' "$1/.env"; printf 'PIPESHUB_IMAGE=%s\n' "$mine" >>"$1/.env"
+  [[ "${3:-marked}" != marked ]] || printf 'PIPESHUB_DATA_2X=true\nQDRANT_STORAGE_VERSION=1.20.2\n' >>"$1/.env"
+}
+for build in "1.7.2 2.0.0|caps" "0.3.1 0.3.1|caps" "1.5.0-rc.5 1.5.0-rc.5|caps" "stable 1.7.2|caps"; do
+  tag="${build%% *}"
+  for mark in marked unmarked; do
+    for ask in "--yes" "--upgrade --yes"; do
+      work="$TMP_ROOT/mine-${tag//./}-$mark${ask//[^a-z]/}"; on_mine "$work" "$tag" "$mark"
+      HAVE="redis:7 mongo:8 $mine:$tag" LABELS="${build#* }" HEALTHY=1 run_in "$work" $ask; first="$rc"
+      [[ "$rc" == 0 ]] || tail -n 12 <<<"$out"
+      HAVE="redis:7 mongo:8 $mine:$tag" LABELS="${build#* }" HEALTHY=1 run_in "$work" $ask
+      [[ "$rc" == 0 ]] || tail -n 12 <<<"$out"
+      check_exact "your own $tag with labels ${build#* }, $mark, $ask, twice" "$first $rc $(val "$work" IMAGE_TAG)" "0 0 $tag"
+    done
+  done
+done
+work="$TMP_ROOT/mine-files"; on_mine "$work" 1.7.2; echo v2.0.0 >"$work/.pipeshub-release"; files="$(cksum <"$work/docker-compose.yml")"
+HAVE="redis:7 mongo:8 $mine:1.3.0" LABELS="2.0.0|caps" RELEASE_TREE="$old_1x" HEALTHY=1 run_in "$work" --upgrade --version 1.3.0 --yes
+check_exact "your own 2.x build numbered 1.3.0 takes no files of that release" "$rc $(val "$work" IMAGE_TAG) $(cksum <"$work/docker-compose.yml")" "0 1.3.0 $files"
+work="$TMP_ROOT/mine-away"; on_mine "$work" 1.7.2; : >"$DOCKER_LOG"; rm -f "$DOCKER_LOG.pulled"
+LOCAL_ONLY=1 HAVE="redis:7 mongo:8" LABELS="2.0.0|caps" HEALTHY=1 run_in "$work" --yes
+check_exact "an image not on this host is pulled and read before its number counts" "$rc $(grep -c "^docker pull $mine:1.7.2" "$DOCKER_LOG" | sed 's/[2-9]/1/')" "0 1"
+blank mine-new; PIPESHUB_IMAGE="$mine" LABELS="2.0.0|caps" first_run --version 1.7.2
+check_exact "a new install of your own 1.7.2 build of 2.x" "$rc $(val "$work" IMAGE_TAG)" "0 1.7.2"
+work="$TMP_ROOT/mine-moved"; on_mine "$work" 1.7.1; rm -f "$DOCKER_LOG.pulled"
+HAVE="redis:7 mongo:8 $mine:1.7.2" LABELS="$ONE_X" LABELS_PULLED="2.0.0|caps" HEALTHY=1 run_in "$work" --upgrade --version 1.7.2 --yes
+check_exact "your own 1.7.2, a 2.x in the registry and an older 1.x here: the upgrade reads the registry's" "$rc $(val "$work" IMAGE_TAG)" "0 1.7.2"
+work="$TMP_ROOT/mine-kept"; on_mine "$work" 1.7.1; rm -f "$DOCKER_LOG.pulled"
+HAVE="redis:7 mongo:8 $mine:1.7.2" LABELS="$ONE_X" LABELS_PULLED="2.0.0|caps" HEALTHY=1 run_in "$work" --upgrade --version 1.7.2 --no-pull --yes
+check "  with --no-pull the one here counts" "$rc:$out" "1:"
+refute "  and nothing is pulled" "$(cat "$DOCKER_LOG")" "docker pull"
+work="$TMP_ROOT/mine-saved-nopull"; on_mine "$work" 1.7.1; echo 'PIPESHUB_NO_PULL="true"' >>"$work/.env"; rm -f "$DOCKER_LOG.pulled"
+HAVE="redis:7 mongo:8 $mine:1.7.2" LABELS="2.0.0|caps" HEALTHY=1 run_in "$work" --upgrade --version 1.7.2 --yes
+check_exact "  PIPESHUB_NO_PULL saved in .env counts too" "$rc $(val "$work" IMAGE_TAG) $(grep -c "docker pull $mine:1.7.2" "$DOCKER_LOG")" "0 1.7.2 0"
+work="$TMP_ROOT/mine-rb-nopull"; rollback_install "$work"; printf 'PIPESHUB_DATA_2X=true\nPIPESHUB_NO_PULL=true\n' >>"$work/.env"
+LABELS="$TWO_X" REGISTRY_JSON="$REG_1X" rb "$work" slim; check_exact "  and for rollback.sh" "$rc $(val "$work" IMAGE_TAG)" "0 slim"
+# A file of the operator's names the app's image: that image counts, and the saved tag does not.
+custom_image() { # args: dir, image
+  new_install "$1" 1.3.0; sed -i.bak '/_PINNED=/d' "$1/.env"; printf 'services:\n  pipeshub-ai:\n    image: %s\n' "$2" >"$1/custom.yml"
+  echo PIPESHUB_COMPOSE_OVERRIDES=custom.yml >>"$1/.env"; : >"$DOCKER_LOG"
+}
+work="$TMP_ROOT/override-2x"; custom_image "$work" mirror.local/app:2.0.0
+OVERRIDE_IMAGE=mirror.local/app:2.0.0 HAVE="redis:7 mongo:8 mirror.local/app:2.0.0" HEALTHY=1 run_in "$work" --yes
+check_exact "an override that names a 2.x image, beside IMAGE_TAG=1.3.0: starts" "$rc $(grep -c ' up -d' "$DOCKER_LOG")" "0 1"
+for ask in "--version 1.3.0" "--upgrade --version 1.3.0"; do
+  work="$TMP_ROOT/override-asked${ask//[^a-z]/}"; custom_image "$work" mirror.local/app:2.0.0; sed -i.bak 's/^IMAGE_TAG=.*/IMAGE_TAG=2.0.0/' "$work/.env"; echo PIPESHUB_DATA_2X=true >>"$work/.env"
+  OVERRIDE_IMAGE=mirror.local/app:2.0.0 HAVE="redis:7 mongo:8 mirror.local/app:2.0.0" HEALTHY=1 run_in "$work" $ask --yes
+  check "  $ask beside it, on data of 2.x: refused" "$rc:$out" "1:"
+  check_exact "    and neither saved nor started" "$(val "$work" IMAGE_TAG) $(grep -c ' up ' "$DOCKER_LOG")" "2.0.0 0"
+done
+work="$TMP_ROOT/override-own"; custom_image "$work" mirror.local/app:prod
+OVERRIDE_IMAGE=mirror.local/app:prod LABELS="|" HAVE="redis:7 mongo:8 mirror.local/app:prod" HEALTHY=1 run_in "$work" --yes
+check_exact "  one that names no release: starts" "$rc $(grep -c ' up -d' "$DOCKER_LOG")" "0 1"
+work="$TMP_ROOT/override-1x"; custom_image "$work" mirror.local/app:prod; sed -i.bak 's/^IMAGE_TAG=.*/IMAGE_TAG=2.0.0/' "$work/.env"
+OVERRIDE_IMAGE=mirror.local/app:prod LABELS="1.3.0|" HAVE="redis:7 mongo:8 mirror.local/app:prod" HEALTHY=1 run_in "$work" --yes
+check "  one of 1.x beside IMAGE_TAG=2.0.0: refused" "$rc:$out" "which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
+refute "    and nothing starts" "$(cat "$DOCKER_LOG")" " up "
+work="$TMP_ROOT/override-1x-pinned"; custom_image "$work" "mirror.local/app:1.3.0@sha256:$(printf '%064d' 7)"
+OVERRIDE_IMAGE="mirror.local/app:1.3.0@sha256:$(printf '%064d' 7)" LABELS="$ONE_X" HEALTHY=1 run_in "$work" --yes
+check "  one of 1.x by its tag, with a digest: refused" "$rc:$out" "which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
+work="$TMP_ROOT/override-1x-print"; custom_image "$work" mirror.local/app:1.3.0; before="$(folder_sum "$work")"
+OVERRIDE_IMAGE=mirror.local/app:1.3.0 HAVE="mirror.local/app:1.3.0" run_in "$work" --print-env-only --yes
+check "  --print-env-only prints no command that starts one of 1.x" "$rc:$out" "which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
+check_exact "    and saves nothing" "$(folder_sum "$work")" "$before"
+work="$TMP_ROOT/override-1x-ours"; custom_image "$work" pipeshubai/pipeshub-ai:slim
+OVERRIDE_IMAGE=pipeshubai/pipeshub-ai:slim LABELS="$ONE_X" HAVE="redis:7 mongo:8 pipeshubai/pipeshub-ai:slim" HEALTHY=1 run_in "$work" --yes
+check "  PipesHub's own without labels, which is of 1.x: refused" "$rc:$out" "which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
+work="$TMP_ROOT/override-1x-bare"; custom_image "$work" pipeshubai/pipeshub-ai
+OVERRIDE_IMAGE=pipeshubai/pipeshub-ai LABELS="$ONE_X" HAVE="redis:7 mongo:8 pipeshubai/pipeshub-ai" HEALTHY=1 run_in "$work" --yes
+check "  the same with no tag: refused" "$rc:$out" "which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
+for ask in "--upgrade" "--upgrade --no-pull"; do
+  work="$TMP_ROOT/override-rolling${ask//[^a-z]/}"; custom_image "$work" pipeshubai/pipeshub-ai:slim; sed -i.bak 's/^IMAGE_TAG=.*/IMAGE_TAG=2.0.0/' "$work/.env"; rm -f "$DOCKER_LOG.pulled"
+  OVERRIDE_IMAGE=pipeshubai/pipeshub-ai:slim LABELS="$ONE_X" LABELS_PULLED="2.0.0|caps" HAVE="redis:7 mongo:8 pipeshubai/pipeshub-ai:slim" HEALTHY=1 run_in "$work" $ask --yes
+  check_exact "  $ask with a slim that is a 2.x in the registry and an older 1.x here" "$rc $(grep -c 'docker pull pipeshubai/pipeshub-ai:slim' "$DOCKER_LOG")" "$([[ "$ask" == *no-pull ]] && echo 1 0 || echo 0 1)"
+done
+work="$TMP_ROOT/override-reconfigure"; custom_image "$work" mirror.local/app:2.0.0
+OVERRIDE_IMAGE=mirror.local/app:2.0.0 HAVE="redis:7 mongo:8 mirror.local/app:2.0.0" HEALTHY=1 run_in "$work" --reconfigure --yes
+check_exact "  --reconfigure beside a saved IMAGE_TAG=1.3.0: starts" "$rc $(grep -c ' up -d' "$DOCKER_LOG")" "0 1"
+OVERRIDE_IMAGE=mirror.local/app:2.0.0 HAVE="redis:7 mongo:8 mirror.local/app:2.0.0" HEALTHY=1 run_in "$work" --reconfigure --version 1.2.0 --yes
+check "  --reconfigure --version 1.2.0, now that 2.x has started: refused" "$rc:$out" "This install cannot go back from 1.3.0 to 1.2.0"
+# A run that switches engines starts the files COMPOSE_FILE names.
+for ask in "--enable-engines" "--disable-engines" "--upgrade --enable-engines --no-pull"; do
+  work="$TMP_ROOT/override-site${ask//[^a-z]/}"; custom_image "$work" mirror.local/app:1.3.0; mv "$work/custom.yml" "$work/site.yml"
+  sed -i.bak -e 's/^IMAGE_TAG=.*/IMAGE_TAG=2.0.0/' -e '/^PIPESHUB_COMPOSE_OVERRIDES=/d' "$work/.env"; echo COMPOSE_FILE=docker-compose.yml:site.yml >>"$work/.env"
+  OVERRIDE_IMAGE=mirror.local/app:1.3.0 HAVE="redis:7 mongo:8 mirror.local/app:1.3.0" HEALTHY=1 run_in "$work" $ask --yes
+  check "  $ask with a 1.x image in a file of COMPOSE_FILE: refused" "$rc:$out" "which a file in COMPOSE_FILE or PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
+  check_exact "    after reading that file" "$(grep -c -- '-f docker-compose.yml -f site.yml .*config pipeshub-ai' "$DOCKER_LOG") $(grep -c ' up ' "$DOCKER_LOG")" "1 0"
+done
+# --add-claude-code starts nothing, and reads the image of the saved tag.
+for named in COMPOSE_FILE=docker-compose.yml:custom.yml PIPESHUB_COMPOSE_OVERRIDES=custom.yml; do
+  work="$TMP_ROOT/override-claude-${named%%=*}"; custom_image "$work" mirror.local/app:1.3.0
+  sed -i.bak -e 's/^IMAGE_TAG=.*/IMAGE_TAG=2.0.0/' -e '/^PIPESHUB_COMPOSE_OVERRIDES=/d' "$work/.env"; echo "$named" >>"$work/.env"
+  OVERRIDE_IMAGE=mirror.local/app:1.3.0 HAVE="redis:7 mongo:8 mirror.local/app:1.3.0 pipeshubai/pipeshub-ai:2.0.0" HEALTHY=1 run_in "$work" --add-claude-code --yes
+  refute "  --add-claude-code with a 1.x image in a file of ${named%%=*}: not refused for it" "$out" "is of 1.x"
+  check "    and goes on to its own steps" "$out" "Claude Code"
+done
+work="$TMP_ROOT/override-other"; custom_image "$work" mirror.local/app:2.0.0
+left_as_is "  an override that names no image leaves IMAGE_TAG=1.3.0 refused" "$work" --yes
+work="$TMP_ROOT/mine-reposwitch"; new_install "$work" slim; rm -f "$DOCKER_LOG.pulled"
+PIPESHUB_IMAGE="$mine" HAVE="redis:7 mongo:8 $mine:slim" LABELS="$ONE_X" LABELS_PULLED="2.0.0|caps" HEALTHY=1 run_in "$work" --yes
+check_exact "a run that changes only the repository reads its slim from the registry" "$rc $(val "$work" PIPESHUB_IMAGE)" "0 $mine"
+work="$TMP_ROOT/mine-reposwitch-number"; new_install "$work" 1.7.2; rm -f "$DOCKER_LOG.pulled"
+PIPESHUB_IMAGE="$mine" HAVE="redis:7 mongo:8 $mine:1.7.2" LABELS="$ONE_X" LABELS_PULLED="2.0.0|caps" HEALTHY=1 run_in "$work" --yes
+check_exact "  and a numbered tag too" "$rc $(val "$work" PIPESHUB_IMAGE)" "0 $mine"
+# The pin of an install is of the repository it ran; a run that is given another one drops it.
+work="$TMP_ROOT/mine-newrepo"; new_install "$work" 1.3.0; rm -f "$DOCKER_LOG.pulled"
+check "the install of this case has a pin" "$(val "$work" PIPESHUB_APP_PINNED)" ":1.3.0@sha256:"
+PIPESHUB_IMAGE="$mine" HAVE="redis:7 mongo:8 $mine:1.3.0" LABELS_PIN="$ONE_X" LABELS="2.0.0|caps" HEALTHY=1 run_in "$work" --upgrade --version 1.3.0 --yes
+check_exact "moving to your own repository's 1.3.0, a 2.x build: its image is read, not the old pin's" "$rc $(val "$work" IMAGE_TAG)" "0 1.3.0"
+work="$TMP_ROOT/mine-samerepo"; new_install "$work" 1.3.0
+PIPESHUB_IMAGE=pipeshubai/pipeshub-ai LABELS_PIN="$ONE_X" LABELS="2.0.0|caps" HEALTHY=1 run_in "$work" --yes
+check "  given the repository it runs already, the pin still counts" "$rc:$out" "1:"
+work="$TMP_ROOT/mine-rb"; rollback_install "$work"; printf 'PIPESHUB_DATA_2X=true\nPIPESHUB_IMAGE=%s\n' "$mine" >>"$work/.env"
+rc=0; out="$(cd "$work" && HAVE="$mine:1.7.2 pipeshubai/pipeshub-sandbox:1.7.2" LABELS="2.0.0|caps" MANIFEST_OK=0 bash ./rollback.sh 1.7.2 </dev/null 2>&1)" || rc=$?
+check_exact "rollback.sh to your own 1.7.2 build of 2.x" "$rc $(val "$work" IMAGE_TAG)" "0 1.7.2"
+for source in "" local; do
+  work="$TMP_ROOT/mine-rb-files$source"; rollback_install "$work"; printf 'PIPESHUB_DATA_2X=true\nPIPESHUB_IMAGE=%s\nIMAGE_SOURCE=%s\n' "$mine" "$source" >>"$work/.env"
+  mkdir -p "$work/.pipeshub-releases/v1.7.2"; cp "$work/install.sh" "$old_1x/docker-compose.yml" "$work/.pipeshub-releases/v1.7.2/"
+  before="$(state_sum "$work")"; : >"$DOCKER_LOG"
+  rc=0; out="$(cd "$work" && HAVE="$mine:1.7.2 pipeshubai/pipeshub-sandbox:1.7.2" LABELS="2.0.0|caps" MANIFEST_OK=0 bash ./rollback.sh 1.7.2 </dev/null 2>&1)" || rc=$?
+  back_refused "rollback.sh to a 2.x image whose kept files are of 1.x, source '$source'" "$work"
+  check "  naming the files" "$out" "files kept from 1.7.2 are of 1.x"
+done
+check_exact "rollback.sh and install.sh tell the files of 1.x by the same rule" "$(INSTALLER="$COMPOSE_DIR/rollback.sh" fn_text compose_is_1x)" "$(fn_text compose_is_1x)"
+
+echo "== An image that nothing identifies is not started, whatever ran before =="
+public=pipeshubai/pipeshub-ai
+for labels in unreadable '|'; do
+  name="${labels//[^a-z]/x}"
+  work="$TMP_ROOT/ran-pin$name"; new_install "$work" slim; echo PIPESHUB_DATA_2X=true >>"$work/.env"
+  LABELS="$labels" HEALTHY=1 run_in "$work" --yes; first="$rc"; LABELS="$labels" HEALTHY=1 run_in "$work" --yes
+  check_exact "labels '$labels', marked data and a saved pin of that tag: refused, twice" "$first $rc" "1 1"
+  refute "  without a docker tag command for PipesHub's own images" "$out" "docker tag"
+  check "  naming the upgrade instead" "$out" "--upgrade --version"
+  work="$TMP_ROOT/ran-app$name"; on_mine "$work" a1b2c3d
+  HAVE="redis:7 mongo:8 $mine:a1b2c3d" IMAGE_IDS="$mine:a1b2c3d=sha256:aaa" APP_IMAGE_ID=sha256:aaa LABELS="$labels" HEALTHY=1 run_in "$work" --yes
+  check "labels '$labels', the app's container is of that image: refused all the same" "$rc:$out" "1:"
+  check "  naming a way any registry has" "$out" "docker tag $mine:a1b2c3d $mine:X.Y.Z && ./install.sh --version X.Y.Z --no-pull"
+  check_exact "  .env keeps its tag" "$(val "$work" IMAGE_TAG)" a1b2c3d
+  no_up "  labels '$labels', a container of that image"
+done
+work="$TMP_ROOT/ran-nolabel"; on_mine "$work" a1b2c3d unmarked
+HAVE="redis:7 mongo:8 $mine:a1b2c3d" LABELS='|' HEALTHY=1 run_in "$work" --yes
+check "an unlabelled build on an unmarked install: the way to name it is given too" "$out" "docker tag $mine:a1b2c3d $mine:X.Y.Z"
+work="$TMP_ROOT/ran-named"; on_mine "$work" a1b2c3d
+HAVE="redis:7 mongo:8 $mine:2.0.0" LABELS=unreadable HEALTHY=1 run_in "$work" --version 2.0.0 --no-pull --yes
+check_exact "and that way works" "$rc $(val "$work" IMAGE_TAG)" "0 2.0.0"
+work="$TMP_ROOT/own-slim"; new_install "$work" slim; echo v1.3.0 >"$work/.pipeshub-release"
+LABELS='|' HEALTHY=1 run_in "$work" --yes
+check "a 1.x slim install of PipesHub's own image: refused" "$rc:$out" "1:"
+refute "  and is not told to tag its image as another release" "$out" "docker tag"
+check "  but to upgrade" "$out" "Either upgrade to 2.x"
+check "  or stay" "$out" "stay on 1.x"
+work="$TMP_ROOT/base-label"; new_install "$work" slim
+LABELS='24.04|' HEALTHY=1 run_in "$work" --yes
+check "a base image's version label does not make an image 2.x" "$rc:$out" "1:"
+no_up "  a 24.04 label"
+for own_label in '24.04|' '2.0.0|' '|'; do
+  for mark in marked plain; do
+    work="$TMP_ROOT/own-label-$mark-${own_label//[^0-9]/}"; on_mine "$work" nightly "$mark"
+    LABELS="$own_label" HEALTHY=1 run_in "$work" --yes
+    check "a build of one's own labelled '${own_label}' on a $mark install: refused" "$rc:$out" "1:"
+    check "  with how to name its release" "$out" "docker tag $mine:nightly $mine:X.Y.Z"
+  done
+done
+
+echo "== After an upgrade that failed once the data was marked, 1.x is still not started =="
+failed_upgrade() { # args: name -> a 1.3.0 install whose upgrade to 2.0.0 failed; its app container is still there
+  work="$TMP_ROOT/$1"; new_install "$work" 1.3.0
+  export IMAGE_IDS="$public:1.3.0=sha256:old;$public:1=sha256:old" APP_IMAGE_ID=sha256:old
+}
+for how in up q cut; do
+  for then in "--version 1.3.0" "--upgrade --version 1.3.0" typed "typed 1"; do
+    failed_upgrade "failed-$how-${then//[^a-z0-9]/}"
+    case "$how" in
+      up) UP_FAILS=1 HEALTHY=1 run_in "$work" --upgrade --version 2.0.0 --yes ;;
+      *) QVOL="$TMP_ROOT/qf-$how-${then//[^a-z0-9]/}"; export QVOL; mkdir -p "$QVOL"
+         if [[ $how == q ]]; then Q_FAIL=open:1.17.1 HEALTHY=1 run_in "$work" --upgrade --version 2.0.0 --yes
+         else Q_CUT=open:1.17.1 HEALTHY=1 run_in "$work" --upgrade --version 2.0.0 --yes 2>/dev/null; fi ;;
+    esac
+    check_exact "[$how] the upgrade fails, with the data marked" "$([[ $rc != 0 ]] && echo failed) $(val "$work" PIPESHUB_DATA_2X)" "failed true"
+    case "$then" in
+      typed*) v=1.3.0; [[ $then != "typed 1" ]] || v=1; sed -i.bak "s/^IMAGE_TAG=.*/IMAGE_TAG=$v/" "$work/.env"; LABELS_PIN='|' LABELS='|' HEALTHY=1 run_in "$work" --yes ;;
+      *) HEALTHY=1 run_in "$work" $then --yes ;;
+    esac
+    check "  then $then: refused" "$rc:$out" "1:"
+    no_up "  [$how] $then"
+    refute "  and the walk is not carried on for it" "$(cat "$DOCKER_LOG")" " run -d "
+    unset QVOL IMAGE_IDS APP_IMAGE_ID
+  done
+done
+
+echo "== A rollback that fails keeps the app's log =="
+failing_target() { # args: dir [the installer's line that replaces the container]
+  rollback_install "$1"; echo old >"$1/app.id"
+  printf '#!/usr/bin/env bash\n%s\nexit 1\n' "${2:-echo new >app.id}" >"$1/.pipeshub-releases/v8.0.0/install.sh"
+}
+kept_log() { echo "$1/.pipeshub-rollback-failed.log"; }
+work="$TMP_ROOT/rb-log"; failing_target "$work"
+APP_ID_FILE="$work/app.id" rb "$work" 8.0.0; log_file="$(kept_log "$work")"
+check_exact "the failed version's log is kept" "$(cat "$log_file" 2>/dev/null)" "log line for new"
+check_exact "readable by its owner alone" "$(ls -l "$log_file" 2>/dev/null | cut -c1-10)" "-rw-------"
+check "and named" "$out" "what the app had logged when this failed: $(cd "$work" && pwd)/.pipeshub-rollback-failed.log"
+check_exact "git leaves it out" "$(git -C "$COMPOSE_DIR" check-ignore -q .pipeshub-rollback-failed.log && echo ignored)" ignored
+work="$TMP_ROOT/rb-log-same"; failing_target "$work" true; echo stale >"$(kept_log "$work")"
+APP_ID_FILE="$work/app.id" rb "$work" 8.0.0
+check_exact "a container from before the rollback has nothing about it: no file, not even an older one" "$rc $(ls "$(kept_log "$work")" 2>/dev/null)" "1 "
+refute "and none is named" "$out" "what the app had logged"
+
+echo "== Ctrl-C and TERM in a rollback =="
+press_ctrl_c() { # args: dir when -> what the terminal showed, then status=N
+  HAVE="pipeshubai/pipeshub-ai:8.0.0 pipeshubai/pipeshub-sandbox:8.0.0" MANIFEST_OK=0 python3 -I - "$1" "$2" <<'PTY'
+import os, pty, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(sys.argv[1])
+    # A suite started in the background hands down an ignored SIGINT, which bash then cannot trap.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.execvp("bash", ["bash", "./rollback.sh", "8.0.0"])
+seen, sent, deadline = b"", False, time.time() + 40
+while time.time() < deadline:
+    if select.select([fd], [], [], 1)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        seen += data
+    if not sent and sys.argv[2].encode() in seen:
+        time.sleep(0.3)
+        os.write(fd, b"\x03")
+        sent = True
+else:
+    os.kill(pid, signal.SIGKILL)
+status = os.waitpid(pid, 0)[1]
+print(seen.decode("utf-8", "replace").replace("\r", ""))
+print("status=%d" % (os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)))
+PTY
+}
+MARK=': >"$PIPESHUB_STARTED_MARK"'
+waits() { printf '#!/usr/bin/env bash\n[[ ! -e began ]] || exit 0\n: >began\ntrap "exit 130" INT\n%s\necho INSTALLING\nfor i in {1..30}; do sleep 1; done\n' "$1"; }
+printed() { # args: output script -> the command the screen gave
+  grep -E "^  (.* )?/.*/$2( 8\.0\.0)?$" <<<"$1" | tail -1
+}
+run_printed() { # args: command -> run as it stands, from somewhere else
+  rc=0; out="$(cd "$TMP_ROOT" && HAVE="pipeshubai/pipeshub-ai:8.0.0 pipeshubai/pipeshub-sandbox:8.0.0" MANIFEST_OK=0 bash -c "${1:-false}" </dev/null 2>&1)" || rc=$?
+}
+work="$TMP_ROOT/int-before"; rollback_install "$work"; waits true >"$work/.pipeshub-releases/v8.0.0/install.sh"
+shown="$(press_ctrl_c "$work" INSTALLING)"
+check "^C before the target starts: status 130" "$shown" "status=130"
+check "says it was not started, and what the next run does" "$shown" "8.0.0 was not started. The next run puts .env and the files of 9.9.9 back first"
+refute "and does not go on to start the newer version" "$shown" "ROLLBACK FAILED"
+run_printed "$(printed "$shown" rollback.sh)"
+check_exact "the command, run from elsewhere, rolls back" "$rc $(val "$work" IMAGE_TAG) $(cat "$work/docker-compose.yml")" "0 8.0.0 # compose 8.0.0"
+work="$TMP_ROOT/int-after"; rollback_install "$work"; waits "$MARK" >"$work/.pipeshub-releases/v8.0.0/install.sh"
+chmod +x "$work/.pipeshub-releases/v8.0.0/install.sh" "$work/install.sh"
+shown="$(press_ctrl_c "$work" INSTALLING)"
+check "^C once the target has begun: says it stays" "$shown" "8.0.0 had begun to start, so .env and the files stay on it"
+run_printed "$(printed "$shown" install.sh)"
+check_exact "and the command finishes on it" "$rc $(val "$work" IMAGE_TAG) $(cat "$work/docker-compose.yml")" "0 8.0.0 # compose 8.0.0"
+work="$TMP_ROOT/int-back"; rollback_install "$work"; echo "exit 1" >"$work/.pipeshub-releases/v8.0.0/install.sh"
+waits true >"$work/install.sh"
+shown="$(press_ctrl_c "$work" INSTALLING)"
+check "^C while the newer version starts again: says the files are back" "$shown" ".env and files of 9.9.9 are back"
+check_exact "and how to start it" "$(printed "$shown" install.sh)" "  $(printf '%q' "$(cd "$work" && pwd -P)/install.sh")"
+check_exact "which they are" "$(val "$work" IMAGE_TAG) $(cat "$work/docker-compose.yml")" "9.9.9 # compose 9.9.9"
+work="$TMP_ROOT/term"; rollback_install "$work"; printf '#!/usr/bin/env bash\nkill -TERM "$(cat run.pid)"\nexit 143\n' >"$work/.pipeshub-releases/v8.0.0/install.sh"
+cp "$work/.env" "$work/other.env"
+rc=0; out="$(cd "$work" && PIPESHUB_ENV_FILE=other.env PIPESHUB_PROJECT=second HAVE="pipeshubai/pipeshub-ai:8.0.0 pipeshubai/pipeshub-sandbox:8.0.0" MANIFEST_OK=0 bash -c 'echo $$ >run.pid; exec bash ./rollback.sh 8.0.0' </dev/null 2>&1)" || rc=$?
+check_exact "TERM: status 143" "$rc" 143
+check "with the settings this run had, as absolute paths" "$out" "  PIPESHUB_ENV_FILE=$(printf '%q' "$(cd "$work" && pwd)/other.env") PIPESHUB_PROJECT=second $(printf '%q' "$(cd "$work" && pwd)/rollback.sh") 8.0.0"
 
 echo "== An unfinished restore is looked for once the lock is held =="
 restore_starts_then() { # args: dir -> a helper whose --hold finds a restore begun just before
@@ -1459,7 +2340,9 @@ killing_release() { # args: dir shell-line
 both='kill -9 "$(sed -n "s/^owner=//p" "$SCRIPT_DIR/.pipeshub-swap")" $$'
 killer="$TMP_ROOT/release-killer"; killing_release "$killer" "$both"
 for had in "with the lock helper" "without the lock helper"; do
-  work="$TMP_ROOT/cut-child-${had// /-}"; standalone "$work"; [[ "$had" != with\ * ]] || with_updater "$work"; before="$(snapshot "$work")"
+  work="$TMP_ROOT/cut-child-${had// /-}"; standalone "$work"; [[ "$had" != with\ * ]] || with_updater "$work"
+  # The plain run below starts what was there with this installer, which runs 2.x only.
+  sed -i.bak 's/1\.0\.0/2.0.0/g' "$work/.env" && rm -f "$work/.env.bak"; before="$(snapshot "$work")"
   RELEASE_TREE="$killer" run_in "$work" --upgrade --version 9.9.9 --yes 2>/dev/null
   check_exact "$had, killed before anything started: the run was cut off" "$([[ -f "$work/.pipeshub-swap" ]] && echo cut)" cut
   HEALTHY=1 run_in "$work" --yes
@@ -1621,6 +2504,10 @@ check_exact "the engine-only path writes it before it restarts the app" "$(val "
 
 echo "== The one-line upgrade of an install made by a released installer =="
 real="$TMP_ROOT/real-release"; mkdir -p "$real"; cp -R "$COMPOSE_DIR/." "$real/"; rm -rf "$real/tests"
+# On its input: Linux takes no single argument of 128 KB, which the Compose file is over.
+compose_release() { # args: the file's text
+  bash -c "$(fn_text compose_is_1x)"$'\n''if compose_is_1x "$(cat)"; then echo 1.x; else echo 2.x; fi' <<<"$1"
+}
 released_tags_missing() { # args: repository-folder -> the release tags this test installs from that it lacks
   local tag missing=""
   for tag in v1.0.0 v1.2.0 v1.3.0; do
@@ -1647,6 +2534,22 @@ if [[ -z "$MISSING_TAGS" ]]; then
 else
   fail "release tags missing from this checkout: ${MISSING_TAGS}. Fetch them: git fetch origin tag v1.0.0 tag v1.2.0 tag v1.3.0 (in CI, check out with fetch-depth: 0)"
 fi
+# The names that tell the Compose files of 1.x and 2.x apart are in this release's, and in that of every 2.x tag here.
+check_exact "this release's Compose file is one of 2.x" "$(compose_release "$(cat "$COMPOSE_DIR/docker-compose.yml")")" 2.x
+for name in APP_BIND_ADDRESS DOC_STORE pipeshub-qdrant-version; do
+  check "  it has $name" "$(grep -v '^ *#' "$COMPOSE_DIR/docker-compose.yml")" "$name"
+done
+# Released installers judge a later release's file by this line for good, so no release may drop it.
+for file in docker-compose.yml docker-compose.prod-legacy.yml; do
+  check_exact "$file has the line that marks it as one of 2.x" "$(grep -cE '^x-pipeshub-files: [0-9]+$' "$COMPOSE_DIR/$file")" 1
+done
+check_exact "that line alone is enough" "$(compose_release $'x-pipeshub-files: 2\nservices:\n  pipeshub-ai:\n    image: x')" 2.x
+check_exact "  and without it such a file is one of 1.x" "$(compose_release $'services:\n  pipeshub-ai:\n    image: x')" 1.x
+for ref in $(git -C "$COMPOSE_DIR" tag -l 'v[01].*' 'v2.*'); do
+  file="$(git -C "$COMPOSE_DIR" show "$ref:./docker-compose.yml" 2>/dev/null)" && grep -q '^  pipeshub-ai:' <<<"$file" || continue
+  want=1.x; [[ "$ref" != v2.* ]] || want=2.x
+  check_exact "$ref: its Compose file is one of $want" "$(compose_release "$file")" "$want"
+done
 git init -q "$TMP_ROOT/no-tags"
 check_exact "a checkout without the release tags is told which" "$(released_tags_missing "$TMP_ROOT/no-tags")" "v1.0.0 v1.2.0 v1.3.0"
 
@@ -1794,10 +2697,10 @@ chmod +x "$save/bin/mv"
 choice() { printf '%s %s %s' "$(val "$1" IMAGE_TAG)" "$(val "$1" PIPESHUB_APP_PINNED)" "$(val "$1" PIPESHUB_SANDBOX_PINNED)"; }
 new_app="pipeshubai/pipeshub-ai:9.9.9-slim@sha256:9b9b"; new_box="pipeshubai/pipeshub-sandbox:9.9.9-slim@sha256:9b9b"
 new_choice="9.9.9-slim $new_app $new_box"
-kept_have="$HAVE"; export HAVE="$HAVE $new_app $new_box ${PIN/:slim@/:1.0.0-slim@} ${SPIN/:slim@/:1.0.0-slim@}"
+kept_have="$HAVE"; export HAVE="$HAVE $new_app $new_box ${PIN/:slim@/:2.0.0-slim@} ${SPIN/:slim@/:2.0.0-slim@}"
 bad=""; n=0
 while (( ++n < 20 )); do
-  work="$save/$n"; new_install "$work" 1.0.0-slim; old_choice="$(choice "$work")"
+  work="$save/$n"; new_install "$work" 2.0.0-slim; old_choice="$(choice "$work")"
   SAVE_ENV="$work/.env" SAVE_KILL="$n" PATH="$save/bin:$PATH" DIGESTS=sha256:9b9b PIPESHUB_IMAGE_VERIFY=require HEALTHY=1 \
     run_in "$work" --upgrade --version 9.9.9-slim --yes 2>/dev/null
   writes="$(cat "$work/.env.writes" 2>/dev/null | wc -l | tr -d ' ')"

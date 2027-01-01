@@ -265,7 +265,7 @@ keeps MongoDB and Neo4j, as releases before 2.0 do. An existing install keeps it
 | Flag | Description |
 |------|-------------|
 | `-y` / `--yes` | Accept all defaults; skip interactive prompts (CI-friendly) |
-| `--version TAG` | Pin a specific image tag, e.g. `--version 0.7.0` |
+| `--version TAG` | Pin a specific image tag, e.g. `--version 2.0.0` |
 | `--reconfigure` | Re-run the wizard and overwrite an existing `.env` |
 | `--print-env-only` | Write `.env` and print the compose command without starting containers |
 

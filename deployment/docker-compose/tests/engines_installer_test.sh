@@ -101,7 +101,7 @@ extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exi
 
 OPENCODE_IMAGE="pxh-opencode-tools:1.0.0-ph1"
 CODEX_IMAGE="pxh-codex-tools:2.0.0-ph1"
-APP_IMAGE="pipeshubai/pipeshub-ai:1.4.0"
+APP_IMAGE="pipeshubai/pipeshub-ai:2.4.0"
 # The Claude Code versions the fake allowlist accepts (CC-VERSIONS), newest first: each pinned by the sha256 of a fake
 # binary whose content is its own name.
 CC_NEW=3.1.0
@@ -512,7 +512,7 @@ new_install() { # args: name layout
   cat >"$WORK/.env" <<EOF
 COMPOSE_PROJECT_NAME=eng
 DEPLOY_TYPE=slim
-IMAGE_TAG=1.4.0
+IMAGE_TAG=2.4.0
 IMAGE_SOURCE=prebuilt
 COMPOSE_PROFILES=graph-neo4j,sandbox,sandbox-broker
 SANDBOX_MODE=broker
@@ -535,8 +535,8 @@ EOF
   # The running stack: the app with engines off, the stores, the broker and its proxies.
   local svc
   : >"$STATE/running"
-  printf '%s\n' "pipeshub-ai pxh/app:1.4.0" "mongodb mongo:8.0.17" "redis redis:7" "qdrant qdrant/qdrant:v1.20.2" \
-    "neo4j neo4j:5" "docker-socket-proxy pxh/app:1.4.0" "egress-proxy pxh/app:1.4.0" "sandbox-broker pxh/app:1.4.0" \
+  printf '%s\n' "pipeshub-ai pxh/app:2.4.0" "mongodb mongo:8.0.17" "redis redis:7" "qdrant qdrant/qdrant:v1.20.2" \
+    "neo4j neo4j:5" "docker-socket-proxy pxh/app:2.4.0" "egress-proxy pxh/app:2.4.0" "sandbox-broker pxh/app:2.4.0" \
     >"$STATE/config_images"
   while read -r svc _; do
     echo "$svc c-$svc" >>"$STATE/running"
@@ -1012,14 +1012,14 @@ contains "and the summary says so" "$OUT" "Coding engines: on (HARNESS_ENGINE_RU
 echo "== EN-19 --upgrade --version: engine support is checked before the tag is saved =="
 new_install upgrade-tag repo
 upgrade_ready
-echo "sandbox-broker,secret-key-file" >"$STATE/caps.1.2.0"
+echo "sandbox-broker,secret-key-file" >"$STATE/caps.2.0.0"
 cp "$WORK/.env" "$TMP_ROOT/env.before"
 CAPS=__label__
-run_install --upgrade --version 1.2.0 --enable-engines --no-pull
+run_install --upgrade --version 2.0.0 --enable-engines --no-pull
 unset CAPS
 lacks "a tag without engines is refused" "$RC" "0"
 contains "saying so" "$OUT" "this app version has no coding engines"
-eq "IMAGE_TAG is not moved" "$(grep '^IMAGE_TAG=' "$WORK/.env")" "IMAGE_TAG=1.4.0"
+eq "IMAGE_TAG is not moved" "$(grep '^IMAGE_TAG=' "$WORK/.env")" "IMAGE_TAG=2.4.0"
 eq ".env is unchanged" "$(same_env)" "same"
 eq "nothing is started" "$(ups)" ""
 
