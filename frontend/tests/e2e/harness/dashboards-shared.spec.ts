@@ -1,7 +1,8 @@
 /**
  * One person shares a dashboard with another, in the browser, on the real stack. The owner reads every word the other will get
  * before it is shared. The other sees their own numbers and no word of what only the owner can open, and neither does their copy.
- * An administrator stops the sharing: the page closes for the reader, and the owner is told.
+ * An administrator stops the sharing: the page closes for the reader, and the owner is told. When the owner ends it while the reader
+ * has the page open, the page closes at the next refresh, and the reader's pin of it goes with its title.
  */
 import type { Page } from '@playwright/test';
 import { expect, test } from '../fixtures/base.fixture';
@@ -12,6 +13,7 @@ import {
 let seed: Seed;
 let MEMBER: Person;
 let title = '';
+let pinned = '';
 let shared = '';
 /** The name of the project only the owner can open, and the ids of the places the three narrowed tiles name. */
 let ownersWords: string[] = [];
@@ -25,6 +27,7 @@ test.beforeAll(() => {
   seed = lanesSeed();
   MEMBER = lanesMember();
   title = ownTitle('What we have to do');
+  pinned = ownTitle('Pinned by two');
   ownersWords = [seed.hidden, ...new Set(JSON.stringify(seed.definition).match(/[^"]+-dash-[^"]+/g) ?? [])];
   expect(ownersWords, 'the project, the ticket and the project that never was').toHaveLength(4);
 });
@@ -33,13 +36,22 @@ test.afterAll(async ({ browser }) => {
   for (const who of [ADMIN, MEMBER]) {
     const page = await browser.newPage(SOMEBODY);
     const api = await signedIn(page, who);
-    await takeAway(api, title);
+    for (const made of [title, pinned]) await takeAway(api, made);
     await api.dispose();
     await page.close();
   }
 });
 
 const share = (page: Page) => page.getByRole('button', { name: /Share$/ });
+
+/** In the open panel: the administrator is found, picked and given the dashboard to read. */
+async function giveToAdmin(page: Page): Promise<void> {
+  const panel = page.getByRole('dialog');
+  await panel.getByRole('textbox').fill(ADMIN.email);
+  await panel.getByRole('checkbox').filter({ hasText: ADMIN.email }).click();
+  await panel.getByRole('button', { name: /^Share$/ }).click();
+  await expect(page.getByText('People who can read it: 1 · Everybody sees their own numbers')).toBeVisible();
+}
 
 test('the owner reads what the other will read, then shares it', async ({ page }) => {
   const api = await signedIn(page, MEMBER);
@@ -52,10 +64,7 @@ test('the owner reads what the other will read, then shares it', async ({ page }
   await expect(words).toContainText(title);
   for (const { title: named } of seed.definition.tiles) await expect(words).toContainText(named);
   await expect(panel.getByText(/nobody gets to open a record they could not open before/)).toBeVisible();
-  await panel.getByRole('textbox').fill(ADMIN.email);
-  await panel.getByRole('checkbox').filter({ hasText: ADMIN.email }).click();
-  await panel.getByRole('button', { name: /^Share$/ }).click();
-  await expect(page.getByText('People who can read it: 1 · Everybody sees their own numbers')).toBeVisible();
+  await giveToAdmin(page);
   await api.dispose();
 });
 
@@ -107,4 +116,47 @@ test('after an administrator stops the sharing the reader cannot open it, and th
   await expect(owners.getByText(/ stopped the sharing .*\. Only you can open this now\.$/)).toBeVisible(COUNTED);
   await own.dispose();
   await owners.close();
+});
+
+test('the reader’s pin goes, with its title, when the owner ends the sharing while the page is open', async ({ page, browser }) => {
+  const own = await signedIn(page, MEMBER);
+  // The one tile whose number both can have: nothing in it has to be taken out first.
+  const tiles = seed.definition.tiles.filter((one) => one.title === 'All tickets') as { title: string; query: string }[];
+  const queries = Object.fromEntries(tiles.map(({ query }) => [query, seed.definition.queries[query]]));
+  const id = await make(own, { ...seed.definition, title: pinned, queries, tiles });
+  await page.goto(`/dashboards/?dashboardId=${id}`);
+  await expect(tile(page, 'All tickets').getByTestId('tile-figure')).toHaveText(String(seed.expected.member.all), COUNTED);
+  await share(page).click();
+  await giveToAdmin(page);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  const theirs = await browser.newPage(SOMEBODY);
+  const api = await signedIn(theirs, ADMIN);
+  const pins = async () => JSON.stringify(await (await api.get('/api/v1/pins')).json());
+  await theirs.goto(`/dashboards/?dashboardId=${id}`);
+  await expect(tile(theirs, 'All tickets').getByTestId('tile-figure')).toHaveText(String(seed.expected.admin.all), COUNTED);
+  await theirs.getByRole('button', { name: `Pin ${pinned}` }).click();
+  const beside = theirs.getByRole('group', { name: 'Pinned files and dashboards' });
+  await expect(beside.getByRole('link', { name: pinned })).toBeVisible();
+  await expect.poll(pins).toContain(id);
+
+  await share(page).click();
+  await page.getByRole('dialog').getByRole('button', { name: /^Can view, / }).click();
+  await page.getByRole('menuitem', { name: 'Remove' }).click();
+  await page.getByRole('alertdialog', { name: 'Remove access?' }).getByRole('button', { name: 'Remove' }).click();
+  await expect(page.getByText(/^People who can read it/)).toHaveCount(0);
+
+  await expect(beside.getByRole('link', { name: pinned }), 'nobody has asked the server yet').toBeVisible();
+  await theirs.getByRole('button', { name: 'Refresh' }).click();
+  await expect(theirs.getByText("You can't open this any more.")).toBeVisible(COUNTED);
+  // Without another page being opened: nothing else would ask for the pins again.
+  await expect(theirs.getByText(pinned)).toHaveCount(0);
+  const left = await pins();
+  for (const word of [id, pinned]) expect(left, 'nor does the server say that it was there').not.toContain(word);
+  expect((await api.put(`/api/v1/pins/dashboard/${id}`)).status(), 'and it cannot be pinned again').toBe(404);
+  expect((await api.delete(`/api/v1/pins/dashboard/${id}`)).status(), 'their own row can still go').toBe(204);
+  await api.dispose();
+  await theirs.close();
+  await own.dispose();
 });
