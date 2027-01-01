@@ -6,7 +6,8 @@ name: Harness E2E
 # project with no retries; a skipped spec fails the job. Nightly (and on demand) the `durable` lane adds a
 # real engine run (opencode in a broker sandbox) with the `harness-engine` project. The nightly also runs that flow
 # with the document store on PostgreSQL behind PgBouncer (`pg`, WP114-FU-E2E, then the rows, erasure and the org's
-# deletion checked in PostgreSQL) and on Docker networks with no route out (`airgap`, C15.04).
+# deletion checked in PostgreSQL) and on Docker networks with no route out (`airgap`, C15.04). `pg-graph` runs the dashboards
+# journeys where documents and graph are both on PostgreSQL, with no MongoDB and no graph database beside it.
 #
 # Runs on pull_request, not pull_request_target: no repository secret is used, the model is scripted (no live
 # spend), and every credential is generated for the run inside run.sh. Pull requests from forks are skipped
@@ -29,6 +30,13 @@ on:
       - 'contracts/harness/**'
       - 'frontend/app/(main)/chat/**'
       - 'frontend/app/(main)/workspace/**'
+      - 'frontend/app/(main)/dashboards/**'
+      - 'frontend/app/components/charts/**'
+      - 'backend/nodejs/apps/src/modules/dashboards/**'
+      - 'backend/nodejs/apps/src/libs/repositories/dashboard/**'
+      - 'backend/python/app/modules/dashboards/**'
+      - 'backend/python/app/api/routes/dashboard_tiles.py'
+      - 'contracts/dashboards/**'
       - 'frontend/tests/e2e/**'
       - 'frontend/playwright.config.ts'
       - 'deployment/e2e/**'
@@ -42,7 +50,7 @@ on:
       lane:
         description: 'Lane'
         type: choice
-        options: [all, harness, durable, pg, airgap, matrix]
+        options: [all, harness, durable, pg, pg-graph, airgap, matrix]
         default: all
       stacks:
         description: 'Options-matrix stacks (comma-separated, e.g. ST-1,ST-3; empty = the night''s rotation)'
@@ -85,12 +93,12 @@ jobs:
       && github.event.schedule != '0 2 * * 6' && github.event.inputs.lane != 'matrix'
       && !contains(needs.rerun-gate.outputs.passed, '"e2e"')
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
-    timeout-minutes: ${{ matrix.lane == 'harness' && 45 || 120 }}
+    timeout-minutes: ${{ (matrix.lane == 'harness' || matrix.lane == 'pg-graph') && 45 || 120 }}
     strategy:
       fail-fast: false
       matrix:
         # Pull requests run the Es-PR lane; the nightly and a manual run add the engine lane.
-        lane: ${{ fromJSON((github.event_name == 'pull_request' && '["harness"]') || (github.event.inputs.lane == 'harness' && '["harness"]') || (github.event.inputs.lane == 'durable' && '["durable"]') || (github.event.inputs.lane == 'pg' && '["pg"]') || (github.event.inputs.lane == 'airgap' && '["airgap"]') || '["harness","durable","pg","airgap"]') }}
+        lane: ${{ fromJSON((github.event_name == 'pull_request' && '["harness"]') || (github.event.inputs.lane == 'harness' && '["harness"]') || (github.event.inputs.lane == 'durable' && '["durable"]') || (github.event.inputs.lane == 'pg' && '["pg"]') || (github.event.inputs.lane == 'pg-graph' && '["pg-graph"]') || (github.event.inputs.lane == 'airgap' && '["airgap"]') || '["harness","durable","pg","pg-graph","airgap"]') }}
     env:
       E2E_MONGO_CONTAINER: pxh-ci-mongo-${{ github.run_id }}-${{ matrix.lane }}
       E2E_REDIS_CONTAINER: pxh-ci-redis-${{ github.run_id }}-${{ matrix.lane }}
@@ -143,12 +151,12 @@ jobs:
             --profile sandbox build sandbox-image
 
       - name: Build the engine image (engine lanes)
-        if: matrix.lane != 'harness'
+        if: matrix.lane != 'harness' && matrix.lane != 'pg-graph'
         run: sh deployment/sandbox-images/opencode/build.sh
 
       # The PostgreSQL lane's store image and the migration tool's own packages (pg_migrate.sh runs them).
-      - name: Pull PostgreSQL and install the migration tool (pg lane)
-        if: matrix.lane == 'pg'
+      - name: Pull PostgreSQL and install the migration tool (PostgreSQL lanes)
+        if: matrix.lane == 'pg' || matrix.lane == 'pg-graph'
         run: |
           docker pull pgvector/pgvector:pg17
           python -m venv "$RUNNER_TEMP/migrate-venv"
@@ -157,9 +165,13 @@ jobs:
 
       # run.sh attaches these to the stack's networks as `mongodb` and `redis`, as the shared containers on a dev host.
       - name: Start a MongoDB replica set and Redis
+        env:
+          LANE: ${{ matrix.lane }}
         run: |
-          docker run -d --name "$E2E_MONGO_CONTAINER" --label pipeshub.harness.owner=x-lead mongo:8.0.17 --replSet rs0 --bind_ip_all
           docker run -d --name "$E2E_REDIS_CONTAINER" --label pipeshub.harness.owner=x-lead redis:7.4.12-bookworm
+          # Documents and graph are both on PostgreSQL there: no MongoDB is on the host at all.
+          [ "$LANE" != pg-graph ] || exit 0
+          docker run -d --name "$E2E_MONGO_CONTAINER" --label pipeshub.harness.owner=x-lead mongo:8.0.17 --replSet rs0 --bind_ip_all
           for _ in $(seq 1 60); do
             docker exec "$E2E_MONGO_CONTAINER" mongosh --quiet --eval 'try { rs.status().ok } catch (e) { rs.initiate().ok }' && break
             sleep 2

@@ -13076,6 +13076,18 @@
       "switchedOff": "Las consultas exactas de registros están desactivadas en Labs.",
       "store": "El almacén del grafo de conocimiento no puede responder a consultas de registros."
     },
+    "card": {
+      "untitled": "Panel sugerido",
+      "show": "Mostrar números",
+      "save": "Guardar panel",
+      "saved": "Guardado. Solo usted puede verlo.",
+      "savedBefore": "Ya lo había guardado antes.",
+      "open": "Abrir panel",
+      "failed": "No se pudo guardar el panel. Inténtelo de nuevo.",
+      "changed": "Esta sugerencia ya no se puede usar. Vuelva a pedirla.",
+      "tooMany": "Tiene tantos paneles como puede conservar una persona. Elimine uno para guardar otro.",
+      "gone": "Esta sugerencia se quitó porque se eliminó algo que nombraba. Vuelva a pedirla."
+    },
     "page": {
       "back": "Todos los paneles",
       "options": "Opciones de este panel",
@@ -13100,6 +13112,7 @@
       "options": "Opciones de {{title}}",
       "counts": "Qué se cuenta aquí",
       "hideCounts": "Ocultar qué se cuenta aquí",
+      "notDescribed": "Se podrá guardar cuando cada recuadro indique qué cuenta.",
       "asTable": "Ver como tabla",
       "asChart": "Ver como gráfico",
       "asNumber": "Ver como número",

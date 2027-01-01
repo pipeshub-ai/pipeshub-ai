@@ -21,7 +21,8 @@ pytest -m slack_sim -v
 ```
 
 The `slack-sim` image is the connectors-simulator's (`docker build -t pipeshub/connectors-simulator:it .` in that
-repository, at a commit whose Slack simulator has the `share` op). The connector calls `https://slack.com/api/`, so the override
+repository, at a commit whose Slack simulator has the `share` op, and, for `slack_sim_fields_test.py`, posts with `app`, `webhook`,
+`broadcast`, `blocks` and `attachments`). The connector calls `https://slack.com/api/`, so the override
 gives a TLS front the name `slack.com` and has the app trust its CA; every Slack call from that stack goes to the
 simulator. The tests drive its control API on `127.0.0.1:8120`.
 
@@ -81,6 +82,11 @@ Members of the Slack Connect channel's other workspace are no users of this one 
 | TC-SLSIM-IDX-001..003 | Index Messages / Threads / Files off: synced, not indexed | same |
 | TC-SLSIM-IDX-004 | Index Bot Messages off: bot posts still synced | same |
 | TC-SLSIM-IDX-005 | Manual indexing: nothing indexed until one record is indexed on demand | same |
+| TC-SLSIM-FIELD-001 | Who posted: HUMAN, APP, MIXED, and a webhook keyed by its bot id with no name (never its `username`) | `slack_sim_fields_test.py` |
+| TC-SLSIM-FIELD-002 | In a thread: the root's channel record no, the thread's record yes; a reply also sent to the channel yes wherever it is held | same |
+| TC-SLSIM-FIELD-003 | Links: a rich_text link, a mrkdwn link in a section, a legacy attachment's `title_link`; plain text has none | same |
+| TC-SLSIM-FIELD-004 | Channel kind: PUBLIC and PRIVATE groups (unknown only in unit tests: Slack always says) | same |
+| TC-SLSIM-FIELD-005 | App messages not indexed marks the connector; a full sync with them indexed clears the mark | same |
 | TC-SLSIM-FAIL-001 | 429 with Retry-After on history during the first sync: no success with messages lost; the next sync complete | `slack_sim_failure_test.py` |
 | TC-SLSIM-FAIL-002 | Transient 503 on replies: nothing lost | same |
 | TC-SLSIM-FAIL-003 | One channel's history refused in a full sync: its records stay | same |
