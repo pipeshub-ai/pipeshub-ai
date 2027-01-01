@@ -90,6 +90,14 @@ function allOrgTeamId(orgId: string): string {
   return `all_${orgId}`;
 }
 
+/** Whether the project's member list names the organization's team, whatever its visibility. */
+function namesAllOrgTeam(project: ProjectDto): boolean {
+  const id = allOrgTeamId(project.orgId);
+  return project.members.some(
+    (m) => m.principalType === 'team' && m.principalId === id,
+  );
+}
+
 /** Hidden-collection grants. The project owner is skipped — they stay KB OWNER. */
 function memberGrantBuckets(project: ProjectDto): {
   editorUserIds: string[];
@@ -113,8 +121,9 @@ function memberGrantBuckets(project: ProjectDto): {
     const bucket = member.role === 'editor' ? editorUserIds : viewerUserIds;
     bucket.push(member.principalId);
   }
-  // Everybody in the organization reads a project open to it; its members' own rows say who may change it.
-  if (project.visibility === 'org') {
+  // Everybody in the organization only reads the files, also when that team is a member who may edit: the connector
+  // service stores no more for it, so asking for more would never be done. Other rows say who may change them.
+  if (project.visibility === 'org' || namesAllOrgTeam(project)) {
     teams.set(allOrgTeamId(project.orgId), 'READER');
   }
   return { editorUserIds, viewerUserIds, teams };
@@ -446,7 +455,8 @@ export class ProjectKnowledgeBaseService {
    * Brings access to the collection to what the *stored* project says: the
    * project owner as KB `OWNER`, editor/viewer users as `WRITER`/`READER`,
    * every team member as a team PERMISSION with the same levels, and the
-   * synthetic `all_{orgId}` team as `READER` when `visibility` is `'org'`. A
+   * synthetic `all_{orgId}` team as `READER` when `visibility` is `'org'` or
+   * that team is a member, with either role. A
    * team grant that names no level reads as `READER`; one the project says may
    * only view is written as such, so that nothing raises it later. Every other
    * grant is taken away. Call it after the project is stored: both are read
@@ -457,8 +467,8 @@ export class ProjectKnowledgeBaseService {
    *
    * `gives` limits what is added, so that access somebody else is just taking
    * away is not given again by a call that has nothing to do with it: the
-   * organization's only when its sharing is saved, and nothing at all in the
-   * background or after a removal. Only what this call took away itself is
+   * organization's only when its sharing is saved or its team is itself a
+   * member, and nothing at all in the background or after a removal. Only what this call took away itself is
    * given back when the project, read again, gives it: the save that gave it
    * meanwhile found it there and sent nothing. A team listed as reading that
    * the project says may edit is raised by every call: a lowering that arrived
@@ -593,7 +603,9 @@ export class ProjectKnowledgeBaseService {
                     given.get(id) !== level))
               : gives === 'all' ||
                 reduced.has(id) ||
-                (gives === 'members' && id !== allOrgTeamId(stored.orgId))),
+                (gives === 'members' &&
+                  (id !== allOrgTeamId(stored.orgId) ||
+                    namesAllOrgTeam(stored)))),
         );
         if (
           [
