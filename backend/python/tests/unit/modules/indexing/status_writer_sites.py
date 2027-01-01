@@ -151,6 +151,7 @@ TX_OWNERS: dict[tuple[str, str], tuple[str, str]] = {
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._reset_indexing_status_to_queued"): (RUN, "dead: no caller"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.drop_indexed_copies"): (RUN, "the per-user sync: the error fails the run, and the next run enters per-user mode again (its marker moves last)"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.on_pushed_record"): (RUN, "the push request: the error propagates to the API caller, which sends it again"),
+    ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.settle_commenters_partial"): (RUN, "commenter_backfill.py CommenterBackfill.run: the error ends the pass before its cursor passes the page, and the next sync's pass settles that page again"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.on_record_metadata_update"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor._move_records"): (RETRY, "itself"),
     ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.restore_trashed_records"): (RETRY, "itself"),

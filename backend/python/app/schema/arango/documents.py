@@ -756,6 +756,10 @@ record_schema = {
             # per-record cap, shown without a name, or not written); false once its commenters were written whole
             # (data_processor/commenters.py). Never written as null.
             "commentersPartial": {"type": "boolean"},
+            # True while a chat record may have a human writer of this org with no AUTHORED_BY edge (past the per-record
+            # limits, shown without an id or email, a person that could not be written, an edge the store refused);
+            # false once every such writer was linked (data_processor/partial_marks.py). Never written as null.
+            "authorsPartial": {"type": "boolean"},
         },
         "required": [
             "recordName",
@@ -774,7 +778,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 28
+RECORD_SCHEMA_GENERATION = 29
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 

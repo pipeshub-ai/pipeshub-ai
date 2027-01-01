@@ -40,18 +40,18 @@ C = CollectionNames
 SLACK = Connectors.SLACK_WORKSPACE
 
 
-@pytest.fixture(params=["neo4j", "arango", "postgres"])
-async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str, str, dict]]:
+@contextlib.asynccontextmanager
+async def store_on(backend: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str, str, dict]]:
     async with contextlib.AsyncExitStack() as cleanup:
         run = f"cc-{uuid.uuid4().hex[:10]}"
         org = f"org-{run}"
-        if request.param == "postgres":
+        if backend == "postgres":
             graph, _db, org = await cleanup.enter_async_context(connect_postgres(logger))
         else:
             try:
-                graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j" else connect_arango(logger, "chat_channel_it"))
+                graph = await (connect_neo4j(logger, monkeypatch) if backend == "neo4j" else connect_arango(logger, "chat_channel_it"))
             except Exception as exc:  # reported as a skip or a failure by backend_unavailable
-                backend_unavailable(request.param, exc)
+                backend_unavailable(backend, exc)
             if (disconnect := getattr(graph, "disconnect", None)) is not None:
                 cleanup.push_async_callback(disconnect)
         made: dict[str, set[str]] = {}
@@ -61,6 +61,12 @@ async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
                 await graph.delete_nodes_and_edges(sorted(ids), collection)
         cleanup.push_async_callback(remove)
         yield graph, org, run, made
+
+
+@pytest.fixture(params=["neo4j", "arango", "postgres"])
+async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str, str, dict]]:
+    async with store_on(request.param, monkeypatch) as made:
+        yield made
 
 
 def _channel(org: str, run: str, name: str, **fields: Any) -> RecordGroup:  # noqa: ANN401
