@@ -11,8 +11,11 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.core.org_context import OrgContext, bind
 from app.modules.retrieval.entity_permissions import AdmittedIds
 from app.modules.retrieval.record_query.pushdown import Pushdown
+from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.integration.graph_db.test_chat_channel_fields_real_backends import (
     _message,
     store_on,
@@ -119,8 +122,20 @@ async def test_an_attached_file_whose_deleted_flag_is_no_boolean_is_live(store: 
     await graph.batch_upsert_records([older, file])
     made[CollectionNames.RECORDS.value] = {older.id, file.id}
     await graph.create_record_relation(older.id, file.id, RecordRelations.ATTACHMENT.value)
-    # Live under the shared record visibility rule on every store: only a stored true is deleted.
-    await graph.update_node(file.id, CollectionNames.RECORDS.value, {"isDeleted": "false"})
+    # Live under the shared record visibility rule: only a stored true is deleted. The provider's writes validate the
+    # records schema (a boolean), so the value goes in raw, as an older or outside writer left it.
+    if isinstance(graph, Neo4jProvider):
+        await graph.client.execute_query("MATCH (r:Record {id: $id}) SET r.isDeleted = 'false'", parameters={"id": file.id})
+    elif isinstance(graph, ArangoHTTPProvider):
+        # ArangoDB's collection schema refuses such a value on every write, so no record can hold one there.
+        with pytest.raises(Exception, match="schema"):
+            await graph.update_node(file.id, CollectionNames.RECORDS.value, {"isDeleted": "false"})
+        return
+    else:
+        with bind(OrgContext(org, None, "job", "job:test", "t")):
+            await graph._db.run(lambda tx: tx.execute(
+                "UPDATE graph.nodes SET doc = jsonb_set(doc, '{isDeleted}', '\"false\"'::jsonb) WHERE org_id = $1 AND coll = 'records' AND id = $2",
+                org, file.id), write=True)
 
     rows = {r["_key"]: r for r in await graph.get_record_query_rows(
         org, admitted=AdmittedIds.for_system_job(org, [older.id]), pushdown=Pushdown())}
