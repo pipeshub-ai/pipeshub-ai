@@ -314,9 +314,9 @@ async def test_github_label_and_record_type_filter_with_text(org: Org, monkeypat
     await org.full_sync(connector)
     docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "TICKET"]
     by_ext = _by_external(docs)
-    # The connector keys an issue by its id or its number; either way, one record per served issue.
+    # The connector keys an issue as <repository id>/issues/<number>.
     number_of = {str(i["number"]): e for e, i in issues.items()}
-    ids = {number_of.get(k, k): v for k, v in by_ext.items()}
+    ids = {number_of.get(k.rsplit("/", 1)[-1], k): v for k, v in by_ext.items()}
     assert set(ids) == set(issues), (sorted(by_ext), sorted(issues))
     await org.index(connector, kinds={"TICKET"})
     apps = [connector.connector_id]
