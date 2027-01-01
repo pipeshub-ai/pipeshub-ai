@@ -32,6 +32,7 @@ from app.connectors.core.sync.sync_runner import (
     _begin_full_sync_run,
     _unlink_what_full_sync_missed,
 )
+from app.connectors.sources.web import address_guard
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     get_entity_access_context,
@@ -246,6 +247,11 @@ class Router:
                 raise router._refuse(host)
             return original_send(adapter, request, *a, **k)
 
+        # A routed download reaches the simulator on this machine's address, which the streaming guard refuses as
+        # this server. The simulator stands in for a public host, so its address is opened the way an operator
+        # opens an internal host (WEB_CONNECTOR_ALLOWED_HOSTS), and for nothing else.
+        opened = address_guard._allowed_hosts() | {router.host}
+        self.monkeypatch.setattr(address_guard, "_allowed_hosts", lambda: opened)
         self.monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async)
         self.monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_sync)
         self.monkeypatch.setattr(aiohttp.ClientSession, "_request", aiohttp_request)
@@ -398,11 +404,14 @@ class Org:
         for doc in await self.records(connector.connector_id):
             if kinds is not None and doc.get("recordType") not in kinds:
                 continue
-            if doc.get("isFile") is False or doc["externalRecordId"] in skip:  # a folder has no content to read
+            if doc["externalRecordId"] in skip:
                 continue
             # Read as the stream route reads it (get_record_or_503): the typed record, with its type's own fields.
             record = await self.p.get_record_by_id(doc["id"], raise_on_error=True)
             assert record is not None, doc["externalRecordId"]
+            # A folder has no content to read. isFile is stored with the file's own fields, not on the record itself.
+            if getattr(record, "is_file", True) is False:
+                continue
             async def read(record: Any = record) -> list[Any]:  # noqa: ANN401
                 with streaming_for_indexing():
                     response = await connector.stream_record(record)
