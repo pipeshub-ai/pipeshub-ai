@@ -291,6 +291,17 @@ class TestIssuesAreMoreThanTheTypeIssue:
         assert lines[:2] == ["Total: 3 matching records you can open (exact)",
                              policy.ISSUES_LEFT_OUT.format(n=1, counts="1 BUG")]
 
+    @pytest.mark.parametrize(("done", "n", "said"), [(1, 1, "1 BUG; 2 could not be judged"), (0, 0, "2 could not be judged")])
+    async def test_tickets_of_other_types_that_nobody_can_judge_are_said(self, ask: Asker, done: int, n: int, said: str) -> None:
+        g = Graph()
+        g.add(Node("issue", "done", item_type="ISSUE", state="done"))
+        for i in range(done):
+            g.add(Node(f"bug-{i}", "done", item_type="BUG", state="done"))
+        for i in range(2):
+            g.add(Node(f"unknown-{i}", "in no known state", item_type="BUG", state=None))
+        lines = (await ask(g, field("item_type", "ISSUE"), field("state_category", "done"))).splitlines()
+        assert lines[:2] == ["Total: 1 matching records you can open (exact)", policy.ISSUES_LEFT_OUT.format(n=n, counts=said)]
+
     async def test_asking_as_the_line_says_counts_the_tickets_and_nothing_else(self, ask: Asker) -> None:
         assert "ask for record_type TICKET without item_type" in policy.ISSUES_LEFT_OUT
         text = await ask(self.tracker(), field("record_type", "TICKET"))
@@ -500,7 +511,7 @@ class TestARoleStillBeingChecked:
         assert (await ask(g, self.NOBODY)).startswith("Total: 1 matching records you can open (exact)")
 
     @pytest.mark.parametrize(("known", "n", "said"), [
-        (("tracker",), 1, f"1 BUG; {policy.ROLES_STILL_CHECKED}"), (("tracker", "other"), 2, "2 BUG"),
+        (("tracker",), 1, f"1 BUG; 1 could not be judged; {policy.ROLES_STILL_CHECKED}"), (("tracker", "other"), 2, "2 BUG"),
     ])
     async def test_the_tickets_left_out_say_that_a_source_is_still_checked_beside_an_exact_total(
         self, ask: Asker, known: tuple[str, ...], n: int, said: str,

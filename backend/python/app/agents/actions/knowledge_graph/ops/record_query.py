@@ -1032,14 +1032,16 @@ async def _issues_left_out(
     tickets = FieldCondition.model_validate({"field": "record_type", "in": [RecordType.TICKET.value]})
     found = await _count_with(state, context, query, result, instead_of=asked, by="item_type", top=_KINDS_NAMED,
                               conditions=[tickets, Not.model_validate({"not": asked})], **run)
-    if found is None or found.approximate or not found.total:
+    if found is None or found.approximate or not (found.total or found.unjudged):
         return "", frozenset()
     counts = [f"{g.count} {g.key}" for g in found.groups]
     if rest := found.total - sum(g.count for g in found.groups):
         counts.append(f"{rest} of {'another or ' if counts else ''}no type")
     # Why this count is not exact, as the total says it of its own: one can be exact beside the other.
-    return (ISSUES_LEFT_OUT.format(n=found.total, counts="; ".join([", ".join(counts), *found.not_exact])),
-            None if found.told_ids is None else found.matched_ids)
+    undecided = [f"{found.unjudged} could not be judged"] if found.unjudged else []
+    said = "; ".join([*([", ".join(counts)] if counts else []), *undecided, *found.not_exact])
+    ids = found.told_ids if found.told_ids is None or undecided else found.matched_ids
+    return ISSUES_LEFT_OUT.format(n=found.total, counts=said), ids
 
 
 def _names_by_id(conditions: list[Any]) -> bool:
