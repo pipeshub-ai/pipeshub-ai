@@ -421,6 +421,34 @@ def test_a_mail_whose_draft_flag_is_not_stored_or_that_is_gmails_has_no_content_
     assert _verdict({"field": "content_state", "in": ["draft"]}, gmail) is None
 
 
+@pytest.mark.parametrize("row", [
+    _without("u", "isDraft"),
+    _row("g", {**FULL_MAIL, "isDraft": True}, connector=Connectors.GOOGLE_MAIL.value),
+    _row("n", None),
+], ids=["no-draft-flag", "gmail", "no-mail-part"])
+def test_a_mail_whose_state_is_not_known_is_unknown_for_missing_either_way(row: dict[str, Any]) -> None:
+    # Every mail is a draft or not at its source: no flag read is not "no state".
+    assert _verdict({"field": "content_state", "missing": True}, row) is None
+    assert _verdict({"field": "content_state", "missing": False}, row) is None
+
+
+def test_a_mail_whose_state_is_known_carries_it_and_a_record_that_is_no_mail_lacks_it_as_a_fact() -> None:
+    for row in (_mail("s"), _mail("d", isDraft=True)):
+        assert _verdict({"field": "content_state", "missing": True}, row) is False
+        assert _verdict({"field": "content_state", "missing": False}, row) is True
+    page = _row("p", None, connector=Connectors.CONFLUENCE.value, record_type="CONFLUENCE_PAGE")
+    assert _verdict({"field": "content_state", "missing": True}, page) is True
+
+
+def test_grouping_by_content_state_puts_a_mail_not_read_with_the_unknown() -> None:
+    rows = [_mail("s"), _mail("d", isDraft=True), _without("u", "isDraft"),
+            _row("p", None, connector=Connectors.CONFLUENCE.value, record_type="CONFLUENCE_PAGE")]
+    result = engine._result(q(group_by={"field": "content_state"}), rows, approximate=False, app_names={})
+    assert sorted((g.key, g.count) for g in result.groups) == [("current", 1), ("draft", 1)]
+    assert sorted((g.label, g.count) for g in result.unassigned) == [
+        ("(no content_state)", 1), ("unknown (content_state not read)", 1)]
+
+
 def test_a_state_the_record_stores_wins_over_the_draft_flag() -> None:
     row = _mail("a", isDraft=True) | {"contentState": "archived"}
     assert field_value(row, "content_state") == "archived"

@@ -473,13 +473,17 @@ def _may_be_unknown(spec: RecordField) -> bool:
 def _value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: ANN401 - the field's value, already read
     """Whether ``row`` holds no value for the field ``name`` that is known to be none, as ``missing`` and a grouping
     by the field both judge it: a field that can be not known (``missing_is_unknown``, ``unknown_values``, a mail field)
-    whose value is not known, or a pull request that may hold one and has not written it (``_pull_request_may_hold``).
-    A ticket without its node still has none: its fields have no such marker."""
+    whose value is not known, a mail's content state with no draft flag read, or a pull request that may hold one and has
+    not written it (``_pull_request_may_hold``). A ticket without its node still has none: its fields have no such
+    marker."""
     if value is None:
         value = field_value(row, name)
     if value is not None:
         # No recipient stored is not "none" where the stored lists may lack one.
         return (value == [] and name in MAIL_CUT_LISTS and _of_types(FIELDS[name], row) and _cut(row))
+    if name == CONTENT_STATE and stored_value(row, FIELDS["record_type"]) in MAIL_TYPES:
+        # Every mail is a draft or not at its source; with no draft flag read (``_mail_content_state``) it is not known.
+        return True
     spec = field_spec(name)
     if _may_be_unknown(spec) and _of_types(spec, row) and _not_written(spec, row):
         return True
