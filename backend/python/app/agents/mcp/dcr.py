@@ -48,6 +48,7 @@ from app.agents.mcp.url_guard import (
     check_mcp_url,
 )
 from app.agents.mcp.www_authenticate import bearer_challenge, challenge_scopes
+from app.utils.http_client_events import expected_statuses
 from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_server_url
 
 logger = logging.getLogger(__name__)
@@ -192,6 +193,8 @@ _PROBE_BODY = {
     "jsonrpc": "2.0", "id": 0, "method": "initialize",
     "params": {"protocolVersion": _PROBE_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "PipesHub", "version": "0"}},
 }
+# The answer the probe is sent to get: without credentials, a server that wants a sign-in refuses it.
+_CHALLENGED = frozenset({401})
 
 
 def _without_userinfo(url: str) -> Optional[str]:
@@ -214,12 +217,13 @@ async def _challenge_hints(
         return None, []
     try:
         await assert_discovery_target_allowed(url, allow_private=policy.private_ok(url))
+        expected = expected_statuses(_CHALLENGED)
         if sse:
-            request = client.build_request("GET", url, headers={"Accept": "text/event-stream"})
+            request = client.build_request("GET", url, headers={"Accept": "text/event-stream"}, extensions=expected)
         else:
             request = client.build_request("POST", url, json=_PROBE_BODY, headers={
                 "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": _PROBE_PROTOCOL_VERSION,
-            })
+            }, extensions=expected)
         response = await client.send(request, stream=True)
         try:
             status, values = response.status_code, response.headers.get_list("www-authenticate")

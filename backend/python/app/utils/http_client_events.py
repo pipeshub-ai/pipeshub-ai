@@ -14,7 +14,9 @@ request sent with ``requests`` is timed with ``request(...)`` where it is made.
 
 A caller for which a refusal is a normal answer (a cache lookup answered 404) passes
 ``trace_request_ctx=expected_statuses(...)`` to that one request: it is then announced as
-``expected``, so a listener does not count it as a failure.
+``expected``, so a listener does not count it as a failure. A request built with ``httpx``
+carries the same value as its ``extensions=expected_statuses(...)``, for whoever observes
+httpx where it sends.
 """
 
 from __future__ import annotations
@@ -25,7 +27,6 @@ from typing import TYPE_CHECKING, Any
 from app import platform_events
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
     from types import SimpleNamespace
 
 COMPLETED = "http.client.request.completed"
@@ -73,13 +74,16 @@ def completed(
     )
 
 
-def expected_statuses(statuses: frozenset[int]) -> Mapping[str, Any]:
+def expected_statuses(statuses: frozenset[int]) -> dict[str, Any]:
     """The ``trace_request_ctx`` of one aiohttp request whose caller handles ``statuses`` as normal answers. Only for a
-    session opened with ``aiohttp_tracing``; any other session ignores it."""
+    session opened with ``aiohttp_tracing``; any other session ignores it. Also the ``extensions`` of one httpx request:
+    httpx keeps them on the request and sends nothing of them."""
     return {_EXPECTED_STATUSES: statuses}
 
 
-def _is_expected(status: int, request_context: object) -> bool:
+def is_expected(status: int | None, request_context: object) -> bool:
+    """Whether ``request_context`` (an aiohttp request's ``trace_request_ctx``, an httpx request's ``extensions``) names
+    ``status`` as a normal answer."""
     return isinstance(request_context, dict) and status in request_context.get(_EXPECTED_STATUSES, ())
 
 
@@ -119,7 +123,7 @@ def aiohttp_tracing(upstream: str) -> dict[str, Any]:
         status = params.response.status
         completed(
             upstream, context.method, context.started, status, library="aiohttp",
-            expected=_is_expected(status, context.trace_request_ctx),
+            expected=is_expected(status, context.trace_request_ctx),
         )
 
     async def failed(_session: object, context: SimpleNamespace, _params: aiohttp.TraceRequestExceptionParams) -> None:

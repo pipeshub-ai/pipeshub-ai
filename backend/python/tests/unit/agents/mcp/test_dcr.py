@@ -26,6 +26,7 @@ from app.agents.mcp.errors import MCPUrlBlockedError
 from app.agents.mcp.models import DiscoveredOAuthMetadata
 from app.agents.mcp.url_guard import MCPUrlPolicy, PerOriginGuardedTransport
 from app.agents.mcp.www_authenticate import bearer_challenge, challenge_scopes
+from app.utils.http_client_events import is_expected
 
 PUBLIC_ONLY = MCPUrlPolicy(allow_private=False)
 
@@ -1045,6 +1046,8 @@ class TestTheChallengeLeadsDiscovery:
         assert (method, url) == ("POST", "https://mcp.example/mcp"), "no userinfo on the probe"
         assert "authorization" not in {k.lower() for k in headers}
         assert headers["MCP-Protocol-Version"] and "text/event-stream" in headers["Accept"]
+        extensions = inner.build_request.call_args.kwargs["extensions"]
+        assert is_expected(401, extensions) and not is_expected(403, extensions), "only the challenge is a normal answer"
         inner.send.assert_awaited_once()
         assert inner.send.call_args.kwargs == {"stream": True}
 
@@ -1109,3 +1112,4 @@ class TestTheChallengeLeadsDiscovery:
         method, url = inner.build_request.call_args.args[:2]
         assert (method, url) == ("GET", "https://mcp.example/sse")
         assert inner.build_request.call_args.kwargs["headers"] == {"Accept": "text/event-stream"}
+        assert is_expected(401, inner.build_request.call_args.kwargs["extensions"])
