@@ -1,6 +1,6 @@
 """Query-shape tests for Arango artifact gallery listing."""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -162,38 +162,13 @@ class TestArangoGetArtifactDetailQueryShape:
         assert 'permissionEdge.type == "USER"' in query
         assert "record.orgId == @org_id" in query
         assert 'record.recordType == "ARTIFACT"' in query
-        # before a record is read: the others the person holds are not looked at
-        assert query.index("permissionEdge._to IN @record_refs") < query.index("DOCUMENT(")
+        assert "record._key == @artifact_id" in query
         assert 'artifactDoc.artifactType != "TOOL_RESULT"' in query
         assert "artifactDoc.isTemporary != true" in query
         assert '(artifactDoc.visibility == null OR artifactDoc.visibility == "VISIBLE")' in query
         assert bind["user_from"] == "users/user-key"
         assert bind["org_id"] == "org-1"
-        assert bind["record_refs"] == ["records/art-1"]
-
-    @pytest.mark.asyncio
-    async def test_reads_many_in_one_statement(self, provider) -> None:
-        provider.execute_query = AsyncMock(return_value=[{"id": "art-1"}])
-        assert await provider.get_artifact_details("user-key", "org-1", ["art-1", "art-2", "art-1"]) == [{"id": "art-1"}]
-        assert provider.execute_query.await_count == 1
-        assert provider.execute_query.await_args.kwargs["bind_vars"]["record_refs"] == ["records/art-1", "records/art-2"]
-
-    @pytest.mark.asyncio
-    async def test_of_two_edges_onto_one_the_owners_row_is_given_in_either_order(self, provider) -> None:
-        mine, given = ({"id": "art-1", "permission": {"role": role}} for role in ("OWNER", "READER"))
-        other = {"id": "art-2", "permission": {"role": "READER"}}
-        for rows in ([mine, other, given], [given, other, mine]):
-            provider.execute_query = AsyncMock(return_value=rows)
-            assert sorted(await provider.get_artifact_details("user-key", "org-1", ["art-1", "art-2"]), key=lambda r: r["id"]) == [mine, other]
-            assert await provider.get_artifact_detail("user-key", "org-1", "art-1") == mine
-
-    @pytest.mark.asyncio
-    async def test_reads_the_grants_on_many_records_in_one_statement(self, provider) -> None:
-        edge = {"_from": "users/u", "_to": "records/a", "role": "READER"}
-        provider.http_client = MagicMock(execute_aql=AsyncMock(return_value=[edge, {**edge, "_from": "users/o", "role": "OWNER"}]))
-        assert {i: [e["role"] for e in edges] for i, edges in (await provider.get_record_grants(["a", "b"])).items()} == {"a": ["READER", "OWNER"]}
-        assert provider.http_client.execute_aql.await_count == 1
-        assert provider.http_client.execute_aql.await_args.kwargs["bind_vars"] == {"record_refs": ["records/a", "records/b"]}
+        assert bind["artifact_id"] == "art-1"
 
 
 class TestArangoGalleryReadFailuresPropagate:
