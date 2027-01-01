@@ -236,7 +236,9 @@ class ContentSearch:
             # A page listing or a title search whose context names the archived status holds archived pages too.
             titles = set(re.findall(r'"([^"]*)"', cql.split("title IN", 1)[1])) if "title IN" in cql else None
             if titles is not None or cql.startswith("type=page"):
-                held = [a for a in self.archived.values() if titles is None or a.get("title") in titles]
+                wanted = set(_ids_in(by_id)) if by_id else None
+                held = [a for a in self.archived.values()
+                        if (titles is None or a.get("title") in titles) and (wanted is None or a["id"] in wanted)]
                 answer = {**answer, "results": [*answer["results"], *held]}
         return json_response(answer)
 
@@ -4249,6 +4251,14 @@ class TestContentSearchFake:
         })
         assert json.loads(fake(request).content)["results"] == []
 
+    def test_a_listing_by_id_holds_only_the_archived_pages_it_names(self) -> None:
+        fake = ContentSearch()
+        fake.archived = {"11": v1_page("11")}
+        request = httpx.Request("GET", f"{SITE}{V1}/content/search", params={
+            "cql": "type=page AND id in (12)", "cqlcontext": json.dumps({"contentStatuses": ["current", "archived"]}),
+        })
+        assert json.loads(fake(request).content)["results"] == []
+
 
 def with_read_restriction(page: dict[str, Any], *account_ids: str) -> dict[str, Any]:
     users = [{"accountId": a} for a in account_ids]
@@ -4305,3 +4315,26 @@ class TestArchivedPagesOnTheIncrementalPermissionPaths:
 
         assert db.records["11"].access_rule == AccessRule.STRICT
         assert all(p.email != "ana@acme.com" for p in db.record_permissions.get("11", []))
+
+    async def test_an_archived_placeholder_gets_its_restriction_without_the_audit_log(
+        self, api, db, checkpoints, search
+    ) -> None:
+        db.add_user("acc-ana", "ana@acme.com")
+        db.records["11"] = WebpageRecord(
+            org_id="org-1", record_name="Page 11", record_type=RecordType.CONFLUENCE_PAGE, external_record_id="11",
+            external_record_group_id="77", connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR_ID,
+            origin=OriginTypes.CONNECTOR, version=0, is_placeholder=True,
+        )
+        search.folders, search.blogposts = [], []
+        search.by_cursor = {None: search_page([])}
+        search.archived = {"11": with_read_restriction(v1_page("11"), "acc-ana")}
+        api.on("GET", f"{V1}/content/11/restriction", read_restricted_to("acc-ana"))
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._open_audit_window()
+        api.on("GET", f"{V1}/audit", json_response({"message": "Forbidden"}, status=403))
+
+        await connector._sync_permission_changes_from_audit_log([ENG])
+
+        assert db.records["11"].is_placeholder is True
+        assert db.records["11"].access_rule == AccessRule.RESTRICTED
+        assert [p.email for p in db.record_permissions["11"]] == ["ana@acme.com"]
