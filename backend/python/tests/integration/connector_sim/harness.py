@@ -32,6 +32,7 @@ from app.connectors.core.sync.sync_runner import (
     _begin_full_sync_run,
     _unlink_what_full_sync_missed,
 )
+from app.connectors.sources.web import address_guard
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     get_entity_access_context,
@@ -246,6 +247,11 @@ class Router:
                 raise router._refuse(host)
             return original_send(adapter, request, *a, **k)
 
+        # A routed download reaches the simulator on this machine's address, which the streaming guard refuses as
+        # this server. The simulator stands in for a public host, so its address is opened the way an operator
+        # opens an internal host (WEB_CONNECTOR_ALLOWED_HOSTS), and for nothing else.
+        opened = address_guard._allowed_hosts() | {router.host}
+        self.monkeypatch.setattr(address_guard, "_allowed_hosts", lambda: opened)
         self.monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async)
         self.monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_sync)
         self.monkeypatch.setattr(aiohttp.ClientSession, "_request", aiohttp_request)
