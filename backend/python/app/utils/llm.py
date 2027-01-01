@@ -168,6 +168,7 @@ async def load_ai_models(config_service: ConfigurationService, *, raise_on_error
 
 
 # A model that is set up but cannot be built. Left as it is, that error reads as the file's fault, and the record fails for good.
+# Raised with ``sent`` left True, so each try is counted: a wrong setting does not mend itself, and the wait has to end.
 MODEL_NOT_STARTED = "The AI model for indexing could not be started"
 AI_SETTINGS_UNREADABLE = (
     "The workspace's AI settings could not be read just now, so nothing was sent to the AI model. "

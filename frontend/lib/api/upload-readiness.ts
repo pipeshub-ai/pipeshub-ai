@@ -37,6 +37,7 @@ async function missingForUpload(kind: UploadKind): Promise<SetupKind[] | null> {
     const params = kind === 'pictures' ? { kind: 'files', name: 'file.png' } : { kind };
     // After a sign-out the client never settles this request, and whoever waits for it would wait for good.
     await failOnSessionEnd(apiClient.get('/api/v1/knowledgebase/upload-readiness', { params, suppressErrorToast: true }));
+    if (!sameSession()) return [];
     readyAt.set(kind, Date.now());
     return null;
   } catch (error) {

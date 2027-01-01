@@ -51,6 +51,19 @@ describe('checkUploadReady', () => {
     expect(uploadKnownReady('files')).toBe(false);
   });
 
+  it('never keeps an answer of the last session, however close to its end it arrives', async () => {
+    for (let ticks = 0; ticks < 8; ticks++) {
+      let answer: (value: unknown) => void = () => {};
+      get.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      const asked = checkUploadReady('files');
+      answer({});
+      for (let i = 0; i < ticks; i++) await Promise.resolve();
+      clearSessionCache();
+      await asked;
+      expect(uploadKnownReady('files'), `${ticks} ticks`).toBe(false);
+    }
+  });
+
   it('takes out only the pictures, and asks nothing when there are none', async () => {
     const entry = (name: string) => ({ file: new File(['x'], name) });
     const [sheet, photo] = [entry('costs.xlsx'), entry('My Photo.JPG')];
