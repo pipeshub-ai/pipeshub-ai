@@ -3545,6 +3545,63 @@ async def test_a_reader_of_a_recipients_copy_never_reaches_the_senders_bcc(seede
     assert _names(g, answers[4]) == ["m-received"]
 
 
+# What the Outlook connectors read of a mail, set on the record as they set it; the store gets it through the record's
+# own write, as a sync writes it.
+_OUTLOOK_READ: dict[str, Any] = {
+    "from_address": _ANN_MAIL, "from_domain": "acme.com", "to_addresses": [_BOB_MAIL], "cc_addresses": [],
+    "recipient_domains": ["partner.example"], "has_attachments": True, "is_draft": False, "received_at_timestamp": 1,
+    "mailbox_id": "mbx-1", "recipients_partial": False,
+}
+_OUTLOOK_ASKED = [
+    ("sender_address", "Ann <ANN@acme.com>", "zed@else.example"), ("sender_domain", "ACME.com", "else.example"),
+    ("recipient_address", _BOB_MAIL, "zed@else.example"), ("recipient_domain", "partner.example", "else.example"),
+    ("has_attachment", "true", "false"), ("thread", "mbx-1:T1", "mbx-1:T2"),
+]
+
+
+@every_start
+async def test_an_outlook_mail_answers_each_mail_field_from_its_own_write_and_an_older_one_is_unknown_on_every_backend(
+        seeded: Graph) -> None:
+    g = seeded
+
+    def mail(name: str, connector: Connectors, read: dict[str, Any]) -> MailRecord:
+        return MailRecord(id=g.rid(name), org_id=g.org, external_record_id=g.rid(name), record_name=name,
+                          origin=OriginTypes.CONNECTOR, connector_name=connector, connector_id=g.app(JIRA), version=1,
+                          source_created_at=1, source_updated_at=1, extraction_status=ProgressStatus.COMPLETED.value,
+                          indexing_status=ProgressStatus.COMPLETED.value, record_group_id=g.gid("jira"),
+                          record_type=RecordType.MAIL, subject="Offer", thread_id="T1", **read)
+
+    # o-old is the same mail as an earlier build stored it: no shared field. Gmail reads them but is no writer. The
+    # personal connector reads no mailbox id, so its mail has no thread key.
+    personal = {**_OUTLOOK_READ, "mailbox_id": None}
+    names = {"o-new": (Connectors.OUTLOOK, _OUTLOOK_READ), "o-personal": (Connectors.OUTLOOK_INDIVIDUAL, personal),
+             "o-old": (Connectors.OUTLOOK, {}), "o-gmail": (Connectors.GOOGLE_MAIL, _OUTLOOK_READ)}
+    await _add_to_jira(g, [mail(n, c, r) for n, (c, r) in names.items()], set(names))
+
+    rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(
+        g.org, [g.rid(n) for n in names]), pushdown=Pushdown())
+    stored = {r["_key"].removeprefix(f"{g.org}-"): {k for k, v in r["mail"].items() if v not in (None, "")} for r in rows}
+    written = {"fromAddress", "fromDomain", "toAddresses", "ccAddresses", "recipientDomains", "hasAttachments", "isDraft",
+               "mailboxId", "recipientsPartial"}
+    assert written <= stored["o-new"] and written - {"mailboxId"} == stored["o-personal"] & written
+    assert not written & stored["o-old"] and not written & stored["o-gmail"]
+
+    for name, asked, missed in _OUTLOOK_ASKED:
+        hits = ["o-new"] if name == "thread" else ["o-new", "o-personal"]
+        unknown = {name: 4 - len(hits)}
+        told = await _told(g, {"field": name, "in": [asked]})
+        assert (told.total, _names(g, told), told.unknown) == (len(hits), hits, unknown), name
+        told = await _told(g, {"field": name, "in": [missed]})
+        assert (told.total, told.unknown) == (0, unknown), name
+        told = await _told(g, {"field": name, "missing": True})
+        assert (told.total, told.unknown) == (0, unknown), name
+    mails = {"field": "record_type", "in": ["MAIL"]}
+    told = await _told(g, mails, {"field": "content_state", "in": ["current"]})
+    assert _names(g, told) == ["o-new", "o-personal"]
+    told = await _told(g, mails, {"field": "content_state", "in": ["draft"]})
+    assert told.total == 0
+
+
 # ------------------------------------------------- Linear "No priority" rewrite
 
 # Linear tickets as the connector stored them before "No priority" became no value: n0 holds UNKNOWN for priority 0,
