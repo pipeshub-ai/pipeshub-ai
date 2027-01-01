@@ -20,7 +20,7 @@ from app.modules.attributes.claims import Unreadable, unreadable
 from app.modules.attributes.definition import AttributeType, Cardinality
 from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessError
-from app.modules.retrieval.record_query import attribute_refs, engine
+from app.modules.retrieval.record_query import attribute_refs, engine, policy
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.utils.clock import use_clock
@@ -73,11 +73,20 @@ class PeopleProvider(FakeProvider):
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         super().__init__(rows)
         self.account_reads: list[dict[str, Any]] = []
+        self.person_reads: list[list[str]] = []
 
     async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
-        # As the stores read them: the nodes asked for and every node sharing an address with one.
+        # As the stores read them: the nodes asked for and every node sharing an address with one, at most ``limit``.
+        self.person_reads.append(sorted(ids))
         emails = {n["email"] for n in NODES if n["id"] in ids and n["email"]}
-        return [dict(n) for n in NODES if n["id"] in ids or (n["email"] and n["email"] in emails)]
+        return [dict(n) for n in NODES if n["id"] in ids or (n["email"] and n["email"] in emails)][:limit]
+
+    async def find_nodes_by_emails(self, org_id: str, emails: list[str], *, limit: int | None = None,
+                                   after: tuple[str, str] | None = None) -> list[dict[str, Any]]:
+        found = sorted(({"id": n["id"], "collection": n["collection"], "email": n["email"]} for n in NODES
+                        if n["email"] and n["email"] in emails), key=lambda n: (n["collection"], n["id"]))
+        found = [n for n in found if after is None or (n["collection"], n["id"]) > after]
+        return found[:limit] if limit else found
 
     async def get_connector_accounts(self, org_id: str, connector_id: str, *, node_ids: list[str] | None = None,
                                      source_ids: list[str] | None = None,
@@ -325,3 +334,50 @@ def test_in_and_group_by_bind_on_a_person_key_and_a_range_does_not() -> None:
         attr.bind(RecordQuery.model_validate({"where": [{"field": OWNERS, "from": 1}]}), DEFS)
     with pytest.raises(attr.AttributeQueryError, match="cannot be grouped"):
         attr.bind(RecordQuery.model_validate({"group_by": {"field": RELATED}}), DEFS)
+
+
+async def test_an_address_is_counted_as_the_person_whose_email_it_is(readable: set[str]) -> None:
+    """A condition matches Alice's address as Alice: a grouping and a summary count it as her too."""
+    readable.update(f"r{i:03d}" for i in range(1, 11))
+    rows = [*_accounts_world()[:3], _row(4, {OWNERS: ["e:alice@example.com"]}), *_accounts_world()[6:]]
+    result = await _run({"group_by": {"field": OWNERS}, "limit": 0}, PeopleProvider(rows))
+    assert {g.label: g.count for g in result.groups} == {"Alice Able (alice@example.com)": 4,
+                                                          "Bob Bell (not a member)": 4}
+    described = await _run({"describe": [OWNERS], "limit": 0}, PeopleProvider(rows))
+    assert ("Alice Able (alice@example.com)", 4) in described.attribute_summaries[OWNERS].values
+
+
+async def test_a_read_of_people_that_reaches_its_node_limit_is_read_again_in_halves(
+    readable: set[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    readable.update(f"r{i:03d}" for i in range(1, 11))
+    rows = [*_accounts_world(), _row(11, {OWNERS: ["u:acc-me", "u:acc-me-2"]})]
+    readable.add("r011")
+    monkeypatch.setattr(attribute_refs, "MAX_PERSON_NODES", 3)
+    provider = PeopleProvider(rows)
+    result = await _run({"describe": [OWNERS], "limit": 0}, provider)
+    # Asked together, Alice, Bob and the asker reach three nodes; read apart, each is whole.
+    assert sorted(result.attribute_summaries[OWNERS].values) == [
+        ("Alice Able (alice@example.com)", 6), ("Asker (me@example.com)", 1), ("Bob Bell (not a member)", 4)]
+    assert any(len(r) > 1 for r in provider.person_reads) and any(len(r) == 1 for r in provider.person_reads)
+
+
+async def test_one_person_past_the_node_limit_is_not_counted(
+    readable: set[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    readable.add("r011")
+    monkeypatch.setattr(attribute_refs, "MAX_PERSON_NODES", 2)
+    rows = [_row(11, {OWNERS: ["u:acc-me", "u:acc-me-2"]})]
+    with pytest.raises(engine.QueryNotRunnable):
+        await _run({"describe": [OWNERS], "limit": 0}, PeopleProvider(rows))
+
+
+async def test_more_values_than_are_read_into_people_make_the_count_not_exact(
+    readable: set[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    readable.update(f"r{i:03d}" for i in range(1, 11))
+    whole = await _run({"group_by": {"field": OWNERS}, "limit": 0}, PeopleProvider(_accounts_world()))
+    assert policy.PEOPLE_COUNTED_APART not in whole.not_exact
+    monkeypatch.setattr(attribute_refs, "MAX_IDENTITY_VALUES", 1)
+    result = await _run({"group_by": {"field": OWNERS}, "limit": 0}, PeopleProvider(_accounts_world()))
+    assert policy.PEOPLE_COUNTED_APART in result.not_exact

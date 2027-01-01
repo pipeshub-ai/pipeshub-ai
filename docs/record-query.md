@@ -118,8 +118,10 @@ miss, unless the connector lists the accounts it could not name
 (`UNRESOLVED_ACCOUNTS`, empty here); so is a bot's account, stored as given.
 The prune holds the resolved values, or only the key when every other value is
 unknown. A grouping or a summary counts who or what a value names, read before
-either is bounded (`identities`: every account and node of one person is one
-group, every unnamed value one more), so a person's rank never depends on how
+either is bounded (`identities`: every account, address and node of one person
+is one group, every unnamed value one more; a read of people that reaches its
+node limit is read again in halves; past `MAX_IDENTITY_VALUES` distinct values
+the count says it is not exact), so a person's rank never depends on how
 their records split across accounts. After the scan only the values an answer
 shows are named: a person by `labels_for`, a readable record by its title
 (`get_records_by_connector_external_ids`), anything else by one fixed label, each

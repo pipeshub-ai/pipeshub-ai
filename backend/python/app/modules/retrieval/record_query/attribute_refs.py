@@ -48,6 +48,7 @@ from app.modules.retrieval.person_identity import (
     MAX_PERSON_NODES,
     Person,
     Viewer,
+    group_people,
     labels_for,
     people_of,
 )
@@ -260,6 +261,7 @@ MAX_IDENTITY_VALUES = 5_000
 #: Ids per identity read: a batch of the accounts read, and of ``people_of``, which reads at most ``MAX_PERSON_NODES``.
 _ACCOUNT_BATCH = 1_000
 _PEOPLE_BATCH = 100
+_EMAIL_PAGE = 1_000
 #: The identity of every PERSON value no person the asker may see is known for, and of every REFERENCE value whose
 #: record they cannot open: one group, one summary value, a record counted once.
 UNNAMED_PERSON_KEY = "unnamed person"
@@ -282,29 +284,69 @@ def identity_keys(query: RecordQuery, binding: attr.AttributeBinding | None) -> 
 async def identities(
     graph: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, binding: attr.AttributeBinding | None,
     rows: Sequence[Row],
-) -> dict[str, dict[str, str]]:
+) -> Identities:
     """For each key ``identity_keys`` names, each stored value ``rows`` hold mapped to who or what it names, before any
-    grouping or summary is bounded: a person's key (``Person.ids[0]``, every account and node of theirs alike), a
-    readable record's id, or the key of the unnamed ones. So two accounts of one person are one group however their
-    counts rank. Reads are batched by value, never per row.
+    grouping or summary is bounded: a person's key (``Person.ids[0]``, every account, address and node of theirs
+    alike), a readable record's id, or the key of the unnamed ones. So two accounts of one person are one group however
+    their counts rank. Reads are batched by value, never per row. Past ``MAX_IDENTITY_VALUES`` a value is its own
+    identity and the key is ``cut``: its counts may split a person.
 
     Raises:
         EntityAccessError: a read failed.
+        TooManyPeople: one person holds too many nodes to be read whole.
     """
     out: dict[str, dict[str, str]] = {}
+    cut: set[str] = set()
     for key, d in identity_keys(query, binding).items():
         stored = sorted({v for r in rows for v in _values_of(attr.value_of(r, key))})
         kept, beyond = stored[:MAX_IDENTITY_VALUES], stored[MAX_IDENTITY_VALUES:]
         try:
             found = (await _person_identities(graph, context, d, kept) if d.type is AttributeType.PERSON
                      else await _record_identities(graph, context, d, kept))
-        except EntityAccessError:
+        except (EntityAccessError, TooManyPeople):
             raise
         except Exception as exc:
             raise EntityAccessError("Record query failed") from exc
         unnamed = UNNAMED_PERSON_KEY if d.type is AttributeType.PERSON else UNNAMED_RECORD_KEY
         out[key] = {**{v: found.get(v, unnamed) for v in kept}, **{v: v for v in beyond}}
-    return out
+        if beyond:
+            cut.add(key)
+    return Identities(out, frozenset(cut))
+
+
+@dataclass(frozen=True)
+class Identities:
+    #: By key: each stored value's identity.
+    values: dict[str, dict[str, str]]
+    #: Keys with more distinct values than were read into identities: their counts are not exact.
+    cut: frozenset[str] = frozenset()
+
+
+async def _nodes_of_values(
+    graph: IGraphDBProvider, context: EntityAccessContext, d: AttributeDefinition, wanted: Sequence[str],
+) -> dict[str, str]:
+    """Each stored PERSON value of ``wanted`` mapped to a node of who it names: an account to the node holding it, an
+    address to a node with that email (as a condition matches an address), a member's before an outsider's."""
+    return {**await _nodes_of_addresses(graph, context, wanted), **await _nodes_of_accounts(graph, context, d, wanted)}
+
+
+async def _nodes_of_addresses(
+    graph: IGraphDBProvider, context: EntityAccessContext, wanted: Sequence[str],
+) -> dict[str, str]:
+    emails = {v: ref.value for v in wanted if (ref := parse(v)) is not None and ref.kind is RefKind.ADDRESS}
+    node_of: dict[str, str] = {}
+    for batch in _chunks(sorted(set(emails.values())), _ACCOUNT_BATCH):
+        after: tuple[str, str] | None = None
+        while True:
+            page = await graph.find_nodes_by_emails(context.org_id, list(batch), limit=_EMAIL_PAGE, after=after)
+            for node in page:
+                email = str(node.get("email") or "").strip().casefold()
+                if email and node.get("id") and (email not in node_of or node.get("collection") == CollectionNames.USERS.value):
+                    node_of[email] = str(node["id"])
+            if len(page) < _EMAIL_PAGE:
+                break
+            after = (str(page[-1].get("collection") or ""), str(page[-1]["id"]))
+    return {stored: node_of[email] for stored, email in emails.items() if email in node_of}
 
 
 async def _nodes_of_accounts(
@@ -325,9 +367,25 @@ async def _nodes_of_accounts(
 
 
 async def _people_by_node(graph: IGraphDBProvider, org_id: str, nodes: Iterable[str]) -> dict[str, Person]:
+    """The person of each of ``nodes``, every node of theirs read. A read reaches at most ``MAX_PERSON_NODES`` nodes
+    (the asked and their email mates), so a batch that reaches it is read again in halves: a person read short would
+    be split across groups. One node whose person alone reaches it is too many to count whole.
+
+    Raises:
+        TooManyPeople: one person holds ``MAX_PERSON_NODES`` nodes or more.
+    """
     out: dict[str, Person] = {}
-    for batch in _chunks(sorted(set(nodes)), _PEOPLE_BATCH):
-        for person in await people_of(graph, org_id, batch):
+    pending = _chunks(sorted(set(nodes)), _PEOPLE_BATCH)
+    while pending:
+        batch = pending.pop()
+        found = await graph.get_person_nodes(org_id, list(batch), limit=MAX_PERSON_NODES)
+        if len(found) >= MAX_PERSON_NODES:
+            if len(batch) == 1:
+                raise TooManyPeople(1)
+            half = len(batch) // 2
+            pending += [batch[:half], batch[half:]]
+            continue
+        for person in group_people(found):
             out.update(dict.fromkeys(person.ids, person))
     return out
 
@@ -335,7 +393,7 @@ async def _people_by_node(graph: IGraphDBProvider, org_id: str, nodes: Iterable[
 async def _person_identities(
     graph: IGraphDBProvider, context: EntityAccessContext, d: AttributeDefinition, wanted: Sequence[str],
 ) -> dict[str, str]:
-    node_of = await _nodes_of_accounts(graph, context, d, wanted)
+    node_of = await _nodes_of_values(graph, context, d, wanted)
     people = await _people_by_node(graph, context.org_id, node_of.values())
     return {stored: people[node].ids[0] for stored, node in node_of.items() if node in people}
 
@@ -391,7 +449,7 @@ async def _name_people(
     graph: IGraphDBProvider, context: EntityAccessContext, d: AttributeDefinition, wanted: Sequence[str], viewer: Viewer,
 ) -> dict[str, str]:
     stored = [v for v in wanted if parse(v) is not None]
-    node_of = await _nodes_of_accounts(graph, context, d, stored) if stored else {}
+    node_of = await _nodes_of_values(graph, context, d, stored) if stored else {}
     # An identity is a person's key already; the unnamed key names nobody.
     node_of.update({v: v for v in wanted if parse(v) is None and v != UNNAMED_PERSON_KEY})
     people = await _people_by_node(graph, context.org_id, node_of.values())
@@ -478,6 +536,6 @@ async def name_result(
 
 __all__ = [
     "MAX_IDENTITY_VALUES", "MAX_UNRESOLVED_ACCOUNTS", "NO_OWN_ACCOUNT", "UNNAMED_PERSON_KEY", "UNNAMED_RECORD_KEY",
-    "UNRESOLVED_ACCOUNTS", "Resolved", "TooManyPeople", "UnresolvedAccounts", "identities", "identity_keys",
+    "UNRESOLVED_ACCOUNTS", "Identities", "Resolved", "TooManyPeople", "UnresolvedAccounts", "identities", "identity_keys",
     "name_result", "name_values", "ref_conditions", "resolve",
 ]

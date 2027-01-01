@@ -459,11 +459,14 @@ async def run_record_query(
     try:
         async with asyncio.timeout(max(0.0, naming_deadline - clock.monotonic())):
             identities = await attribute_refs.identities(graph_provider, context, query, attributes, admitted_rows)
+    except attribute_refs.TooManyPeople:
+        raise QueryNotRunnable(TOO_MANY_PEOPLE_MSG) from None
     except TimeoutError as exc:
         raise EntityAccessError("Record query failed") from exc
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
-                     binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume, identities=identities,
+                     binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume, identities=identities.values,
                      not_exact=[*_qualifiers(query, walk), *([policy.ROLES_STILL_CHECKED] if unchecked else []), *commenters_note,
+                                *([policy.PEOPLE_COUNTED_APART] if identities.cut else []),
                                 *_partly_written_roles(context, query, connector_ids), *chat_authors_note],
                      stopped=stopped is not None, rows_in_order=rows_in_order)
     try:
