@@ -77,6 +77,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
+from app.connectors.core.sync.sync_progress import sync_began_by_itself
 from app.connectors.sources.web.address_guard import (
     create_guarded_session,
     is_unsafe_url,
@@ -1221,15 +1222,16 @@ class WebConnector(BaseConnector):
                 message = f"Failed to crawl {len(self.retry_urls)} pages.\nCrawled {len(self.visited_urls)} pages.\nProcessed {self.processed_urls} pages."
             else:
                 message = f"Added {self.processed_urls} pages."
-            await self.notify(
-                type=NotificationType.CONNECTOR_INFO,
-                severity=NotificationSeverity.INFO,
-                title="Web crawl stopped early" if budget_stop else "Web crawl completed",
-                message=(
-                    message + self._budget_summary(budget_stop) + self._browser_summary()
-                    + self._identity_hint() + self._robots_summary()
-                ),
+            to_act_on = (
+                self._budget_summary(budget_stop) + self._browser_summary() + self._identity_hint() + self._robots_summary()
             )
+            if self.retry_urls or to_act_on or not sync_began_by_itself(self.connector_id):
+                await self.notify(
+                    type=NotificationType.CONNECTOR_INFO,
+                    severity=NotificationSeverity.INFO,
+                    title="Web crawl stopped early" if budget_stop else "Web crawl completed",
+                    message=message + to_act_on,
+                )
 
         except BrowserUnavailableError:
             # Raised before process_retry_urls, so no page is recorded as unreachable for a fault of ours.

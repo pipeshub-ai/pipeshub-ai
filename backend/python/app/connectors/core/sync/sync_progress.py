@@ -380,6 +380,13 @@ def current_sync_progress(connector_id: str | None = None) -> SyncProgress | Non
     return progress
 
 
+def sync_began_by_itself(connector_id: str) -> bool:
+    """Whether the connector's running sync is one nobody asked for: on a schedule, after a restart, or for a change made
+    elsewhere. Its owner is told of a problem, not that it ended well. False outside a run."""
+    progress = current_sync_progress(connector_id)
+    return progress is not None and progress.trigger not in (SyncTrigger.MANUAL, SyncTrigger.ENABLE)
+
+
 class NoSyncProgress:
     """Stand-in a connector gets outside a run (a reindex, a webhook): every report is dropped."""
 
