@@ -939,6 +939,7 @@ async def test_outlook_mail_fields_with_text(org: Org, monkeypatch: pytest.Monke
     from azure.core.credentials import AccessToken
 
     import app.sources.client.microsoft.microsoft as microsoft_client
+    from app.connectors.sources.microsoft.common.outlook_folders import IMMUTABLE_ID_TYPE
     from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
 
     class Credential:
@@ -988,10 +989,13 @@ async def test_outlook_mail_fields_with_text(org: Org, monkeypatch: pytest.Monke
         "subject": "Joint draft", "toRecipients": to(partner), "body": {"contentType": "Text", "content": phrase_body}},
         ok=(201,))
 
+    # The id type the connector stores (outlook_folders.prefer_immutable_ids), so served ids match stored ones.
+    immutable = {"Prefer": f'IdType="{IMMUTABLE_ID_TYPE}"'}
+
     async def pages(path: str) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         while path:
-            page = await sim.call("GET", path)
+            page = await sim.call("GET", path, headers=immutable)
             out += page["value"]
             path = (page.get("@odata.nextLink") or "").replace("https://graph.microsoft.com", "")
         return out
@@ -1000,7 +1004,7 @@ async def test_outlook_mail_fields_with_text(org: Org, monkeypatch: pytest.Monke
         """The mail the connector syncs by default: every folder but Deleted Items and the folders under it
         (OutlookFolders.DEFAULT_EXCLUDED)."""
         user = f"/v1.0/users/{person['oid']}"
-        deleted = [(await sim.call("GET", f"{user}/mailFolders/deleteditems"))["id"]]
+        deleted = [(await sim.call("GET", f"{user}/mailFolders/deleteditems", headers=immutable))["id"]]
         for folder in deleted:
             deleted += [c["id"] for c in await pages(f"{user}/mailFolders/{folder}/childFolders?$top=100")]
         served = await pages(f"{user}/messages?$top=1000&$select=id,subject,from,toRecipients,ccRecipients,"
