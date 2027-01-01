@@ -964,8 +964,9 @@ def _app_messages_not_indexed(context: EntityAccessContext, query: RecordQuery, 
     A connector the question's own sources or record types leave out does not count, as in
     ``_chat_authors_not_all_read``."""
     by = query.group_by
-    asks = (by is not None and by.field in _APP_WRITER_FIELDS) or any(
-        isinstance(c, FieldCondition) and c.field in _APP_WRITER_FIELDS for c in walk_conditions(query.where))
+    asks = ((by is not None and by.field in _APP_WRITER_FIELDS)
+            or any(name in _APP_WRITER_FIELDS for name in query.describe)
+            or any(isinstance(c, FieldCondition) and c.field in _APP_WRITER_FIELDS for c in walk_conditions(query.where)))
     marked = context.apps_skipping_app_messages & set(connector_ids)
     if not asks or not marked:
         return []

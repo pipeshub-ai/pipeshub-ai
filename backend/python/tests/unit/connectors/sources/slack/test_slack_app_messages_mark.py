@@ -333,3 +333,20 @@ async def test_a_channel_read_slack_limits_is_recorded_for_the_run() -> None:
     with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
         await c.sync_channel_messages("C1")
     assert c._history_limited is True
+
+
+async def test_a_bot_message_parent_the_growth_scan_leaves_out_lowers_the_bound() -> None:
+    """Slack's ``bot_message`` subtype is dropped by the subtype guard while bot messages are not indexed; that thread
+    was left out like any other app post, so its start lowers the bound."""
+    c = _skipping_connector(None)
+    ds = MagicMock()
+    ds.conversations_history = AsyncMock(return_value=MagicMock(success=True, data={"messages": [
+        {"ts": "1700000200.000000", "thread_ts": "1700000200.000000", "subtype": "bot_message", "bot_id": "B1",
+         "reply_count": 2, "text": "deploy"}], "response_metadata": {}}))
+    with (
+        patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds),
+        patch.object(SlackConnector, "_handle_new_thread", new_callable=AsyncMock) as handled,
+    ):
+        await c._scan_channel_thread_growth("C1", "1700000000.000000")
+    handled.assert_not_awaited()
+    assert c._app_skip_from == 1_700_000_200_000

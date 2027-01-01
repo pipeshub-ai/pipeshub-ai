@@ -3495,6 +3495,9 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                         subtype = md.get("subtype", "")
 
                 if subtype in SKIP_SUBTYPES:
+                    if subtype == "bot_message":
+                        # Left out like any app post while bot messages are not indexed: it lowers the bound.
+                        self._note_app_skip(md)
                     continue
                 # Pure bot messages (bot_id without user) are dropped only
                 # when bot indexing is off; otherwise they participate in

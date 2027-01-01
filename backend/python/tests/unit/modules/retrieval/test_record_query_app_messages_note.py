@@ -29,6 +29,8 @@ def _context(skipping: frozenset[str]) -> EntityAccessContext:
     {"group_by": {"field": "writer_kind"}},
     {"group_by": {"field": "posting_app"}},
     {"where": [{"not": {"field": "writer_kind", "in": ["APP"]}}]},
+    {"describe": ["posting_app"]},
+    {"describe": ["writer_kind"]},
 ])
 def test_a_question_on_who_posted_over_a_skipping_connector_is_not_exact(query: dict) -> None:
     assert engine._app_messages_not_indexed(_context(frozenset({"s"})), RecordQuery.model_validate(query), ["s", "t"]) == NOTE
