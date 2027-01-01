@@ -743,7 +743,8 @@ there are.
   a role its connector is not known to write) `unknown (<name> not known)`, and
   for the commenter role `unknown (commenters not read)`; for a field or a month
   (a field that can be not known and is not: a stored placeholder, a value every record has at its source) `unknown (<name> not stored)`;
-  for a source's attribute or a mail field not answered `unknown (<name> not read)`. A list field and state
+  for a source's attribute or a mail field not answered `unknown (<name> not read)`, and for a source's
+  attribute `(<name> does not apply)` for records outside the key. A list field and state
   category add `(no <name> kept)` for a type that keeps none and say
   `unknown (<name> not stored)` (or `not stored or not read`); state category
   also gives `no state category: status '<status>'` per raw status; a parent
@@ -1032,14 +1033,20 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   unknown on that record until it is read again
   (`values_pass.connector_stale`, the one test the record query and the
   projector share). A retyped key prunes nothing in the scan. A record of another connector is outside the key: never
-  missing. So is a record of the key's own connector outside the narrower scope
+  missing. So is a record of the key's own connector of a type the connector
+  writes no values on (`attribute_key_scope.KEY_RECORD_TYPES`: Jira, Zendesk,
+  Linear and GitHub write them on tickets only, so a Jira attachment or
+  comment holds no Jira key), and one outside the narrower scope
   the key names (`retrieval/attribute_key_scope.py`): a Notion key
   (`<connector id>/<data source id>:<property id>`) applies only to a row whose
   parent at the source (the row's `externalParentId`) is that data source, and
   a Salesforce key (`Case.Region__c`) only to a record of its object's type.
   Such a record is in neither `missing` nor its negation, is not unknown, and
-  is not counted as empty; a key of any other connector applies to every record
-  of the connector. The scope is read from the key and the row alone: nothing
+  is not counted as empty: grouped by the key it is `(<key> does not apply)`,
+  never `(no <key>)`. A custom source's key applies to every record of the
+  source (`KEYS_FOR_EVERY_RECORD`); every connector that writes
+  `source_attributes` is in one of these tables. The scope is read from the
+  key and the row alone: nothing
   is stored, and no store prunes on it (a `missing: true` pushes nothing, and
   a value condition's prune drops only records without the key, which are
   misses here too). A value from extraction answers only for keys that take one, and
