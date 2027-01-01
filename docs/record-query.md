@@ -291,8 +291,9 @@ no other type, so a Linear sub-issue, bug or feature is not among them. When a
 question names `ISSUE`, alone or with `SUB_ISSUE`, one line after the total says
 how many more tickets its other conditions match, by type, and to ask for issues
 by `record_type` `TICKET` without `item_type` (`policy.ISSUES_LEFT_OUT`). They
-are counted as the states left out are; a count that stops early is not said. A
-question that names another type too means just those.
+are counted as the states left out are; a count that stops early is not said, and
+one that is not exact says why. A question that names another type too means just
+those.
 
 A top-level `state_category` or list-field `in` is pushed into the scan as a
 prune of known misses (`state_categories`, `lists`): a record whose type

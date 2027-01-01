@@ -1037,7 +1037,8 @@ async def _issues_left_out(
     counts = [f"{g.count} {g.key}" for g in found.groups]
     if rest := found.total - sum(g.count for g in found.groups):
         counts.append(f"{rest} of {'another or ' if counts else ''}no type")
-    return (ISSUES_LEFT_OUT.format(n=found.total, counts=", ".join(counts)),
+    # Why this count is not exact, as the total says it of its own: one can be exact beside the other.
+    return (ISSUES_LEFT_OUT.format(n=found.total, counts="; ".join([", ".join(counts), *found.not_exact])),
             None if found.told_ids is None else found.matched_ids)
 
 

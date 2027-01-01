@@ -499,6 +499,19 @@ class TestARoleStillBeingChecked:
         g.readable.discard("other-1")
         assert (await ask(g, self.NOBODY)).startswith("Total: 1 matching records you can open (exact)")
 
+    @pytest.mark.parametrize(("known", "n", "said"), [
+        (("tracker",), 1, f"1 BUG; {policy.ROLES_STILL_CHECKED}"), (("tracker", "other"), 2, "2 BUG"),
+    ])
+    async def test_the_tickets_left_out_say_that_a_source_is_still_checked_beside_an_exact_total(
+        self, ask: Asker, known: tuple[str, ...], n: int, said: str,
+    ) -> None:
+        g = Graph()
+        for connector, kind in (("tracker", "ISSUE"), ("tracker", "BUG"), ("other", "BUG")):
+            g.add(Node(f"{connector}-{kind}", "Unassigned", connector_id=connector, item_type=kind))
+        g.carriers.update(dict.fromkeys(known, frozenset({f"TICKET:{ASSIGNED}"})))
+        lines = (await ask(g, self.NOBODY, field("item_type", "ISSUE"))).splitlines()
+        assert lines[:2] == ["Total: 1 matching records you can open (exact)", policy.ISSUES_LEFT_OUT.format(n=n, counts=said)]
+
     async def test_a_record_ruled_out_by_another_condition_does_not_either(self, ask: Asker) -> None:
         text = await ask(self.tracker("tracker"), self.NOBODY, field("state_category", "done"))
         assert "Total: 0 matching records you can open (exact)" in text.splitlines()
