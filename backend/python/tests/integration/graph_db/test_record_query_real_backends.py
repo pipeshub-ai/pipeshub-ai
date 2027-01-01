@@ -70,6 +70,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.work_state import StateCategory, state_category_of
+from app.modules.retrieval import carried_fields
 from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
 from app.modules.retrieval.record_fields import (
     MAIL_LIST_CUT_AT,
@@ -567,7 +568,7 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
         "recordGroupId": g.gid(spec.group) if spec.group else None, "webUrl": f"https://example.test/{name}",
         "createdAt": spec.created, "updatedAt": spec.updated,
         "ticket": dict(spec.ticket) if spec.ticket else None, "deal": dict(spec.deal) if spec.deal else None,
-        "project": None, "pullRequest": None, "mail": None,
+        "project": None, "pullRequest": None, "mail": None, "webpage": None,
         "people": people, "organizations": orgs, "links": links,
         "extractionStatus": spec.extraction,
         # Every seeded record is written at version 1, without a source's own fields or claims read from its text.
@@ -1651,6 +1652,55 @@ async def test_pull_requests_carry_labels_a_milestone_and_a_resolved_date_on_eve
         g.org, connector_ids=[app], pushdown=pushdown(RecordQuery.model_validate({"where": [{"field": "labels", "in": ["BUG"]}]})),
     )
     assert sorted(k.id for k in kept.keys) == sorted([f"{g.org}-pr-bug", f"{g.org}-mr-merged"])
+
+
+@every_start
+async def test_confluence_page_labels_are_read_only_for_a_connector_that_stores_them(
+        seeded: Graph, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page's labels are on its Webpage node. Every store reads them into the row, and while no connector is in
+    ``PAGE_LABEL_CONNECTORS`` every answer is the one it was before: a page's labels are never carried, and the scan keeps
+    every page. In the set, a page's stored labels match, ``[]`` is known none, and one with no labels stored is unknown,
+    which the scan keeps."""
+    g = seeded
+    app = f"{g.org}-app-wiki"
+    base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_id": app, "connector_name": Connectors.CONFLUENCE,
+            "version": 1, "source_created_at": 1, "source_updated_at": 1, "indexing_status": ProgressStatus.COMPLETED.value}
+    labelled = {"p-ops": ["ops", "Release-Notes"], "p-none": [], "b-ops": ["ops"]}
+    pages = [WebpageRecord(**base, id=f"{g.org}-{name}", external_record_id=name, record_name=name,
+                           record_type=RecordType.CONFLUENCE_BLOGPOST if name.startswith("b-") else RecordType.CONFLUENCE_PAGE)
+             for name in (*labelled, "p-unread")]
+    await g.graph.batch_upsert_records(pages)
+    await g.graph.batch_upsert_nodes([{"id": f"{g.org}-{name}", "orgId": g.org, "labels": labels}
+                                      for name, labels in labelled.items()], C.WEBPAGES.value)
+    ids = [p.id for p in pages]
+    rows = {r["_key"].removeprefix(f"{g.org}-"): r for r in await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())}
+    assert {name: (row["webpage"] or {}).get("labels") for name, row in rows.items()} == {**labelled, "p-unread": None}
+
+    def found(*where: dict[str, Any], read: dict[str, dict[str, Any]] = rows) -> tuple[list[str], dict[str, int]]:
+        t = tally(RecordQuery.model_validate({"where": list(where)}), list(read.values()))
+        return sorted(r["_key"].removeprefix(f"{g.org}-") for r in t.matched), dict(t.unknown)
+
+    async def kept(*where: dict[str, Any]) -> list[str]:
+        got = await g.graph.get_record_query_candidates(
+            g.org, connector_ids=[app], pushdown=pushdown(RecordQuery.model_validate({"where": list(where)})))
+        return sorted(k.id.removeprefix(f"{g.org}-") for k in got.keys)
+
+    ops, missing, held = {"field": "labels", "in": ["OPS"]}, {"field": "labels", "missing": True}, {"field": "labels", "missing": False}
+    unread = {name: {**row, "webpage": None} for name, row in rows.items()}
+    for where in (ops, missing, held, {"field": "labels", "in": ["release-notes"]}):
+        # As on a build that does not read the Webpage node.
+        assert found(where) == found(where, read=unread), where
+    assert found(ops)[0] == []
+    assert await kept(ops) == ["b-ops", "p-none", "p-ops", "p-unread"]
+
+    monkeypatch.setattr(carried_fields, "PAGE_LABEL_CONNECTORS", frozenset({Connectors.CONFLUENCE.value}))
+    assert found(ops) == (["b-ops", "p-ops"], {"labels": 1})
+    assert found({"field": "labels", "in": [" release-notes "]}) == (["p-ops"], {"labels": 1})
+    assert found(missing) == (["p-none"], {"labels": 1})
+    assert found(held) == (["b-ops", "p-ops"], {"labels": 1})
+    # A stored [] is a known miss; a page with no labels stored is the evaluator's, which calls it unknown.
+    assert await kept(ops) == ["b-ops", "p-ops", "p-unread"]
 
 
 @every_start
