@@ -660,6 +660,20 @@ describe('ConnectorPanel: saving the sync configuration', () => {
     expect(useConnectorsStore.getState().autoStartingId).toBe('conn-1');
   });
 
+  it('still turns it back on when the panel is closed while the save is under way', async () => {
+    let saved!: (value: unknown) => void;
+    api.saveFiltersSyncConfig.mockReturnValueOnce(new Promise((resolve) => { saved = resolve; }));
+    await startEdit({ isActive: true });
+    fireEvent.click(saveButton());
+    fireEvent.click(await screen.findByRole('button', { name: 'Save and restart' }));
+    await waitFor(() => expect(api.saveFiltersSyncConfig).toHaveBeenCalledTimes(1));
+
+    act(() => useConnectorsStore.getState().closePanel());
+    await act(async () => saved({}));
+
+    expect(useConnectorsStore.getState().autoStartingId).toBe('conn-1');
+  });
+
   it('still turns it back on when the save succeeds only the second time', async () => {
     api.saveFiltersSyncConfig.mockRejectedValueOnce({ type: 'SERVER_ERROR', message: 'Could not reach the sync service.' });
     await startEdit({ isActive: true });

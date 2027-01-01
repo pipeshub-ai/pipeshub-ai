@@ -45,7 +45,7 @@ import {
 import { MyConnections } from '../components/user-access/my-connections';
 import { CONNECTOR_INSTANCE_STATUS } from '../constants';
 import { getConnectorDocumentationUrl } from '../utils/connector-metadata';
-import { useResolvedConnectorTypeParam } from '../utils/resolve-connector-type-param';
+import { normalizeConnectorTypeKey, useResolvedConnectorTypeParam } from '../utils/resolve-connector-type-param';
 import type {
   Connector,
   ConnectorInstance,
@@ -415,13 +415,14 @@ function PersonalConnectorsPageContent() {
 
   // ── Handlers (type page view) ──────────────────────────────
   // However the page is left, a start still under way must not open its dialog on another connector's page.
+  const openTypeKey = normalizeConnectorTypeKey(searchParams.get('connectorType') ?? '');
   useEffect(() => {
-    if (!showConnectorTypePage) return;
+    if (!openTypeKey) return;
     return () => {
       setShowConfigSuccessDialog(false);
       setNewlyConfiguredConnectorId(null);
     };
-  }, [showConnectorTypePage, setShowConfigSuccessDialog, setNewlyConfiguredConnectorId]);
+  }, [openTypeKey, setShowConfigSuccessDialog, setNewlyConfiguredConnectorId]);
 
   const handleBackToList = useCallback(() => {
     setConnectorTypeInfo(null);

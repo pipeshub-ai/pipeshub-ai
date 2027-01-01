@@ -637,7 +637,7 @@ describe('Team connectors page: a connector the save switched off', () => {
     expect(start().hasAttribute('disabled')).toBe(true);
   });
 
-  it.each(['back to the list', 'another page'])('leaves no dialog behind when the admin goes to %s during the start', async (to) => {
+  it.each(['back to the list', "another connector's page", 'another page'])('leaves no dialog behind when the admin goes to %s during the start', async (to) => {
     api.toggleConnector.mockReturnValue(new Promise(() => {}));
     const { unmount } = openAfterSave();
     await waitFor(() => expect(api.toggleConnector).toHaveBeenCalled());
@@ -646,7 +646,7 @@ describe('Team connectors page: a connector the save switched off', () => {
       unmount();
     } else {
       // As the browser's Back button does: only the address changes.
-      nav.params = new URLSearchParams();
+      nav.params = new URLSearchParams(to === 'back to the list' ? '' : 'connectorType=Slack');
       act(() => useConnectorsStore.getState().setConnectorTypeInfo(null));
     }
 

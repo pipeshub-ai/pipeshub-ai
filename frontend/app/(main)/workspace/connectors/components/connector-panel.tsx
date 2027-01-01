@@ -844,6 +844,9 @@ export function ConnectorPanel() {
       return;
     }
 
+    // Read before the save: closing the panel meanwhile clears it.
+    const wasOn = switchedOffRef.current === currentConnectorId;
+
     try {
       setIsSavingConfig(true);
       const syncPayload: {
@@ -883,8 +886,6 @@ export function ConnectorPanel() {
       // and show the success dialog
       const savedConnectorType = connectorType;
       const scope = useConnectorsStore.getState().selectedScope;
-
-      const wasOn = switchedOffRef.current === currentConnectorId;
 
       // Close the configuration panel
       closePanel();
