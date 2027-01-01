@@ -429,7 +429,7 @@ def test_only_code_whose_texts_were_read_says_itself_that_a_call_was_not_valid()
     code = re.compile(r"""["']invalid_call["']|\bINVALID_CALL\b""")
     used = {str(p.relative_to(root)) for top in ("app", "harness_core") for p in (root / top).rglob("*.py") if code.search(p.read_text())}
     assert used == {
-        *(f"app/agents/actions/{name}.py" for name in ("artifacts/artifacts", "knowledge_graph/knowledge_graph")),
+        *(f"app/agents/actions/{name}.py" for name in ("artifacts/artifacts", "dashboards/tools", "knowledge_graph/knowledge_graph")),
         *(f"app/agents/actions/knowledge_graph/ops/{name}.py" for name in ("__init__", "search", "time_range", "timeline")),
         *(f"app/agents/agent_loop/{name}.py" for name in ("public_error", "schedule_tool", "tool_adapter", "tool_approvals")),
         *(f"app/harness/{name}.py" for name in ("assembly/plan", "memory_asks", "schedules")),

@@ -553,6 +553,7 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     # ``find_co_mentioned_entities`` reports on records it does not list, which the chat loop's label names and the
     # citation state does not hold: it stays unknown. An entity search's apps are surfaced ids too (``note_named``).
     # The member lookup stays unknown too: it shows the organization's own names and addresses, and no record to name.
+    # The dashboard tools stay unknown too: they name what they counted, and not what the words of a dashboard tell.
     records = (INTERNAL_SEARCH_TOOL_NAMES - {INTERNAL_SEARCH_DELEGATE_NAME}) | {
         FETCH_RECORD_TOOL_NAME,
         SUMMARIZE_TOOL_NAME,

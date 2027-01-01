@@ -29,7 +29,12 @@ from app.modules.dashboards.words import UnknownTimeZone
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.demo_data.chat import EXCLUDED_APP_IDS_STATE_KEY
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
-from app.modules.retrieval.selection_scope import names_below_apps, prepare_turn_scope
+from app.modules.retrieval.selection_scope import (
+    allowed_filters,
+    limits_rows,
+    names_below_apps,
+    prepare_turn_scope,
+)
 from app.modules.retrieval.turn_filters import turn_window
 from app.utils import clock
 from app.utils.error_class import log_failure
@@ -49,6 +54,21 @@ _MINT: Final = object()
 
 class NoPerson(PermissionError):
     """Nobody to count for: no person, or a run that reads with an account that is not the person's."""
+
+
+class NoSource(PermissionError):
+    """A run that may read none of the company's knowledge. It is refused, never counted: its limits hold nothing, and
+    limits that hold nothing read as no limit at all."""
+
+
+def reads_a_source(state: Mapping[str, Any]) -> bool:
+    """Whether a chat or agent run has any knowledge to read, as the knowledge tools ask it before they read. The one place
+    that decides it for a dashboard: for the offer, and again for each count. A state that does not say has none, and so has
+    an agent whose sources name none, also when the person picks a folder for the turn: a bound that lists nothing admits
+    nothing."""
+    if not state.get("has_knowledge") or not all(any(bound.values()) for bound in allowed_filters(state.get("filters"))):
+        return False
+    return not state.get("agent_knowledge") or limits_rows(state.get("filters")) or not derive_scope(state).is_empty()  # type: ignore[arg-type]
 
 
 @dataclass(frozen=True)
@@ -115,6 +135,8 @@ class Viewer:
             raise NoPerson("a dashboard is counted for a person")
         if state.get("service_agent") or state.get("is_service_account") or knowledge_user_id_of(state) != user_id:
             raise NoPerson("this run reads with an account of its own")
+        if not reads_a_source(state):
+            raise NoSource("this run has no source of knowledge")
         now_ms = TimeAnchor.current(current_time=state.get("current_time")).now_ms
         zone = _known(str(state.get("timezone") or "UTC"))
         graph, policy, context = state["graph_provider"], knowledge_graph_policy_in(state), None
@@ -153,4 +175,4 @@ def _known(zone: str) -> str:
     return zone
 
 
-__all__ = ["NoPerson", "Viewer"]
+__all__ = ["NoPerson", "NoSource", "Viewer", "reads_a_source"]

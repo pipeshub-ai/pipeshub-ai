@@ -88,6 +88,11 @@ PYTHON_APP = (
     "backend/nodejs/apps/src/modules/mcp/entity.tools.ts",
     "backend/nodejs/apps/src/modules/enterprise_search/validators/es_validators.ts",
     "backend/nodejs/apps/tests/contract/people-filter-cases.json",
+    # The names Node keeps a suggested dashboard private by: the Python test compares them with the tools'
+    # (tests/unit/harness/test_dashboards_tools.py).
+    "backend/nodejs/apps/src/modules/agent-harness/domain/dashboard-proposals.ts",
+    "backend/nodejs/apps/src/modules/agent-harness/domain/node-capabilities.ts",
+    "backend/nodejs/apps/src/modules/agent-harness/projection/frames.ts",
     # Where local storage keeps a mount's files: the Python storage search must resolve the same folder
     # (test_storage_search_mount_root.py reads both tables).
     "backend/nodejs/apps/tests/modules/storage/providers/local-mount-path.cases.json",

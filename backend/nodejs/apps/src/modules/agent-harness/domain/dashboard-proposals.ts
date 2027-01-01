@@ -10,11 +10,35 @@ export const DASHBOARD_PROPOSED = 'x.pipeshub.dashboard.proposed';
 /** The stored part (Python `actions/dashboards/tools.py` `PROPOSAL_PART`). */
 export const DASHBOARD_PROPOSAL_PART = 'dashboard_proposal';
 
-/** The tools whose arguments hold a whole definition (Python `TOOL_IDS`). */
-export const DASHBOARD_TOOLS: ReadonlySet<string> = new Set([
-  'dashboards__preview',
-  'dashboards__propose',
-]);
+/**
+ * The names a call of a tool whose arguments hold a whole definition may bear (Python `TOOL_IDS`): the tool's, one the
+ * model wrote twice over, or the toolset's (`TOOLSET`).
+ */
+const DASHBOARD_TOOL = /^dashboards(__|$)/;
+
+/**
+ * Whether this step called one of them. `call_tool` runs the tool its arguments name, and its step bears that tool's own
+ * name only once the worker has presented the call: until then the arguments say it, and unreadable ones count as theirs.
+ */
+export const callsDashboardTool = (step: {
+  toolName?: unknown;
+  args?: unknown;
+}): boolean => {
+  const { toolName, args } = step;
+  if (toolName !== 'call_tool') return DASHBOARD_TOOL.test(String(toolName));
+  try {
+    const called = (typeof args === 'string' ? JSON.parse(args) : args) as {
+      name?: unknown;
+      arguments?: unknown;
+    } | null;
+    return callsDashboardTool({
+      toolName: called?.name,
+      args: called?.arguments,
+    });
+  } catch {
+    return true;
+  }
+};
 
 /** A suggested dashboard, as its asker is given it. */
 export interface DashboardProposal {
@@ -58,11 +82,12 @@ export const holdsDashboard = (parts: unknown): boolean =>
     const part = entry as {
       type?: unknown;
       toolName?: unknown;
+      args?: unknown;
       parts?: unknown;
     } | null;
     return (
       part?.type === DASHBOARD_PROPOSAL_PART ||
-      DASHBOARD_TOOLS.has(String(part?.toolName)) ||
+      callsDashboardTool(part ?? {}) ||
       holdsDashboard(part?.parts)
     );
   });

@@ -383,6 +383,15 @@ describe('AIServiceCommand', () => {
       expect(receivedChunks[1]).to.include('chunk2')
     })
 
+    it("says what this Node shows of a chat's stream, and passes on no such word of a client's", async () => {
+      fetchStub.resolves(new Response(new ReadableStream<Uint8Array>()))
+      const cmd = new AIServiceCommand({
+        uri: 'http://ai.local/stream', method: HttpMethod.POST, headers: { 'X-PipesHub-Chat-Features': 'anything' },
+      })
+      ;(await cmd.executeStream()).destroy()
+      expect(fetchStub.firstCall.args[1].headers['x-pipeshub-chat-features']).to.equal('dashboard_proposals')
+    })
+
     it('cancels the upstream body and fetch when the consumer disconnects', async () => {
       const cancel = sinon.spy()
       const body = new ReadableStream<Uint8Array>({ cancel })

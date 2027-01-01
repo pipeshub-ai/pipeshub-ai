@@ -1023,13 +1023,13 @@ jobs:
           DASHBOARD_OUTAGES: '200'
           DASHBOARD_SEED: ${{ github.run_id }}
         run: |
-          # Against the reference; with what a person cannot open left out or renamed; with every read failing in turn; and
-          # the reports made of them, against the records they name as their sources.
+          # Against the reference; with what a person cannot open left out or renamed; with every read failing in turn; for the
+          # first thousand, under each limit a chat can have; and the reports made of them, against the records they name.
           pytest -p no:cacheprovider tests/unit/modules/dashboards/test_tiles_against_reference.py \
             tests/unit/modules/dashboards/test_noninterference.py tests/unit/modules/dashboards/test_outage.py \
-            tests/unit/modules/dashboards/test_report_sources.py \
+            tests/unit/modules/dashboards/test_run_scope.py tests/unit/modules/dashboards/test_report_sources.py \
             -n logical --dist load --timeout=60 --junitxml=junit-dashboard-tiles.xml
-          python3 ../../scripts/assert_no_skips.py junit-dashboard-tiles.xml --min-tests 162
+          python3 ../../scripts/assert_no_skips.py junit-dashboard-tiles.xml --min-tests 185
 
   python-unit-tests:
     needs: [rerun-gate, changes, python-unit, python-ocr-tools, python-coverage, python-agent-evals, python-integration-offline, python-spend-redis]

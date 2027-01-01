@@ -1,0 +1,203 @@
+[
+  {
+    "description": "written by node",
+    "instance": {
+      "orgId": "org_1",
+      "sessionId": "ses_1",
+      "streamId": "ses_1",
+      "seq": 9,
+      "runId": "run_1",
+      "schemaVersion": 1,
+      "critical": false,
+      "ts": "2026-12-27T12:00:00.123Z",
+      "writer": "node",
+      "visibility": "owner",
+      "type": "x.pipeshub.dashboard.proposed",
+      "data": {
+        "proposalId": "dpr_0123456789abcdef0123456789abcdef",
+        "definition": {
+          "schemaVersion": 1,
+          "title": "My overdue tickets",
+          "layout": "grid",
+          "timezone": "viewer",
+          "weekStartsOn": "monday",
+          "refreshSeconds": 300,
+          "queries": {
+            "overdue": {
+              "where": [
+                {
+                  "field": "record_type",
+                  "in": [
+                    "TICKET"
+                  ]
+                },
+                {
+                  "person": {
+                    "role": "assignee",
+                    "is": "me"
+                  }
+                },
+                {
+                  "field": "due",
+                  "to": "today-1d"
+                }
+              ]
+            }
+          },
+          "tiles": [
+            {
+              "type": "number",
+              "title": "Past due",
+              "width": "third",
+              "query": "overdue"
+            }
+          ]
+        }
+      },
+      "attemptId": "att_1",
+      "fence": 3
+    }
+  },
+  {
+    "description": "has no proposal id",
+    "instance": {
+      "orgId": "org_1",
+      "sessionId": "ses_1",
+      "streamId": "ses_1",
+      "seq": 9,
+      "runId": "run_1",
+      "schemaVersion": 1,
+      "critical": false,
+      "ts": "2026-12-27T12:00:00.123Z",
+      "writer": "worker",
+      "visibility": "owner",
+      "type": "x.pipeshub.dashboard.proposed",
+      "data": {
+        "definition": {
+          "schemaVersion": 1,
+          "title": "My overdue tickets",
+          "layout": "grid",
+          "timezone": "viewer",
+          "weekStartsOn": "monday",
+          "refreshSeconds": 300,
+          "queries": {
+            "overdue": {
+              "where": [
+                {
+                  "field": "record_type",
+                  "in": [
+                    "TICKET"
+                  ]
+                },
+                {
+                  "person": {
+                    "role": "assignee",
+                    "is": "me"
+                  }
+                },
+                {
+                  "field": "due",
+                  "to": "today-1d"
+                }
+              ]
+            }
+          },
+          "tiles": [
+            {
+              "type": "number",
+              "title": "Past due",
+              "width": "third",
+              "query": "overdue"
+            }
+          ]
+        }
+      },
+      "attemptId": "att_1",
+      "fence": 3
+    }
+  },
+  {
+    "description": "holds the definition as text",
+    "instance": {
+      "orgId": "org_1",
+      "sessionId": "ses_1",
+      "streamId": "ses_1",
+      "seq": 9,
+      "runId": "run_1",
+      "schemaVersion": 1,
+      "critical": false,
+      "ts": "2026-12-27T12:00:00.123Z",
+      "writer": "worker",
+      "visibility": "owner",
+      "type": "x.pipeshub.dashboard.proposed",
+      "data": {
+        "proposalId": "dpr_0123456789abcdef0123456789abcdef",
+        "definition": "{\"schemaVersion\": 1}"
+      },
+      "attemptId": "att_1",
+      "fence": 3
+    }
+  },
+  {
+    "description": "carries a number the run counted",
+    "instance": {
+      "orgId": "org_1",
+      "sessionId": "ses_1",
+      "streamId": "ses_1",
+      "seq": 9,
+      "runId": "run_1",
+      "schemaVersion": 1,
+      "critical": false,
+      "ts": "2026-12-27T12:00:00.123Z",
+      "writer": "worker",
+      "visibility": "owner",
+      "type": "x.pipeshub.dashboard.proposed",
+      "data": {
+        "proposalId": "dpr_0123456789abcdef0123456789abcdef",
+        "definition": {
+          "schemaVersion": 1,
+          "title": "My overdue tickets",
+          "layout": "grid",
+          "timezone": "viewer",
+          "weekStartsOn": "monday",
+          "refreshSeconds": 300,
+          "queries": {
+            "overdue": {
+              "where": [
+                {
+                  "field": "record_type",
+                  "in": [
+                    "TICKET"
+                  ]
+                },
+                {
+                  "person": {
+                    "role": "assignee",
+                    "is": "me"
+                  }
+                },
+                {
+                  "field": "due",
+                  "to": "today-1d"
+                }
+              ]
+            }
+          },
+          "tiles": [
+            {
+              "type": "number",
+              "title": "Past due",
+              "width": "third",
+              "query": "overdue"
+            }
+          ]
+        },
+        "values": {
+          "overdue": 7
+        }
+      },
+      "attemptId": "att_1",
+      "fence": 3
+    }
+  }
+]
