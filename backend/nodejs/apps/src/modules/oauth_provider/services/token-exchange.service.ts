@@ -19,7 +19,11 @@ import {
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
   SERVICE_TOKEN_PREFIX,
 } from '../constants/constants';
-import { KnowledgeLimit, TokenResponse } from '../types/oauth.types';
+import {
+  KnowledgeLimit,
+  OAuthTokenPayload,
+  TokenResponse,
+} from '../types/oauth.types';
 import { isKnowledgeLimitWithin } from '../types/knowledge_limit';
 import { withoutRetiredScopes } from '../config/scopes.config';
 import { oauthPrincipalKind } from '../utils/principal-kind';
@@ -127,11 +131,25 @@ export class TokenExchangeService {
       );
     }
 
-    const requestedSubject = (request.requestedSubject ?? '').trim();
-    const actor = await this.resolveActor(
-      request.subjectToken,
-      requestedSubject,
+    const payload = await this.verifyServiceToken(request.subjectToken);
+    // The endpoint has no session, and PostgreSQL answers only for a bound organisation: the verified token's.
+    return runWithOrgContext(
+      makeOrgContext({
+        orgId: payload.orgId,
+        userId: null,
+        kind: 'service',
+        source: 'oauth',
+      }),
+      () => this.exchangeInOrg(request, payload),
     );
+  }
+
+  private async exchangeInOrg(
+    request: TokenExchangeRequest,
+    payload: OAuthTokenPayload,
+  ): Promise<TokenResponse> {
+    const requestedSubject = (request.requestedSubject ?? '').trim();
+    const actor = await this.resolveActor(payload, requestedSubject);
 
     if (requestedSubject === '') {
       throw new TokenExchangeError(
@@ -267,23 +285,16 @@ export class TokenExchangeService {
   }
 
   /**
-   * Establishes that the caller is a live service account presenting its own
-   * service token, and nothing else.
+   * Establishes that the caller presents a service account's own service
+   * token, and nothing else; resolveActor then checks the account is live.
    *
    * The subject token is the only authentication this grant has — there is no
    * client secret — so these checks are the door. Each one closes a different
    * way of turning some other credential into a delegated one.
    */
-  private async resolveActor(
+  private async verifyServiceToken(
     subjectToken: string,
-    requestedSubject: string,
-  ): Promise<{
-    serviceAccountId: string;
-    orgId: string;
-    clientId: string;
-    scopes: string[];
-    knowledgeLimit: KnowledgeLimit | undefined;
-  }> {
+  ): Promise<OAuthTokenPayload> {
     if (subjectToken.trim() === '') {
       throw new TokenExchangeError(
         'invalid_request',
@@ -340,18 +351,23 @@ export class TokenExchangeService {
       );
     }
 
+    return payload;
+  }
+
+  /** The live service account behind a verified token, and what the token may do. */
+  private async resolveActor(
+    payload: OAuthTokenPayload,
+    requestedSubject: string,
+  ): Promise<{
+    serviceAccountId: string;
+    orgId: string;
+    clientId: string;
+    scopes: string[];
+    knowledgeLimit: KnowledgeLimit | undefined;
+  }> {
     // The subject token must name an organisation that still exists: a removed organisation's service account would
     // otherwise be handed a delegated token (any use of it is refused, but it should not be minted).
-    const orgLive = await runWithOrgContext(
-      makeOrgContext({
-        orgId: payload.orgId,
-        userId: null,
-        kind: 'service',
-        source: 'oauth',
-      }),
-      () => getOrgRepository().isActive(payload.orgId),
-    );
-    if (!orgLive) {
+    if (!(await getOrgRepository().isActive(payload.orgId))) {
       throw new TokenExchangeError(
         'invalid_grant',
         'The subject token is not valid.',

@@ -12,6 +12,7 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import { OAuthApp } from '../../../../src/modules/oauth_provider/schema/oauth.app.schema';
 import { SERVICE_TOKEN_PREFIX } from '../../../../src/modules/oauth_provider/constants/constants';
 import { InvalidTokenError } from '../../../../src/libs/errors/oauth.errors';
+import { getCurrentOrgId } from '../../../../src/libs/context/orgContext';
 import { createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger';
 
 const orgId = new mongoose.Types.ObjectId().toString();
@@ -156,6 +157,39 @@ describe('TokenExchangeService', () => {
       expect(tokens.generateTokens.firstCall.args[1]).to.equal(subjectId);
       expect(response.access_token).to.contain(SERVICE_TOKEN_PREFIX);
       expect(response.issued_token_type).to.equal(ACCESS_TOKEN_TYPE);
+    });
+
+    // PostgreSQL refuses a read or write with no organisation bound, and this endpoint has no session to bind one.
+    it("runs every read and write after the token check in the token's organisation", async () => {
+      for (const allowed of [true, false]) {
+        const { service, tokens, delegations } = makeService({ allowed });
+        const orgs: Record<string, string | undefined> = {};
+        for (const [name, stub] of Object.entries({
+          ...delegations,
+          generateTokens: tokens.generateTokens,
+          account: Users.findOne,
+          app: OAuthApp.findOne,
+        })) {
+          const answer = (stub as unknown as sinon.SinonStub)();
+          (stub as unknown as sinon.SinonStub).callsFake(() => {
+            orgs[name] = getCurrentOrgId();
+            return answer;
+          });
+        }
+        await service
+          .exchange({ subjectToken: 'phsvc_abc', requestedSubject: 'person@example.com' })
+          .catch(() => undefined);
+
+        expect(orgs).to.deep.equal({
+          account: orgId,
+          resolveSubject: orgId,
+          isDelegationAllowed: orgId,
+          recordEvent: orgId,
+          ...(allowed && { app: orgId, generateTokens: orgId }),
+        });
+        expect(getCurrentOrgId()).to.equal(undefined);
+        sinon.restore();
+      }
     });
 
     it('records the service account as the actor on the issued token', async () => {
