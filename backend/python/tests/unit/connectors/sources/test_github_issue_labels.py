@@ -27,6 +27,7 @@ from app.connectors.core.attributes.kit import (
     DefinitionsUnreadable,
     source_field_id,
 )
+from app.connectors.core.attributes.visibility import hidden_from
 from app.connectors.core.base.content_cache.source_choice import AccountWindow
 from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.sources.github import issue_labels
@@ -117,6 +118,20 @@ def test_a_repository_not_said_to_be_shown_to_every_reader_fails_closed(shown: o
            "shown_to_every_reader": shown}
     (d,) = _kit().definitions([raw]).definitions
     assert d.visibility is Visibility.RESTRICTED and d.fails_closed
+
+
+@pytest.mark.parametrize("shown", [True, False, None])
+def test_a_label_field_has_no_audience_of_its_own(shown: object) -> None:
+    """GitHub has no per-label visibility: whoever can read an issue sees its labels (Managing labels,
+    docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels, checked 2027-01-01). So a label
+    field is shown to exactly the record's readers or, when the repository is not said to be shown to every reader, to no
+    one; never to a subset the store would have to keep per field."""
+    raw = {**repository_definition(901, "acme/api", [_label(11, "bug")], shown_to_every_reader=True),
+           "shown_to_every_reader": shown}
+    source = issue_labels.GitHubLabelsSource()
+    spec = source.field_spec(raw)
+    assert spec is not None and spec.audiences in (source.record_audiences, None)
+    assert hidden_from(spec, source.record_audiences) in (frozenset(), source.record_audiences)
 
 
 def test_a_removed_label_leaves_the_options_and_the_issue_keeps_its_id() -> None:
