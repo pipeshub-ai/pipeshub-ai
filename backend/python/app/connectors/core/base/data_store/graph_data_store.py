@@ -1311,16 +1311,16 @@ class GraphTransactionStore(TransactionStore):
     async def replace_record_entity_relations(
         self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
         *, keep_edge_types: Collection[str] = (),
-    ) -> None:
-        await self.graph_provider.replace_record_entity_relations(
+    ) -> frozenset[str]:
+        return await self.graph_provider.replace_record_entity_relations(
             record_id, to_collections, origin, edges, transaction=self.txn, keep_edge_types=keep_edge_types,
         )
 
     async def replace_records_entity_relations(
         self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
         *, keep_edge_types: Collection[str] = (),
-    ) -> None:
-        await self.graph_provider.replace_records_entity_relations(
+    ) -> dict[str, frozenset[str]]:
+        return await self.graph_provider.replace_records_entity_relations(
             edges_by_record, to_collections, origin, transaction=self.txn, keep_edge_types=keep_edge_types,
         )
 

@@ -332,18 +332,42 @@ custom source's, names one author, and no author edge on it is no author. A writ
 resolve to a person here: an app or bot, a user of another PipesHub organization, a writer past the
 per-record person limits, or one whose person node could not be written gets none, so on a Slack chat record no author edge is
 unknown, never "no author" (`record_fields.writers_may_lack_edges`). A total counts records, and a
-group by author counts a record under each of its linked writers, so a grouping by author or person
-over chat records is a lower bound (`other_groups_at_least`).
+group by author counts a record under each of its linked writers.
+**The author mark.** `authorsPartial` (a boolean on the record, never null, record schema generation 29) is the author
+row of `PARTIAL_MARK_OF`, beside `commentersPartial` (see "Commenters"). It is true while a chat record of a connector
+that links its writers (`chat_authors.CHAT_AUTHOR_WRITERS`) may have a human writer of this org with no author edge:
+shown with neither an id nor an email, past the per-record limits, a person node that could not be written, an edge the
+store refused. An app and another org's member never set it. `link_record_people` is its one writer: true when such a
+record is created without its authors; on a write that reads them, true before the edges are replaced, then whether a
+human writer got no edge, from the edges the store wrote (a person removed after the look-up is saved without its edge,
+and `replace_record_entity_relations` returns it); a write with `authors=None` leaves it as stored. Absent (a record stored before it) reads as
+true. No store indexes the mark: an index of true marks could not find an absent one, so the probe below reads it as
+a filter on a scan the question already bounds. Slack's `message_authors` drops
+only messages with no `user`, which Slack sends for app posts (`bot_message`, with a `bot_id`), so no human writer is
+lost before the writer.
+A grouping by author, or by person in no role, reads each chat row's own mark
+(`evaluate.may_be_in_another_group`): true or absent, the record may be in another author's group
+(`other_groups_at_least`); false, it is in exactly its authors' groups, none for an app-only burst. A false mark never
+decides "no author" for a condition: `_role_held` still reads no edge on a chat record as unknown.
 Chat records stored before their connector named every writer as author hold
 their writers only as involved. `backfill_chat_authors` copies those members to
 author, page by page and with no call to the source, on every chat record that has
-no author edge yet, and stamps the connector (`chatAuthorsVersion`) with its last
-page. The Slack connectors start it beside each sync. Until the stamp is there, an
-author question over the connector says "at least" (`policy.CHAT_AUTHORS_NOT_ALL_READ`), except one the copy can
-make false: "nobody wrote it" or an author condition under `not` counts records a copied author takes out, so it says
-"not exact" and is no lower bound (`policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND`); a count of it that also stops early
-is never shown as "at least" either (`policy.NO_LOWER_BOUND`). The stamps are read in a share of the question's
-deadline, and one not read in time is read as not stamped. No role means any of them. A
+no author edge yet and whose mark is not false (a record the writer settled, an app's burst among them, keeps the edges
+it wrote), and stamps the connector `CHAT_AUTHORS_COPIED_VERSION` (`chatAuthorsVersion`) with its last
+page. A claim on a connector stamped with either version pages nothing (`CHAT_AUTHORS_COPIED_VERSIONS`), so a process
+that read the stamp before another settled it never lowers it. The Slack connectors start it beside each sync. The runner then asks the store whether a chat record of the
+connector has no mark (`chat_records_unmarked`, stopping at the first) and only when none is left stamps
+`CHAT_AUTHORS_VERSION`: the pass copies edges, not the source's writers, so it cannot settle an old record's mark; a sync
+that rewrites the record does. Until that stamp is there, an author question over the connector, in the author role or
+with a person named in no role, says the line. After it, a question with an author condition says it only when a chat
+record in the question's scope that the asker can open may lack an edge: the commenters' probe (`engine.marked_readable`,
+the question's own scan with its people dropped, chat records, `authorsPartial` not false, so an unmarked record written
+after the stamp still counts, stopped at the first readable record). A failed probe says the line. The line is "at least"
+(`policy.CHAT_AUTHORS_NOT_ALL_READ`) while every author condition can only match more once an edge is added, and
+"not exact" (`CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND`) for one such an edge can make false: "nobody wrote it", or any
+author condition under `not`, which is no lower bound; a count of it that also stops early is never shown as "at least"
+either (`policy.NO_LOWER_BOUND`). The stamps are read in a share of the question's deadline, and one not read in time
+is read as not stamped. A source or record type every record must have leaves out a chat connector it excludes. No role means any of them. A
 question that means either of two roles ("who wrote it": creator or author)
 says so with `any_of`. `find_records_by_person` takes the same roles, in the
 same order. `MENTIONED_IN` and
@@ -663,8 +687,7 @@ there are.
   not judge a record (`unknown`), and when a match could be in a group that is not
   known: by organisation, a record whose classification has not succeeded; by
   person, a record with nobody in the role, unless its connector is known to
-  write the role (a chat record counts even then, with or without an author edge: a writer can lack an edge, and
-  nothing stored says how many writers it had); by either, every match when the request may not see people and
+  write the role (a chat record counts even then unless its `authorsPartial` is false: a writer can lack an edge); by either, every match when the request may not see people and
   companies; by a field or a month, a record whose value is not known (stored
   before the field was, no stored content state, its type's node not written
   yet, a status that maps to

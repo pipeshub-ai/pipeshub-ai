@@ -144,13 +144,17 @@ from app.connectors.core.base.data_processor.chat_authors import (
     CHAT_AUTHORS_CLAIM_FIELD,
     CHAT_AUTHORS_CLAIM_TTL_MS,
     CHAT_AUTHORS_CLAIM_UNTIL_FIELD,
-    CHAT_AUTHORS_VERSION,
+    CHAT_AUTHORS_COPIED_VERSION,
+    CHAT_AUTHORS_COPIED_VERSIONS,
     CHAT_AUTHORS_VERSION_FIELD,
 )
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
 )
-from app.connectors.core.base.data_processor.partial_marks import partial_mark
+from app.connectors.core.base.data_processor.partial_marks import (
+    AUTHORS_PARTIAL_FIELD,
+    partial_mark,
+)
 from app.core.org_context import (
     MissingOrgContext,
     current_org_id,
@@ -31684,6 +31688,15 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return None
         return done and bool(written[0]["forward"])
 
+    async def chat_records_unmarked(self, org_id: str, app_id: str) -> bool:
+        """See :meth:`IGraphDBProvider.chat_records_unmarked`."""
+        rows = await self.client.execute_query(
+            f"MATCH (r:Record) WHERE r.orgId = $org_id AND r.connectorId = $app_id AND r.recordType = $message "
+            f"AND r.{AUTHORS_PARTIAL_FIELD} IS NULL RETURN r.id AS id LIMIT 1",
+            parameters={"org_id": org_id, "app_id": app_id, "message": RecordType.MESSAGE.value},
+        )
+        return bool(rows)
+
     async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
         """See :meth:`IGraphDBProvider.get_chat_author_stamps`."""
         if not app_ids:
@@ -31700,14 +31713,15 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         statement, so it is one transaction whatever the client's transaction setting."""
         limit = max(1, int(limit))
         params = {"app_id": app_id, "org_id": org_id, "owner": self._role_carrier_owner,
-                  "version": CHAT_AUTHORS_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS}
+                  "version": CHAT_AUTHORS_COPIED_VERSION, "copied": list(CHAT_AUTHORS_COPIED_VERSIONS),
+                  "ttl": CHAT_AUTHORS_CLAIM_TTL_MS}
         # The node's write lock first, so two processes claiming at once cannot both read the claim as free.
         claim = f"""
             MATCH (a:App {{id: $app_id}}) WHERE {self._APP_OF_ORG}
             SET a._LOCK_ = true
             REMOVE a._LOCK_
             WITH a, timestamp() AS now
-            WITH a, now, coalesce(a.{CHAT_AUTHORS_VERSION_FIELD} = $version, false) AS done,
+            WITH a, now, coalesce(a.{CHAT_AUTHORS_VERSION_FIELD} IN $copied, false) AS done,
                  (a.{CHAT_AUTHORS_CLAIM_FIELD} IS NULL OR a.{CHAT_AUTHORS_CLAIM_FIELD} = $owner
                   OR coalesce(a.{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}, 0) <= now) AS free
             FOREACH (_ IN CASE WHEN free AND NOT done THEN [1] ELSE [] END |
@@ -31734,7 +31748,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             }}
             FOREACH (r IN [x IN page WHERE x.recordType = $message] | SET r.orgId = r.orgId)
             WITH a, mine, page,
-                 [r IN page WHERE r.recordType = $message
+                 [r IN page WHERE r.recordType = $message AND coalesce(r.{mark}, true) <> false
                     AND NOT EXISTS {{ MATCH (r)-[x:{rel}]->(:User|Person) WHERE x.edgeType = $authored }}
                     AND EXISTS {{ MATCH (m:User)-[i:{rel}]->(r) WHERE i.edgeType = $involved AND {person_m} }}] AS bare
             SET a._LOCK_ = true
@@ -31767,7 +31781,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return None
         rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         rows = await self.client.execute_query(
-            page.format(rel=rel, app_of_org=self._APP_OF_ORG, carrier=carrier, hint=_CONNECTOR_KEY_HINT,
+            page.format(rel=rel, app_of_org=self._APP_OF_ORG, carrier=carrier, hint=_CONNECTOR_KEY_HINT, mark=AUTHORS_PARTIAL_FIELD,
                         person_m=cypher_not_a_service_account("m"), person_u=cypher_not_a_service_account("u")),
             parameters={**params, "limit": limit, "message": RecordType.MESSAGE.value,
                         "authored": EntityRelations.AUTHORED_BY.value, "involved": EntityRelations.INVOLVED_IN.value,
@@ -31932,7 +31946,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   hasIndexedCopy: rec.hasIndexedCopy,
                   virtualRecordId: rec.virtualRecordId, contentRev: rec.contentRev, mimeType: rec.mimeType,
                   sizeInBytes: rec.sizeInBytes,
-                  commenterCount: rec.commenterCount,
+                  commenterCount: rec.commenterCount, authorsPartial: rec.authorsPartial,
                   assigneeStated: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(at:Ticket|Prs)
                     RETURN CASE WHEN at:Prs
@@ -32796,7 +32810,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         transaction: str | None = None,
         *,
         keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> frozenset[str]:
         """See :meth:`IGraphDBProvider.replace_record_entity_relations`."""
         if not record_id or not to_collections or not origin:
             raise ValueError("replacing a record's entity relations needs a record, collections and an origin")
@@ -32848,11 +32862,13 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             parameters=parameters,
             txn_id=transaction,
         )
-        if people and (gone := people - set(result[0]["people"])):
+        gone = people - set(result[0]["people"]) if people else set()
+        if gone:
             # Where each statement commits alone, the callers do not run again.
             if transaction and self.client.opens_explicit_transaction(None) and look_up_again({(record_id, p) for p in gone}):
                 raise LinkedPersonGone("a person to link was removed meanwhile")
             self.logger.warning("%d people to link are missing; the record is saved without them", len(gone))
+        return frozenset(f"{CollectionNames.PEOPLE.value}/{p}" for p in gone)
 
     async def get_organization_record_reach(
         self,
