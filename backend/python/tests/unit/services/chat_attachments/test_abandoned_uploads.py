@@ -15,6 +15,7 @@ from app.services.chat_attachments.abandoned import (
     CarriedLookupError,
     ChatAbandonedUploadsTask,
     NodeCarriedLookup,
+    UploadUse,
 )
 from app.services.janitor.settings import HOUR_MS, RetentionSettings
 from app.services.janitor.state import AttemptLedger, TaskState
@@ -49,23 +50,27 @@ class _Graph:
         return [r for r in rows if after_key is None or r["_key"] > after_key][:limit]
 
 
-def _ctx(graph: _Graph | None, *, dry_run: bool = False, cursor: dict | None = None, attempts: AttemptLedger | None = None) -> JanitorContext:
+def _ctx(
+    graph: _Graph | None, *, dry_run: bool = False, stored: dict | None = None, env: dict[str, str] | None = None,
+    cursor: dict | None = None, attempts: AttemptLedger | None = None,
+) -> JanitorContext:
     return JanitorContext(
         app_container=None, graph_provider=graph, config_service=MagicMock(), raw_config_service=MagicMock(),
-        settings=RetentionSettings.from_config({}, env={}), task=MagicMock(dry_run=dry_run), cursor=cursor or {},
+        settings=RetentionSettings.from_config({"tasks": {"chatAbandonedUploads": stored}} if stored else {}, env=env or {}), task=MagicMock(dry_run=dry_run), cursor=cursor or {},
         attempts=attempts if attempts is not None else AttemptLedger(TaskState(), now_ms=NOW), now_ms=NOW, logger=MagicMock(),
     )
 
 
 def _task(
     carried: set[str] | Exception, erased: list[str], fail: set[str] = frozenset(), told: dict[str, str] | None = None,
+    gone: set[str] = frozenset(),
 ) -> ChatAbandonedUploadsTask:
-    async def lookup(org_id: str, ids: list[str], uploaders: dict[str, str] | None = None) -> set[str]:
+    async def lookup(org_id: str, ids: list[str], uploaders: dict[str, str] | None = None) -> UploadUse:
         if told is not None:
             told.update(uploaders or {})
         if isinstance(carried, Exception):
             raise carried
-        return carried & set(ids)
+        return UploadUse(frozenset((carried | gone) & set(ids)), frozenset(gone & set(ids)))
 
     async def erase(org_id: str, record_id: str, record: dict[str, Any]) -> int:
         if record_id in fail:
@@ -73,7 +78,7 @@ def _task(
         erased.append(record_id)
         return 1
 
-    return ChatAbandonedUploadsTask(carried=lookup, erase=erase)
+    return ChatAbandonedUploadsTask(uses=lookup, erase=erase)
 
 
 async def _run_all(task: ChatAbandonedUploadsTask, graph: _Graph, **kw: Any) -> list[BatchResult]:  # noqa: ANN401
@@ -127,6 +132,34 @@ async def test_dry_run_counts_and_erases_nothing() -> None:
     results = await _run_all(_task(set(), erased), graph, dry_run=True)
     assert erased == []
     assert sum(r.deleted for r in results) == 2
+
+
+async def test_a_deleted_chats_files_go_tracked_or_not_and_without_waiting_for_the_dry_run() -> None:
+    graph = _Graph([
+        _record("a"),                               # abandoned: the dry run keeps it
+        _record("b"),                               # a live chat's
+        _record("c"),                               # a deleted chat's
+        _record("d", awaitingSend=False),           # the same, tracked
+        _record("e", created=RECENT),               # the same, inside the window
+    ])
+    erased: list[str] = []
+    results = await _run_all(_task({"b"}, erased, gone={"c", "d", "e"}), graph, dry_run=True)
+    assert erased == ["c", "d"]
+    assert sum(r.deleted for r in results) == 1     # what the dry run would take
+    erased.clear()
+    results = await _run_all(_task({"b"}, erased, gone={"c", "d", "e"}), graph)
+    assert erased == ["a", "c", "d"]
+    assert sum(r.deleted for r in results) == 3
+
+
+@pytest.mark.parametrize(
+    "asked", [{"stored": {"dryRun": True}}, {"env": {"JANITOR_CHAT_ABANDONED_UPLOADS_DRY_RUN": "true"}}], ids=["stored", "env"],
+)
+async def test_a_dry_run_that_is_asked_for_keeps_a_deleted_chats_files(asked: dict[str, Any]) -> None:
+    erased: list[str] = []
+    results = await _run_all(_task(set(), erased, gone={"c"}), _Graph([_record("c")]), dry_run=True, **asked)
+    assert erased == []
+    assert sum(r.deleted for r in results) == 1
 
 
 async def test_node_failure_erases_nothing_and_keeps_the_cursor() -> None:
@@ -196,6 +229,22 @@ async def test_node_lookup_asks_with_the_scoped_token(monkeypatch: pytest.Monkey
     assert minted == [{"orgId": "o1", "scopes": ["conversation:attachment-refs"]}] * 2
 
 
+@pytest.mark.parametrize(
+    ("answer", "gone"), [({"deletedOnly": ["r2"]}, {"r2"}), ({}, set())], ids=["told", "a Node of the release before"],
+)
+async def test_node_lookup_reads_what_only_deleted_chats_carry(
+    monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any], gone: set[str],
+) -> None:
+    real = httpx.AsyncClient
+    body = {"carried": ["r1", "r2"], **answer}
+    monkeypatch.setattr(
+        abandoned.httpx, "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body)), **kw),
+    )
+    use = await NodeCarriedLookup(_Config()).uses("o1", ["r1", "r2"], {})
+    assert use == UploadUse(frozenset({"r1", "r2"}), frozenset(gone))
+
+
 @pytest.mark.parametrize("status", [401, 500])
 async def test_node_lookup_raises_on_a_refusal(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
     real = httpx.AsyncClient
@@ -220,8 +269,9 @@ async def test_node_lookup_raises_without_the_secret() -> None:
         (b"<html>a proxy's page</html>", "text/html"),
         (b'["r1"]', "application/json"),
         (b'{"carried": "r1"}', "application/json"),
+        (b'{"carried": ["r1"], "deletedOnly": "r1"}', "application/json"),
     ],
-    ids=["not-json", "not-an-object", "carried-not-a-list"],
+    ids=["not-json", "not-an-object", "carried-not-a-list", "deleted-only-not-a-list"],
 )
 async def test_node_lookup_raises_on_an_unreadable_answer(
     monkeypatch: pytest.MonkeyPatch, body: bytes, content_type: str,

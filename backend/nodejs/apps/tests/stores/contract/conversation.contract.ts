@@ -28,6 +28,7 @@ import { ownersRunFailures } from '../../../src/modules/enterprise_search/servic
 import { buildUserQueryMessage, failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
 import { newReadable, redactMessagesFor, sourcesGivenBy, viewerOf, type ViewerMessage } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
+import { carriedAttachments } from '../../../src/modules/enterprise_search/lifecycle/carried-attachments';
 
 export interface ConversationFixture {
   repo: ConversationRepository;
@@ -5735,6 +5736,35 @@ export function describeConversationContract(fx: ConversationFixture): void {
       await carrying();
       expect(await repo.listCarriedAttachments(org, ['r1'], ending._id, { liveOnly: true })).to.deep.equal(['r1']);
       expect(await repo.listCarriedAttachments(fx.newId(), ['r1'], ending._id, { liveOnly: true })).to.deep.equal([]);
+    });
+
+    it('the upload sweep is told which files only deleted chats carry', async () => {
+      const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+      const naming = (...ids: string[]) => ({ ...userMsg('q'), attachments: ids.map((recordId) => ({ recordId })) }) as NewMessage;
+      const deleted = await open(org, ann, {}, naming('only-here', 'also-live', 'noted-live'));
+      await open(org, ann, {}, naming('also-live', 'live'));
+      // Bob's live chat shows Ann's file with a note that he put it there: that keeps it all the same.
+      await open(org, bob, {}, { ...naming('noted-live'), filesPutBy: [{ recordId: 'noted-live', userId: bob }] } as NewMessage);
+      await open(fx.newId(), ann, {}, naming('only-here'));
+      const asked = ['only-here', 'also-live', 'noted-live', 'live', 'none'];
+      const answer = async (): Promise<{ carried: string[]; deletedOnly: string[] }> => {
+        let body: unknown, failed: unknown;
+        const res = { status: () => res, json: (b: unknown) => ((body = b), res) };
+        setConversationRepository(repo);
+        try {
+          const req = { body: { recordIds: asked, uploaders: { 'noted-live': ann } }, tokenPayload: { orgId: org } };
+          await carriedAttachments(req as never, res as never, (e?: unknown) => (failed = e));
+        } finally {
+          setConversationRepository();
+        }
+        if (failed) throw failed as Error;
+        return body as never;
+      };
+      expect((await answer()).deletedOnly).to.deep.equal([]);
+      await repo.softDelete(deleted._id, actor(org, ann));
+      const after = await answer();
+      expect(after.carried.sort()).to.deep.equal(['also-live', 'live', 'noted-live', 'only-here']);
+      expect(after.deletedOnly).to.deep.equal(['only-here']);
     });
 
     it('pages expired temporary chats by (expiresAt, id); deleted, unexpired and ordinary chats are left out', async () => {

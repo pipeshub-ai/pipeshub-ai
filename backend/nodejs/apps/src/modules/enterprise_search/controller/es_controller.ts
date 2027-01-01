@@ -377,7 +377,10 @@ import {
   isTemporarySession,
 } from '../utils/temporary-chat';
 import { CONVERSATION_STATUS } from '../constants/constants';
-import { purgeTemporaryChatSideEffects } from '../utils/temporary-chat-cleanup';
+import {
+  deleteDeletedChatAttachments,
+  purgeTemporaryChatSideEffects,
+} from '../utils/temporary-chat-cleanup';
 const logger = Logger.getInstance({ service: 'Enterprise Search Service' });
 
 /** Node hand-builds the AI request body, so the protocol has to ride in it: a header alone never reaches Python. */
@@ -2256,6 +2259,9 @@ const deleteConversation = async (
       appConfig,
       result.updatedConversation,
     );
+    // An erasure job takes them itself.
+    if (erasures === undefined)
+      await deleteDeletedChatAttachments(appConfig, result.updatedConversation);
 
     const response = {
       id: conversationId,
@@ -7854,6 +7860,8 @@ const deleteAgentConversationOf = async (
         conversationGrantOf(req),
       );
       await revokeDeletedConversationAccess(appConfig, conversation);
+      if (erasures === undefined)
+        await deleteDeletedChatAttachments(appConfig, conversation);
     }
 
     res.status(200).json({

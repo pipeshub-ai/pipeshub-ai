@@ -73132,8 +73132,9 @@ paths:
       summary: Which of the named chat uploads a message carries (service-to-service)
       description: |
         Answers which of the given attachment record ids a message carries in the org named by the
-        scoped token, deleted conversations included. The connectors service's abandoned-upload sweep
-        calls it before it removes an upload. Not callable with a user's bearer token.
+        scoped token, deleted conversations included, and which of them only deleted conversations carry.
+        The connectors service's abandoned-upload sweep calls it before it removes an upload.
+        Not callable with a user's bearer token.
       operationId: internalCarriedConversationAttachments
       security:
         - scopedToken: []
@@ -73176,9 +73177,15 @@ paths:
                 type: object
                 required:
                   - carried
+                  - deletedOnly
                 properties:
                   carried:
                     type: array
+                    items:
+                      type: string
+                  deletedOnly:
+                    type: array
+                    description: Those of `carried` that no message of a conversation still there names.
                     items:
                       type: string
         '400':

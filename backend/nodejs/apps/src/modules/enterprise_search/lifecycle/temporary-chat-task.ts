@@ -10,7 +10,7 @@ import type {
 } from '../../../libs/services/janitor/types';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import {
-  deleteTemporaryChatAttachments,
+  deleteChatAttachments,
   newCleanupProgress,
 } from '../utils/temporary-chat-cleanup';
 import { eraseStoredOutputs } from './janitor-tasks';
@@ -103,13 +103,7 @@ export function createTemporaryChatSweepTask(
             row.orgId,
             `janitor.${name}`,
             async () => {
-              await deleteTemporaryChatAttachments(
-                appConfig,
-                row.id,
-                row,
-                signal,
-                done,
-              );
+              await deleteChatAttachments(appConfig, row.id, row, signal, done);
               const outputsGone = await eraseStoredOutputs(
                 steps,
                 { orgId: row.orgId, ownerId: row.userId, id: row.id },

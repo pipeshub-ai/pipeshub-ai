@@ -110,10 +110,21 @@ describe('conversation access revocation', () => {
 
 describe('carried attachments route', () => {
   let asked: unknown[];
+  let askedLive: unknown[];
   beforeEach(() => {
     asked = [];
+    askedLive = [];
     setConversationRepository({
-      listCarriedAttachments: async (orgId: string, ids: string[], except?: string, opts?: { ownerOf?: Map<string, string> }) => {
+      listCarriedAttachments: async (
+        orgId: string,
+        ids: string[],
+        except?: string,
+        opts?: { liveOnly?: boolean; ownerOf?: Map<string, string> },
+      ) => {
+        if (opts?.liveOnly) {
+          askedLive.push([orgId, ids, except, opts.ownerOf]);
+          return ids.filter((id) => id !== 'gone');
+        }
         asked.push([orgId, ids, except, [...(opts?.ownerOf ?? [])]]);
         return ids.filter((id) => id !== 'loose');
       },
@@ -141,8 +152,20 @@ describe('carried attachments route', () => {
   it('answers which ids a message of the token org carries', async () => {
     const { res, error } = await run({ recordIds: ['a', 'loose'] });
     expect(error).to.equal(undefined);
-    expect(res.payload).to.deep.equal({ carried: ['a'] });
+    expect(res.payload).to.deep.equal({ carried: ['a'], deletedOnly: [] });
     expect(asked).to.deep.equal([[ORG, ['a', 'loose'], undefined, []]]);
+  });
+
+  it('says which of them only deleted chats carry; any live message that names one keeps it', async () => {
+    const { res } = await run({ recordIds: ['a', 'gone', 'loose'], uploaders: { gone: 'user-a' } });
+    expect(res.payload).to.deep.equal({ carried: ['a', 'gone'], deletedOnly: ['gone'] });
+    expect(askedLive).to.deep.equal([[ORG, ['a', 'gone'], undefined, undefined]]);
+  });
+
+  it('asks nothing more when no message carries any', async () => {
+    const { res } = await run({ recordIds: ['loose'] });
+    expect(res.payload).to.deep.equal({ carried: [], deletedOnly: [] });
+    expect(askedLive).to.deep.equal([]);
   });
 
   it('asks with the uploaders it is told', async () => {
