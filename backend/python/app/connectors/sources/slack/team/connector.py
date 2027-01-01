@@ -3161,7 +3161,12 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 "edited": (m.get("edited") or {}).get("ts"),
                 "reply_count": m.get("reply_count"),
                 "reactions": [(r.get("name"), r.get("count")) for r in m.get("reactions") or []],
-                "files": [f.get("id") for f in m.get("files") or []],
+                # A deleted file keeps its id as a tombstone: it is marked, so the record loses it (and its
+                # has_file) at the next read, and a live file's part is what it always was.
+                "files": [
+                    {"tombstone": f.get("id")} if f.get("mode") == "tombstone" else f.get("id")
+                    for f in m.get("files") or []
+                ],
             }
             for m in sorted(msgs, key=lambda m: m.get("ts") or "")
         ]

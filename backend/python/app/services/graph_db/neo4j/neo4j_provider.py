@@ -232,6 +232,7 @@ from app.modules.named_entities.graph_ops import (
 )
 from app.modules.pipeline import parser_identity
 from app.modules.retrieval.record_fields import (
+    CHAT_TYPES,
     MAIL_FIELDS_NOT_ANSWERED,
     MAIL_LIST_CUT_AT,
     recipients_partial_stored,
@@ -264,7 +265,11 @@ from app.services.graph_db.common.cascade_retry import (
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.connector_delete import Emptied
-from app.services.graph_db.common.containment import attachment_param, containment_param, walk_containment
+from app.services.graph_db.common.containment import (
+    attachment_param,
+    containment_param,
+    walk_containment,
+)
 from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import (
@@ -31824,6 +31829,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     def _record_query_row(self, facts: PushedFacts, params: dict[str, Any]) -> str:
         """The map read for row ``rec``; the edges in ``facts`` are read whole, so the cap never hides one a condition or a group decides on."""
         params["attached_relations"] = attachment_param()
+        params["attached_file_types"] = sorted(CHAT_TYPES)
         people_decide = []
         if facts.get("people"):
             params["fact_people"] = list(facts["people"])
@@ -31910,7 +31916,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                             hasEdits: mg.hasEdits, writerKind: mg.writerKind, appIds: mg.appIds,
                             appNames: mg.appNames}} LIMIT 1
                   }}),
-                  attachedFile: EXISTS {{
+                  attachedFile: rec.recordType IN $attached_file_types AND EXISTS {{
                     MATCH (rec)-[af:NODE_RELATION]->(f:Record)
                     WHERE af.relationshipType IN $attached_relations AND f.orgId = $org_id
                       AND coalesce(f.isDeleted, false) = false

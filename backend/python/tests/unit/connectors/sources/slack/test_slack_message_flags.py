@@ -73,6 +73,9 @@ _RICH_LINK = {"type": "rich_text", "elements": [{"type": "rich_text_list", "elem
     # Or only in a legacy attachment: its title link, or a web address in its text.
     {"text": "", "attachments": [{"title": "Build 7", "title_link": "https://ci.example.com/7"}]},
     {"text": "", "attachments": [{"text": "log at <https://ci.example.com/7/log>"}]},
+    # An attachment's own layout blocks and its field values, read as the message's are.
+    {"text": "", "attachments": [{"blocks": [_RICH_LINK]}]},
+    {"text": "", "attachments": [{"fields": [{"title": "Log", "value": "<https://ci.example.com/7/log|log>"}]}]},
 ])
 def test_a_link_held_in_blocks_or_a_legacy_attachment_counts(message: dict) -> None:
     assert has_links([message]) is True
@@ -83,6 +86,26 @@ def test_a_link_held_in_blocks_or_a_legacy_attachment_counts(message: dict) -> N
         {"type": "user", "user_id": "U1"}, {"type": "text", "text": "example.com"}]}]}]},
     {"text": "", "attachments": [{"title": "no link", "text": "<@U1> and <mailto:a@example.com|a>"}]},
     {"text": "", "blocks": [{"type": "section", "text": {"type": "plain_text", "text": "https://example.com"}}]},
+    {"text": "", "attachments": [{"blocks": [{"type": "section", "text": {"type": "plain_text", "text": "https://example.com"}}],
+                                  "fields": [{"title": "https://example.com", "value": "<@U1>"}, "not a field"]}]},
 ])
 def test_blocks_and_attachments_without_a_web_address_hold_no_link(message: dict) -> None:
     assert has_links([message]) is False
+
+
+def test_a_file_deleted_in_place_changes_the_revision_and_a_live_one_keeps_it() -> None:
+    import hashlib
+    import json
+
+    from app.connectors.sources.slack.team.connector import SlackConnector
+
+    live = {"ts": "1.0", "user": "U1", "text": "see file", "files": [{"id": "F1", "mode": "hosted"}]}
+    gone = {**live, "files": [{"id": "F1", "mode": "tombstone"}]}
+    # A record stored before tombstones were marked keeps its revision, so it is not indexed again.
+    before = [{"ts": "1.0", "user": "U1", "text": "see file", "edited": None, "reply_count": None, "reactions": [],
+               "files": ["F1"]}]
+    assert SlackConnector._content_revision([live]) == hashlib.sha256(
+        json.dumps(before, sort_keys=True).encode()).hexdigest()
+    # Slack keeps a deleted file's id on its message; the reconcile compares revisions, so has_file must move it.
+    assert SlackConnector._content_revision([gone]) != SlackConnector._content_revision([live])
+    assert has_attachments([gone]) is False

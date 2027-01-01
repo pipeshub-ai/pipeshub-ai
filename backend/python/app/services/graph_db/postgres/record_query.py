@@ -43,6 +43,7 @@ from app.models.source_dates import (
     upload_times_undated,
 )
 from app.modules.retrieval.record_fields import (
+    CHAT_TYPES,
     MAIL_FIELDS_NOT_ANSWERED,
     MAIL_LIST_CUT_AT,
     ORGANIZATION_EDGES,
@@ -459,11 +460,12 @@ _CHANNEL_OF_ROW = (f"(SELECT jsonb_build_object('channelType', g.doc->'channelTy
                    f"FROM {sql_node('g', f"(SELECT '{CollectionNames.RECORD_GROUPS.value}'::text)", "r.doc->>'rootRecordGroupId'")})")
 
 
-# Whether the record has a live file record stored as its attachment.
-_ATTACHED_FILE_OF_ROW = ("EXISTS (SELECT 1 " + sql_edges_at(
+# Whether a chat record has a live file record stored as its attachment; false for any other type (a mail's attached
+# file is no chat file). The types are a code constant, so they are spelled into the statement.
+_ATTACHED_FILE_OF_ROW = ("(r.doc->>'recordType' IN (" + ", ".join(f"'{t}'" for t in sorted(CHAT_TYPES)) + ") AND EXISTS (SELECT 1 " + sql_edges_at(
     "x", "from", "r.id",
     f"x.coll = 'nodeRelations' AND x.ekey = '' AND x.to_coll = 'records' AND x.doc->>'relationshipType' = 'ATTACHMENT' AND {sql_live_record('f')}",
-    joined=f" CROSS JOIN {sql_node('f', 'x.to_coll', 'x.to_id')}") + ")")
+    joined=f" CROSS JOIN {sql_node('f', 'x.to_coll', 'x.to_id')}") + "))")
 
 
 def _row(record_id: str, doc: dict[str, Any], typed: dict[str, Any]) -> dict[str, Any]:

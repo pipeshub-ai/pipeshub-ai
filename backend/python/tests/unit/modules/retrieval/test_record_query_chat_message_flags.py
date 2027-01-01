@@ -51,6 +51,17 @@ def test_an_older_record_with_an_attached_file_has_an_attachment() -> None:
     assert field_value(_message({"hasAttachments": False}, attached=True), "has_file") == "FALSE"
 
 
+def test_a_mail_with_an_attached_file_never_matches_the_chat_file_flag() -> None:
+    mail = {**_message(None, attached=True), "recordType": "MAIL", "connectorName": "GMAIL"}
+    assert field_value(mail, "has_file") is None
+    # Naming the type keeps the query off the chat-only narrowing, so the row's own type must decide.
+    query = q(where=[{"field": "record_type", "in": ["MAIL"]}, {"field": "has_file", "in": ["TRUE"]}])
+    assert evaluate_all(query.where, mail).value is False
+    # The chat record's fallback stays.
+    chat = q(where=[{"field": "record_type", "in": ["MESSAGE"]}, {"field": "has_file", "in": ["TRUE"]}])
+    assert evaluate_all(chat.where, {**mail, "recordType": "MESSAGE", "connectorName": "SLACK WORKSPACE"}).value is True
+
+
 def test_the_stored_edited_flag_is_not_offered() -> None:
     assert "is_edited" not in FIELDS
 

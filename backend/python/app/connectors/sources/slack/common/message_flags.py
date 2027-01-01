@@ -7,8 +7,9 @@ dates and mail addresses take their own ``<@``, ``<#``, ``<!`` and ``<mailto:`` 
 
 An app's message can hold its link only in blocks: a rich_text ``link`` element with a ``url``, inside sections, lists
 and quotes (https://docs.slack.dev/reference/block-kit/blocks/rich-text-block), or mrkdwn text in the same form as
-above. Or only in a legacy attachment: ``title_link`` is a URL, and its text is mrkdwn
-(https://docs.slack.dev/legacy/legacy-messaging/legacy-secondary-message-attachments, both read 2026-12-30).
+above. Or only in a legacy attachment: ``title_link`` is a URL, its text, pretext and field values are mrkdwn, and its
+``blocks`` are layout blocks read as the message's own
+(https://docs.slack.dev/legacy/legacy-messaging/legacy-secondary-message-attachments, read 2026-12-30 and 2027-01-01).
 "Attachment" in has_attachments means a shared file, never a legacy attachment.
 """
 
@@ -47,8 +48,11 @@ def _block_links(node: object) -> bool:
 def _attachment_links(attachment: object) -> bool:
     if not isinstance(attachment, dict):
         return False
-    return _web_address(attachment.get("title_link")) or any(
-        _WEB_LINK.search(attachment.get(key) or "") for key in ("text", "pretext"))
+    texts = [attachment.get("text"), attachment.get("pretext"),
+             *(f.get("value") for f in attachment.get("fields") or [] if isinstance(f, dict))]
+    return (_web_address(attachment.get("title_link"))
+            or any(isinstance(t, str) and _WEB_LINK.search(t) for t in texts)
+            or _block_links(attachment.get("blocks") or []))
 
 
 def has_links(messages: Iterable[dict[str, Any]]) -> bool:
