@@ -381,3 +381,22 @@ async def test_more_values_than_are_read_into_people_make_the_count_not_exact(
     monkeypatch.setattr(attribute_refs, "MAX_IDENTITY_VALUES", 1)
     result = await _run({"group_by": {"field": OWNERS}, "limit": 0}, PeopleProvider(_accounts_world()))
     assert policy.PEOPLE_COUNTED_APART in result.not_exact
+
+
+async def test_an_asker_whose_own_nodes_reach_the_node_limit_is_not_read_as_me(
+    readable: set[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read cut at the limit would drop nodes of the asker, and the accounts they hold would not count as ``me``."""
+    monkeypatch.setattr(attribute_refs, "MAX_PERSON_NODES", 2)
+    with pytest.raises(engine.QueryNotRunnable):
+        await _run({"where": [{"field": OWNERS, "in": ["me"]}], "limit": 0})
+
+
+async def test_a_list_that_names_one_person_past_the_node_limit_is_refused_as_a_grouping_is(
+    readable: set[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    readable.add("r011")
+    monkeypatch.setattr(attribute_refs, "MAX_PERSON_NODES", 2)
+    rows = [_row(11, {OWNERS: ["u:acc-me", "u:acc-me-2"]})]
+    with pytest.raises(engine.QueryNotRunnable):
+        await _run({"where": [{"field": OWNERS, "missing": False}], "limit": 10}, PeopleProvider(rows))

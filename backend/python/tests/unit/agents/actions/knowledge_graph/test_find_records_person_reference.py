@@ -227,3 +227,13 @@ async def test_a_mode_that_offers_no_people_still_takes_a_record_attribute(world
     world["state"][KNOWLEDGE_GRAPH_POLICY_STATE_KEY] = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.TAXONOMY, record_query=True)
     ok, text = await _find(world, where=[{"field": RELATED.key, "in": [PLAN]}], limit=5)
     assert ok and list(_rows(text)) == ["Issue 3"], text
+
+
+async def test_words_whose_people_reach_the_node_limit_are_refused_not_read_as_names(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read of ids cut at the limit would drop an id the asker gave, and that id would then be looked up as a name."""
+    monkeypatch.setattr(op, "MAX_PERSON_NODES", 1)
+    ok, text = await _find(world, where=[{"field": OWNERS.key, "in": ["alice"]}], limit=5)
+    assert (ok, text) == (False, engine.TOO_MANY_PEOPLE_MSG)
+    assert world["provider"].pushed == []

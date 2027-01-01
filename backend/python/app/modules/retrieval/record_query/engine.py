@@ -472,6 +472,8 @@ async def run_record_query(
     try:
         async with asyncio.timeout(max(0.0, naming_deadline - clock.monotonic())):
             await attribute_refs.name_result(graph_provider, context, query, attributes, result)
+    except attribute_refs.TooManyPeople:
+        raise QueryNotRunnable(TOO_MANY_PEOPLE_MSG) from None
     except TimeoutError as exc:
         raise EntityAccessError("Record query failed") from exc
     result.roles_unchecked = dict(unchecked)

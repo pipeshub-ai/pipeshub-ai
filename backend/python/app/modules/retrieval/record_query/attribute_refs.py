@@ -159,6 +159,9 @@ async def _resolve_people(
         raise TooManyPeople(len(others))
     by_word: dict[str, Person] = {i: p for p in persons for i in p.ids}
     own = await people_of(graph, context.org_id, [context.user_key]) if asks_self else []
+    # A read cut at the limit drops nodes of the asker, and the accounts those hold would not count as ``me``.
+    if sum(len(p.nodes) for p in own) >= MAX_PERSON_NODES:
+        raise TooManyPeople(1)
     # The asker is every node of theirs, as a person condition's ``me`` is: an account linked to another node of the
     # same person names them too.
     own_nodes = {i for p in own for _, i in p.nodes} | ({context.user_key} if asks_self else set())
@@ -436,7 +439,7 @@ async def name_values(
         try:
             named = (await _name_people(graph, context, d, wanted, viewer) if d.type is AttributeType.PERSON
                      else await _name_records(graph, context, d, wanted))
-        except EntityAccessError:
+        except (EntityAccessError, TooManyPeople):
             raise
         except Exception as exc:
             raise EntityAccessError("Record query failed") from exc

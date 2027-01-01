@@ -31216,7 +31216,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         def keyset(coll: str) -> str:
             return f"($ac IS NULL OR $ac < ${coll} OR ($ac = ${coll} AND n.id > $aid))"
 
-        rows = await self.client.execute_query(
+        rows = await self._run_or_plan_behind(
             f"""
             CALL {{
                 MATCH (n:User) WHERE {match} AND {keyset("users")}
@@ -31231,7 +31231,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                    n.lastName AS lastName, n.email AS email
             ORDER BY collection, id LIMIT $limit
             """,
-            parameters={
+            {
                 "org_id": org_id, "emails": wanted, "limit": max(1, EMAIL_NODES_MAX if limit is None else limit),
                 "ac": after[0] if after else None, "aid": after[1] if after else None,
                 "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,

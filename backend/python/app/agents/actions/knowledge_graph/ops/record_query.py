@@ -74,7 +74,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessError,
     admit,
 )
-from app.modules.retrieval.person_identity import people_of
+from app.modules.retrieval.person_identity import MAX_PERSON_NODES, people_of
 from app.modules.retrieval.person_roles import OFFERED_ROLE_NAMES
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.record_fields import (
@@ -91,6 +91,7 @@ from app.modules.retrieval.record_query import judge as judge_module
 from app.modules.retrieval.record_query.engine import (
     NO_PERSON_ID,
     SELF_ID,
+    TOO_MANY_PEOPLE_MSG,
     QueryNotRunnable,
     is_archived,
     leaves_out_archived,
@@ -1284,9 +1285,13 @@ async def resolve_attribute_words(
     if shortener is not None:
         words = list(dict.fromkeys(shortener.resolve(w) for w in words))
     try:
-        by_id = {i for p in await people_of(graph, context.org_id, words) for i in p.ids} if words else set()
+        persons = await people_of(graph, context.org_id, words) if words else []
     except Exception as exc:
         raise EntityAccessError("person lookup failed") from exc
+    # A read cut at the limit drops an id the asker gave, which would then be looked up as a name and name nobody.
+    if sum(len(p.nodes) for p in persons) >= MAX_PERSON_NODES:
+        raise QueryNotRunnable(TOO_MANY_PEOPLE_MSG)
+    by_id = {i for p in persons for i in p.ids}
     required = _required_fields(query.where)
     resolved: dict[str, list[str]] = {}
     for word in words:
