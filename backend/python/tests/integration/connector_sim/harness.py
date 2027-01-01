@@ -162,8 +162,11 @@ async def bounded(name: str, work: Awaitable[Any], seconds: float = PHASE_S) -> 
                 print(f"    {frame.f_code.co_filename}:{frame.f_lineno} {frame.f_code.co_name}", file=out)
                 step = getattr(step, "cr_await", None) or getattr(step, "ag_await", None)
     task.cancel()
-    with contextlib.suppress(BaseException):
-        await task
+    # A short grace only: work that holds on to its cancellation must not keep the report from being raised.
+    await asyncio.wait({task}, timeout=5)
+    if task.done() and not task.cancelled():
+        with contextlib.suppress(Exception):
+            task.exception()
     raise AssertionError(f"{name} did not end in {seconds:.0f} s; waiting tasks:\n{out.getvalue()[-6000:]}")
 
 
