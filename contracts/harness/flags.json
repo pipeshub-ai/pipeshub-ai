@@ -2710,6 +2710,16 @@
       "reason": "tuning: the log driver the Docker policy proxy gives a sandbox that names none (default local; the Podman overlay sets json-file); refused at start unless it is on the proxy's allow list"
     },
     {
+      "name": "DOCKER_PROXY_FIGURES_HOST",
+      "kind": "env",
+      "reason": "address: the one address the Docker policy proxy serves its stack's container figures on, for a monitoring collector, while DOCKER_PROXY_FIGURES is on; unset, they are off"
+    },
+    {
+      "name": "DOCKER_PROXY_FIGURES_PROJECT",
+      "kind": "env",
+      "reason": "scope: the Compose project whose containers those figures cover"
+    },
+    {
       "name": "DOCKER_PROXY_TOKEN",
       "kind": "env",
       "reason": "credential (SEC-A-04): the app's legacy executor's credential at the Docker policy proxy; unset on the compatibility profile (R51-COMPAT, ADR-OPS-07), the executor calls without one, as main did"
