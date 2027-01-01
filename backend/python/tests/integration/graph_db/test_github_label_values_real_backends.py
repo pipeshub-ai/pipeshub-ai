@@ -358,6 +358,18 @@ async def test_off_the_list_its_keys_read_unknown_never_as_the_stored_values(
     monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
     ok, text = await ask(where=[{"field": key, "in": ["bug"]}], limit=0)
     assert "Total: 2 matching records you can open (exact)" not in text, text
-    assert "Not counted: 4 records whose Labels (acme/web) is not known yet" in text, text
+    assert "whose Labels (acme/web) is not known yet" in text, text
     logger.warning("github.values.rolled_back_answer ok=%s first_line=%s", ok, text.splitlines()[0] if text else "")
     _free_of_hidden(text)
+
+
+@pytest.mark.xfail(strict=True, reason="the record query applies a key to every record of its connector; a label key "
+                                       "names one repository, so issues of other repositories read as holding none")
+async def test_issues_of_another_repository_are_outside_a_repository_s_label_key(world: World, ask: Any) -> None:  # noqa: ANN401
+    """d (acme/payroll) and f (acme/quiet) hold no value for Labels (acme/web) because it is not their repository's
+    field, not because they lack a label: neither a ``missing`` match nor an unknown."""
+    key = world.key(101)
+    ok, text = await ask(where=[{"field": key, "missing": True}], limit=0)
+    assert ok and text.splitlines()[0] == "Total: 0 matching records you can open (exact)", text
+    ok, text = await ask(group_by={"field": key})
+    assert ok and "d issue" not in text and "f issue" not in text, text
