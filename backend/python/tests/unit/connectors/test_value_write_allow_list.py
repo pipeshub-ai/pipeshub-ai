@@ -186,3 +186,14 @@ async def test_one_connector_on_the_list_answers_its_keys_and_leaves_the_others_
     for d in definitions:
         if d.key != mine.key:
             assert not binding.answers(d.key), d.connector_name
+
+
+async def test_a_custom_source_key_answers_from_its_coverage_with_the_list_empty() -> None:
+    """A custom source writes its values whatever the list holds, so the reader must not hide them."""
+    custom = AttributeDefinition(key="conn-custom/f1", label="Custom field", type=AttributeType.KEYWORD,
+                                 connector_name=Connectors.CUSTOM_SOURCE.value, connector_id="conn-custom")
+    reads: list[str] = []
+    binding = await _catalog([custom], reads).covered(attr.AttributeBinding({custom.key: custom}))
+    assert binding.indexed == frozenset({custom.key}) and reads == ["conn-custom"]
+    assert entities.stores_values(Connectors.CUSTOM_SOURCE) and entities.stores_values("CUSTOM SOURCE")
+    assert not entities.writes_values(Connectors.CUSTOM_SOURCE)
