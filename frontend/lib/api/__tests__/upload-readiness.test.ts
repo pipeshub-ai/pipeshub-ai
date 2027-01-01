@@ -6,9 +6,8 @@ vi.unmock('@/lib/api/upload-readiness');
 
 const get = vi.fn();
 vi.mock('@/lib/api', () => ({ apiClient: { get: (...args: unknown[]) => get(...args) } }));
-const ends = vi.hoisted((): Array<() => void> => []);
-vi.mock('@/lib/api/session-cache', () => ({ onSessionEnd: (reset: () => void) => ends.push(reset) }));
 
+import { clearSessionCache } from '../session-cache';
 import { checkUploadReady, refusedPictures, uploadKnownReady } from '../upload-readiness';
 
 const refusal = { code: 'SETUP_REQUIRED', details: { missing: ['storage'] } };
@@ -29,7 +28,7 @@ describe('checkUploadReady', () => {
     expect(get).toHaveBeenCalledTimes(2);
 
     // A new sign-in asks again; a request cancelled with the old one is not an answer.
-    ends.forEach((reset) => reset());
+    clearSessionCache();
     expect(uploadKnownReady('attachment')).toBe(false);
     get.mockRejectedValueOnce({ type: 'REQUEST_CANCELLED', message: 'cancelled' });
     expect(await checkUploadReady('attachment')).toBe(false);
@@ -41,6 +40,15 @@ describe('checkUploadReady', () => {
     const server = endingsIn('../backend/nodejs/apps/src/modules/enterprise_search/utils/default-chat-model.ts');
     expect(server).toBeTruthy();
     expect(endingsIn('lib/api/upload-readiness.ts')).toBe(server);
+  });
+
+  it('stops waiting, and remembers nothing, when the session ends before the answer', async () => {
+    clearSessionCache();
+    get.mockReturnValueOnce(new Promise(() => {})); // what the API client does with an answer for an ended session
+    const asked = checkUploadReady('files');
+    clearSessionCache();
+    expect(await asked).toBe(false);
+    expect(uploadKnownReady('files')).toBe(false);
   });
 
   it('takes out only the pictures, and asks nothing when there are none', async () => {

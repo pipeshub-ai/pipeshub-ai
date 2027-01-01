@@ -1,6 +1,6 @@
 import { apiClient } from '@/lib/api';
 import { isRequestCancelledError } from '@/lib/api/api-error';
-import { onSessionEnd } from '@/lib/api/session-cache';
+import { captureSession, failOnSessionEnd, onSessionEnd } from '@/lib/api/session-cache';
 import { missingSetupOf } from '@/lib/api/setup-required';
 import type { SetupKind } from '@/lib/store/setup-required-store';
 
@@ -31,15 +31,17 @@ export async function checkUploadReady(kind: UploadKind): Promise<boolean> {
 /** What an upload of this kind still needs; null when it may go, and empty when the session ended first. */
 async function missingForUpload(kind: UploadKind): Promise<SetupKind[] | null> {
   if (uploadKnownReady(kind)) return null;
+  const sameSession = captureSession();
   try {
     // A made-up name stands for any picture, so no real file name ends up in an address.
     const params = kind === 'pictures' ? { kind: 'files', name: 'file.png' } : { kind };
-    await apiClient.get('/api/v1/knowledgebase/upload-readiness', { params, suppressErrorToast: true });
+    // After a sign-out the client never settles this request, and whoever waits for it would wait for good.
+    await failOnSessionEnd(apiClient.get('/api/v1/knowledgebase/upload-readiness', { params, suppressErrorToast: true }));
     readyAt.set(kind, Date.now());
     return null;
   } catch (error) {
-    // Cancelled because the account changed: what was asked for belongs to the session that ended.
-    if (isRequestCancelledError(error)) return [];
+    // The account changed: what was asked for belongs to the session that ended.
+    if (!sameSession() || isRequestCancelledError(error)) return [];
     // Any other failure lets the upload go, as the upload routes do; remembered too, so the next click opens the picker at once.
     const missing = missingSetupOf(error);
     if (missing === null) readyAt.set(kind, Date.now());
