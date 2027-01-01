@@ -7,6 +7,7 @@ Runs on what ``NEO4J_IT_URI`` and ``ARANGO_IT_URL`` name; without them each case
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -29,6 +30,7 @@ from tests.integration.graph_db.test_authenticator_link_real_backends import (  
     logger,
     world,
 )
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -97,7 +99,7 @@ class Notion:
         return source
 
 
-async def each_person_keeps_only_what_their_own_account_shows(w: LinkWorld) -> None:
+async def each_person_keeps_only_what_their_own_account_shows(w: LinkWorld, caplog: pytest.LogCaptureFixture) -> None:
     ann, bob = "creator", "peer"
     w.config = Config()
     await w.config.set_config(f"/services/connectors/{w.connector_id}/config", {"sync": {"accessMode": "per_user"}})
@@ -212,15 +214,16 @@ async def each_person_keeps_only_what_their_own_account_shows(w: LinkWorld) -> N
 
     # No whole listing for longer than the limit.
     await connect(ann, listed_at=now - STALE_AFTER_MS - 60_000)
-    old = await get_connection(w.config, w.connector_id, w.user(ann)[0])
-    old.connected_at = now - STALE_AFTER_MS - 60_000
     notion.cut = {ann}
-    with patch(f"{MOD}.list_connections", new=AsyncMock(return_value=[
-        old, await get_connection(w.config, w.connector_id, w.user(bob)[0])])):
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=logger.name):
         await sync()
+    # Still connected: what took the pages is the age of her last whole listing.
+    logged_line(caplog.records, logging.WARNING, "no recent complete listing", w.user(ann)[0])
+    assert (await get_connection(w.config, w.connector_id, w.user(ann)[0])).active
     assert (await opens(ann), await opens(bob)) == (set(), {"both"})
     assert await grants(ann) == {"elsewhere"}
 
 
-async def test_each_person_keeps_only_what_their_own_account_shows(world: LinkWorld) -> None:  # noqa: F811
-    await each_person_keeps_only_what_their_own_account_shows(world)
+async def test_each_person_keeps_only_what_their_own_account_shows(world: LinkWorld, caplog: pytest.LogCaptureFixture) -> None:  # noqa: F811
+    await each_person_keeps_only_what_their_own_account_shows(world, caplog)

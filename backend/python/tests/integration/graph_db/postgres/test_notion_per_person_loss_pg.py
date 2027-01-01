@@ -18,5 +18,5 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.integration
 
 
-async def test_each_person_keeps_only_what_their_own_account_shows(world: LinkWorld) -> None:  # noqa: F811
-    await each_person_keeps_only_what_their_own_account_shows(world)
+async def test_each_person_keeps_only_what_their_own_account_shows(world: LinkWorld, caplog: pytest.LogCaptureFixture) -> None:  # noqa: F811
+    await each_person_keeps_only_what_their_own_account_shows(world, caplog)
