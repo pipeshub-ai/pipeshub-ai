@@ -4393,7 +4393,8 @@ class VectorStore(Transformer):
                             f"Failed to store batch {idx}",
                             details={"error": str(e), "batch_index": idx},
                         ) from e
-                await writer.drain()
+                with stage("vector.drain"):
+                    await writer.drain()
             else:
                 # 5 batches at a time per record; under a rate limit the key's window decides (see embed_admission).
                 with embed_admission.RecordSlots(limiter, _DEFAULT_CONCURRENCY_LIMIT) as slots:
@@ -4410,7 +4411,7 @@ class VectorStore(Transformer):
                 failed = [r for r in results if isinstance(r, BaseException)]
                 if failed and not any(isinstance(r, asyncio.CancelledError) for r in failed) and not writer.failed:
                     # The points of the batches that did embed were paid for: write them, then raise the batch's error.
-                    with contextlib.suppress(Exception):
+                    with contextlib.suppress(Exception), stage("vector.drain"):
                         await writer.drain()
                 for idx, result in enumerate(results):
                     if isinstance(result, (NonRetryableError, PrecisionFlip)):
@@ -4420,7 +4421,8 @@ class VectorStore(Transformer):
                             f"Failed to store batch {idx}",
                             details={"error": str(result), "batch_index": idx},
                         ) from result
-                await writer.drain()
+                with stage("vector.drain"):
+                    await writer.drain()
 
     # ------------------------------------------------------------------
     # Write and check
@@ -4469,21 +4471,23 @@ class VectorStore(Transformer):
         """The ids still missing once the verify deadline passes, or an empty set once ONE strong read of all of ``ids`` found every
         one (a replica may still be catching up, so later reads only ask for what is missing). Success is never pieced together from
         several reads: a point another path deleted after an earlier read saw it would otherwise count as stored."""
-        deadline = time.monotonic() + _WRITE_VERIFY_DEADLINE_S
-        missing = set(ids) - await self._read_ids_strong(collection_name, ids)
-        whole = True  # the last read asked for every id
-        delay = 0.1
-        while missing or not whole:
-            if not missing:
-                missing, whole = set(ids) - await self._read_ids_strong(collection_name, ids), True
-                continue
-            if time.monotonic() >= deadline:
-                return missing
-            await asyncio.sleep(min(delay, max(0.0, deadline - time.monotonic())))
-            delay = min(1.0, delay * 2)
-            missing -= await self._read_ids_strong(collection_name, list(missing))
-            whole = False
-        return set()
+        # Timed here, not around ``_verify_complete``: its re-send times its own steps, which would then count twice.
+        with stage("vector.exists"):
+            deadline = time.monotonic() + _WRITE_VERIFY_DEADLINE_S
+            missing = set(ids) - await self._read_ids_strong(collection_name, ids)
+            whole = True  # the last read asked for every id
+            delay = 0.1
+            while missing or not whole:
+                if not missing:
+                    missing, whole = set(ids) - await self._read_ids_strong(collection_name, ids), True
+                    continue
+                if time.monotonic() >= deadline:
+                    return missing
+                await asyncio.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+                delay = min(1.0, delay * 2)
+                missing -= await self._read_ids_strong(collection_name, list(missing))
+                whole = False
+            return set()
 
     async def _verify_complete(
         self,
@@ -4717,8 +4721,7 @@ class VectorStore(Transformer):
         """
         await self._drop_points_of_other_runs(attempt, key, virtual_record_id, collection_name, org_id)
         wanted = dict(zip(point_ids, documents))
-        with stage("vector.exists"):
-            await self._verify_complete(wanted, record_id, collection_name, fence, record, strict=True)
+        await self._verify_complete(wanted, record_id, collection_name, fence, record, strict=True)
 
     # ------------------------------------------------------------------
     # Embedding creation entry point
@@ -4861,18 +4864,19 @@ class VectorStore(Transformer):
         """
         if not isinstance(self.dense_embeddings, EmbeddingServerEmbeddings):
             return
-        guard = self._precision_guard()
-        org = org_for_filter(org_id, match_bound=True)
-        await guard.sweep_dead(collection_name, org, throttle=True)
-        standing = await guard.standing(collection_name, org, fresh=True)
-        if standing.precision is None:
-            return
-        if await guard.leaked(collection_name, org, virtual_record_id, standing.precision):
-            await guard.delete_leaked(collection_name, org, virtual_record_id, standing.precision)
-            raise PrecisionFlip(
-                f"points of the other precision were found in '{collection_name}' for this record and removed; "
-                f"the index holds {standing.precision}",
-            )
+        with stage("vector.leak_check"):
+            guard = self._precision_guard()
+            org = org_for_filter(org_id, match_bound=True)
+            await guard.sweep_dead(collection_name, org, throttle=True)
+            standing = await guard.standing(collection_name, org, fresh=True)
+            if standing.precision is None:
+                return
+            if await guard.leaked(collection_name, org, virtual_record_id, standing.precision):
+                await guard.delete_leaked(collection_name, org, virtual_record_id, standing.precision)
+                raise PrecisionFlip(
+                    f"points of the other precision were found in '{collection_name}' for this record and removed; "
+                    f"the index holds {standing.precision}",
+                )
 
     # ------------------------------------------------------------------
     # Main entry point
