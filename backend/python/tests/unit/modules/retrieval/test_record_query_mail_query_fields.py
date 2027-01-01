@@ -446,7 +446,7 @@ def test_grouping_by_content_state_puts_a_mail_not_read_with_the_unknown() -> No
     result = engine._result(q(group_by={"field": "content_state"}), rows, approximate=False, app_names={})
     assert sorted((g.key, g.count) for g in result.groups) == [("current", 1), ("draft", 1)]
     assert sorted((g.label, g.count) for g in result.unassigned) == [
-        ("(no content_state)", 1), ("unknown (content_state not read)", 1)]
+        ("(no content_state)", 1), ("unknown (content_state not stored)", 1)]
 
 
 def test_a_state_the_record_stores_wins_over_the_draft_flag() -> None:
