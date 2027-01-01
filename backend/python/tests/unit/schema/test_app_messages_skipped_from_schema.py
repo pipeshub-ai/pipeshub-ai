@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 
 import pytest
-from jsonschema import Draft4Validator, ValidationError
+from jsonschema import Draft4Validator
 
 from app.config.constants.arangodb import CollectionNames, ConnectorScopes
 from app.schema.arango.documents import APP_SCHEMA_GENERATION, app_schema
@@ -13,7 +13,8 @@ from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
 
 FIELD = "appMessagesSkippedFrom"
 APPS = CollectionNames.APPS.value
-# ArangoDB checks the rule itself with a draft-4 validator; Neo4j and PostgreSQL share the node validator.
+# ArangoDB checks the rule itself with a draft-4 validator (the app rule declares _key, so the document keeps it);
+# Neo4j and PostgreSQL share the node validator.
 ARANGO = Draft4Validator(app_schema["rule"])
 NODE = NodeSchemaValidator()
 
@@ -69,9 +70,12 @@ def test_a_partial_update_setting_or_clearing_the_bound_validates(value: int | N
 ])
 def test_a_bound_that_is_not_a_positive_integer_is_refused_on_every_store(value: object) -> None:
     doc = _app(appMessagesSkippedFrom=value)
-    with pytest.raises(ValidationError):
-        ARANGO.validate(doc)
-    with pytest.raises(SchemaValidationError):
+    errors = list(ARANGO.iter_errors(doc))
+    assert errors, "the ArangoDB rule accepted it"
+    assert {e.absolute_path[0] for e in errors} == {FIELD}, [e.message for e in errors]
+    with pytest.raises(SchemaValidationError) as full:
         NODE.validate_node(APPS, _node(doc))
-    with pytest.raises(SchemaValidationError):
+    assert full.value.original_error.absolute_path[0] == FIELD, str(full.value)
+    with pytest.raises(SchemaValidationError) as partial:
         NODE.validate_node_update(APPS, {FIELD: value})
+    assert partial.value.original_error.absolute_path[0] == FIELD, str(partial.value)
