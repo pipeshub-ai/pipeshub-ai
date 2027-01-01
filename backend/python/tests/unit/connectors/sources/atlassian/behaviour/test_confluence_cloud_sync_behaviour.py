@@ -216,19 +216,29 @@ class ContentSearch:
             return json_response(search_page(self.comments or []))
         by_id = re.search(r"(?:^| AND )id in \(([^)]*)\)", cql)
         statuses = json.loads(q.get("cqlcontext") or "{}").get("contentStatuses") or ["current"]
-        archived = [self.archived[i] for i in _ids_in(by_id) if i in self.archived] if "archived" in statuses else []
+        excluded = re.search(r"NOT \(id in \(([^)]*)\)", cql)
+        left_out = {i.strip() for i in excluded.group(1).split(",")} if excluded else set()
+        archived = [
+            self.archived[i] for i in _ids_in(by_id) if i in self.archived and i not in left_out
+        ] if "archived" in statuses else []
         if archived and not (isinstance(self.indexed, dict) and "current" in statuses):
             return json_response(search_page(archived))
         if self.indexed is not None and by_id:
             if isinstance(self.indexed, httpx.Response):
                 return self.indexed
             ids = [i.strip() for i in by_id.group(1).split(",")]
-            excluded = re.search(r"NOT \(id in \(([^)]*)\)", cql)
-            left_out = {i.strip() for i in excluded.group(1).split(",")} if excluded else set()
             current = [self.indexed[i] for i in ids if i in self.indexed and i not in left_out] if "current" in statuses else []
             return json_response(search_page(current + archived))
         answer = self.by_cursor.get(q.get("cursor"), search_page([]))
-        return answer if isinstance(answer, httpx.Response) else json_response(answer)
+        if isinstance(answer, httpx.Response):
+            return answer
+        if "archived" in statuses and q.get("cursor") is None and self.archived:
+            # A page listing or a title search whose context names the archived status holds archived pages too.
+            titles = set(re.findall(r'"([^"]*)"', cql.split("title IN", 1)[1])) if "title IN" in cql else None
+            if titles is not None or cql.startswith("type=page"):
+                held = [a for a in self.archived.values() if titles is None or a.get("title") in titles]
+                answer = {**answer, "results": [*answer["results"], *held]}
+        return json_response(answer)
 
 
 @pytest.fixture
@@ -1588,12 +1598,13 @@ class TestContentGoneFromSource:
 
         serve_bodies(api)
         search.queries.clear()
+        bodies_before = len(api.calls("GET", f"{V2}/pages"))
         await connector._sync_spaces_content([ENG])
         retried = [q for q in search.queries if re.search(r"id in \([^)]*\b11\b", q.get("cql", ""))]
         assert retried and all("archived" in q.get("cqlcontext", "") for q in retried), (
             "a read by id holds archived pages, or the retry drops what it owes")
-        bodies = [r for r in api.calls("GET", f"{V2}/pages") if "11" in str(r.url)]
-        assert bodies, "the owed page's body, and so its links, is read again"
+        bodies = [r for r in api.calls("GET", f"{V2}/pages")[bodies_before:] if "11" in r.url.params.get("id", "")]
+        assert bodies, "the owed page's body, and so its links, is read again in the retry"
 
         search.queries.clear()
         await connector._sync_spaces_content([ENG])
@@ -4226,3 +4237,71 @@ class TestContentReadByIdNamesItsStatuses:
 
         with pytest.raises(GoneAtSource):
             await connector._check_and_fetch_updated_blogpost("org-1", post)
+
+
+class TestContentSearchFake:
+    def test_an_excluded_archived_page_is_not_returned(self) -> None:
+        fake = ContentSearch()
+        fake.archived = {"11": v1_page("11")}
+        request = httpx.Request("GET", f"{SITE}{V1}/content/search", params={
+            "cql": "id in (11) AND NOT (id in (11) OR ancestor in (11))",
+            "cqlcontext": json.dumps({"contentStatuses": ["current", "archived"]}),
+        })
+        assert json.loads(fake(request).content)["results"] == []
+
+
+def with_read_restriction(page: dict[str, Any], *account_ids: str) -> dict[str, Any]:
+    users = [{"accountId": a} for a in account_ids]
+    return {**page, "restrictions": {"read": {"restrictions": {
+        "user": {"results": users, "size": len(users)}, "group": {"results": [], "size": 0}}}}}
+
+
+class TestArchivedPagesOnTheIncrementalPermissionPaths:
+    """A stored archived page's restrictions are read again by both incremental paths, not only by a full sync."""
+
+    async def _archived_page_restricted_to_ana(self, api, db, checkpoints, search) -> ConfluenceConnector:
+        db.add_user("acc-ana", "ana@acme.com")
+        search.folders, search.blogposts = [], []
+        search.by_cursor = {None: search_page([with_read_restriction(v1_page("10"))])}
+        search.archived = {"11": with_read_restriction(v1_page("11"), "acc-ana")}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        api.on("GET", f"{V1}/content/11/restriction", read_restricted_to("acc-ana"))
+        serve_bodies(api)
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        assert db.records["11"].access_rule == AccessRule.RESTRICTED
+        return connector
+
+    async def test_a_reader_removed_from_an_archived_page_loses_it_through_the_audit_log(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
+        await connector._sync_permission_changes_from_audit_log()
+        change = {"category": "Permissions", "associatedObjects": [
+            {"objectType": "Page", "name": "Page 11"}, {"objectType": "Space", "name": "ENG"},
+        ]}
+        api.on("GET", f"{V1}/audit", {"results": [change], "size": 1})
+        search.archived = {"11": with_read_restriction(v1_page("11"))}
+        api.on("GET", f"{V1}/content/11/restriction", read_restricted_to())
+
+        await connector._sync_permission_changes_from_audit_log()
+
+        assert db.records["11"].access_rule == AccessRule.STRICT
+        assert all(p.email != "ana@acme.com" for p in db.record_permissions.get("11", []))
+
+    async def test_a_reader_removed_from_an_archived_page_loses_it_without_the_audit_log(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
+        await connector._open_audit_window()
+        api.on("GET", f"{V1}/audit", json_response({"message": "Forbidden"}, status=403))
+        await connector._sync_permission_changes_from_audit_log([ENG])
+        assert db.records["11"].access_rule == AccessRule.RESTRICTED
+
+        search.archived = {"11": with_read_restriction(v1_page("11"))}
+        api.on("GET", f"{V1}/content/11/restriction", read_restricted_to())
+        await connector._sync_permission_changes_from_audit_log([ENG])
+
+        assert db.records["11"].access_rule == AccessRule.STRICT
+        assert all(p.email != "ana@acme.com" for p in db.record_permissions.get("11", []))
