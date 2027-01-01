@@ -200,7 +200,8 @@ A_TICKET = {"field": "record_type", "in": ["TICKET"]}
 
 @pytest.mark.parametrize(("where", "total", "undecided"), [
     ({"field": "record_type", "in": ["FILE"]}, 2, 0), (A_TICKET, 1, 0), ({"field": "status", "in": ["OPEN"]}, 1, 0),
-    ({"not": {"field": "status", "in": ["OPEN"]}}, 2, 0), ({"field": "due", "to": "today"}, 0, 0),
+    # The ticket has no due date, and its source is not known to store one on every ticket: not known.
+    ({"not": {"field": "status", "in": ["OPEN"]}}, 2, 0), ({"field": "due", "to": "today"}, 0, 1),
     ({"field": "points", "missing": True}, 3, 0),
     # A state and labels are not kept for a file: no match either way, and nothing is open. It does not say that nobody was asked.
     ({"field": "state_category", "in": ["open"]}, 1, 0), ({"not": {"field": "labels", "in": ["alpha"]}}, 1, 0),

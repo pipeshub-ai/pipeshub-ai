@@ -203,8 +203,11 @@ keep the graph path.
 
 Any record can carry its source's own fields: `Record.source_attributes`, stored on the record as `sourceAttributes` (JSON
 text every graph store holds, keyed by catalog key) and returned in record query rows. The record schema accepts the field
-from this release, and records are written with it from the next (`entities.SOURCE_ATTRIBUTES_WRITE`): a schema change is
-expand-then-contract, so a process of the previous release never meets a record field it would refuse. A connector that adds an adapter for its
+from this release, and a connector's records are written with it from a later one, once the connector joins
+`entities.SOURCE_ATTRIBUTE_WRITERS` (read only through `entities.writes_values`; empty today, one connector joins at a
+time): a schema change is expand-then-contract, so a process of the previous release never meets a record field it would
+refuse. The list gates the read side too: a connector off it has its keys answer as unknown whatever its stored coverage
+says (`Catalog.covered`), so taking one off stops its writes and its answers together. A connector that adds an adapter for its
 custom fields does three things:
 
 1. registers each field in the catalog (`AttributeKit.register`, which saves through `GenerationalCatalogStore.save_scope`) under its own connector id;
@@ -288,7 +291,7 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   changed, or every one on a full sync). A chunk's keys move from `building` to `indexed` only when its pass finished over a complete
   sync's records, every id it asked for answered or documented gone, and a later sync's chunk-1 pass leaves them
   `indexed`. **Rolling back:** a build from before stored chunks rewrites the catalog without placements, so it
-  reads a later-chunk key as chunk 1 while its coverage still says `indexed`. Turn off `SOURCE_ATTRIBUTES_WRITE` and
+  reads a later-chunk key as chunk 1 while its coverage still says `indexed`. Empty `SOURCE_ATTRIBUTE_WRITERS` and turn off
   `ATTR_REV_WRITE` before rolling back past stored chunks, so no later-chunk value is written that the older build
   would misread; a later-chunk key is not reliable on the older build. Concurrent syncs of one Jira site in a process share one points budget for the hour (`SiteLedger`);
   separate processes do not, and stop on the quota headers. An issue whose `updated` is newer than the version the
@@ -452,7 +455,7 @@ What happens if a build from the window runs anyway (`app/modules/attributes/cat
 A build from before the type generation guard keeps the v2 layout and the seal, so the rollback check does not see its
 saves. It saves no `type_gen` on a row or the pointer, so while it runs every key reads at 0 and the guard is off: a
 record whose values were read before a retype reads as current for that key, on that build. This matters only while
-attribute value writes are on (`SOURCE_ATTRIBUTES_WRITE`). Rolling forward, the next save of a claim-writing connector
+a connector writes attribute values (`SOURCE_ATTRIBUTE_WRITERS`). Rolling forward, the next save of a claim-writing connector
 finds its floor under a pointer with no count, gives every key a new number above the floor, raises every key's epoch (the
 older build's projector may have projected a value read under an old type as current, and `type_gen` is not part of
 the shape the projector compares) and demotes every key, so every value read before is unknown until read again. On
@@ -462,7 +465,7 @@ documents and nodes again later, page by page, and until it reaches a document t
 build's projector wrote. Between the roll forward and that connector's next save the keys still read at 0: a reader
 has no floor to consult. That lasts until a register of that connector saves, which has no time bound: a connector
 synced only by hand saves when someone starts a sync, and a register that fails saves nothing. Operator step: do not roll back past the guard while a retyped key
-is still `building`, and turn off `SOURCE_ATTRIBUTES_WRITE` and `ATTR_REV_WRITE` before rolling back, as for stored
+is still `building`, and empty `SOURCE_ATTRIBUTE_WRITERS` and turn off `ATTR_REV_WRITE` before rolling back, as for stored
 chunks, so the older build writes no value it cannot stamp. Values read before the rollback still read as current on the
 older build until the roll forward.
 

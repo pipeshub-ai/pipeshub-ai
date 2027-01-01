@@ -13109,7 +13109,7 @@
       "title": "¿Mostrar esto a las personas que lo leen?",
       "hint": "Esto será nuevo para ellas:",
       "removed": "Este recuadro desaparece.",
-      "unread": "No se pudo leer ahora qué cuenta este recuadro.",
+      "notSaid": "Este recuadro no indica qué cuenta.",
       "confirm": "Guardar"
     },
     "chat": {
@@ -13328,6 +13328,7 @@
       "changed": "Este panel ha cambiado desde que lo abrió. Lea lo que dice ahora y luego compártalo.",
       "tooMany": "Un panel se puede compartir con 100 personas como máximo.",
       "unread": "No se pudo leer ahora qué cuentan sus recuadros, así que no se añadió a nadie. Inténtelo de nuevo en un minuto.",
+      "notDescribed": "No se añadió a nadie. Cada recuadro debe indicar qué cuenta antes de poder compartir esto.",
       "notMembers": "Una de estas personas ya no es miembro. Vuelva a elegirlas.",
       "left": "Alguien que ya no está"
     },

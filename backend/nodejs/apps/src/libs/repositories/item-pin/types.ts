@@ -7,7 +7,10 @@
 export const PIN_KINDS = ['dashboard', 'artifact'] as const;
 export type PinKind = (typeof PIN_KINDS)[number];
 
-/** A person who can see this many of their pins cannot add another. More can show up again later, when closed items open. */
+/**
+ * A person who can see this many of their pins cannot add another. More can show up again later, when closed items open. On MongoDB,
+ * which takes no lock for it, two pins made in the moment in which a third is taken off can come to one more.
+ */
 export const MAX_PINS = 100;
 /**
  * All the pins of a person, those included whose item they cannot open now: each takes one of so many places, held by an index. Every

@@ -544,8 +544,9 @@ jobs:
       # syncs a fresh connector and has 20 people open every record), more than any nightly shard has left. The
       # connector calls slack.com over HTTPS, so integration/docker-compose.integration.slack-sim.yml answers that name
       # through a TLS front and has the app trust its CA. CONNSIM_SLACK_REF is a connectors-simulator
-      # commit with the Slack simulator's share op (sim/it-slack, until it merges).
-      CONNSIM_SLACK_REF: 4ea24c6aff7e33838269ac71cdf20f460c82687f
+      # commit whose Slack simulator has the share op and posts as an app, a webhook, a broadcast, with blocks or
+      # attachments (slack_sim_fields_test.py; connectors-simulator#160, until it merges).
+      CONNSIM_SLACK_REF: 668672888fe5a1e86f82fd1012f42179a2dfcf85
       SLACK_SIM_IMAGE: pipeshub/connectors-simulator:slack-it
       NEEDS_SLACK_SIM: ${{ (matrix.shard == 'dispatch' && github.event.inputs.connectors == 'slack_sim') && 'true' || 'false' }}
       # The google_drive_workspace_sim suite runs against the Google Workspace simulator on dispatch only: about 13 min a

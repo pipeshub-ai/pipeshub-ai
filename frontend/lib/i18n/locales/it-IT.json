@@ -13089,6 +13089,7 @@
       "changed": "Questa dashboard è cambiata da quando l'hai aperta. Leggi che cosa dice ora, poi condividila.",
       "tooMany": "Una dashboard può essere condivisa con 100 persone al massimo.",
       "unread": "Al momento non è stato possibile leggere che cosa contano i riquadri, quindi nessuno è stato aggiunto. Riprova tra un minuto.",
+      "notDescribed": "Nessuno è stato aggiunto. Ogni riquadro deve indicare che cosa conta prima di poter condividere.",
       "notMembers": "Una di queste persone non è più un membro. Sceglile di nuovo.",
       "left": "Una persona che non c'è più"
     },
@@ -13135,7 +13136,7 @@
       "title": "Mostrare questo alle persone che la leggono?",
       "hint": "Questo sarà nuovo per loro:",
       "removed": "Questo riquadro sparisce.",
-      "unread": "Al momento non è stato possibile leggere che cosa conta questo riquadro.",
+      "notSaid": "Questo riquadro non indica che cosa conta.",
       "confirm": "Salva"
     },
     "chat": {

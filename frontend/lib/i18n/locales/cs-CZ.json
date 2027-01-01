@@ -13326,7 +13326,7 @@
       "title": "Ukázat to lidem, kteří ho čtou?",
       "hint": "Tohle pro ně bude nové:",
       "removed": "Tato dlaždice zmizí.",
-      "unread": "Co tato dlaždice počítá, se teď nepodařilo načíst.",
+      "notSaid": "Tato dlaždice neuvádí, co se v ní počítá.",
       "confirm": "Uložit"
     },
     "chat": {
@@ -13545,6 +13545,7 @@
       "changed": "Tento přehled se od otevření změnil. Přečtěte si, co v něm teď stojí, a pak ho sdílejte.",
       "tooMany": "Přehled lze sdílet nejvýše se 100 lidmi.",
       "unread": "Co vaše dlaždice počítají, se teď nepodařilo načíst, takže nebyl nikdo přidán. Zkuste to za chvíli znovu.",
+      "notDescribed": "Nebyl nikdo přidán. Aby se přehled dal sdílet, musí být nejdřív u každé dlaždice uvedeno, co se v ní počítá.",
       "notMembers": "Jeden z těchto lidí už není členem. Vyberte je znovu.",
       "left": "Někdo, kdo už tu není"
     },

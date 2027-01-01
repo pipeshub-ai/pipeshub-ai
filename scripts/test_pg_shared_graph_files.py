@@ -52,7 +52,7 @@ class DiscoveryTest(unittest.TestCase):
         gate = "tests/integration/graph_db/test_commenters_simulator_gate.py"
         self.assertTrue(sg.has_postgres_case((PYTHON / gate).read_text()))
         self.assertNotIn(gate, self.files)
-        self.assertFalse([f for f in self.files if sg.SIMULATOR in (PYTHON / f).read_text()])
+        self.assertFalse([f for f in self.files if sg.SIMULATOR.search((PYTHON / f).read_text())])
 
     def test_a_local_run_takes_the_files_that_only_have_a_shard_of_their_own(self) -> None:
         script = ROOT / "scripts/pg_shared_graph_files.py"

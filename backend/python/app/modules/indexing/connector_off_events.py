@@ -170,6 +170,10 @@ REVISION_TRACKS_CONTENT = frozenset({
 })
 
 
+#: What an event can ask for besides the content of its record. Such an event has its own rules for a record that is indexed.
+_ASKS_FOR_MORE = ("vectorDbOnly", "stages", "parseNow", "refreshPaidOutputs", "firstUse")
+
+
 def revision_indexed(payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
     """The record's current revision is the one its indexed copy was built from, and the event asks for nothing more.
 
@@ -180,14 +184,31 @@ def revision_indexed(payload: Mapping[str, Any], record: Mapping[str, Any]) -> b
         record.get("connectorName") in REVISION_TRACKS_CONTENT
         and isinstance(revision, str) and bool(revision)
         and revision == record.get(INDEXED_REVISION_FIELD)
-        and not any(payload.get(k) for k in ("vectorDbOnly", "stages", "parseNow", "refreshPaidOutputs", "firstUse"))
+        and not any(payload.get(k) for k in _ASKS_FOR_MORE)
+    )
+
+
+def saved_since_indexed(payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """The record names another revision than the one its indexed copy was built from: it was saved again while that copy
+    was being made, and the run that made it has marked it COMPLETED since. The event is that save's, or one behind it, so
+    it must run: the next sync finds the saved revision unchanged and sends nothing more.
+
+    False for a record without the stamp (indexed before it existed, or a source that gives no revision): nothing says
+    that its copy is an older one."""
+    revision, indexed = record.get("externalRevisionId"), record.get(INDEXED_REVISION_FIELD)
+    return (
+        isinstance(revision, str) and bool(revision)
+        and isinstance(indexed, str) and bool(indexed)
+        and revision != indexed
+        and not any(payload.get(k) for k in _ASKS_FOR_MORE)
     )
 
 
 def already_indexed(event_type: str, payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
     """The guard that stops a replayed newRecord from re-running the pipeline
-    over an indexed corpus; an explicit forceReindex opts out of it. An update
-    is skipped too when the revision it would index is already indexed
+    over an indexed corpus; an explicit forceReindex opts out of it, and so does
+    a save made while an earlier revision was being indexed (``saved_since_indexed``).
+    An update is skipped too when the revision it would index is already indexed
     (``revision_indexed``), before anything is downloaded."""
     if (
         payload.get("forceReindex")
@@ -196,7 +217,7 @@ def already_indexed(event_type: str, payload: Mapping[str, Any], record: Mapping
     ):
         return False
     if event_type in (EventTypes.NEW_RECORD.value, EventTypes.REINDEX_RECORD.value):
-        return True
+        return not saved_since_indexed(payload, record)
     return event_type == EventTypes.UPDATE_RECORD.value and revision_indexed(payload, record)
 
 

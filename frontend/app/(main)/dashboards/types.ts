@@ -200,7 +200,7 @@ export interface ReaderChange {
   parts: string[];
   title?: string;
   text?: string;
-  /** Absent for a tile that says no such thing, and while it cannot be read. */
+  /** Absent for a text, for a tile that cannot be counted here, and while it cannot be read. */
   sentence?: SentencePart[];
 }
 
