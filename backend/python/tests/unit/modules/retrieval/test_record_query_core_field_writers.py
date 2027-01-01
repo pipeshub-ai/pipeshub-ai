@@ -12,6 +12,9 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_query as op
 from app.config.constants.arangodb import Connectors
+from app.connectors.sources.atlassian.jira.enrichment.record_identifiers import (
+    JIRA_CONNECTORS,
+)
 from app.modules.retrieval.carried_fields import (
     CORE_FIELD_WRITERS,
     unwritten_by_connector,
@@ -44,7 +47,7 @@ DUE_NOT_YET: dict[str, str] = {
 # The source folder of each connector whose code passes a due date to a record, to the connector names that code
 # writes under (a personal connector subclasses the team one).
 _FOLDER_CONNECTORS: dict[str, tuple[str, ...]] = {
-    "atlassian/jira_cloud": (JIRA, Connectors.JIRA_CLOUD_PERSONAL.value),
+    "atlassian/jira_cloud": (JIRA, Connectors.JIRA_PERSONAL.value, Connectors.JIRA_CLOUD_PERSONAL.value),
     "atlassian/jira_data_center": (Connectors.JIRA_DATA_CENTER.value, Connectors.JIRA_DATA_CENTER_PERSONAL.value),
     "gitlab": (Connectors.GITLAB.value, Connectors.GITLAB_PERSONAL.value),
     "linear": (LINEAR,),
@@ -114,7 +117,8 @@ def test_a_zendesk_ticket_without_its_node_is_unknown_too() -> None:
 # -- what is unchanged
 
 
-@pytest.mark.parametrize("connector", [JIRA, LINEAR])
+# JIRA PERSONAL: the name Jira Cloud personal tickets synced before its rename still carry.
+@pytest.mark.parametrize("connector", [JIRA, Connectors.JIRA_PERSONAL.value, LINEAR])
 def test_a_writers_ticket_with_no_due_date_has_none(connector: str) -> None:
     assert connector in CORE_FIELD_WRITERS["due"]
     row = _ticket("t", connector)
@@ -177,6 +181,11 @@ def test_every_connector_that_passes_a_due_date_is_a_writer_or_named_as_not_yet(
     for folder in passing:
         for name in _FOLDER_CONNECTORS[folder]:
             assert (name in CORE_FIELD_WRITERS["due"]) != (name in DUE_NOT_YET), name
+
+
+def test_every_name_a_jira_record_is_stored_under_is_a_due_writer() -> None:
+    """A writer's records keep the name they were synced under: one renamed since is a writer under both."""
+    assert {c.value for c in JIRA_CONNECTORS} <= CORE_FIELD_WRITERS["due"]
 
 
 def test_zendesk_writes_no_core_field_while_nothing_stamps_that_its_records_were_rewritten() -> None:

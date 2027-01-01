@@ -243,7 +243,8 @@ and every field the table does not name, is judged by the field alone. No
 store prunes on such a field or on a core field's `missing` before the
 evaluator (`Pushdown` has no key for either), so every store returns these
 records. The first entry is `due`: Jira (Cloud and Data Center, team and
-personal), GitLab (team and personal) and Linear store the source's due date on
+personal, and `JIRA PERSONAL`, the name Jira Cloud personal tickets synced
+before its rename still carry), GitLab (team and personal) and Linear store the source's due date on
 every ticket they write. Zendesk is not in it: its tickets stored before it
 wrote due dates are not known to be written again, so a Zendesk ticket with no
 due date is unknown until a pass that read every stored ticket says otherwise.
