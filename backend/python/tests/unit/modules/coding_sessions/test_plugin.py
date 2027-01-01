@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -44,7 +45,7 @@ def test_the_plugin_removes_secrets_with_the_servers_rules(copy: str, source: st
 
 class PipesHub:
     def __init__(self) -> None:
-        self.answers: list[int] = []
+        self.answers: list[int | tuple[int, dict]] = []
         self.got: list[tuple[str, str, bytes]] = []
         outer = self
 
@@ -52,10 +53,12 @@ class PipesHub:
             def do_PUT(self) -> None:
                 body = self.rfile.read(int(self.headers["content-length"]))
                 outer.got.append((self.path, self.headers["authorization"], body))
-                self.send_response(outer.answers.pop(0) if outer.answers else 200)
+                answer = outer.answers.pop(0) if outer.answers else 200
+                code, error = answer if isinstance(answer, tuple) else (answer, None)
+                self.send_response(code)
                 self.send_header("Retry-After", "0")
                 self.end_headers()
-                self.wfile.write(b"{}")
+                self.wfile.write(json.dumps({"error": error} if error else {}).encode())
 
             def log_message(self, *_a) -> None:
                 pass
@@ -180,6 +183,160 @@ def test_a_refusal_keeps_the_session_queued_and_says_why(laptop: Laptop, hub: Pi
     laptop.run("upload")
     assert len(hub.got) == 1 and laptop.waiting == 1
     assert words in laptop.run("status")
+
+
+TOO_LARGE = (413, {"code": "HTTP_PAYLOAD_TOO_LARGE", "message": "m", "reasonCode": "SESSION_TOO_LARGE"})
+OFF = (404, {"code": "HTTP_NOT_FOUND", "message": "Coding session search is not turned on for this server."})
+
+
+def days_pass(laptop: Laptop) -> None:
+    """Every refusal is now more than a day old."""
+    for path in [*(laptop.data / "refused").glob("*.json"), laptop.data / "last_error.json"]:
+        if path.exists():
+            kept = json.loads(path.read_text())
+            for entry in kept["parts"].values() if "parts" in kept else [kept]:
+                entry["at"] -= 25 * 3600
+            path.write_text(json.dumps(kept))
+
+
+def later_starts(laptop: Laptop, times: int = 5) -> None:
+    for _ in range(times):
+        laptop.run("upload")
+
+
+@pytest.mark.parametrize("answer,words", [
+    (TOO_LARGE, "An admin can raise the limit in Workspace > Labs"), (413, "Ask an admin to raise the upload limit"),
+    ((400, {"reasonCode": "UPLOAD_INVALID"}), "answer 400"), (422, "answer 422"),
+])
+def test_a_refused_session_is_told_once_and_not_sent_at_every_start(laptop: Laptop, hub: PipesHub, answer: object, words: str) -> None:
+    hub.answers = [answer]
+    laptop.queue()
+    later_starts(laptop)
+    status = laptop.run("status")
+    assert len(hub.got) == 1 and "Waiting: 0" in status
+    assert status.count(words) == 1 and SID in status and "tried again once a day" in status
+    assert "tok" not in (laptop.data / "refused" / f"{SID}.json").read_text()
+    days_pass(laptop)  # and the limit was raised
+    later_starts(laptop)
+    assert len(hub.got) == 2 and "Not uploaded" not in laptop.run("status")
+    assert "Uploaded sessions: 1" in laptop.run("status")
+
+
+@pytest.mark.parametrize("answer", [409, (400, {"reasonCode": "CLIENT_DISCONNECTED"}), 401, 424, 403, 404, (404, {"reasonCode": "KB_NOT_FOUND"})])
+def test_an_answer_that_may_pass_is_tried_again_at_the_next_start(laptop: Laptop, hub: PipesHub, answer: object) -> None:
+    hub.answers = [answer]
+    laptop.queue()
+    laptop.run("upload")
+    assert laptop.waiting == 1
+    laptop.run("upload")
+    assert len(hub.got) == 2 and laptop.waiting == 0
+
+
+def test_a_refused_session_is_sent_again_when_smaller_and_not_when_longer(laptop: Laptop, hub: PipesHub) -> None:
+    hub.answers = [TOO_LARGE]
+    for records in ([user("a long question " * 20)], [user("a long question " * 20), user("more", "u2")]):
+        laptop.write(*records)
+        laptop.queue()
+        laptop.run("upload")
+    assert len(hub.got) == 1 and laptop.waiting == 0
+    laptop.write(user("short"))
+    laptop.queue()
+    laptop.run("upload")
+    assert len(hub.got) == 2 and "Not uploaded" not in laptop.run("status")
+
+
+@pytest.mark.parametrize("answer", [TOO_LARGE, OFF])
+@pytest.mark.parametrize("change", ["import", "token", "plugin"])
+def test_what_else_makes_it_worth_another_try(laptop: Laptop, hub: PipesHub, answer: object, change: str) -> None:
+    hub.answers = [answer]
+    laptop.queue()
+    later_starts(laptop, 2)
+    assert len(hub.got) == 1
+    if change == "import":
+        laptop.run("import", "--projects", str(laptop.project))
+    elif change == "token":
+        laptop.env["CLAUDE_PLUGIN_OPTION_API_TOKEN"] = "tok2"
+    else:
+        for path in [*(laptop.data / "refused").glob("*.json"), laptop.data / "last_error.json"]:
+            if path.exists():
+                path.write_text(path.read_text().replace(plugin().plugin_version(), "0.0.9"))
+    later_starts(laptop, 2)
+    assert len(hub.got) == 2 and laptop.waiting == 0
+
+
+@pytest.mark.parametrize("answer,words", [
+    (OFF, "turned on for this PipesHub: an admin can"), ((403, {"code": "HTTP_FORBIDDEN", "message": "Insufficient scope."}), "kb:upload scope"),
+])
+def test_a_missing_scope_or_the_feature_off_is_asked_once_a_day(laptop: Laptop, hub: PipesHub, answer: object, words: str) -> None:
+    hub.answers = [answer]
+    laptop.queue()
+    later_starts(laptop)
+    status = laptop.run("status")
+    assert len(hub.got) == 1 and "Waiting: 1" in status and words in status and "once a day" in status
+    days_pass(laptop)
+    laptop.run("upload")
+    assert len(hub.got) == 2 and "Last problem" not in laptop.run("status")
+
+
+def test_a_refused_session_does_not_hold_up_the_others(laptop: Laptop, hub: PipesHub) -> None:
+    other = laptop.session.with_name("0ther-session.jsonl")
+    other.write_text(laptop.session.read_text())
+    hub.answers = [TOO_LARGE]
+    laptop.run("import", "--projects", str(laptop.project))
+    laptop.run("upload")
+    assert len(hub.got) == 2 and laptop.waiting == 0
+    assert "Uploaded sessions: 1" in laptop.run("status")
+
+
+def test_subagents_of_a_refused_session_are_not_sent_and_a_refused_subagent_stops_no_other(laptop: Laptop, hub: PipesHub) -> None:
+    folder = laptop.session.with_suffix("") / "subagents"
+    folder.mkdir(parents=True)
+    for name in ("a", "b"):
+        (folder / f"agent-{name}.jsonl").write_text(laptop.session.read_text())
+    hub.answers = [TOO_LARGE, 200, TOO_LARGE]
+    laptop.queue()
+    later_starts(laptop)
+    assert len(hub.got) == 1
+    days_pass(laptop)
+    later_starts(laptop)
+    assert [json.loads(b).get("agentId") for _, _, b in hub.got[1:]] == [None, "a", "b"]
+    assert f"a subagent of {SID}" in laptop.run("status")
+    days_pass(laptop)
+    later_starts(laptop)
+    assert [json.loads(b).get("agentId") for _, _, b in hub.got[4:]] == ["a"]
+    assert "Not uploaded" not in laptop.run("status")
+
+
+def test_a_session_too_large_to_send_is_told_and_leaves_the_queue(laptop: Laptop, hub: PipesHub) -> None:
+    laptop.write(*(user("x" * 1000, f"u{n}") for n in range(9500)))
+    laptop.queue()
+    laptop.run("upload")
+    assert not hub.got and laptop.waiting == 0 and "too large to upload" in laptop.run("status")
+
+
+@pytest.mark.parametrize("gone", ["transcript", "project"])
+def test_a_refusal_is_forgotten_with_its_session_or_project(laptop: Laptop, hub: PipesHub, gone: str) -> None:
+    hub.answers = [TOO_LARGE]
+    laptop.queue()
+    laptop.run("upload")
+    if gone == "transcript":
+        laptop.session.unlink()
+    else:
+        laptop.env["CLAUDE_PLUGIN_OPTION_PROJECTS"] = "/somewhere/else"
+    days_pass(laptop)
+    laptop.run("upload")
+    assert len(hub.got) == 1 and laptop.waiting == 0 and "Not uploaded" not in laptop.run("status")
+
+
+def test_the_hook_starts_the_uploader_for_a_refused_session(laptop: Laptop, hub: PipesHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    hub.answers = [TOO_LARGE]
+    laptop.queue()
+    laptop.run("upload")
+    module, started = plugin(), []
+    monkeypatch.setattr(module, "start_uploader", lambda: started.append(1))
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"hook_event_name": "SessionStart"}'))
+    module.hook(laptop.data)
+    assert started == [1]
 
 
 def test_only_chosen_projects_are_queued(laptop: Laptop) -> None:

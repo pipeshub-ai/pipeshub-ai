@@ -8,12 +8,16 @@
 
 Each upload is the whole session, trimmed and with secrets removed. The server leaves what it already has alone, so a
 repeat costs little and a crash loses nothing: the note stays in the queue until the server has answered.
+
+A session the server refuses for good leaves the queue for ``refused/``, and is sent again once a day, when it got smaller,
+after ``import``, and after an update of the plugin or a change of the address or token.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -60,11 +64,30 @@ MAX_FILE = 300_000
 MAX_FILES = 50
 LOCK_STALE_S = 1800
 ATTEMPTS = 5
+#: How long a final refusal counts. The server does not say when an admin raised a limit, so one try a day finds out.
+REFUSAL_S = 24 * 3600
+#: Answers to one session that may differ next time; every other 4xx is about the session itself.
+PASSING = {407, 408, 409, 425, 429}
+TOO_LARGE = "too large for this PipesHub. An admin can raise the limit in Workspace > Labs."
+TOO_LARGE_ELSEWHERE = "too large for this PipesHub, or for a proxy in front of it. Ask an admin to raise the upload limit."
+TOO_LARGE_HERE = "too large to upload, even with its long texts cut."
+RETRY_HINT = "tried again once a day, and when you run /pipeshub-sessions:import"
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{7,63}")
 
 
 class Stop(Exception):
-    """Nothing can be uploaded until the person changes something: a wrong token, or the server has this turned off."""
+    """Nothing can be uploaded until the person changes something: a wrong token, or the server has this turned off.
+
+    ``final``: PipesHub itself said so, and asking at every start of Claude Code would not change it.
+    """
+
+    def __init__(self, why: str, *, final: bool = False) -> None:
+        super().__init__(why)
+        self.final = final
+
+
+class Refused(Exception):
+    """This session will not be taken as it is; the others may be."""
 
 
 # ---- local state --------------------------------------------------------------------------------
@@ -83,6 +106,33 @@ def read_json(path: Path) -> dict:
     except (OSError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def plugin_version() -> str:
+    return str(read_json(Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json").get("version") or "")
+
+
+def refusal(why: str, to: str) -> dict:
+    return {"error": why, "to": to, "version": plugin_version(), "at": time.time()}
+
+
+def still_refused(entry: dict, to: str) -> bool:
+    return entry.get("to") == to and entry.get("version") == plugin_version() and 0 <= time.time() - entry["at"] < REFUSAL_S
+
+
+def refusals(data: Path, session: str) -> dict:
+    """What was refused of a session: its file or a subagent's, by name."""
+    parts = read_json(data / "refused" / f"{session}.json").get("parts")
+    return parts if isinstance(parts, dict) else {}
+
+
+def keep_refusals(data: Path, note: dict, parts: dict) -> None:
+    file = data / "refused" / Path(note["transcript"]).with_suffix(".json").name
+    if parts:
+        write_json(file, {"transcript": note["transcript"], "cwd": note.get("cwd") or "", "parts": parts})
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            file.unlink()
 
 
 def included(cwd: str, projects: str) -> bool:
@@ -301,7 +351,7 @@ def build_body(path: Path, cwd: str, agent: tuple[str, str] | None = None) -> by
             body = json.dumps({**upload, "transcript": lines, "files": attached}, ensure_ascii=False).encode("utf-8", "replace")
             if len(body) <= MAX_BODY:
                 return body
-    raise ValueError("the session is too large to upload")
+    raise Refused(TOO_LARGE_HERE)
 
 
 def session_parts(path: Path) -> list[tuple[Path, tuple[str, str] | None]]:
@@ -323,6 +373,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # a redirect would carry the token to another address
 
 
+def problem_of(answer: urllib.error.HTTPError) -> dict | None:
+    """PipesHub's own account of a refusal, or None when something else answered, such as a proxy."""
+    with contextlib.suppress(OSError, ValueError, http.client.HTTPException):
+        error = json.loads(answer.read(100_000)).get("error")
+        return error if isinstance(error, dict) else None
+    return None
+
+
 def put(url: str, token: str, body: bytes) -> dict:
     opener = urllib.request.build_opener(_NoRedirect)
     for attempt in range(ATTEMPTS):
@@ -335,10 +393,18 @@ def put(url: str, token: str, body: bytes) -> dict:
         except urllib.error.HTTPError as e:
             if e.code in (401, 403, 404, 424):
                 reasons = {
-                    401: "PipesHub did not accept the token", 403: "the token may not upload (it needs the kb:upload scope)",
-                    404: "coding session search is not turned on for this PipesHub", 424: "PipesHub is not fully set up yet",
+                    401: "PipesHub did not accept the token", 403: "the token may not upload: set one with the kb:upload scope",
+                    404: "coding session search is not turned on for this PipesHub: an admin can do that in Workspace > Labs", 424: "PipesHub is not fully set up yet",
                 }
-                raise Stop(reasons[e.code]) from None
+                # With a reason code it is about the collection, which the next upload makes again.
+                problem = problem_of(e) if e.code in (403, 404) else None
+                raise Stop(reasons[e.code], final=problem is not None and not problem.get("reasonCode")) from None
+            if 400 <= e.code < 500 and e.code not in PASSING:
+                reason = (problem_of(e) or {}).get("reasonCode")
+                if e.code == 413:
+                    raise Refused(TOO_LARGE if reason == "SESSION_TOO_LARGE" else TOO_LARGE_ELSEWHERE) from None
+                if reason != "CLIENT_DISCONNECTED":
+                    raise Refused(f"not accepted by this PipesHub (answer {e.code}). An update of the plugin or of PipesHub may help.") from None
             if e.code not in (408, 429, 500, 502, 503, 504) or attempt == ATTEMPTS - 1:
                 raise ValueError(f"PipesHub answered {e.code}") from None
             wait = e.headers.get("Retry-After") or ""
@@ -350,28 +416,57 @@ def put(url: str, token: str, body: bytes) -> dict:
     raise ValueError("PipesHub could not be reached")
 
 
+def receiver(server: str, token: str) -> str:
+    """Another server, or another person's token, has none of what was sent before, and may take what was refused."""
+    return hashlib.sha256(f"{server}\n{token}".encode()).hexdigest()[:16]
+
+
 def upload_session(data: Path, note: dict, server: str, token: str) -> None:
     path = Path(note["transcript"])
     if not path.is_file():
+        keep_refusals(data, note, {})
         return
     sent_file = data / "sent" / f"{path.stem}.json"
     sent = read_json(sent_file)
-    # Another server, or another person's token, has none of what was sent before.
-    to = hashlib.sha256(f"{server}\n{token}".encode()).hexdigest()[:16]
+    to = receiver(server, token)
     if sent.get("to") != to:
         sent = {"to": to}
-    for part, agent in session_parts(path):
+    parts = session_parts(path)
+    names = {part.name for part, _ in parts}
+    refused = {name: entry for name, entry in refusals(data, path.stem).items() if name in names}
+    for part, agent in parts:
         stat = part.stat()
         mark = [stat.st_size, stat.st_mtime_ns]
         if sent.get(part.name) == mark:
             continue
-        body = build_body(part, note.get("cwd") or "", agent)
-        if body is not None:
-            answer = put(f"{server}/api/v1/coding-sessions/{path.stem}", token, body)
-            if answer.get("deleted") and agent is None:
-                return  # deleted in PipesHub: its subagents are not sent either
+        before = refused.get(part.name)
+        size = MAX_BODY + 1  # of a body that could not be made: any other is smaller
+        try:
+            body = build_body(part, note.get("cwd") or "", agent)
+            if body is not None:
+                size = len(body)
+                # A session grows with every turn, so only a smaller body is worth another try.
+                if before and still_refused(before, to) and size >= before["size"]:
+                    if agent is None:
+                        return
+                    continue
+                answer = put(f"{server}/api/v1/coding-sessions/{path.stem}", token, body)
+                if answer.get("deleted") and agent is None:
+                    keep_refusals(data, note, {})
+                    return  # deleted in PipesHub: its subagents are not sent either
+        except Refused as e:
+            entry = {**refusal(str(e), to), "size": size}
+            if agent is None:  # its subagents alone would look like the whole session
+                keep_refusals(data, note, {part.name: entry})
+                return
+            refused[part.name] = entry
+            keep_refusals(data, note, refused)
+            continue
         sent[part.name] = mark
         write_json(sent_file, sent)
+        refused.pop(part.name, None)
+        keep_refusals(data, note, refused)
+    keep_refusals(data, note, refused)
 
 
 @contextlib.contextmanager
@@ -394,6 +489,15 @@ def only_one(data: Path):  # noqa: ANN201
 
 
 def drain(data: Path, server: str, token: str, projects: str, lock: Path) -> None:
+    to = receiver(server, token)
+    last = read_json(data / "last_error.json")
+    if "to" in last and still_refused(last, to):
+        return
+    for path in (data / "refused").glob("*.json"):
+        note = read_json(path)
+        due = not all(still_refused(entry, to) for entry in refusals(data, path.stem).values())
+        if due and note.get("transcript") and not (data / "queue" / path.name).exists():
+            enqueue(data, Path(note["transcript"]), note["cwd"], wait=False)
     failed: set[str] = set()
     while not (data / "paused").exists():
         notes = [(p, n) for p in sorted((data / "queue").glob("*.json")) if p.name not in failed and (n := read_json(p)).get("transcript")]
@@ -404,6 +508,7 @@ def drain(data: Path, server: str, token: str, projects: str, lock: Path) -> Non
         # Each turn renews the note, so a session is sent once it has been quiet for a while, not after every reply.
         if not included(str(note.get("cwd") or ""), projects):
             path.unlink()  # the person took this project out after the session was queued
+            keep_refusals(data, note, {})
             continue
         quiet_in = float(note.get("at") or 0) + SETTLE_S - time.time()
         if quiet_in > 0:
@@ -412,7 +517,7 @@ def drain(data: Path, server: str, token: str, projects: str, lock: Path) -> Non
         try:
             upload_session(data, note, server, token)
         except Stop as e:
-            write_json(data / "last_error.json", {"error": str(e), "at": time.time()})
+            write_json(data / "last_error.json", refusal(str(e), to) if e.final else {"error": str(e), "at": time.time()})
             return
         except (ValueError, OSError) as e:
             failed.add(path.name)  # stays queued: the next session start tries again
@@ -468,7 +573,7 @@ def hook(data: Path) -> None:
         cwd = opened_in(Path(transcript))
         if cwd and included(cwd, projects):
             enqueue(data, Path(transcript), cwd)
-    if any((data / "queue").glob("*.json")):
+    if any(any((data / folder).glob("*.json")) for folder in ("queue", "refused")):
         start_uploader()
 
 
@@ -478,7 +583,12 @@ def import_all(data: Path, projects: str) -> int:
     for path in sorted(root.glob("*/*.jsonl")):
         with contextlib.suppress(OSError):
             cwd = opened_in(path)
-            count += bool(cwd and included(cwd, projects) and enqueue(data, path, cwd, wait=False))
+            if cwd and included(cwd, projects) and enqueue(data, path, cwd, wait=False):
+                keep_refusals(data, {"transcript": str(path)}, {})  # the person asks for another try
+                count += 1
+    if count:
+        with contextlib.suppress(FileNotFoundError):
+            (data / "last_error.json").unlink()
     return count
 
 
@@ -487,9 +597,18 @@ def status(data: Path) -> str:
     lines = [f"Uploaded sessions: {len(list((data / 'sent').glob('*.json')))}", f"Waiting: {waiting}"]
     if (data / "paused").exists():
         lines.append("Paused: nothing is uploaded until you resume")
-    error = read_json(data / "last_error.json").get("error")
-    if error:
-        lines.append(f"Last problem: {error}")
+    last = read_json(data / "last_error.json")
+    if last.get("error"):
+        lines.append(f"Last problem: {last['error']}" + (f" ({RETRY_HINT})" if "to" in last else ""))
+    refused: dict[str, list[str]] = {}
+    for path in sorted((data / "refused").glob("*.json")):
+        for name, entry in refusals(data, path.stem).items():
+            refused.setdefault(entry["error"], []).append(path.stem if name == f"{path.stem}.jsonl" else f"a subagent of {path.stem}")
+    for why, which in refused.items():
+        more = f" and {len(which) - 3} more" if len(which) > 3 else ""
+        lines.append(f"Not uploaded: {', '.join(which[:3])}{more}: {why}")
+    if refused:
+        lines.append(f"What was not uploaded is {RETRY_HINT}")
     return "\n".join(lines)
 
 

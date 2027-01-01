@@ -14,7 +14,11 @@ You need Python 3.9 or newer as `python3`, a PipesHub whose admin turned on `ENA
 Claude Code asks for the PipesHub address, the token (kept in its credential store) and the projects to include. Nothing is uploaded until you name projects: a comma-separated list of folders, or `*` for all.
 
 - `/pipeshub-sessions:import` uploads the sessions already on this computer. Claude Code deletes them after 30 days by default.
-- `/pipeshub-sessions:status` shows what is waiting; add `pause` or `resume`.
+- `/pipeshub-sessions:status` shows what is waiting and what PipesHub refused, and why; add `pause` or `resume`.
+
+A session that PipesHub refuses, such as one over its size limit, does not hold up the others. It is tried again once a day, when you run the import, and after an update of this plugin or a change of the address or token. The same goes for everything that waits while the token lacks its scope or the feature is off.
+
+To update the plugin, run `/plugin marketplace update pipeshub`, then `claude plugin update pipeshub-sessions@pipeshub` in a terminal, and restart Claude Code.
 
 ## What is sent
 
