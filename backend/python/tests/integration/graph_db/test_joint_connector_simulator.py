@@ -370,7 +370,9 @@ async def test_confluence_record_type_filter_with_text(org: Org, monkeypatch: py
         made[str(out["id"])] = kind
     marked_ext = {i for i, (kind, phrase) in zip(made, seeded, strict=True) if phrase}
     blogposts = {str(b["id"]) for b in await listing(f"/wiki/api/v2/spaces/{space['id']}/blogposts?limit=250")}
-    pages = {str(p["id"]) for p in await listing(f"/wiki/api/v2/spaces/{space['id']}/pages?limit=250")}
+    # The space's listing holds archived pages too. A first sync reads pages through the content search, which
+    # leaves archived pages out, so only current ones are expected.
+    pages = {str(p["id"]) for p in await listing(f"/wiki/api/v2/spaces/{space['id']}/pages?limit=250&status=current")}
     assert set(made) <= blogposts | pages
 
     connector = await org.add_connector(
