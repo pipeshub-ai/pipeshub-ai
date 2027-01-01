@@ -3705,6 +3705,9 @@ class ArtifactType(str, Enum):
     # `app/services/artifact_registry/`.
     CODE = "CODE"
     TOOL_RESULT = "TOOL_RESULT"
+    # What the tiles of a dashboard showed its maker at one moment (`app/modules/dashboards/report.py`). It has one
+    # version, is never copied, and is shared only with people who can open every record in it.
+    DASHBOARD_SNAPSHOT = "DASHBOARD_SNAPSHOT"
     OTHER = "OTHER"
 
 

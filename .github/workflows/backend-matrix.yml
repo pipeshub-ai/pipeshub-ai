@@ -215,6 +215,8 @@ on:
       - 'backend/python/app/modules/retrieval/record_filter/**'
       # graph_db/test_dashboard_tiles_real_backends.py answers the tiles of dashboards on the stores, over the worlds of the unit tests
       - 'backend/python/app/modules/dashboards/**'
+      # graph_db/test_report_access_real_backends.py keeps their reports in the artifact registry and asks who may open one
+      - 'backend/python/app/services/artifact_registry/**'
       - 'backend/python/tests/unit/modules/dashboards/*.py'
       - 'backend/python/tests/unit/modules/retrieval/record_query_reference/*.py'
       # graph_db/test_search_under_filters_e2e_real_backends.py runs search, grep and titles end to end
