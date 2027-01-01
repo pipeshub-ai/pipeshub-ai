@@ -250,7 +250,7 @@ def _wire(connector: Any, pages: list[Any]) -> MagicMock:  # noqa: ANN401
 
 @pytest.fixture
 def values_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.ZENDESK}))
 
 
 @pytest.fixture
@@ -665,7 +665,7 @@ class TestTicketModel:
             self, zendesk_connector, monkeypatch: pytest.MonkeyPatch, claims: bool, expected: int | None) -> None:
         # Resumed from a page as current, it would never read the earlier tickets again in one run, and only such a
         # run indexes the custom fields.
-        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.ZENDESK}))
         monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", claims)
         zendesk_connector._rebuild_ticket_edges = True
         zendesk_connector._refresh_ticket_grants = False
@@ -675,7 +675,7 @@ class TestTicketModel:
     def test_tickets_are_reread_once_only_when_values_start_being_written(
             self, zendesk_connector, monkeypatch: pytest.MonkeyPatch) -> None:
         assert zendesk_connector._ticket_model() == 3
-        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.ZENDESK}))
         assert zendesk_connector._ticket_model() == 4
 
 

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { expect } from 'chai';
 import mongoose from 'mongoose';
 import { APP_MONGO_DEFAULT_OPTIONS } from '../../src/libs/repositories/fence';
+import { MAX_KEPT_PINS } from '../../src/libs/repositories/item-pin';
 import { MongoItemPinRepository } from '../../src/libs/repositories/item-pin/mongo';
 import { ItemPin } from '../../src/modules/pins/schema/item-pin.schema';
 import { describeItemPinContract } from './contract/item-pin.contract';
@@ -36,6 +37,29 @@ export function describeMongoItemPins(): void {
       columns: async () => [...Object.keys(ItemPin.schema.paths).map((p) => RENAMED[p] ?? p), ...(await stored({})).flatMap((d) => Object.keys(d))],
       stored: (orgId) => stored({ orgId: new mongoose.Types.ObjectId(orgId) }),
     }));
+
+    it('at the limit gives up the pin it looked at, and not one made of the same item since', async () => {
+      const repo = new MongoItemPinRepository();
+      const ada = { orgId: newId(), userId: newId() };
+      const hidden = Array.from({ length: MAX_KEPT_PINS }, (_, i) => ({ kind: 'artifact' as const, id: `hidden-${String(i)}` }));
+      for (const item of hidden) await repo.pin(ada, item, { hidden, unread: [] });
+      const oldest = (await repo.list(ada)).at(-1)!;
+      const write = ItemPin.updateOne;
+      let again: Promise<unknown> | undefined;
+      // Taken off and pinned again between the look and the write.
+      ItemPin.updateOne = function (this: unknown, ...args: unknown[]) {
+        if (again) return Reflect.apply(write, ItemPin, args);
+        again = repo.unpin(ada, [oldest]).then(() => repo.pin(ada, oldest, { hidden, unread: [] }));
+        return again.then(() => Reflect.apply(write, ItemPin, args));
+      } as unknown as typeof write;
+      try {
+        expect(await repo.pin(ada, { kind: 'artifact', id: 'new' }, { hidden, unread: [] })).to.include({ id: 'new' });
+      } finally {
+        ItemPin.updateOne = write;
+      }
+      const ids = (await repo.list(ada)).map((i) => i.id);
+      expect(ids).to.have.length(MAX_KEPT_PINS).and.include.members(['new', oldest.id]);
+    });
 
     it('reads a list and an erase through an index', async () => {
       const [orgId, userId] = [new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId()];

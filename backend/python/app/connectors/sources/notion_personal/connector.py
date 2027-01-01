@@ -284,8 +284,7 @@ class NotionPersonalConnector(NotionConnector):
             await self.ensure_creator_user_app_relation()
 
         await self._sync_users()
-        await self._sync_objects_by_type("data_source")
-        await self._sync_objects_by_type("page")
+        await self._walk_records()
 
         # Inherited from NotionConnector: reconciliation with what the token can read (pages
         # unshared during authorization are removed), the placeholder sweep and the leftover

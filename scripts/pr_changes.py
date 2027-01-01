@@ -278,6 +278,8 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py",
     f"{PYTHON}/tests/unit/services/graph_db/attr_rev_writers.py",
     f"{PYTHON}/tests/unit/services/janitor/support.py",
+    # The source-account stand-in the file connectors' builders need, shared with their real-store read-back.
+    f"{PYTHON}/tests/unit/connectors/sources/microsoft/source_accounts_stub.py",
     # The GitLab re-index migration's fakes, shared with its real-store test.
     f"{PYTHON}/tests/unit/migrations/test_gitlab_system_notes_requeue.py",
     f"{PYTHON}/tests/unit/modules/entity_resolution/conftest.py",

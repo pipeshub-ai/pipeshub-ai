@@ -496,10 +496,25 @@ class FakeSlackStore:
         self.listed_authenticators: set[str] = set()
         # Connector ids each sync asked to start the chat-author backfill for, in order.
         self.chat_author_backfills: list[str] = []
+        self.app_messages_skipped: dict[str, bool] = {}
+        self.app_messages_skipped_from_stored: dict[str, int] = {}
 
     def start_chat_author_backfill(self, connector_id: str) -> None:
         """Synchronous and detached, as the processor's: the sync goes on at once, so the fake only records it."""
         self.chat_author_backfills.append(connector_id)
+
+    async def mark_app_messages_skipped(self, connector_id: str, *, skipped: bool) -> None:
+        """Keeps the last word per connector, as the processor's mark on the connector node does; a clear drops the
+        bound with it."""
+        self.app_messages_skipped[connector_id] = skipped
+        if not skipped:
+            self.app_messages_skipped_from_stored.pop(connector_id, None)
+
+    async def app_messages_skipped_from(self, connector_id: str) -> int | None:
+        return self.app_messages_skipped_from_stored.get(connector_id)
+
+    async def lower_app_messages_skipped_from(self, connector_id: str, from_ms: int) -> None:
+        self.app_messages_skipped_from_stored[connector_id] = from_ms
 
     def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         """The unlink after a full sync is not faked, so there is nothing for a kept record to escape."""

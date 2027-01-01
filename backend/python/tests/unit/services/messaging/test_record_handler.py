@@ -2218,6 +2218,19 @@ class TestAlreadyIndexed:
         ingress.handoff_lost.assert_awaited_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("indexed", "runs"), [("rev-1", True), ("rev-2", False)])
+    async def test_an_edit_saved_while_the_record_was_being_indexed_runs_once(self, indexed: str, runs: bool) -> None:
+        handler, _ingress = self._queued_for_classification(handoff_lost=False)
+        gp = handler.event_processor.graph_provider
+        gp.get_document.return_value |= {"externalRevisionId": "rev-2", "indexedRevisionId": indexed}
+        payload = {"recordId": "r1", "virtualRecordId": "vr1", "mimeType": "application/pdf", "extension": "pdf"}
+        if runs:
+            assert IndexingEvent.START_DOWNLOAD in await self._until_it_starts_work(handler, EventTypes.NEW_RECORD.value, payload)
+        else:
+            # Every event, also the start of a download, which `_collect_events` leaves out.
+            assert [e.event async for e in handler.process_event(EventTypes.NEW_RECORD.value, payload)] == self._ACK
+
+    @pytest.mark.asyncio
     async def test_a_lost_hand_off_runs_the_record_path_again(self) -> None:
         handler, ingress = self._queued_for_classification(handoff_lost=True)
         payload = {"recordId": "r1", "virtualRecordId": "vr1", "mimeType": "application/pdf", "extension": "pdf"}

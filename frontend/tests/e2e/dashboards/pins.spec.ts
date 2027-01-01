@@ -3,9 +3,9 @@
  * violation and nothing wider than the screen. AF_THEME=dark runs it in the dark theme. Every answer is served here.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { injectAxe } from '../author-filters/support/axe';
 import { json, serveChatShell } from '../author-filters/support/chat-shell';
 import { shoot } from '../author-filters/support/shots';
+import { expectAccessible } from './support/accessible';
 import { EVERYDAY, TITLE, serveDashboards } from './support/dashboards-world';
 
 const THEME = process.env.AF_THEME === 'dark' ? 'dark' : 'light';
@@ -57,23 +57,11 @@ async function answerPins(page: Page, pins: Pin[], incomplete = false): Promise<
   return world;
 }
 
-async function expectAccessible(page: Page): Promise<void> {
-  // An icon is a word in the icon font: until that font is there, the word counts as visible text of its button.
-  await page.evaluate(() => document.fonts.load('24px "Material Symbols Outlined"'));
-  await injectAxe(page);
-  const violations = await page.evaluate(async (name) => {
-    const { axe } = window as unknown as { axe: { run: (ctx: unknown) => Promise<{ violations: { id: string; nodes: { html: string; failureSummary?: string }[] }[] }> } };
-    const groups = [...document.querySelectorAll('section, [role="group"]')].filter((s) => s.textContent?.includes(name));
-    const found = await axe.run({ include: groups });
-    return found.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => `${n.html.slice(0, 160)} ${n.failureSummary ?? ''}`) }));
-  }, GROUP);
-  expect(violations).toEqual([]);
-}
-
 const sideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 /** The page's is a landmark, the rail's a group. */
 const onPage = (page: Page) => page.getByRole('region', { name: GROUP });
 const inRail = (page: Page) => page.getByRole('group', { name: GROUP });
+const both = (page: Page) => onPage(page).or(inRail(page));
 
 for (const [name, viewport] of [['desktop', { width: 1280, height: 900 }], ['phone', { width: 375, height: 812 }]] as const) {
   test.describe(name, () => {
@@ -86,7 +74,7 @@ for (const [name, viewport] of [['desktop', { width: 1280, height: 900 }], ['pho
       await expect(group.getByRole('listitem')).toHaveCount(7);
       await expect(group.getByRole('status')).toContainText('Some pinned items could not be loaded.');
       expect(await sideways(page)).toBeLessThanOrEqual(0);
-      await expectAccessible(page);
+      await expectAccessible(page, both(page));
       if (name === 'phone') {
         const small = await group.evaluate((el) =>
           [...el.querySelectorAll<HTMLElement>('a, button')]
@@ -136,7 +124,7 @@ test.describe('with a keyboard', () => {
 
     await page.goto('/dashboards/');
     await expect(onPage(page).getByRole('link', { name: TITLE })).toBeVisible();
-    await expectAccessible(page);
+    await expectAccessible(page, both(page));
     await shoot(page, 'pins-dashboards');
     await onPage(page).getByRole('button', { name: `Unpin ${TITLE}` }).focus();
     await page.keyboard.press('Enter');
@@ -152,7 +140,7 @@ test.describe('with a keyboard', () => {
     await expect(group.getByRole('link')).toHaveCount(6);
     await expect(group.getByRole('link').first()).toHaveAttribute('href', /^\/dashboards\/?\?dashboardId=d-1$/);
     await expect(group.getByRole('link', { name: 'Dashboard 6' })).toHaveCount(0);
-    await expectAccessible(page);
+    await expectAccessible(page, both(page));
     await shoot(page, 'pins-rail');
     await group.getByRole('link', { name: 'See all' }).focus();
     await page.keyboard.press('Enter');

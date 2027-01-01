@@ -99,6 +99,7 @@ class TestGetEntityAccessContext:
             "NOT_NULL(app.isHidden, false) == false",
             'NOT (app.permissionModel == "APP_LEVEL" AND app.accessLimit != "CREATOR")',
             "accessLimit: a.accessLimit",
+            "appMessagesSkipped: a.appMessagesSkipped",
         ):
             assert fragment in query, fragment
 

@@ -5428,7 +5428,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     async def _load_attribute_fields(self) -> None:
         """Read the site's custom fields and register them in the attribute catalog: one call and one store write
-        per sync. Once records store attribute values (``entities.SOURCE_ATTRIBUTES_WRITE``), every issue search
+        per sync. Once records store attribute values (``entities.writes_values``), every issue search
         also asks for the first ``MAX_FETCHED_ATTRIBUTES`` of them; until then it asks for none, since each one is
         a field in every issue of every page and nothing would keep it. A failure leaves the sync without
         attributes for this run, never failed. It does not keep their stored visibility either: Jira may have restricted
@@ -5477,7 +5477,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         if left_out:
             self.logger.warning("Jira custom fields: %d registered, %d left out past the catalog's bound",
                                 len(definitions), left_out)
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(self.connector_name):
             self.logger.debug("Jira custom fields: %d registered; values are not asked for yet", len(definitions))
             return
         fetched = list(found.fetched.values())

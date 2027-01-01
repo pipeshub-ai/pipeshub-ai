@@ -12893,7 +12893,7 @@
       "title": "Den Personen zeigen, die es lesen?",
       "hint": "Das ist neu für sie:",
       "removed": "Diese Kachel entfällt.",
-      "unread": "Was diese Kachel zählt, konnte gerade nicht gelesen werden.",
+      "notSaid": "Diese Kachel gibt nicht an, was sie zählt.",
       "confirm": "Speichern"
     },
     "chat": {
@@ -13112,6 +13112,7 @@
       "changed": "Dieses Dashboard wurde geändert, seit Sie es geöffnet haben. Lesen Sie, was jetzt darin steht, und teilen Sie es dann.",
       "tooMany": "Ein Dashboard kann mit höchstens 100 Personen geteilt werden.",
       "unread": "Was Ihre Kacheln zählen, konnte gerade nicht gelesen werden, daher wurde niemand hinzugefügt. Versuchen Sie es in einer Minute erneut.",
+      "notDescribed": "Es wurde niemand hinzugefügt. Jede Kachel muss angeben, was sie zählt, bevor dies geteilt werden kann.",
       "notMembers": "Eine dieser Personen ist kein Mitglied mehr. Wählen Sie die Personen neu aus.",
       "left": "Jemand, der nicht mehr da ist"
     },
