@@ -8,6 +8,7 @@ import {
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { captureLogRecords, inRequestContext, LogRecord, newRequestId, recordsOf } from '../../../helpers/log-capture'
 
 describe('AIServiceCommand', () => {
   beforeEach(() => registerUpstreams({ query: ['http://ai.local'] }))
@@ -535,6 +536,11 @@ describe('AIServiceCommand', () => {
       // On the shared prototype: count only the call lines.
       const callLines = (stub: sinon.SinonStub) =>
         stub.getCalls().filter((c) => c.args[0] === 'upstream.call.end').map((c) => c.args[1])
+      /** The call lines one request wrote, at any level. */
+      const ownCallLines = (records: LogRecord[], requestId: string) =>
+        recordsOf(records, requestId)
+          .filter((r) => r.message === 'upstream.call.end')
+          .map((r) => [r.level, r.status, r.error_class, r.outcome])
       const level = () => ({
         debug: sinon.stub(Logger.prototype, 'debug'),
         info: sinon.stub(Logger.prototype, 'info'),
@@ -629,33 +635,35 @@ describe('AIServiceCommand', () => {
 
       it('a stream its caller aborts and destroys at once is one INFO cancelled line, and no ERROR', async () => {
         fetchStub.resolves(streamResponse().response)
-        const logs = level()
-        const caller = new AbortController()
+        const records = captureLogRecords()
+        const requestId = newRequestId()
 
-        const readable = await command().executeStream(caller.signal)
-        readable.resume()
-        const closed = new Promise<void>((resolve) => readable.once('close', resolve))
-        caller.abort()
-        readable.destroy()
-        await closed
+        await inRequestContext(requestId, async () => {
+          const caller = new AbortController()
+          const readable = await command().executeStream(caller.signal)
+          readable.resume()
+          const closed = new Promise<void>((resolve) => readable.once('close', resolve))
+          caller.abort()
+          readable.destroy()
+          await closed
+        })
 
-        expect(callLines(logs.info).map((m) => [m.status, m.error_class, m.outcome])).to.deep.equal([
-          [200, 'cancelled', 'failure'],
-        ])
-        expect(callLines(logs.error)).to.deep.equal([])
+        expect(ownCallLines(records, requestId)).to.deep.equal([['info', 200, 'cancelled', 'failure']])
       })
 
       it('a stream destroyed with no abort from its caller stays an ERROR internal line', async () => {
         fetchStub.resolves(streamResponse().response)
-        const logs = level()
+        const records = captureLogRecords()
+        const requestId = newRequestId()
 
-        const readable = await command().executeStream(new AbortController().signal)
-        const closed = new Promise<void>((resolve) => readable.once('close', resolve))
-        readable.destroy()
-        await closed
+        await inRequestContext(requestId, async () => {
+          const readable = await command().executeStream(new AbortController().signal)
+          const closed = new Promise<void>((resolve) => readable.once('close', resolve))
+          readable.destroy()
+          await closed
+        })
 
-        expect(callLines(logs.error).map((m) => [m.status, m.error_class])).to.deep.equal([[200, 'internal']])
-        expect(callLines(logs.info)).to.deep.equal([])
+        expect(ownCallLines(records, requestId)).to.deep.equal([['error', 200, 'internal', 'failure']])
       })
 
       it('a 500 at the open is one WARN upstream_5xx line, and the error is left to the caller', async () => {
