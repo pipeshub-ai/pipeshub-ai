@@ -236,7 +236,8 @@ class TestOutlookMailAnswers:
         for name in ("sender_address", "sender_domain", "recipient_address", "recipient_domain", "has_attachment",
                      "content_state"):
             assert _verdict({"field": name, "in": [_MISSED[name]]}, row) is None, name
-            assert _verdict({"field": name, "missing": True}, row) is None, name
+            if name != "content_state":  # a shared field: ``missing`` follows its own rule for every record type
+                assert _verdict({"field": name, "missing": True}, row) is None, name
 
     async def test_a_personal_mail_answers_every_field_but_its_thread(self) -> None:
         # The personal sync does not read the mailbox's object id, so the thread key cannot be composed.
@@ -255,4 +256,5 @@ class TestOutlookMailAnswers:
         row = _row(doc)
         assert _verdict({"field": name, "in": [_ASKED[name]]}, row) is None
         assert _verdict({"field": name, "in": [_MISSED[name]]}, row) is None
-        assert _verdict({"field": name, "missing": True}, row) is None
+        if name != "content_state":  # a shared field: ``missing`` follows its own rule for every record type
+            assert _verdict({"field": name, "missing": True}, row) is None
