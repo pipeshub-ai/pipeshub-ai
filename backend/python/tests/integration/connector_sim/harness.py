@@ -289,6 +289,8 @@ class Org:
         for doc in await self.records(connector.connector_id):
             if kinds is not None and doc.get("recordType") not in kinds:
                 continue
+            if doc.get("isFile") is False:  # a folder has no content for indexing to read
+                continue
             record = await self.processor.get_record_by_external_id(connector.connector_id, doc["externalRecordId"])
             assert record is not None, doc["externalRecordId"]
             with streaming_for_indexing():

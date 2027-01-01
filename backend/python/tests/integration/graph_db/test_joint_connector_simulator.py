@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import json
 import logging
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -55,7 +56,8 @@ PHRASE = "violet harbor kestrel"
 LABEL = "joint-sim-flag"
 # The simulator each case needs, by the word after ``test_`` in its name.
 SERVED = {"jira": "jira", "linear": "linear", "github": "github", "confluence": "confluence", "notion": "notion",
-          "zendesk": "zendesk", "slack": "slack"}
+          "zendesk": "zendesk", "slack": "slack", "box": "box",
+          "dropbox": "dropbox"}
 
 
 class Sim:
@@ -576,3 +578,118 @@ async def test_slack_channel_type_filter_with_text(org: Org, monkeypatch: pytest
     await _ask_and_check(org, private_asker, apps, [{"field": "channel_type", "in": ["PRIVATE"]}],
                          want=by_channel.get(private, set()), marked=holders & by_channel.get(private, set()),
                          label="private channel")
+
+
+# ---- Box -------------------------------------------------------------------------------------------------------
+
+BOX_HOSTS = {"api.box.com", "upload.box.com", "dl.boxcloud.com", "public.boxcloud.com", "account.box.com"}
+BOX_CLIENT = {"client_id": "box-client", "client_secret": "box-secret"}
+BOX_ENTERPRISE = "9000001"
+
+
+async def test_box_extension_and_size_filter_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.sources.box.connector import BoxConnector
+
+    Router(monkeypatch, lambda h: (h or "").lower() in BOX_HOSTS).install()
+    sim = Sim()
+    await sim.call("DELETE", "/_sim/faults")
+    # An enterprise of the test's own: one folder of alice's, with files of known extensions and sizes.
+    await sim.call("PUT", "/_sim/box/scenario", {
+        "seed": 11, "enterprise": {"id": BOX_ENTERPRISE, "name": "Simcorp"}, "oauth": dict(BOX_CLIENT),
+        "users": [{"key": k, "name": k.title(), "login": f"{k}@simcorp.example"} for k in ("alice", "bob")],
+        "items": [{"key": "joint", "type": "folder", "owner": "alice", "name": "Joint"},
+                  {"key": "notes", "parent": "joint", "name": "notes.md", "size": 500},
+                  {"key": "report", "parent": "joint", "name": "report.pdf", "size": 4000},
+                  {"key": "plain", "parent": "joint", "name": "plain.txt", "size": 300}]})
+    expected = await sim.call("GET", "/_sim/box/expected?items=1")
+    alice = next(u for u in expected["users"] if u["login"] == "alice@simcorp.example")
+    folder = next(i for i in expected["items"] if i["type"] == "folder" and i["name"] == "Joint")
+    token = (await sim.call("POST", "/oauth2/token", headers={"Host": "api.box.com"}, form={
+        **BOX_CLIENT, "grant_type": "client_credentials", "box_subject_type": "user",
+        "box_subject_id": alice["id"]}))["access_token"]
+    uploaded: dict[str, bool] = {}
+    for n, phrase in enumerate((True, True, False)):
+        text = f"Seen near the dock: {PHRASE}.\n" if phrase else "Nothing of note.\n"
+        r = await sim.http.post("/api/2.0/files/content", headers={"Host": "upload.box.com",
+                                                                   "Authorization": f"Bearer {token}"},
+                                files={"attributes": (None, json.dumps({"name": f"joint-{n}.txt",
+                                                                        "parent": {"id": folder["id"]}})),
+                                       "file": (f"joint-{n}.txt", text.encode(), "text/plain")})
+        assert r.status_code == 201, r.text[:300]
+        uploaded[str(r.json()["entries"][0]["id"])] = phrase
+    files = {str(i["id"]): i for i in (await sim.call("GET", "/_sim/box/expected?items=1"))["items"]
+             if i["type"] == "file" and not i["trashed"]}
+    txt = {e for e, i in files.items() if i["name"].endswith(".txt")}
+    big = {e for e, i in files.items() if i["size"] >= 1000}
+    marked_ext = {e for e, phrase in uploaded.items() if phrase}
+    await org.setup([(u["login"], u["name"]) for u in expected["users"] if u["status"] == "active"])
+
+    connector = await org.add_connector(
+        BoxConnector, Connectors.BOX.value, "Box",
+        auth={"authType": "API_TOKEN", "clientId": BOX_CLIENT["client_id"], "clientSecret": BOX_CLIENT["client_secret"],
+              "enterpriseId": BOX_ENTERPRISE})
+    await org.full_sync(connector)
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "FILE" and d.get("isFile") is not False]
+    ids = _by_external(docs)
+    assert set(files) <= set(ids), (sorted(set(files) - set(ids)), sorted(ids))
+    await org.index(connector, kinds={"FILE"})
+    apps, asker = [connector.connector_id], alice["login"]
+    await _ask_and_check(org, asker, apps, [{"field": "extension", "in": ["txt"]}], want={ids[e] for e in txt},
+                         marked={ids[e] for e in marked_ext}, label="extension")
+    await _ask_and_check(org, asker, apps, [{"field": "size_bytes", "from": 1000}], want={ids[e] for e in big},
+                         marked=set(), label="size")
+
+
+# ---- Dropbox ---------------------------------------------------------------------------------------------------
+
+DROPBOX_HOSTS = {"api.dropboxapi.com", "content.dropboxapi.com", "notify.dropboxapi.com"}
+DROPBOX_APP = {"key": "joint-app-key", "secret": "joint-app-secret"}
+DROPBOX_REFRESH = "joint-refresh-token"
+
+
+async def test_dropbox_extension_and_size_filter_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.sources.dropbox.connector import DropboxConnector
+
+    Router(monkeypatch, lambda h: (h or "").lower() in DROPBOX_HOSTS
+           or (h or "").lower().endswith(".dl.dropboxusercontent.com")).install()
+    sim = Sim()
+    scopes = list(DropboxConnector._connector_metadata["config"]["auth"]["oauthConfigs"]["OAUTH"]["scopes"])
+    phrase_text, plain_text = f"Seen near the dock: {PHRASE}.\n", "Nothing of note.\n"
+    # (key, name, text or size): a team of the test's own, every file in alice's home folder.
+    files = [("j0", "joint-0.txt", phrase_text), ("j1", "joint-1.txt", phrase_text), ("j2", "joint-2.txt", plain_text),
+             ("notes", "notes.md", plain_text), ("big", "big.pdf", 5000)]
+    await sim.call("DELETE", "/_sim/dropbox/faults")
+    await sim.call("DELETE", "/_sim/dropbox/behaviours")
+    await sim.call("PUT", "/_sim/dropbox/scenario", {
+        "seed": 5, "kind": "team", "app": dict(DROPBOX_APP),
+        "oauth": {"refresh_token": DROPBOX_REFRESH, "kind": "team", "member": "alice", "scopes": scopes},
+        "members": [{"key": "alice", "name": "Alice Admin", "role": "team_admin"}, {"key": "bob", "name": "Bob Builder"}],
+        "items": [{"key": k, "in": "home:alice", "name": n,
+                   **({"text": v, "size": len(v.encode())} if isinstance(v, str) else {"size": v})} for k, n, v in files]})
+    expected = await sim.call("GET", "/_sim/dropbox/expected")
+    key_id = {k: str(expected["keys"][k]) for k, _, _ in files}
+    txt = {key_id[k] for k, n, _ in files if n.endswith(".txt")}
+    big = {key_id[k] for k, _, v in files if not isinstance(v, str) and v >= 1000}
+    marked_ext = {key_id[k] for k, _, v in files if v == phrase_text}
+    members = [m for m in expected["members"] if m["status"] != "removed"]
+    await org.setup([(m["email"], m["name"]) for m in members])
+    alice = next(m["email"] for m in members if m["key"] == "alice")
+    await org.config.set_config("/services/oauth/dropbox", [{
+        "_id": "oauth-joint", "config": {"clientId": DROPBOX_APP["key"], "clientSecret": DROPBOX_APP["secret"]},
+        "oauthInstanceName": "Joint OAuth app"}])
+
+    connector = await org.add_connector(
+        DropboxConnector, Connectors.DROPBOX.value, "Cloud Storage",
+        auth={"oauthConfigId": "oauth-joint", "connectorScope": "team", "connectorType": "Dropbox", "authType": "OAUTH"},
+        credentials={"access_token": "", "refresh_token": DROPBOX_REFRESH, "token_type": "bearer", "isTeam": True},
+        created_by=f"user-{org.user_key[alice.lower()]}")
+    await org.full_sync(connector)
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "FILE" and d.get("isFile") is not False]
+    ids = _by_external(docs)
+    assert set(key_id.values()) <= set(ids), (sorted(key_id.values()), sorted(ids))
+    await org.index(connector, kinds={"FILE"})
+    apps = [connector.connector_id]
+    await _ask_and_check(org, alice, apps, [{"field": "extension", "in": ["txt"]}], want={ids[e] for e in txt},
+                         marked={ids[e] for e in marked_ext}, label="extension")
+    await _ask_and_check(org, alice, apps, [{"field": "size_bytes", "from": 1000}], want={ids[e] for e in big},
+                         marked=set(), label="size")
