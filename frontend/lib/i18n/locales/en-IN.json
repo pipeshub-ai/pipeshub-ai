@@ -12892,7 +12892,7 @@
       "title": "Show this to the people who read it?",
       "hint": "This will be new to them:",
       "removed": "This tile goes away.",
-      "unread": "What this tile counts could not be read just now.",
+      "notSaid": "This tile does not say what it counts.",
       "confirm": "Save"
     },
     "history": {
@@ -13083,6 +13083,7 @@
       "changed": "This dashboard has changed since you opened it. Read what it says now, then share it.",
       "tooMany": "A dashboard can be shared with 100 people at most.",
       "unread": "What your tiles count could not be read just now, so nobody was added. Try again in a minute.",
+      "notDescribed": "Nobody was added. Every tile has to say what it counts before this can be shared.",
       "notMembers": "One of these people is no longer a member. Choose them again.",
       "left": "Somebody who has left"
     },

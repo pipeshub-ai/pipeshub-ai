@@ -8,6 +8,9 @@ import { formatNumber } from '../format';
 import type { DashboardDefinition, ReaderChange, ReadersAsked } from '../types';
 import { Sentence } from './sentence';
 
+/** Whether a change brings a tile that does not say what it counts. A text is there to read, and what goes needs no words. */
+const isNotSaid = ({ tile, parts, text, sentence }: ReaderChange) => tile !== null && !parts.includes('removed') && !text && !sentence?.length;
+
 /** What the people who read the dashboard will see of one change. */
 function Change({ change, definition }: { change: ReaderChange; definition: DashboardDefinition }) {
   const { t } = useTranslation();
@@ -20,7 +23,7 @@ function Change({ change, definition }: { change: ReaderChange; definition: Dash
       {removed ? <Text as="p" size="1" style={{ margin: 0 }}>{t('dashboards.consent.removed')}</Text> : null}
       {text ? <Text as="p" size="1" dir="auto" style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{text}</Text> : null}
       {sentence?.length ? <Sentence parts={sentence} /> : null}
-      {tile !== null && !removed && !text && !sentence?.length ? <Text as="p" size="1" style={{ margin: 0 }}>{t('dashboards.consent.unread')}</Text> : null}
+      {isNotSaid(change) ? <Text as="p" size="1" style={{ margin: 0 }}>{t('dashboards.consent.notSaid')}</Text> : null}
     </li>
   );
 }
@@ -38,7 +41,10 @@ export interface ConsentDialogProps {
   onConfirm: (shareRevision: number) => void;
 }
 
-/** Says who reads a dashboard, and every word that will be new to them, before it is saved. */
+/**
+ * Says who reads a dashboard, and every word that will be new to them, before it is saved. Nobody can agree to words that are not
+ * there: while a tile does not say what it counts, the dialog can only be closed.
+ */
 export function ConsentDialog({ asked, definition, saving, returnTo, onCancel, onConfirm }: ConsentDialogProps) {
   const { t } = useTranslation();
   const asker = useRef(returnTo);
@@ -52,6 +58,7 @@ export function ConsentDialog({ asked, definition, saving, returnTo, onCancel, o
     if (isAsked) asker.current()?.focus();
   }, [isAsked]);
   if (!asked) return null;
+  const notSaid = asked.changes.some(isNotSaid);
   return (
     <ConfirmationDialog
       open
@@ -70,10 +77,12 @@ export function ConsentDialog({ asked, definition, saving, returnTo, onCancel, o
               {asked.changes.map((change) => <Change key={String(change.tile)} change={change} definition={definition} />)}
             </ul>
           </Flex>
+          {notSaid ? <Text as="p" size="2" style={{ margin: 0 }}>{t('dashboards.tile.notDescribed')}</Text> : null}
         </Flex>
       )}
       confirmLabel={t('dashboards.consent.confirm')}
       confirmLoadingLabel={t('dashboards.consent.confirm')}
+      hideConfirm={notSaid}
       isLoading={saving}
       returnFocus
       onConfirm={() => onConfirm(asked.shareRevision)}

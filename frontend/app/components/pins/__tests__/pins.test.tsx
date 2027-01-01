@@ -34,6 +34,7 @@ const pin = (n: number, extra: Partial<PinnedItem> = {}): PinnedItem => ({
   pinnedAt: new Date(Date.UTC(2026, 4, 1, 12, 0, 60 - n)).toISOString(),
   ...extra,
 });
+const shownIds = () => usePinsStore.getState().items?.map((item) => item.id);
 const pins = (n: number) => Array.from({ length: n }, (_, i) => pin(i + 1));
 const answers = (list: PinnedItems) => api.get.mockResolvedValue({ data: list });
 const flag = (on: boolean) => useFeatureFlagsStore.setState({ flags: { ENABLE_DASHBOARDS: on } as never });
@@ -115,13 +116,72 @@ describe('the pin of a page', () => {
     show(<PinButton item={{ kind: 'artifact', id: 'f1', title: 'Chart' }} />);
     const button = await screen.findByRole('button', { name: 'Pin Chart' });
     let late: (value: unknown) => void = () => undefined;
-    api.get.mockReturnValueOnce(new Promise((resolve) => { late = resolve; }));
+    api.get.mockReturnValue(new Promise((resolve) => { late = resolve; }));
     act(() => void usePinsStore.getState().load());
     fireEvent.click(button);
     await settle();
-    answers({ items: [pin(2, { id: 'f1', title: 'Chart' })], incomplete: false });
+    const asked = api.get.mock.calls.length;
+    answers({ items: [pin(3), { ...pin(2), id: 'f1', title: 'Chart' }], incomplete: false });
     await act(async () => late({ data: { items: [], incomplete: false } }));
     expect(screen.getByRole('button', { name: 'Unpin Chart' })).toBeTruthy();
+    // and another is asked for, which knows of it, and of what else there is
+    expect(api.get.mock.calls.length).toBe(asked + 1);
+    expect(shownIds()).toEqual(['id-3', 'f1']);
+  });
+
+  it('a list that arrives while a change is on its way does not undo it, and another is asked for when it is through', async () => {
+    const chart: PinnedItem = { ...pin(2), id: 'f1', title: 'Chart' };
+    show(<PinButton item={chart} />);
+    let through: (value: unknown) => void = () => undefined;
+    api.put.mockReturnValue(new Promise((resolve) => { through = resolve; }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin Chart' }));
+    await act(async () => usePinsStore.getState().load());
+    expect(shownIds()).toEqual(['f1']);
+    const asked = api.get.mock.calls.length;
+    answers({ items: [chart, pin(3)], incomplete: false });
+    await act(async () => through({ data: chart }));
+    await settle();
+    expect(api.get.mock.calls.length).toBe(asked + 1);
+    expect(shownIds()).toEqual(['f1', 'id-3']);
+  });
+
+  it('two changes of one item reach the server one after the other, and the last one holds', async () => {
+    const chart: PinnedItem = { ...pin(2), id: 'f1', title: 'Chart' };
+    show(<PinButton item={chart} />);
+    let through: (value: unknown) => void = () => undefined;
+    api.put.mockReturnValue(new Promise((resolve) => { through = resolve; }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin Chart' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Unpin Chart' }));
+    await settle();
+    expect(shownIds()).toEqual([]);
+    expect(api.delete).not.toHaveBeenCalled();
+    await act(async () => through({ data: chart }));
+    await settle();
+    expect(api.delete).toHaveBeenCalledTimes(1);
+    expect(shownIds()).toEqual([]);
+  });
+
+  it('when the last of several changes is refused, what the server has shows again', async () => {
+    const chart: PinnedItem = { ...pin(2), id: 'f1', title: 'Chart' };
+    show(<PinButton item={chart} />);
+    api.put.mockResolvedValue({ data: chart });
+    api.delete.mockRejectedValue({ statusCode: 503 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin Chart' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Unpin Chart' }));
+    await settle();
+    expect(usePinsStore.getState().items).toEqual([chart]);
+  });
+
+  it('a refused unpin does not bring back a file that was deleted meanwhile', async () => {
+    answers({ items: pins(3), incomplete: false });
+    let refuse: (error: unknown) => void = () => undefined;
+    api.delete.mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
+    show(<PinnedGroup />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Unpin Item 2' }));
+    act(() => usePinsStore.getState().forget({ kind: 'artifact', id: 'id-2' }));
+    await act(async () => refuse({ statusCode: 503 }));
+    await settle();
+    expect(shownIds()).toEqual(['id-1', 'id-3']);
   });
 
   it('a list that came during a change is asked for once more, when the change is through', async () => {
@@ -144,22 +204,6 @@ describe('the pin of a page', () => {
     await waitFor(() => expect(screen.queryByText('Item 2')).toBeNull());
     await settle();
     expect(api.get).toHaveBeenCalledTimes(3);
-  });
-
-  it('sends one change of an item at a time, and the next press counts again', async () => {
-    let made: (value: unknown) => void = () => undefined;
-    api.put.mockReturnValue(new Promise((resolve) => { made = resolve; }));
-    show(<PinButton item={{ kind: 'dashboard', id: 'd1', title: 'Overdue' }} />);
-    const button = await screen.findByRole('button', { name: 'Pin Overdue' });
-    fireEvent.click(button);
-    fireEvent.click(button);
-    expect(api.delete).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'Unpin Overdue' })).toBe(button);
-    await act(async () => made({ data: { kind: 'dashboard', id: 'd1', title: 'Overdue', pinnedAt: '2026-06-01T00:00:00.000Z' } }));
-    fireEvent.click(button);
-    expect(api.delete).toHaveBeenCalledTimes(1);
-    await settle();
-    expect(screen.getByRole('button', { name: 'Pin Overdue' })).toBe(button);
   });
 });
 

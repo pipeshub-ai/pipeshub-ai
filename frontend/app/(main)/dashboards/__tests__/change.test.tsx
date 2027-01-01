@@ -365,8 +365,10 @@ describe('changing a dashboard that others read', () => {
     { tile: 't2', parts: ['removed'] },
     { tile: 't1', parts: ['title'], title: 'Late', sentence: [{ text: 'The number of records', kind: 'plain' }] },
     { tile: 't3', parts: ['text'], title: 'About', text: 'New words' },
-    { tile: 't9', parts: ['added'], title: 'Unread' },
   ];
+  /** As the server sends it while nobody can say what the tile counts, for whatever reason. */
+  const notSaid = { tile: 't9', parts: ['added'], title: 'New here' };
+  const WHY_NOT = 'This can be saved once every tile says what it counts.';
   beforeEach(() => {
     api.open.mockResolvedValue(shared());
   });
@@ -378,8 +380,9 @@ describe('changing a dashboard that others read', () => {
     await press('Save');
     const dialog = await screen.findByRole('alertdialog', { name: 'Show this to the people who read it?' });
     expect(dialog.textContent).toContain('People who can read it: 2');
+    expect(dialog.textContent).not.toContain(WHY_NOT);
     expect(within(dialog).getAllByRole('listitem').map((row) => row.textContent)).toEqual([
-      'For everybody', 'By a personThis tile goes away.', 'LateThe number of records', 'AboutNew words', 'UnreadWhat this tile counts could not be read just now.',
+      'For everybody', 'By a personThis tile goes away.', 'LateThe number of records', 'AboutNew words',
     ]);
     expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
@@ -394,6 +397,60 @@ describe('changing a dashboard that others read', () => {
     await act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Save' })); });
     expect(api.save.mock.calls[2]![1]).toMatchObject({ version: 3, shareRevision: 4, confirmAudience: 4, definition: { title: 'For everybody' } });
     expect(toasts()).toEqual(['Dashboard saved']);
+  });
+
+  it('takes no yes to a tile that does not say what it counts, and says why', async () => {
+    api.save.mockRejectedValueOnce(readersSee([...words, notSaid]));
+    await edit();
+    type(nameField(), 'For everybody');
+    await press('Save');
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getAllByRole('listitem').at(-1)!.textContent).toBe('New hereThis tile does not say what it counts.');
+    expect(dialog.textContent).toContain(WHY_NOT);
+    expect(within(dialog).getAllByRole('button').map((one) => one.textContent)).toEqual(['Close']);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(nameField()).toHaveProperty('value', 'For everybody');
+    await waitFor(() => expect(document.activeElement).toBe(button('Save')));
+    expect(api.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('a tile that does not say what it counts can be taken out, with a yes to that', async () => {
+    api.save
+      .mockRejectedValueOnce(readersSee([{ tile: 't2', parts: ['title'], title: 'By a person' }]))
+      .mockRejectedValueOnce(readersSee([{ tile: 't2', parts: ['removed'] }]));
+    await edit();
+    type(nameField(), 'For everybody');
+    await press('Save');
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Close' }));
+    await press('Remove "By a person"');
+    await press('Save');
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).not.toContain(WHY_NOT);
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })); });
+    expect(api.save.mock.calls[2]![1]).toMatchObject({ confirmAudience: 4 });
+    expect(api.save.mock.calls[2]![1].definition.tiles.map((one: { id: string }) => one.id)).toEqual(['t1', 't3']);
+    expect(toasts()).toEqual(['Dashboard saved']);
+  });
+
+  it.each(['Restore version 2', 'Take it out'])('"%s" takes no such yes either', async (asking) => {
+    const call = asking === 'Take it out' ? api.takeOutUnseen : api.restore;
+    call.mockRejectedValue(readersSee([words[0]!, { ...notSaid, sentence: [] }]));
+    if (call === api.takeOutUnseen) {
+      api.open.mockResolvedValue(shared({ withheld: 'not_visible', definition: { ...kept().definition!, queries: undefined } }));
+      renderPage();
+      await screen.findAllByText('4,321');
+    } else {
+      await choose('Version history');
+      await screen.findAllByRole('listitem');
+    }
+    await press(asking);
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain(WHY_NOT);
+    expect(within(dialog).queryByRole('button', { name: 'Save' })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(document.activeElement).toBe(button(asking)));
+    expect(call).toHaveBeenCalledTimes(1);
   });
 
   it('a yes that comes too late is no yes: the page says that it was saved again', async () => {

@@ -4,7 +4,7 @@
  */
 import { expect as base, test, type Page } from '@playwright/test';
 import { shoot } from '../author-filters/support/shots';
-import { expectAccessible } from './support/accessible';
+import { expectAccessible, slowDown } from './support/accessible';
 import { EVERYDAY, STATES, TITLE, serveDashboards } from './support/dashboards-world';
 
 // The first look at a page waits for all of its scripts, which takes a busy machine longer than the usual five seconds.
@@ -253,6 +253,8 @@ test.describe('by keyboard alone', () => {
     await expect(page.getByRole('menuitem', { name: 'Edit' })).toBeFocused();
     await page.keyboard.press('End');
     await expect(page.getByRole('menuitem', { name: 'Delete' })).toBeFocused();
+    // So that it is still coming in when it is measured, on a fast machine too.
+    await slowDown(page, 10);
     await page.keyboard.press('Enter');
     const dialog = page.getByRole('alertdialog', { name: 'Delete dashboard?' });
     await expect(dialog).toBeVisible();

@@ -6,6 +6,7 @@ import { useUserStore } from '@/lib/store/user-store';
 import { DashboardsApi } from './api';
 import { WordsShared } from './components/words-shared';
 import { reasonOf } from './sharing-words';
+import { allDescribed } from './tile-words';
 import type { OwnDashboard, SharingState } from './types';
 
 /** What the server's refusal means for the person, in the page's own words. */
@@ -61,8 +62,9 @@ export function createDashboardShareAdapter(
     share: async ({ userIds }) => {
       if (userIds.length === 0) return;
       // What the tiles count is a part of what they will read, and nobody has shown it to the owner.
-      if (!shown.description) {
-        toast.error(t('dashboards.share.unread'));
+      const { definition, description } = shown;
+      if (!definition || !description || !allDescribed(definition.tiles, description.tiles)) {
+        toast.error(t(description ? 'dashboards.share.notDescribed' : 'dashboards.share.unread'));
         throw new ShareFeedbackShownError('unread');
       }
       await change('share', userIds);
