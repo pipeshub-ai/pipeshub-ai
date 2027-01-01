@@ -1005,15 +1005,19 @@ async def test_outlook_mail_fields_with_text(org: Org, monkeypatch: pytest.Monke
         return out
 
     async def mailbox(person: dict[str, Any]) -> list[dict[str, Any]]:
-        """The mail the connector syncs by default: every folder but Deleted Items and the folders under it
-        (OutlookFolders.DEFAULT_EXCLUDED)."""
+        """The mail the connector syncs by default, read folder by folder as it walks them: the folder tree listed
+        without includeHiddenFolders, so no hidden folder or any below one, and without Deleted Items and what is
+        below it (OutlookFolders.DEFAULT_EXCLUDED)."""
         user = f"/v1.0/users/{person['oid']}"
-        deleted = [(await sim.call("GET", f"{user}/mailFolders/deleteditems", headers=immutable))["id"]]
-        for folder in deleted:
-            deleted += [c["id"] for c in await pages(f"{user}/mailFolders/{folder}/childFolders?$top=100")]
-        served = await pages(f"{user}/messages?$top=1000&$select=id,subject,from,toRecipients,ccRecipients,"
-                             "hasAttachments,isDraft,body,parentFolderId")
-        return [m for m in served if m["parentFolderId"] not in deleted]
+        deleted = (await sim.call("GET", f"{user}/mailFolders/deleteditems", headers=immutable))["id"]
+        folders = [f["id"] for f in await pages(f"{user}/mailFolders?$top=100") if f["id"] != deleted]
+        for folder in folders:
+            folders += [c["id"] for c in await pages(f"{user}/mailFolders/{folder}/childFolders?$top=100")]
+        served: list[dict[str, Any]] = []
+        for folder in folders:
+            served += await pages(f"{user}/mailFolders/{folder}/messages?$top=1000&$select=id,subject,from,"
+                                  "toRecipients,ccRecipients,hasAttachments,isDraft,body")
+        return list({m["id"]: m for m in served}.values())
 
     connector = await org.add_connector(
         OutlookConnector, Connectors.OUTLOOK.value, "Microsoft",
