@@ -1044,7 +1044,8 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   Such a record is in neither `missing` nor its negation, is not unknown, and
   is not counted as empty: a condition on the key leaves it out, negated or
   not, and the answer counts it as a record the attribute does not apply to
-  (`never_carried`, the key's own line); grouped by the key it is
+  (`never_carried`, the key's own line), or, when an attribute prune kept the
+  scan from reading such records, says they are not counted (below); grouped by the key it is
   `(<key> does not apply)`, never `(no <key>)`. Inside that floor a definition
   may narrow further with stored applicability contexts
   (`AttributeDefinition.applicability`), judged against the row alone
@@ -1063,9 +1064,10 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   a value condition's prune drops only records without the key, which are
   misses or records the key does not apply to, never matches). After such a
   prune those records are not read, so neither is counted: the answer says
-  records the attribute does not apply to are not counted for that key
-  (`RecordQueryResult.not_applicable_uncounted`, from `pushdown.pruned_keys`)
-  instead of giving a short count. `missing: true` and a negation prune
+  records the attribute does not apply to are not counted for any key a
+  condition names (`RecordQueryResult.not_applicable_uncounted`, set whenever
+  `pushdown.pruned_keys` is not empty: a record outside the pruned key is
+  usually outside the others too) instead of giving a short count. `missing: true` and a negation prune
   nothing, and count them. A record of another connector is left out the same way:
   a condition on the key that must hold scans the key's connector alone
   (`engine._attribute_connectors`, `missing` included), and a negated,

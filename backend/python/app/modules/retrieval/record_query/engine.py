@@ -238,6 +238,17 @@ def _without_apps(query: RecordQuery, context: EntityAccessContext) -> tuple[Rec
     return (query if apps is None else query.model_copy(update={"where": kept})), apps
 
 
+def _not_applicable_uncounted(query: RecordQuery, pushed: Pushdown, binding: attr.AttributeBinding | None) -> list[str]:
+    """The bound keys a condition names whose records left out as not applicable cannot all be counted: after any
+    attribute prune (``pushdown.pruned_keys``) the store skipped records without the pruned key, and a record outside
+    one key is often outside another too (a Jira file holds none of them), so every key's count is short, not just the
+    pruned one's. Empty when nothing was pruned."""
+    if binding is None or not pruned_keys(pushed):
+        return []
+    named = {c.field for c in walk_conditions(query.where) if isinstance(c, FieldCondition) and c.attribute}
+    return sorted(k for k in named if k in binding.definitions)
+
+
 def _attribute_connectors(query: RecordQuery, binding: attr.AttributeBinding | None) -> set[str] | None:
     """The connectors a top-level attribute condition that must hold leaves: only records of the key's connector can
     hold its value or lack it, so a ``missing`` condition narrows too. None when no such condition narrows (none, or a
@@ -456,7 +467,7 @@ async def run_record_query(
                                 *_partly_written_roles(context, query, connector_ids), *chat_authors_note],
                      stopped=stopped is not None, rows_in_order=rows_in_order)
     result.roles_unchecked = dict(unchecked)
-    result.not_applicable_uncounted = [k for k in pruned_keys(pushed) if attributes is not None and k in attributes.definitions]
+    result.not_applicable_uncounted = _not_applicable_uncounted(query, pushed, attributes)
     if not result.total and not result.not_exact and not ROLE_EDGES.keys().isdisjoint(result.unknown):
         result.not_exact.append(policy.ROLES_NOT_JUDGED)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (

@@ -1334,3 +1334,15 @@ async def test_a_pruned_key_condition_says_records_outside_the_key_are_not_count
     assert ok and "Not matched, because the attribute does not apply to the record (its type, or where it is filed): " \
                   "2 records for Severity." in text, text
     assert "Not counted: records an attribute does not apply to" not in text
+
+
+async def test_after_one_keys_prune_no_other_keys_not_applicable_count_is_given_as_whole(world: dict[str, Any]) -> None:
+    """``Severity in High`` prunes records without Severity; the Jira files Story points does not apply to go with them,
+    so a Story points count beside it would be short: both keys are said to be not counted."""
+    rows = world["provider"].rows
+    rows[4]["recordType"] = rows[6]["recordType"] = "FILE"
+    ok, text = await _find(world, where=[{"field": SEVERITY, "in": ["High"]}, {"field": POINTS, "missing": True}],
+                           limit=0)
+    assert ok and "Not counted: records an attribute does not apply to (their type, or where they are filed), for " \
+                  "Story points, Severity; only records whose stored values name it were read." in text, text
+    assert "does not apply to the record" not in text
