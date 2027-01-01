@@ -376,11 +376,12 @@ async def test_each_page_of_chat_records_is_read_by_primary_key_on_postgresql(wo
     assert set(sent) == {"graph.unmarked_chat_records", "graph.lock_chat_records"}, set(sent)
     for tag, (sql, args) in sent.items():
         (raw,) = await w.graph._q(lambda tx, sql=sql, args=args: tx.fetch("EXPLAIN (FORMAT JSON) " + sql, *args), None, custom_plan=True, settings=pg._BY_KEY)
-        reads = [n for n in _plan_nodes(json.loads(raw[0])[0]["Plan"]) if n.get("Relation Name") == "nodes"]
+        # graph.nodes is partitioned: a read names its partition (nodes_h07) and the partition's copy of an index, so the primary key is its _pkey.
+        reads = [n for n in _plan_nodes(json.loads(raw[0])[0]["Plan"]) if n.get("Relation Name", "").startswith("nodes")]
         assert reads, (tag, raw[0])
         for read in reads:
             assert read["Node Type"].startswith("Index"), (tag, read)
-            assert not read.get("Index Name", "").startswith("nodes_record_"), (tag, read)
+            assert read.get("Index Name", "").endswith("_pkey"), (tag, read)
             assert re.search(r"\bid = ANY", read.get("Index Cond", "")), (tag, read)
 
 
