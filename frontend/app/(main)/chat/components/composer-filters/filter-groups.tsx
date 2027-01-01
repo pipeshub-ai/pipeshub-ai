@@ -35,6 +35,11 @@ export interface ComposerFilterGroup {
   status: 'ready' | 'loading' | 'error';
   /** Said in place of the rows: no match, a failed load, or why the rows cannot be ticked. */
   message?: string;
+  /**
+   * With `status: 'error'`: asks again, as a "Try again" button beside `message`. A failed group with no row and nothing
+   * chosen has no list to open, so the home view says its message under the kinds in place of a row.
+   */
+  onRetry?: () => void;
   /** The rows are shown but cannot be ticked. */
   disabled?: boolean;
   onToggle: (id: string) => void;

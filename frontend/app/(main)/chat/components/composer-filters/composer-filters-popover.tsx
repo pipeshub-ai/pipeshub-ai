@@ -197,6 +197,10 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
     if (g.clear) g.clear();
     else g.rows.filter((r) => r.checked).forEach((r) => g.onToggle(r.id));
   };
+  // Nothing to open, so home says why and offers the retry in place of a row.
+  const saidOnHome = (g: ComposerFilterGroup) => g.status === 'error' && Boolean(g.message) && g.rows.length === 0 && groupChosen(g).length === 0;
+  const groupMessage = (g: ComposerFilterGroup) =>
+    g.message ? <Message key={g.key} onRetry={g.status === 'error' ? g.onRetry : undefined}>{g.message}</Message> : null;
 
   const kindRows: KindRow[] = [
     {
@@ -226,7 +230,7 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
       any: t('chat.composerFilters.anyDate'),
       clear: () => store().setDate(key, undefined),
     },
-    ...extras.groups.map((g) => {
+    ...extras.groups.filter((g) => !saidOnHome(g)).map((g) => {
       const names = groupChosen(g);
       return {
         view: `${GROUP_PREFIX}${g.key}`,
@@ -410,7 +414,7 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
           />
         );
       })}
-      {g.message && <Message>{g.message}</Message>}
+      {groupMessage(g)}
     </Group>
   );
 
@@ -487,6 +491,7 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
     ) : (
       <Flex direction="column" style={bounded ? { flex: '1 1 auto', minHeight: 0, overflowY: 'auto' } : undefined}>
         <KindRows rows={kindRows} activeId={active?.id ?? null} onOpen={(v) => openView(v)} onHover={setActiveId} />
+        {extras.groups.filter(saidOnHome).map(groupMessage)}
       </Flex>
     )
   ) : peopleView ? (
