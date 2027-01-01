@@ -386,15 +386,16 @@ class Org:
         return [{**d, "id": d.get("id") or d.get("_key")} for d in docs
                 if not d.get("isDeleted") and not d.get("isPlaceholder")]
 
-    async def index(self, connector: Any, *, kinds: set[str] | None = None) -> dict[str, str]:  # noqa: ANN401
+    async def index(self, connector: Any, *, kinds: set[str] | None = None,  # noqa: ANN401
+                    skip: set[str] = frozenset()) -> dict[str, str]:
         """Indexing, played: every record of the connector (of ``kinds`` record types) is streamed as the indexing
         service streams it, its text kept for the text step, then marked COMPLETED with a virtual record id. Returns
-        record id -> external id of the records streamed."""
+        record id -> external id of the records streamed. ``skip``: external ids left unread."""
         streamed: dict[str, str] = {}
         for doc in await self.records(connector.connector_id):
             if kinds is not None and doc.get("recordType") not in kinds:
                 continue
-            if doc.get("isFile") is False:  # a folder has no content for indexing to read
+            if doc.get("isFile") is False or doc["externalRecordId"] in skip:  # a folder has no content to read
                 continue
             record = await self.processor.get_record_by_external_id(connector.connector_id, doc["externalRecordId"])
             assert record is not None, doc["externalRecordId"]
