@@ -43,7 +43,11 @@ export const usePinsStore = create<PinsState>()((set, get) => ({
   load: () => {
     const live = captureSession();
     const before = changes;
-    if (loading === null) deleted = [];
+    if (loading === null) {
+      deleted = [];
+      // This list is the one that was to be asked for again. When it fails, the next try is the person's.
+      stale = false;
+    }
     loading ??= PinsApi.list()
       .then(
         ({ items, incomplete }) => {

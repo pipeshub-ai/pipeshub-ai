@@ -380,6 +380,14 @@ async def _postgres(org_id: str) -> AsyncIterator[tuple[IGraphDBProvider, Kernel
 
 @pytest.fixture(params=["neo4j", "arango", "postgres"])
 async def env(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Env]:
+    async with linear_env(request.param, monkeypatch) as environment:
+        yield environment
+
+
+@contextlib.asynccontextmanager
+async def linear_env(store: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Env]:
+    """The Linear connector over a fake workspace and a real ``store`` (neo4j, arango or postgres), for a suite's own
+    ``env`` fixture: the store a file names in its fixture's params is what selects its cases in CI."""
     # A full sync owed by one that skipped part of the source is remembered per process.
     monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
     run = uuid.uuid4().hex[:10]
@@ -387,14 +395,14 @@ async def env(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
     async with contextlib.AsyncExitStack() as cleanup:
         user_keys: list[str] = []
         db: KernelDB | None = None
-        if request.param == "postgres":
+        if store == "postgres":
             graph, db = await cleanup.enter_async_context(_postgres(org_id))
         else:
             try:
-                graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j"
+                graph = await (connect_neo4j(logger, monkeypatch) if store == "neo4j"
                                else connect_arango(logger, ARANGO_DB))
             except Exception as exc:
-                backend_unavailable(request.param, exc)
+                backend_unavailable(store, exc)
             disconnect = getattr(graph, "disconnect", None)
             if disconnect is not None:
                 cleanup.push_async_callback(disconnect)

@@ -40,9 +40,12 @@ async def test_a_planted_fault_is_named_within_two_hundred_worlds(fault: str) ->
 
 @pytest.mark.parametrize("by", t.GROUPINGS)
 async def test_a_wrong_name_on_a_bar_is_noticed_wherever_there_is_a_bar(by: str) -> None:
-    """The keys and the counts are right, so only the comparison of the bars can say it."""
+    """The keys and the counts are right, so only the comparison of the bars can say it. Past the first 200 worlds it reads
+    on until five tiles have had bars: a grouping the generator seldom pairs with a condition every ticket says gets few."""
     with_bars = 0
-    for seed in range(WORLDS):
+    for seed in range(WORLDS * 5):
+        if seed >= WORLDS and with_bars >= 5:
+            break
         case = t.generate_case(seed)
         if case.tile.by != by:
             continue
