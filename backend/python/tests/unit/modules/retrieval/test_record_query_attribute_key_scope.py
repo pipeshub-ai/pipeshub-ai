@@ -86,6 +86,20 @@ def test_a_notion_key_is_missing_only_on_its_own_data_sources_rows() -> None:
     assert _ask([{"field": DEALS_STAGE, "missing": False}], rows, DEFS) == ({"deal"}, {})
 
 
+@pytest.mark.parametrize("where", [
+    [{"not": {"field": TASKS_STAGE, "missing": True}}],
+    [{"not": {"field": TASKS_STAGE, "missing": False}}],
+    [{"not": {"field": TASKS_STAGE, "in": ["Build"]}}],
+    [{"any_of": [{"not": {"field": TASKS_STAGE, "missing": True}}, {"field": DEALS_STAGE, "in": ["nothing"]}]}],
+])
+def test_a_row_outside_the_key_is_in_no_negation_of_a_condition_on_it(where: list[dict[str, Any]]) -> None:
+    """The Deals row and the page are outside the Tasks Stage: a negated condition on it leaves them out as the plain one
+    does, and neither is unknown."""
+    matched, unknown = _ask(where, list(_notion_rows().values()), DEFS)
+    assert not matched & {"deal", "page"}
+    assert unknown == {}
+
+
 def test_a_row_of_another_data_source_is_not_unknown_while_the_key_is_read() -> None:
     rows = list(_notion_rows().values())
     # Every Tasks row may hold the key while its values are still being read; the Deals row and the page cannot.
@@ -156,9 +170,10 @@ def test_a_jira_file_or_comment_is_not_counted_as_lacking_the_key() -> None:
     found = tally(RecordQuery.model_validate({"where": [{"field": JIRA_KEY, "in": ["Web"]}]}),
                   [attr.resolve_row(dict(r), binding) for r in rows])
     assert {r["_key"] for r in found.matched} == {"j1"}
-    # Only the ticket without a value lacks it; the attachment and the comment are not told of at all.
+    # Only the ticket without a value lacks it; the attachment and the comment are counted as outside the key.
     assert dict(found.lacking) == {JIRA_KEY: 1}
-    assert found.told == {"j1", "j2"}
+    assert dict(found.never_carried) == {JIRA_KEY: 2}
+    assert not found.unknown
 
 
 def test_grouped_by_a_jira_key_a_file_or_comment_is_apart_from_those_without_a_value() -> None:

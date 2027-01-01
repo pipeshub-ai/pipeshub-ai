@@ -1046,8 +1046,11 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   repository's work items (`KEYS_SCOPED_BY_REPOSITORY`). Jira, Zendesk and
   Linear keys name no narrower scope: `KEYS_CONNECTOR_WIDE` pins each with the
   reason, and a guard fails on a value-writing connector in no such table.
-  Such a record is in neither `missing` nor its negation, is not unknown, and
-  is not counted as empty: grouped by the key it is `(<key> does not apply)`,
+  Such a record, and a record of another connector, is in no condition on the
+  key, negated or not (`missing`, `in` and a range alike: the evaluator leaves
+  it out as it does a field the record's type never carries, so a `not` does
+  not turn the miss into a match), is not unknown, and is not counted as
+  empty: grouped by the key it is `(<key> does not apply)`,
   never `(no <key>)`. A custom source's key applies to every record of the
   source (`KEYS_FOR_EVERY_RECORD`); every connector that writes
   `source_attributes` is in one of these tables. The scope is read from the
