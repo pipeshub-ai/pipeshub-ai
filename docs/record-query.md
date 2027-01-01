@@ -247,7 +247,10 @@ personal), GitLab (team and personal) and Linear store the source's due date on
 every ticket they write. Zendesk is not in it: its tickets stored before it
 wrote due dates are not known to be written again, so a Zendesk ticket with no
 due date is unknown until a pass that read every stored ticket says otherwise.
-Salesforce is not in it: it stores none on a case. A connector joins a set in
+Salesforce is not in it: it stores none on a case. Nor is the custom source:
+a pushed item's fields are what its pusher sent, and one left out says
+nothing. A test keeps every connector whose code passes a due date to a record
+either in the set or in a named not-yet set. A connector joins a set in
 its own change, once every record it stored before is known to hold the field.
 The record query names no connector; it reads the table.
 

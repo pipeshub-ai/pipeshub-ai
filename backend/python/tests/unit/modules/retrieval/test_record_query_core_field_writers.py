@@ -31,15 +31,17 @@ JIRA, LINEAR, ZENDESK = Connectors.JIRA.value, Connectors.LINEAR.value, Connecto
 DUE = day_start_ms("2026-03-10")
 SOURCES = Path(__file__).resolve().parents[4] / "app" / "connectors" / "sources"
 
-# The connectors whose code passes ``due_date=`` and that do not store a due date on every record of its types yet, by
+# The connectors whose code passes a due date to a record and that do not store a due date on every record of its types yet, by
 # why. A writer found by the guard below goes in ``CORE_FIELD_WRITERS["due"]`` or here.
 DUE_NOT_YET: dict[str, str] = {
     # Tickets stored before it wrote the field are not known to be written again.
     ZENDESK: "tickets stored before it wrote due dates",
     # A case stores none; only a task does, and a task is not of the field's types.
     Connectors.SALESFORCE.value: "a case stores no due date",
+    # The pushed item's fields are its pusher's: nothing says one left out means the item has none.
+    Connectors.CUSTOM_SOURCE.value: "a pushed item may leave its due date out",
 }
-# The source folder of each connector whose code passes ``due_date=`` to a record, to the connector names that code
+# The source folder of each connector whose code passes a due date to a record, to the connector names that code
 # writes under (a personal connector subclasses the team one).
 _FOLDER_CONNECTORS: dict[str, tuple[str, ...]] = {
     "atlassian/jira_cloud": (JIRA, Connectors.JIRA_CLOUD_PERSONAL.value),
@@ -48,7 +50,10 @@ _FOLDER_CONNECTORS: dict[str, tuple[str, ...]] = {
     "linear": (LINEAR,),
     "salesforce": (Connectors.SALESFORCE.value,),
     "zendesk": (ZENDESK,),
+    "custom_source": (Connectors.CUSTOM_SOURCE.value,),
 }
+# A record's due date passed by keyword, or in the keywords a builder spreads into one.
+_PASSES_DUE = re.compile(r"""\bdue_date=|["']due_date["']\s*:""")
 
 
 def _ticket(key: str, connector: str, *, due: int | None = None, node: bool = True,
@@ -164,8 +169,9 @@ def test_a_mixed_jira_and_zendesk_scope_does_not_tell_its_total_as_exact() -> No
 
 
 def test_every_connector_that_passes_a_due_date_is_a_writer_or_named_as_not_yet() -> None:
+    assert _PASSES_DUE.search('due_date=x') and _PASSES_DUE.search('{"due_date": x}') and not _PASSES_DUE.search("due_date = x")
     passing = {str(p.relative_to(SOURCES).parent) for p in SOURCES.rglob("*.py")
-               if re.search(r"\bdue_date=", p.read_text(encoding="utf-8"))}
+               if _PASSES_DUE.search(p.read_text(encoding="utf-8"))}
     unknown = passing - set(_FOLDER_CONNECTORS)
     assert not unknown, f"a new due_date writer: add it to CORE_FIELD_WRITERS['due'] or DUE_NOT_YET: {sorted(unknown)}"
     for folder in passing:

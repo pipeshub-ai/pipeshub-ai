@@ -90,7 +90,8 @@ PULL_REQUEST_MILESTONE_CONNECTORS: frozenset[str] = frozenset({Connectors.GITHUB
 # none whatever its source says.
 CORE_FIELD_WRITERS: Mapping[str, frozenset[str]] = MappingProxyType({
     # Each one stores the source's due date on every ticket it writes, or none where the source has none. Zendesk's
-    # tickets stored before it did are not known to be written again; Salesforce stores none on a case.
+    # tickets stored before it did are not known to be written again; Salesforce stores none on a case; a custom source
+    # item's fields are what its pusher sent, and one left out says nothing.
     "due": frozenset(c.value for c in (
         Connectors.JIRA, Connectors.JIRA_CLOUD_PERSONAL, Connectors.JIRA_DATA_CENTER, Connectors.JIRA_DATA_CENTER_PERSONAL,
         Connectors.GITLAB, Connectors.GITLAB_PERSONAL, Connectors.LINEAR,
