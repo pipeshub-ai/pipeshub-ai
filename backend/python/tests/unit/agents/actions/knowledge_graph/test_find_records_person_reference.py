@@ -276,3 +276,14 @@ async def test_an_early_reply_on_a_key_no_readable_record_holds_answers_as_one_t
     absent = f"{JIRA}/customfield_nothing"
     _, nothing = await _find(world, where=[{"field": absent, "in": words}])
     assert await _find(world, where=[{"field": field, "in": words}]) == (False, nothing.replace(absent, field))
+
+
+async def test_a_mode_that_offers_no_people_finds_no_people_attribute_by_name(world: dict[str, Any]) -> None:
+    """A describe by name reads as one of a name no attribute has: it never shows the people a key names."""
+    world["state"][KNOWLEDGE_GRAPH_POLICY_STATE_KEY] = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.TAXONOMY, record_query=True)
+    ok, text = await _find(world, describe=["Owners"], limit=0)
+    assert ok, text
+    assert 'No attribute named like "Owners"' in text, text
+    assert "Alice Able" not in text and OWNERS.key not in text
+    ok, text = await _find(world, describe=["Related"], limit=0)
+    assert ok and RELATED.key in text, text

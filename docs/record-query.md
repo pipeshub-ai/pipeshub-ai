@@ -132,7 +132,8 @@ marked `attributes.Named` so a title is never read as a stored form. A stored id
 is never shown. Resolving before the scan stops at the query's deadline; naming
 after it gets the rest of the deadline or `NAMING_FLOOR_SECONDS`, and a count it
 cannot name in time fails. A mode that offers no people (taxonomy) refuses a
-person key in a condition, a grouping or `describe`. That refusal, and any other
+person key in a condition, a grouping or `describe`, and a `describe` by name
+finds no person attribute (`held_by_name`). That refusal, and any other
 reply before the scan about a bound key (a name of nobody or of several people,
 a record asked by name), is given only once a readable record holds every key;
 until then the answer is the holder check's, as for a key that does not exist.

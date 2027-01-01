@@ -549,13 +549,16 @@ async def held_by_name(
     """The keys of at most ``MAX_DESCRIBED_ATTRIBUTES`` attributes named like ``name`` that a record the asker can read
     holds, best match first, and whether every check finished. Only held keys are ranked and cut, and the spelling
     fallback runs when no held attribute matches the name, so a definition only hidden records hold never pushes one
-    out or stands in for one."""
-    view = AttributeCatalog("", dict(catalog.definitions))
-    readable = {d.connector_id for d in catalog.definitions.values()}
-    every = len(catalog.definitions)
+    out or stands in for one. A mode that offers no people finds no PERSON attribute: its values would name people, and
+    a condition on its key is refused in that mode."""
+    offered = {k: d for k, d in catalog.definitions.items()
+               if d.type is not AttributeType.PERSON or knowledge_graph_policy_in(state).people_and_companies}
+    view = AttributeCatalog("", offered)
+    readable = {d.connector_id for d in offered.values()}
+    every = len(offered)
     complete = True
     for ranked in (lambda: view.search(name, readable, limit=every),
-                   lambda: closest_by_spelling(name, catalog.definitions.values(), limit=every)):
+                   lambda: closest_by_spelling(name, offered.values(), limit=every)):
         held, finished = await _first_held(state, context, catalog, [m.definition.key for m in ranked()], apps=apps,
                                            anchor=anchor, correlation_id=correlation_id, deadline=deadline)
         complete = complete and finished
