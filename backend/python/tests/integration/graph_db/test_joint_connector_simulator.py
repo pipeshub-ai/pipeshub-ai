@@ -442,8 +442,19 @@ async def test_notion_record_type_and_created_filter_with_text(org: Org, monkeyp
 
     connector = await org.add_connector(NotionConnector, Connectors.NOTION.value, "Notion",
                                         auth={"authType": "API_TOKEN", "apiToken": NOTION_TOKEN})
+    await sim.call("POST", "/_sim/calls/reset")
     await org.full_sync(connector)
+    calls = await sim.call("GET", "/_sim/calls")
     docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "WEBPAGE"]
+    # What one full sync costs at the source, for the run's output (pytest -rA): requests by endpoint, per record.
+    kinds: dict[str, int] = {}
+    for d in await org.records(connector.connector_id):
+        kinds[str(d.get("recordType"))] = kinds.get(str(d.get("recordType")), 0) + 1
+    top = sorted(calls["endpoints"].items(), key=lambda kv: -kv[1]["count"])
+    print(f"notion.sync_cost total={calls['total']} records={kinds} "
+          f"per_webpage={calls['total'] / max(len(docs), 1):.1f}")
+    for key, v in top:
+        print(f"notion.sync_cost.endpoint {key} count={v['count']} statuses={v['by_status']}")
     ids = _by_external(docs)
     assert fresh <= set(ids), sorted(fresh - set(ids))
     await org.index(connector, kinds={"WEBPAGE"})
