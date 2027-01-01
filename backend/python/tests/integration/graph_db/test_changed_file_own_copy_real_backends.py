@@ -118,7 +118,8 @@ class _Blob:
         self.content[(r.org_id, r.virtual_record_id)] = r.model_dump(mode="json", exclude_none=True)
         v = r.virtual_record_id
         if await self.graph.get_document(v, MAPPING) is None:
-            await self.graph.create_node_if_absent(v, MAPPING, {"id": v, "orgId": r.org_id, "virtualRecordId": v, "documentId": f"d-{v}"})
+            await self.graph.create_node_if_absent(v, MAPPING, {
+                "id": v, "orgId": r.org_id, "virtualRecordId": v, "documentId": f"d-{v}", "updatedAt": 1})
         ctx.settings["storage_path"] = "p"
         return ctx
 
