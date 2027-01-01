@@ -15,6 +15,14 @@ const ICON: Record<SetupKind, string> = { llm: 'memory', embedding: 'hub', stora
 /** How often a question that waits for someone else to set up a model looks for one. */
 const MODEL_CHECK_MS = 30_000;
 
+/** Whether this person may use one of the models: a model can be limited to groups they are not in. */
+async function hasUsableModel(): Promise<boolean> {
+  const { models } = await ChatApi.fetchOrgLlmCatalog({ suppressErrorToast: true });
+  if (models.length === 0) return false;
+  const { group } = await ChatApi.fetchUnavailableModels();
+  return models.some((m) => !group.has(m.modelKey));
+}
+
 /** Someone else sets the model up, in their own browser: ask the server until there is one. */
 function WaitForModel() {
   const resolve = useSetupRequiredStore((s) => s.resolve);
@@ -22,9 +30,9 @@ function WaitForModel() {
     let live = true;
     const check = () => {
       if (document.hidden) return;
-      ChatApi.fetchOrgLlmCatalog({ suppressErrorToast: true }).then(
-        ({ models }) => {
-          if (live && models.length > 0) resolve(['llm']);
+      hasUsableModel().then(
+        (usable) => {
+          if (live && usable) resolve(['llm']);
         },
         // Not known this time: the next check asks again.
         () => {},
@@ -89,13 +97,14 @@ export function SetupRequiredCard({
   const opens = isAdmin && !isLocked ? kind : undefined;
   // A member cannot set anything up. Only a missing model is named: it is what an admin has to be asked for.
   const forMember = !isAdmin && kind !== undefined;
-  const waitsForModel = asking !== null && kind === 'llm' && !opens;
+  // A later refusal for something else does not end the question's own wait.
+  const waitsForModel = asking !== null && (kind === 'llm' || heldNeeds.includes('llm')) && !opens;
   const heldLine = asking
     ? t('setupRequired.held', {
         question: asking.question || (asking.attachments ?? []).map((a) => a.recordName).join(', '),
       })
     : '';
-  const memberLine = forMember ? t(waitsForModel ? 'setupRequired.member.llm.body' : 'setupRequired.member.body') : '';
+  const memberLine = forMember ? t(waitsForModel && kind === 'llm' ? 'setupRequired.member.llm.body' : 'setupRequired.member.body') : '';
   const title = forMember
     ? t(kind === 'llm' ? 'setupRequired.member.llm.title' : 'setupRequired.member.title')
     : isLocked

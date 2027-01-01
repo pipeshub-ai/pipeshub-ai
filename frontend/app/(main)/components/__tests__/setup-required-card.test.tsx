@@ -13,7 +13,10 @@ import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 const who = vi.hoisted(() => ({ isAdmin: true as boolean | null }));
 
 const catalog = vi.hoisted(() => vi.fn());
-vi.mock('@/app/(main)/chat/api', () => ({ ChatApi: { fetchOrgLlmCatalog: catalog } }));
+const unavailable = vi.hoisted(() => vi.fn(async () => ({ group: new Set<string>(), reasons: new Map() })));
+vi.mock('@/app/(main)/chat/api', () => ({
+  ChatApi: { fetchOrgLlmCatalog: catalog, fetchUnavailableModels: unavailable },
+}));
 
 vi.mock('@/lib/store/user-store', () => ({
   useUserStore: (selector: (s: { isAdmin: boolean | null }) => unknown) => selector({ isAdmin: who.isAdmin }),
@@ -30,7 +33,8 @@ const card = (props: React.ComponentProps<typeof SetupRequiredCard> = {}) =>
 describe('SetupRequiredCard', () => {
   beforeEach(() => {
     who.isAdmin = true;
-    useSetupRequiredStore.setState({ missing: [], locked: [], held: null, composers: 0, panel: null });
+    useSetupRequiredStore.setState({ missing: [], locked: [], held: null, heldNeeds: [], composers: 0, panel: null });
+    catalog.mockReset().mockResolvedValue({ models: [] });
   });
   afterEach(cleanup);
 
@@ -155,6 +159,30 @@ describe('SetupRequiredCard', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps waiting while every model is limited to groups the member is not in', async () => {
+    who.isAdmin = false;
+    catalog.mockReset().mockResolvedValue({ models: [{ modelKey: 'finance' }] });
+    unavailable.mockResolvedValueOnce({ group: new Set(['finance']), reasons: new Map() });
+    useSetupRequiredStore.getState().show(['llm'], { slotId: 's1', question: 'hi' });
+    card({ onAskAgain: () => true, shownSlotId: 's1' });
+    await act(async () => {});
+    expect(unavailable).toHaveBeenCalled();
+    expect(screen.getByText('No AI model is set up yet')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Ask it now' })).toBeNull();
+  });
+
+  it('does not offer a question that waits for a model after a later refusal for something else', async () => {
+    who.isAdmin = false;
+    catalog.mockReset().mockResolvedValue({ models: [] });
+    useSetupRequiredStore.getState().show(['llm'], { slotId: 's1', question: 'hi' });
+    useSetupRequiredStore.getState().show(['storage']);
+    card({ onAskAgain: () => true, shownSlotId: 's1' });
+    await act(async () => {});
+    expect(screen.getByText("Workspace setup isn't finished")).toBeTruthy();
+    expect(catalog).toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Ask it now' })).toBeNull();
   });
 
   it('does not speak of a question when none is held', () => {
