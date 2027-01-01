@@ -1,5 +1,6 @@
 """search_code's line matching is bounded in time, and says when it gave up."""
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -92,6 +93,18 @@ def test_the_scan_stops_at_its_deadline(monkeypatch: pytest.MonkeyPatch) -> None
     assert (found, complete, pattern.calls) == ([], False, [])
 
 
+@pytest.mark.parametrize(("lines_in_time", "files"), [(1, 1), (2, 2)])
+def test_a_file_the_deadline_left_unread_is_not_counted_as_searched(
+    monkeypatch: pytest.MonkeyPatch, lines_in_time: int, files: int,
+) -> None:
+    # Read once for the deadline, then once a line.
+    clock = iter([0.0] * (1 + lines_in_time) + [search._MATCH_SECS + 1])
+    monkeypatch.setattr(search, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    found, _sources, searched, complete = search._match_lines(
+        SlowPattern(), {"a": "a.py", "b": "b.py"}, set(), [("a", _lines("hit")), ("b", _lines("hit", "hit"))])
+    assert (len(found), searched, complete) == (lines_in_time, files, False)
+
+
 @pytest.mark.parametrize("pattern", [
     'f"{e}"', r"f\"{e}\"", "x{s}", "{e<=1}", "a{}", "a{,x}", "[{e}]+", r"[\]{]e}", "[]{e]+}", "o{2}", "o{1,}", "o{,2}k",
     r"\N{QUOTATION MARK}{e}", r"\{e}", "(?i)F\"{E}", "(?# [)a{e}[]]", r"\(?#[{]e}",
@@ -103,6 +116,21 @@ def test_a_pattern_finds_what_re_finds(pattern: str) -> None:
     matcher = search._line_matcher(pattern)
     assert [(m.span() if (m := matcher.search(t)) else None) for t in texts] == [
         (m.span() if (m := re.search(pattern, t)) else None) for t in texts]
+
+
+@pytest.mark.parametrize("pattern", [
+    "(?x)# (?#\na{1, 20}(?# end)", "(?x)# [\na{e}]", "(?ix) a", "b|(?x: a )", "(?x-i:a)",
+])
+async def test_a_verbose_regex_is_refused(pattern: str) -> None:
+    """Its comments and spaces are read by other rules, so a brace in it could mean something else than in ``re``."""
+    re.compile(pattern)
+    assert "verbose mode" in (await _search("a", pattern))["error"]
+
+
+@pytest.mark.parametrize("pattern", [r"\(\?x\)", "[(?x)]+", r"(?#(?x)\(", "(?i-x:X)"])
+async def test_a_regex_that_only_looks_verbose_is_searched(pattern: str) -> None:
+    out = await _search('re.compile("(?x)")', pattern)
+    assert [m["line"] for m in out["matches"]] == [1]
 
 
 @pytest.mark.parametrize("pattern", [

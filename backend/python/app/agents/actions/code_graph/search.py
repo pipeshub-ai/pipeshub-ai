@@ -117,8 +117,11 @@ _MAX_PATTERN_ITEMS = 5000
 _REPEATS = (sre_parse.MAX_REPEAT, sre_parse.MIN_REPEAT, sre_parse.POSSESSIVE_REPEAT)
 _REPEATS_TOO_MUCH = "the regex's repeat counts are too large; use smaller ones, or * or +"
 # Group 1: what holds a brace or bracket that is not plain text (a named character, an escape, a comment, a set, a repeat count).
+# Group 2: a flag that turns verbose mode on. What follows one has other rules (``# [`` is a comment there, not a set).
 _BRACE = re.compile(
-    r"(\\N\{[^}]*\}|\\.|\(\?#(?:\\.|[^)\\])*\)|\[\^?\]?(?:\\.|[^\]\\])*\]|\{(?:\d+(?:,\d*)?|,\d*)\})|\{", re.DOTALL)
+    r"(\\N\{[^}]*\}|\\.|\(\?#(?:\\.|[^)\\])*\)|\[\^?\]?(?:\\.|[^\]\\])*\]|\{(?:\d+(?:,\d*)?|,\d*)\})"
+    r"|(\(\?[aiLmsu]*x)|\{", re.DOTALL)
+_NO_VERBOSE = "verbose mode, the regex flag (?x), is not supported; write the regex without it, spaces and comments left out"
 _TOO_SLOW = ("Matching the pattern took too long, so some lines were not checked; use a simpler pattern or a "
              "narrower `path`.")
 _RECORD_FIELDS = ["_key", "orgId", "connectorId", "recordGroupId", "virtualRecordId",
@@ -137,11 +140,16 @@ _GENERATED_NOTE = ("Matches marked `generated` are machine-written (e.g. gRPC st
 
 
 def _line_matcher(pattern: str) -> regex.Pattern[str]:
-    """``pattern``, valid for ``re``, compiled by ``regex``: its searches take a time limit and can release the GIL.
+    """``pattern``, valid for ``re`` and not verbose, compiled by ``regex``: its searches take a time limit and can release the GIL.
 
     ``regex`` reads a brace after a character as fuzzy matching (``"{e}`` is a quote with any errors), where ``re``
     reads plain text, which source code is full of: such a brace is escaped, so the pattern means what it did."""
-    return regex.compile(_BRACE.sub(lambda m: m.group(1) or r"\{", pattern))
+    return regex.compile(_BRACE.sub(lambda m: m.group(1) or m.group(2) or r"\{", pattern))
+
+
+def _is_verbose(pattern: str) -> bool:
+    """Whether ``pattern`` turns verbose mode on, for all of it or for a group."""
+    return any(m.group(2) for m in _BRACE.finditer(pattern))
 
 
 def _pattern_items(node: Any) -> int:  # noqa: ANN401 - a parsed pattern, or the argument of one of its items
@@ -228,6 +236,8 @@ async def _search_code(
             if _pattern_items(sre_parse.parse(pattern)) > _MAX_PATTERN_ITEMS:  # parsing does not expand a repeat
                 return public_error(_REPEATS_TOO_MUCH)
             re.compile(pattern)  # decides what is valid, and words the error
+            if _is_verbose(pattern):
+                return public_error(_NO_VERBOSE)
             matcher = _line_matcher(pattern)
         except OverflowError:  # a count past what ``re`` can hold
             return public_error(_REPEATS_TOO_MUCH)
@@ -701,10 +711,10 @@ def _match_lines(
             continue
         searched += 1
         head = "\n".join(text for _no, text in list(lines)[:40]).encode() if key in generated else None
-        for line_no, text in lines:
+        for at, (line_no, text) in enumerate(lines):
             budget = min(LINE_MATCH_TIMEOUT_SECS, deadline - time.monotonic())
-            if budget <= 0:
-                return found, sources, searched, False
+            if budget <= 0:  # at a file's first line, that file was not searched
+                return found, sources, searched if at else searched - 1, False
             try:
                 hit = search_line(matcher, text[:_MAX_LINE], budget)
             except TimeoutError:
