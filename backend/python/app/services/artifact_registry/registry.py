@@ -642,7 +642,13 @@ class ArtifactRegistryService:
         newest version to copy must be readable or the whole copy fails and
         the half-built record is discarded."""
         source = await self.resolve(actor=actor, ref=artifact_id)
-        source_doc = await self._graph_provider.get_document(source.artifact_id, CollectionNames.ARTIFACTS.value)
+        with looking_up():
+            source_doc = await self._graph_provider.get_document(
+                source.artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True,
+            )
+        if not source_doc:
+            from .access import ArtifactNotFoundError
+            raise ArtifactNotFoundError(f"Artifact metadata missing for: {source.artifact_id}")
         refuse_as_it_is(source_doc)
         # A copy of what a service-account agent made is still its output, so it is stamped too.
         writer = actor.model_copy(update={"service_agent": True}) if (source_doc or {}).get("serviceAgentRun") is True else actor

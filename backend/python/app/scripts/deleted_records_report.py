@@ -7,12 +7,13 @@ before anybody relies on reports. It changes nothing in the store:
     python -m app.scripts.deleted_records_report --org-id ORG --compare FILE    # some days later, seven or more
 
 A deleted record leaves no trace where the trash is off, so it takes two readings. ``--save`` writes the ids, apps and
-containers of the records there are to FILE (no title or other text; delete it afterwards). ``--compare`` counts the ones
-that are gone or in the trash since, and scales that to 30 days.
+containers of the records there are to FILE, a new one (no title or other text; delete it afterwards). ``--compare``
+counts the ones that are gone or in the trash since, and scales that to 30 days.
 
 The reports it imagines are made of records of one app: ``ofOneContainer`` is one for each container, of all of its tickets,
 deals and tasks (at most 2,000, the most a report may have to be shared), ``bySize`` many of so many records drawn by chance.
-Real deletions come in groups, so the first is the better guide. Output is one JSON object of counts.
+Real deletions come in groups, so the first is the better guide. Stdout is one JSON object of counts; the log goes to
+stderr.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import random
 import sys
 import time
@@ -111,8 +113,9 @@ def _lost(reports: Sequence[Sequence[str]], gone: set[str], days: float) -> dict
 
 
 def save(path: Path, org_id: str, at_ms: int, held: Mapping[str, Held]) -> None:
-    path.touch(mode=0o600)
-    path.write_text(json.dumps({"org": org_id, "atMs": at_ms, "records": held}), encoding="utf-8")
+    """To a new file: one that is there keeps the mode it has, which others may read, and may be the earlier reading."""
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
+        file.write(json.dumps({"org": org_id, "atMs": at_ms, "records": held}))
 
 
 def saved(path: Path, org_id: str) -> tuple[int, dict[str, Held]]:
@@ -129,15 +132,19 @@ async def _main(argv: list[str]) -> int:
     which.add_argument("--save", type=Path, metavar="FILE")
     which.add_argument("--compare", type=Path, metavar="FILE")
     args = parser.parse_args(argv)
+    if args.save and args.save.exists():
+        parser.error(f"{args.save} is there already")
     then_ms, then = saved(args.compare, args.org_id) if args.compare else (0, {})
 
     load_dotenv()
     from app.config.configuration_service import ConfigurationService
     from app.config.providers.encrypted_store import EncryptedKeyValueStore
     from app.core.org_context import for_org
+    from app.scripts.record_diagnostics_contract import logs_to_stderr
     from app.services.graph_db.graph_db_provider_factory import GraphDBProviderFactory
     from app.utils.logger import create_logger
 
+    logs_to_stderr()
     logger = create_logger("deleted_records_report")
     graph = await GraphDBProviderFactory.create_provider(logger, ConfigurationService(logger, EncryptedKeyValueStore(logger)))
     try:

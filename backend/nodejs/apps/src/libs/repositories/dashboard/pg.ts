@@ -33,6 +33,7 @@ import {
   type DashboardSummary,
   type ExpectedState,
   type HandedOver,
+  type MadeDashboard,
   type NewDashboard,
   type ShareChange,
   type VersionSummary,
@@ -72,7 +73,7 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
 
   async create(
     input: NewDashboard,
-  ): Promise<DashboardDto | 'key-reused' | 'too-many'> {
+  ): Promise<MadeDashboard | 'key-reused' | 'too-many'> {
     const owner = oidOf(input.owner.userId);
     if (!owner)
       throw new Error('the owner of a dashboard must be a valid user id');
@@ -113,7 +114,9 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
           [k.orgId, owner, key],
         );
         if (rows[0])
-          return rows[0].repeat_digest === digest ? dto(rows[0]) : 'key-reused';
+          return rows[0].repeat_digest === digest
+            ? { ...dto(rows[0]), repeated: true }
+            : 'key-reused';
         if ((await countOf(k, owner)) >= MAX_DASHBOARDS) return 'too-many';
       }
       throw new Error(NO_PLACE_FOUND);

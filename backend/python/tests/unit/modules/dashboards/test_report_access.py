@@ -14,6 +14,7 @@ from app.models.entities import ArtifactType, LifecycleStatus
 from app.modules.dashboards.report import MOST_SOURCES
 from app.services.artifact_registry.access import (
     AccessDeniedError,
+    ArtifactLookupError,
     ArtifactNotFoundError,
     ArtifactStaysAsItIsError,
 )
@@ -139,6 +140,36 @@ async def test_a_report_is_neither_copied_nor_written_over(world: World) -> None
     world.lose("src", "reader")
     with pytest.raises(ArtifactNotFoundError):
         await world.registry.copy_to_conversation(actor=READER, artifact_id=report, up_to_version=1, conversation_id="conv-2")
+
+
+@pytest.mark.parametrize(("how", "refused"), [("it can't be read", ArtifactLookupError), ("it is gone", ArtifactNotFoundError)])
+async def test_a_report_that_is_not_known_as_one_any_more_is_not_copied(
+    monkeypatch: pytest.MonkeyPatch, world: World, how: str, refused: type[Exception],  # noqa: F811
+) -> None:
+    """One read fails, or finds no artifact, once the report was found: then nothing says that it takes no copy."""
+    report = await _report(world, SOURCES)
+    before, resolve, get = _written(world), world.registry.resolve, world.graph.get_document
+    asked: list[str] = []
+
+    async def resolved(**kw: Any) -> Any:  # noqa: ANN401
+        got = await resolve(**kw)
+        asked.append("found")
+        return got
+
+    async def read(key: str, collection: str, *args: Any, raise_on_error: bool = False, **kw: Any) -> Any:  # noqa: ANN401
+        if asked != ["found"] or (key, collection) != (report, ARTIFACTS):
+            return await get(key, collection, *args, raise_on_error=raise_on_error, **kw)
+        asked.append("read")
+        if raise_on_error and how == "it can't be read":
+            raise ConnectionError("graph down")
+        return None
+
+    monkeypatch.setattr(world.registry, "resolve", resolved)
+    monkeypatch.setattr(world.graph, "get_document", read)
+    with pytest.raises(refused):
+        await world.registry.copy_to_conversation(actor=MAKER, artifact_id=report, up_to_version=1, conversation_id="conv-2")
+    assert asked == ["found", "read"]
+    assert _written(world) == before
 
 
 # --- sharing ----------------------------------------------------------------------------------------------------------------------

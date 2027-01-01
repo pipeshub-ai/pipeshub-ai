@@ -23,7 +23,7 @@ Unit tests live in `__tests__/` folders next to the code they test and run under
 
 ## Where things live
 
-- `app/(main)/` — signed-in app: `chat`, `agents`, `knowledge-base`, `workspace`, `connectors`, `notifications`, `projects`, `record`, `toolsets`. `@sidebar` is a parallel route for the sidebar slot.
+- `app/(main)/` — signed-in app: `chat`, `agents`, `dashboards`, `knowledge-base`, `workspace`, `connectors`, `notifications`, `projects`, `record`, `toolsets`. `@sidebar` is a parallel route for the sidebar slot.
 - `app/(public)/` — unauthenticated pages: `login`, `sign-up`, `reset-password`, `oauth`, plus `api.ts` for public auth calls.
 - `app/components/` — shared components; `app/components/ui/` holds primitives such as `MaterialIcon.tsx` and `Select.tsx`.
 - `lib/api/` — HTTP client, SWR fetchers, SSE streaming, error types.

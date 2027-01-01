@@ -150,6 +150,7 @@ from app.connectors.core.base.data_processor.chat_authors import (
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
 )
+from app.connectors.core.base.data_processor.partial_marks import partial_mark
 from app.core.org_context import (
     MissingOrgContext,
     current_org_id,
@@ -2766,6 +2767,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             "CREATE INDEX record_org_extraction_status IF NOT EXISTS "
             "FOR (n:Record) ON (n.orgId, n.extractionStatus)"
         )
+
 
         # SINGLE: parsingStatus. The indexing service's stale-record recovery
         # pages on it every tick; unindexed, each tick scans every Record.
@@ -31895,11 +31897,20 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                     RETURN {{subject: ml.subject, fromAddress: ml.fromAddress, fromDomain: ml.fromDomain,
                              toAddresses: ml.toAddresses, ccAddresses: ml.ccAddresses,
                              recipientDomains: ml.recipientDomains, hasAttachments: ml.hasAttachments,
-                             isDraft: ml.isDraft, mailboxId: ml.mailboxId, threadId: ml.threadId}} LIMIT 1
+                             isDraft: ml.isDraft, mailboxId: ml.mailboxId, threadId: ml.threadId,
+                             recipientsPartial: ml.recipientsPartial}} LIMIT 1
                   }}),
                   file: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(fl:File)
                     RETURN {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}} LIMIT 1
+                  }}),
+                  message: head(COLLECT {{
+                    MATCH (rec)-[:IS_OF_TYPE]->(mg:Message)
+                    RETURN {{inThread: mg.inThread}} LIMIT 1
+                  }}),
+                  channel: head(COLLECT {{
+                    MATCH (cg:RecordGroup {{id: rec.rootRecordGroupId}}) WHERE cg.orgId = $org_id
+                    RETURN {{channelType: cg.channelType, channelSharing: cg.channelSharing}} LIMIT 1
                   }}),
                   people: {people},
                   organizations: {organizations},
@@ -32009,6 +32020,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         for i, edges in enumerate(pushed.get("role_missing", [])):
             params[f"role_missing_{i}"] = list(edges)
             where.append(fragments_for(Dialect.CYPHER).role_missing("rec", f"role_missing_{i}", "org_id"))
+        if pushed.get("partial_mark"):
+            # Not false: an absent mark reads as true.
+            where.append(f"coalesce(rec.{partial_mark(pushed['partial_mark'])}, true) = true")
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             params[f"orgs_{i}"] = list(org_ids)
             # A record not classified yet lacks the MENTIONS edges classification

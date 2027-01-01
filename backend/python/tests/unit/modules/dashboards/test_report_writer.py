@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
-from app.modules.dashboards import availability
+from app.modules.dashboards import availability, evaluator
 from app.modules.dashboards import report as writer
 from app.modules.dashboards.contract import read_stored
 from app.modules.dashboards.limits import LimitsUnavailable, OverLimit
@@ -546,6 +546,26 @@ async def test_a_closed_page_leaves_no_report(monkeypatch: pytest.MonkeyPatch, a
             await making
         go_on.set()
         await asyncio.gather(*writer._UNDOING)
+    _nothing_left(place)
+
+
+async def test_nothing_goes_on_looking_once_no_report_can_be_made(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Who the maker is takes longer than an answer may: the making ends, and so does what it asked for."""
+    place, ended = Place(tickets("a", 2)), asyncio.Event()
+
+    async def never(*_: Any, **__: Any) -> Any:  # noqa: ANN401
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.set()
+
+    with served.serving(monkeypatch):
+        monkeypatch.setattr(served, "viewer", never)
+        monkeypatch.setattr(evaluator, "KEYED_SECONDS", 0.05)
+        monkeypatch.setattr(evaluator, "ANSWER_SECONDS", 0.05)
+        with pytest.raises(evaluator.NamesUnread):
+            await place.make(_of(NUMBER), ME)
+        await asyncio.wait_for(ended.wait(), 2)
     _nothing_left(place)
 
 

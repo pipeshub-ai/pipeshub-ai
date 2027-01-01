@@ -1,0 +1,148 @@
+/**
+ * The signed-in app with dashboards on and every answer of their API served by the spec (page.route): no stack, no store.
+ * The shapes are those of app/(main)/dashboards/types.ts.
+ */
+import type { Page } from '@playwright/test';
+import type { Dashboard, ResultsRequest, TileDefinition, TileResult } from '../../../../app/(main)/dashboards/types';
+import { ME, json, serveChatShell } from '../../author-filters/support/chat-shell';
+
+export interface ServedTile {
+  definition: Omit<TileDefinition, 'id'>;
+  /** What it answers; null: the page never asks. `slow` never answers. */
+  result: Partial<TileResult> | 'slow' | null;
+  description?: Record<string, unknown>;
+}
+
+export interface World {
+  /** Bodies of the requests for results, in order. */
+  asked: ResultsRequest[];
+  /** From now on every request for results gets this status instead of an answer; null puts the answers back. */
+  failWith: (status: number | null) => void;
+  deleted: string[];
+}
+
+export const THEME = process.env.AF_THEME === 'dark' ? 'dark' : 'light';
+export const TITLE = 'My overdue tickets';
+
+export async function serveDashboards(page: Page, tiles: ServedTile[], { admin = false } = {}): Promise<World> {
+  await serveChatShell(page, THEME);
+  // The shell signs an administrator in, whose set-up tour of a new workspace would lie over the page.
+  if (!admin) {
+    await page.route(/\/api\/v1\/users\/[^/?]+(\?|$)/, (route) =>
+      json(route, { _id: ME.userId, userId: ME.userId, orgId: ME.orgId, fullName: 'Mei Lin', firstName: 'Mei', lastName: 'Lin', email: 'mei@example.test', hasLoggedIn: true, role: 'member' }));
+  }
+  const world: World = { asked: [], deleted: [], failWith: () => undefined };
+  let failing: number | null = null;
+  world.failWith = (status) => {
+    failing = status;
+  };
+  await page.route('**/api/v1/configurationManager/platform/feature-flags/effective', (route) =>
+    json(route, {
+      featureFlags: { ENABLE_DASHBOARDS: true },
+      agentHarness: { useHarness: false, harnessMajor: 2, reason: 'disabled', resumeInFlightRuns: false, harnessOn: false },
+    }),
+  );
+  const id = (i: number) => `t${i + 1}`;
+  const dashboard: Dashboard = {
+    id: 'd-1',
+    version: 3,
+    shareRevision: 0,
+    definition: {
+      schemaVersion: 1,
+      title: TITLE,
+      timezone: 'viewer',
+      refreshSeconds: 300,
+      queries: { overdue: { where: [{ field: 'due', to: 'today-1d' }] } },
+      tiles: tiles.map((t, i) => ({ query: t.definition.type === 'text' ? undefined : 'overdue', ...t.definition, id: id(i) })),
+    },
+    description: {
+      tiles: tiles.map((t, i) => ({
+        tile: id(i),
+        status: 'ok',
+        namesNothingYouCanOpen: false,
+        sentence: t.definition.type === 'text' ? [] : [
+          { text: 'The number of records where due is before today and it is inside ', kind: 'plain' },
+          { text: 'Payments', kind: 'container' },
+        ],
+        ...t.description,
+      })),
+      requests: [{ tiles: tiles.map((_, i) => id(i)), keyed: false }],
+    },
+  };
+  await page.route('**/api/v1/dashboards/capabilities', (route) => json(route, { available: true, reasons: [] }));
+  await page.route(/\/api\/v1\/dashboards(\?|$)/, (route) => {
+    const search = (new URL(route.request().url()).searchParams.get('search') ?? '').toLowerCase();
+    const items = [TITLE, 'Releases of this quarter'].filter((title) => title.toLowerCase().includes(search) && !(title === TITLE && world.deleted.length))
+      .map((title, i) => ({ id: `d-${i + 1}`, title, savedAt: new Date(Date.now() - 3_600_000).toISOString() }));
+    return json(route, { items, pagination: { page: 1, limit: 25, totalCount: items.length, totalPages: 1 } });
+  });
+  await page.route(/\/api\/v1\/dashboards\/d-1(\?|$)/, (route) => {
+    if (route.request().method() !== 'DELETE') return json(route, dashboard);
+    world.deleted.push('d-1');
+    return route.fulfill({ status: 204 });
+  });
+  await page.route('**/api/v1/dashboards/d-1/results', (route) => {
+    const request = route.request().postDataJSON() as ResultsRequest;
+    world.asked.push(request);
+    if (failing !== null) return json(route, { error: { message: 'No' } }, failing);
+    const results = request.tiles.map((tile) => ({ tile, served: tiles[Number(tile.slice(1)) - 1] }));
+    if (results.some(({ served }) => served.result === 'slow')) return undefined; // left open
+    return json(route, {
+      tiles: results.map(({ tile, served }) => ({ tile, type: served.definition.type, status: 'ok', reason: null, value: 7, total: 7, ...(served.result as object) })),
+      now: Date.now(), today: '2026-06-14', timezone: 'Europe/Berlin', timezoneOf: 'viewer', narrowed: false,
+      sources: [{ name: 'Jira', lastSyncedAt: Date.now() - 40 * 60_000 }, { name: 'GitHub', lastSyncedAt: null }],
+    });
+  });
+  return world;
+}
+
+const number = (title: string, over: Partial<TileDefinition> = {}): Omit<TileDefinition, 'id'> => ({ type: 'number', title, width: 'third', ...over });
+const none = (status: TileResult['status'], reason: TileResult['reason']): Partial<TileResult> => ({ status, reason, value: null, total: undefined });
+
+const MONTHS = ['2025-11', '2025-12', '2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06'];
+const row = (i: number, title: string, priority: string, due: string | null, status: string) =>
+  ({ id: `r${i}`, title, url: `/record/r${i}`, app: 'Jira', cells: { priority, due, status } });
+
+/** A dashboard as somebody would make it. */
+export const EVERYDAY: ServedTile[] = [
+  { definition: number('Past due'), result: { value: 7, total: 7 } },
+  { definition: number('Due this week'), result: { value: 0, total: 0 } },
+  { definition: number('Points left', { measure: { op: 'sum', field: 'points' } }), result: { value: 148.5, total: 100, withoutNumber: 60 } },
+  {
+    definition: { type: 'bar', title: 'By priority', width: 'half', group_by: { field: 'priority' } },
+    result: { value: 41, total: 41, otherGroups: 0, ungrouped: 2, groups: [['HIGHEST', 18], ['HIGH', 12], ['MEDIUM', 7], ['LOW', 4]].map(([key, count]) => ({ key: String(key), label: String(key), count: Number(count) })) },
+  },
+  {
+    definition: { type: 'line', title: 'Created by month', width: 'half', group_by: { month: 'created' } },
+    result: { value: 211, total: 223, olderRecords: 12, groups: MONTHS.map((key, i) => ({ key, label: key, count: [12, 31, 24, 40, 28, 35, 19, 22][i] })) },
+  },
+  {
+    definition: { type: 'table', title: 'The tickets', width: 'full', columns: ['title', 'priority', 'due', 'status'], rows: 3 },
+    result: {
+      value: 7, total: 7, nextPageMark: 'next',
+      rows: [
+        row(1, 'Payment retries fail in Safari', 'HIGHEST', '2026-06-01', 'IN_PROGRESS'),
+        row(2, 'Refund is sent twice when the page is reloaded', 'HIGH', '2026-06-03', 'OPEN'),
+        row(3, 'Invoice total ignores the discount', 'HIGH', null, 'BLOCKED'),
+      ],
+    },
+  },
+  { definition: { type: 'text', title: 'About', width: 'full', text: 'What the payments team still has to do.\n\nAsk in the channel of the team.' }, result: null },
+];
+
+/** Every other state a tile can be in, with the words that must be read there. */
+export const STATES: (ServedTile & { words: string[] })[] = [
+  { definition: number('At least'), result: { status: 'partial', reason: 'at_least', value: 20000, total: 20000, undecided: 40 }, words: ['At least 20,000', 'Narrow the filter for an exact number.', 'Could not be judged: 40'] },
+  { definition: number('Unsettled'), result: { status: 'partial', reason: 'source_unsettled', value: 6, total: 6 }, words: ['A source is being read again, so this can still change.'] },
+  { definition: number('Unfinished'), result: none('partial', 'unfinished'), words: ['Not finished checking. Try again.'] },
+  { definition: number('Too many'), result: { ...none('partial', 'unfinished'), lowerBound: 6 }, words: ['Too many records to finish checking. Narrow the filter.', 'Found so far: 6'] },
+  { definition: number('Undecided'), result: none('partial', 'undecided'), words: ['Some records could not be judged, so there is no number to show.'] },
+  { definition: number('Nothing visible'), result: none('partial', 'nothing_visible'), words: ['Nothing here that you can open.'] },
+  { definition: number('No account'), result: none('partial', 'no_account_matched'), words: ['We could not match you to an account in your connected apps, so nothing can be counted for you.'] },
+  { definition: number('Too slow'), result: none('failed', 'too_slow'), words: ['This took too long. Try again.'] },
+  { definition: number('Not read'), result: none('failed', 'unavailable'), words: ['This could not be read. Try again.'] },
+  { definition: number('No field'), result: { value: 7, total: 7, lacking: { due: 3 }, neverCarried: { due: 12 } }, words: ['Not counted, without a value for Due: 3', 'Not counted, as Due is not kept for them: 12'] },
+  { definition: number('Names something hidden'), result: none('partial', 'nothing_visible'), description: { namesNothingYouCanOpen: true }, words: ['Nothing here that you can open.', "This tile uses something you can't open."] },
+  { definition: number('Two kinds of place'), result: null, description: { status: 'unsupported', reason: 'collection_and_folder' }, words: ["This combines a collection with a folder, project or space. They can't be counted together."] },
+  { definition: { type: undefined, title: undefined, width: 'third' }, result: null, description: { status: 'unsupported', reason: 'newer_version' }, words: ['This tile needs a newer version of PipesHub.'] },
+];

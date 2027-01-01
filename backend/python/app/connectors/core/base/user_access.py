@@ -10,10 +10,12 @@ from __future__ import annotations
 import hashlib
 import logging
 import secrets
+import unicodedata
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import (
+    NO_CHANGE,
     ConfigurationService,
     delete_config_confirmed,
 )
@@ -94,6 +96,91 @@ def removal_path(connector_id: str, user_id: str, removed_at: int) -> str:
 def members_path(connector_id: str) -> str:
     """The source's member list as the last sync read it, for the admin's roster."""
     return f"/services/connectors/{connector_id}/members"
+
+
+def workspace_path(connector_id: str) -> str:
+    """The name of the source workspace the connector reads, kept apart from every credential."""
+    return f"/services/connectors/{connector_id}/workspace"
+
+
+_WORKSPACE_NAME_MAX = 100
+# Letters and symbols that show nothing: the Hangul fillers and the empty Braille pattern.
+_BLANK = frozenset("\u115f\u1160\u3164\uffa0\u2800")
+
+
+def clean_workspace_name(value: object) -> str | None:
+    """A workspace name fit to show: other people set it, so no control or direction characters, one line and a
+    length limit. None when there is nothing to show."""
+    if not isinstance(value, str):
+        return None
+    # The two joiners stay: several scripts and emoji need them.
+    text = "".join(c for c in value if c.isspace() or c in "\u200c\u200d" or not unicodedata.category(c).startswith("C"))
+    name = " ".join(text.split())[:_WORKSPACE_NAME_MAX].rstrip()
+    # A letter, number, punctuation mark or symbol that can be seen; joiners or spaces alone are no name.
+    return name if any(unicodedata.category(c)[0] in "LNPS" and c not in _BLANK for c in name) else None
+
+
+def with_noun(name: str, noun: str) -> tuple[str, str]:
+    """``name`` as a label and inside a sentence: "Acme workspace" and "the Acme workspace", or the name alone when
+    it already says ``noun``."""
+    if noun in name.casefold():
+        return name, name
+    return f"{name} {noun}", f"the {name} {noun}"
+
+
+async def save_workspace_name(
+    config_service: ConfigurationService, connector_id: str, workspace_id: object, name: object,
+    *, keep_other_workspace: bool = False,
+) -> None:
+    """Keep the name the source gave for the connector's workspace. No name leaves the stored one, unless it was
+    another workspace's. With ``keep_other_workspace``, a name stored for another workspace stays: the caller's
+    workspace may be the one the connector just left. Best effort: the name only helps people choose, so a failure never stops the caller."""
+    if not isinstance(workspace_id, str) or not workspace_id:
+        return
+    cleaned = clean_workspace_name(name)
+
+    def keep(current: object) -> object:
+        stored = current if isinstance(current, dict) else {}
+        if stored.get("workspaceId") == workspace_id and (cleaned is None or stored.get("name") == cleaned):
+            return NO_CHANGE
+        if not stored and cleaned is None:
+            return NO_CHANGE
+        if keep_other_workspace and stored and stored.get("workspaceId") != workspace_id:
+            return NO_CHANGE
+        return {"workspaceId": workspace_id, "name": cleaned}
+
+    try:
+        await config_service.update_config(workspace_path(connector_id), keep, keep_in_cache=False)
+        # As in save_connection: a write that raced the connector's delete must not outlive it.
+        if await _connector_gone(config_service, connector_id):
+            await forget_workspace_name(config_service, connector_id)
+    except Exception as e:
+        _logger.warning("Could not store the workspace name of connector %s: %s", connector_id, type(e).__name__)
+
+
+async def forget_workspace_name(config_service: ConfigurationService, connector_id: str) -> None:
+    """Drop the name when the connector's sign-in is replaced: it may now read another workspace. Best effort."""
+    try:
+        if not await delete_config_confirmed(config_service, workspace_path(connector_id)):
+            _logger.warning("The store kept the workspace name of connector %s", connector_id)
+    except Exception as e:
+        _logger.warning("Could not drop the workspace name of connector %s: %s", connector_id, type(e).__name__)
+
+
+async def get_workspace_name(
+    config_service: ConfigurationService, connector_id: str, *, workspace_id: str | None = None
+) -> str | None:
+    """The stored workspace name, or None when unknown (or not ``workspace_id``'s). Never raises."""
+    try:
+        stored = await config_service.get_config(
+            workspace_path(connector_id), use_cache=False, keep_in_cache=False, raise_on_error=True
+        )
+    except Exception as e:
+        _logger.warning("Could not read the workspace name of connector %s: %s", connector_id, type(e).__name__)
+        return None
+    if not isinstance(stored, dict) or (workspace_id and stored.get("workspaceId") != workspace_id):
+        return None
+    return clean_workspace_name(stored.get("name"))
 
 
 def access_mode(config: dict[str, Any] | None) -> str:
@@ -336,6 +423,7 @@ async def delete_all_connections(config_service: ConfigurationService, connector
     ):
         for key in await config_service.list_keys_in_directory(prefix):
             gone = await delete_config_confirmed(config_service, key) and gone
+    gone = await delete_config_confirmed(config_service, workspace_path(connector_id)) and gone
     return await delete_config_confirmed(config_service, members_path(connector_id)) and gone
 
 

@@ -152,10 +152,12 @@ from app.connectors.core.base.user_access import (
     ACCESS_MODE_PER_USER,
     ACCESS_MODE_WORKSPACE,
     METHOD_CONNECTOR,
+    METHOD_OAUTH,
     STATUS_REVOKED,
     UserConnection,
     is_per_user,
     get_connection,
+    get_workspace_name,
     list_connections,
     delete_connection,
     delete_invite,
@@ -165,6 +167,7 @@ from app.connectors.core.base.user_access import (
     save_connection,
     save_invite,
     save_members,
+    save_workspace_name,
     was_removed,
 )
 from app.connectors.core.base.user_access_invites import ConnectRequest, send_connect_request
@@ -175,6 +178,7 @@ from app.connectors.sources.notion.per_user import (
     acting_as,
     active_connection,
     check_token_workspace,
+    other_workspace_message,
     parse_identity,
     refresh_connection,
     refresh_lock,
@@ -579,19 +583,20 @@ class UnconvertibleImageError(Exception):
             hide_optional_marker=True,
             display_name="Who can see synced pages",
             description=(
-                "Notion workspace members in your organization: people whose email matches a Notion workspace "
-                "member can search every page this connector can read. Notion guests are not included. "
                 "Only people who connect their Notion account: each person finds only the pages they share "
-                "from that account, and people who have not connected find nothing. After a change, search "
-                "results update at the next sync. Switching to connected people only can stop pages opening "
-                "right away."
+                "from that account, and people who have not connected find nothing.\n"
+                "Notion workspace members in your organization: matched by email, Notion guests not "
+                "included.\n"
+                "After a change, search results update at the next sync. Switching to connected people only "
+                "can stop pages opening right away."
             ),
             field_type="SELECT",
-            default_value=ACCESS_MODE_WORKSPACE,
-            options=[ACCESS_MODE_WORKSPACE, ACCESS_MODE_PER_USER],
+            # New connectors only. One saved without a value stays in workspace mode (``access_mode``).
+            default_value=ACCESS_MODE_PER_USER,
+            options=[ACCESS_MODE_PER_USER, ACCESS_MODE_WORKSPACE],
             option_labels={
-                ACCESS_MODE_WORKSPACE: "Notion workspace members in your organization",
                 ACCESS_MODE_PER_USER: "Only people who connect their Notion account",
+                ACCESS_MODE_WORKSPACE: "Notion workspace members in your organization",
             },
         ))
         .add_filter_field(CommonFields.enable_manual_sync_filter())
@@ -1618,7 +1623,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         connection.last_error = reason
         await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
         stored = await self._update_connection(connection)
-        self.logger.warning("Notion per-user access revoked for user %s: %s", connection.user_id, reason)
+        # Not the reason: it can name a workspace, and a workspace is often named after a person.
+        self.logger.warning("Notion per-user access revoked for user %s", connection.user_id)
         if was_active and stored:
             await self._ask_to_connect(connection.user_id, connection.email, reconnect=True)
 
@@ -1691,11 +1697,13 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     async def _ask_to_connect(self, user_id: str, email: str, *, reconnect: bool) -> bool:
         """An in-app notification and an email asking the user to connect. True when either went."""
         try:
+            # The loaded client, not a config read: a failed one would give an OAuth connector the token wording.
+            client = self.notion_client.get_client() if self.notion_client else None
             notified, emailed = await send_connect_request(
                 ConnectRequest(
                     org_id=str(self.data_entities_processor.org_id), connector_id=self.connector_id,
                     connector_name=self.display_name, source_name="Notion", user_id=user_id, email=email,
-                    reconnect=reconnect,
+                    reconnect=reconnect, sign_in=isinstance(client, NotionRESTClientViaOAuth),
                 ),
                 config_service=self.config_service, notification_service=self._notification_service,
                 logger=self.logger, now_ms=get_epoch_timestamp_in_ms(),
@@ -1762,11 +1770,17 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                             me.data.json(), connector_workspace_id=self.workspace_id,
                             connector_id=self.connector_id, logger=self.logger,
                         )
-                    except NotionAccessError as e:
+                    except NotionAccessError:
+                        reason = other_workspace_message(
+                            await get_workspace_name(
+                                self.config_service, self.connector_id, workspace_id=self.workspace_id
+                            ),
+                            self.display_name, signed_in=connection.method == METHOD_OAUTH,
+                        )
                         self._mark_incomplete(
                             "A connected person's Notion account is in another workspace; they need to connect Notion again."
                         )
-                        await self._revoke_connection(connection, user, str(e))
+                        await self._revoke_connection(connection, user, reason)
                         note_unread_parts()
                         return False
                 walked = True
@@ -5385,14 +5399,14 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     if block_type == "synced_block":
                         synced_from = type_data.get("synced_from")
                         if synced_from and isinstance(synced_from, dict):
-                            if synced_from.get("type") == "block_id":
-                                original_block_id = synced_from.get("block_id")
-                                if original_block_id:
-                                    children_block_id = original_block_id
-                                    self.logger.debug(
-                                        f"Synced block {block_id} is a reference to {original_block_id}, "
-                                        f"fetching children from original block"
-                                    )
+                            original_block_id = synced_from.get("block_id")
+                            # Per person, a copy that names no original still counts as one (_process_children_of).
+                            if original_block_id or self._per_user:
+                                children_block_id = original_block_id or ""
+                                self.logger.debug(
+                                    f"Synced block {block_id} is a reference to {original_block_id}, "
+                                    f"fetching children from original block"
+                                )
 
                     # Process children with wrapper as parent
                     child_indices = await self._process_children_of(
@@ -5436,14 +5450,14 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     if block_type == "synced_block":
                         synced_from = type_data.get("synced_from")
                         if synced_from and isinstance(synced_from, dict):
-                            if synced_from.get("type") == "block_id":
-                                original_block_id = synced_from.get("block_id")
-                                if original_block_id:
-                                    children_block_id = original_block_id
-                                    self.logger.debug(
-                                        f"Synced block {block_id} is a reference to {original_block_id}, "
-                                        f"fetching children from original block"
-                                    )
+                            original_block_id = synced_from.get("block_id")
+                            # Per person, a copy that names no original still counts as one (_process_children_of).
+                            if original_block_id or self._per_user:
+                                children_block_id = original_block_id or ""
+                                self.logger.debug(
+                                    f"Synced block {block_id} is a reference to {original_block_id}, "
+                                    f"fetching children from original block"
+                                )
 
                     # Initialize children as BlockGroupChildren (optimized range-based format)
                     parsed_group.children = BlockGroupChildren()
@@ -6531,6 +6545,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         workspace_id, self.workspace_id,
                     )
                 self.workspace_id = workspace_id
+                await save_workspace_name(self.config_service, self.connector_id, workspace_id, workspace_name)
                 self.workspace_name = (
                     workspace_name if isinstance(workspace_name, str) and workspace_name
                     else self.workspace_name or self._DEFAULT_WORKSPACE_NAME

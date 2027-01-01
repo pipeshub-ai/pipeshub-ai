@@ -32,6 +32,7 @@ import {
   type DashboardSummary,
   type ExpectedState,
   type HandedOver,
+  type MadeDashboard,
   type NewDashboard,
   type ShareChange,
   type VersionSummary,
@@ -149,7 +150,7 @@ const READERS = {
 export class MongoDashboardRepository implements DashboardRepository {
   async create(
     input: NewDashboard,
-  ): Promise<DashboardDto | 'key-reused' | 'too-many'> {
+  ): Promise<MadeDashboard | 'key-reused' | 'too-many'> {
     const { orgId, userId } = input.owner;
     if (!allValid(orgId, userId))
       throw new Error('the owner of a dashboard must be a valid user id');
@@ -160,7 +161,7 @@ export class MongoDashboardRepository implements DashboardRepository {
         ? undefined
         : { repeatKey: input.repeatKey, repeatDigest: canonicalSha256(data) };
     const madeBefore = async (): Promise<
-      DashboardDto | 'key-reused' | null
+      MadeDashboard | 'key-reused' | null
     > => {
       const first =
         key &&
@@ -170,7 +171,7 @@ export class MongoDashboardRepository implements DashboardRepository {
         ).lean<Row>());
       if (!first) return null;
       return first.repeatDigest === key.repeatDigest
-        ? dto(first)
+        ? { ...dto(first), repeated: true }
         : 'key-reused';
     };
     for (let left = CREATE_TRIES; left > 0; left -= 1) {

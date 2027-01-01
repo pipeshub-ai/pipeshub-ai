@@ -205,15 +205,15 @@ async def _answers(
             body_of(answer_description(
                 definition, the_viewer, limits, org_id=org_id, user_id=user_id, started=clock.monotonic())),
             *(asked(group) for group in apart(definition)), return_exceptions=True)
-    except BaseException:
+        bodies: list[dict[str, Any]] = []
+        for got in ended:
+            if isinstance(got, BaseException):
+                raise got
+            bodies.append(got)
+        return await looking, bodies[0], bodies[1:]
+    finally:
+        # However it ends, nobody asks for the viewer any more. It is shielded from those who did.
         looking.cancel()
-        raise
-    bodies: list[dict[str, Any]] = []
-    for got in ended:
-        if isinstance(got, BaseException):
-            raise got
-        bodies.append(got)
-    return await looking, bodies[0], bodies[1:]
 
 
 def _tile(

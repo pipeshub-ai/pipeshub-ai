@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import json
 import stat
-from typing import TYPE_CHECKING, Any
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
 
 import pytest
 
 from app.scripts import deleted_records_report as script
 from app.scripts.deleted_records_report import Held, compare, read, save, saved
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 ORG = "org-1"
 
@@ -22,6 +22,9 @@ class _Graph:
 
     def __init__(self, records: list[dict[str, Any]]) -> None:
         self.records = sorted(records, key=lambda r: r["_key"])
+
+    async def disconnect(self) -> None:
+        pass
 
     async def get_documents_paginated(
         self, collection: str, *, limit: int, filters: dict[str, Any], sort_field: str, after_key: str | None,
@@ -76,3 +79,50 @@ async def test_the_file_holds_no_text_and_is_for_one_organization(tmp_path: Path
     with pytest.raises(ValueError, match="another organization"):
         saved(path, "org-2")
     assert json.loads(path.read_text(encoding="utf-8"))["records"] == {"c1-0001": ["JIRA", "TICKET", "c1"]}
+
+
+def test_a_reading_is_never_written_over_another(tmp_path: Path) -> None:
+    """The file that is there can be open to others, and is a reading that can't be taken again."""
+    path = tmp_path / "first.json"
+    path.write_text("the first", encoding="utf-8")
+    path.chmod(0o644)
+    with pytest.raises(FileExistsError):
+        save(path, ORG, 5, {})
+    assert path.read_text(encoding="utf-8") == "the first"
+
+
+# The command in a process of its own, over a store that holds one ticket and logs as it starts. Everything else is the command's.
+COMMAND = """
+import asyncio, sys
+from app.config import configuration_service
+from app.config.providers import encrypted_store
+from app.scripts import deleted_records_report as script
+from app.services.graph_db.graph_db_provider_factory import GraphDBProviderFactory
+from tests.unit.scripts.test_deleted_records_report_cli import _Graph, _ticket
+
+async def create(logger, _config):
+    logger.warning("starting up")
+    return _Graph([_ticket(1, "c1")])
+
+GraphDBProviderFactory.create_provider = create
+encrypted_store.EncryptedKeyValueStore = lambda _logger: None
+configuration_service.ConfigurationService = lambda _logger, _store: None
+script.load_dotenv = lambda: None
+sys.exit(asyncio.run(script._main(sys.argv[1:])))
+"""
+
+
+def _run(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-c", COMMAND, "--org-id", ORG, *args], cwd=Path(script.__file__).parents[2], capture_output=True, text=True,
+        timeout=120, check=False)
+
+
+def test_stdout_is_the_result_alone_and_a_file_that_is_there_is_refused_first(tmp_path: Path) -> None:
+    path = str(tmp_path / "first.json")
+    first, second, third = _run("--save", path), _run("--compare", path), _run("--save", path)
+    assert (first.returncode, json.loads(first.stdout)) == (0, {"saved": 1}), first.stderr
+    assert (second.returncode, json.loads(second.stdout)["records"]) == (0, 1), second.stderr
+    assert "starting up" in first.stderr and "starting up" in second.stderr
+    assert (third.returncode, third.stdout) == (2, "")
+    assert "there already" in third.stderr and "starting up" not in third.stderr

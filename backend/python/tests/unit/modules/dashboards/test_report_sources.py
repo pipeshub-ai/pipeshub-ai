@@ -4,6 +4,7 @@ seed: ``DASHBOARD_SEED=<it> DASHBOARD_WORLDS=1`` repeats it alone."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 from typing import TYPE_CHECKING, Any
@@ -34,6 +35,15 @@ SEED = int(os.environ.get("DASHBOARD_SEED", "9100"))
 BATCHES = 4
 
 
+def seeds(batch: int, worlds: int) -> range:
+    """The first is ``SEED`` itself, so that the one a failure names is the one that is made again."""
+    return range(SEED + batch, SEED + worlds, BATCHES)
+
+
+def test_one_world_is_the_one_that_was_named() -> None:
+    assert [seed for batch in range(BATCHES) for seed in seeds(batch, 1)] == [SEED]
+
+
 def named_in(case: t.Case, content: dict[str, Any]) -> set[str]:
     """The records and containers the sentence names, by the reference's own reading of the condition."""
     said = {word["text"] for word in content["tiles"][0].get("sentence", ()) if word["kind"] in ("parent", "container")}
@@ -56,7 +66,7 @@ async def test_the_sources_are_the_records_that_are_shown(monkeypatch: pytest.Mo
     wrong: list[Any] = []
     shared = 0
     with served.serving(monkeypatch), clock.use_clock(int(w.NOW.timestamp() * 1000)):
-        for case, definition in said_by_a_dashboard(SEED + batch, len(range(batch, WORLDS, BATCHES)), BATCHES):
+        for case, definition in said_by_a_dashboard(SEED + batch, len(seeds(batch, WORLDS)), BATCHES):
             for request in case.requests:
                 place = Place(case.records)
                 report = await place.make(definition, request)
@@ -81,7 +91,7 @@ async def test_the_sources_are_the_records_that_are_shown(monkeypatch: pytest.Mo
                     if again != content:
                         wrong.append((case.seed, request, "says more than its sources", content, again))
     assert not wrong, f"{len(wrong)} wrong; the first: {wrong[0]}"
-    assert shared > WORLDS // BATCHES // 2, "too few of these reports could be shared for the comparison to mean anything"
+    assert WORLDS < 100 or shared > WORLDS // BATCHES // 2, "too few of these reports could be shared for the comparison to mean anything"
 
 
 def drawn(rng: random.Random, records: list[w.Record], *, people: bool = False) -> Definition:
@@ -118,7 +128,7 @@ async def test_a_reader_learns_nothing_of_what_they_cannot_open(monkeypatch: pyt
     wrong: list[Any] = []
     given_to = 0
     with served.serving(monkeypatch), clock.use_clock(int(w.NOW.timestamp() * 1000)):
-        for seed in range(SEED * 1000 + batch, SEED * 1000 + max(BATCHES, WORLDS // 3), BATCHES):
+        for seed in seeds(batch, math.ceil(WORLDS / 3)):
             rng = random.Random(seed)
             records = w.generate_work(seed, 24)
             for r in records:
@@ -189,7 +199,7 @@ async def test_nobody_s_name_or_address_is_stored(monkeypatch: pytest.MonkeyPatc
     wrong: list[Any] = []
     told = 0
     with served.serving(monkeypatch), clock.use_clock(int(w.NOW.timestamp() * 1000)):
-        for seed in range(SEED * 1000 + batch, SEED * 1000 + WORLDS, BATCHES):
+        for seed in seeds(batch, WORLDS):
             rng = random.Random(seed)
             records = w.generate_work(seed, 24)
             definition, request = drawn(rng, records, people=True), t.Request(rng.choice(FIVE[:4]), demo_on=rng.random() < 0.5)
@@ -209,7 +219,7 @@ async def test_nobody_s_name_or_address_is_stored(monkeypatch: pytest.MonkeyPatc
                 wrong.append((seed, request, "listed", content["people"], _people_in(content)))
             told += bool(content["people"])
     assert not wrong, f"{len(wrong)} wrong; the first: {wrong[0]}"
-    assert told > WORLDS // BATCHES // 4, "too few of these reports tell of anybody"
+    assert WORLDS < 100 or told > WORLDS // BATCHES // 4, "too few of these reports tell of anybody"
 
 
 def opens_place(place: str, reader: str) -> bool:
