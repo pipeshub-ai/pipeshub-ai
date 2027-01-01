@@ -1,9 +1,7 @@
 """
-Unit tests for GraphDBFactory and GraphDBProviderFactory dispatching.
+Unit tests for GraphDBProviderFactory dispatching.
 
 Tests cover:
-- GraphDBFactory.create_service: arango dispatch, unsupported type returns None
-- GraphDBFactory.create_arango_service: delegates to ArangoService.create
 - GraphDBProviderFactory.create_provider: arangodb/neo4j dispatch, unsupported type raises
 - GraphDBProviderFactory._create_arango_http_provider: connect success/failure
 - GraphDBProviderFactory._create_neo4j_provider: connect success/failure
@@ -18,7 +16,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.services.graph_db.graph_db_factory import GraphDBFactory
 from app.services.graph_db.graph_db_provider_factory import (
     GraphDBProviderFactory,
     check_profile_graph_store,
@@ -32,93 +29,6 @@ from tests.support.log_capture import assert_not_logged
 def _no_postgresql(monkeypatch: pytest.MonkeyPatch) -> None:
     # with PG_CORE_URL set (a developer shell, a combined job) the profile check would dial PostgreSQL from every factory test
     monkeypatch.delenv("PG_CORE_URL", raising=False)
-
-# ---------------------------------------------------------------------------
-# GraphDBFactory
-# ---------------------------------------------------------------------------
-
-
-class TestGraphDBFactoryCreateService:
-    """Tests for GraphDBFactory.create_service dispatching."""
-
-    @pytest.mark.asyncio
-    @patch(
-        "app.services.graph_db.graph_db_factory.ArangoService.create",
-        new_callable=AsyncMock,
-    )
-    async def test_arango_type_dispatches(self, mock_create):
-        mock_service = MagicMock()
-        mock_create.return_value = mock_service
-        mock_logger = MagicMock()
-        config = MagicMock()
-
-        result = await GraphDBFactory.create_service("arango", mock_logger, config)
-        assert result is mock_service
-        mock_create.assert_awaited_once_with(mock_logger, config)
-
-    @pytest.mark.asyncio
-    @patch(
-        "app.services.graph_db.graph_db_factory.ArangoService.create",
-        new_callable=AsyncMock,
-    )
-    async def test_arango_type_case_insensitive(self, mock_create):
-        mock_service = MagicMock()
-        mock_create.return_value = mock_service
-        mock_logger = MagicMock()
-        config = MagicMock()
-
-        result = await GraphDBFactory.create_service("Arango", mock_logger, config)
-        assert result is mock_service
-
-    @pytest.mark.asyncio
-    @patch(
-        "app.services.graph_db.graph_db_factory.ArangoService.create",
-        new_callable=AsyncMock,
-    )
-    async def test_arango_type_uppercase(self, mock_create):
-        mock_service = MagicMock()
-        mock_create.return_value = mock_service
-        mock_logger = MagicMock()
-        config = MagicMock()
-
-        result = await GraphDBFactory.create_service("ARANGO", mock_logger, config)
-        assert result is mock_service
-
-    @pytest.mark.asyncio
-    async def test_unsupported_type_returns_none(self):
-        mock_logger = MagicMock()
-        config = MagicMock()
-
-        result = await GraphDBFactory.create_service("neo4j", mock_logger, config)
-        assert result is None
-        mock_logger.error.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_unsupported_type_empty_string_returns_none(self):
-        mock_logger = MagicMock()
-        config = MagicMock()
-
-        result = await GraphDBFactory.create_service("", mock_logger, config)
-        assert result is None
-
-
-class TestGraphDBFactoryCreateArangoService:
-    """Tests for GraphDBFactory.create_arango_service."""
-
-    @pytest.mark.asyncio
-    @patch(
-        "app.services.graph_db.graph_db_factory.ArangoService.create",
-        new_callable=AsyncMock,
-    )
-    async def test_delegates_to_arango_service_create(self, mock_create):
-        mock_service = MagicMock()
-        mock_create.return_value = mock_service
-        mock_logger = MagicMock()
-        config = MagicMock()
-
-        result = await GraphDBFactory.create_arango_service(mock_logger, config)
-        assert result is mock_service
-        mock_create.assert_awaited_once_with(mock_logger, config)
 
 
 # ---------------------------------------------------------------------------

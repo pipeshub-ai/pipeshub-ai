@@ -34,6 +34,8 @@ from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.claims import UNREADABLE_NEEDLE
 from app.modules.attributes.definition import ClaimMethod
 from app.modules.retrieval.record_fields import (
+    CHAT_FIELDS,
+    CHAT_TYPES,
     FILE_FIELDS,
     MAIL_RECIPIENT_PROPERTIES,
     MAIL_TYPES,
@@ -155,6 +157,12 @@ class Pushdown(TypedDict, total=False):
     - ``role_missing``: each entry is a list of person-role edge types; a
       record with an edge of one of them to a person of the org is dropped
       (a known miss for "nobody holds the role"), every other record stays.
+    - ``partial_mark``: a record property of ``PARTIAL_MARK_OF``; only
+      records where it is not false, true or absent (the record query's probe
+      of a role's lower bound, never a question's own condition). Absent reads
+      as true: a record an older build wrote, or a path that missed the mark,
+      may lack an edge. A filter on the question's own scan, never its start:
+      an index of the marked records cannot find the absent ones.
     - ``mail``: a record is dropped only when it has a Mail node that stores every one of ``properties`` (a value or
       a list), none of them holding one of ``values``, no list among them at ``MAIL_RECIPIENTS_STORED_MAX`` entries,
       and its connector answers mail fields (``record_fields.answers_mail_fields``). Every other record stays.
@@ -181,6 +189,7 @@ class Pushdown(TypedDict, total=False):
     role_missing: list[list[str]]
     attributes: list[PushedAttribute]
     any_attributes: list[list[PushedAttribute]]
+    partial_mark: str
     mail: list[PushedMail]
     any_mail: list[list[PushedMail]]
     facts: PushedFacts
@@ -210,6 +219,10 @@ def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None, *, 
     if "record_types" not in out and _about_files(query):
         # No other record can match, lack or be grouped by a file's own facts; without this, mail would use up the scan.
         out["record_types"] = sorted(FILE_TYPES)
+    elif "record_types" not in out and _about_chat(query):
+        # No other record can match, lack or be grouped by a chat record's own fields; without this, files and mail
+        # would use up the scan.
+        out["record_types"] = sorted(CHAT_TYPES)
     elif "record_types" not in out and _about_mail(query):
         # Likewise for a mail's own fields: without this, tickets and files would use up the scan.
         out["record_types"] = sorted(MAIL_TYPES)
@@ -220,16 +233,26 @@ def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None, *, 
     return Pushdown(**out)
 
 
-def _about_files(query: RecordQuery) -> bool:
-    """Whether a condition every match must hold, the grouping or the aggregate reads a file's own facts."""
+def _fields_that_narrow(query: RecordQuery) -> set[str]:
+    """The fields a condition every match must hold, the grouping or the aggregate reads; none when a record type is
+    named anywhere (an any_of branch too), which is the asker's choice of types."""
     if any(isinstance(c, FieldCondition) and c.field == "record_type" for c in walk_conditions(query.where)):
-        # A record type named anywhere, an any_of branch too, is the asker's choice of types.
-        return False
+        return set()
     named = {c.field for c in query.where if isinstance(c, FieldCondition) and not c.attribute}
     if query.group_by is not None:
         named.add(query.group_by.field)
     named.add(query.aggregate.field)
-    return bool(named & FILE_FIELDS)
+    return named
+
+
+def _about_files(query: RecordQuery) -> bool:
+    """Whether the fields that narrow ``query`` read a file's own facts."""
+    return bool(_fields_that_narrow(query) & FILE_FIELDS)
+
+
+def _about_chat(query: RecordQuery) -> bool:
+    """Whether the fields that narrow ``query`` read a chat record's own field."""
+    return bool(_fields_that_narrow(query) & CHAT_FIELDS)
 
 
 def _about_mail(query: RecordQuery) -> bool:

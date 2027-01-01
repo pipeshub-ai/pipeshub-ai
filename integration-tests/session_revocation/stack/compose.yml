@@ -77,12 +77,13 @@ services:
     networks: {net: {ipv4_address: "10.249.${SUB}.11"}}
   neo4j:
     image: neo4j:5.26.0@sha256:5a015e53de1895e7eee1574ae0325cf8c4b89587222778108c594bdd45a474b5
-    environment: {NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD}", NEO4J_PLUGINS: '["apoc"]', NEO4J_dbms_security_procedures_unrestricted: "apoc.*", NEO4J_dbms_memory_heap_max__size: 1G, NEO4J_dbms_memory_pagecache_size: 512M}
+    environment: {NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD}", NEO4J_PLUGINS: '["apoc"]', NEO4J_dbms_security_procedures_unrestricted: "apoc.*", NEO4J_dbms_memory_heap_max__size: 1G, NEO4J_dbms_memory_pagecache_size: 512M,
+                  NEO4J_dbms_usage__report_enabled: "false", NEO4J_client_allow__telemetry: "false"}
     deploy: {resources: {limits: {memory: 2G}}}
     networks: {net: {ipv4_address: "10.249.${SUB}.16"}}
   qdrant:
     image: qdrant/qdrant:v1.15@sha256:0fb8897412abc81d1c0430a899b9a81eb8328aa634e7242d1bc804c1fe8fe863
-    environment: {QDRANT__SERVICE__API_KEY: "${QDRANT_API_KEY}"}
+    environment: {QDRANT__SERVICE__API_KEY: "${QDRANT_API_KEY}", QDRANT__TELEMETRY_DISABLED: "true"}
     deploy: {resources: {limits: {memory: 1G}}}
     networks: {net: {ipv4_address: "10.249.${SUB}.17"}}
 networks:

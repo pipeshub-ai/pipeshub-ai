@@ -125,7 +125,7 @@ export function describeMongoDashboards(): void {
       stored,
     });
     describeDashboardLeaving(people);
-    describeSharingWithPeople(people);
+    describeSharingWithPeople(people, process.env.REPLICA_SET_AVAILABLE === 'true' ? 'here' : 'nowhere');
     describeDashboardLives(people);
 
     // Where nothing commits together, nothing holds a restore open: elsewhere the new removal waits for the old restore.

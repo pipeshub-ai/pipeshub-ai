@@ -178,7 +178,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       stored,
     });
     describeDashboardLeaving(people);
-    describeSharingWithPeople(people);
+    describeSharingWithPeople(people, 'everywhere');
     describeDashboardLives(people);
 
     const fixture = (): DashboardFixture => ({

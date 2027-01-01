@@ -14,6 +14,7 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { PermissionFilterSetting } from './permission-freshness';
 import { RecordsWhenOffSection } from './records-when-off-section';
 import { shownAccessMode } from '../../utils/user-access-mode';
+import { WorkspaceAccessValue, WorkspaceAccessWarning } from '../user-access/workspace-access-warning';
 
 // ========================================
 // Props
@@ -151,11 +152,16 @@ export function SettingsTab({
           <InfoRow
             label={t('workspace.connectors.fields.notion.accessMode.label')}
             value={
-              <Text size="2" style={{ color: 'var(--gray-12)' }}>
-                {t(`workspace.connectors.fields.notion.accessMode.options.${accessMode}`)}
-              </Text>
+              accessMode === 'workspace' ? (
+                <WorkspaceAccessValue />
+              ) : (
+                <Text size="2" style={{ color: 'var(--gray-12)' }}>
+                  {t(`workspace.connectors.fields.notion.accessMode.options.${accessMode}`)}
+                </Text>
+              )
             }
           />
+          {accessMode === 'workspace' ? <WorkspaceAccessWarning /> : null}
         </SectionCard>
       ) : null}
 

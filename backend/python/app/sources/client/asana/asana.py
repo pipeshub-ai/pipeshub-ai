@@ -1,4 +1,3 @@
-import logging
 from typing import Any, Dict, Generator, Optional, Union
 
 from pydantic import BaseModel, Field
@@ -10,8 +9,6 @@ except ImportError:
         "asana is not installed. Please install it with `pip install asana`"
     )
 
-from app.config.configuration_service import ConfigurationService
-from app.services.graph_db.interface.graph_db import IGraphService
 from app.sources.client.iclient import IClient
 
 
@@ -193,34 +190,3 @@ class AsanaClient(IClient):
         client = config.create_client()
         client.create_client()  # Initialize the SDK client
         return cls(client)
-
-    @classmethod
-    async def build_from_services(
-        cls,
-        logger: logging.Logger,
-        config_service: ConfigurationService,
-        graph_db_service: IGraphService,
-    ) -> "AsanaClient":
-        """Build AsanaClient using configuration service and graph database service
-
-        This method would typically:
-        1. Query graph_db_service for stored Asana credentials
-        2. Use config_service to get environment-specific settings
-        3. Return appropriate client based on available credentials (token)
-
-        Args:
-            logger: Logger instance
-            config_service: Configuration service instance
-            graph_db_service: Graph database service instance
-
-        Returns:
-            AsanaClient instance
-
-        Raises:
-            NotImplementedError: This method requires platform-specific implementation
-        """
-        # TODO: Implement - fetch config from services
-        logger.warning("AsanaClient.build_from_services not yet implemented")
-        raise NotImplementedError(
-            "build_from_services requires implementation with actual services"
-        )
