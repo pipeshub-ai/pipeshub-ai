@@ -6,6 +6,8 @@ import pytest
 
 from app.connectors.sources.drupal_wiki import causes
 from app.connectors.sources.drupal_wiki.causes import Problems, explained, whole_reason
+from app.sources.client.drupal_wiki.drupal_wiki import check_wiki_address
+from app.utils.url_fetcher import HostCheckError
 
 
 # The texts are the connector's own, as a running instance wrote them.
@@ -27,6 +29,8 @@ from app.connectors.sources.drupal_wiki.causes import Problems, explained, whole
      "(loopback), a link-local or a cloud metadata address.", "Enter the wiki's real address"),
     ("Could not reach Drupal Wiki: AddressNotAllowedError: The address wiki isn't allowed: it must be a public address this server "
      "can reach (PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on).", "Set PIPESHUB_BLOCK_PRIVATE_ADDRESSES to false"),
+    ("Could not reach Drupal Wiki: AddressNotAllowedError: The address localhost isn't allowed: it must be a public address this "
+     "server can reach (PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on).", "Enter the wiki's real address"),
     ("Drupal Wiki rejected the personal access token and answered 400 The plain HTTP request was sent to HTTPS port (HTTP 400). "
      "It may have been revoked or its user blocked", "Write https://"),
     ("Drupal Wiki failed the connection test: Not Found (HTTP 404)", "Use the address of the wiki's start page"),
@@ -95,6 +99,27 @@ from app.connectors.sources.drupal_wiki.causes import Problems, explained, whole
 def test_each_problem_comes_with_what_to_do(cause: str, advice: str) -> None:
     said, _, todo = explained(cause).partition(". What to do: ")
     assert cause.startswith(said) and advice in todo
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("address", "advice"), [
+    # Refused with the switch off too
+    ("http://localhost", "Enter the wiki's real address"),
+    ("http://LOCALHOST.:8080", "Enter the wiki's real address"),
+    ("http://wiki.localhost", "Enter the wiki's real address"),
+    ("http://127.0.0.1:8080", "Enter the wiki's real address"),
+    ("http://127.1", "Enter the wiki's real address"),
+    ("http://[::1]:8080", "Enter the wiki's real address"),
+    # Allowed with the switch off
+    ("http://10.0.0.5", "Set PIPESHUB_BLOCK_PRIVATE_ADDRESSES to false"),
+    ("http://10.127.0.1", "Set PIPESHUB_BLOCK_PRIVATE_ADDRESSES to false"),
+    ("http://wiki.local", "Set PIPESHUB_BLOCK_PRIVATE_ADDRESSES to false"),
+])
+async def test_the_switch_is_only_advised_where_it_helps(monkeypatch: pytest.MonkeyPatch, address: str, advice: str) -> None:
+    monkeypatch.setenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", "true")
+    with pytest.raises(HostCheckError) as refused:
+        await check_wiki_address(address)
+    assert advice in explained(whole_reason(refused.value)).partition(". What to do: ")[2]
 
 
 @pytest.mark.parametrize(("answer", "advice"), [
