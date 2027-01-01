@@ -579,7 +579,7 @@ class EntityAccessMixin(PgBase):
                                       "__LIMIT_ADMITS__", access_sql.limit_admits("a", "$1", "$10", "$2")).replace("__LIMIT_ORG__", AccessLimit.ORG.value).replace(    # limited: only whom the limit names; ORG, whatever edges exist
                                       "__L_OF_ORG__", access_sql.app_of_org("l", "$3")).replace("__UNLIMITED__", access_sql.app_unlimited("a", "$1", "$2")).replace("__A_OF_ORG__", access_sql.app_of_org("a", "$3")),
                                   org, uk, org_id, _KB, _RETIRED, list(TEAM_GRANT_ROLES), [cid for _, _, cid in principals if cid], want, skip, user_id)
-            apps = [{"id": r["id"], **{k: _doc(r["doc"]).get(k) for k in ("name", "type", "permissionModel", "accessLimit")}} for r in rows]
+            apps = [{"id": r["id"], **{k: _doc(r["doc"]).get(k) for k in ("name", "type", "permissionModel", "accessLimit", "appMessagesSkipped")}} for r in rows]
             levels = [a["id"] for a in apps if (a["type"] or "") != _KB and not is_app_level(a)]
             seeds = await tx.fetch("""/* pipeshub:graph.get_entity_access_context_seeds */ WITH pr AS (SELECT * FROM unnest($3::text[], $4::text[], $7::text[]) AS p(uid, cid, ucoll)),
                 reach AS (
