@@ -3,6 +3,7 @@ hold commenters it has not written."""
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -203,10 +204,22 @@ async def test_a_slow_probe_stops_at_its_own_budget_and_says_the_line(
             raise
         return MagicMock(ids=list(keys))
 
+    # The bound the probe arms, read from the call rather than timed: a loaded host can delay the cancel by any amount,
+    # but not change what the probe asked for. ``settle`` only ends a hang.
+    armed: list[float] = []
+    real_timeout = asyncio.timeout
+
+    def timeout(delay: float | None) -> object:
+        armed.append(delay)
+        return real_timeout(delay)
+
+    monkeypatch.setattr(engine, "asyncio", SimpleNamespace(**{**vars(asyncio), "timeout": timeout}))
     monkeypatch.setattr(engine, "admit", slow_admit)
     graph = _graph({"jira": COMMENTERS_BACKFILL_VERSION}, marked=["r-1"])
     assert await settle(_note(NO_ROLE, graph, jira=Connectors.JIRA)) == NOTE
     assert cancelled.is_set()
+    (delay,) = armed
+    assert 0.0 <= delay <= 0.05
 
 
 @pytest.mark.parametrize(("left", "most"), [(40.0, 2.0), (4.0, 1.0)], ids=["long_query", "short_query"])

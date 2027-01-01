@@ -1621,7 +1621,8 @@ record never read (no `commenterCount`).
 - **The count.** `record_people.link_record_people` writes
   `commenterCount` after the edges: distinct people linked, plus identities
   read that resolve to nobody in the org, plus `commenters_unlinked` (people
-  the source counts but does not name). It is never stored as null. At most
+  the source counts but does not name), plus each person shown with
+  neither an id nor an email. It is never stored as null. At most
   `MAX_COMMENTERS_PER_RECORD` edges are written, in order of first comment,
   so the count is above the edges exactly when a commenter is not linked. A
   store that refuses the new edge type still gets the count, so the missing

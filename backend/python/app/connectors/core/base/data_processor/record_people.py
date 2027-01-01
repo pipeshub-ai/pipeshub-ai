@@ -681,7 +681,7 @@ def commenter_count(
 ) -> int:
     """``commenterCount``: the distinct people the commenters resolved to and were linked as, plus one for each
     commenter who was not linked (past a cap, another org's member, a person that could not be written) and each the
-    connector counted but does not link (``unlinked``). Equal to the record's COMMENTED_BY edges exactly when every
+    connector counted but does not link (``unlinked``: shown without their name, or with neither an id nor an email). Equal to the record's COMMENTED_BY edges exactly when every
     commenter read is linked."""
     people = {linked[identity] for identity in map(_identity_of, commenters) if identity in linked}
     missed = sum(1 for identity in map(_identity_of, commenters) if identity not in linked)
@@ -732,10 +732,13 @@ async def _write_commenter_count(
     before the edges stays, and the next write repairs both."""
     kept = {tuple(str(e["_to"]).split("/", 1)) for e in written if e["edgeType"] == EntityRelations.COMMENTED_BY.value}
     linked = {identity: target for identity, target in targets.items() if target in kept}
-    count = commenter_count(commenters, linked, unlinked=record.commenters_unlinked)
-    # A person the source shows with neither an id nor an email never reaches ``commenters``; an app is nobody.
+    # A person the source shows with neither an id nor an email never reaches ``commenters``; an app is nobody. Such a
+    # person is counted as well as marked: the backfill settles the mark from the count and the edges alone, and a count
+    # that left them out would equal the edges and read as complete.
     nameless = sum(1 for p in record.commenters or () if not p.is_service_account and not p.identifiable)
-    partial = commenters_partial(commenters, linked, unlinked=record.commenters_unlinked + nameless, elsewhere=elsewhere)
+    unlinked = record.commenters_unlinked + nameless
+    count = commenter_count(commenters, linked, unlinked=unlinked)
+    partial = commenters_partial(commenters, linked, unlinked=unlinked, elsewhere=elsewhere)
     try:
         await store.batch_update_nodes(
             [{"id": record.id, COMMENTER_COUNT_FIELD: count, PARTIAL_MARK_OF[EntityRelations.COMMENTED_BY.value]: partial}],
