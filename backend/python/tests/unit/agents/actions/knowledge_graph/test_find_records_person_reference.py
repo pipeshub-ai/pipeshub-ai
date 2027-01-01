@@ -20,6 +20,8 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
+from app.config.constants.arangodb import Connectors
+from app.models import entities
 from app.modules.attributes.coverage import INDEXED
 from app.modules.attributes.definition import AttributeType, Cardinality, Visibility
 from app.modules.retrieval import entity_permissions as access_module
@@ -61,6 +63,12 @@ def _world() -> list[dict[str, Any]]:
         _row(3, {OWNERS.key: ["u:bot-1"], RELATED.key: ["x:EXT-10", "x:EXT-11"]}),
         _row(4, None),
     ]
+
+
+@pytest.fixture(autouse=True)
+def _jira_writes_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These questions ask about a Jira connector whose values are written: its keys answer only while it is listed."""
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
 
 
 @pytest.fixture
@@ -122,6 +130,13 @@ def _no_stored_form(text: str) -> None:
         assert stored not in text, (stored, text)
 
 
+def _holder_checks_only(world: dict[str, Any]) -> bool:
+    """Nothing was scanned but the check that a readable record holds the key, which a reply before the scan waits
+    for: a key-only prune, never one with the values a question resolved."""
+    return all(p.keys() == {"attributes"} and all(not e["values"] for e in p["attributes"])
+               for p in world["provider"].pushed)
+
+
 def _applied(text: str) -> str:
     return next(ln for ln in text.splitlines() if ln.startswith("Conditions as applied: "))
 
@@ -150,13 +165,13 @@ async def test_a_name_of_two_people_asks_which_one(world: dict[str, Any]) -> Non
     ok, text = await _find(world, where=[{"field": OWNERS.key, "in": ["Alice Able"]}])
     assert ok and text.startswith('Several people match "Alice Able":')
     assert "knowledgegraph__find_records again" in text
-    assert world["provider"].pushed == []  # nothing was scanned
+    assert _holder_checks_only(world)
 
 
 async def test_a_name_of_nobody_readable_is_said_and_nothing_runs(world: dict[str, Any]) -> None:
     ok, text = await _find(world, where=[{"field": OWNERS.key, "in": ["Zed Nobody"]}])
     assert ok and 'No readable records are linked to a person matching "Zed Nobody"' in text
-    assert world["provider"].pushed == []
+    assert _holder_checks_only(world)
 
 
 async def test_a_grouping_names_people_and_never_an_account(world: dict[str, Any]) -> None:
@@ -220,7 +235,7 @@ async def test_a_mode_that_offers_no_people_takes_no_people_attribute(
     world["state"][KNOWLEDGE_GRAPH_POLICY_STATE_KEY] = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.TAXONOMY, record_query=True)
     ok, text = await _find(world, **args)
     assert (ok, text) == (False, op.PEOPLE_NOT_ALLOWED_MSG)
-    assert world["asked"] == [] and world["provider"].account_reads == [] and world["provider"].pushed == []
+    assert world["asked"] == [] and world["provider"].account_reads == [] and _holder_checks_only(world)
 
 
 async def test_a_mode_that_offers_no_people_still_takes_a_record_attribute(world: dict[str, Any]) -> None:
@@ -236,4 +251,28 @@ async def test_words_whose_people_reach_the_node_limit_are_refused_not_read_as_n
     monkeypatch.setattr(op, "MAX_PERSON_NODES", 1)
     ok, text = await _find(world, where=[{"field": OWNERS.key, "in": ["alice"]}], limit=5)
     assert (ok, text) == (False, engine.TOO_MANY_PEOPLE_MSG)
-    assert world["provider"].pushed == []
+    assert _holder_checks_only(world)
+
+
+@pytest.mark.parametrize(("field", "words", "taxonomy"), [
+    (OWNERS.key, ["Alice Able"], True),  # the people policy's refusal
+    (OWNERS.key, ["Zed Nobody"], False),  # a name of nobody
+    (RELATED.key, ["not an id"], False),  # a record asked by name
+    (OWNERS.key, ["alice"], False),  # ids whose people reach the node limit
+])
+async def test_an_early_reply_on_a_key_no_readable_record_holds_answers_as_one_that_does_not_exist(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, field: str, words: list[str], taxonomy: bool,
+) -> None:
+    """Only r004, which holds no attribute, is readable: no reply may tell a key in the catalog from a missing one."""
+    async def admitted(_provider: object, _context: object, keys: Any) -> frozenset[str]:  # noqa: ANN401
+        return frozenset(k for k in keys if k == "r004")
+
+    for module in (engine, access_module, attribute_refs):
+        monkeypatch.setattr(module, "admitted_node_ids", admitted)
+    monkeypatch.setattr(op, "MAX_PERSON_NODES", 1)
+    if taxonomy:
+        world["state"][KNOWLEDGE_GRAPH_POLICY_STATE_KEY] = KnowledgeGraphPolicy(
+            mode=KnowledgeGraphMode.TAXONOMY, record_query=True)
+    absent = f"{JIRA}/customfield_nothing"
+    _, nothing = await _find(world, where=[{"field": absent, "in": words}])
+    assert await _find(world, where=[{"field": field, "in": words}]) == (False, nothing.replace(absent, field))

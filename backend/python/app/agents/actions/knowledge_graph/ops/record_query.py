@@ -542,12 +542,18 @@ async def _find_records(
             # condition, a grouping and a summary alike.
             if binding is not None and not policy.people_and_companies and any(
                     d.type is AttributeType.PERSON for d in binding.definitions.values()):
-                return False, PEOPLE_NOT_ALLOWED_MSG
+                return await _once_held(state, context, catalog, query, (False, PEOPLE_NOT_ALLOWED_MSG),
+                                        apps=apps or None, anchor=anchor, qid=qid, deadline=deadline)
             # Only once every key is bound: a key the asker may not see answers as one that does not exist, whatever
             # names its condition holds, and no person or record is looked up for it.
-            refused, named_people = await resolve_attribute_words(state, context, query, binding)
+            try:
+                refused, named_people = await resolve_attribute_words(state, context, query, binding)
+            except QueryNotRunnable as exc:
+                return await _once_held(state, context, catalog, query, (False, str(exc)),
+                                        apps=apps or None, anchor=anchor, qid=qid, deadline=deadline)
             if refused:
-                return True, refused
+                return await _once_held(state, context, catalog, query, (True, refused),
+                                        apps=apps or None, anchor=anchor, qid=qid, deadline=deadline)
             people = {**people, **named_people}
         passages: dict[str, list[str]] = {}
         names = _people_names(people)
@@ -1258,6 +1264,21 @@ async def resolve_person_names(
             cond.person.ids = [u["id"] for u in group]
     logger.debug("find_records people by name resolved=%d", len(labels))
     return None, labels
+
+
+async def _once_held(
+    state: ChatState, context: EntityAccessContext, catalog: Any, query: RecordQuery, reply: tuple[bool, str], *,  # noqa: ANN401
+    apps: list[str] | None, anchor: TimeAnchor, qid: str, deadline: float,
+) -> tuple[bool, str]:
+    """``reply``, said before the scan about a bound key, only once a record the asker can read holds every key the
+    query names: until then it would tell a key in the catalog from one that does not exist, so the answer is the
+    holder check's, as a misused key's is (``bind_held``)."""
+    try:
+        await require_held(state, context, catalog, query.attribute_keys, apps=apps, anchor=anchor,
+                           correlation_id=qid, deadline=deadline, narrowing=narrowing_of(query))
+    except attr.AttributeQueryError as exc:
+        return False, str(exc)
+    return reply
 
 
 async def resolve_attribute_words(

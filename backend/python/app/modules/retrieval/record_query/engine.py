@@ -84,6 +84,7 @@ from app.modules.retrieval.record_query.evaluate import (
     ROLE_OF_EDGE,
     ROLES_HELD,
     STATE_CATEGORY,
+    Tally,
     aggregate_value,
     bounded_groups,
     described_values,
@@ -458,14 +459,16 @@ async def run_record_query(
     # Naming runs after a scan that may have used the whole deadline: it gets at least its own floor, and a count it
     # cannot name in time fails, since an unnamed value would be counted and shown apart from the person it names.
     naming_deadline = max(deadline, clock.monotonic() + NAMING_FLOOR_SECONDS)
+    # Identities are read over the matches alone: values of records the conditions reject would take their room.
+    found_rows = tally(query, admitted_rows, keep_not_classified=MAX_TO_CLASSIFY)
     try:
         async with asyncio.timeout(max(0.0, naming_deadline - clock.monotonic())):
-            identities = await attribute_refs.identities(graph_provider, context, query, attributes, admitted_rows)
+            identities = await attribute_refs.identities(graph_provider, context, query, attributes, found_rows.matched)
     except attribute_refs.TooManyPeople:
         raise QueryNotRunnable(TOO_MANY_PEOPLE_MSG) from None
     except TimeoutError as exc:
         raise EntityAccessError("Record query failed") from exc
-    result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
+    result = _result(query, admitted_rows, found=found_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume, identities=identities.values,
                      not_exact=[*_qualifiers(query, walk), *([policy.ROLES_STILL_CHECKED] if unchecked else []), *commenters_note,
                                 *([policy.PEOPLE_COUNTED_APART] if identities.cut else []),
@@ -1547,15 +1550,16 @@ def _person_entities_as_people(conditions: list[Condition]) -> list[Condition]:
 
 
 def _result(
-    query: RecordQuery, admitted: list[Row], *, approximate: bool, app_names: Mapping[str, str] | None = None,
+    query: RecordQuery, admitted: list[Row], *, approximate: bool, found: Tally | None = None, app_names: Mapping[str, str] | None = None,
     binding: attr.AttributeBinding | None = None, group_key_cap: int = policy.MAX_GROUP_KEYS,
     stop: SortKey | None = None, resume: SortKey | None = None, not_exact: Sequence[str] = (),
     stopped: bool = False, rows_in_order: int = 0, identities: Mapping[str, Mapping[str, str]] | None = None,
 ) -> RecordQueryResult:
-    """``identities``: PERSON and REFERENCE values by who or what they name (``attribute_refs.identities``), so a
-    grouping and a summary count by them before either is bounded."""
+    """``found``: ``admitted`` as the conditions judged them, when already judged. ``identities``: PERSON and
+    REFERENCE values of the matches by who or what they name (``attribute_refs.identities``), so a grouping and a
+    summary count by them before either is bounded."""
     identities = identities or {}
-    found = tally(query, admitted, keep_not_classified=MAX_TO_CLASSIFY)
+    found = found if found is not None else tally(query, admitted, keep_not_classified=MAX_TO_CLASSIFY)
     matched = found.matched
     figure = aggregate_value(query, matched)
     added = registry().aggregates.get(query.aggregate.op)

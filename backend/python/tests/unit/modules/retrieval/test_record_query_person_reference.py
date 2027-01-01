@@ -400,3 +400,16 @@ async def test_a_list_that_names_one_person_past_the_node_limit_is_refused_as_a_
     rows = [_row(11, {OWNERS: ["u:acc-me", "u:acc-me-2"]})]
     with pytest.raises(engine.QueryNotRunnable):
         await _run({"where": [{"field": OWNERS, "missing": False}], "limit": 10}, PeopleProvider(rows))
+
+
+async def test_records_the_conditions_reject_do_not_split_the_people_the_matches_name(
+    readable: set[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Identities are read over the matches only: values of rejected records sort first and would fill the cap."""
+    readable.update(f"r{i:03d}" for i in range(1, 21))
+    rejected = [_row(10 + i, {OWNERS: [f"u:aaa-{i}"]}, priority="LOW") for i in range(3)]
+    monkeypatch.setattr(attribute_refs, "MAX_IDENTITY_VALUES", 2)
+    result = await _run({"where": [{"field": "priority", "in": ["HIGH"]}], "group_by": {"field": OWNERS}, "limit": 0},
+                        PeopleProvider([*_accounts_world()[:6], *rejected]))
+    assert {g.label: g.count for g in result.groups} == {"Alice Able (alice@example.com)": 6}
+    assert policy.PEOPLE_COUNTED_APART not in result.not_exact
