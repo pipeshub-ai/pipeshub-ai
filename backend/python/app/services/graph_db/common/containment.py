@@ -27,6 +27,12 @@ def containment_param(relations: tuple[str, ...] = CONTAINMENT_RELATIONS) -> lis
     return list(relations)
 
 
+def attachment_param() -> list[str]:
+    """The relation from a record to the files it carries, as a query parameter: a row's attached-file read follows
+    only it, never ``PARENT_CHILD``."""
+    return containment_param((RecordRelations.ATTACHMENT.value,))
+
+
 def walk_containment(spec: Mapping[str, Any]) -> list[str]:
     """The relations a pushed record query walk follows below its roots: the spec's own (``ATTACHMENT`` alone for a
     walk to a record's attachments), both when it names none."""

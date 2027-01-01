@@ -10,6 +10,7 @@ only by an opaque key, so it cannot choose a path on the server.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import contextvars
 import errno
@@ -20,6 +21,7 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import shutil
 import sqlite3
@@ -477,6 +479,15 @@ REGISTRATION_LOCK_WAIT_SECONDS = _wait_from_env("PIPESHUB_LOCAL_REPO_REGISTRATIO
 EVENT_LOCK_WAIT_SECONDS = 60.0
 
 _T = TypeVar("_T")
+_REMOVAL_THREAD = "local-repo-removal"
+# How many removals may wait for a busy repository at once, in this process. Each holds a thread until its wait ends, its caller gone or not, so
+# the number is bounded here; one over it is refused as busy, which the client or the deletion's next pass retries.
+REMOVAL_WAITERS = 8
+_removal_slots = threading.BoundedSemaphore(REMOVAL_WAITERS)
+
+
+def _registration_lock_path(user_dir: Path) -> Path:
+    return user_dir.parent / f".{user_dir.name}.register.lock"
 
 
 @contextlib.asynccontextmanager
@@ -493,12 +504,13 @@ async def registration_lock(user_dir: Path, wait: float, *, make_folder: bool = 
 
     Only a registration makes the org folder. With ``make_folder`` False a missing one is ``_NoOrgFolder``: a removal that waited across an org
     purge must not bring the folder back."""
-    path = user_dir.parent / f".{user_dir.name}.register.lock"
+    path = _registration_lock_path(user_dir)
     deadline = _monotonic() + wait
     while (fd := _try_lock_file(path, make_folder=make_folder)) is None:
         if _monotonic() >= deadline:
             raise StoreError("repository_busy")
-        await asyncio.sleep(0.02)
+        # Uneven: polls at a fixed interval can fall in step with a holder that lets go at the same one, and then never find the lock free.
+        await asyncio.sleep(random.uniform(0.01, 0.03))
     try:
         yield
     finally:
@@ -546,12 +558,17 @@ async def finish_in_thread(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> 
     try:
         return await asyncio.shield(running)
     except asyncio.CancelledError:
-        while not running.done():
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.wait([running])
-        if not running.cancelled():
-            running.exception()  # seen: the cancellation is what is raised
+        await _outlast(running)
         raise
+
+
+async def _outlast(running: asyncio.Future[Any]) -> None:
+    """Wait for ``running`` to end, however often this is cancelled meanwhile."""
+    while not running.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait([running])
+    if not running.cancelled():
+        running.exception()  # seen: the cancellation is what is raised
 
 
 def _is_gone(path: Path) -> bool:
@@ -576,31 +593,98 @@ async def remove_under_registration_lock(repo: Repo, fn: Callable[..., _T], *arg
     """Run ``fn``, a removal of ``repo``'s folder, while no registration of its user is under way. Every removal a request or an event makes goes
     through here.
 
-    The repository's own lock is only tried while the user's is held, and waited for (``LOCK_WAIT_SECONDS``) with the user's released, so a long
-    commit of this repository does not hold up the user's other ones.
+    The repository's own lock is only tried while the user's is held, so a long commit of this repository does not hold up the user's other ones.
+    When it is busy the removal lets the user's go and waits for the repository's as a writer does, for up to ``LOCK_WAIT_SECONDS``
+    (``_remove_as_a_writer``): writers that hand it to each other would starve a removal that only looked now and then. The lock is not
+    first-come: writers that take it again with no gap at all can still hold a removal off until its wait ends.
 
     With no folder there is nothing to remove: no lock is taken (no file is made for a key that was never there) and ``fn`` is not called, so a
-    registration that makes the folder just after is left alone."""
+    registration that makes the folder just after is left alone.
+
+    Once ``fn`` has removed something, its bytes are accounted before this returns or raises, a cancellation included."""
     if not _is_gone(repo.dir):
+        removed: list[bool] = []
+
+        def removal(*given: Any) -> _T:  # noqa: ANN401
+            out = fn(*given)
+            if out:
+                removed.append(True)  # noted in the thread that did it: the awaiting call may be cancelled before it sees the answer
+            return out
+
         seconds = REGISTRATION_LOCK_WAIT_SECONDS if wait is None else wait
         deadline = None
         try:
             while True:
                 left = seconds if deadline is None else max(0.0, min(seconds, deadline - _monotonic()))
                 async with registration_lock(repo.dir.parent, left, make_folder=False):
-                    done = await finish_in_thread(remove_if_free, repo, fn, *args)
+                    done = await finish_in_thread(remove_if_free, repo, removal, *args)
+                if done is None:
+                    deadline = _monotonic() + LOCK_WAIT_SECONDS if deadline is None else deadline
+                    if _monotonic() >= deadline:
+                        raise StoreError("repository_busy")
+                    done = await _remove_as_a_writer(repo, deadline, removal, args)
                 if done is not None:
-                    if done[0]:  # its bytes, when ``destroy`` found the store's lock busy: waited for with the user's lock released
-                        await finish_in_thread(repo.forget_removed)
                     return done[0]
-                deadline = _monotonic() + LOCK_WAIT_SECONDS if deadline is None else deadline
-                if _monotonic() >= deadline:
-                    raise StoreError("repository_busy")
-                await asyncio.sleep(0.05)
         except _NoOrgFolder:
             pass  # purged since the look, or while this waited
+        finally:
+            if removed:  # its bytes, when ``destroy`` found the store's lock busy: waited for with the user's lock released
+                await finish_in_thread(repo.forget_removed)
     await finish_in_thread(repo.forget_removed)
     return True
+
+
+async def _remove_as_a_writer(repo: Repo, deadline: float, fn: Callable[..., _T], args: tuple[Any, ...]) -> tuple[_T] | None:
+    """Wait for the repository's lock as a writer does (``repository_busy`` at ``deadline``) and, holding it, run ``fn`` if the user's registration
+    lock is free. That lock is only tried here, against the usual order, so nothing can deadlock: a registration that holds it gets the repository's
+    lock as soon as this lets go, and None says to start again from the user's.
+
+    A cancellation before ``fn`` has started means it never runs; one after that is raised only when ``fn`` has ended. The wait has a thread of its
+    own: it cannot be interrupted without losing the waiter's turn, so a cancelled one stays until it gets the lock or ``deadline``, and in the
+    default executor enough of them would stop every other call that needs a thread. At most ``REMOVAL_WAITERS`` such threads live at once,
+    cancelled ones included; with none to spare, or no thread to be had, the removal is ``repository_busy`` at once."""
+    claim = threading.Lock()  # taken once: by the thread as it starts ``fn``, or by a cancellation, after which ``fn`` cannot start
+    ended: concurrent.futures.Future[tuple[_T] | None] = concurrent.futures.Future()
+
+    def locked() -> tuple[_T] | None:
+        with repo._lock:
+            fd = _try_lock_file(_registration_lock_path(repo.dir.parent), make_folder=False)
+            if fd is None:
+                return None
+            try:
+                return (fn(*args),) if claim.acquire(blocking=False) else None
+            finally:
+                _unlock_file(fd)
+
+    def run() -> None:
+        try:
+            try:
+                done = waiting_until(deadline, locked)
+            finally:
+                slots.release()  # before the answer: whoever has it finds the place free
+        except BaseException as exc:  # handed to the awaiting call, whatever it is
+            ended.set_exception(exc)
+        else:
+            ended.set_result(done)
+
+    slots = _removal_slots
+    if not slots.acquire(blocking=False):
+        raise StoreError("repository_busy")
+    try:
+        threading.Thread(target=contextvars.copy_context().run, args=(run,), name=_REMOVAL_THREAD).start()
+    except BaseException as exc:
+        slots.release()
+        if isinstance(exc, RuntimeError):  # no thread can be started now
+            raise StoreError("repository_busy") from exc
+        raise
+    running = asyncio.wrap_future(ended)
+    running.add_done_callback(lambda done: done.cancelled() or done.exception())  # seen, also when nobody awaits it any more
+    try:
+        return await asyncio.shield(running)
+    except asyncio.CancelledError:
+        if not claim.acquire(blocking=False):
+            await _outlast(running)
+        raise
 
 
 def remove_user_dir(org_id: str, user_id: str, base: Path | None = None) -> bool:
@@ -678,6 +762,20 @@ _flock_state: dict[str, list[Any]] = {}  # per repository directory: [depth, fd]
 LOCK_WAIT_SECONDS = _wait_from_env("PIPESHUB_LOCAL_REPO_LOCK_WAIT_SECONDS", 60)
 
 
+# Set by ``waiting_until``: when the repository-lock waits of this thread end.
+_lock_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar("local_repo_lock_deadline", default=None)
+
+
+def waiting_until(deadline: float, fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:  # noqa: ANN401
+    """Run ``fn`` so that a busy repository lock is ``repository_busy`` at ``deadline`` (a ``time.monotonic`` time) rather than after
+    ``LOCK_WAIT_SECONDS``. For the thread that runs it, and any started there with a copy of its context."""
+    token = _lock_deadline.set(deadline)
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        _lock_deadline.reset(token)
+
+
 class _RepoLock:
     """A repository's lock: the thread lock of this process (reentrant) and, outermost, an ``flock`` on a file in its directory, so a second process on
     the same volume waits for the first and gives up cleanly (``StoreError('repository_busy')``) after ``LOCK_WAIT_SECONDS`` instead of racing it."""
@@ -686,8 +784,15 @@ class _RepoLock:
         self.key, self.directory, self.thread = key, directory, _lock_for(key)
 
     def __enter__(self) -> _RepoLock:
-        self.thread.acquire()
-        return self._entered(LOCK_WAIT_SECONDS)
+        deadline = _lock_deadline.get()
+        if deadline is None:
+            self.thread.acquire()
+            return self._entered(LOCK_WAIT_SECONDS)
+        # One timed wait, not several short ones: each new one is one more chance for a writer to get in ahead. The lock refuses a longer
+        # timeout than ``TIMEOUT_MAX``.
+        if not self.thread.acquire(timeout=min(max(0.0, deadline - _monotonic()), threading.TIMEOUT_MAX)):
+            raise StoreError("repository_busy")
+        return self._entered(max(0.0, deadline - _monotonic()))
 
     def enter_if_free(self) -> bool:
         """Take it as ``with`` does, but only if nobody holds it now; True when it was taken."""
@@ -3178,7 +3283,7 @@ class Repo:
         """The accounting ``destroy`` leaves when the store lock was busy, or the folder already gone. The folder is looked at again under that
         lock, which every writer of the summary holds: a repository registered since is not forgotten, but counted by its own database."""
         base = self.dir.parents[2]
-        with contextlib.suppress(OSError, StoreError, sqlite3.Error), _store_lock(base):
+        with contextlib.suppress(OSError, ValueError, StoreError, sqlite3.Error), _store_lock(base):  # ValueError: a count that is not a number
             name, manifest = str(self.dir.relative_to(base)), self.dir / "manifest.db"
             if not _is_gone(self.dir):
                 if not _is_gone(manifest):
