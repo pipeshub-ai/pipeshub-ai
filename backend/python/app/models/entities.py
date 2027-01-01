@@ -601,10 +601,24 @@ class Commenter(SourcePerson):
     last_commented_at: int | None = None
 
 
-#: Whether records are written with ``sourceAttributes``. Off in the release whose record schema first accepts the field:
-#: a schema change is expand-then-contract, so a process of the previous release, which validates what it writes against a
-#: schema without the field, never meets one it would reject. The next release turns it on.
-SOURCE_ATTRIBUTES_WRITE = False
+#: The connectors whose records are written with ``sourceAttributes`` values, and whose values answer a query: one
+#: connector joins at a time, in a reviewed one-line change. Empty in the release whose record schema first accepts the
+#: field: a schema change is expand-then-contract, so a process of the previous release, which validates what it writes
+#: against a schema without the field, never meets one it would reject. A connector joins in a later release. Taking one
+#: off stops its writes and its answers together (``writes_values`` is read by both sides), so a stored value that is no
+#: longer refreshed reads as unknown, never as a current one. Read only through ``writes_values``.
+SOURCE_ATTRIBUTE_WRITERS: frozenset[Connectors] = frozenset()
+
+
+def writes_values(connector: object) -> bool:
+    """Whether ``connector`` (a ``Connectors`` member or its value) writes its records' source attribute values, and
+    whether a query may read them as answered. A name that is no connector writes none."""
+    if not isinstance(connector, Connectors):
+        try:
+            connector = Connectors(getattr(connector, "value", connector))
+        except ValueError:
+            return False
+    return connector in SOURCE_ATTRIBUTE_WRITERS
 
 #: The connectors whose values reach ``sourceAttributes`` through the claim writer once ``attr_rev.ATTR_REV_WRITE`` is on: their
 #: upsert records only the source version, and the claim writer merges the values after it commits. Any other connector's upsert
@@ -615,8 +629,9 @@ CLAIM_WRITING_CONNECTORS = frozenset({
 
 
 def writes_claims(connector: object) -> bool:
-    """Whether ``connector``'s values go through the claim writer (both switches on and the connector listed)."""
-    return SOURCE_ATTRIBUTES_WRITE and attr_rev.ATTR_REV_WRITE and connector in CLAIM_WRITING_CONNECTORS
+    """Whether ``connector``'s values go through the claim writer (it writes values, the store-wide change marker is
+    on, and the connector is listed)."""
+    return writes_values(connector) and attr_rev.ATTR_REV_WRITE and connector in CLAIM_WRITING_CONNECTORS
 
 
 def parse_source_attributes(raw: object) -> dict[str, Any] | None:
@@ -1069,7 +1084,7 @@ class Record(StampedOnce):
         # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
         # A custom source writes them already: its records name a connector the previous release's schema refuses
         # anyway, so the field adds no new way for a rolled-back release to fail on them.
-        if (SOURCE_ATTRIBUTES_WRITE or self.connector_name == Connectors.CUSTOM_SOURCE) and self.source_attributes is not None:
+        if (writes_values(self.connector_name) or self.connector_name == Connectors.CUSTOM_SOURCE) and self.source_attributes is not None:
             if writes_claims(self.connector_name):
                 # The claim writer owns the map: it merges the values after this upsert commits, so a write here would
                 # replace the keys of every other chunk. The upsert records the version its fields were read at.
