@@ -353,6 +353,12 @@ export interface RunInputSnapshot {
     text?: string;
   }>;
   /**
+   * Whether the turn's text, typed after a card, answers it, as admission decided it (`openCardReply` on the stored
+   * message; a regenerate keeps the one its question was stored with). Absent: not decided (no card, or a reply by
+   * ids). Set only while a live worker reads it (`open_card_reply`); a worker without it decides from `createdAt`.
+   */
+  openCardReply?: boolean;
+  /**
    * A job's task in its parts, as its parent's worker composed it (BGUI-10): what its brief shows a person. Set only
    * by a child's admission; the worker that runs the job reads `query`, and is never sent this (`workerInput`).
    */

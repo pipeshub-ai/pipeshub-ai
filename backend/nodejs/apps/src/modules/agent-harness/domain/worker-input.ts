@@ -16,6 +16,13 @@ export const KEYWORD_SEARCH_BUDGET_FEATURE: WorkerFeature =
 export const CARD_ANSWERS_FEATURE: WorkerFeature = 'card_answers';
 
 /**
+ * Whether text typed after a card answers it, as admission decided (`openCardReply`): a regenerate keeps the decision
+ * its question was stored with. A worker that reads it uses it; one that does not decides again from the run's own
+ * admission time, so a reply asked again after its card expired reads as a request of its own.
+ */
+export const OPEN_CARD_REPLY_FEATURE: WorkerFeature = 'open_card_reply';
+
+/**
  * Run-input fields an older worker's input model refuses (it forbids unknown fields), each with the guarded feature
  * a worker that reads it advertises. Admission keeps a field only while a live worker serves its feature; a run the
  * sweeper relaxed off the feature (DUR2) is claimed without the field and runs as before it existed.
@@ -26,6 +33,7 @@ export const GUARDED_INPUT_FIELDS: Readonly<
   locale: OUTPUT_LOCALE_FEATURE,
   keywordSearchBudget: KEYWORD_SEARCH_BUDGET_FEATURE,
   cardAnswers: CARD_ANSWERS_FEATURE,
+  openCardReply: OPEN_CARD_REPLY_FEATURE,
 };
 
 const guardedEntries = (): Array<[keyof RunInputSnapshot, WorkerFeature]> =>

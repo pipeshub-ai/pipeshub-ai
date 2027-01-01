@@ -123,6 +123,11 @@ export interface AdmitRunCommand {
    */
   withheldCardAnswers?: RunInputSnapshot['cardAnswers'];
   /**
+   * A live worker reads the open-card decision (`open_card_reply`): the store puts the one it makes, or the one a
+   * regenerated question was stored with, in the run's input (`openCardReply`). Absent: the input carries none.
+   */
+  openCardReplyRead?: boolean;
+  /**
    * Only join the session's active run (T2): with none, RUN_NOT_ACTIVE and
    * nothing written, so a client that meant to steer never starts a run.
    */

@@ -9,7 +9,7 @@ import { journalContentFailure } from './sealed-journal-store';
  * besides the query (GAPS-1), the history admission read when it is kept
  * in the run document rather than by reference (GAPS2-1), and a job's task in
  * its parts (BGUI-10), and a card reply's answers, whose typed text is the
- * person's own.
+ * person's own, with the decision whether typed text answers a card.
  * Each later one is its own part so a row sealed before it is never re-opened
  * to add it.
  */
@@ -17,7 +17,7 @@ const FIELD_PARTS = {
   details: ['attachments', 'filters', 'appliedFilters', 'caller'],
   history: ['previousConversations'],
   task: ['task'],
-  answers: ['cardAnswers'],
+  answers: ['cardAnswers', 'openCardReply'],
 } as const;
 type FieldPart = keyof typeof FIELD_PARTS;
 type Part = 'query' | FieldPart;

@@ -77,6 +77,7 @@ import {
 import { describeMemoryAdmissionContract } from './support/memory-admission-contract';
 import { describeRegenerateActionContract } from './support/regenerate-action-contract';
 import { describeRegenerateAddedMessages, describeRegenerateInSharedChat } from './support/regenerate-added-messages-contract';
+import { describeCardReplyDecision } from './support/card-reply-decision-contract';
 import { describeRegeneratedHistoryContract } from './support/regenerated-history-contract';
 import { PgMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/pg';
 
@@ -321,6 +322,10 @@ for (const bin of pgBins()) {
       );
 
       describeRegenerateAddedMessages('postgres', (clock, options) =>
+        pgBackend(clock, options),
+      );
+
+      describeCardReplyDecision('postgres', (clock, options) =>
         pgBackend(clock, options),
       );
 

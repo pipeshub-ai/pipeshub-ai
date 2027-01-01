@@ -147,6 +147,8 @@ export interface PolicyContext {
   keywordSearchBudget?: boolean;
   /** A live worker reads the input's `cardAnswers` (`card_answers`); otherwise the run is admitted without them and reads the reply's text. */
   cardAnswers?: boolean;
+  /** A live worker reads the input's `openCardReply` (`open_card_reply`); otherwise the run is admitted without it. */
+  openCardReply?: boolean;
   /**
    * G-41: the org's group access section as this admission read it (null: none), so its engine and model checks
    * read it once; undefined until the harness access step ran, or where no group access is composed.

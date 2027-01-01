@@ -19,6 +19,7 @@ import {
   runHistoryTurns,
   storedHistoryTurns,
   withCheckedCardAnswers,
+  withOpenCardReply,
 } from './history-turns';
 import {
   DURABLE_TRANSACTION_OPTIONS,
@@ -599,8 +600,9 @@ export class MongoRunAdmissionStore
           input = { ...input, query: replyText };
           turn = { ...turn, query: replyText };
         }
-        // Text typed after a card is the card's answer or a request of its own as of now, the run's admission: kept with
-        // the message, so every later read agrees with the run (which decides it as of the same time).
+        // Text typed after a card is the card's answer or a request of its own as of now, the run's admission (a
+        // regenerate keeps its question's stored decision): kept with the message, and in the input of a run whose worker
+        // reads it, so every later read agrees with the run. A worker that does not read it decides again from `createdAt`.
         const open = admittedOpenCardReply(
           previousConversations,
           input.query,
@@ -609,6 +611,10 @@ export class MongoRunAdmissionStore
           storedTurns,
         );
         if (open !== undefined) turn = { ...turn, openCardReply: open };
+        input = withOpenCardReply(
+          input,
+          command.openCardReplyRead === true ? open : undefined,
+        );
 
         // The host chose the earlier turns this run's model is given: exactly those, as it shaped them, in a new
         // conversation too. An existing session's history is still read above, so its journal imports what it holds.

@@ -94,3 +94,12 @@ export const admittedOpenCardReply = (
   if (askedAgain === undefined) return fresh;
   return askedAgain.openCardReply ?? true;
 };
+
+/** `input` carrying `open` as its `openCardReply`, or none when `open` is undefined: never a value the client sent. */
+export const withOpenCardReply = <I extends { openCardReply?: boolean }>(
+  input: I,
+  open: boolean | undefined,
+): I => {
+  const { openCardReply: _sent, ...rest } = input;
+  return (open === undefined ? rest : { ...rest, openCardReply: open }) as I;
+};
