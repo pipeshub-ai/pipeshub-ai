@@ -145,6 +145,28 @@ describe('the pin of a page', () => {
     expect(shownIds()).toEqual(['f1', 'id-3']);
   });
 
+  it('when the list that is asked for again fails, the next try is the person\'s', async () => {
+    const chart: PinnedItem = { ...pin(2), id: 'f1', title: 'Chart' };
+    show(<PinButton item={chart} />);
+    let through: (value: unknown) => void = () => undefined;
+    api.put.mockReturnValue(new Promise((resolve) => { through = resolve; }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin Chart' }));
+    await act(async () => usePinsStore.getState().load());
+    const asked = api.get.mock.calls.length;
+    // Six failures, then an answer, so that a store that asks without an end still ends here.
+    for (let i = 0; i < 6; i += 1) api.get.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => through({ data: chart }));
+    await settle();
+    expect(api.get.mock.calls.length).toBe(asked + 1);
+    expect(usePinsStore.getState().failed).toBe(true);
+    expect(shownIds()).toEqual(['f1']);
+    api.get.mockReset();
+    answers({ items: [chart, pin(3)], incomplete: false });
+    await act(async () => usePinsStore.getState().load());
+    expect(usePinsStore.getState().failed).toBe(false);
+    expect(shownIds()).toEqual(['f1', 'id-3']);
+  });
+
   it('two changes of one item reach the server one after the other, and the last one holds', async () => {
     const chart: PinnedItem = { ...pin(2), id: 'f1', title: 'Chart' };
     show(<PinButton item={chart} />);
