@@ -461,7 +461,7 @@ export class TelemetryService implements ITelemetryService {
       if (axios.isAxiosError(error) && error.response?.status === 413) {
         logger.warn(
           'Collector rejected metrics payload as too large; resetting metric registry',
-          { serverUrl: this.metricsServerUrl },
+          { outcome: 'failure', serverUrl: this.metricsServerUrl },
         );
         metricsBackend.reset();
         return false;
@@ -566,11 +566,14 @@ export class TelemetryService implements ITelemetryService {
     if (axios.isAxiosError(error)) {
       if (error.response) {
         logger.warn('Server responded with error:', {
+          outcome: 'failure',
           status: error.response.status,
-          serverUrl: this.metricsServerUrl,
+          // The URL this request went to: metrics and events have different ones.
+          serverUrl: error.config?.url ?? this.metricsServerUrl,
         });
       } else {
         logger.warn('No response received:', {
+          outcome: 'failure',
           url: error.config?.url ?? this.metricsServerUrl,
           error: error.message,
         });
@@ -578,6 +581,7 @@ export class TelemetryService implements ITelemetryService {
       return;
     }
     logger.warn('Request setup error:', {
+      outcome: 'failure',
       message: error instanceof Error ? error.message : String(error),
       stack: error instanceof Error ? error.stack : undefined,
     });
