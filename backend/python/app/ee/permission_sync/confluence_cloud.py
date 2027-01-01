@@ -543,8 +543,15 @@ class ConfluenceCloudPermissionsMixin:
                     result = await self._sync_content(
                         space.short_name, record_type, defer_checkpoint=True, within_ids=chunk,
                     )
-                    # One the search did not return (its index behind) is checked again next sync.
-                    failed.update(chunk if not result.complete else set(chunk) - set(result.seen))
+                    if not result.complete:
+                        failed.update(chunk)
+                        continue
+                    # The sync applies the content filters, so a stored page they now leave out is not returned: its
+                    # access is read again by id all the same, or a removed reader keeps it. One that read cannot find
+                    # either (its index behind) is checked again next sync.
+                    unreturned = sorted(set(chunk) - set(result.seen))
+                    if unreturned:
+                        failed.update(await self._refresh_access_by_ids(space.short_name, record_type, unreturned, by_id))
                 if changed:
                     self.logger.debug(
                         f"Synced {len(changed)} {record_type.value} items in space {space.short_name} again: "

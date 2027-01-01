@@ -3459,6 +3459,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             # allowed, so a full sync keeps them rather than unlinking them, and reads their access again: no
             # other step does.
             archived = [r for r in stored if existing.get(r.external_record_id) == "archived"]
+            if archived and self.data_entities_processor.full_sync_running(self.connector_id):
+                archived = await self._archived_the_filters_admit(space.short_name, record_type, archived)
             if archived:
                 self.data_entities_processor.note_kept_records(self.connector_id, [r.id for r in archived])
                 if self.data_entities_processor.full_sync_running(self.connector_id):
@@ -3844,10 +3846,29 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             return excluded, set(ids) - anywhere
         return excluded, set(ids) - excluded
 
+    async def _archived_the_filters_admit(
+        self, space_key: str, record_type: RecordType, archived: list[Record],
+    ) -> list[Record]:
+        """The stored archived pages the sync filters still admit, which a full sync keeps; the rest it unlinks, as it
+        does a current page the filters leave out. The content search is asked by id with the archived status, which it
+        otherwise leaves out. Every one is kept when no filter is set or the search fails: an outage is not "left out"."""
+        filters = self._content_filter_kwargs(record_type)
+        if not filters:
+            return archived
+        found = await self._search_ids_in_space(
+            space_key, record_type, sorted(r.external_record_id for r in archived), filters,
+            content_statuses=["current", "archived"],
+        )
+        if found is None:
+            return archived
+        return [r for r in archived if r.external_record_id in found]
+
     async def _search_ids_in_space(
-        self, space_key: str, record_type: RecordType, ids: list[str], filters: dict[str, Any]
+        self, space_key: str, record_type: RecordType, ids: list[str], filters: dict[str, Any],
+        *, content_statuses: list[str] | None = None,
     ) -> set[str] | None:
-        """Which of ``ids`` a search of the space finds under ``filters``; None if a search failed."""
+        """Which of ``ids`` a search of the space finds under ``filters`` (current content only unless
+        ``content_statuses`` names others); None if a search failed."""
         datasource = await self._get_fresh_datasource()
         search = datasource.get_pages_v1 if record_type == RecordType.CONFLUENCE_PAGE else datasource.get_blogposts_v1
         found: set[str] = set()
@@ -3861,6 +3882,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     response = await search(
                         space_key=space_key, within_ids=chunk, start=offset, cursor=cursor,
                         limit=ID_SEARCH_CHUNK, **filters,
+                        **({"content_statuses": content_statuses} if content_statuses else {}),
                     )
                     data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
                 except Exception as e:
