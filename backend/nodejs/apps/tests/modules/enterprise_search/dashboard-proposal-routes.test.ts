@@ -155,7 +155,7 @@ describe('a dashboard suggested in a shared chat, by every conversation route', 
       chats: store.sessions.filter((s) => !chats.has(s)).map((s) => s.toObject()),
       notices: store.notifications, changes: store.changeRows,
       // Rendered whole: JSON leaves out what an error says.
-      log: logged.map((line) => inspect(line, { depth: null, maxArrayLength: null, maxStringLength: null })),
+      log: recordsOf(logged, requestId).map((line) => inspect(line, { depth: null, maxArrayLength: null, maxStringLength: null })),
       errorLines: recordsOf(logged, requestId).filter(({ message }) => message === 'http.request.error').length,
     }
   }
