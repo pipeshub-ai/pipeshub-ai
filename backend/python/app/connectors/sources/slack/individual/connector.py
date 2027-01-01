@@ -129,7 +129,10 @@ from app.connectors.sources.slack.common.token_renewal import (
     SlackTokenRenewal,
     source_outage,
 )
-from app.connectors.sources.slack.common.writers import message_app_fields
+from app.connectors.sources.slack.common.writers import (
+    message_app_fields,
+    set_message_app_fields,
+)
 from app.models.blocks import (
     Block,
     BlockGroup,
@@ -3538,6 +3541,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         burst_rec.block_containers = bc
         # Rebuilt from every message, as the links are: saving drops the ones left out.
         burst_rec.related_external_records = self._related_for_messages(burst_msgs)
+        set_message_app_fields(burst_rec, burst_msgs)
         burst_rec.version      += 1
         # Synthetic revision forces _handle_updated_record to DB-upsert
         burst_rec.external_revision_id = str(get_epoch_timestamp_in_ms())

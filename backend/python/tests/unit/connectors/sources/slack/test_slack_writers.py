@@ -82,6 +82,9 @@ def test_every_message_record_both_connectors_build_says_who_posted_it() -> None
         text = (root / name / "connector.py").read_text(encoding="utf-8")
         built = len(re.findall(r"\bMessageRecord\(", text))
         assert built and len(re.findall(r"\*\*message_app_fields\(", text)) == built, name
+        # A loaded record saved again from the messages read now (an edit in a burst) takes who posted from that read.
+        rebuilt = len(re.findall(r"\w+\.related_external_records = self\._related_for_messages\(", text))
+        assert rebuilt and len(re.findall(r"\bset_message_app_fields\(", text)) == rebuilt, name
         # The bot-message filter and the writer fields cannot disagree: there is no second definition.
         assert "_is_bot_message" not in text and 'md.get("bot_id")' not in text, name
 

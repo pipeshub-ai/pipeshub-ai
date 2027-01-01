@@ -80,3 +80,11 @@ def test_a_count_that_stopped_early_still_says_app_messages_are_not_indexed(stop
     assert policy.APP_MESSAGES_NOT_INDEXED in _total_note(result, "exact")
     assert policy.APP_MESSAGES_NOT_INDEXED in _total_note(
         result.model_copy(update={"not_exact": [*NOTE, policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND]}), "exact")
+
+
+def test_a_count_that_stopped_before_any_match_still_says_app_messages_are_not_indexed() -> None:
+    from app.agents.actions.knowledge_graph.ops.record_query import render
+    from app.modules.retrieval.record_query.model import RecordQueryResult
+    query = RecordQuery.model_validate({"group_by": {"field": "writer_kind"}})
+    result = RecordQueryResult(total=0, approximate=True, stopped="incomplete", stopped_before_any=True, not_exact=list(NOTE))
+    assert policy.APP_MESSAGES_NOT_INDEXED in render(query, result)

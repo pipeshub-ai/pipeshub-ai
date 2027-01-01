@@ -3841,6 +3841,35 @@ class TestHandleEditedAndNewThread:
             assert await c._handle_edited_message(md, "C1", "2.0") == 1
 
     @pytest.mark.asyncio
+    async def test_a_burst_saved_again_after_an_edit_says_who_posted_the_messages_read_now(self) -> None:
+        """The burst is loaded, its messages read again and the record saved: who posted comes from that read, not
+        from what the record was loaded with."""
+        from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes
+        from app.connectors.sources.slack.team.connector import SlackConnector
+        from app.models.entities import MessageRecord, RecordType
+
+        c = _connector_pipeline_ready()
+        burst_rec = MessageRecord(
+            org_id="org-test", record_name="b", record_type=RecordType.MESSAGE, external_record_id="burst_C1_abc",
+            external_record_group_id="C1", record_group_id="rg", version=1, origin=OriginTypes.CONNECTOR,
+            connector_name=Connectors.SLACK_WORKSPACE, connector_id=c.connector_id, mime_type=MimeTypes.BLOCKS.value,
+            content="old burst", start_ts="1.0", end_ts="3.0", writer_kind="HUMAN", app_ids=[], app_names=[],
+        )
+        burst_rec.id = "bid"
+        ds = MagicMock()
+        ds.conversations_history = AsyncMock(return_value=MagicMock(success=True, data={"messages": [
+            {"ts": "1.0", "user": "U1", "text": "a"},
+            {"ts": "2.0", "bot_id": "B1", "bot_profile": {"app_id": "A1", "name": "Deploy Bot"}, "text": "b"},
+        ]}))
+        with (
+            patch.object(SlackConnector, "_find_burst_record_by_message_ts", new_callable=AsyncMock, return_value=burst_rec),
+            patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds),
+        ):
+            assert await c._handle_edited_message({"ts": "2.0", "bot_id": "B1", "text": "b2", "edited": {}}, "C1", "2.0") == 1
+        saved = c.data_entities_processor.on_record_content_update.await_args.args[0].to_arango_record()
+        assert (saved["writerKind"], saved["appIds"], saved["appNames"]) == ("MIXED", ["A1"], ["Deploy Bot"])
+
+    @pytest.mark.asyncio
     async def test_handle_new_thread_full_vs_incremental(self):
         from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes
         from app.connectors.sources.slack.team.connector import SlackConnector

@@ -78,3 +78,10 @@ def message_app_fields(messages: Iterable[dict[str, Any]]) -> dict[str, Any]:
 
 
 __all__ = ["APP", "HUMAN", "MIXED", "SLACKBOT_USER_ID", "app_key", "app_name", "app_posted", "message_app_fields"]
+
+
+def set_message_app_fields(record: Any, messages: Iterable[dict[str, Any]]) -> None:  # noqa: ANN401 - a MessageRecord
+    """Set who posted on a loaded ``MessageRecord`` that is saved again from ``messages`` read now: without this, the
+    fields it was loaded with are written back, though the messages read may no longer say the same."""
+    for name, value in message_app_fields(messages).items():
+        setattr(record, name, value)

@@ -1316,8 +1316,13 @@ def _at_least(result: RecordQueryResult) -> bool:
     return result.approximate and not _unbounded(result)
 
 
+def _standing(result: RecordQueryResult) -> str:
+    """The qualifiers a count that stopped early still says (``SHOWN_WHEN_STOPPED``)."""
+    return "".join(f" ({line})" for line in result.not_exact if line in SHOWN_WHEN_STOPPED)
+
+
 def _total_note(result: RecordQueryResult, exact: str) -> str:
-    standing = "".join(f" ({line})" for line in result.not_exact if line in SHOWN_WHEN_STOPPED)
+    standing = _standing(result)
     if result.approximate and (unbounded := _unbounded(result)):
         return f" ({'; '.join(unbounded)}; {_STOPPED_NO_BOUND[result.stopped or 'limit']}; {_NARROWER})" + standing
     if result.approximate:
@@ -1383,7 +1388,7 @@ def render(
     total = f"at least {result.total}" if _at_least(result) else str(result.total)
     exact = number_label(NumberClass.INCLUDES_EXTRACTED_VALUES if result.includes_extracted else NumberClass.EXACT)
     if result.stopped_before_any:
-        lines = [STOPPED_BEFORE_ANY_MSG]
+        lines = [STOPPED_BEFORE_ANY_MSG + _standing(result)]
     else:
         lines = [NO_MATCHES_MSG] if not result.total and not result.approximate and not result.not_exact else []
         lines += [f"Total: {total} matching records you can open" + _total_note(result, exact)]

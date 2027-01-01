@@ -140,6 +140,7 @@ from app.connectors.sources.slack.common.writers import (
     SLACKBOT_USER_ID,
     app_posted,
     message_app_fields,
+    set_message_app_fields,
 )
 from app.ee.permission_sync.slack_team import SlackWorkspacePermissionsMixin
 from app.exceptions.non_retryable import NonRetryableError
@@ -4207,6 +4208,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         burst_rec.block_containers = bc
         # Rebuilt from every message, as the links are: saving drops the ones left out.
         burst_rec.related_external_records = self._related_for_messages(burst_msgs)
+        set_message_app_fields(burst_rec, burst_msgs)
         burst_rec.version      += 1
         # Synthetic revision forces _handle_updated_record to DB-upsert
         burst_rec.external_revision_id = str(get_epoch_timestamp_in_ms())
