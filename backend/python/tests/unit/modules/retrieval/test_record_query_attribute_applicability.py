@@ -123,9 +123,10 @@ def test_the_contexts_only_narrow_inside_the_floor() -> None:
     wide = _def(ApplicabilityContext(connector=APP), ApplicabilityContext())
     rows = [*WORLD, _row("file", group=GROUP_A, record_type="FILE"),
             _row("zd", group=GROUP_A, connector_id="zd-app", connector_name="ZENDESK")]
-    assert _ask([{"field": KEY, "missing": True}], rows, wide) == ({"a-empty", "b-empty"}, {}, {KEY: 1})
+    # The file and the Zendesk ticket are both left out.
+    assert _ask([{"field": KEY, "missing": True}], rows, wide) == ({"a-empty", "b-empty"}, {}, {KEY: 2})
     (zd,) = [r for r in _resolved(rows, wide) if r["_key"] == "zd"]
-    assert not attr.applies(zd, KEY) and not attr.not_applicable(zd, KEY)
+    assert not attr.applies(zd, KEY) and attr.not_applicable(zd, KEY)
 
 
 def test_a_key_not_answering_is_unknown_inside_the_floor_never_applying_everywhere() -> None:
@@ -183,3 +184,45 @@ def test_a_hidden_twin_of_a_record_left_out_is_never_counted(readable: bool) -> 
     a group the asker cannot open): only the readable one is counted as not applicable."""
     admitted = WORLD if readable else [r for r in WORLD if r["_key"] != "b-empty"]
     assert _ask([{"field": KEY, "missing": True}], admitted, ONLY_A) == ({"a-empty"}, {}, {KEY: 1} if readable else {})
+
+
+# -- an unscoped question over two connectors
+
+
+def _jira_and_linear() -> list[dict[str, Any]]:
+    """Two Jira tickets (one with the key, one without) and two Linear tickets, which can never hold a Jira key."""
+    return [_row("j-set", group=GROUP_A, value="Web"), _row("j-empty", group=GROUP_A),
+            *(_row(f"lin-{i}", group="lin-team", connector_id="lin-app", connector_name="LINEAR") for i in (1, 2))]
+
+
+def test_a_top_level_key_condition_reads_only_the_keys_connector() -> None:
+    """A condition on the key that must hold, ``missing`` included, scans the key's connector alone; a negated one or a
+    grouping reads every connector, so the evaluator has to leave the others' records out itself."""
+    binding = attr.AttributeBinding({KEY: _def()}, frozenset({KEY}))
+    for where in ([{"field": KEY, "missing": True}], [{"field": KEY, "missing": False}], [{"field": KEY, "in": ["Web"]}]):
+        assert engine._attribute_connectors(RecordQuery.model_validate({"where": where}), binding) == {APP}
+    for raw in ({"where": [{"not": {"field": KEY, "in": ["Web"]}}]}, {"where": [{"not": {"field": KEY, "missing": True}}]},
+                {"group_by": {"field": KEY}}):
+        assert engine._attribute_connectors(RecordQuery.model_validate(raw), binding) is None
+
+
+@pytest.mark.parametrize("where", [[{"not": {"field": KEY, "in": ["Web"]}}], [{"not": {"field": KEY, "missing": True}}],
+                                   [{"not": {"field": KEY, "missing": False}}], [{"field": KEY, "missing": True}]])
+def test_another_connectors_record_is_in_neither_a_key_condition_nor_its_negation(where: list[dict[str, Any]]) -> None:
+    matched, unknown, left_out = _ask(where, _jira_and_linear(), _def())
+    assert not {"lin-1", "lin-2"} & matched
+    assert unknown == {} and left_out == {KEY: 2}
+
+
+def test_another_connectors_record_is_counted_as_not_applicable_never_as_lacking_the_key() -> None:
+    found = tally(RecordQuery.model_validate({"where": [{"field": KEY, "in": ["Web"]}]}),
+                  _resolved(_jira_and_linear(), _def()))
+    assert {r["_key"] for r in found.matched} == {"j-set"}
+    assert dict(found.lacking) == {KEY: 1} and dict(found.never_carried) == {KEY: 2}
+
+
+def test_grouped_by_a_key_another_connectors_record_does_not_apply() -> None:
+    query = RecordQuery.model_validate({"group_by": {"field": KEY}})
+    by_why = {why: sorted(r["_key"] for r in rows)
+              for why, rows in without_group(query, _resolved(_jira_and_linear(), _def())).items()}
+    assert by_why == {NO_VALUE: ["j-empty"], NOT_KEPT: ["lin-1", "lin-2"]}

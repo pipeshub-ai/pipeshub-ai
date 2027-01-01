@@ -1061,7 +1061,11 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   key and the row alone: nothing
   is stored, and no store prunes on it (a `missing: true` pushes nothing, and
   a value condition's prune drops only records without the key, which are
-  misses here too). A value from extraction answers only for keys that take one, and
+  misses here too). A record of another connector is left out the same way:
+  a condition on the key that must hold scans the key's connector alone
+  (`engine._attribute_connectors`, `missing` included), and a negated,
+  `any_of` or grouping use, which reads every connector, leaves the other
+  connectors' records out of the key, counted as not applicable. A value from extraction answers only for keys that take one, and
   the total is then labelled `includes_extracted_values`. Claim maps never
   leave the engine: a row carries only the bound keys' values.
 - **Relative dates.** A date bound may be `now` or `today` with an offset:

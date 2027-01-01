@@ -88,8 +88,8 @@ EXTRACTED = "attributesExtracted"
 #: Keys the record's own stored claims name with a value (the source's map, or an extraction's): the only evidence that a
 #: readable record holds the key. Unknown is not: a key not yet ``indexed`` is unknown on every record of its connector.
 NAMED = "attributesNamed"
-#: Keys the record's own connector has that do not apply to the record: a type the connector writes no values on, a
-#: scope the key names that the record is outside, or a stored applicability context that rules it out. Left out of
+#: Bound keys that do not apply to the record: another connector's key, a type the key's connector writes no values on,
+#: a scope the key names that the record is outside, or a stored applicability context that rules it out. Left out of
 #: every condition on the key, with or without a negation, and counted as not applicable.
 NOT_APPLICABLE = "attributesNotApplicable"
 #: Date keys whose value is a calendar date (the source wrote a bare ``YYYY-MM-DD``), not a time.
@@ -353,9 +353,7 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
     named: list[str] = []
     outside: list[str] = []
     for key, d in binding.definitions.items():
-        if not _of_connector(d, row):
-            continue
-        if not _in_scope(d, row):
+        if not _of_connector(d, row) or not _in_scope(d, row):
             outside.append(key)
             continue
         claims = parse_extracted_claims(found_extracted, key)
@@ -416,7 +414,7 @@ def applies(row: Mapping[str, Any], key: str) -> bool:
 
 
 def not_applicable(row: Mapping[str, Any], key: str) -> bool:
-    """A record of the key's own connector that the key does not apply to (``NOT_APPLICABLE``)."""
+    """A record the key does not apply to (``NOT_APPLICABLE``): never a value, never missing, never unknown."""
     return key in (row.get(NOT_APPLICABLE) or ())
 
 

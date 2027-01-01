@@ -235,7 +235,9 @@ def _without_apps(query: RecordQuery, context: EntityAccessContext) -> tuple[Rec
 
 def _attribute_connectors(query: RecordQuery, binding: attr.AttributeBinding | None) -> set[str] | None:
     """The connectors a top-level attribute condition that must hold leaves: only records of the key's connector can
-    hold its value. None when no such condition narrows (none, ``missing``, or a key every source carries)."""
+    hold its value or lack it, so a ``missing`` condition narrows too. None when no such condition narrows (none, or a
+    key every source carries). A negated, ``any_of`` or grouping use reads every connector; the evaluator leaves the
+    other connectors' records out of the key (``attr.NOT_APPLICABLE``)."""
     if binding is None:
         return None
     out: set[str] | None = None
