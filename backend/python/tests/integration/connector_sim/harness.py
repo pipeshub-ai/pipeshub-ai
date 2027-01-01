@@ -62,6 +62,64 @@ def sim_url(name: str) -> str:
     return os.environ.get(f"{name.upper()}_SIM_URL", "").rstrip("/") and SIM
 
 
+def point_google_at(monkeypatch: pytest.MonkeyPatch, base: str) -> None:
+    """Google clients reach the simulator. ``build`` takes its host from Google's bundled API description, so it is
+    rebuilt here with that host swapped for the simulator's; the service account key is not read, and every call
+    names the person it acts as in the bearer (``sim:<address>``), which is how the simulator knows them."""
+    import httplib2
+    from google.oauth2 import service_account
+    from googleapiclient.discovery import build as real_build
+
+    import app.sources.client.google.google as google_client
+
+    def with_bearer(request: Callable[..., Any], subject: str) -> Callable[..., Any]:
+        def send(uri: str, method: str = "GET", body: Any = None, headers: Any = None, *a: Any, **kw: Any) -> Any:  # noqa: ANN401
+            return request(uri, method, body, {**(headers or {}), "authorization": f"Bearer sim:{subject}"}, *a, **kw)
+        return send
+
+    class SubjectHttp:
+        """Shaped like google-auth's AuthorizedHttp (an inner ``http``), so the product's transport swap keeps it."""
+
+        def __init__(self, subject: str) -> None:
+            self.http, self.subject = httplib2.Http(timeout=60), subject
+
+        def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+            return getattr(self.http, name)
+
+        def request(self, uri: str, method: str = "GET", body: Any = None, headers: Any = None, **kw: Any) -> Any:  # noqa: ANN401
+            return with_bearer(self.http.request, self.subject)(uri, method, body, headers, **kw)
+
+    class Subject:
+        def __init__(self, subject: str | None) -> None:
+            self.subject = subject
+
+    def credentials(cls: Any, info: Any, scopes: Any = None, subject: str | None = None, **kw: Any) -> Subject:  # noqa: ANN401
+        return Subject(subject)
+
+    def build(service: str, version: str, credentials: Any = None, **kw: Any) -> Any:  # noqa: ANN401
+        from google.api_core.client_options import ClientOptions
+
+        kw.pop("client_options", None)
+        kw.pop("cache_discovery", None)
+        endpoint = base.rstrip("/") + "/" + ("drive/v3/" if service == "drive" else "")
+        return real_build(service, version, http=SubjectHttp(credentials.subject), cache_discovery=False,
+                          static_discovery=True, client_options=ClientOptions(api_endpoint=endpoint), **kw)
+
+    real_install = google_client.install_send_safe_http
+
+    def install(client: Any, *, timeout: float) -> Any:  # noqa: ANN401
+        subject = getattr(getattr(client, "_http", None), "subject", None)
+        out = real_install(client, timeout=timeout)
+        http = getattr(out, "_http", None)
+        if subject is not None and http is not None and not isinstance(http, SubjectHttp):
+            http.request = with_bearer(http.request, subject)
+        return out
+
+    monkeypatch.setattr(service_account.Credentials, "from_service_account_info", classmethod(credentials))
+    monkeypatch.setattr(google_client, "build", build)
+    monkeypatch.setattr(google_client, "install_send_safe_http", install)
+
+
 class Router:
     """Sends a connector's vendor hosts to the simulator, keeping the Host header, over every HTTP stack the
     connectors use (httpx, aiohttp, requests); refuses any other host that is not local, so a run never reaches a

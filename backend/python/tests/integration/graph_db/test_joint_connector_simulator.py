@@ -38,6 +38,7 @@ from tests.integration.connector_sim.harness import (
     Router,
     exact,
     phrase_count,
+    point_google_at,
     sim_url,
 )
 from tests.integration.real_graph import (
@@ -58,7 +59,7 @@ LABEL = "joint-sim-flag"
 # The simulator each case needs, by the word after ``test_`` in its name.
 SERVED = {"jira": "jira", "linear": "linear", "github": "github", "confluence": "confluence", "notion": "notion",
           "zendesk": "zendesk", "slack": "slack", "box": "box",
-          "dropbox": "dropbox"}
+          "dropbox": "dropbox", "drive": "google"}
 
 
 class Sim:
@@ -712,3 +713,62 @@ async def test_dropbox_extension_and_size_filter_with_text(org: Org, monkeypatch
                          marked={ids[e] for e in marked_ext}, label="extension")
     await _ask_and_check(org, alice, apps, [{"field": "size_bytes", "from": 1000}], want={ids[e] for e in big},
                          marked=set(), label="size")
+
+
+# ---- Google Drive ----------------------------------------------------------------------------------------------
+
+GOOGLE_KEY = json.dumps({"type": "service_account", "client_email": "sync@joint-sim.iam.example", "private_key": "x"})
+
+
+async def test_drive_extension_filter_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.sources.google.drive.team.connector import (
+        GoogleDriveTeamConnector,
+    )
+
+    point_google_at(monkeypatch, SIM)
+    sim = Sim()
+    await sim.call("DELETE", "/_sim/faults")
+    people = [p for p in await sim.call("GET", "/_sim/google/users") if p["active"]]
+    admin = next(p["email"] for p in people if p["is_admin"])
+    owner = next(p["email"] for p in people if not p["is_admin"])
+    await org.setup([(p["email"], p["display_name"]) for p in people])
+
+    def as_owner(extra: dict[str, str] | None = None) -> dict[str, str]:
+        return {"Authorization": f"Bearer sim:{owner}", **(extra or {})}
+
+    # A folder of the owner's own, which the connector is scoped to, holding files of known extensions.
+    folder = await sim.call("POST", "/drive/v3/files", {"name": f"Joint {uuid.uuid4().hex[:6]}", "parents": ["root"],
+                                                        "mimeType": "application/vnd.google-apps.folder"},
+                            headers=as_owner())
+    phrase_text, plain_text = f"Seen near the dock: {PHRASE}.\n", "Nothing of note.\n"
+    seeded = [("joint-0.txt", phrase_text), ("joint-1.txt", phrase_text), ("joint-2.txt", plain_text),
+              ("notes.md", plain_text)]
+    made: dict[str, str] = {}
+    for name, text in seeded:
+        mime = "text/markdown" if name.endswith(".md") else "text/plain"
+        meta = json.dumps({"name": name, "parents": [folder["id"]], "mimeType": mime})
+        body = (f"--joint\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n"
+                f"--joint\r\nContent-Type: {mime}\r\n\r\n{text}\r\n--joint--\r\n").encode()
+        r = await sim.http.post("/upload/drive/v3/files?uploadType=multipart", content=body,
+                                headers=as_owner({"Content-Type": "multipart/related; boundary=joint"}))
+        assert r.status_code == 200, r.text[:300]
+        made[str(r.json()["id"])] = name
+    txt = {i for i, n in made.items() if n.endswith(".txt")}
+    md = {i for i, n in made.items() if n.endswith(".md")}
+    marked_ext = {i for i, (_, text) in zip(made, seeded, strict=True) if text == phrase_text}
+
+    connector = await org.add_connector(
+        GoogleDriveTeamConnector, Connectors.GOOGLE_DRIVE_WORKSPACE.value, "Google Workspace",
+        auth={"adminEmail": admin, "connectorScope": "team", "serviceAccountJson": GOOGLE_KEY},
+        sync={"folder_ids": {"operator": "in", "type": "list", "value": [folder["id"]]}})
+    await org.full_sync(connector)
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "FILE"
+            and d.get("isFile") is not False]
+    ids = _by_external(docs)
+    assert set(made) == set(ids), (sorted(made), sorted(ids))
+    await org.index(connector, kinds={"FILE"})
+    apps = [connector.connector_id]
+    await _ask_and_check(org, owner, apps, [{"field": "extension", "in": ["txt"]}], want={ids[e] for e in txt},
+                         marked={ids[e] for e in marked_ext}, label="txt")
+    await _ask_and_check(org, owner, apps, [{"field": "extension", "in": ["md"]}], want={ids[e] for e in md},
+                         marked=set(), label="md")
