@@ -1163,8 +1163,9 @@ async def test_a_record_whose_enumerated_copy_is_denied_is_admitted_by_its_reada
 
 
 def _plain_with_hits(seed: int) -> bool:
+    """An edition's narrowing is asked for only when the search carries a selection request, so the seed needs a group."""
     _, req = _world(seed)
-    return _has_hits(seed) and not req.publications and not req.delegated
+    return _has_hits(seed) and bool(req.group) and not req.publications and not req.delegated
 
 
 @pytest.mark.asyncio
