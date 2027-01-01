@@ -30,6 +30,7 @@ from app.agents.chat_modes.private_mode import side_call_allowed, side_call_labe
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
+from app.connectors.core.base.source_metadata import keep_shown_fields
 from app.models.entities import (
     USER_EMAIL_PLACEHOLDER,
     answered_link,
@@ -2536,14 +2537,21 @@ async def merge_pattern_match_results(
     matches = _best_match_by_vrid(raw_records)
     viewer_email = await _viewer_email_for(graph_by_vrid.values(), graph_provider, user_id, org_id, logger_instance)
 
+    # The run's journal keeps these copies. The reader is asked once for all, before any of them is handed over.
+    copies_of: dict[str, dict] = {}
+    for rec in accessible_records:
+        graph_rec = graph_by_vrid.get(rec["virtual_record_id"])
+        if graph_rec:
+            copies_of[rec["virtual_record_id"]] = {**graph_rec}
+    await keep_shown_fields(copies_of.values())
+
     results: list[dict] = []
     for rec in accessible_records:
         vrid = rec["virtual_record_id"]
-        graph_rec = graph_by_vrid.get(vrid)
+        graph_rec = copies_of.get(vrid)
         if not graph_rec:
             continue
-        graph_rec = {**graph_rec}
-        graph_rec.pop("sourceAttributes", None)  # the run's journal keeps this copy
+        graph_rec.pop("sourceAttributes", None)
         if graph_rec.get("webUrl"):
             graph_rec["webUrl"] = substitute_user_email(
                 graph_rec["webUrl"], viewer_email, graph_rec.get("connectorName")

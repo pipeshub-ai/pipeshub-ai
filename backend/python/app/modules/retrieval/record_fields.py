@@ -121,6 +121,13 @@ NO_SUBJECT = frozenset({"", "no subject", "(no subject)"})
 # The connectors whose records answer no mail field yet: each one is unknown for them, never a value and never "none".
 # A connector leaves this set in its own reviewed change.
 MAIL_FIELDS_NOT_ANSWERED = frozenset({Connectors.GOOGLE_MAIL.value, Connectors.GOOGLE_MAIL_WORKSPACE.value})
+# Values an older build of a connector stored for "the source has none", by field and connector (as stored on the
+# record). Read as not known, neither the value nor none: the stored value no longer says which it was, and a record
+# keeps it until its connector reads it again. Zendesk wrote UNKNOWN for a ticket without a priority; it now writes
+# none, so every UNKNOWN a Zendesk ticket holds is that older form.
+OLDER_NO_VALUE_FORMS: dict[str, dict[str, frozenset[str]]] = {
+    "priority": {Connectors.ZENDESK.value: frozenset({Priority.UNKNOWN.value})},
+}
 # The records whose labels, milestone and resolved date are read: tickets and pull requests. A pull request's status is
 # not among them: GitLab stores its own words there, so its state is ``state_category``.
 TICKET_OR_PULL_REQUEST_TYPES = TICKET_TYPES | PULL_REQUEST_TYPES
@@ -128,6 +135,9 @@ CHAT_TYPES = frozenset({"MESSAGE"})
 CHANNEL_TYPES = ("PUBLIC", "PRIVATE", "DM", "GROUP_DM")
 CHANNEL_SHARINGS = ("EXTERNAL", "ORG", "NONE")
 FLAG_VALUES = ("TRUE", "FALSE")
+WRITER_KINDS = ("HUMAN", "APP", "MIXED")
+# The posting apps' names, beside their keys in the row's message part: a posting_app condition matches either.
+POSTING_APP_NAMES_ROW_KEY = "appNames"
 
 def by_name(fields: tuple[RecordField, ...]) -> dict[str, RecordField]:
     """The registry, keyed by name. A taken name raises: a dict built from the tuple would keep the later field and
@@ -285,6 +295,14 @@ FIELDS: dict[str, RecordField] = by_name((
                 missing_is_unknown=True,
                 description="TRUE for a chat record any of whose messages was edited after it was posted; not known "
                             "for records saved before it was read"),
+    RecordField("writer_kind", FieldKind.VALUE, Store.MESSAGE, "writerKind", CHAT_TYPES, WRITER_KINDS,
+                missing_is_unknown=True,
+                description="who posted a chat record's messages: HUMAN (people only), APP (apps only) or MIXED (both); "
+                            "leave app noise out with in [HUMAN, MIXED]; not known for records saved before it was read"),
+    RecordField("posting_app", FieldKind.VALUE, Store.MESSAGE, "appIds", CHAT_TYPES, multi=True, missing_is_unknown=True,
+                description="an app that posted in a chat record, by the name it posts under or the group value a "
+                            "breakdown gives (app:<key>); a name matches records stored under that name, a group value "
+                            "follows that one app across a rename; none for records people alone wrote"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
@@ -374,8 +392,10 @@ RECORD_TYPE_ALIASES: dict[str, str] = {"ISSUE": "TICKET"}
 # A word many trackers use for a value of a field with fixed values, and the value the connectors store for it.
 VALUE_ALIASES: dict[str, dict[str, str]] = {"priority": {"URGENT": Priority.HIGHEST.value}}
 # The list fields of a ticket or pull request node, which the carried-fields table and the list prune answer for. A
-# mail's recipient lists are multi too, but its Mail node says itself whether they are stored (absent is unknown).
-LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values() if f.multi and f.store is not Store.MAIL)
+# mail's recipient lists and a chat record's posting apps are multi too, but their own node says whether they are
+# stored (absent is unknown).
+LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values()
+                                     if f.multi and f.store not in (Store.MAIL, Store.MESSAGE))
 
 # A role a question names, and the one edge type that holds it. The one list
 # of person roles, in the order find_records_by_person offers them: the record
@@ -507,6 +527,13 @@ def answers_mail_fields(connector_name: object) -> bool:
     return str(connector_name or "") not in MAIL_FIELDS_NOT_ANSWERED
 
 
+def older_no_value_form(name: str, connector_name: object, value: object) -> bool:
+    """Whether ``value``, stored for the field ``name`` by ``connector_name``, is a form an older build of that connector
+    wrote for no value (``OLDER_NO_VALUE_FORMS``)."""
+    forms = OLDER_NO_VALUE_FORMS.get(name, {}).get(str(connector_name or ""))
+    return bool(forms) and isinstance(value, str) and value in forms
+
+
 def mail_query_value(name: str, value: str) -> str | None:
     """A question's value of the mail field ``name`` in the form the field stores: an address or a domain in the one
     stored form (``app.utils.mail_address``), a thread key as given; None when ``value`` is not one."""
@@ -551,6 +578,7 @@ __all__ = [
     "MAIL_DOMAIN_FIELDS",
     "MAIL_EXACT_FIELDS",
     "MAIL_FIELDS_NOT_ANSWERED",
+    "OLDER_NO_VALUE_FORMS",
     "MAIL_LIST_CUT_AT",
     "MAIL_RECIPIENT_LISTS",
     "MAIL_RECIPIENT_PROPERTIES",
@@ -584,6 +612,7 @@ __all__ = [
     "field",
     "holds_one_person_in_role",
     "mail_query_value",
+    "older_no_value_form",
     "split_thread_key",
     "thread_key",
     "writers_may_lack_edges",

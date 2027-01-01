@@ -213,6 +213,15 @@ async def prepare_shown_fields(records: Iterable[object]) -> None:
                     record.edition_fields = None
 
 
+async def keep_shown_fields(copies: Iterable[dict[str, Any]]) -> None:
+    """Leaves ``copies`` of stored documents, which a run's journal keeps, only the source metadata a reader is shown."""
+    held = [copy_ for copy_ in copies if copy_.get(EDITION_FIELDS_KEY)]
+    await prepare_shown_fields(held)
+    for copy_ in held:
+        if EDITION_FIELDS_KEY in copy_:  # gone where the reader could not be readied
+            copy_[EDITION_FIELDS_KEY] = shown_edition_fields(clean_edition_fields(copy_[EDITION_FIELDS_KEY]), org_of(copy_))
+
+
 def held_metadata(existing: Record | None) -> EditionFields:
     """The edition fields the stored record holds (none for a new record)."""
     return clean_edition_fields(getattr(existing, "edition_fields", None))
@@ -244,6 +253,7 @@ __all__ = [
     "SourceMetadataReader",
     "apply_source_metadata",
     "held_metadata",
+    "keep_shown_fields",
     "metadata_changed",
     "prepare_shown_fields",
     "shown_edition_fields",
