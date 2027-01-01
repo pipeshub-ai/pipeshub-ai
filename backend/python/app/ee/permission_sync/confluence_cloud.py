@@ -711,6 +711,8 @@ class ConfluenceCloudPermissionsMixin:
             RecordType.CONFLUENCE_BLOGPOST: datasource.get_blogposts_v1,
             RecordType.FILE: datasource.get_folders_v1,
         }[record_type]
+        # Pages only: a blog post has no archived status. Without it a stored archived page is never re-checked.
+        statuses = {"content_statuses": ["current", "archived"]} if record_type == RecordType.CONFLUENCE_PAGE else {}
         found: dict[str, str | None] = {}
         token: str | None = None
         followed: set[str] = set()
@@ -719,7 +721,7 @@ class ConfluenceCloudPermissionsMixin:
             try:
                 response = await listing(
                     space_key=space_key, expand=RESTRICTION_EXPAND_PARAMS, start=offset, cursor=cursor,
-                    limit=RESTRICTION_LISTING_LIMIT,
+                    limit=RESTRICTION_LISTING_LIMIT, **statuses,
                 )
                 data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
             except AtlassianQuotaExhausted:
@@ -823,6 +825,9 @@ class ConfluenceCloudPermissionsMixin:
                         expand="version,space,history.lastUpdated,ancestors",
                         start=start_offset,
                         cursor=cursor_token,
+                        # The search holds current content only otherwise, so a stored archived page whose
+                        # restriction changed would keep its old readers until a full sync.
+                        content_statuses=["current", "archived"],
                     )
 
                     if not response or response.status != HttpStatusCode.SUCCESS.value:

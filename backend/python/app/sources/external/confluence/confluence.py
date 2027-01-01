@@ -9299,6 +9299,7 @@ class ConfluenceDataSource:
         headers: Optional[Dict[str, Any]] = None,
         start: Optional[int] = None,
         cursor: Optional[str] = None,
+        content_statuses: list[str] | None = None,
     ) -> HTTPResponse:
         """Search for content (pages/blogs) by their titles using CQL.
 
@@ -9315,6 +9316,8 @@ class ConfluenceDataSource:
             headers: Additional headers
             start: Offset of the page to read, from the previous page's ``_links.next``
             cursor: Cursor of the page to read, from the previous page's ``_links.next``
+            content_statuses: Statuses to search (cqlcontext ``contentStatuses``); the search holds current content
+                only otherwise
 
         Returns:
             HTTPResponse with matching content items
@@ -9354,6 +9357,8 @@ class ConfluenceDataSource:
             _query['start'] = start
         if cursor:
             _query['cursor'] = cursor
+        if content_statuses:
+            _query['cqlcontext'] = json.dumps({"contentStatuses": list(content_statuses)}, separators=(",", ":"))
 
         # v1 content search (Cloud + DC)
         url = f"{self._v1_rest_api_base()}/content/search"
