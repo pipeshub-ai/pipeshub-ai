@@ -411,7 +411,7 @@ _TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (Collec
                                                        "hasEdits": "hasEdits"})}
 _TYPED_COLLECTIONS = "(" + ", ".join(f"'{collection}'" for collection, _ in _TYPED.values()) + ")"
 _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "recordType": "recordType", "connectorName": "connectorName", "connectorId": "connectorId",
-           "recordGroupId": "recordGroupId", "externalParentId": "externalParentId", "webUrl": "webUrl", "createdAt": "sourceCreatedAtTimestamp", "updatedAt": "sourceLastModifiedTimestamp", "version": "version",
+           "recordGroupId": "recordGroupId", "externalParentId": "externalParentId", "externalGroupId": "externalGroupId", "webUrl": "webUrl", "createdAt": "sourceCreatedAtTimestamp", "updatedAt": "sourceLastModifiedTimestamp", "version": "version",
            "sourceAttributes": "sourceAttributes", "extractedAttributes": "extractedAttributes", "valuesAsOf": "valuesAsOf", "sourceVersion": "sourceVersion",
            "contentState": "contentState", "extractionStatus": "extractionStatus", "indexingStatus": "indexingStatus", "hasIndexedCopy": "hasIndexedCopy",
            "virtualRecordId": "virtualRecordId", "contentRev": "contentRev", "mimeType": "mimeType", "sizeInBytes": "sizeInBytes", COMMENTER_COUNT_FIELD: COMMENTER_COUNT_FIELD,

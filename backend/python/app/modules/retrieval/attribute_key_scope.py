@@ -10,7 +10,12 @@ key and the record query row alone:
   source (``<connector id>/<data source id>:<property id>``), and a row of another data source, or a page that is no row,
   cannot hold it. The row carries the parent as ``externalParentId``;
 - the record's type, named by the sObject the field id begins with: a Salesforce ``Case.Region__c`` is held only by a
-  case, never by a task or an opportunity.
+  case, never by a task or an opportunity;
+- the record's repository, named by the field id: a GitHub label key is one repository's labels
+  (``<connector id>/labels:<repository id>``), held only by an issue filed in that repository. The row carries the record's
+  group at the source as ``externalGroupId`` (``<repository id>-work-items`` for an issue).
+
+A connector whose field ids name no narrower scope is pinned in ``KEYS_CONNECTOR_WIDE`` with the reason.
 
 Inside that, a definition may narrow further with stored applicability contexts (``AttributeDefinition.applicability``,
 judged against ``applicability_subject``): they only ever narrow, never widen, what the tables here allow.
@@ -44,6 +49,25 @@ KEYS_SCOPED_BY_OBJECT: Mapping[str, Mapping[str, str]] = MappingProxyType({
         "Opportunity": RecordType.DEAL.value, "Case": RecordType.CASE.value, "Task": RecordType.TASK.value,
     }),
 })
+#: The row key that holds the record's group at the source (``Record.external_record_group_id``).
+GROUP_ROW_KEY = "externalGroupId"
+#: Connectors whose keys' first field-id part is the id of the repository every record holding the key is filed in: a
+#: record's group at the source is ``<repository id><suffix>`` for one of the repository's groups.
+KEYS_SCOPED_BY_REPOSITORY: frozenset[str] = frozenset({Connectors.GITHUB.value})
+_REPOSITORY_GROUP_SUFFIXES = ("-work-items", "-pull-requests", "-code-repository")
+# The key's kind part before the repository id: ``<connector id>/labels:<repository id>``.
+_REPOSITORY_KEY_KIND = "labels"
+#: Connectors whose field ids name no scope narrower than the connector, and why. A key of theirs applies to every
+#: record of the connector's value types; anything narrower is a stored applicability context, never read from the key.
+KEYS_CONNECTOR_WIDE: Mapping[str, str] = MappingProxyType({
+    **dict.fromkeys(
+        (Connectors.JIRA.value, Connectors.JIRA_PERSONAL.value, Connectors.JIRA_CLOUD_PERSONAL.value),
+        "a custom field id is the site's; the projects and issue types it is used in are its field contexts",
+    ),
+    Connectors.ZENDESK.value: "a ticket field id is the account's; the forms that show it are not in the key",
+    Connectors.LINEAR.value: "a label group id is the workspace's; a team's group names its team only in the catalog",
+    Connectors.CUSTOM_SOURCE.value: "an item holds the fields its sender gave it, whatever its type",
+})
 #: Connectors to the record types they write ``source_attributes`` on. A record of another type holds none of the
 #: connector's keys. JIRA PERSONAL is the name Jira Cloud personal records synced before its rename still carry.
 KEY_RECORD_TYPES: Mapping[str, frozenset[RecordType]] = MappingProxyType({
@@ -72,12 +96,18 @@ def in_key_scope(connector_name: str, key: str, row: Mapping[str, Any]) -> bool:
     if types is not None and row.get("recordType") not in types:
         return False
     by_object = KEYS_SCOPED_BY_OBJECT.get(connector_name)
-    if connector_name not in KEYS_SCOPED_BY_PARENT and by_object is None:
+    if connector_name not in KEYS_SCOPED_BY_PARENT and connector_name not in KEYS_SCOPED_BY_REPOSITORY \
+            and by_object is None:
         return True
     try:
-        first = parse_key(key).parts[0]
+        parts = parse_key(key).parts
     except InvalidKey:
         return False
+    first = parts[0]
+    if connector_name in KEYS_SCOPED_BY_REPOSITORY:
+        repository = parts[1] if len(parts) == 2 and first == _REPOSITORY_KEY_KIND else ""
+        group = str(row.get(GROUP_ROW_KEY) or "")
+        return bool(repository) and any(group == repository + suffix for suffix in _REPOSITORY_GROUP_SUFFIXES)
     if by_object is not None:
         sobject, sep, _ = first.partition(_OBJECT_SEPARATOR)
         return bool(sep) and by_object.get(sobject) == row.get("recordType")
@@ -97,9 +127,12 @@ def applicability_subject(row: Mapping[str, Any]) -> ApplicabilityContext:
 
 __all__ = [
     "applicability_subject",
+    "GROUP_ROW_KEY",
+    "KEYS_CONNECTOR_WIDE",
     "KEYS_FOR_EVERY_RECORD",
     "KEYS_SCOPED_BY_OBJECT",
     "KEYS_SCOPED_BY_PARENT",
+    "KEYS_SCOPED_BY_REPOSITORY",
     "KEY_RECORD_TYPES",
     "PARENT_ROW_KEY",
     "in_key_scope",

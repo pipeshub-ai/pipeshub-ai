@@ -19,10 +19,13 @@ from app.models.entities import RecordType
 from app.modules.attributes.claims import encode_map
 from app.modules.attributes.definition import AttributeDefinition, AttributeType
 from app.modules.retrieval.attribute_key_scope import (
+    GROUP_ROW_KEY,
     KEY_RECORD_TYPES,
+    KEYS_CONNECTOR_WIDE,
     KEYS_FOR_EVERY_RECORD,
     KEYS_SCOPED_BY_OBJECT,
     KEYS_SCOPED_BY_PARENT,
+    KEYS_SCOPED_BY_REPOSITORY,
     in_key_scope,
 )
 from app.modules.retrieval.record_query import attributes as attr
@@ -193,6 +196,53 @@ def test_an_aggregate_of_a_jira_key_neither_sums_nor_misses_a_file_or_comment() 
     assert aggregate_value(query, outside) == (None, 0, 0)
 
 
+# -- GitHub: one repository's labels
+
+
+GH_APP = "gh-app"
+
+
+def _issue(name: str, repo: str | None, values: dict[str, Any] | None) -> dict[str, Any]:
+    return {"_key": name, "recordName": name, "recordType": "TICKET", "connectorName": "GITHUB", "connectorId": GH_APP,
+            GROUP_ROW_KEY: f"{repo}-work-items" if repo else None,
+            "sourceAttributes": json.dumps(values) if values else None, "people": [], "organizations": [], "links": []}
+
+
+def test_a_github_label_key_applies_only_to_the_issues_of_its_repository() -> None:
+    from app.connectors.sources.github.issue_labels import (
+        attribute_kit_for as github_kit,
+    )
+
+    kit = github_kit(GH_APP, Connectors.GITHUB.value)
+    found = kit.definitions([{"repository_id": "101", "full_name": "acme/web", "labels": [{"id": 7, "name": "bug"}]},
+                             {"repository_id": "202", "full_name": "acme/api", "labels": []}])
+    defs = {d.key: d for d in found.definitions}
+    (web,) = [k for k, d in defs.items() if d.label == "Labels (acme/web)"]
+    rows = [_issue("web-bug", "101", {web: ["7"]}), _issue("web-none", "101", None), _issue("api-1", "202", None),
+            _issue("api-2", "202", None), _issue("nowhere", None, None)]
+    assert _ask([{"field": web, "missing": True}], rows, defs) == ({"web-none"}, {})
+    assert _ask([{"field": web, "missing": False}], rows, defs) == ({"web-bug"}, {})
+    # While the key is read, only its repository's issues are unknown.
+    assert _ask([{"field": web, "missing": True}], rows, defs, answered=False) == (set(), {web: 2})
+    query = RecordQuery.model_validate({"group_by": {"field": web}})
+    binding = attr.AttributeBinding(defs, frozenset(defs))
+    by_why = {why: sorted(r["_key"] for r in lacking)
+              for why, lacking in without_group(query, [attr.resolve_row(dict(r), binding) for r in rows]).items()}
+    assert by_why == {NO_VALUE: ["web-none"], NOT_KEPT: ["api-1", "api-2", "nowhere"]}
+    assert in_key_scope("GITHUB", web, {"recordType": "TICKET", GROUP_ROW_KEY: "101-work-items"})
+    assert not in_key_scope("GITHUB", web, {"recordType": "TICKET", GROUP_ROW_KEY: "1010-work-items"})
+
+
+def test_the_repository_groups_are_the_ones_github_files_records_in() -> None:
+    from app.connectors.sources.github_teams.repo_scope import REPO_CHILD_GROUP_SUFFIXES
+    from app.modules.retrieval import attribute_key_scope
+
+    from app.connectors.sources.github.issue_labels import KIND
+
+    assert attribute_key_scope._REPOSITORY_GROUP_SUFFIXES == REPO_CHILD_GROUP_SUFFIXES
+    assert attribute_key_scope._REPOSITORY_KEY_KIND == KIND
+
+
 # -- Salesforce: one object's field
 
 
@@ -224,7 +274,7 @@ def test_every_source_whose_field_ids_are_unique_only_per_kind_names_how_a_recor
 
 
 @pytest.mark.parametrize("name", sorted({*KEYS_SCOPED_BY_PARENT, *KEYS_SCOPED_BY_OBJECT, *KEY_RECORD_TYPES,
-                                         *KEYS_FOR_EVERY_RECORD}))
+                                         *KEYS_FOR_EVERY_RECORD, *KEYS_SCOPED_BY_REPOSITORY, *KEYS_CONNECTOR_WIDE}))
 def test_every_scoped_connector_is_a_connector(name: str) -> None:
     assert name in {c.value for c in Connectors}
 
@@ -255,6 +305,18 @@ def test_every_connector_that_writes_source_attributes_is_in_a_scope_table() -> 
     tables = {*KEY_RECORD_TYPES, *KEYS_SCOPED_BY_PARENT, *KEYS_SCOPED_BY_OBJECT, *KEYS_FOR_EVERY_RECORD}
     for folder, names in SOURCE_ATTRIBUTE_WRITERS.items():
         assert names <= tables, f"{folder}: {sorted(names - tables)} in no scope table"
+
+
+def test_every_writer_says_whether_its_keys_name_a_scope_narrower_than_the_connector() -> None:
+    """Each connector that writes values is in exactly one key-grammar table: its keys name a parent, an object or a
+    repository, or they are connector-wide for a stated reason. A new writer whose keys encode a scope cannot be left
+    reading every other scope's records as missing."""
+    grammar = [set(KEYS_SCOPED_BY_PARENT), set(KEYS_SCOPED_BY_OBJECT), set(KEYS_SCOPED_BY_REPOSITORY),
+               set(KEYS_CONNECTOR_WIDE)]
+    for folder, names in SOURCE_ATTRIBUTE_WRITERS.items():
+        for name in names:
+            assert sum(name in table for table in grammar) == 1, f"{folder}: {name} is in {sum(name in t for t in grammar)} key-grammar tables"
+    assert all(reason.strip() for reason in KEYS_CONNECTOR_WIDE.values())
 
 
 @pytest.mark.parametrize(("name", "types"), sorted(KEY_RECORD_TYPES.items()))
