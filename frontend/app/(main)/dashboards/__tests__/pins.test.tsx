@@ -61,7 +61,9 @@ describe('pinning a dashboard', () => {
     expect(pinsApi.pin).toHaveBeenCalledWith('dashboard', 'd-1');
     fireEvent.click(await screen.findByRole('button', { name: `Unpin ${definition!.title}` }));
     expect(pinsApi.unpin).toHaveBeenCalledWith('dashboard', 'd-1');
-    expect(screen.queryByRole('button', { name: OPEN })).toBeNull();
+    fireEvent.keyDown(screen.getByRole('button', { name: OPEN }), { key: 'Enter' });
+    await screen.findByRole('menu');
+    expect(screen.queryByRole('menuitem', { name: /[Pp]in$/ })).toBeNull();
   });
 
   it('shows it above the list, and the keyboard goes to the list when the last pin is taken away', async () => {

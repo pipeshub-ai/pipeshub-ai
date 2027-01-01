@@ -103,9 +103,10 @@ class ArtifactEraser:
         artifacts, blobs = await self._erase(org_id, keys)
         return ArtifactErasureReport(artifacts, blobs, remaining=len(documents) > self._page)
 
-    async def erase_one(self, org_id: str, artifact_id: str) -> None:
-        """One artifact of the org, stored bytes and graph."""
-        _ = await self._erase(org_id, [artifact_id])
+    async def erase_one(self, org_id: str, artifact_id: str) -> bool:
+        """One artifact of the org, stored bytes and graph. ``False``: it is another organisation's, and stays."""
+        artifacts, _ = await self._erase(org_id, [artifact_id])
+        return artifacts == 1
 
     async def collect_discarded(self, org_id: str, before_ms: int) -> ArtifactErasureReport:
         """Drafts discarded before `before_ms`; one stamped later waits for a later pass."""
@@ -221,16 +222,29 @@ class ArtifactEraser:
             if record is not None and org_of(record) != org_id:
                 logger.warning("artifacts.redact_refused reason=foreign_org artifact=%s", key)
                 continue
-            document_id = str((record or {}).get("externalRecordId") or "")
-            if document_id and await self._blobs.purge_document(org_id, document_id):
-                blobs += 1
-            await self._graph.update_node(
-                key, CollectionNames.ARTIFACTS.value,
-                {"lifecycleStatus": LifecycleStatus.SOURCE_REMOVED.value, "sizeInBytes": 0, "contentHash": None},
-            )
+            blobs += await self._take_content(org_id, key, record)
             artifacts += 1
         more = len(documents) > self._page
         return ArtifactRedactionReport(artifacts, blobs, next=_key(documents[self._page - 1]) if more else None)
+
+    async def take_content(self, org_id: str, artifact_id: str) -> bool:
+        """What `redact_records` does to an artifact made from a deleted record, for one that is known to be; False for one
+        that is not the org's."""
+        record = await self._graph.get_document(artifact_id, CollectionNames.RECORDS.value, raise_on_error=True)
+        if record is not None and org_of(record) != org_id:
+            logger.warning("artifacts.redact_refused reason=foreign_org artifact=%s", artifact_id)
+            return False
+        _ = await self._take_content(org_id, artifact_id, record)
+        return True
+
+    async def _take_content(self, org_id: str, key: str, record: dict[str, Any] | None) -> int:
+        document_id = str((record or {}).get("externalRecordId") or "")
+        purged = bool(document_id and await self._blobs.purge_document(org_id, document_id))
+        await self._graph.update_node(
+            key, CollectionNames.ARTIFACTS.value,
+            {"lifecycleStatus": LifecycleStatus.SOURCE_REMOVED.value, "sizeInBytes": 0, "contentHash": None},
+        )
+        return int(purged)
 
     async def _erase(self, org_id: str, keys: list[str]) -> tuple[int, int]:
         artifacts = blobs = 0

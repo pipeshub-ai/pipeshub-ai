@@ -1255,6 +1255,7 @@ person, `copy` for a copy of a dashboard they could open, else `page`. Never a t
 | `dashboard.open` | `failure` | `not_found` | opening it, asking for its results or its versions, or naming it in a chat turn |
 | `dashboard.share`, `dashboard.unshare` | `success`, `failure` | failure: `not_found` | `count`: the people named in the request, so not how many were added or taken off; `version` of the words that were shared |
 | `dashboard.admin_unshare` | `success`, `failure` | failure: `not_found` | an administrator took every reader off; the actor is the administrator, `count` how many read it |
+| `dashboard.snapshot` | `success`, `failure` | failure: `not_found` | a report was made of it: `version`; none for one that could not be made |
 | `dashboard.hand_over`, `dashboard.give_back` | `success` | | a delete gave a person's dashboards to an admin, a restore gave them back; `target` is the person, `count` how many; none is written for none |
 
 `not_found` is one reason for a dashboard of another person, of another organisation and for none, as the answer is; an id that is no

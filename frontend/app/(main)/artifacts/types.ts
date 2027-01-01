@@ -7,6 +7,7 @@ export const GALLERY_ARTIFACT_TYPES = [
   'DATA_FILE',
   'CODE',
   'CODE_OUTPUT',
+  'DASHBOARD_SNAPSHOT',
   'OTHER',
 ] as const;
 

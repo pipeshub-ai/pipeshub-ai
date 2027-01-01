@@ -18,10 +18,8 @@ export const TILE_WAIT_MS = 25_000;
  */
 export const DESCRIBE_WAIT_MS = 6_000;
 
-const OPERATION = 'count the tiles of a dashboard';
-
-type Json = Record<string, unknown>;
-type Requester = Pick<AuthenticatedUserRequest, 'headers'>;
+export type Json = Record<string, unknown>;
+export type Requester = Pick<AuthenticatedUserRequest, 'headers'>;
 
 export interface TileDescription extends Json {
   tiles: Array<{
@@ -54,42 +52,65 @@ export class TileService {
     return this.ask<Json>(from, 'evaluate', ask);
   }
 
-  private async ask<T extends Json>(
+  private ask<T extends Json>(
     from: Requester,
     route: 'describe' | 'evaluate',
     body: Json,
   ): Promise<T> {
-    const { authorization } = from.headers;
-    try {
-      const answer = await new AIServiceCommand<unknown>({
-        uri: `${this.config.aiBackend}/api/v1/dashboard-tiles/${route}`,
-        method: HttpMethod.POST,
-        headers: {
-          'content-type': 'application/json',
-          ...(authorization === undefined ? {} : { authorization }),
-        },
-        body,
-        timeoutMs: route === 'describe' ? DESCRIBE_WAIT_MS : TILE_WAIT_MS,
-        maxAttempts: 1,
-      }).execute();
-      const { data } = answer;
-      if (
-        answer.statusCode === 200 &&
-        isObject(data) &&
-        Array.isArray(data.tiles)
-      )
-        return data as T;
-      throw refused(answer);
-    } catch (error) {
-      throw forTheClientOnly(
-        handleBackendError(
-          // A success that is no JSON is no answer either.
-          error instanceof SyntaxError ? refused({ statusCode: 200 }) : error,
-          OPERATION,
-        ),
-        `The query service did not ${OPERATION}`,
-      );
-    }
+    return askQueryService<T>(from, 'count the tiles of a dashboard', {
+      uri: `${this.config.aiBackend}/api/v1/dashboard-tiles/${route}`,
+      method: HttpMethod.POST,
+      body,
+      timeoutMs: route === 'describe' ? DESCRIBE_WAIT_MS : TILE_WAIT_MS,
+      expected: 200,
+      isAnswer: (data) => Array.isArray(data.tiles),
+    });
+  }
+}
+
+/**
+ * One question to the query service as the person whose token is passed on, sent once. An answer that is not the one asked for
+ * is none.
+ */
+export async function askQueryService<T extends Json>(
+  from: Requester,
+  operation: string,
+  {
+    expected,
+    isAnswer = () => true,
+    ...request
+  }: {
+    uri: string;
+    method: HttpMethod;
+    body?: Json;
+    timeoutMs: number;
+    expected: number;
+    isAnswer?: (data: Json) => boolean;
+  },
+): Promise<T> {
+  const { authorization } = from.headers;
+  try {
+    const answer = await new AIServiceCommand<unknown>({
+      ...request,
+      headers: {
+        'content-type': 'application/json',
+        ...(authorization === undefined ? {} : { authorization }),
+      },
+      maxAttempts: 1,
+    }).execute();
+    const { data } = answer;
+    if (answer.statusCode === expected && isObject(data) && isAnswer(data))
+      return data as T;
+    throw refused(answer);
+  } catch (error) {
+    throw forTheClientOnly(
+      handleBackendError(
+        // A success that is no JSON is no answer either.
+        error instanceof SyntaxError ? refused({ statusCode: 200 }) : error,
+        operation,
+      ),
+      `The query service did not ${operation}`,
+    );
   }
 }
 
@@ -107,17 +128,21 @@ export function notNow(
 
 /**
  * The refusal in the form `handleBackendError` reads: this service puts its code and details beside its sentence, not in it.
- * An unknown address there means that its own switch is off, which is no word about the dashboard; a success without tiles is no answer.
+ * An unknown address there means that its own switch is off, which is no word about the dashboard, unless it says itself what is
+ * not there; an answer that is not what was asked for is none.
  */
-function refused(answer: {
+export function refused(answer: {
   statusCode: number;
   data?: unknown;
   msg?: string;
   headers?: unknown;
 }): unknown {
-  if (answer.statusCode === 404 || answer.statusCode < 400)
-    return { statusCode: 503, data: { reasonCode: 'unavailable' } };
   const { detail, details } = isObject(answer.data) ? answer.data : {};
+  if (
+    (answer.statusCode === 404 && !isObject(details)) ||
+    answer.statusCode < 400
+  )
+    return { statusCode: 503, data: { reasonCode: 'unavailable' } };
   return isObject(details)
     ? { ...answer, data: { detail: { ...details, message: detail } } }
     : answer;

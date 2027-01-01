@@ -290,6 +290,7 @@ describe('conversation routers: guard mounting', () => {
       ['GET /:artifactId/permissions', []],
       ['POST /:artifactId/share', []],
       ['POST /:artifactId/unshare', []],
+      ['GET /:artifactId/report', []],
       ['GET /:artifactId', [list('any')]],
       ['DELETE /:artifactId', []],
     ])

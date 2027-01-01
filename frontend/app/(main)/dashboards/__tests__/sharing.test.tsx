@@ -53,8 +53,11 @@ describe('a dashboard that is shared with the person', () => {
     renderPage();
     expect(await screen.findByText('Shared by Ada · Everybody sees their own numbers')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Share$/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Options for this dashboard' })).toBeNull();
     await waitFor(() => expect(api.results).toHaveBeenCalled());
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Options for this dashboard' }), { key: 'Enter' });
+    await screen.findByRole('menu');
+    for (const name of ['Save as report', 'Print']) expect(screen.getByRole('menuitem', { name })).toBeTruthy();
+    expect(screen.getAllByRole('menuitem')).toHaveLength(2);
   });
 
   it('says who owns it now after somebody left, and does without a name', async () => {

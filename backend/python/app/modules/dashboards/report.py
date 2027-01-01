@@ -356,7 +356,7 @@ async def _unwanted(writing: asyncio.Task[str], eraser: ArtifactEraser, org_id: 
 async def _erased(eraser: ArtifactEraser, org_id: str, artifact_id: str) -> None:
     """Never raises: a report that stays is found by an erase, through its sources and its owner."""
     try:
-        await eraser.erase_one(org_id, artifact_id)
+        _ = await eraser.erase_one(org_id, artifact_id)
     except Exception as exc:
         log_failure(logger, "dashboards.report_not_taken_back", exc, include_error_text=False, artifact_id=artifact_id)
 

@@ -62,6 +62,7 @@ import {
   notifyAboutDashboard,
 } from '../../notification/registry/dashboard-events';
 import { proposalsInChats } from '../services/proposal-origin';
+import type { ReportService } from '../services/report-service';
 import {
   notNow,
   type TileDescription,
@@ -77,6 +78,7 @@ import type {
   ResultsBody,
   SaveBody,
   SharedQuery,
+  SnapshotBody,
   TakeOutBody,
 } from '../validators/dashboards.validators';
 
@@ -116,7 +118,8 @@ type Act =
   | 'delete'
   | 'share'
   | 'unshare'
-  | 'admin_unshare';
+  | 'admin_unshare'
+  | 'snapshot';
 
 const paginationOf = (
   page: number,
@@ -166,12 +169,13 @@ const notTheirs = (act: Act, id: string): NotFoundError => {
 const openedBy = async (
   person: DashboardPerson,
   id: string,
+  act: Act = 'open',
 ): Promise<OpenDashboard> => {
   const found = await getDashboardRepository().findOpenable(
     { ...person, principals: await principalsOf(person) },
     id,
   );
-  if (!found) throw notTheirs('open', id);
+  if (!found) throw notTheirs(act, id);
   return found;
 };
 
@@ -263,12 +267,14 @@ export type DashboardsController = Record<
   | 'listShared'
   | 'adminUnshare'
   | 'results'
-  | 'preview',
+  | 'preview'
+  | 'snapshot',
   Handler
 >;
 
 export function createDashboardsController(
   tiles: TileService,
+  reports: ReportService,
 ): DashboardsController {
   /** One more dashboard of this person, or the one this key made before. */
   const madeOr = (
@@ -722,6 +728,34 @@ export function createDashboardsController(
           throw relation === 'owner' ? error : codeAlone(error);
         });
       res.json(relation === 'owner' ? answer : resultsForm(answer));
+    }),
+
+    /**
+     * Keeps what the tiles show this person now as a report: a file of theirs, for them alone until they share it. For whoever may
+     * open the dashboard, its owner or not: it is counted from what they can open themselves, with the stored definition.
+     */
+    snapshot: handle(async (person, req, res) => {
+      const { version, timezone } = req.body as SnapshotBody;
+      const { dashboard: found, relation } = await openedBy(
+        person,
+        idIn(req),
+        'snapshot',
+      );
+      if (found.version !== version) throw changedMeanwhile();
+      if (!found.definition) throw newerVersion();
+      const { data } = found.definition;
+      if (holdsKeys(data)) leaveTimeOutOfLogs();
+      const { id, onlyForMaker } = await reports
+        .make(req, { definition: data, timezone })
+        .catch((error: unknown) => {
+          throw relation === 'owner' ? error : codeAlone(error);
+        });
+      audit('dashboard.snapshot', {
+        target: found._id,
+        outcome: 'success',
+        version,
+      });
+      res.status(201).json({ id, onlyForMaker });
     }),
 
     /** The same for a definition that is not stored: what its tiles count in words or, for the tiles named, what they show. */

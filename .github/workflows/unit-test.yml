@@ -1025,13 +1025,14 @@ jobs:
           DASHBOARD_SEED: ${{ github.run_id }}
         run: |
           # Against the reference; with what a person cannot open left out or renamed; with every read failing in turn; for
-          # the first thousand, under each limit a chat can have; and the reports made of them, against the records they name
-          # as their sources.
+          # the first thousand, under each limit a chat can have; the reports made of them, against the records they name
+          # as their sources; and as many histories of their daily clean-up, against rules of its own.
           pytest -p no:cacheprovider tests/unit/modules/dashboards/test_tiles_against_reference.py \
             tests/unit/modules/dashboards/test_noninterference.py tests/unit/modules/dashboards/test_outage.py \
             tests/unit/modules/dashboards/test_run_scope.py tests/unit/modules/dashboards/test_report_sources.py \
+            tests/unit/services/janitor/tasks/test_dashboard_reports_days.py \
             -n logical --dist load --timeout=60 --junitxml=junit-dashboard-tiles.xml
-          python3 ../../scripts/assert_no_skips.py junit-dashboard-tiles.xml --min-tests 186
+          python3 ../../scripts/assert_no_skips.py junit-dashboard-tiles.xml --min-tests 191
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

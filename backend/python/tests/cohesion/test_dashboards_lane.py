@@ -69,7 +69,7 @@ def test_a_seed_that_breaks_stops_no_other_spec(tmp_path: Path, breaks: bool) ->
 def test_the_file_the_lane_names_is_there_and_the_lane_runs_it_with_dashboards_on() -> None:
     named = re.search(r"^DASHBOARD_SPECS=\((.*)\)$", RUN_SH, re.MULTILINE)
     assert named is not None
-    assert named.group(1).split() == [SPEC, "harness/dashboards-from-chat.spec.ts", "harness/dashboards-shared.spec.ts"]
+    assert named.group(1).split() == [SPEC, "harness/dashboards-from-chat.spec.ts", "harness/dashboards-shared.spec.ts", "harness/dashboards-report.spec.ts"]
     assert all((ROOT / "frontend/tests/e2e" / name).is_file() for name in named.group(1).split())
     # Every lane that runs the harness project, whose specs they are.
     for name in ("all|harness", "browser", "pg|airgap", "up|harness-up"):
@@ -121,7 +121,7 @@ def test_each_process_signs_in_as_its_own_service_and_as_before_where_there_is_n
     assert _bash(script, PG_CORE_URL="shared", PG_RUNTIME_SERVICE="connectors") == ["connectors shared"]
 
 
-def test_the_postgresql_lane_runs_both_journeys_and_a_job_runs_it() -> None:
+def test_the_postgresql_lane_runs_the_journeys_and_a_job_runs_it() -> None:
     lane = RUN_SH[RUN_SH.index("\n  pg-graph)\n"):]
     lane = lane[:lane.index("\n    ;;\n")]
     assert "E2E_STACK=ST-PG" in lane and "E2E_DASHBOARDS=1" in lane

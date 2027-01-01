@@ -16,6 +16,7 @@ import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck
 import { createDashboardsController } from '../controller/dashboards.controller';
 import { requirePerson } from '../middlewares/require-person.middleware';
 import { quietValidation } from '../refusals';
+import { ReportService } from '../services/report-service';
 import { TileService } from '../services/tile-service';
 import {
   adminUnshareSchema,
@@ -29,6 +30,7 @@ import {
   restoreDashboardSchema,
   resultsSchema,
   saveDashboardSchema,
+  snapshotSchema,
   takeOutUnseenSchema,
 } from '../validators/dashboards.validators';
 
@@ -52,8 +54,10 @@ export function createDashboardsRouter(container: Container): Router {
   const router = Router();
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
   const authenticate = authMiddleware.authenticate.bind(authMiddleware);
+  const config = container.get<AppConfig>('AppConfig');
   const dashboards = createDashboardsController(
-    new TileService(container.get<AppConfig>('AppConfig')),
+    new TileService(config),
+    new ReportService(config),
   );
   const readDashboards = requireScopes(OAuthScopeNames.DASHBOARD_READ);
   const readRecords = requireScopes(OAuthScopeNames.KB_READ);
@@ -102,6 +106,14 @@ export function createDashboardsRouter(container: Container): Router {
     readRecords,
     ValidationMiddleware.validate(resultsSchema),
     dashboards.results,
+  );
+  router.post(
+    '/:dashboardId/snapshots',
+    authenticate,
+    requireAppSession,
+    requirePerson,
+    ValidationMiddleware.validate(snapshotSchema),
+    dashboards.snapshot,
   );
   router.get(
     '/:dashboardId/versions',

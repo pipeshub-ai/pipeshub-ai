@@ -66,6 +66,7 @@ describe('dashboards API: what its log lines say', () => {
       ['GET', `?search=${encodeURIComponent(WORDS.search)}&limit=0`],
       ['GET', `/${DASHBOARD}?timezone=UTC`],
       ['POST', `/${DASHBOARD}/results`, { version: 3, timezone: 'UTC', tiles: ['t1', 't2'] }],
+      ['POST', `/${DASHBOARD}/snapshots`, { version: 3, timezone: 'UTC' }],
       ['POST', '/preview', { definition: twoTiles(), timezone: 'UTC' }],
       ['POST', '/preview', { definition: twoTiles(), timezone: WORDS.value.repeat(20) }],
       ['POST', '', { definition: twoTiles() }],
@@ -141,11 +142,15 @@ describe('dashboards API: what its log lines say', () => {
     expect(await said('PUT', `/${DASHBOARD}`, { version: 3, shareRevision: 0, definition })).to.deep.equal([{ event: 'dashboard.save', target, outcome: 'success', version: 4, origin: 'page' }]);
     expect(await said('POST', `/${DASHBOARD}/restore`, { version: 3, shareRevision: 0, restore: 1 })).to.deep.equal([{ event: 'dashboard.restore', target, outcome: 'success', version: 4 }]);
     expect(await said('GET', `/${DASHBOARD}/versions`), 'nor is reading its history').to.deep.equal([]);
+    expect(await said('POST', `/${DASHBOARD}/snapshots`, { version: 3, timezone: 'UTC' }), 'no report was made').to.deep.equal([]);
+    api.answer = () => ({ status: 201, body: { id: 'report-1', onlyForMaker: [] } });
+    expect(await said('POST', `/${DASHBOARD}/snapshots`, { version: 3, timezone: 'UTC' })).to.deep.equal([{ event: 'dashboard.snapshot', target, outcome: 'success', version: 3 }]);
     expect(await said('DELETE', `/${DASHBOARD}`)).to.deep.equal([{ event: 'dashboard.delete', target, outcome: 'success' }]);
     expect(await said('GET', `/${DASHBOARD}?timezone=UTC`), 'reading one’s own is no event').to.deep.equal([]);
     const refused = (event: string): unknown[] => [{ event, target: GONE, outcome: 'failure', reason: 'not_found' }];
     expect(await said('GET', `/${GONE}?timezone=UTC`)).to.deep.equal(refused('dashboard.open'));
     expect(await said('POST', `/${GONE}/results`, { version: 3, timezone: 'UTC', tiles: ['t1'] })).to.deep.equal(refused('dashboard.open'));
+    expect(await said('POST', `/${GONE}/snapshots`, { version: 3, timezone: 'UTC' })).to.deep.equal(refused('dashboard.snapshot'));
     expect(await said('PUT', `/${GONE}`, { version: 3, shareRevision: 0, definition })).to.deep.equal(refused('dashboard.save'));
     expect(await said('GET', `/${GONE}/versions`)).to.deep.equal(refused('dashboard.open'));
     expect(await said('POST', `/${GONE}/restore`, { version: 3, shareRevision: 0, restore: 1 })).to.deep.equal(refused('dashboard.restore'));

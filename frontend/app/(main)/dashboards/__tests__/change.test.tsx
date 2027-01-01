@@ -596,7 +596,8 @@ describe('on paper', () => {
     api.open.mockResolvedValue({ id, version, definition: { ...whole!, queries: undefined }, description, relation: 'reader', owner: { name: 'Ada', since: null } });
     renderPage();
     await screen.findAllByText('4,321');
-    await press('Print');
+    fireEvent.keyDown(button('Options for this dashboard'), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Print' }));
     await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
     vi.unstubAllGlobals();
   });

@@ -26,6 +26,7 @@ import { ArtifactsApi } from './api';
 import { createArtifactShareAdapter } from './share-adapter';
 import { useArtifactsStore, DEFAULT_PAGE_SIZE } from './store';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
+import { isReport, reportHref } from './report/report';
 import { parseArtifactsParams, serializeArtifactsParams } from './url-params';
 import type { ArtifactListItem, ArtifactsSortField } from './types';
 import { ArtifactsHeader } from './components/header';
@@ -228,6 +229,10 @@ function ArtifactsPageContent() {
   }, [revokePreviewUrl, t]);
 
   const openPreview = useCallback(async (item: ArtifactListItem) => {
+    if (isReport(item)) {
+      router.push(reportHref(item.artifactId));
+      return;
+    }
     const requestId = ++previewRequestIdRef.current;
     setPreviewItem(item);
     setPreviewType(item.mimeType || 'application/octet-stream');
@@ -244,7 +249,7 @@ function ArtifactsPageContent() {
     }
     if (requestId !== previewRequestIdRef.current) return;
     await loadPreview(item, item.version, requestId);
-  }, [loadPreview]);
+  }, [loadPreview, router]);
 
   // A shared-artifact notification links to `?tab=shared&artifactId=…`, also
   // while this page is already open: show that tab, open the preview, and drop

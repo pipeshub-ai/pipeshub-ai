@@ -326,6 +326,7 @@ on:
       - 'backend/python/tests/unit/connectors/attributes/zendesk_world.py'
       - 'backend/python/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py'
       - 'backend/python/tests/unit/services/graph_db/attr_rev_writers.py'
+      - 'backend/python/tests/unit/services/janitor/support.py'
       - 'backend/python/tests/unit/migrations/test_gitlab_system_notes_requeue.py'
       - 'backend/python/tests/unit/modules/entity_resolution/conftest.py'
       - 'backend/python/tests/unit/modules/indexing/test_entity_index_rebuild.py'

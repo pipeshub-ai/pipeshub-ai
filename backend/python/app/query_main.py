@@ -23,6 +23,7 @@ from app.api.routes.chatbot import warm_up_entity_vector_store
 from app.api.routes.citation_verification import router as citation_verification_router
 from app.api.routes.code_graph import router as code_graph_router
 from app.api.routes.control_plane_drivers import router as control_plane_drivers_router
+from app.api.routes.dashboard_reports import router as dashboard_reports_router
 from app.api.routes.dashboard_tiles import close_dashboard_limits
 from app.api.routes.dashboard_tiles import router as dashboard_tiles_router
 from app.api.routes.data_explorer import router as data_explorer_router
@@ -894,6 +895,7 @@ app.include_router(records_router, prefix="/api/v1")
 app.include_router(record_rows_router, prefix="/api/v1")
 if DASHBOARDS_AVAILABLE:  # not mounted at all while off: every method at its addresses answers 404
     app.include_router(dashboard_tiles_router, prefix="/api/v1")
+    app.include_router(dashboard_reports_router, prefix="/api/v1")
 app.include_router(chatbot_router, prefix="/api/v1")
 app.include_router(speech_router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1/agent")

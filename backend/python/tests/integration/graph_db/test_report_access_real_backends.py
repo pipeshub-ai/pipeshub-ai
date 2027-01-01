@@ -18,6 +18,7 @@ import app.core.db.uow as uow
 from app.config.constants.arangodb import CollectionNames as C
 from app.models.entities import LifecycleStatus
 from app.modules.dashboards.limits import Limits
+from app.modules.dashboards.opened import NoSuchReport, ReportClosed, open_report
 from app.modules.dashboards.report import Report, make_report, read_report
 from app.modules.retrieval.person_identity import people_of
 from app.services.artifact_registry.access import (
@@ -44,6 +45,7 @@ from tests.integration.graph_db.test_dashboard_tiles_real_backends import (  # n
     written,
 )
 from tests.unit.modules.dashboards import served
+from tests.unit.modules.dashboards.reports import stored_in
 from tests.unit.modules.dashboards.test_report_sources import named_in, opens_place
 from tests.unit.modules.dashboards.test_tiles_against_reference import (
     said_by_a_dashboard,
@@ -102,6 +104,16 @@ class Kept:
     async def share(self, report: Report, *people: str) -> int:
         return await ArtifactSharingService(self.graph).share(
             self.actor(w.ADMIN), report.artifact_id, [self.world.id(p) for p in people])
+
+    async def shown(self, report: Report, who: str) -> dict[str, Any]:
+        with stored_in(self.blobs):
+            return await open_report(
+                report.artifact_id, lambda: self.world.viewer(t.Request(who)), org_id=self.world.org, user_id=self.world.id(who),
+                graph=self.graph, blobs=self.blobs)
+
+    async def unset_report(self, report: Report, who: str) -> None:
+        assert await self.graph.delete_edge(
+            self.world.id(who), C.USERS.value, report.artifact_id, C.RECORDS.value, C.PERMISSION.value)
 
     async def unset(self, record: str, who: str) -> None:
         assert await self.graph.delete_edge(
@@ -266,6 +278,42 @@ async def test_people_are_kept_by_id_and_the_erase_of_one_leaves_no_name(store: 
         assert [p.name for p in await people_of(graph, world.org, content["people"])] == ["Colleague"]
         await graph.delete_nodes_and_edges([member], C.USERS.value)
         assert await people_of(graph, world.org, content["people"]) == []
+
+
+async def test_a_report_is_opened_with_the_names_its_reader_may_see(store: IGraphDBProvider) -> None:  # noqa: F811
+    """The colleague is named to whoever can open a ticket that holds them, and is a person to everybody else. Who can't open
+    the report is told since when they have it and from whom, never why."""
+    people = [w.person_on(w.ASSIGNEE, w.COLLEAGUE)]
+    async with keeping(store, tickets("a", 2, people=people)) as kept:
+        world = kept.world
+        await kept.graph.update_node(world.id(w.ADMIN), C.USERS.value, {"fullName": "Ada Maker"})
+        bar = {**NUMBER, "type": "bar", "group_by": {"person_role": "assignee"}}
+        report = await kept.make(TICKETS, {"person": {"role": "assignee", "ids": [w.COLLEAGUE]}}, tiles=[NUMBER, bar])
+        with pytest.raises(NoSuchReport):
+            await kept.shown(report, w.RESTRICTED)
+        await kept.share(report, w.RESTRICTED)
+
+        async def told(who: str) -> tuple[bool, Any]:
+            number, bars = (await kept.shown(report, who))["tiles"]
+            return "Colleague" in "".join(word["text"] for word in number["sentence"]), [(g["label"], g["count"]) for g in bars["groups"]]
+
+        for who in (w.ADMIN, w.RESTRICTED):
+            assert await told(who) == (True, [("Colleague", 2)])
+        for n in range(2):
+            assert await kept.graph.delete_edge(
+                world.id(f"a-{n:03d}"), C.RECORDS.value, world.id(w.COLLEAGUE), C.USERS.value, C.ENTITY_RELATIONS.value)
+        assert await told(w.RESTRICTED) == (False, [(None, 2)])
+
+        for who in (w.ADMIN, w.RESTRICTED):
+            await kept.unset("a-001", who)
+        refused = {}
+        for who in (w.ADMIN, w.RESTRICTED):
+            with pytest.raises(ReportClosed) as closed:
+                await kept.shown(report, who)
+            refused[who] = closed.value
+        assert (refused[w.ADMIN].own, refused[w.ADMIN].shared_by) == (True, None)
+        assert (refused[w.RESTRICTED].own, refused[w.RESTRICTED].shared_by) == (False, "Ada Maker")
+        assert refused[w.RESTRICTED].shared_at
 
 
 async def test_a_deleted_source_is_told_from_a_closed_one_by_nobody(store: IGraphDBProvider) -> None:  # noqa: F811

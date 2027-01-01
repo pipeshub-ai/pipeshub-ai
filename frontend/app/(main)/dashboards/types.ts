@@ -254,6 +254,18 @@ export interface DashboardVersion {
   savedAt: string;
 }
 
+/** A report that was made of a dashboard: the values of one moment, kept as a file. */
+export interface MadeReport {
+  id: string;
+  /** Why only its maker may open it; empty when it can be shared. `tile` is null where the whole report is the cause. */
+  onlyForMaker: OnlyForMaker[];
+}
+
+export interface OnlyForMaker {
+  reason: string;
+  tile?: string | null;
+}
+
 export interface SavedDashboard {
   dashboard: { id: string; version: number };
   /** The same suggestion was saved earlier. */

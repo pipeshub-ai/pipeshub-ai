@@ -296,7 +296,8 @@ export const MissingDocumentsSchema = z.object({
 export const UPLOADS_PAGE_SCAN_MAX = 2000;
 const epochMs = z.coerce.number().check(integerCheck()).min(0);
 
-// Only knowledge-base areas can be listed: the route answers with ids of rows the caller did not name.
+// Only knowledge-base areas and the folder of dashboards' reports can be listed: the route answers with ids of rows the
+// caller did not name.
 export const UploadsPageSchema = z.object({
   query: z
     .object({
@@ -304,8 +305,8 @@ export const UploadsPageSchema = z.object({
         .string()
         .max(512)
         .regex(
-          /^PipesHub\/KnowledgeBase\/([^/]+\/)*$/,
-          'Not a knowledge base folder',
+          /^(PipesHub\/KnowledgeBase\/([^/]+\/)*|artifacts\/dashboards\/reports\/)$/,
+          'Not a folder that can be listed',
         )
         .refine(
           (p) => !p.split('/').includes('..'),

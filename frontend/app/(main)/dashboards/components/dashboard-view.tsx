@@ -28,6 +28,7 @@ import { DeleteDialog, type ToDelete } from './delete-dialog';
 import { EditDashboard } from './edit-dashboard';
 import { HeaderButton, Page, PageHeader } from './page-header';
 import { PageMessage } from './page-message';
+import { ReportDialog } from './report-dialog';
 import { TakeOut } from './take-out';
 import { TileGrid } from './tile-grid';
 import { VersionHistory } from './version-history';
@@ -90,6 +91,7 @@ function OpenDashboard({ dashboard, refresher, onEdit, onReload }: OpenDashboard
   const state = useSyncExternalStore(refresher.subscribe, () => refresher.state, () => refresher.state);
   const [interval, setInterval] = useState<number | null>(dashboard.description ? refresher.interval : definition.refreshSeconds);
   const [toDelete, setToDelete] = useState<ToDelete | null>(null);
+  const [toReport, setToReport] = useState(false);
   const [spoken, setSpoken] = useState('');
   const [sharing, setSharing] = useState<SharingState | null>(dashboard.relation === 'owner' ? dashboard : null);
   const [isShareOpen, setIsShareOpen] = useState(false);
@@ -106,6 +108,8 @@ function OpenDashboard({ dashboard, refresher, onEdit, onReload }: OpenDashboard
   // On paper "2 minutes ago" says nothing.
   const ageOf = printing ? formatDateTime : formatRelativeTime;
   const own = dashboard.relation === 'owner' ? { ...dashboard, ...sharing } : null;
+  // Without a description nothing can be counted now, and so nothing kept. A reader's report holds what they can open.
+  const report = dashboard.description !== null && { icon: 'summarize', label: t('dashboards.report.save'), onClick: () => setToReport(true) };
   // Once the menu is gone.
   const print = { icon: 'print', label: t('dashboards.page.print'), onClick: () => void setTimeout(() => window.print(), 100) };
   const asked = useRef(false);
@@ -146,6 +150,7 @@ function OpenDashboard({ dashboard, refresher, onEdit, onReload }: OpenDashboard
                 canChange(own) && { icon: 'chat', label: t('dashboards.page.editInChat'), onClick: () => router.push(buildChatHref({ dashboardId: dashboard.id })) },
                 { icon: 'history', label: t('dashboards.history.title'), onClick: () => setIsHistoryOpen(true) },
                 pin,
+                report,
                 print,
                 { icon: 'delete', label: t('action.delete'), color: 'red', separatorBefore: true, onClick: () => setToDelete({ id: dashboard.id, title: definition.title }) },
               ]}
@@ -156,7 +161,7 @@ function OpenDashboard({ dashboard, refresher, onEdit, onReload }: OpenDashboard
           <>
             <PinButton item={pinnable} />
             <CopyButton dashboard={dashboard} onOutdated={onReload} />
-            <HeaderButton icon={print.icon} label={print.label} onClick={print.onClick} />
+            <ItemActionMenu triggerLabel={t('dashboards.page.options')} actions={[report, print]} />
           </>
         ) : null}
       </PageHeader>
@@ -204,6 +209,7 @@ function OpenDashboard({ dashboard, refresher, onEdit, onReload }: OpenDashboard
           explained={printing}
         />
       </div>
+      <ReportDialog open={toReport} dashboard={{ id: dashboard.id, version: dashboard.version, definition }} onClose={() => setToReport(false)} />
       {own ? <VersionHistory dashboard={own} open={isHistoryOpen} onOpenChange={setIsHistoryOpen} onReload={onReload} /> : null}
       <DeleteDialog dashboard={toDelete} onClose={() => setToDelete(null)} onDeleted={(id) => { if (isAt(id)) router.replace('/dashboards/'); }} />
       {shareAdapter ? <ShareSidebar open={isShareOpen} onOpenChange={setIsShareOpen} adapter={shareAdapter} /> : null}

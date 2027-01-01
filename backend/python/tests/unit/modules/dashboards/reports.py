@@ -3,11 +3,15 @@ registry over its in-memory graph, whose access check is the world's own."""
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 from app.config.constants.arangodb import CollectionNames
 from app.modules.dashboards.limits import Limits
+from app.modules.dashboards.opened import open_report
 from app.modules.dashboards.report import Report, make_report, read_report
+from app.services.artifact_registry.access import reader_edge
 from app.services.artifact_registry.lineage import every_source, parse_provenance
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.unit.modules.dashboards import served
@@ -16,13 +20,25 @@ from tests.unit.modules.retrieval.record_query_reference import world as w
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Iterator
 
     from app.modules.dashboards.contract import Definition
     from app.services.artifact_registry.models import ArtifactProvenance
 
 RECORDS, ARTIFACTS, USERS = (c.value for c in (CollectionNames.RECORDS, CollectionNames.ARTIFACTS, CollectionNames.USERS))
+PERMISSION = CollectionNames.PERMISSION.value
+SHARED_AT = 1_781_000_000_000
 TILE = {"title": "Open work", "width": "half", "query": "q"}
+
+
+@contextlib.contextmanager
+def stored_in(blobs: FakeBlobStore) -> Iterator[None]:
+    """The bytes of an artifact are read from ``blobs`` instead of over HTTP."""
+    async def fetch(*, org_id: str, storage_document_id: str, version: int | None = None, **_: object) -> bytes:
+        return await blobs.get_buffer(org_id, storage_document_id, version)
+
+    with patch("app.agents.actions.util.blob_staging.fetch_blob_bytes", new=fetch):
+        yield
 
 
 class Registry(FakeGraphProvider):
@@ -68,6 +84,23 @@ class Place:
         return await make_report(
             definition, lambda: served.viewer(self.store, request, settings), Limits(self.leases), org_id=w.ORG,
             user_id=request.asker, graph=self.graph, blobs=self.blobs, config_service=settings)  # type: ignore[arg-type]
+
+    async def give(self, report: Report, *readers: str) -> None:
+        """As if it had been shared while they could open all of it."""
+        await self.graph.batch_create_edges(self.edges(report.artifact_id, *readers), PERMISSION)
+
+    @staticmethod
+    def edges(report: str, *readers: str) -> list[dict[str, Any]]:
+        return [reader_edge(who, report, direct=True, chat=False, now=SHARED_AT) for who in readers]
+
+    async def open(self, report: Report | str, who: str, **flags: bool) -> dict[str, Any]:
+        """The report as the service shows it to ``who`` now."""
+        settings = served.config(include_demo=True, asker=who, **flags)
+        with stored_in(self.blobs):
+            return await open_report(
+                report if isinstance(report, str) else report.artifact_id,
+                lambda: served.viewer(self.store, t.Request(who, demo_on=True), settings), org_id=w.ORG, user_id=who,
+                graph=self.graph, blobs=self.blobs)
 
     async def stored(self, report: Report) -> bytes:
         document = self.graph.nodes[RECORDS][report.artifact_id]["externalRecordId"]

@@ -42,6 +42,7 @@ _ROUTERS = {
     "toolsets": ("app.api.routes.toolsets", "router"),
     "health": ("app.api.routes.health", "router"),
     "record_access": ("app.api.routes.record_access", "router"),
+    "dashboard_reports": ("app.api.routes.dashboard_reports", "router"),
     "dashboard_tiles": ("app.api.routes.dashboard_tiles", "router"),
     "record_rows": ("app.api.routes.record_rows", "router"),
     "control_plane_drivers": ("app.api.routes.control_plane_drivers", "router"),

@@ -15,6 +15,8 @@ import {
   conversationContextOf,
   listScopeOf,
 } from '../../enterprise_search/services/conversation/http/conversation-context';
+import { leaveTimeOutOfLogs } from '../../../libs/context/request-context';
+import { ReportService } from '../../dashboards/services/report-service';
 import { ConversationTitleService } from '../services/conversation-title.service';
 import { currentOrgContext } from '../../../libs/context/orgContext';
 
@@ -216,6 +218,27 @@ export const listArtifactVersions =
       next(handleBackendError(error, 'list artifact versions'));
     }
   };
+
+/** A report of a dashboard, with the names this person may see. The query service asks the registry whether they may open it. */
+export const showReport = (appConfig: AppConfig) => {
+  const reports = new ReportService(appConfig);
+  return async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      requireIdentity(req);
+      const { artifactId } = req.params as { artifactId: string };
+      res.setHeader('Cache-Control', 'no-store');
+      // It depends on who is in it, and whether this person is shown them.
+      leaveTimeOutOfLogs();
+      res.json(await reports.show(req, artifactId));
+    } catch (error: unknown) {
+      next(error);
+    }
+  };
+};
 
 const NAMED_REFUSAL = /^[A-Z][A-Z0-9_]{2,63}$/;
 

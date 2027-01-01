@@ -7,6 +7,7 @@ import type {
   DraftDescription,
   DraftRequest,
   DraftResults,
+  MadeReport,
   OwnDashboard,
   ReadersChange,
   ResultsAnswer,
@@ -102,6 +103,12 @@ export const DashboardsApi = {
   /** Takes out what the owner cannot open, and marks the place, so that they get the whole of it again. */
   async takeOutUnseen(id: string, change: SeenState): Promise<void> {
     await apiClient.post(`${BASE_URL}/${encodeURIComponent(id)}/take-out-unseen`, change, quiet);
+  },
+
+  /** Keeps what the tiles show now. Sent once: a second try could make a second report. */
+  async report(id: string, version: number, timezone: string): Promise<MadeReport> {
+    const { data } = await apiClient.post<MadeReport>(`${BASE_URL}/${encodeURIComponent(id)}/snapshots`, { version, timezone }, quiet);
+    return data;
   },
 
   async remove(id: string): Promise<void> {

@@ -156,6 +156,32 @@ async def test_a_container_that_is_named_is_a_source_and_one_that_is_not_shown_i
     assert place.sources(report) == {inside, *(r.id for r in tickets("a", 2))}
 
 
+async def test_a_part_that_was_taken_out_is_not_counted_and_makes_the_report_the_maker_s_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    place = Place(tickets("a", 2))
+    with served.serving(monkeypatch):
+        report = await place.make(_of(NUMBER, {**NUMBER, "query": "k"}, k=(TICKETS, {"person": {"role": "assignee", "removed": True}})), ME)
+        whole, broken = (await place.content(report))["tiles"]
+        opened = (await place.open(report, ME.asker))["tiles"][1]
+    assert (whole["status"], whole["value"]) == ("ok", 2)
+    for tile in (broken, opened):
+        assert (tile["status"], tile["reason"], tile.get("value")) == ("unsupported", "needs_repair", None)
+        assert "something that was taken out" in "".join(word["text"] for word in tile["sentence"])
+    assert [(x["tile"], x["reason"]) for x in report.only_for_maker] == [("t2", "needs_repair")]
+
+
+async def test_a_report_somebody_makes_of_a_dashboard_they_were_given_holds_nothing_they_cannot_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its author named a place and a person this maker is not shown."""
+    place = Place(tickets("a", 2))
+    asked = _of(NUMBER, {**NUMBER, "query": "k"}, k=(
+        TICKETS, {"field": "container", "in": ["c-closed"]}, {"person": {"role": "assignee", "ids": ["u-hidden"]}}))
+    with served.serving(monkeypatch):
+        report = await place.make(asked, ME)
+        kept, opened = (await place.stored(report)).decode(), json.dumps(await place.open(report, ME.asker))
+    for said in (kept, opened):
+        assert "c-closed" not in said and "u-hidden" not in said
+    assert [(x["tile"], x["reason"]) for x in report.only_for_maker] == [("t2", "nothing_visible")]
+
+
 NAMELESS = ["", " ", "\u200b", "\u202e", "Above"]
 
 

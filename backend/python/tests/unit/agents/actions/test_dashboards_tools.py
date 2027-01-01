@@ -558,8 +558,8 @@ async def test_a_container_that_is_not_shown_takes_no_part_and_the_words_say_so(
 async def test_the_records_counted_are_those_of_the_question_without_the_hidden_places(monkeypatch: pytest.MonkeyPatch) -> None:
     """A query with keys is asked with a definition of its own, so the source is made twice: the label names what was counted."""
     made = []
-    source = tools._Read.source
-    monkeypatch.setattr(tools._Read, "source", lambda self, definition, anchor: made.append(definition) or source(self, definition, anchor))
+    source = tools.RecordsRead.source
+    monkeypatch.setattr(tools.RecordsRead, "source", lambda self, definition, anchor: made.append(definition) or source(self, definition, anchor))
     ledger = _Shown()
     inside, beside = tickets("inside", 3), tickets("beside", 2, container=f"c-{w.SENTINEL}")
     with in_run.offering(monkeypatch), bind_ledger(ledger):

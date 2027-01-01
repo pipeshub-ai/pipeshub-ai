@@ -176,7 +176,12 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "deployment/process_monitor.sh",
         ".github/workflows/main.yml",
     ),
-    "frontend": ("frontend/**", ".github/workflows/main.yml"),
+    "frontend": (
+        "frontend/**",
+        # What the server answers for a stored report, which the page's test draws
+        "backend/python/tests/unit/modules/dashboards/stored_reports/**",
+        ".github/workflows/main.yml",
+    ),
     "node_build": ("backend/nodejs/**", ".github/workflows/main.yml"),
     # codeql.yml, one per language it analyses
     "codeql_python": ("**/*.py", "**/pyproject.toml", ".github/workflows/codeql.yml"),
@@ -249,6 +254,7 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/attributes/zendesk_world.py",
     f"{PYTHON}/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py",
     f"{PYTHON}/tests/unit/services/graph_db/attr_rev_writers.py",
+    f"{PYTHON}/tests/unit/services/janitor/support.py",
     # The GitLab re-index migration's fakes, shared with its real-store test.
     f"{PYTHON}/tests/unit/migrations/test_gitlab_system_notes_requeue.py",
     f"{PYTHON}/tests/unit/modules/entity_resolution/conftest.py",

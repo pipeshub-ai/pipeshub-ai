@@ -95,7 +95,10 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
     beforeEach(() => {
       sinon.stub(DashboardsFeature, 'isOn').resolves(true);
       api.asked.length = 0;
-      api.answer = () => ({ body: { tiles: [{ tile: 't1', status: 'ok', value: 7 }], requests: [] } });
+      api.answer = ({ path }) =>
+        path.endsWith('/dashboard-reports')
+          ? { status: 201, body: { id: 'report-1', onlyForMaker: [] } }
+          : { body: { tiles: [{ tile: 't1', status: 'ok', value: 7 }], requests: [] } };
     });
     afterEach(() => sinon.restore());
 
@@ -171,16 +174,16 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
 
     describe('a shared dashboard, asked for in the app', () => {
       /** What each may do; the order is that of OPERATIONS. 409: allowed, but not from the state that was sent. */
-      const COLUMNS = ['capabilities', 'list', 'create', 'preview', 'open', 'results', 'copy', 'take-out-unseen', 'versions', 'save', 'restore', 'share', 'unshare', 'admin-unshare', 'admin/shared', 'delete'];
+      const COLUMNS = ['capabilities', 'list', 'create', 'preview', 'open', 'results', 'snapshots', 'copy', 'take-out-unseen', 'versions', 'save', 'restore', 'share', 'unshare', 'admin-unshare', 'admin/shared', 'delete'];
       const RELATIONS: Record<string, number[]> = {
-        'its owner': [200, 200, 201, 200, 200, 200, 201, 409, 200, 409, 409, 409, 409, 403, 403, 204],
-        'a reader': [200, 200, 201, 200, 200, 200, 201, 404, 404, 404, 404, 404, 404, 403, 403, 404],
-        'somebody it was shared with before': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
-        'a colleague': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
-        'an administrator': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 200, 200, 404],
-        'an administrator who was demoted since signing in': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
-        'an administrator of another organisation': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 200, 404],
-        'an administrator who is its owner': [200, 200, 201, 200, 200, 200, 201, 409, 200, 409, 409, 409, 409, 200, 200, 204],
+        'its owner': [200, 200, 201, 200, 200, 200, 201, 201, 409, 200, 409, 409, 409, 409, 403, 403, 204],
+        'a reader': [200, 200, 201, 200, 200, 200, 201, 201, 404, 404, 404, 404, 404, 404, 403, 403, 404],
+        'somebody it was shared with before': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
+        'a colleague': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
+        'an administrator': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 200, 200, 404],
+        'an administrator who was demoted since signing in': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
+        'an administrator of another organisation': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 200, 404],
+        'an administrator who is its owner': [200, 200, 201, 200, 200, 200, 201, 201, 409, 200, 409, 409, 409, 409, 200, 200, 204],
       };
       for (const [relation, wanted] of Object.entries(RELATIONS))
         it(`${relation}: ${COLUMNS.map((c, i) => `${c} ${String(wanted[i])}`).join(', ')}`, async () => {
@@ -273,7 +276,7 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
           const operation = `${method} ${path.replace(id, ':id')}`;
           answers.set(operation, (answers.get(operation) ?? new Set()).add(JSON.stringify(refusalOf(got))));
         }
-      expect(answers.size).to.equal(10);
+      expect(answers.size).to.equal(11);
       for (const [operation, said] of answers) expect([...said], operation).to.have.length(1);
       expect(new Set([...answers.values()].flatMap((said) => [...said])).size, 'the same for every operation').to.equal(1);
       expect(await world.stored()).to.deep.equal(before);

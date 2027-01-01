@@ -17,7 +17,6 @@ import logging
 import re
 import uuid
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, override
 
@@ -49,7 +48,7 @@ from app.modules.dashboards.limits import (
     LimitsUnavailable,
     OverLimit,
 )
-from app.modules.dashboards.source import RecordsSource
+from app.modules.dashboards.source import RecordsRead
 from app.modules.dashboards.viewer import NoPerson, NoSource, Viewer, reads_a_source
 from app.modules.dashboards.words import UnknownTimeZone, tile_words
 from app.services.messaging.messaging_factory import MessagingFactory
@@ -74,9 +73,6 @@ if TYPE_CHECKING:
 
     from app.agents.agent_loop.context import AgentContext
     from app.modules.dashboards.evaluator import Answer
-    from app.modules.dashboards.plan import QueryRun
-    from app.modules.dashboards.result import HoldsRole, RunOutcome
-    from app.modules.retrieval.record_query.relative_time import TimeAnchor
     from harness_core.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -108,33 +104,6 @@ _NOT_PLAIN: Final = re.compile(
 
 class _Refused(Exception):
     """The call cannot be answered as asked; ``str`` is for the model and holds nothing the call did not."""
-
-
-@dataclass
-class _Read:
-    """What the runs of one call read."""
-
-    records: set[str] = field(default_factory=set[str])
-
-    def source(self, definition: Definition, anchor: TimeAnchor) -> _Noted:
-        return _Noted(RecordsSource(definition, anchor), self)
-
-
-@dataclass(frozen=True)
-class _Noted:
-    """A ``TileSource`` that keeps which records its numbers come from."""
-
-    inner: RecordsSource
-    read: _Read
-
-    async def run(self, viewer: Viewer, run: QueryRun, deadline: float) -> RunOutcome:
-        outcome = await self.inner.run(viewer, run, deadline)
-        if outcome.result is not None:
-            self.read.records |= outcome.result.matched_ids
-        return outcome
-
-    async def holds_role(self, viewer: Viewer, deadline: float) -> HoldsRole:
-        return await self.inner.holds_role(viewer, deadline)
 
 
 class _DashboardTool(Tool):
@@ -314,7 +283,7 @@ async def _limits(state: Mapping[str, Any]) -> AsyncIterator[Limits]:
 
 async def _counted(context: AgentContext, definition: Definition) -> dict[str, Any]:
     """Each tile of ``definition``, counted now for the run's person, and noted for the label of the run's answer."""
-    state, read, turns = context.tool_state, _Read(), asyncio.Semaphore(KEYED_AT_ONCE)
+    state, read, turns = context.tool_state, RecordsRead(), asyncio.Semaphore(KEYED_AT_ONCE)
 
     async def asked(tiles: Sequence[TileRef], limits: Limits) -> Answer:
         async with turns:
@@ -355,10 +324,10 @@ def _said(tile: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _note(state: dict[str, Any], definition: Definition, read: _Read, bodies: Sequence[Mapping[str, Any]]) -> None:
+def _note(state: dict[str, Any], definition: Definition, read: RecordsRead, bodies: Sequence[Mapping[str, Any]]) -> None:
     """The records counted, for the answer's label alone: nothing of them is in the answer, so a deletion of one leaves it.
     A record named in the words by its own id, so that a deletion of that one finds the run and the answer."""
-    note_shown(records=sorted(read.records))
+    note_shown(records=sorted(read.ids))
     for tile in (tile for body in bodies for tile in body["tiles"] if "sentence" in tile):
         for asked, shown in zip(tile_words(definition, tile["tile"]), tile["sentence"], strict=True):
             # A key that is not shown stands there as words of ours.

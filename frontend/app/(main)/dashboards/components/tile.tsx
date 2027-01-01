@@ -36,10 +36,12 @@ export interface TileProps {
   onShowMore: () => void;
   /** Always says what is counted, for a tile that nobody has kept yet. */
   explained?: boolean;
+  /** The values of a report: counted once, so nothing is offered that would count them again. */
+  kept?: boolean;
   heading?: 'h2' | 'h3';
 }
 
-export function Tile({ definition, description, state, timezone, onRetry, onShowMore, explained = false, heading: Heading = 'h2' }: TileProps) {
+export function Tile({ definition, description, state, timezone, onRetry, onShowMore, explained = false, kept = false, heading: Heading = 'h2' }: TileProps) {
   const { t } = useTranslation();
   const headingId = useId();
   const [asTable, setAsTable] = useState(false);
@@ -50,7 +52,7 @@ export function Tile({ definition, description, state, timezone, onRetry, onShow
   let words: TileWords | null = null;
   const only = (headline: string, tone: TileWords['tone'], retry = false): TileWords => ({ headline, tone, retry, shows: false, atLeast: false, notes: [] });
   if (description?.status === 'unsupported') words = only(unsupported(description.reason, t), 'quiet');
-  else if (state?.result) words = tileWords(state.result, definition, t);
+  else if (state?.result) words = tileWords(state.result, definition, t, kept);
   else if (state?.failure && !state.loading) words = only(state.failure === 'too_slow' ? t('dashboards.tile.tooSlow') : t('dashboards.tile.unavailable'), 'warning', true);
 
   const sentence = state?.result?.sentence ?? description?.sentence ?? [];

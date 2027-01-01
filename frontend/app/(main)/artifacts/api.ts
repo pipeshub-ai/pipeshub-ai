@@ -1,4 +1,5 @@
 import { apiClient } from '@/lib/api';
+import type { DashboardReport } from './report/report';
 import type {
   ArtifactDetail,
   ArtifactGalleryVersion,
@@ -38,6 +39,12 @@ export const ArtifactsApi = {
     const { data } = await apiClient.get<ArtifactDetail>(`${BASE_URL}/${artifactId}`, {
       suppressErrorToast: true,
     });
+    return data;
+  },
+
+  /** A report with the names its reader may see. Its page says every failure in its own words. */
+  async report(artifactId: string, signal?: AbortSignal): Promise<DashboardReport> {
+    const { data } = await apiClient.get<DashboardReport>(`${BASE_URL}/${encodeURIComponent(artifactId)}/report`, { signal, suppressErrorToast: true });
     return data;
   },
 

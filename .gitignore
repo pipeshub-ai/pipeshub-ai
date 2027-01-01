@@ -243,6 +243,8 @@ backend/python/uv.lock
 
 # others
 tasks
+!backend/python/app/services/janitor/tasks/
+!backend/python/tests/unit/services/janitor/tasks/
 backend/python/.claude/settings.local.json
 .cursor/*
 

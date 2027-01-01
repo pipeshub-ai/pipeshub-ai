@@ -13,8 +13,13 @@ import { accessLog } from '../../../../src/libs/middlewares/access-log.middlewar
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware';
 import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context';
 import { xssSanitizationMiddleware } from '../../../../src/libs/middlewares/xss-sanitization.middleware';
+import { createArtifactsRouter } from '../../../../src/modules/artifacts/routes/artifacts.routes';
 import { noStoreForRefusedBodies, whenDashboardsAreOn } from '../../../../src/modules/dashboards/feature';
 import { createDashboardsRouter, DASHBOARDS_API_PREFIX } from '../../../../src/modules/dashboards/routes/dashboards.routes';
+import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types';
+import { markingGuards } from '../../enterprise_search/helpers/guarded-chat';
+
+export const ARTIFACTS_API_PREFIX = '/api/v1/artifacts';
 
 export type Json = Record<string, any>;
 export interface Answer {
@@ -86,6 +91,7 @@ export class DashboardsHttp {
     const container = new Container();
     container.bind('AuthMiddleware').toConstantValue(authMiddleware);
     container.bind('AppConfig').toConstantValue({ aiBackend: urlOf(tiles) });
+    container.bind(CONVERSATION_TYPES.ConversationGuards).toConstantValue(markingGuards());
     addUpstreams({ query: [urlOf(tiles)] });
     const app = express();
     app.use(requestContextMiddleware);
@@ -94,6 +100,8 @@ export class DashboardsHttp {
     app.use(DASHBOARDS_API_PREFIX, noStoreForRefusedBodies(available));
     app.use((req, res, next) => xssSanitizationMiddleware(req, res, next, available));
     app.use(DASHBOARDS_API_PREFIX, whenDashboardsAreOn(createDashboardsRouter(container), available));
+    // where a report is opened, whether dashboards are on or not
+    app.use(ARTIFACTS_API_PREFIX, createArtifactsRouter(container));
     // as the app answers an address it does not know
     app.use((req, res) => {
       res.status(404).json({ error: { code: 'NOT_FOUND', message: `Cannot ${req.method} ${req.path}` } });
@@ -117,10 +125,10 @@ export class DashboardsHttp {
   }
 
   /** `path` below the API's prefix. */
-  call(method: string, path: string, headers: Record<string, string>, body?: unknown): Promise<Answer> {
+  call(method: string, path: string, headers: Record<string, string>, body?: unknown, prefix = DASHBOARDS_API_PREFIX): Promise<Answer> {
     return new Promise((resolve, reject) => {
       const req = http.request(
-        `${this.base}${DASHBOARDS_API_PREFIX}${path}`,
+        `${this.base}${prefix}${path}`,
         { method, agent: false, headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers } },
         (res) => {
           const chunks: Buffer[] = [];
@@ -165,6 +173,7 @@ export const OPERATIONS = (id: string, definition: unknown, person = id): Operat
     { method: 'POST', path: '/preview', body: { definition, timezone: 'UTC' }, records: true },
     { method: 'GET', path: `/${id}?timezone=UTC` },
     { method: 'POST', path: `/${id}/results`, body: { version: 1, timezone: 'UTC', tiles: ['t1'] }, records: true },
+    { method: 'POST', path: `/${id}/snapshots`, body: { version: 1, timezone: 'UTC' }, appOnly: true },
     { method: 'POST', path: `/${id}/copy`, body: { version: 1 }, appOnly: true },
     { method: 'POST', path: `/${id}/take-out-unseen`, body: { version: 1, shareRevision: 0 }, appOnly: true },
     { method: 'GET', path: `/${id}/versions` },

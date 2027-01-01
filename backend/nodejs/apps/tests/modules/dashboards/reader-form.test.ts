@@ -131,6 +131,36 @@ describe('dashboards API: what a reader is given', () => {
     expect(missing.status).to.equal(404);
   });
 
+  describe('a report of it', () => {
+    const MADE = '/api/v1/dashboard-reports';
+    const report = (userId = BOB, version = 3): Promise<Answer> => api.call('POST', `/${DASHBOARD}/snapshots`, { ...as({ userId }), authorization: `Bearer of-${userId}` }, { version, timezone: 'UTC' });
+    const made = { id: 'report-1', onlyForMaker: [] };
+
+    it('is a reader’s own: counted with their token, and told without a word of the definition', async () => {
+      api.answer = () => ({ status: 201, body: made });
+      const got = await report();
+      expect([got.status, got.body]).to.deep.equal([201, made]);
+      expect(api.asked.map((a) => [a.path, a.headers.authorization, a.body])).to.deep.equal([[MADE, `Bearer of-${BOB}`, { definition: twoTiles(), timezone: 'UTC' }]]);
+    });
+
+    it('a refusal that quotes the definition reaches its owner alone', async () => {
+      const refusal = { code: 'unknown_part', path: `queries.${WORDS.query}`, use: null };
+      api.answer = () => ({ status: 400, body: { detail: `Not understood: ${WORDS.query}`, details: { reasonCode: 'definition_refused', refusal } } });
+      const [reader, owner] = [await report(), await report(ADA)];
+      expect(refusalOf(reader)).to.include({ status: 400, reasonCode: 'definition_refused' });
+      for (const secret of SENTINELS) expect(reader.text, secret).to.not.contain(secret);
+      expect(owner.text).to.contain(WORDS.query);
+    });
+
+    it('is made for nobody it is not shared with any more, and of no version but the one that was read', async () => {
+      expect(refusalOf(await report(BOB, 2))).to.include({ status: 409, reasonCode: 'version_changed' });
+      shares = [EVE];
+      const missing = refusalOf(await api.call('GET', '/64f0c0ffee0000000000dead?timezone=UTC', as({ userId: BOB })));
+      expect(refusalOf(await report())).to.deep.equal(missing);
+      expect(api.asked).to.deep.equal([]);
+    });
+  });
+
   it('what stands for a person is looked up again at every request, and nothing of it stays', async () => {
     let circles = [{ type: 'user' as const, id: EVE }];
     const asked: string[] = [];

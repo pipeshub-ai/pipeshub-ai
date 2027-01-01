@@ -13,6 +13,9 @@ flowchart LR
   C --> Repo[("getDashboardRepository()")]
   C --> T["services/tile-service.ts"]
   T -->|"the person's own token"| Q["Query service<br/>/api/v1/dashboard-tiles"]
+  C --> S["services/report-service.ts"]
+  A["../artifacts<br/>GET /:artifactId/report"] --> S
+  S -->|"the person's own token"| Q2["Query service<br/>/api/v1/dashboard-reports"]
 ```
 
 ## Files
@@ -31,6 +34,7 @@ flowchart LR
 | `services/key-sight.ts`                    | Whether somebody can see what a definition names, and the definition without what they cannot |
 | `principals.ts`                            | What a dashboard can be shared with that stands for one person                    |
 | `services/tile-service.ts`                 | The only client of the query service's tile routes                                |
+| `services/report-service.ts`               | The only client of the query service's report routes: make one, open one           |
 | `services/proposal-origin.ts`              | Whether an answer had suggested a saved dashboard to the same person, for the audit line alone |
 | `refusals.ts`                              | What a refusal tells the client and keeps out of the log                          |
 | `contract/reader.ts`                       | Reads a definition: `checkStored` before it is stored, `readStored` after         |
@@ -39,6 +43,9 @@ flowchart LR
 
 **A dashboard holds what to count, never what was counted.**
 No result is stored, cached or logged. Every answer, a refusal too, carries `Cache-Control: no-store`, and each question goes to the query service again. A body the app cannot read is refused before the router, so `noStoreForRefusedBodies` stands behind the app's body parsers. Pinned by `results.test.ts` ("keeps no answer itself", "no answer may be kept") and `app.test.ts`.
+
+**A report is a file, and is opened as one.**
+`POST /:dashboardId/snapshots` makes it, as a write of a person in the app. Whoever may open the dashboard may make one, somebody it is shared with too: it is counted as them and is theirs, and a refusal reaches a reader as its code alone. It is opened at `GET /artifacts/:artifactId/report`, outside the switch: a report that was made stays readable while dashboards are off. The stored file holds ids of people; the names in that answer are the reader's own to see, so it is no more kept or logged than the answer of a tile. Making one is never sent twice: a second try could make a second report. Pinned by `reports.test.ts`.
 
 **Everything is counted as the person who asks.**
 `TileService` passes the request's own token on and nothing else says who is asking. For a session of the app, `AIServiceCommand` sends the run's copy of it: the same person, organisation and lifetime, signed by Node. That copy is the only token of Node's that the tile routes get. Never call them with a service's token or one made for somebody else, and never take a definition, a person or an organisation from the body of `/results`.

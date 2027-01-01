@@ -128,6 +128,10 @@ export const resultsSchema = z.object({
     .strict(),
 });
 
+export const snapshotSchema = z.object({
+  body: z.object({ version: counter, timezone }).strict(),
+});
+
 export const previewSchema = z.object({
   body: z
     .object({
@@ -152,4 +156,5 @@ export type RestoreBody = z.infer<typeof restoreDashboardSchema>['body'];
 export type PeopleBody = z.infer<typeof peopleSchema>['body'];
 export type SharedQuery = z.infer<typeof listSharedSchema>['query'];
 export type ResultsBody = z.infer<typeof resultsSchema>['body'];
+export type SnapshotBody = z.infer<typeof snapshotSchema>['body'];
 export type PreviewBody = z.infer<typeof previewSchema>['body'];

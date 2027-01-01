@@ -1631,6 +1631,15 @@
    ]
   },
   {
+   "method": "GET",
+   "path": "/api/v1/artifacts/:artifactId/report",
+   "middleware": [
+    "authenticate",
+    "requireAppSession",
+    "validateRequest"
+   ]
+  },
+  {
    "method": "POST",
    "path": "/api/v1/artifacts/:artifactId/share",
    "middleware": [
@@ -4669,6 +4678,17 @@
   {
    "method": "POST",
    "path": "/api/v1/dashboards/:dashboardId/share",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/dashboards/:dashboardId/snapshots",
    "middleware": [
     "noStore",
     "authenticate",

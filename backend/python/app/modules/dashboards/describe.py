@@ -50,6 +50,8 @@ logger = logging.getLogger(__name__)
 _MARGIN_SECONDS: Final = 0.25
 # People asked for in one read, so that all nodes of each are inside what it gives (MAX_PERSON_NODES).
 _PEOPLE_AT_ONCE: Final = 20
+# How many of these reads one answer has open together.
+_NAMED_AT_A_TIME: Final = 4
 
 
 class NamesUnread(Exception):
@@ -151,8 +153,7 @@ async def _people(
     own account is looked for beside them, and an outage shows there. A failure of the other look alone reads as not shown."""
     same_for_all: list[asyncio.Task[Any]] = []
     if or_say_so and context.user_key:  # who may open nothing has none, and nobody is looked for then
-        own = _person_ref([(CollectionNames.USERS.value, context.user_key)], PERSON_EDGES)
-        same_for_all.append(spawn_in_request(_probe(viewer, context, [own], until)))
+        same_for_all.append(spawn_in_request(_probe(viewer, context, [_own_ref(context.user_key)], until)))
     nodes = spawn_in_request(_nodes(viewer, context, ids))
     same_for_all.append(nodes)
     looking = spawn_in_request(_readable_people(viewer, context, nodes, mine, until))
@@ -176,6 +177,14 @@ async def _nodes(viewer: Viewer, context: EntityAccessContext, ids: list[str]) -
     return [n for n in await viewer.graph.get_person_nodes(context.org_id, ids, limit=MAX_PERSON_NODES) if n.get("id")]
 
 
+def _refs_of(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [_person_ref([(str(n.get("collection") or ""), str(n["id"]))], PERSON_EDGES) for n in nodes]
+
+
+def _own_ref(user_key: str) -> dict[str, Any]:
+    return _person_ref([(CollectionNames.USERS.value, user_key)], PERSON_EDGES)
+
+
 async def _probe(viewer: Viewer, context: EntityAccessContext, refs: list[dict[str, Any]], until: float) -> ReadableProbe:
     return await probe_any_readable(viewer.graph, context, refs, deadline_seconds=max(0.0, until - clock.monotonic()))
 
@@ -187,7 +196,7 @@ async def _readable_people(
         nodes = await found
     except Exception:  # told by whoever began the read
         return {}
-    refs = [_person_ref([(str(n.get("collection") or ""), str(n["id"]))], PERSON_EDGES) for n in nodes]
+    refs = _refs_of(nodes)
     asked = [ref for n, ref in zip(nodes, refs, strict=True) if str(n["id"]) not in mine]
     for last in (False, True):
         try:
@@ -197,10 +206,62 @@ async def _readable_people(
             if last:
                 log_failure(logger, "dashboards.person_unread", exc, include_error_text=False)
                 return {}
+    return _names_of(nodes, refs, mine, probe)
+
+
+def _names_of(nodes: list[dict[str, Any]], refs: list[dict[str, Any]], mine: frozenset[str], probe: ReadableProbe) -> dict[str, str | None]:
     seen = [n for n, ref in zip(nodes, refs, strict=True)
             if str(n["id"]) in mine or (PERSON_ENTITY_TYPE, ref["id"]) in probe.found]
     named_as = {person.key: _name(person) for person in group_people(seen)}
     return {i: named_as.get(person.key) for person in group_people(nodes) for i in person.ids}
+
+
+async def _people_seen(
+    viewer: Viewer, context: EntityAccessContext, ids: list[str], mine: frozenset[str], until: float,
+) -> tuple[dict[str, str | None], bool]:
+    """The people of ``ids`` who are somebody, None for one the viewer is not shown, and whether everybody was looked at before
+    ``until``: without it a None may only not be known yet. A failed read raises. The viewer's own account is looked for beside
+    them, so that there is always something to read: an outage must not tell somebody who is hidden from nobody."""
+    nodes = await _nodes(viewer, context, ids)
+    refs = _refs_of(nodes)
+    own = [_own_ref(context.user_key)] if context.user_key else []
+    probe = await _probe(viewer, context, [*own, *(ref for n, ref in zip(nodes, refs, strict=True) if str(n["id"]) not in mine)], until)
+    return _names_of(nodes, refs, mine, probe), probe.complete
+
+
+async def name_people(viewer: Viewer, ids: Iterable[str], deadline: float) -> dict[str, str | None]:
+    """The names of the people of ``ids`` by the rule of a live tile, for this viewer now. None for one they are not shown, who
+    is the same as nobody. An id that is missing from the answer was not looked up: not by ``deadline`` (``clock.monotonic``), or
+    not at all, where names are switched off. That is never the same as somebody who is not shown."""
+    asked = sorted(set(ids))
+    context, until = viewer.context, deadline - _MARGIN_SECONDS
+    if viewer.unsupported is not None or context is None or viewer.policy is None or not viewer.policy.people_and_companies or not asked:
+        return {}
+    known: dict[str, str | None] = {}
+    turns = asyncio.Semaphore(_NAMED_AT_A_TIME)
+
+    async def some(those: list[str], mine: frozenset[str]) -> None:
+        async with turns:
+            names, all_looked_at = await _people_seen(viewer, context, those, mine, until)
+        known.update({i: names.get(i) for i in those if all_looked_at or names.get(i) is not None})
+
+    async def everybody() -> None:
+        mine = await _own_accounts(viewer, context, True)
+        ended = await asyncio.gather(
+            *(some(asked[at:at + _PEOPLE_AT_ONCE], mine) for at in range(0, len(asked), _PEOPLE_AT_ONCE)), return_exceptions=True)
+        for failed in ended:
+            if isinstance(failed, BaseException):
+                raise failed
+
+    looking = spawn_in_request(everybody())
+    try:
+        async with asyncio.timeout(max(0.0, until - clock.monotonic())):
+            await looking
+    except Exception as exc:
+        log_failure(logger, "dashboards.people_unread", exc, include_error_text=False)
+    finally:
+        looking.cancel()
+    return known
 
 
 async def names_person(viewer: Viewer, record_id: str, person_id: str) -> bool:
@@ -233,4 +294,4 @@ def _name(person: Person) -> str | None:
     return person.name or (person.email if person.member and not emails_hidden() else "") or None
 
 
-__all__ = ["Names", "NamesUnread", "describe", "ids_to_keep", "names_person", "places", "with_people"]
+__all__ = ["Names", "NamesUnread", "describe", "ids_to_keep", "name_people", "names_person", "places", "with_people"]

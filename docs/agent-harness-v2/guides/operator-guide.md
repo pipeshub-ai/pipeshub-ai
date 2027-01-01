@@ -122,6 +122,27 @@ together, start the stack with the same `SECRET_KEY`, and runs that were in flig
 checkpoint once the sweeper finds their lapsed leases; their outside effects run at most once. Sandbox snapshots
 come back with a whole-deployment restore.
 
+**Before you put back or move a graph database on its own, set the clean-up of dashboard reports to a dry run.** Once
+a day the `dashboardReports` task looks for stored reports that nobody can open any more: a source is gone, nobody is
+given the report, or no record names its file. It is a dry run unless somebody changed that. On ArangoDB it removes
+nothing at all. If it does remove, an older or incomplete graph beside newer files makes good reports look like that,
+and after two runs at least a day apart it removes them for good; putting the right graph back does not bring them
+back. It holds back when much is missing at once, but not for one or two reports, or up to a tenth of an
+organization's. So first read the settings with `GET /api/v1/configurationManager/platform/settings`, set
+`tasks.dashboardReports.dryRun` in `dataRetention` to `true`, and send the whole `dataRetention` back with `POST` to
+the same path, signed in as an administrator (an access token is refused). `JANITOR_DASHBOARD_REPORTS_DRY_RUN` in the
+environment wins over this setting. Check it again after the restore: one that also puts back the settings brings the
+old value back. Let it remove again only once a daily run logs none of these three lines:
+`janitor.dashboard_reports_graph_lacks` (the graph lacks a whole kind of things),
+`janitor.dashboard_reports_too_many_gone` (more is missing than it would remove) and `janitor.dashboard_reports_gone`,
+or the last one only for reports you know are gone. What was seen during the dry run does not count, so nothing goes
+on the first run after that.
+
+Where people make reports of dashboards, the `dashboardReports` task has to remove for real: set its `dryRun` to
+`false` in the same settings before reports are switched on. If the graph database and the file storage both fail
+while a report is written, its file stays behind and no record names it. Nobody can open it, but it holds what the
+report held, and only this task finds it.
+
 **Move or recover one conversation** with the session backup CLI in the app image:
 `node dist/modules/agent-harness/ops/session-backup-cli.js export …` and `… restore …`, steps and exit codes in
 [Session backup and restore](#session-backup-and-restore). It copies the conversation's MongoDB documents, not its blobs (copy the
