@@ -14,6 +14,7 @@ import { DashboardsApi } from '../api';
 import { canRemove, changed, moveTile, TITLE_MOST } from '../edit';
 import { formatNumber } from '../format';
 import { accessEnded, readersAsked, reasonOf } from '../sharing-words';
+import { allDescribed } from '../tile-words';
 import type { OwnDashboard, ReadersAsked, SentencePart, TileDefinition, TileWidth } from '../types';
 import { ConsentDialog } from './consent-dialog';
 import { Page, PageHeader } from './page-header';
@@ -160,6 +161,7 @@ export function EditDashboard({ dashboard, outdated, onClose, onReload }: EditDa
   const touched = JSON.stringify(next) !== JSON.stringify(definition);
   const complete = next.title !== '' && next.tiles.every((tile) => tile.title);
   const said = new Map((dashboard.description?.tiles ?? []).map((d) => [d.tile, d.sentence ?? []]));
+  const described = allDescribed(tiles, dashboard.description?.tiles ?? []);
   const lost = outdated || failure === 'changed';
 
   useEffect(() => {
@@ -223,7 +225,7 @@ export function EditDashboard({ dashboard, outdated, onClose, onReload }: EditDa
         <Button variant="soft" color="gray" size="1" className="touch-size" disabled={saving} onClick={() => (touched ? setLeaving('close') : onClose())}>
           {t('action.cancel')}
         </Button>
-        <LoadingButton ref={saveButton} size="1" className="touch-size" loading={saving} disabled={!touched || !complete || lost} onClick={() => void save()}>
+        <LoadingButton ref={saveButton} size="1" className="touch-size" loading={saving} disabled={!touched || !complete || !described || lost} onClick={() => void save()}>
           {t('action.save')}
         </LoadingButton>
       </PageHeader>
@@ -258,6 +260,7 @@ export function EditDashboard({ dashboard, outdated, onClose, onReload }: EditDa
         </Flex>
         {next.title === '' ? <Text as="p" id={titleErrorId} size="1" mb="3" style={{ color: 'var(--red-11)' }}>{t('dashboards.edit.needsTitle')}</Text> : null}
         <Text as="p" size="1" mb="3" style={{ color: 'var(--text-secondary)' }}>{t('dashboards.edit.hint')}</Text>
+        {described ? null : <Text as="p" size="2" mb="3">{t('dashboards.tile.notDescribed')}</Text>}
         <DndContext
           sensors={sensors}
           collisionDetection={closestCenter}
