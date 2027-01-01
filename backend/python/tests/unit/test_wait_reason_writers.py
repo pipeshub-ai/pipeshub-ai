@@ -166,6 +166,13 @@ WRITERS: dict[tuple[str, str, str], int] = {
     # Why a dashboard's tile shows no number, a word of its answer (evaluate, and a description); never a record's.
     ('modules/dashboards/evaluator.py', 'dict', 'result.reason'): 1,
     ('modules/dashboards/evaluator.py', 'dict', 'why'): 1,
+    # The same word kept in a report of a dashboard, and why a report is its maker's alone; never a record's.
+    ('modules/dashboards/report.py', 'dict', "answered['reason']"): 1,
+    ('modules/dashboards/report.py', 'dict', "tile['reason']"): 1,
+    ('modules/dashboards/report.py', 'dict', "'zero'"): 1,
+    ('modules/dashboards/report.py', 'dict', "'parents_not_named'"): 1,
+    ('modules/dashboards/report.py', 'dict', "'no_records'"): 1,
+    ('modules/dashboards/report.py', 'dict', "'too_many_records'"): 1,
     ('modules/indexing/connector_off_events.py', 'dict', 'CONNECTOR_OFF'): 1,
     ('modules/indexing/connector_off_events.py', 'dict', "written_fields['reason']"): 1,
     ('modules/indexing/deleted_org.py', 'dict', 'ORG_DELETED_REASON'): 1,

@@ -13,6 +13,7 @@ ROOT_INSTALLER="$COMPOSE_DIR/../../install.sh"
 INSTALLER="$COMPOSE_DIR/install.sh"
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMP_ROOT"' EXIT
+. "$SCRIPT_DIR/roomy_mac.sh"
 
 PASS_FILE="$TMP_ROOT/.pass"; FAIL_FILE="$TMP_ROOT/.fail"
 : >"$PASS_FILE"; : >"$FAIL_FILE"

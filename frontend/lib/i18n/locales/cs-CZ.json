@@ -13343,6 +13343,7 @@
       "options": "Možnosti pro {{title}}",
       "counts": "Co se zde počítá",
       "hideCounts": "Skrýt, co se zde počítá",
+      "notDescribed": "Uložit to půjde, až bude u každé dlaždice uvedeno, co se v ní počítá.",
       "asTable": "Zobrazit jako tabulku",
       "asChart": "Zobrazit jako graf",
       "asNumber": "Zobrazit jako číslo",

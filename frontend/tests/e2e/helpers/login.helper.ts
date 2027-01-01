@@ -13,6 +13,9 @@ export async function reachPasswordStep(page: Page, email: string): Promise<void
   await password.waitFor({ state: 'visible', timeout: 15_000 });
 }
 
+/** How long a sign-in that the rate limit refuses is tried again. */
+export const SIGN_IN_RETRIES = 120_000;
+
 /**
  * Perform a full login flow via the browser UI.
  * Useful for unauthenticated test suites that need a fresh login.
@@ -28,7 +31,7 @@ export async function loginViaUI(
   await page.fill('#password-field', password);
   // The account's sign-in limit (10 a minute by default) is shared with every worker's own sign-in
   // (fixtures/base.fixture.ts): a 429 is waited out and the form sent again, up to two minutes.
-  const deadline = Date.now() + 120_000;
+  const deadline = Date.now() + SIGN_IN_RETRIES;
   for (;;) {
     const answered = page.waitForResponse((r) => r.url().includes('/userAccount/authenticate'), { timeout: 15_000 });
     await page.click('button[type="submit"]');

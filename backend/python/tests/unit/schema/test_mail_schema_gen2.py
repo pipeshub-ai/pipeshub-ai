@@ -211,4 +211,7 @@ class TestTheModel:
         assert all(getattr(absent, attribute) is None for attribute in MAIL_STATE_PROPERTIES)
         assert absent.recipients_partial is None, "absent beside a stored list is read as partial by the readers, never as false here"
         for record in (read, absent):
-            assert not set(GEN2) & set(record.to_arango_record()), "no writer yet: never stored, and never as null"
+            assert not set(STATE) & set(record.to_arango_record()), "no writer yet: never stored, and never as null"
+        # The partial mark is a shared mail field: an Outlook record (a listed writer) stores it when known, never as null.
+        assert read.to_arango_record()["recipientsPartial"] is True
+        assert "recipientsPartial" not in absent.to_arango_record()
