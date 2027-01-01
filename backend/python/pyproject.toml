@@ -275,7 +275,7 @@ dependencies = [
     # The public suffix list a page fetch's approval grant is keyed by (a site, not a host). Already installed through
     # trafilatura -> courlan; pinned so every worker of a release names the same site for the same host.
     "tld==0.13.2",
-    "html-to-markdown==3.18.6",
+    "html-to-markdown==4.2.1",
     "json_repair>=0.30.0",
     "markdownify==1.2.3",
     "httpx==0.28.1",
