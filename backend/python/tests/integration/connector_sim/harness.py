@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import io
+import json
 import os
 import re
 import uuid
@@ -125,6 +126,14 @@ def point_google_at(monkeypatch: pytest.MonkeyPatch, base: str) -> None:
     monkeypatch.setattr(google_client, "install_send_safe_http", install)
 
 
+def unpaced(monkeypatch: pytest.MonkeyPatch, *families: str) -> None:
+    """The vendor's request budget lifted for these families: the simulator has no limit, and Notion's and Slack's
+    (2.5 requests a second) would spread one sync of a simulated workspace over tens of minutes. Pacing only."""
+    from app.services.rate_budget.families import OVERRIDES_ENV
+
+    monkeypatch.setenv(OVERRIDES_ENV, json.dumps({f: {"rate": 200, "burst": 400} for f in families}))
+
+
 async def bounded(name: str, work: Awaitable[Any], seconds: float = PHASE_S) -> Any:  # noqa: ANN401
     """``work``, or an AssertionError naming ``name`` and the stack of every task still waiting after ``seconds``."""
     task = asyncio.ensure_future(work)
@@ -135,7 +144,15 @@ async def bounded(name: str, work: Awaitable[Any], seconds: float = PHASE_S) -> 
     for t in asyncio.all_tasks():
         if t is not asyncio.current_task():
             print(f"--- {t.get_name()}", file=out)
-            t.print_stack(limit=12, file=out)
+            # A task's own stack holds only its outer frame; the awaits under it show where it really waits.
+            step: Any = t.get_coro()
+            for _ in range(40):
+                frame = getattr(step, "cr_frame", None) or getattr(step, "ag_frame", None)
+                if frame is None:
+                    print(f"    awaiting {step!r}"[:300], file=out)
+                    break
+                print(f"    {frame.f_code.co_filename}:{frame.f_lineno} {frame.f_code.co_name}", file=out)
+                step = getattr(step, "cr_await", None) or getattr(step, "ag_await", None)
     task.cancel()
     with contextlib.suppress(BaseException):
         await task

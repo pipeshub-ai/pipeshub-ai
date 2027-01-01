@@ -40,6 +40,7 @@ from tests.integration.connector_sim.harness import (
     phrase_count,
     point_google_at,
     sim_url,
+    unpaced,
 )
 from tests.integration.real_graph import (
     backend_unavailable,
@@ -403,6 +404,7 @@ NOTION_VERSION = "2025-09-03"
 async def test_notion_record_type_and_created_filter_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.connectors.sources.notion.connector import NotionConnector
 
+    unpaced(monkeypatch, "notion")
     Router(monkeypatch, lambda h: (h or "").lower() == "api.notion.com").install()
     sim = Sim({"Authorization": f"Bearer {NOTION_TOKEN}", "Notion-Version": NOTION_VERSION, "Host": "api.notion.com"})
     await sim.call("DELETE", "/_sim/faults")
@@ -525,6 +527,7 @@ async def test_slack_channel_type_filter_with_text(org: Org, monkeypatch: pytest
     from app.connectors.sources.slack.team.connector import SlackConnector
 
     # The connector builds WebClient(token=...) with Slack's own address and has no setting for another.
+    unpaced(monkeypatch, "slack")
     monkeypatch.setattr(slack_client, "WebClient", lambda **kw: slack_sdk.WebClient(base_url=SIM + "/api/", **kw))
     Router(monkeypatch, lambda h: (h or "").lower().endswith("slack.com")).install()
     sim = Sim()
