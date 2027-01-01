@@ -73,7 +73,7 @@ OPEN_LEFT_OUT = 'Left out: {counts} (not done either: for everyday "open" ask fo
 # People call every ticket of a tracker an issue; the stored type ISSUE holds only those their source gave no other type.
 # Said when a question names that type and reads as asking for all; counts of records the asker can open.
 ISSUES_LEFT_OUT = ('Left out: {n} more tickets of other types ({counts}). The type ISSUE holds only tickets whose source gives '
-                   'them no other type: for everyday "issues" ask without item_type.')
+                   'them no other type: for everyday "issues" ask for record_type TICKET without item_type.')
 
 # --- links ------------------------------------------------------------------------------------------------------------
 

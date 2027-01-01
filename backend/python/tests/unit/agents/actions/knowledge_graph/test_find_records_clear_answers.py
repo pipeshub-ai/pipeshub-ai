@@ -283,6 +283,31 @@ class TestIssuesAreMoreThanTheTypeIssue:
     async def test_a_tracker_with_no_other_type_says_nothing(self, ask: Asker) -> None:
         assert "Left out" not in await ask(self.tracker(ISSUE=3), field("item_type", "ISSUE"))
 
+    async def test_cases_of_the_type_are_not_taken_from_the_tickets_left_out(self, ask: Asker) -> None:
+        g = self.tracker(ISSUE=1, BUG=1)
+        for n, kind in enumerate(("ISSUE", "ISSUE", "BUG")):
+            g.add(Node(f"case-{n}", "from a help desk", record_type="CASE", item_type=kind))
+        lines = (await ask(g, field("item_type", "ISSUE"), limit=0)).splitlines()
+        assert lines[:2] == ["Total: 3 matching records you can open (exact)",
+                             policy.ISSUES_LEFT_OUT.format(n=1, counts="1 BUG")]
+
+    async def test_asking_as_the_line_says_counts_the_tickets_and_nothing_else(self, ask: Asker) -> None:
+        assert "ask for record_type TICKET without item_type" in policy.ISSUES_LEFT_OUT
+        text = await ask(self.tracker(), field("record_type", "TICKET"))
+        assert text.startswith("Total: 7 matching") and "Left out" not in text  # not the page
+
+    async def test_a_second_count_that_stops_early_is_not_said(self, ask: Asker, monkeypatch: pytest.MonkeyPatch) -> None:
+        run, results = op.run_record_query, []
+
+        async def second_stops(*a: Any, **kw: Any) -> Any:  # noqa: ANN401
+            results.append(await run(*a, **kw, **({"scan_cap": 2} if results else {})))
+            return results[-1]
+
+        monkeypatch.setattr(op, "run_record_query", second_stops)
+        _, text = await ask.once(self.tracker(), where=[field("item_type", "ISSUE")])
+        assert [r.approximate for r in results] == [False, True] and results[1].total
+        assert text.startswith("Total: 2 matching") and "Left out" not in text
+
 
 def uid(name: str) -> str:
     """The id of the record or container ``name``, as every writer gives one."""

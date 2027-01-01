@@ -109,7 +109,6 @@ from app.modules.retrieval.record_query.evaluate import (
 from app.modules.retrieval.record_query.extensions import registry
 from app.modules.retrieval.record_query.judge import Candidate, JudgeOutcome, Verdict
 from app.modules.retrieval.record_query.model import (
-    MAX_GROUPS,
     Aggregate,
     AllOf,
     Condition,
@@ -119,6 +118,7 @@ from app.modules.retrieval.record_query.model import (
     GroupBy,
     LinkCondition,
     MentionCondition,
+    Not,
     OrganizationCondition,
     PersonCondition,
     RecordQuery,
@@ -972,15 +972,15 @@ def _states_left_out(cond: Condition) -> list[str]:
 
 async def _count_with(
     state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult, *,
-    instead_of: Condition, condition: dict[str, Any], by: str, top: int, apps: list[str] | None, correlation_id: str,
+    instead_of: Condition, conditions: Sequence[Condition], by: str, top: int, apps: list[str] | None, correlation_id: str,
     people_and_companies: bool, attributes: attr.AttributeBinding | None, anchor: TimeAnchor, deadline: float,
 ) -> RecordQueryResult | None:
-    """A second count of ``query`` with ``condition`` in the place of ``instead_of``, grouped by the field ``by``: by the
+    """A second count of ``query`` with ``conditions`` in the place of ``instead_of``, grouped by the field ``by``: by the
     engine, so through the same access check. None on a later page, beside a count that stopped, and where it did not run."""
     if query.cursor or result.approximate or clock.monotonic() >= deadline:
         return None
     others = query.model_copy(update={
-        "where": [FieldCondition.model_validate(condition) if c is instead_of else c for c in query.where],
+        "where": [new for c in query.where for new in (conditions if c is instead_of else (c,))],
         "group_by": GroupBy(field=by), "top": top, "aggregate": Aggregate(), "limit": 0, "text": None,
         # Archived records are counted when the question counts them, wherever it names the field.
         "describe": [] if leaves_out_archived(query) else [CONTENT_STATE],
@@ -1005,7 +1005,8 @@ async def _open_left_out(
     if asked is None:
         return "", frozenset()
     found = await _count_with(state, context, query, result, instead_of=asked, by=STATE_CATEGORY, top=len(_NOT_DONE),
-                              condition={"field": STATE_CATEGORY, "in": _states_left_out(asked)}, **run)
+                              conditions=[FieldCondition.model_validate({"field": STATE_CATEGORY, "in": _states_left_out(asked)})],
+                              **run)
     if found is None or not found.groups:
         return "", frozenset()
     counts = [f"{count_text(g.count, complete=not found.approximate)} {g.key}" for g in found.groups]
@@ -1024,21 +1025,19 @@ async def _issues_left_out(
     state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult, **run: Any,  # noqa: ANN401
 ) -> tuple[str, frozenset[str] | None]:
     """How many tickets of other types meet the other conditions of a question that reads as asking for all issues
-    (``_asks_for_all_issues``): every ticket, less those it matched. With them, those records, as ``_open_left_out``."""
+    (``_asks_for_all_issues``). With them, those records, as ``_open_left_out``. Nothing where that count stopped early."""
     asked = next((c for c in query.where if _asks_for_all_issues(c)), None)
     if asked is None:
         return "", frozenset()
-    found = await _count_with(state, context, query, result, instead_of=asked, by="item_type", top=MAX_GROUPS,
-                              condition={"field": "record_type", "in": [RecordType.TICKET.value]}, **run)
-    left = 0 if found is None else found.total - result.total
-    if found is None or left <= 0:
+    tickets = FieldCondition.model_validate({"field": "record_type", "in": [RecordType.TICKET.value]})
+    found = await _count_with(state, context, query, result, instead_of=asked, by="item_type", top=_KINDS_NAMED,
+                              conditions=[tickets, Not.model_validate({"not": asked})], **run)
+    if found is None or found.approximate or not found.total:
         return "", frozenset()
-    matched = {value.strip().upper() for value in asked.in_ or ()}
-    others = [g for g in found.groups if g.key.upper() not in matched][:_KINDS_NAMED]
-    counts = [f"{g.count} {g.key}" for g in others]
-    if rest := left - sum(g.count for g in others):
-        counts.append(f"{rest} of {'another or ' if others else ''}no type")
-    return (ISSUES_LEFT_OUT.format(n=count_text(left, complete=not found.approximate), counts=", ".join(counts)),
+    counts = [f"{g.count} {g.key}" for g in found.groups]
+    if rest := found.total - sum(g.count for g in found.groups):
+        counts.append(f"{rest} of {'another or ' if counts else ''}no type")
+    return (ISSUES_LEFT_OUT.format(n=found.total, counts=", ".join(counts)),
             None if found.told_ids is None else found.matched_ids)
 
 
