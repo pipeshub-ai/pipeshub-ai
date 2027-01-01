@@ -247,7 +247,8 @@ describe('Slack event guards', () => {
     const body = JSON.stringify({ type: 'event_callback', team_id: 'T1', event_id: 'Ev-err', event: { type: 'app_mention' } })
     const response = await post(server, body, String(Math.floor(Date.now() / 1000)))
 
-    expect(response.status).to.equal(500)
+    expect(response.status).to.equal(503)
+    expect(response.text).to.equal('Slack bot list is unavailable, please retry')
     expect(handled).to.equal(0)
     const logged = JSON.stringify(errorLog.args)
     expect(logged).to.include('registry unavailable')
@@ -305,5 +306,88 @@ describe('slack bot registry cache', () => {
 
     expect(bots).to.have.length(1)
     expect(get.callCount).to.equal(2)
+  })
+
+  const failure = (work: Promise<unknown>): Promise<string> =>
+    work.then(() => 'no failure', (error: Error) => error.message)
+
+  it('serves the last good list when a refresh fails, for ten minutes and not longer', async () => {
+    const warn = sinon.stub(console, 'warn')
+    const loaded = await refreshSlackBotRegistry()
+    ;(axios.get as sinon.SinonStub).rejects(new Error('timeout of 5000ms exceeded'))
+
+    clock.tick(5001)
+    expect(await refreshSlackBotRegistry()).to.equal(loaded)
+    expect(warn.firstCall.args[1]).to.equal('timeout of 5000ms exceeded')
+
+    clock.tick(10 * 60 * 1000)
+    expect(await failure(refreshSlackBotRegistry())).to.equal('timeout of 5000ms exceeded')
+  })
+
+  it('fails when there is no last good list, and when the refresh was forced', async () => {
+    sinon.stub(console, 'warn')
+    const get = axios.get as sinon.SinonStub
+    get.rejects(new Error('gateway down'))
+    expect(await failure(refreshSlackBotRegistry())).to.equal('gateway down')
+
+    get.resolves({ data: { configs: [{ botToken: 'xoxb-test', signingSecret: SIGNING_SECRET, id: 'B1' }] } })
+    await refreshSlackBotRegistry()
+    get.rejects(new Error('gateway down'))
+    expect(await failure(refreshSlackBotRegistry({ force: true }))).to.equal('gateway down')
+  })
+
+  it('does not serve an empty list from before a failed refresh', async () => {
+    const get = axios.get as sinon.SinonStub
+    get.resolves({ data: { configs: [] } })
+    await refreshSlackBotRegistry()
+    get.rejects(new Error('gateway down'))
+
+    clock.tick(5001)
+    expect(await failure(refreshSlackBotRegistry())).to.equal('gateway down')
+  })
+
+  it('serves the last good list after two seconds of a slow refresh, which still fills the cache', async () => {
+    const get = axios.get as sinon.SinonStub
+    const loaded = await refreshSlackBotRegistry()
+    clock.restore()
+    clock = sinon.useFakeTimers({ now: 1_700_000_005_001, toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    let answer: (value: unknown) => void = () => undefined
+    get.returns(new Promise((resolve) => { answer = resolve }))
+
+    const served = refreshSlackBotRegistry()
+    await clock.tickAsync(2000)
+    expect(await served).to.equal(loaded)
+
+    const refreshed = refreshSlackBotRegistry({ force: true })
+    answer({ data: { configs: [{ botToken: 'xoxb-new', signingSecret: SIGNING_SECRET, id: 'B2' }] } })
+    expect((await refreshed).map((bot) => bot.botId)).to.deep.equal(['B2'])
+    expect((await refreshSlackBotRegistry()).map((bot) => bot.botId)).to.deep.equal(['B2'])
+    expect(get.callCount).to.equal(2)
+  })
+
+  it('waits for the slow refresh when the last good list turns ten minutes old during the wait', async () => {
+    await refreshSlackBotRegistry()
+    clock.restore()
+    clock = sinon.useFakeTimers({ now: 1_700_000_599_000, toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    let answer: (value: unknown) => void = () => undefined
+    ;(axios.get as sinon.SinonStub).returns(new Promise((resolve) => { answer = resolve }))
+
+    const served = refreshSlackBotRegistry()
+    await clock.tickAsync(2000)
+    answer({ data: { configs: [{ botToken: 'xoxb-new', signingSecret: SIGNING_SECRET, id: 'B2' }] } })
+    expect((await served).map((bot) => bot.botId)).to.deep.equal(['B2'])
+  })
+
+  it('fails when the refresh fails after the last good list turned ten minutes old during the wait', async () => {
+    await refreshSlackBotRegistry()
+    clock.restore()
+    clock = sinon.useFakeTimers({ now: 1_700_000_599_000, toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    let fail: (error: Error) => void = () => undefined
+    ;(axios.get as sinon.SinonStub).returns(new Promise((_resolve, reject) => { fail = reject }))
+
+    const served = failure(refreshSlackBotRegistry())
+    await clock.tickAsync(1500)
+    fail(new Error('gateway down'))
+    expect(await served).to.equal('gateway down')
   })
 })

@@ -24,7 +24,16 @@ from app.agent_loop_lib.core.messages import (
     ToolMessageMeta,
     UserMessage,
 )
+from app.agent_loop_lib.tools.builtin.data.retrieve_artifact import (
+    RetrieveArtifactContentTool,
+)
+from app.agent_loop_lib.tools.executor import ToolExecutor
+from app.agent_loop_lib.tools.registry import ToolRegistry
 from app.agents.agent_loop.artifact_store import RegistryBackedStore
+from app.services.artifact_registry.access import (
+    AccessDeniedError,
+    ArtifactNotFoundError,
+)
 from app.services.artifact_registry.models import Actor, ArtifactMetadata
 from app.models.entities import ArtifactType, ArtifactVisibility
 from app.services.artifact_registry.registry import ArtifactRegistryService
@@ -120,13 +129,38 @@ class TestRegistryBackedStore:
         assert registry.get_content.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_get_returns_none_on_registry_failure(self):
-        registry = AsyncMock()
-        registry.get_content.side_effect = RuntimeError("not found")
+    @pytest.mark.parametrize("refusal", [ArtifactNotFoundError("gone"), AccessDeniedError("not theirs")])
+    @pytest.mark.parametrize("read", ["resolve", "get_content"])
+    async def test_get_returns_none_for_a_missing_or_refused_artifact(self, read: str, refusal: Exception) -> None:
+        registry = _mock_registry()
+        getattr(registry, read).side_effect = refusal
         store = RegistryBackedStore(
             registry=registry, actor=_actor(), conversation_id="conv_1",
         )
         assert await store.get("nonexistent") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("read", ["resolve", "get_content"])
+    async def test_a_failed_read_is_not_told_as_a_missing_artifact(self, read: str) -> None:
+        registry = _mock_registry()
+        getattr(registry, read).side_effect = ConnectionError("storage-host.internal refused")
+        store = RegistryBackedStore(
+            registry=registry, actor=_actor(), conversation_id="conv_1",
+        )
+        tools = ToolRegistry()
+        tools.register_tool(RetrieveArtifactContentTool(store=store))
+
+        result = await ToolExecutor(tools).call_tool(
+            ToolCall(id="call-1", name="retrieve_artifact_content", arguments={"artifact_id": "uuid-1"}),
+        )
+
+        assert (result.is_error, result.error_code) == (True, "unavailable")
+        assert "could not be read" in result.content
+        assert "not found" not in result.content
+        assert "storage-host" not in result.content
+        # Nothing of the failure is kept: the next read asks the registry again.
+        getattr(registry, read).side_effect = None
+        assert await store.get("uuid-1") == '{"key": "value"}'
 
     @pytest.mark.asyncio
     async def test_store_sets_tool_name(self):

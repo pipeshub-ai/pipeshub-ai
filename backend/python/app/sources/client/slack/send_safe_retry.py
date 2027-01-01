@@ -4,7 +4,8 @@
 server that closed without answering, so a ``chat.postMessage`` whose first send reached Slack posted twice, and
 the tool saw success: the effect runner never learned the first send was ambiguous. Here a write that may have been
 processed is reported to the running tool call (an unknown effect: reconciled by its hook or put to a person) and
-not retried; a request that never left, or a read, is retried as before.
+not retried; a request that never left, or a read, is retried as before. A read whose answer times out is retried
+too, within the same budget of one: the SDK's handler leaves that failure out.
 """
 
 from __future__ import annotations
@@ -57,6 +58,10 @@ class SendSafeRetryHandler(ConnectionErrorRetryHandler):
             )
             if not settle_failed_send(sent, type(error).__name__, unsafe=True):
                 return False
+        # urllib raises a timeout while waiting for the answer bare, not inside the ``URLError`` the SDK's handler
+        # looks for. Only a read gets here with one: a write that timed out may have landed and returned above.
+        if isinstance(error, TimeoutError):
+            return state.current_attempt < self.max_retry_count
         return super().can_retry(state=state, request=request, response=response, error=error)
 
 

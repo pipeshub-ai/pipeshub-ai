@@ -336,6 +336,85 @@ async def test_a_refused_bump_with_no_registered_writer_stops_the_operation() ->
             pass
 
 
+_HANGS = "hangs"
+
+
+@pytest.mark.parametrize(
+    ("bump", "mark", "expected"),
+    [
+        (_HANGS, _HANGS, "timeout"),
+        (ConnectionError("down"), ConnectionError("down"), "unavailable"),
+        (_HANGS, ConnectionError("down"), "unavailable"),
+        (_HANGS, False, "internal"),
+        (_HANGS, None, "internal"),
+        (_HANGS, ValueError("bad document"), "internal"),
+        (RuntimeError("read-only"), _HANGS, "internal"),
+    ],
+    ids=["both time out", "both are down", "one of each", "the mark is refused", "the mark write errs", "the mark write is a bug", "the bump is refused"],
+)
+async def test_the_fence_error_is_an_outage_only_when_both_failures_were(
+    monkeypatch: pytest.MonkeyPatch, mark_graph: InMemoryMarkGraph, bump: Any, mark: Any, expected: str
+) -> None:
+    monkeypatch.setattr(seq, "STORE_CALL_TIMEOUT_S", 0.02)
+    monkeypatch.setattr(seq, "MARK_READ_TIMEOUT_S", 0.02)
+
+    async def answer(how: Any) -> Any:
+        if how == _HANGS:
+            await asyncio.sleep(5)
+        if isinstance(how, Exception):
+            raise how
+        return how
+
+    mark_graph.batch_upsert_nodes = lambda *a, **k: answer(mark)  # type: ignore[method-assign]
+    monkeypatch.setattr(seq, "membership_seq", lambda: SimpleNamespace(bump=lambda vrids: answer(bump)))
+    with pytest.raises(seq.MembershipFenceUnavailable) as raised:
+        async with seq.bump_before_write(["a"]):
+            pass
+    assert seq.error_class.classify_error(raised.value) == expected
+
+
+@pytest.mark.parametrize(
+    ("tries", "expected"),
+    [
+        ([RuntimeError("read-only"), TimeoutError()], "internal"),
+        ([TimeoutError(), RuntimeError("read-only")], "internal"),
+        ([ConnectionError("down"), TimeoutError()], "unavailable"),
+    ],
+    ids=["refused, then a timeout", "a timeout, then refused", "down, then a timeout"],
+)
+async def test_the_fence_error_counts_every_try_of_the_bump(
+    monkeypatch: pytest.MonkeyPatch, mark_graph: InMemoryMarkGraph, tries: list[Exception], expected: str
+) -> None:
+    bump = AsyncMock(side_effect=tries)
+    monkeypatch.setattr(seq, "membership_seq", lambda: SimpleNamespace(bump=bump))
+    monkeypatch.setattr(mark_graph, "batch_upsert_nodes", AsyncMock(side_effect=TimeoutError()))
+    with pytest.raises(seq.MembershipFenceUnavailable) as raised:
+        async with seq.bump_before_write(["a"]):
+            pass
+    assert bump.await_count == len(tries)
+    assert seq.error_class.classify_error(raised.value) == expected
+
+
+async def test_one_orgs_refused_mark_among_timeouts_keeps_the_fence_error_internal(
+    monkeypatch: pytest.MonkeyPatch, mark_graph: InMemoryMarkGraph
+) -> None:
+    answers: list[Any] = [TimeoutError(), False]
+
+    async def upsert(*a: Any, **k: Any) -> bool:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    mark_graph.batch_upsert_nodes = upsert  # type: ignore[method-assign]
+    seq.membership_seq().fail_bump = True  # type: ignore[attr-defined]
+    with pytest.raises(seq.MembershipFenceUnavailable) as raised:
+        async with seq.bump_before_write(["a"], orgs=["org-a", "org-b"]):
+            pass
+    assert answers == [], "the mark is tried in each org"
+    assert seq.error_class.classify_error(raised.value) == "internal"
+
+
 async def test_a_bump_that_hangs_is_cut_at_half_a_second(monkeypatch: pytest.MonkeyPatch, mark_graph: InMemoryMarkGraph) -> None:
     monkeypatch.setattr(seq, "STORE_CALL_TIMEOUT_S", 0.05)
 

@@ -12,6 +12,10 @@ import {
   resetSlackRefusalNotifierForTests,
 } from './identity/edge';
 import {
+  SlackBotListUnavailableError,
+  requireBotList,
+} from './utils/bot-list-fallback';
+import {
   readSlackEventBody,
   refuseOversizedSlackEvent,
 } from './utils/event-body';
@@ -220,7 +224,7 @@ async function verifySlackRequest(
     const rawBody = rawBodyBuffer.toString("utf8");
 
     let matchedBot = findBotBySignature(
-      await refreshSlackBotRegistry(),
+      await requireBotList(refreshSlackBotRegistry()),
       requestTimestamp,
       rawBody,
       signature,
@@ -232,7 +236,7 @@ async function verifySlackRequest(
     ) {
       lastForcedRefreshAt = Date.now();
       matchedBot = findBotBySignature(
-        await refreshSlackBotRegistry({ force: true }),
+        await requireBotList(refreshSlackBotRegistry({ force: true })),
         requestTimestamp,
         rawBody,
         signature,
@@ -250,6 +254,12 @@ async function verifySlackRequest(
       next();
     });
   } catch (error) {
+    if (error instanceof SlackBotListUnavailableError) {
+      // The signature was not checked, so nothing is wrong with the request: 503 lets Slack deliver it again.
+      console.error('Failed to load the Slack bot list:', error.message);
+      res.status(503).send('Slack bot list is unavailable, please retry');
+      return;
+    }
     // Message only: an axios failure here carries the gateway request config,
     // including the Authorization header used to read the bot registry.
     console.error(

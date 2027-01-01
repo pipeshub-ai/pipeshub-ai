@@ -85,7 +85,8 @@ def refit_artifact_page(text: str, limit: int, arguments: Mapping[str, Any]) -> 
 
 
 class ArtifactReader(Protocol):
-    """Read-side contract for fetching persisted tool-result artifacts."""
+    """Read-side contract for fetching persisted tool-result artifacts. None is a
+    missing or refused artifact; a read that fails raises."""
 
     async def get(self, artifact_id: str) -> str | None: ...
 
@@ -173,10 +174,12 @@ class RetrieveArtifactContentTool(Tool):
             return ToolOutput(
                 success=False,
                 error=f"Artifact {artifact_id!r} not found.",
+                error_code="not_found",
             )
         total = len(content)
         offset = offset or 0
         if offset < 0 or (offset >= total and total > 0):
+            # No error code: the artifact was read and the text tells its length, so this is not a call that never ran.
             return ToolOutput(
                 success=False,
                 error=f"offset {offset} is outside artifact {artifact_id!r}, which has {total} characters.",
