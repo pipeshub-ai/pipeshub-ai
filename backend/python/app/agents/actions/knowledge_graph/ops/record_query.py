@@ -89,6 +89,7 @@ from app.modules.retrieval.record_query import attribute_refs
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import judge as judge_module
 from app.modules.retrieval.record_query.engine import (
+    NAMING_FLOOR_SECONDS,
     NO_PERSON_ID,
     SELF_ID,
     TOO_MANY_PEOPLE_MSG,
@@ -547,7 +548,11 @@ async def _find_records(
             # Only once every key is bound: a key the asker may not see answers as one that does not exist, whatever
             # names its condition holds, and no person or record is looked up for it.
             try:
-                refused, named_people = await resolve_attribute_words(state, context, query, binding)
+                # Before the engine's own time starts: a stalled person read must not hold the question past its end.
+                async with asyncio.timeout(max(0.0, deadline - clock.monotonic())):
+                    refused, named_people = await resolve_attribute_words(state, context, query, binding)
+            except TimeoutError as exc:
+                raise EntityAccessError("person lookup failed") from exc
             except QueryNotRunnable as exc:
                 return await _once_held(state, context, catalog, query, (False, str(exc)),
                                         apps=apps or None, anchor=anchor, qid=qid, deadline=deadline)
@@ -644,6 +649,18 @@ async def _find_records(
     # Each row is cited for the facts it shows, as navigate and list_files cite
     # theirs; totals and groups are computed, not quoted, so they get none.
     possible = [row_view(r, context.app_names, query) for r in shown]
+    try:
+        # Rows beside the page are named as the page's are, in their own bounded time as the engine names its own.
+        async with asyncio.timeout(max(NAMING_FLOOR_SECONDS, deadline - clock.monotonic())):
+            named = await attribute_refs.name_views(state["graph_provider"], context, binding, [*ranked, *possible])
+    except attribute_refs.TooManyPeople:
+        return False, TOO_MANY_PEOPLE_MSG
+    except (TimeoutError, EntityAccessError):
+        logger.warning("record query %s: naming the listed rows failed", qid, exc_info=True)
+        return False, LOOKUP_FAILED_MSG
+    ranked, possible = named[:len(ranked)], named[len(ranked):]
+    if ranked:
+        result.ranked = ranked
     if possible:
         remember_record_ids(state, [r["record_id"] for r in possible],
                             names={r["record_id"]: r.get("title") or "" for r in possible})

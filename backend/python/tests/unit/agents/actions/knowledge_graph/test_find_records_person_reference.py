@@ -5,6 +5,8 @@ looked up."""
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import json
 import re
 from typing import Any
@@ -25,9 +27,12 @@ from app.models import entities
 from app.modules.attributes.coverage import INDEXED
 from app.modules.attributes.definition import AttributeType, Cardinality, Visibility
 from app.modules.retrieval import entity_permissions as access_module
-from app.modules.retrieval.record_query import attribute_refs, engine
+from app.modules.retrieval.record_query import attribute_refs, engine, policy
 from app.modules.retrieval.record_query import attributes as attr
+from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.policy import RECORDS_TAKE_IDS
+from app.modules.retrieval.record_query.recall import RecallCheck
+from app.utils import clock
 from app.utils.clock import use_clock
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
 from tests.unit.modules.retrieval.test_record_query_attributes import (
@@ -287,3 +292,95 @@ async def test_a_mode_that_offers_no_people_finds_no_people_attribute_by_name(wo
     assert "Alice Able" not in text and OWNERS.key not in text
     ok, text = await _find(world, describe=["Related"], limit=0)
     assert ok and RELATED.key in text, text
+
+
+async def test_a_summary_found_by_name_says_when_its_people_may_be_counted_apart(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(attribute_refs, "MAX_IDENTITY_VALUES", 1)
+    ok, text = await _find(world, describe=["Owners"], limit=0)
+    assert ok and OWNERS.key in text, text
+    line = next(ln for ln in text.splitlines() if OWNERS.key in ln)
+    assert policy.PEOPLE_COUNTED_APART in line, line
+
+
+async def test_a_key_the_store_now_types_as_people_is_not_found_by_name_where_people_are_not_offered(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cached copy calls the key a keyword; the stored one, read before any value is used, a people attribute."""
+    cached = [dataclasses.replace(OWNERS, type=AttributeType.KEYWORD, cardinality=Cardinality.MANY), RELATED, APPROVERS]
+
+    async def coverage(connector_id: str) -> dict[str, str]:
+        return {d.key: INDEXED for d in EVERY if d.connector_id == connector_id}
+
+    async def stored(_scopes: Any) -> list[Any]:  # noqa: ANN401
+        return list(EVERY)
+
+    async def catalog(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
+        return ra.Catalog(attr.visible(cached, context.app_ids), cached, coverage, load_scopes=stored,
+                          readable=frozenset(context.app_ids))
+
+    monkeypatch.setattr(op, "load_catalog", catalog)
+    world["state"][KNOWLEDGE_GRAPH_POLICY_STATE_KEY] = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.TAXONOMY, record_query=True)
+    ok, text = await _find(world, describe=["Owners"], limit=0)
+    assert ok, text
+    assert "Alice Able" not in text and OWNERS.key not in text, text
+
+
+async def test_a_question_that_matched_nothing_reads_no_values_of_a_people_or_record_key(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Their values are never listed as ones to retry with, so they are never read: a read that fails cannot fail it."""
+    read: list[str] = []
+
+    async def holders(_state: object, _context: object, _catalog: object, key: str, **kw: Any) -> Any:  # noqa: ANN401
+        read.append(key)
+        raise attribute_refs.TooManyPeople(1)
+
+    async def load(connector_id: str) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(ra, "holders", holders)
+    catalog = ra.Catalog(attr.visible(EVERY, CONTEXT.app_ids), EVERY, load)
+    query = RecordQuery.model_validate({"where": [{"field": OWNERS.key, "in": ["alice"]},
+                                                  {"field": RELATED.key, "in": [PLAN]}]})
+    assert await ra.unmatched_value_lines(world["state"], CONTEXT, catalog, query, apps=None, anchor=None,
+                                          correlation_id="q") == []
+    assert read == []
+
+
+async def test_resolving_the_words_of_a_people_key_stops_at_the_question_deadline(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def stalls(*_a: Any, **_k: Any) -> list[Any]:  # noqa: ANN401
+        await asyncio.Event().wait()
+        return []
+
+    monkeypatch.setattr(people_op, "match_people", stalls)
+    monkeypatch.setattr(op, "question_deadline", lambda: clock.monotonic() + 0.05)
+    assert await _find(world, where=[{"field": OWNERS.key, "in": ["Zed Nobody"]}]) == (False, op.LOOKUP_FAILED_MSG)
+
+
+async def test_ranked_rows_and_possible_matches_show_people_by_name(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rows listed beside the page (the text step's ranking, the recall check's possible matches) are named as the
+    page is: a person known here is never shown as one who is not."""
+    async def ranked(_state: object, context: Any, query: Any, result: Any, _qid: str) -> list[dict[str, Any]]:  # noqa: ANN401
+        rows = [engine.row_view(r, context.app_names, query) for r in result.matched_rows]
+        result.ranked = rows
+        return rows
+
+    async def recall(_graph: object, _context: object, result: Any, _task: object, **_kw: Any) -> Any:  # noqa: ANN401
+        return RecallCheck(ran=True, possible=list(result.matched_rows))
+
+    monkeypatch.setattr(op, "_run_text", ranked)
+    monkeypatch.setattr(op, "_no_recall", lambda _q: False)
+    monkeypatch.setattr(op, "start_search", lambda *_a, **_k: None)
+    monkeypatch.setattr(op, "finish_recall", recall)
+    monkeypatch.setattr(op.judge_module, "JUDGE_ENABLED", False)
+    ok, text = await _find(world, where=[{"field": OWNERS.key, "in": ["alice"]}], text={"about": "launch"}, limit=5)
+    assert ok, text
+    assert attr.UNNAMED_PERSON not in text, text
+    assert text.count("Alice Able") >= 3, text
+    _no_stored_form(text)

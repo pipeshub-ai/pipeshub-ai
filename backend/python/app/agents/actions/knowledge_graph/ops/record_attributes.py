@@ -35,6 +35,7 @@ from app.modules.record_index.lookup import (
 )
 from app.modules.record_index.packs import pack_registry
 from app.modules.retrieval.record_query import attributes as attr
+from app.modules.retrieval.record_query import policy as query_policy
 from app.modules.retrieval.record_query.engine import (
     DEADLINE_SECONDS,
     SCAN_CAP,
@@ -257,6 +258,8 @@ class Holders:
     approximate: bool
     #: Readable records whose stored claims name the key with a value (``RecordQueryResult.named``).
     named: int = 0
+    #: The values held too many different values to read who each names: one person may be counted apart.
+    counted_apart: bool = False
 
     @property
     def held(self) -> bool:
@@ -310,7 +313,8 @@ async def holders(
     # Counted for the summary's "not known yet" (the query's ``missing: false`` leaves them out of the matches); never
     # the evidence that a readable record holds the key (``Holders.held``).
     summary.unknown += result.unknown.get(key, 0)
-    return Holders(summary, complete=result.checked_all, approximate=result.approximate, named=result.named.get(key, 0))
+    return Holders(summary, complete=result.checked_all, approximate=result.approximate, named=result.named.get(key, 0),
+                   counted_apart=query_policy.PEOPLE_COUNTED_APART in result.not_exact)
 
 
 async def probe(
@@ -471,6 +475,8 @@ def summary_text(d: AttributeDefinition, held: Holders, *, scope: str) -> str:
         # An enum's values are labels already; a PERSON or REFERENCE value never shows in its stored form.
         show = (lambda v: attr.shown_value(d, v)) if d.type in TAKES else (lambda v: v)
         parts.append("values: " + ", ".join(f"{show(v)} ({n})" for v, n in s.values))
+        if held.counted_apart:
+            parts.append(query_policy.PEOPLE_COUNTED_APART)
     elif s.low is not None and s.high is not None:
         show = _day if d.type is AttributeType.DATE else _number
         parts.append(f"from {show(s.low)} to {show(s.high)}")
@@ -535,11 +541,22 @@ async def _confirmed_by_name(
         await catalog.confirm([k for hits, _ in found.values() for k in hits], deadline=deadline)
         return found
 
+    def gone(key: str) -> bool:
+        # A key the stored catalog now types as people is one the cached copy offered wrongly where people are not.
+        d = catalog.definitions.get(key)
+        return d is None or not _offered(state, d)
+
     found = await lookup(names)
-    closed = [name for name, (hits, _) in found.items() if any(k not in catalog.definitions for k in hits)]
+    closed = [name for name, (hits, _) in found.items() if any(gone(k) for k in hits)]
     if closed:
         found |= {name: (hits, complete and found[name][1]) for name, (hits, complete) in (await lookup(closed)).items()}
-    return {name: ([k for k in hits if k in catalog.definitions], complete) for name, (hits, complete) in found.items()}
+    return {name: ([k for k in hits if not gone(k)], complete) for name, (hits, complete) in found.items()}
+
+
+def _offered(state: ChatState, d: AttributeDefinition) -> bool:
+    """A mode that offers no people finds no PERSON attribute: its values would name people, and a condition on its
+    key is refused in that mode."""
+    return d.type is not AttributeType.PERSON or knowledge_graph_policy_in(state).people_and_companies
 
 
 async def held_by_name(
@@ -549,10 +566,8 @@ async def held_by_name(
     """The keys of at most ``MAX_DESCRIBED_ATTRIBUTES`` attributes named like ``name`` that a record the asker can read
     holds, best match first, and whether every check finished. Only held keys are ranked and cut, and the spelling
     fallback runs when no held attribute matches the name, so a definition only hidden records hold never pushes one
-    out or stands in for one. A mode that offers no people finds no PERSON attribute: its values would name people, and
-    a condition on its key is refused in that mode."""
-    offered = {k: d for k, d in catalog.definitions.items()
-               if d.type is not AttributeType.PERSON or knowledge_graph_policy_in(state).people_and_companies}
+    out or stands in for one. Only attributes the mode offers are found (``_offered``)."""
+    offered = {k: d for k, d in catalog.definitions.items() if _offered(state, d)}
     view = AttributeCatalog("", offered)
     readable = {d.connector_id for d in offered.values()}
     every = len(offered)
@@ -636,7 +651,9 @@ async def unmatched_value_lines(
 ) -> list[str]:
     """For a query that matched nothing, each top-level attribute value condition's values in the asker's scope: a value
     is compared exactly (case included), so the model can retry with one that exists."""
-    conds = [c for c in query.where if isinstance(c, FieldCondition) and c.attribute and c.in_]
+    # Named values are no words "in" takes back (what it takes is said by describe), so theirs are never read.
+    conds = [c for c in query.where if isinstance(c, FieldCondition) and c.attribute and c.in_
+             and c.field in catalog.definitions and catalog.definitions[c.field].type not in TAKES]
     found = await asyncio.gather(*(
         holders(state, context, catalog, c.field, apps=apps, anchor=anchor, correlation_id=correlation_id,
                 deadline=deadline, turn_window=query.turn_window)
@@ -648,9 +665,6 @@ async def unmatched_value_lines(
             continue
         d = catalog.definitions[cond.field]
         how = OPTIONS_MATCH if d.type is AttributeType.ENUM else VALUES_MATCH
-        if d.type in TAKES:
-            # Named values are no words "in" takes back; what it takes is said by describe.
-            continue
         lines.append(f"Values of {d.label} on records you can open ({how}): "
                      + ", ".join(f"{v} ({n})" for v, n in held.summary.values))
     return lines

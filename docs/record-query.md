@@ -126,14 +126,19 @@ node limit is read again in halves, and one person, the asker for `me` or the id
 `in` gives that reach it refuse the query; past `MAX_IDENTITY_VALUES` distinct values
 the count says it is not exact), so a person's rank never depends on how
 their records split across accounts. After the scan only the values an answer
-shows are named: a person by `labels_for`, a readable record by its title
+shows are named, the rows beside the page (a text ranking, possible matches)
+included (`name_views`): a person by `labels_for`, a readable record by its title
 (`get_records_by_connector_external_ids`), anything else by one fixed label, each
 marked `attributes.Named` so a title is never read as a stored form. A stored id
 is never shown. Resolving before the scan stops at the query's deadline; naming
 after it gets the rest of the deadline or `NAMING_FLOOR_SECONDS`, and a count it
 cannot name in time fails. A mode that offers no people (taxonomy) refuses a
 person key in a condition, a grouping or `describe`, and a `describe` by name
-finds no person attribute (`held_by_name`). That refusal, and any other
+finds no person attribute (`held_by_name`), judged by the stored definition's
+type, not the cached one. A `describe` summary says when its people may be
+counted apart. A question that matched nothing never reads a person or record
+key's values for its retry hint. Resolving the words of `in` runs within the
+question's deadline. That refusal, and any other
 reply before the scan about a bound key (a name of nobody or of several people,
 a record asked by name), is given only once a readable record holds every key;
 until then the answer is the holder check's, as for a key that does not exist.

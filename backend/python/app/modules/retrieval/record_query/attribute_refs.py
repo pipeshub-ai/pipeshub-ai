@@ -514,11 +514,7 @@ async def name_result(
         return
     by = query.group_by
     grouped = str(by.field) if by is not None and by.field in keys else None
-    wanted: dict[str, set[str]] = defaultdict(set)
-    for row in [*result.rows, *result.in_order]:
-        for key, value in (row.get("attributes") or {}).items():
-            if key in keys:
-                wanted[key].update(_values_of(value))
+    wanted = _shown_in([*result.rows, *result.in_order], keys)
     if grouped is not None:
         wanted[grouped].update(g.key for g in result.groups)
     for key, summary in result.attribute_summaries.items():
@@ -537,8 +533,36 @@ async def name_result(
             summary.values = [(names[key].get(v, attr.Named(v)), n) for v, n in summary.values]
 
 
+def _shown_in(rows: Sequence[Mapping[str, Any]], keys: Mapping[str, AttributeDefinition]) -> dict[str, set[str]]:
+    wanted: dict[str, set[str]] = defaultdict(set)
+    for row in rows:
+        for key, value in (row.get("attributes") or {}).items():
+            if key in keys:
+                wanted[key].update(_values_of(value))
+    return wanted
+
+
+async def name_views(
+    graph: IGraphDBProvider, context: EntityAccessContext, binding: attr.AttributeBinding | None,
+    views: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """``views`` (``row_view`` rows listed beside the page: a ranking, possible matches) with their PERSON and
+    REFERENCE values named as the page's are. One read per key for every view.
+
+    Raises:
+        EntityAccessError: a read failed.
+        TooManyPeople: one person holds too many nodes to be read whole.
+    """
+    keys = _ref_keys(binding)
+    wanted = _shown_in(views, keys) if keys else {}
+    if not wanted:
+        return list(views)
+    names = await name_values(graph, context, binding, wanted)
+    return [_named_row(v, names) for v in views]
+
+
 __all__ = [
     "MAX_IDENTITY_VALUES", "MAX_UNRESOLVED_ACCOUNTS", "NO_OWN_ACCOUNT", "UNNAMED_PERSON_KEY", "UNNAMED_RECORD_KEY",
     "UNRESOLVED_ACCOUNTS", "Identities", "Resolved", "TooManyPeople", "UnresolvedAccounts", "identities", "identity_keys",
-    "name_result", "name_values", "ref_conditions", "resolve",
+    "name_result", "name_values", "name_views", "ref_conditions", "resolve",
 ]
