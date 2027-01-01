@@ -26,13 +26,14 @@ from app.modules.retrieval.entity_permissions import (
 from app.modules.retrieval.person_identity import (
     MAX_PERSON_NODES,
     group_people,
+    name_of,
     people_of,
 )
+from app.modules.retrieval.person_identity import Viewer as NameReader
 from app.modules.retrieval.record_fields import PERSON_EDGES
 from app.modules.retrieval.record_query.pushdown import Pushdown
 from app.utils import clock
 from app.utils.error_class import log_failure
-from app.utils.hide_email import emails_hidden
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -42,7 +43,6 @@ if TYPE_CHECKING:
         EntityAccessContext,
         ReadableProbe,
     )
-    from app.modules.retrieval.person_identity import Person
 
 logger = logging.getLogger(__name__)
 
@@ -60,15 +60,17 @@ class NamesUnread(Exception):
 
 @dataclass(frozen=True)
 class Names:
-    """The name of each key as this viewer sees it, None where they may not, and the ids of the viewer's own accounts."""
+    """The name of each key as this viewer sees it, None where they may not, and the ids of the viewer's own accounts. Empty for a
+    person they are shown who has no name that may be: one without any, or somebody outside the organisation whose source sends
+    their address as their name."""
 
     of: Mapping[QueryKey, str | None]
     mine: frozenset[str]
 
     def words(self, sentence: Iterable[Word]) -> Words:
-        """``sentence`` with names in place of keys. A person who is not shown is "a person", anything else
-        "something you can't open"."""
-        shown = (A_PERSON if w.kind == "person" and self.of.get(QueryKey(w.kind, w.text)) is None else w for w in sentence)
+        """``sentence`` with names in place of keys. A person who is not shown, or has no name to show, is "a person", anything
+        else "something you can't open"."""
+        shown = (A_PERSON if w.kind == "person" and not self.of.get(QueryKey(w.kind, w.text)) else w for w in sentence)
         return named(shown, self.of.get)
 
 
@@ -212,7 +214,8 @@ async def _readable_people(
 def _names_of(nodes: list[dict[str, Any]], refs: list[dict[str, Any]], mine: frozenset[str], probe: ReadableProbe) -> dict[str, str | None]:
     seen = [n for n, ref in zip(nodes, refs, strict=True)
             if str(n["id"]) in mine or (PERSON_ENTITY_TYPE, ref["id"]) in probe.found]
-    named_as = {person.key: _name(person) for person in group_people(seen)}
+    reader = NameReader.of_install()
+    named_as = {person.key: name_of(person, reader) for person in group_people(seen)}
     return {i: named_as.get(person.key) for person in group_people(nodes) for i in person.ids}
 
 
@@ -231,8 +234,9 @@ async def _people_seen(
 
 async def name_people(viewer: Viewer, ids: Iterable[str], deadline: float) -> dict[str, str | None]:
     """The names of the people of ``ids`` by the rule of a live tile, for this viewer now. None for one they are not shown, who
-    is the same as nobody. An id that is missing from the answer was not looked up: not by ``deadline`` (``clock.monotonic``), or
-    not at all, where names are switched off. That is never the same as somebody who is not shown."""
+    is the same as nobody; empty for one who has no name to show. An id that is missing from the answer was not looked up: not by
+    ``deadline`` (``clock.monotonic``), or not at all, where names are switched off. That is never the same as somebody who is not
+    shown."""
     asked = sorted(set(ids))
     context, until = viewer.context, deadline - _MARGIN_SECONDS
     if viewer.unsupported is not None or context is None or viewer.policy is None or not viewer.policy.people_and_companies or not asked:
@@ -273,7 +277,8 @@ async def names_person(viewer: Viewer, record_id: str, person_id: str) -> bool:
     rows = await viewer.graph.get_record_query_rows(viewer.context.org_id, admitted=proof, pushdown=Pushdown()) if proof.ids else []
     accounts = {i for person in await people_of(viewer.graph, viewer.context.org_id, [person_id]) for i in person.ids}
     held = [p for row in rows for p in row.get("people") or () if str(p.get("id") or "") in accounts]
-    return any(_name(person) for person in group_people(held))
+    reader = NameReader.of_install()
+    return any(name_of(person, reader) for person in group_people(held))
 
 
 async def ids_to_keep(viewer: Viewer, ids: Iterable[str]) -> dict[str, str]:
@@ -286,12 +291,6 @@ async def ids_to_keep(viewer: Viewer, ids: Iterable[str]) -> dict[str, str]:
             members = [i for collection, i in person.nodes if collection == CollectionNames.USERS.value]
             kept |= {i: min(members or person.ids) for i in person.ids if i in kept}
     return kept
-
-
-def _name(person: Person) -> str | None:
-    """Their name; without one a member's email, which every member of the organisation can look up, and never the email
-    of anyone else."""
-    return person.name or (person.email if person.member and not emails_hidden() else "") or None
 
 
 __all__ = ["Names", "NamesUnread", "describe", "ids_to_keep", "name_people", "names_person", "places", "with_people"]

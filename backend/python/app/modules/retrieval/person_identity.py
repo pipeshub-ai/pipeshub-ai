@@ -7,9 +7,9 @@ an email (case-insensitive) are one person, as ``find_users`` and
 person on its own. Every lookup is org-scoped by the provider: an id from
 another org, or no node at all, resolves to nothing, never to its owner.
 
-``label_for`` is the only place a person becomes text for the agent (docs/record-query.md, "Person labels"). A Person
-node is a merged identity that does not record which source record supplied its email, so a node-level email has no
-access rule a label could check: a member is named with their email only while the install shows emails
+``label_for``, and ``name_of`` by the same rule, are the only places a person becomes text (docs/record-query.md, "Person
+labels"). A Person node is a merged identity that does not record which source record supplied its email, so a node-level
+email has no access rule a label could check: a member is named with their email only while the install shows emails
 (``HIDE_EMAIL``), and a non-member is named, never given an email.
 """
 
@@ -81,25 +81,40 @@ class Viewer:
 
 
 _ADDRESS = re.compile(r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+")
+# Control characters, line ends and marks of direction: nobody sees them, so an address cut by one still reads as one.
+_UNSEEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]")
 
 
 def is_address(name: str) -> bool:
     """Whether a stored name is, or carries, an e-mail address: no name to list or label a non-member by."""
-    return bool(_ADDRESS.search(name))
+    return bool(_ADDRESS.search(_UNSEEN.sub("", name)))
 
 
 def _cut(name: str) -> str:
     return name if len(name) <= NAME_MAX_CHARS else name[: NAME_MAX_CHARS - 1] + "…"
 
 
+def _named(person: Person, viewer: Viewer) -> tuple[str, str]:
+    """Their name and their email as ``viewer`` may see them, each empty when there is none to show. A non-member has no
+    email, and no name either when the one a source sent is an address."""
+    name = person.name.strip()
+    if not person.member and is_address(name):
+        name = ""
+    return name, person.email if person.member and viewer.shows_member_email else ""
+
+
+def name_of(person: Person, viewer: Viewer) -> str:
+    """What to call the person where a label with its notes is too much: their name, else a member's email. Empty for somebody
+    who has neither to show: the caller says in words of its own that there is a person."""
+    name, email = _named(person, viewer)
+    return name or email
+
+
 def label_for(person: Person, viewer: Viewer, *, notes: Sequence[str] = ()) -> str:
     """The person as text. A member: their name, with their email while ``viewer`` may see it (the email alone when
     they have no name). A non-member: their name and "not a member", never an email, whatever the node holds.
     ``notes`` tell people with the same label apart (``labels_for``)."""
-    name = person.name.strip()
-    if not person.member and is_address(name):
-        name = ""
-    email = person.email if person.member and viewer.shows_member_email else ""
+    name, email = _named(person, viewer)
     shown = [] if person.member else [NOT_A_MEMBER]
     if email and name:
         shown.insert(0, email)
@@ -216,6 +231,7 @@ __all__ = [
     "is_address",
     "label_for",
     "labels_for",
+    "name_of",
     "non_members",
     "people_of",
     "person_from_nodes",

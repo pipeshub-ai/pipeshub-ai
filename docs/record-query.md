@@ -457,7 +457,10 @@ Like a member, an outsider is found only through a record the user can open.
 **Person labels.** `person_identity.label_for(person, viewer)` is the only
 place a person becomes text: `Person.label`, `group_by` person groups
 (`evaluate.groups`), `find_records_by_person` (`people._label`) and the
-`people` argument's replies (`people_args`) all call it. A member is their
+`people` argument's replies (`people_args`) all call it. The sentences and
+stored reports of dashboards take the name alone, by the same rule
+(`person_identity.name_of`): nothing for a non-member whose name is an address,
+who then reads "a person". A member is their
 name, with their email only while the install shows emails (`HIDE_EMAIL` is
 not exactly `true`, read by `app/utils/hide_email.py` as Node reads it). A
 non-member is their name and "not a member", never an email, whatever their

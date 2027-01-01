@@ -52,6 +52,11 @@ class TestLabelFor:
         assert label_for(casey, SHOWN) == f"Casey ({NOT_A_MEMBER})"
         assert label_for(casey, HIDDEN) == f"Casey ({NOT_A_MEMBER})"
 
+    @pytest.mark.parametrize("cut", ["", "\n", "\t", "\x85", "\u2028", "\u202e"])
+    def test_a_non_members_address_is_no_name_also_when_something_unseen_stands_in_it(self, cut: str) -> None:
+        casey = person_from_nodes([_outsider("p-1", f"casey@{cut}customer.example")])
+        assert label_for(casey, SHOWN) == f"unnamed ({NOT_A_MEMBER})"
+
     def test_nodes_without_a_collection_get_no_email(self) -> None:
         (bare,) = group_people([{"id": "x", "name": "Bare", "email": "bare@x.io"}])
         assert "@" not in label_for(bare, SHOWN)

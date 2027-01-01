@@ -208,6 +208,10 @@ async def _write(world: Written, records: list[w.Record]) -> None:
         {"id": world.id(i), "userId": world.id(i), "orgId": org, "email": world.id(email),
          "fullName": w.person_on(w.ASSIGNEE, i)["name"], "isActive": True} for i, email in w.EMAILS.items()
     ], C.USERS.value)
+    if outside := {p["id"]: p for r in records for p in r.people if _kind(p) is C.PEOPLE}:
+        await graph.batch_upsert_nodes([
+            {"id": world.id(i), "orgId": org, "fullName": p["name"], **({"email": p["email"]} if p["email"] else {}),
+             "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for i, p in outside.items()], C.PEOPLE.value)
     await graph.batch_upsert_nodes([
         {"id": world.id(g), "orgId": org, "name": g, "groupName": g, "externalGroupId": world.id(g),
          "connectorName": Connectors.JIRA.value, "connectorId": world.id(w.RECORD_LEVEL_APP),
@@ -245,11 +249,15 @@ async def _write(world: Written, records: list[w.Record]) -> None:
            for p, target, kind in granted], C.PERMISSION.value)
     if held := [(r.id, p) for r in records for p in r.people]:
         await graph.batch_create_entity_relations([
-            {"_from": f"{R.value}/{world.id(r)}", "_to": f"{C.USERS.value}/{world.id(p['id'])}", "edgeType": p["role"],
+            {"_from": f"{R.value}/{world.id(r)}", "_to": f"{_kind(p).value}/{world.id(p['id'])}", "edgeType": p["role"],
              "createdAtTimestamp": 1} for r, p in held])
     for a in CONNECTOR:
         while not await graph.backfill_role_carriers(org, world.id(a), limit=PAGE_SIZE):
             pass
+
+
+def _kind(person: dict[str, Any]) -> C:
+    return C(person.get("collection", C.USERS.value))
 
 
 def _record(world: Written, r: w.Record) -> Record:
@@ -447,6 +455,32 @@ async def test_names_are_those_the_person_may_see(store: IGraphDBProvider) -> No
     nothing = {"person": None, "container": None, "parent": None}
     assert names == {"open": {"person": "Colleague", "container": "Container c-team-sub", "parent": "An open one"},
                      "hidden": nothing, "nothing": nothing}
+
+
+async def test_an_address_sent_as_a_name_is_shown_nowhere(store: IGraphDBProvider) -> None:
+    """Of two people outside the organisation, one with the address in both fields and one with it as the name alone."""
+    one, other = ({"role": w.ASSIGNEE, "collection": C.PEOPLE.value, "id": i, "name": f"{i}@customer.example", "email": email}
+                  for i, email in (("p-one", "p-one@customer.example"), ("p-other", None)))
+    records = [*tickets("one", 2, people=[one]), *tickets("other", 1, people=[other])]
+    bar = {"type": "bar", "title": "b", "width": "half", "query": "all", "group_by": {"person_role": "assignee"}}
+    async with written(store, records) as world:
+        definition = world.asked(served.definition(
+            [{"type": "number", "title": "a", "width": "half", "query": "q"}, bar],
+            {"q": ({"person": {"role": "assignee", "ids": ["p-one", "p-other"]}},), "all": ({"field": "record_type", "in": ["TICKET"]},)}))
+        more = {"org_id": world.org, "user_id": world.id(w.RESTRICTED)}
+        bodies = [world.said((await asked).body) for asked in (
+            answer_description(definition, lambda: world.viewer(t.Request(w.RESTRICTED)), Limits(served.Leases()), started=clock.monotonic(), **more),
+            *(answer(Asked(definition, (ref,)), lambda: world.viewer(t.Request(w.RESTRICTED)), Limits(served.Leases()),
+                     started=clock.monotonic(), **more) for ref in ("t1", "t2")))]
+    assert "@" not in json.dumps(bodies)
+    described, number, bars = bodies
+    assert {n["id"]: n["name"] for n in described["names"]} == {"p-one": "", "p-other": ""}
+    for tile in (described["tiles"][0], number["tiles"][0]):
+        assert "".join(word["text"] for word in tile["sentence"]).endswith("assignee is one of a person, a person")
+    assert number["tiles"][0]["value"] == 3
+    shown = [(g["label"], g["count"]) for g in bars["tiles"][0]["groups"]]
+    assert [count for _, count in shown] == [2, 1] and len({label for label, _ in shown}) == 2
+    assert all(label.startswith("unnamed (not a member") for label, _ in shown)
 
 
 async def test_a_chat_is_offered_the_tools_and_counts_with_them(store: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch) -> None:

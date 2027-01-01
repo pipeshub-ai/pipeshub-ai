@@ -162,6 +162,12 @@ describe('what a copy leaves out', () => {
     }
   });
 
+  it('not somebody they are shown who has no name to show', () => {
+    const where = [{ person: { role: 'owner', ids: ['k'] } }];
+    const sight = sightOf({ tiles: [], requests: [], names: [{ kind: 'person', id: 'k', name: '' }] } as never);
+    expect(withoutUnseen(data(where), sight)?.queries.q).to.deep.equal({ where });
+  });
+
   it('a condition it does not know stays as it is, and one that lost a key before keeps the mark', () => {
     const where = [{ later: { ids: ['x'], how: 'any' } }, { container: { ids: ['k'], removed: true } }, { parent: { removed: true } }];
     expect(withoutUnseen(data(where), nothingSeen('container'))?.queries.q).to.deep.equal({ where: [where[0], { container: { removed: true } }, where[2]] });

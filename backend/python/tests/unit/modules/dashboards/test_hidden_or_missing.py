@@ -519,7 +519,9 @@ async def test_a_person_without_a_name_is_shown_by_their_email_only_as_a_member(
     records = tickets("theirs", 1, people=[w.person_on(w.REPORTER, w.COLLEAGUE)])
     with served.serving(monkeypatch):
         body, _ = await _described(Nameless(records), (KEYS["person"][0],), t.Request(w.ADMIN))
-    assert body["names"][0]["name"] == (w.EMAILS[w.COLLEAGUE] if member else None)
+    # Nothing is not the same as somebody who is not shown: a copy keeps them, and nothing is there to repair.
+    assert body["names"][0]["name"] == (w.EMAILS[w.COLLEAGUE] if member else "")
+    assert body["tiles"][0]["namesNothingYouCanOpen"] is False
     assert member or "@" not in json.dumps(body)
 
 
