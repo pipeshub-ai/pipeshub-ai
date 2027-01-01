@@ -286,7 +286,7 @@ async def test_a_failed_bound_write_in_thread_growth_stops_the_run_and_leaves_it
 
     with (
         patch.object(SlackConnector, "_refresh_user_caches", new_callable=AsyncMock),
-        patch.object(SlackConnector, "_scan_channel_thread_growth", new=scan),
+        patch.object(c, "_scan_channel_thread_growth", new=scan),
         pytest.raises(AppSkipBoundNotStoredError),
     ):
         await c._sync_thread_growth()
