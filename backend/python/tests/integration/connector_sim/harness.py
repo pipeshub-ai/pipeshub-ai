@@ -400,7 +400,8 @@ class Org:
                 continue
             if doc.get("isFile") is False or doc["externalRecordId"] in skip:  # a folder has no content to read
                 continue
-            record = await self.processor.get_record_by_external_id(connector.connector_id, doc["externalRecordId"])
+            # Read as the stream route reads it (get_record_or_503): the typed record, with its type's own fields.
+            record = await self.p.get_record_by_id(doc["id"], raise_on_error=True)
             assert record is not None, doc["externalRecordId"]
             async def read(record: Any = record) -> list[Any]:  # noqa: ANN401
                 with streaming_for_indexing():
