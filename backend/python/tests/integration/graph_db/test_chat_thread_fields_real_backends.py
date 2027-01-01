@@ -15,7 +15,7 @@ from app.modules.retrieval.entity_permissions import AdmittedIds
 from app.modules.retrieval.record_query.pushdown import Pushdown
 from tests.integration.graph_db.test_chat_channel_fields_real_backends import (
     _message,
-    chat_store,
+    store_on,
 )
 
 if TYPE_CHECKING:
@@ -24,9 +24,10 @@ if TYPE_CHECKING:
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 
+# Here and not taken from the file above: a file's PostgreSQL cases are found by its own fixture (scripts/pg_shared_graph_files.py).
 @pytest.fixture(params=["neo4j", "arango", "postgres"])
 async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str, str, dict]]:
-    async with chat_store(request.param, monkeypatch) as made:
+    async with store_on(request.param, monkeypatch) as made:
         yield made
 
 

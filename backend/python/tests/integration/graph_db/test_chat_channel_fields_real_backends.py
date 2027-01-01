@@ -41,9 +41,7 @@ SLACK = Connectors.SLACK_WORKSPACE
 
 
 @contextlib.asynccontextmanager
-async def chat_store(backend: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str, str, dict]]:
-    """A graph on ``backend``, an org and run id, and the ids made (removed on exit). A file that uses it declares its own
-    backend-parametrised fixture, so the CI step that selects a file's PostgreSQL cases finds that file."""
+async def store_on(backend: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str, str, dict]]:
     async with contextlib.AsyncExitStack() as cleanup:
         run = f"cc-{uuid.uuid4().hex[:10]}"
         org = f"org-{run}"
@@ -67,7 +65,7 @@ async def chat_store(backend: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIter
 
 @pytest.fixture(params=["neo4j", "arango", "postgres"])
 async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str, str, dict]]:
-    async with chat_store(request.param, monkeypatch) as made:
+    async with store_on(request.param, monkeypatch) as made:
         yield made
 
 

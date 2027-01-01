@@ -3,6 +3,7 @@ import xss from 'xss';
 import { Logger } from '../services/logger.service';
 import { BadRequestError } from '../errors/http.errors';
 import { DROPPED_KEYS } from '../utils/dropped-keys';
+import { DASHBOARDS_AVAILABLE } from '../../modules/dashboards/availability';
 import { pathForLog } from './access-log.middleware';
 import {
   containsEncodedScriptTag,
@@ -90,9 +91,13 @@ const LOCAL_REPO_PUSH_PATH =
   /^\/api\/v1\/local-repos\/[^/]+\/(files|manifest)\/?$/i;
 // A coding session is a transcript: code, HTML and shell output. It is stored as text and shown only as text.
 const CODING_SESSION_PATH = /^\/api\/v1\/coding-sessions\/[^/]+\/?$/i;
+// Making, saving, previewing and counting a dashboard. Express also serves some addresses with a slash too many.
+const DASHBOARD_BODY_PATH =
+  /^\/api\/v1\/dashboards(?:\/+[^/]+(?:\/+results)?)?\/*$/i;
 // The license install route matches the same way.
 const LICENSE_INSTALL_PATH = /^\/api\/v1\/license\/?$/i;
 const AGENTS_LIST_PATH = /^\/api\/v1\/agents\/?$/i;
+const DASHBOARDS_LIST_PATH = /^\/api\/v1\/dashboards\/*$/i;
 
 // Field paths are built from the request's own keys, so only plain names are
 // repeated back; anything else (a key that is itself markup) is not echoed.
@@ -601,6 +606,8 @@ export const xssSanitizationMiddleware = (
   req: Request,
   _res: Response,
   next: NextFunction,
+  // Express never passes it. Where dashboards are not served, their addresses are treated as any unknown one.
+  servesDashboards: boolean = DASHBOARDS_AVAILABLE,
 ): void => {
   try {
     // First, validate that no HTML/XSS content exists (reject if found)
@@ -685,6 +692,18 @@ export const xssSanitizationMiddleware = (
       return;
     }
 
+    // A dashboard's definition is stored as it was written, and refused when it is not in the one spelling of its contract:
+    // `<` in a title or a filter value must not become `&lt;`, and a refusal here would name the author's own words. A page
+    // mark is sealed text that can look like an `on…=` handler. Every part is held to a schema, and shown as React text.
+    if (
+      servesDashboards &&
+      DASHBOARD_BODY_PATH.test(req.path) &&
+      (req.method === 'POST' || req.method === 'PUT')
+    ) {
+      next();
+      return;
+    }
+
     // A license file is checked against its signature, so it must arrive byte for byte (sanitizing turns the
     // `/` of its web address into `&#x2F;`). Only a file PipesHub signed is installed; its text is shown as React text.
     if (LICENSE_INSTALL_PATH.test(req.path) && req.method === 'POST') {
@@ -721,10 +740,13 @@ export const xssSanitizationMiddleware = (
     // Validate query parameters
     if (req.query && typeof req.query === 'object' && !Array.isArray(req.query)) {
       // The agents list only compares `search` with names, descriptions and tags: `<b>` or `onboarding=2026`
-      // is a word that finds nothing, not a bad request.
+      // is a word that finds nothing, not a bad request. The dashboards list compares it with titles, which are
+      // stored as they were typed, so `x > y` must arrive as typed too.
       const { search, ...others } = req.query;
       const freeSearch =
-        search !== undefined && AGENTS_LIST_PATH.test(req.path);
+        search !== undefined &&
+        (AGENTS_LIST_PATH.test(req.path) ||
+          (servesDashboards && DASHBOARDS_LIST_PATH.test(req.path)));
       const checked = freeSearch ? others : req.query;
       validateNoXSS(withNamesToCheck(req.path, checked), 'query');
       // After validation passes, sanitize to ensure clean data

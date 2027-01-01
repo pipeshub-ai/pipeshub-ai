@@ -476,6 +476,7 @@ describe('custom source push door', function () {
         'jsonParser', // person text
         'jsonParser',
         'urlencodedParser',
+        'noStoreForRefusedBody', // for errors alone, at the dashboards' addresses
         'xssSanitizationMiddleware',
         '<anonymous>', // internal route guard
         'globalLimiter',
