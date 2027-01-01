@@ -23,6 +23,7 @@ import base64
 import contextlib
 import json
 import logging
+import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -60,7 +61,8 @@ LABEL = "joint-sim-flag"
 # The simulator each case needs, by the word after ``test_`` in its name.
 SERVED = {"jira": "jira", "linear": "linear", "github": "github", "confluence": "confluence", "notion": "notion",
           "zendesk": "zendesk", "slack": "slack", "box": "box",
-          "dropbox": "dropbox", "drive": "google"}
+          "dropbox": "dropbox", "drive": "google", "gmail": "gmail",
+          "outlook": "graph"}
 
 
 class Sim:
@@ -849,3 +851,143 @@ async def test_drive_extension_filter_with_text(org: Org, monkeypatch: pytest.Mo
                          marked={ids[e] for e in marked_ext}, label="txt")
     await _ask_and_check(org, owner, apps, [{"field": "extension", "in": ["md"]}], want={ids[e] for e in md},
                          marked=set(), label="md")
+
+
+# ---- Gmail -----------------------------------------------------------------------------------------------------
+
+def _service_account_key() -> tuple[str, str]:
+    """A key pair for this run only (private PKCS#8 PEM, public PEM): the simulator checks the sign-in's signature."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return (key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                              serialization.NoEncryption()).decode(),
+            key.public_key().public_bytes(serialization.Encoding.PEM,
+                                          serialization.PublicFormat.SubjectPublicKeyInfo).decode())
+
+
+async def test_gmail_record_type_filter_with_text_and_mail_fields_unknown(org: Org,
+                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.sources.google.common.gmail_endpoint import (
+        ENV as GMAIL_BASE_ENV,
+    )
+    from app.connectors.sources.google.gmail.team.connector import (
+        GoogleGmailTeamConnector,
+    )
+
+    monkeypatch.setenv(GMAIL_BASE_ENV, SIM)
+    sim = Sim()
+    private, public = _service_account_key()
+    account = {"type": "service_account", "project_id": "joint-sim", "private_key_id": "k-joint",
+               "private_key": private, "client_email": "sync@joint-sim.iam.gserviceaccount.com",
+               "client_id": "108000000000000000002", "token_uri": "https://oauth2.googleapis.com/token"}
+    domain = "jointmail.example"
+    # (from, to, phrase, attachment): mail between two people of a tenant of the test's own.
+    seeded = [("alice", "bob", True, False), ("bob", "alice", True, True), ("alice", "bob", False, True)]
+    await sim.call("DELETE", "/_sim/faults")
+    await sim.call("DELETE", "/_sim/gmail/behaviours")
+    await sim.call("PUT", "/_sim/gmail/scenario", {
+        "domain": domain, "app": {"client_email": account["client_email"], "public_key_pem": public},
+        "users": [{"key": "admin", "admin": True}, {"key": "alice"}, {"key": "bob"}],
+        "mail": [{"key": f"m{n}", "from": f, "to": [t], "subject": f"Joint mail {n}", "days_ago": 1,
+                  "body": f"Seen near the dock: {PHRASE}." if phrase else "Nothing of note.",
+                  **({"attachments": [{"name": f"a{n}.txt", "mime": "text/plain", "size": 200}]} if att else {})}
+                 for n, (f, t, phrase, att) in enumerate(seeded)]})
+    alice = f"alice@{domain}"
+    await org.setup([(f"{k}@{domain}", k.title()) for k in ("admin", "alice", "bob")])
+
+    connector = await org.add_connector(
+        GoogleGmailTeamConnector, Connectors.GOOGLE_MAIL_WORKSPACE.value, "Google Workspace",
+        auth={"adminEmail": f"admin@{domain}", "serviceAccountJson": json.dumps(account)})
+    await org.full_sync(connector)
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "MAIL"]
+    ids = _by_external(docs)
+    await org.index(connector, kinds={"MAIL"})
+    expected = await sim.call("GET", "/_sim/gmail/expected")
+    # Every copy in alice's mailbox is a mail she can read: the SENT copy of what she wrote, the INBOX copy of
+    # what she was sent.
+    copies = [c for c in expected["messages"] if c["mailbox"] == alice]
+    assert len(copies) == len(seeded), [c["key"] for c in copies]
+    mine = {str(c["id"]) for c in copies}
+    assert mine <= set(ids), sorted(mine - set(ids))
+    marked = {str(c["id"]) for c in copies if seeded[int(str(c["key"])[1:])][2]}
+    apps = [connector.connector_id]
+    await _ask_and_check(org, alice, apps, [{"field": "record_type", "in": ["MAIL"]}], want={ids[e] for e in mine},
+                         marked={ids[e] for e in marked}, label="mail")
+    # Gmail's records answer no mail field yet: every one of alice's mails is unknown for it, none is a match.
+    result, _ = await org.ask(alice, apps, {"where": [{"field": "has_attachment", "in": ["TRUE"]}]})
+    assert result.total == 0 and sum(result.unknown.values()) == len(mine), (result.total, result.unknown)
+
+
+# ---- Outlook ---------------------------------------------------------------------------------------------------
+
+GRAPH_DIRECTORY = "00000000-0000-0000-0000-00000000c1c1"
+
+
+class MailSeedingNotModelled(AssertionError):
+    """The simulator cannot yet take a mail with known text, so the case cannot seed its phrase."""
+
+
+@pytest.mark.xfail(strict=True, raises=MailSeedingNotModelled, reason=(
+    "The graph simulator has no way to put a mail with known text in a mailbox (no POST /users/{id}/sendMail), so "
+    "the phrase cannot be seeded; the connector side is wired."))
+async def test_outlook_sender_filter_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    import azure.identity.aio as azure_aio
+    from azure.core.credentials import AccessToken
+
+    import app.sources.client.microsoft.microsoft as microsoft_client
+    from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
+
+    class Credential:
+        """Signs nothing: the simulator accepts any bearer for its directory."""
+
+        def __init__(self, *_: Any, **__: Any) -> None:  # noqa: ANN401
+            pass
+
+        async def get_token(self, *_: Any, **__: Any) -> AccessToken:  # noqa: ANN401
+            return AccessToken("simulator-token", int(time.time()) + 3600)
+
+        async def close(self) -> None:
+            return None
+
+        async def __aenter__(self) -> "Credential":
+            return self
+
+        async def __aexit__(self, *_: Any) -> None:  # noqa: ANN401
+            return None
+
+    monkeypatch.setattr(azure_aio, "ClientSecretCredential", Credential)
+    monkeypatch.setattr(microsoft_client, "ClientSecretCredential", Credential, raising=False)
+    Router(monkeypatch, lambda h: (h or "").lower() == "graph.microsoft.com").install()
+    sim = Sim({"Host": "graph.microsoft.com", "Authorization": "Bearer simulator-token"})
+    await sim.call("DELETE", "/_sim/faults")
+    people = [p for p in await sim.call("GET", "/_sim/graph/users") if p["active"] and p["user_type"] != "Guest"]
+    alice, bob = people[0], people[1]
+    await org.setup([(p["email"], p["display_name"]) for p in people])
+    # Mail sent as alice to bob, as Graph takes it: https://learn.microsoft.com/en-us/graph/api/user-sendmail
+    # (202 Accepted; saved to Sent Items by default).
+    seeded = [True, True, False]
+    for n, phrase in enumerate(seeded):
+        r = await sim.http.post(f"/v1.0/users/{alice['oid']}/sendMail", json={"message": {
+            "subject": f"Joint mail {n}", "toRecipients": [{"emailAddress": {"address": bob["email"]}}],
+            "body": {"contentType": "Text", "content": f"Seen near the dock: {PHRASE}." if phrase else "Nothing."}}})
+        if r.status_code in (404, 405, 501):
+            raise MailSeedingNotModelled(r.status_code)
+        assert r.status_code == 202, r.text[:300]
+
+    connector = await org.add_connector(
+        OutlookConnector, Connectors.OUTLOOK.value, "Microsoft",
+        auth={"tenantId": GRAPH_DIRECTORY, "clientId": "simulator-client", "clientSecret": "simulator-secret"})
+    await org.full_sync(connector)
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "MAIL"]
+    await org.index(connector, kinds={"MAIL"})
+    text_of = {org.text.owner[v]: t for v, t in org.text.text.items()}
+    # bob's copies of what alice sent him: one record per seeded mail in his mailbox.
+    result, outcome = await org.ask(bob["email"], [connector.connector_id], {
+        "where": [{"field": "sender_address", "in": [alice["email"].lower()]}],
+        "text": {"about": PHRASE, "phrases": [PHRASE]}})
+    joint = {d["id"] for d in docs if "Joint mail" in json.dumps(d)}
+    assert joint, "no seeded mail was stored"
+    assert exact(result) and {str(i) for i in result.matched_ids} >= joint & set(text_of), result.total
+    assert phrase_count(outcome, PHRASE)[0] >= sum(seeded)
