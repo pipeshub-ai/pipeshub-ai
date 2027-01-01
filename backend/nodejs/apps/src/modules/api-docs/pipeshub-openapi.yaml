@@ -103195,7 +103195,7 @@ paths:
         include `principal:erase`; the org is taken from that token, never the body.
       operationId: erasePersonalInstances
       security:
-        - bearerAuth: []
+        - scopedToken: []
       requestBody:
         required: true
         content:
@@ -103398,7 +103398,7 @@ paths:
         that org does not have answers `closed: 0`.
       operationId: endProjectFileAccess
       security:
-        - bearerAuth: []
+        - scopedToken: []
       requestBody:
         required: true
         content:
@@ -103482,7 +103482,7 @@ paths:
         nothing.
       operationId: giveBackProjectFileAccess
       security:
-        - bearerAuth: []
+        - scopedToken: []
       requestBody:
         required: true
         content:
@@ -103537,7 +103537,7 @@ paths:
         taken from that token.
       operationId: listMemoryChatNodes
       security:
-        - bearerAuth: []
+        - scopedToken: []
       parameters:
         - name: after
           in: query
@@ -103586,7 +103586,7 @@ paths:
         must include `memory:graph`; the org is taken from that token, never the body.
       operationId: syncMemoryChatNodes
       security:
-        - bearerAuth: []
+        - scopedToken: []
       requestBody:
         required: true
         content:
@@ -103664,7 +103664,7 @@ paths:
         scope. Not intended for end-user clients.
       operationId: getAllScheduledConnectorInstancesInternal
       security:
-        - bearerAuth: []
+        - scopedToken: []
       parameters:
         - name: page
           in: query
