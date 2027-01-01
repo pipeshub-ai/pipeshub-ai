@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from app.agents.agent_loop.instance_creator import one_toolset_per_app
 from app.harness.tool_identity.settings import instance_tool_ids_enabled
 from harness_core.driver.refusal import RunRefused
 from harness_core.kernel.durable.capability import TWO_CONNECTIONS
@@ -25,6 +24,9 @@ def two_connections_refusal(
     """The refusal for a run whose granted toolsets hold two connections of one app; None otherwise."""
     if instance_tool_ids_enabled():
         return None
+    # Imported here: it brings the tool factories and retrieval, which an idle worker must not load.
+    from app.agents.agent_loop.instance_creator import one_toolset_per_app
+
     toolsets = [dict(t) for t in agent_toolsets]
     kept = one_toolset_per_app(toolsets)
     extra = [t for t in toolsets if t not in kept]
