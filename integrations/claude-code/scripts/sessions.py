@@ -404,7 +404,7 @@ def put(url: str, token: str, body: bytes) -> dict:
         except urllib.error.HTTPError as e:
             if e.code in (401, 403, 404, 424):
                 reasons = {
-                    401: "PipesHub did not accept the token", 403: "the token may not upload: set one with the kb:upload scope",
+                    401: "PipesHub did not accept the token", 403: "the token may not upload: set one that has the kb:upload scope and is not limited to some connections",
                     404: "coding session search is not turned on for this PipesHub: an admin can do that in Workspace > Labs", 424: "PipesHub is not fully set up yet",
                 }
                 # With a reason code it is about the collection, which the next upload makes again.

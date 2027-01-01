@@ -265,7 +265,7 @@ def test_what_else_makes_it_worth_another_try(laptop: Laptop, hub: PipesHub, ans
 
 
 @pytest.mark.parametrize("answer,words", [
-    (OFF, "turned on for this PipesHub: an admin can"), ((403, {"code": "HTTP_FORBIDDEN", "message": "Insufficient scope."}), "kb:upload scope"),
+    (OFF, "turned on for this PipesHub: an admin can"), ((403, {"code": "HTTP_FORBIDDEN", "message": "Insufficient scope."}), "kb:upload scope and is not limited to some connections"),
 ])
 def test_a_missing_scope_or_the_feature_off_is_asked_once_an_hour(laptop: Laptop, hub: PipesHub, answer: object, words: str) -> None:
     hub.answers = [answer]
