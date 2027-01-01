@@ -250,8 +250,18 @@ export function describeDashboardSharing(fx: () => DashboardFixture): void {
   });
 }
 
-/** With the store's own accounts: who can be shared with, and what becomes of a share beside the removal of a reader. */
-export function describeSharingWithPeople(fx: () => LeavingFixture): void {
+/** Whether a unit of work holds what it has read: on every server of this store, on the one under test, or not. */
+export type Holds = 'everywhere' | 'here' | 'nowhere';
+
+/**
+ * With the store's own accounts: who can be shared with, and what becomes of a share beside the removal of a reader. A case
+ * about one way of holding is there for that one alone, so that none is skipped.
+ */
+export function describeSharingWithPeople(fx: () => LeavingFixture, holds: Holds): void {
+  const whereHeld = holds === 'nowhere' ? null : it;
+  const whereNotHeld = holds === 'nowhere' ? it : null;
+  const whereAlwaysHeld = holds === 'everywhere' ? it : null;
+
   describe('sharing with the people of an organisation', () => {
     let orgId: string;
     let admin: string;
@@ -359,8 +369,7 @@ export function describeSharingWithPeople(fx: () => LeavingFixture): void {
       expect([one, two, none]).to.deep.equal([[bob], [eve], []]);
     });
 
-    it('a stop beside a share that is not written yet waits for it, and takes that reader off too', async function () {
-      if (!atomic()) return this.skip();
+    whereHeld?.('a stop beside a share that is not written yet waits for it, and takes that reader off too', async () => {
       const [bob, eve] = [await fx().account(orgId, 'member'), await fx().account(orgId, 'member')];
       const d = dashboardOf(await share(await make(), bob));
       const stop = later(() => as(() => getDashboardRepository().unshareAll(orgId, d._id, admin)));
@@ -369,8 +378,7 @@ export function describeSharingWithPeople(fx: () => LeavingFixture): void {
       expect(await readersNow(d)).to.deep.equal([]);
     });
 
-    it('somebody who leaves after the share is written, where nothing holds them: nobody was added, whoever read it before still does', async function () {
-      if (atomic()) return this.skip();
+    whereNotHeld?.('somebody who leaves after the share is written, where nothing holds them: nobody was added, whoever read it before still does', async () => {
       const [bob, eve, dan] = [await fx().account(orgId, 'member'), await fx().account(orgId, 'member'), await fx().account(orgId, 'member')];
       const d = dashboardOf(await share(await make(), dan));
       const leave = async (): Promise<void> => {
@@ -444,8 +452,7 @@ export function describeSharingWithPeople(fx: () => LeavingFixture): void {
           return { d, bob, left: left!.id };
         };
 
-        it('no way to read or change a dashboard finds it, and it goes by itself within the hour', async function () {
-          if (atomic()) return this.skip();
+        whereNotHeld?.('no way to read or change a dashboard finds it, and it goes by itself within the hour', async () => {
           const { bob, left } = await stopped();
           const [repo, me] = [getDashboardRepository(), { orgId, userId: bob }];
           const seen = { version: 1, shareRevision: 0 };
@@ -470,16 +477,14 @@ export function describeSharingWithPeople(fx: () => LeavingFixture): void {
           expect(await theirs(bob), 'an erase finds it').to.deep.equal([]);
         });
 
-        it('where a unit of work holds it, a store writes none that waits', async function () {
-          if (!atomic() || fx().rsAvailable) return this.skip();
+        whereAlwaysHeld?.('where a unit of work holds it, a store writes none that waits', async () => {
           const bob = await fx().account(orgId, 'member');
           const said = await as(() => getDashboardRepository().create({ owner: { orgId, userId: bob }, definition: definition('Copied'), pending: true })).then(() => 'made', (e: Error) => e.message);
           expect(said).to.equal('this store writes no pending dashboard');
           expect(await theirs(bob)).to.deep.equal([]);
         });
 
-        it('the same request again makes it, once', async function () {
-          if (atomic()) return this.skip();
+        whereNotHeld?.('the same request again makes it, once', async () => {
           const { d, bob, left } = await stopped();
           const own = await as(() => getDashboardRepository().create({ owner: { orgId, userId: bob }, definition: definition('Copied'), repeatKey: 'one-key' }));
           expect(own, 'another request with the key').to.equal('key-reused');
@@ -489,8 +494,7 @@ export function describeSharingWithPeople(fx: () => LeavingFixture): void {
           expect(await copies(bob)).to.equal(1);
         });
 
-        it('taken off meanwhile, and it cannot be deleted either: the answer is the same, and nothing shows it', async function () {
-          if (atomic()) return this.skip();
+        whereNotHeld?.('taken off meanwhile, and it cannot be deleted either: the answer is the same, and nothing shows it', async () => {
           const bob = await fx().account(orgId, 'member');
           const d = dashboardOf(await share(await make(), bob));
           const taken = async (): Promise<void> => {
@@ -502,8 +506,7 @@ export function describeSharingWithPeople(fx: () => LeavingFixture): void {
           expect(await copyOf(d, bob, 'one-key')).to.equal(null);
         });
 
-        it('two requests with one key, one inside the other: one made it, the other found it made', async function () {
-          if (atomic()) return this.skip();
+        whereNotHeld?.('two requests with one key, one inside the other: one made it, the other found it made', async () => {
           const bob = await fx().account(orgId, 'member');
           const d = dashboardOf(await share(await make(), bob));
           let first: unknown;
@@ -516,8 +519,7 @@ export function describeSharingWithPeople(fx: () => LeavingFixture): void {
           expect(await copies(bob)).to.equal(1);
         });
 
-        it('opened by the same request beside it, it stays when this one finds the access gone', async function () {
-          if (atomic()) return this.skip();
+        whereNotHeld?.('opened by the same request beside it, it stays when this one finds the access gone', async () => {
           const bob = await fx().account(orgId, 'member');
           const d = dashboardOf(await share(await make(), bob));
           let other: unknown;
