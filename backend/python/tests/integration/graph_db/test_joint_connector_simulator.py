@@ -742,13 +742,12 @@ async def test_dropbox_extension_and_size_filter_with_text(org: Org, monkeypatch
 
 
 class ArchivedPagesMissing(AssertionError):
-    """Only the archived-page check raises it, so no other failure of the case can pass for the expected one."""
+    """A page archived before the first sync that the sync did not store."""
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "A page archived before the first sync is never stored: pages are read through the content search, which "
-    "leaves archived pages out, and the listing's recovery of unstored items takes only current ones. An archived "
-    "page stored earlier is kept, so the two differ."), raises=ArchivedPagesMissing)
+# Archived pages are found only by a content search whose cqlcontext names the archived status. The connector asks
+# so (#9926), and the simulator honours it from pipeshub-ai/connectors-simulator#162; run this case with
+# --sim pr/162 until that is merged.
 async def test_confluence_first_sync_holds_archived_pages(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.connectors.sources.atlassian.confluence_cloud.connector import (
         ConfluenceConnector,
