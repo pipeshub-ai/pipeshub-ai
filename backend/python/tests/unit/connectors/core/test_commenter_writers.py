@@ -40,6 +40,16 @@ COMMENTED_BY = EntityRelations.COMMENTED_BY.value
 LOG = logging.getLogger("test.commenter.writers")
 
 
+def _settling(graph: MagicMock) -> MagicMock:
+    """A processor stand-in whose one transaction reads and writes through ``graph``."""
+    transaction = MagicMock()
+    transaction.__aenter__ = AsyncMock(return_value=graph)
+    transaction.__aexit__ = AsyncMock(return_value=None)
+    fake = MagicMock()
+    fake._sync_transaction = MagicMock(return_value=transaction)
+    return fake
+
+
 @pytest.fixture(autouse=True)
 def jira_and_confluence_write(monkeypatch: pytest.MonkeyPatch) -> None:
     # The writers ship before the connectors join the list, so these cases name the writers themselves.
@@ -421,8 +431,7 @@ async def test_the_processor_settles_a_counted_record_from_its_commenter_edges()
     }
     graph.get_edges_from_node = AsyncMock(side_effect=lambda node, _coll, **_: edges[node])
     graph.batch_update_nodes = AsyncMock(return_value=True)
-    fake = MagicMock()
-    fake.data_store_provider.graph_provider = graph
+    fake = _settling(graph)
     await DataSourceEntitiesProcessor.settle_commenters_partial(fake, ["whole", "capped", "unread", "flag"])
     assert graph.batch_update_nodes.await_args.args == (
         [{"id": "whole", COMMENTERS_PARTIAL_FIELD: False}, {"id": "capped", COMMENTERS_PARTIAL_FIELD: True}], "records")
@@ -438,10 +447,10 @@ async def test_a_failed_edge_read_or_a_refused_mark_raises() -> None:
     graph = MagicMock()
     graph.get_nodes_by_field_in = AsyncMock(return_value=[{"_key": "a", COMMENTER_COUNT_FIELD: 1}])
     graph.get_edges_from_node = AsyncMock(side_effect=RuntimeError("graph down"))
+    with pytest.raises(RuntimeError):
+        await DataSourceEntitiesProcessor.settle_commenters_partial(_settling(graph), ["a"])
     fake = MagicMock()
     fake.data_store_provider.graph_provider = graph
-    with pytest.raises(RuntimeError):
-        await DataSourceEntitiesProcessor.settle_commenters_partial(fake, ["a"])
     graph.batch_update_nodes = AsyncMock(return_value=False)
     with pytest.raises(GraphWriteError):
         await DataSourceEntitiesProcessor.mark_partial(fake, ["a"], EntityRelations.COMMENTED_BY)
@@ -481,8 +490,7 @@ async def test_a_settled_mark_a_newer_commenters_write_changed_under_it_is_set_b
     ])
     graph.get_edges_from_node = AsyncMock(return_value=[{"edgeType": COMMENTED_BY, "_to": "users/u-1"}])
     graph.batch_update_nodes = AsyncMock(return_value=True)
-    fake = MagicMock()
-    fake.data_store_provider.graph_provider = graph
+    fake = _settling(graph)
     await DataSourceEntitiesProcessor.settle_commenters_partial(fake, ["a"])
     assert graph.batch_update_nodes.await_args.args == ([{"id": "a", COMMENTERS_PARTIAL_FIELD: True}], "records")
 
@@ -496,8 +504,7 @@ async def test_a_settled_mark_nothing_changed_under_is_written_once() -> None:
     graph.get_nodes_by_field_in = AsyncMock(return_value=[{"_key": "a", COMMENTER_COUNT_FIELD: 1}])
     graph.get_edges_from_node = AsyncMock(return_value=[{"edgeType": COMMENTED_BY, "_to": "users/u-1"}])
     graph.batch_update_nodes = AsyncMock(return_value=True)
-    fake = MagicMock()
-    fake.data_store_provider.graph_provider = graph
+    fake = _settling(graph)
     await DataSourceEntitiesProcessor.settle_commenters_partial(fake, ["a"])
     graph.batch_update_nodes.assert_awaited_once_with([{"id": "a", COMMENTERS_PARTIAL_FIELD: False}], "records")
 
