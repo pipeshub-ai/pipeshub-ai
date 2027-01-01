@@ -654,7 +654,8 @@ class ConfluenceCloudPermissionsMixin:
             if record_type == RecordType.FILE:
                 listing, by_ids = datasource.get_folders_v1, {"folder_ids": chunk, "folder_ids_operator": "in"}
             elif record_type == RecordType.CONFLUENCE_PAGE:
-                listing, by_ids = datasource.get_pages_v1, {"within_ids": chunk}
+                # A placeholder may be archived; the search holds current content only unless asked.
+                listing, by_ids = datasource.get_pages_v1, {"within_ids": chunk, "content_statuses": ["current", "archived"]}
             else:
                 listing, by_ids = datasource.get_blogposts_v1, {"within_ids": chunk}
             token: str | None = None
