@@ -264,7 +264,7 @@ class ChatState(TypedDict):
     review_notice_due: bool
     record_id_shortener: Any | None  # Lazily created by the first knowledge tool call, only when enabled above
     attachments: list[dict[str, Any]] | None  # User-uploaded attachment metadata from the client (recordId, virtualRecordId, mimeType, etc.)
-    attachment_record_ids: list[str] | None  # The attachments' virtual record ids the user may read (set by chat modes; also in filters["kb"])
+    attachment_record_ids: list[str] | None  # The attachments' virtual record ids the user may read (set by chat modes)
     resolved_attachment_blocks: list | None  # Pre-resolved image_url blocks for multimodal LLM injection; populated on first LLM call
 
     # Reflection and retry fields (for intelligent error recovery)
@@ -293,6 +293,8 @@ class ChatState(TypedDict):
     tool_approval: dict[str, Any] | None
     # A turn a schedule fired (`app.schedules.firing.scheduled_turn`): its asks wait for the person (ADR-SCH-02 D4).
     schedule_firing: dict[str, Any] | None
+    # What the Node that sent the turn shows of its stream (`agent_loop.node_features`).
+    node_features: list[str]
     # The request's own Authorization, for a tool that acts in Node as this person (`schedule_create`). Taken out
     # of the state by `AgentContext.from_chat_state`, so it is never kept with it.
     node_authorization: str | None
@@ -891,6 +893,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "chat_streaming": chat_query.get("chatStreaming", True) is not False,
         "tool_approval": chat_query.get("toolApproval"),
         "schedule_firing": chat_query.get("scheduleFiring"),
+        "node_features": chat_query.get("nodeFeatures") or [],
         "node_authorization": chat_query.get("nodeAuthorization"),
         "can_write_skills": chat_query.get("canWriteSkills", True) is not False,
     }

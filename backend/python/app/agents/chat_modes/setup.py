@@ -408,7 +408,7 @@ async def prepare_chat_state(
     profile: ChatProfile = CLOUD_PROFILE,
 ) -> ChatSetup:
     """The `ChatState` of one turn in `policy`'s mode: connector flags, the
-    web-search provider, the attachments (which widen the KB filter), the
+    web-search provider, the attachments (part of the question: they limit no search), the
     user's visible connectors, demo exclusions, and the mode's instructions.
 
     ``entity_vector_store`` (optional) backs the knowledge-graph
@@ -471,15 +471,10 @@ async def prepare_chat_state(
     has_slack_connector = connector_instances_have_slack(connector_instances)
     has_code_connector = connector_instances_have_code(connector_instances)
     filters = await _turn_filters(query_info, user_info, org_id, policy, graph_provider, resolved_attachments, log)
-    if resolved_attachments.virtual_record_ids:
-        # Widened, never narrowed: an attachment scoped search must not
-        # accidentally EXCLUDE the rest of the org's knowledge the user
-        # didn't explicitly filter to.
-        existing_kb = list(filters.get("kb") or [])
-        filters["kb"] = list({*existing_kb, *resolved_attachments.virtual_record_ids})
+    # The attached files stay out of the filters. ``apps`` and ``kb`` name sources alone, so a file's id there admits nothing
+    # and, where the person picked no source, would leave the turn's searches with no source at all.
     query_info = {
         **query_info, "filters": filters, "chatMode": policy.loop_chat_mode,
-        # From the request's own filters: the attachments added to `kb` above are part of the question, not a pick.
         "pickedSourceIds": picked_source_ids(query_info.get("filters"), filters),
         # The chat's files it picked: in a turn others read, with every member's, the only ones the model is told of.
         "pickedFileIds": picked_file_ids(query_info.get("filters")),

@@ -49,6 +49,7 @@ from .access import (
     finishing,
     looking_up,
     of_actors_org,
+    refuse_as_it_is,
 )
 from .limits import input_max_bytes
 from .lineage import (
@@ -325,7 +326,7 @@ class ArtifactRegistryService:
         source_tool: str | None = None, is_temporary: bool = False,
         visibility: ArtifactVisibility = ArtifactVisibility.VISIBLE,
         connector_name: Connectors = Connectors.CODING_SANDBOX,
-        result_schema: dict | None = None,
+        result_schema: dict | None = None, provenance: ArtifactProvenance | None = None,
     ) -> ArtifactMetadata:
         """Create a version-1 artifact. Use `register_output` instead when
         the caller wants "match an existing logical name in this
@@ -335,7 +336,7 @@ class ArtifactRegistryService:
             actor=actor, name=name, artifact_type=artifact_type, mime_type=mime_type,
             content=content, conversation_id=conversation_id, description=description,
             source_tool=source_tool, is_temporary=is_temporary, visibility=visibility,
-            connector_name=connector_name, result_schema=result_schema,
+            connector_name=connector_name, result_schema=result_schema, provenance=provenance,
         )
 
     async def register_output(
@@ -641,7 +642,13 @@ class ArtifactRegistryService:
         newest version to copy must be readable or the whole copy fails and
         the half-built record is discarded."""
         source = await self.resolve(actor=actor, ref=artifact_id)
-        source_doc = await self._graph_provider.get_document(source.artifact_id, CollectionNames.ARTIFACTS.value)
+        with looking_up():
+            source_doc = await self._graph_provider.get_document(
+                source.artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True,
+            )
+        if not source_doc:
+            raise ArtifactNotFoundError(f"Artifact metadata missing for: {source.artifact_id}")
+        refuse_as_it_is(source_doc)
         # A copy of what a service-account agent made is still its output, so it is stamped too.
         writer = actor.model_copy(update={"service_agent": True}) if (source_doc or {}).get("serviceAgentRun") is True else actor
         record, readable = await self._access.readable_versions(actor, artifact_id)
@@ -749,6 +756,9 @@ class ArtifactRegistryService:
         mime_type: str, ttl_s: int = 600,
     ) -> UploadGrant:
         record = await self._access.authorize_write(actor, artifact_id)
+        refuse_as_it_is(await self._graph_provider.get_document(
+            artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True,
+        ))
         return await self._urls.get_upload_grant(
             org_id=actor.org_id, user_id=actor.user_id, artifact_id=artifact_id,
             document_id=record["externalRecordId"], declared_size=declared_size,

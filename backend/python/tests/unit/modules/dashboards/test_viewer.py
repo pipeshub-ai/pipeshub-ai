@@ -19,7 +19,7 @@ from app.modules.dashboards import availability, source
 from app.modules.dashboards import viewer as viewer_module
 from app.modules.dashboards.evaluator import DATES_NOTE, IN_RUN_NOTE, Asked, answer
 from app.modules.dashboards.limits import ENGINE_MARGIN_SECONDS, Limits
-from app.modules.dashboards.viewer import NoPerson, Viewer
+from app.modules.dashboards.viewer import NoPerson, NoSource, Viewer
 from app.modules.dashboards.words import UnknownTimeZone
 from app.modules.demo_data.access import preference_key, workspace_key
 from app.modules.demo_data.chat import EXCLUDED_APP_IDS_STATE_KEY
@@ -304,7 +304,7 @@ class _NoClock(served.Leases):
 def _state(records: list[w.Record], **more: Any) -> dict[str, Any]:  # noqa: ANN401
     return {
         "graph_provider": served.Store(records), "config_service": served.config(), "org_id": w.ORG, "user_id": w.ADMIN,
-        "current_time": w.NOW.isoformat(), "timezone": "UTC", "filters": {}, EXCLUDED_APP_IDS_STATE_KEY: [w.DEMO_APP],
+        "current_time": w.NOW.isoformat(), "timezone": "UTC", "has_knowledge": True, "filters": {}, EXCLUDED_APP_IDS_STATE_KEY: [w.DEMO_APP],
         KNOWLEDGE_GRAPH_POLICY_STATE_KEY: FULL, **more}
 
 
@@ -334,6 +334,21 @@ async def test_a_run_counts_inside_its_own_limits_and_says_the_saved_one_will_no
 async def test_a_run_that_reads_as_somebody_else_is_refused(reads_as: dict[str, Any]) -> None:
     with bound_like_auth({"orgId": w.ORG, "userId": w.ADMIN}), pytest.raises(NoPerson):
         await Viewer.of_run(_state(RECORDS, **reads_as))
+
+
+@pytest.mark.parametrize("state", [
+    {"has_knowledge": False}, {"has_knowledge": None}, {"has_knowledge": False, "filters": {"apps": [], "kb": ["NO_KB_SELECTED"]}},
+    # An agent whose sources no longer name one: its limit would read as none.
+    {"agent_knowledge": [{"type": "JIRA"}]}, {"agent_knowledge": [{"type": "KB", "connectorId": ""}], "filters": {"apps": [], "kb": []}},
+], ids=["no source", "a state that does not say", "internal search off", "an agent's source without an id", "a collection without an id"])
+async def test_a_run_without_a_source_is_refused_and_never_counts_everything(state: dict[str, Any]) -> None:
+    with bound_like_auth({"orgId": w.ORG, "userId": w.ADMIN}), pytest.raises(NoSource):
+        await Viewer.of_run(_state(RECORDS, **state))
+    said = _state(RECORDS, **state)
+    if state.get("has_knowledge", False) is None:
+        del said["has_knowledge"]
+    with bound_like_auth({"orgId": w.ORG, "userId": w.ADMIN}), pytest.raises(NoSource):
+        await Viewer.of_run(said)
 
 
 async def test_a_preview_says_that_the_dashboard_does_not_keep_to_the_dates_of_the_chat(monkeypatch: pytest.MonkeyPatch) -> None:

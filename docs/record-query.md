@@ -68,6 +68,8 @@ graph providers, or the `find_records` agent tool.
 | `mime_type` | value, lower case | file | `Record.mimeType`; `application/unknown` or none stored is unknown |
 | `channel_type` | value: PUBLIC, PRIVATE, DM, GROUP_DM | chat message | `RecordGroup.channelType` of the record's root group (`Record.rootRecordGroupId`, its channel); absent is unknown |
 | `shared_channel` | value: EXTERNAL, ORG, NONE | chat message | `RecordGroup.channelSharing` of the record's root group; absent is unknown, never NONE |
+| `in_thread` | value: TRUE, FALSE | chat message | `Message.inThread`, written on each save that read the messages (a thread's records, and a channel message or run of them that are all thread replies, are TRUE); absent is unknown, so a record saved before the field existed reads not known until it is read again. `isReply` is not read: older records hold it false without having read it. There is no `has_replies`: the channel record that holds a thread's parent is not saved again when the first reply comes, so its stored `hasReplies` can stay false |
+| `has_file`, `has_link`, `edited` | value: TRUE, FALSE | chat message | `Message.hasAttachments`, `.hasLinks`, `.hasEdits`: any message the record holds carries a shared file (a legacy message attachment is not a file), links a web address (`<https://...>` in Slack's text or mrkdwn, a rich_text link element in its blocks, or a legacy attachment's title link, text, pretext, field values or its own blocks; mentions, channels and mail addresses do not count), or was edited (`slack/common/message_flags.py`). Written true or false on every save, never null; a record saved before they existed holds none and is unknown, except that one with a live file stored as its `ATTACHMENT` has an attachment. Only a chat record's row reads that file (`attachedFile`), so a mail never matches `has_file`. The stored `isEdited` is not offered. A save that only adds them leaves the revision, so it publishes no indexing event |
 | `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r". An edge of r decides it on any record: the condition is false. With no edge of r it is true only where the connector's role carriers say it writes r for the record type and the connector does not write r on some of its records only (`PARTIAL_ROLE_WRITERS`) or, for the assignee, where the source tells of every one (`STATED_ASSIGNEES`) and the record's own node names nobody; an assignee the node names decides it like an edge; else unknown |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
@@ -94,7 +96,7 @@ it can combine source fields, no alias lands a source's own field name on it
 name up in the attribute catalog, where the source's own field keeps its
 exact name.
 
-**Mail fields.** The six fields above and `subject` are `lazy`: the tool's base text leaves them out and points to `describe=["MAIL"]`, which lists the fields only that record type has, from the registry (no data, so no access check), with the recipes: mail involving an address is an `any_of` of `sender_address` and `recipient_address` (no `participant` field); a company name is not a domain. Every one of them is unknown for a record of a connector in `MAIL_FIELDS_NOT_ANSWERED` (both Gmail connectors), and for a mail whose row has no `mail` part. For the six, absent is unknown, never "none", and `missing` is unknown too; an empty stored text (a `threadId` the source gave none for) is not stored, in the evaluator and in every store's prune alike. One reader, `record_fields.recipients_may_be_missing`, says whether a mail's stored recipients may lack one it has: a recipient list (`toAddresses`, `ccAddresses`, `recipientDomains`) is absent or at the writers' cut (`MAIL_RECIPIENTS_STORED_MAX`), or the mail's `recipientsPartial` mark (To or Cc named an entry that is not an address) is not false. The mail schema stores the mark (generation 2 of the `mails` rule) and a writer of the lists writes it beside them, so `RECIPIENTS_PARTIAL_STORED` is on: every store's row holds it in the `mail` part, and a mark absent beside stored lists reads as partial. On such a mail a `recipient_address` or `recipient_domain` hit is a hit and no hit is unknown, never a miss; every store's prune keeps it (all three lists stored, none at the cut, and the mark false, before a mail is dropped); and a grouping by either field says more groups may exist only when a row in hand is such a mail. `subject` keeps its own rule (its row above): on a mail of a connector that answers mail fields, an empty subject is no subject, so `missing: true` matches it and a subject value does not. With members' emails hidden (`HIDE_EMAIL`), a grouping or describe of `sender_address` or `recipient_address` is refused (it would list every address among the matches); a typed address still filters. Bcc is in no field, pushdown key or index term: a mail is read only by its mailbox's audience, and only the sender's copy holds Bcc. `content_state` reads a mail's `Mail.isDraft` where the record stores no state: `draft`, else `current`, so a draft is `content_state: draft` (no `draft` field); unknown where the flag is not stored or the connector answers no mail field.
+**Mail fields.** The six fields above and `subject` are `lazy`: the tool's base text leaves them out and points to `describe=["MAIL"]`, which lists the fields only that record type has, from the registry (no data, so no access check), with the recipes: mail involving an address is an `any_of` of `sender_address` and `recipient_address` (no `participant` field); a company name is not a domain. Every one of them is unknown for a record of a connector in `MAIL_FIELDS_NOT_ANSWERED` (both Gmail connectors), and for a mail whose row has no `mail` part. The connectors in `mail_fields.MAIL_FIELD_WRITERS` store the fields: both Outlook connectors (team and personal), from what the mail delta read already selects (`outlook_folders.mail_core_fields`). A value Graph did not return is left out, so it reads as unknown. The personal connector does not read the mailbox's Graph object id, so its mail has no `thread` key. A Microsoft 365 group post stores only its thread, not its sender, recipients or attachment flag. An Outlook mail stored before its connector wrote the fields holds none of them and is unknown for each until a sync writes it again (a new or changed mail, or any mail on a full sync), never a miss. Gmail is not a writer. For the six, absent is unknown, never "none", and `missing` is unknown too; an empty stored text (a `threadId` the source gave none for) is not stored, in the evaluator and in every store's prune alike. One reader, `record_fields.recipients_may_be_missing`, says whether a mail's stored recipients may lack one it has: a recipient list (`toAddresses`, `ccAddresses`, `recipientDomains`) is absent or at the writers' cut (`MAIL_RECIPIENTS_STORED_MAX`), or the mail's `recipientsPartial` mark (To or Cc named an entry that is not an address) is not false. The mail schema stores the mark (generation 2 of the `mails` rule) and a writer of the lists writes it beside them, so `RECIPIENTS_PARTIAL_STORED` is on: every store's row holds it in the `mail` part, and a mark absent beside stored lists reads as partial. On such a mail a `recipient_address` or `recipient_domain` hit is a hit and no hit is unknown, never a miss; every store's prune keeps it (all three lists stored, none at the cut, and the mark false, before a mail is dropped); and a grouping by either field says more groups may exist only when a row in hand is such a mail. `subject` keeps its own rule (its row above): on a mail of a connector that answers mail fields, an empty subject is no subject, so `missing: true` matches it and a subject value does not. With members' emails hidden (`HIDE_EMAIL`), a grouping or describe of `sender_address` or `recipient_address` is refused (it would list every address among the matches); a typed address still filters. Bcc is in no field, pushdown key or index term: a mail is read only by its mailbox's audience, and only the sender's copy holds Bcc. `content_state` reads a mail's `Mail.isDraft` where the record stores no state: `draft`, else `current`, so a draft is `content_state: draft` (no `draft` field); unknown where the flag is not stored or the connector answers no mail field.
 
 **A file's own facts.** `extension`, `size_bytes` and `mime_type` are what
 every file connector already stores for a `FILE` record, so they need no
@@ -330,18 +332,42 @@ custom source's, names one author, and no author edge on it is no author. A writ
 resolve to a person here: an app or bot, a user of another PipesHub organization, a writer past the
 per-record person limits, or one whose person node could not be written gets none, so on a Slack chat record no author edge is
 unknown, never "no author" (`record_fields.writers_may_lack_edges`). A total counts records, and a
-group by author counts a record under each of its linked writers, so a grouping by author or person
-over chat records is a lower bound (`other_groups_at_least`).
+group by author counts a record under each of its linked writers.
+**The author mark.** `authorsPartial` (a boolean on the record, never null, record schema generation 29) is the author
+row of `PARTIAL_MARK_OF`, beside `commentersPartial` (see "Commenters"). It is true while a chat record of a connector
+that links its writers (`chat_authors.CHAT_AUTHOR_WRITERS`) may have a human writer of this org with no author edge:
+shown with neither an id nor an email, past the per-record limits, a person node that could not be written, an edge the
+store refused. An app and another org's member never set it. `link_record_people` is its one writer: true when such a
+record is created without its authors; on a write that reads them, true before the edges are replaced, then whether a
+human writer got no edge, from the edges the store wrote (a person removed after the look-up is saved without its edge,
+and `replace_record_entity_relations` returns it); a write with `authors=None` leaves it as stored. Absent (a record stored before it) reads as
+true. No store indexes the mark: an index of true marks could not find an absent one, so the probe below reads it as
+a filter on a scan the question already bounds. Slack's `message_authors` drops
+only messages with no `user`, which Slack sends for app posts (`bot_message`, with a `bot_id`), so no human writer is
+lost before the writer.
+A grouping by author, or by person in no role, reads each chat row's own mark
+(`evaluate.may_be_in_another_group`): true or absent, the record may be in another author's group
+(`other_groups_at_least`); false, it is in exactly its authors' groups, none for an app-only burst. A false mark never
+decides "no author" for a condition: `_role_held` still reads no edge on a chat record as unknown.
 Chat records stored before their connector named every writer as author hold
 their writers only as involved. `backfill_chat_authors` copies those members to
 author, page by page and with no call to the source, on every chat record that has
-no author edge yet, and stamps the connector (`chatAuthorsVersion`) with its last
-page. The Slack connectors start it beside each sync. Until the stamp is there, an
-author question over the connector says "at least" (`policy.CHAT_AUTHORS_NOT_ALL_READ`), except one the copy can
-make false: "nobody wrote it" or an author condition under `not` counts records a copied author takes out, so it says
-"not exact" and is no lower bound (`policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND`); a count of it that also stops early
-is never shown as "at least" either (`policy.NO_LOWER_BOUND`). The stamps are read in a share of the question's
-deadline, and one not read in time is read as not stamped. No role means any of them. A
+no author edge yet and whose mark is not false (a record the writer settled, an app's burst among them, keeps the edges
+it wrote), and stamps the connector `CHAT_AUTHORS_COPIED_VERSION` (`chatAuthorsVersion`) with its last
+page. A claim on a connector stamped with either version pages nothing (`CHAT_AUTHORS_COPIED_VERSIONS`), so a process
+that read the stamp before another settled it never lowers it. The Slack connectors start it beside each sync. The runner then asks the store whether a chat record of the
+connector has no mark (`chat_records_unmarked`, stopping at the first) and only when none is left stamps
+`CHAT_AUTHORS_VERSION`: the pass copies edges, not the source's writers, so it cannot settle an old record's mark; a sync
+that rewrites the record does. Until that stamp is there, an author question over the connector, in the author role or
+with a person named in no role, says the line. After it, a question with an author condition says it only when a chat
+record in the question's scope that the asker can open may lack an edge: the commenters' probe (`engine.marked_readable`,
+the question's own scan with its people dropped, chat records, `authorsPartial` not false, so an unmarked record written
+after the stamp still counts, stopped at the first readable record). A failed probe says the line. The line is "at least"
+(`policy.CHAT_AUTHORS_NOT_ALL_READ`) while every author condition can only match more once an edge is added, and
+"not exact" (`CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND`) for one such an edge can make false: "nobody wrote it", or any
+author condition under `not`, which is no lower bound; a count of it that also stops early is never shown as "at least"
+either (`policy.NO_LOWER_BOUND`). The stamps are read in a share of the question's deadline, and one not read in time
+is read as not stamped. A source or record type every record must have leaves out a chat connector it excludes. No role means any of them. A
 question that means either of two roles ("who wrote it": creator or author)
 says so with `any_of`. `find_records_by_person` takes the same roles, in the
 same order. `MENTIONED_IN` and
@@ -661,8 +687,7 @@ there are.
   not judge a record (`unknown`), and when a match could be in a group that is not
   known: by organisation, a record whose classification has not succeeded; by
   person, a record with nobody in the role, unless its connector is known to
-  write the role (a chat record counts even then, with or without an author edge: a writer can lack an edge, and
-  nothing stored says how many writers it had); by either, every match when the request may not see people and
+  write the role (a chat record counts even then unless its `authorsPartial` is false: a writer can lack an edge); by either, every match when the request may not see people and
   companies; by a field or a month, a record whose value is not known (stored
   before the field was, no stored content state, its type's node not written
   yet, a status that maps to
@@ -1568,7 +1593,15 @@ record never read (no `commenterCount`).
   run can pass 5 minutes by one chunk and always keeps what it finished: Jira
   reads a page's owed issues in one bulk fetch (one chunk per page), Confluence
   one page or blog post per chunk.
-  It writes edges and the count only; no record is indexed again. A record
+  It writes edges, the count and the mark only; no record is indexed again.
+  `COMMENTERS_BACKFILL_VERSION` is 2: the pass also settles every record's
+  mark, so a connector stamped at 1 is passed again. A record that stores a
+  count has its mark set from what is stored, with no source call
+  (`settle_commenters_partial`: partial when the count differs from its
+  commenter edges, which may also read another org's member as partial: a
+  lower bound said too often, never too rarely); every other record is marked
+  before it is read (`mark_partial`), so one the source changed
+  since, or that fails, stays marked until a write settles it. A record
   that stores a `commenterCount` owes nothing and is not read
   (`DataSourceEntitiesProcessor.records_with_commenter_count`): the stored
   count, not the shape of the revision, is the proof, since a connector can
@@ -1587,11 +1620,37 @@ record never read (no `commenterCount`).
   again, so the stamp never covers a record without its commenters.
 - **Cap.** At most `MAX_COMMENTERS_PER_RECORD` (50) commenter edges per
   record; `commenterCount` counts every person read, linked or not, and is set
-  (0 included) whenever the comments were read.
+  (0 included) whenever the comments were read. A record past the cap is
+  marked `commentersPartial`, so a question that names a person counts it as
+  a lower bound only while such a record is in its scope and readable.
+- **The mark.** `commentersPartial` (a boolean on the record, never null,
+  record schema generation 28) is true while the record may have a commenter
+  every reader can see whom no edge names. It is the commenter row of
+  `PARTIAL_MARK_OF` (`connectors/core/base/data_processor/partial_marks.py`),
+  one boolean per person role: the mark writer and the probe take the
+  property from that table, so another role adds a row and its property.
+  `link_record_people` writes it on every
+  sync and commenters write: true when a writer creates a record of a comment-bearing type
+  (its commenters are read later: at indexing for Confluence, by the
+  backfill); true before a commenters write replaces the edges, then written
+  with the count: true exactly when a commenter the source named got no edge
+  (past the cap, shown without a name or with neither an id nor an email, or
+  counted in `commenters_unlinked`, a person that could not be written, an
+  edge the store refused). An app and another org's member never set it:
+  neither is a person of this org a question can name. A write with
+  `commenters=None` leaves the mark as stored, and so does an upsert from a
+  build that does not know it. The commenter backfill writes it too:
+  `mark_partial` sets it true on the records it is about to read, and
+  `settle_commenters_partial` sets a counted record's mark from its stored
+  count and edges. A record with no mark reads as true (an
+  older build's write, or a path that missed it). No store indexes the
+  mark: an index of true marks could not find an absent one, so the probe
+  reads it as a filter on a scan the question already bounds.
 - **The count.** `record_people.link_record_people` writes
   `commenterCount` after the edges: distinct people linked, plus identities
   read that resolve to nobody in the org, plus `commenters_unlinked` (people
-  the source counts but does not name). It is never stored as null. At most
+  the source counts but does not name), plus each person shown with
+  neither an id nor an email. It is never stored as null. At most
   `MAX_COMMENTERS_PER_RECORD` edges are written, in order of first comment,
   so the count is above the edges exactly when a commenter is not linked. A
   store that refuses the new edge type still gets the count, so the missing
@@ -1620,12 +1679,31 @@ record never read (no `commenterCount`).
   carry comments and is not a writer, or a writer whose backfill has not set
   `commentersBackfilled` on its connector node to
   `COMMENTERS_BACKFILL_VERSION`, gets `COMMENTERS_NOT_ALL_READ` and is never
-  exact. A question that names a commenter gets it over a writer too, even
-  after its backfill: a record keeps at most `MAX_COMMENTERS_PER_RECORD`
-  edges, and the store's filter drops a record without the person's edge
-  before its count is read. A question that names a person in no role says
-  it whenever a writer is in scope, for the same reason: the person may be a
-  record's commenter past the cap and hold no other role on it. A question
+  exact. A question that names a person, in the commenter role or in no
+  role, over stamped writers, gets it only when a record it could count is
+  marked and readable: the store's filter drops a record without the
+  person's edge before its count is read, so the mark, not the row, says
+  the person may be missing. One probe decides it
+  (`engine.marked_readable`, given the role): the question's own scan
+  (`get_record_query_candidates`, the same top-level pushdown with the
+  people and the walk dropped, which only widens it), restricted to the
+  writers' comment-bearing types and to records whose mark is not false
+  (`partial_mark`: true or absent, a filter on that scan), through the
+  access check every row goes through, stopping at the first record
+  admitted. A marked record the asker cannot open changes nothing while the
+  probe finishes; one that makes it stop keeps the line (below). Its
+  scans start at `PROBE_SCAN_CAP` (500) candidates and grow to
+  `PROBE_CANDIDATE_CEILING` (8,000). It has a budget of its own
+  (`engine.probe_deadline`): at most `PROBE_WAIT_SECONDS` (2 s) and at most a
+  quarter of what is left of the question's time, over every read it awaits,
+  the access checks too, so it never takes the time the answer's own scan
+  needs. A probe that reaches the ceiling or its budget without admitting
+  one, or that fails, says the line: an outage is never an absence. So a
+  scope with more marked records than the ceiling, none of which the asker
+  can open, keeps the line, as a slow store does. That is the chosen side:
+  the line only qualifies a count, and dropping it would call a count exact
+  over records the probe never checked. The main scan makes the same choice
+  when it stops before admitting a record (`stopped_before_any`). A question
   that names a person in another role (`assignee`, say) says nothing: the
   commenter edges play no part in it. Over sources
   that do not write commenters it says nothing, so every answer that ignored
@@ -1643,8 +1721,42 @@ record never read (no `commenterCount`).
   may not see it; a full sync does, and then indexes the text again.
 - **Known limit: a Confluence page has no count until it is indexed.** Its
   commenters are read when indexing streams it, so a page not yet indexed,
-  or never indexed (filtered out, or failed), has no `commenterCount` and
-  reads as unknown for the role, even after the connector's first-sync stamp.
+  or never indexed (filtered out, or failed, or "Index comments" off), has no
+  `commenterCount` and reads as unknown for the role, even after the
+  connector's first-sync stamp. It is marked from its creation, so a
+  question that names a person says "at least" while such a page is in its
+  scope and readable.
+- **Rollback.** A process of a release before the mark keeps it on an upsert
+  and never reads it; that release says "at least" for every question that
+  names a person over commenters, so nothing it answers is too exact. A record
+  it creates after the stamp reaches 2 has no mark, and a count too when that
+  release read its comments (a Jira issue its sync read, a Confluence page it
+  indexed). An absent mark reads as true, so after rolling forward again the
+  probe counts it and the answer keeps its line while it is in scope and
+  readable, until a write settles it, or the pass here settles it from its
+  count. A record that already existed is different: when that
+  release writes its commenters it stores the new `commenterCount` and keeps
+  the old mark, so a record marked settled can come to miss a commenter (51
+  read, 50 linked) while still marked settled, and the probe passes it by.
+  That release's own pass sees the stamp at 2, which is not its version, so it
+  runs and, when it ends, stamps the connector at 1; after rolling forward the
+  pass here runs again and settles every counted record's mark from its count
+  and edges. If the older release ran but its pass did not end, the stamp is
+  still 2 and nothing settles those marks: remove `commentersBackfilled` from
+  the connector's app node and the connector's `commenters_backfill` sync
+  point, and the pass runs again from the start on the next sync. Both go:
+  that release saves its cursor without a version, and a sync point write
+  merges fields, so its `afterKey` can sit beside this version's `version`,
+  and a pass resumed from it would skip the marks before that key.
+- **A settle under a newer write.** The backfill settles a counted record's
+  mark from its stored count and edges. A commenters write can land between
+  those reads and the mark, so a record marked settled is read again after
+  the write, and one whose count or edges changed is marked partial: the
+  answer says "at least" once too often, never too rarely, until the next
+  write settles it.
+- **A cursor from another version of the pass** starts the pass again: the
+  records before its key never had this version's work, so resuming after it
+  would stamp the connector over records whose marks were never settled.
 - **Known limit: turning comment indexing off leaves stale edges.** With
   "Index page/blog post comments" turned off, nothing reads a page's comments
   any more, so the `COMMENTED_BY` edges and `commenterCount` stored before

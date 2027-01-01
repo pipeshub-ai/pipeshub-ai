@@ -12,6 +12,15 @@ from pydantic import BaseModel, Field, model_validator
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.agents.actions.jira.attachments import JiraIssueAttachments
+from app.agents.actions.jira.write_outcome import (
+    CREATE_UNCONFIRMED,
+    TRANSITION_UNCONFIRMED,
+    UPDATE_UNCONFIRMED,
+    refused_transition,
+    refused_write,
+    unfinished_update,
+    write_unconfirmed,
+)
 from app.agents.actions.response_transformer import ResponseTransformer
 from app.agents.actions.util.attachment_delivery import (
     attachment_display_parameter,
@@ -1989,7 +1998,7 @@ class Jira:
                             left_out = _left_out_note(refused, errors[refused])
                             response = await self.client.create_issue(fields=fields)
                             break
-                except Exception:
+                except (ValueError, TypeError, AttributeError):  # an unreadable refusal; a retry that failed is not one, and must be reported
                     pass
 
             if response.status == HttpStatusCode.SUCCESS.value or response.status == HttpStatusCode.CREATED.value:
@@ -2048,14 +2057,15 @@ class Jira:
                     include_guidance=True
                 )
             else:
-                return self._handle_response(
+                return refused_write(self._handle_response(
                     response,
                     "Issue created successfully",
                     include_guidance=True
-                )
+                ), response, CREATE_UNCONFIRMED)
 
         except Exception as e:
-            return _jira_failure("creating issue", e)
+            failure = _jira_failure("creating issue", e)
+            return (False, json.dumps({"error": CREATE_UNCONFIRMED})) if write_unconfirmed(e) else failure
 
     @tool(
         path="/tools/jira/update_issue",
@@ -2160,6 +2170,7 @@ class Jira:
         custom_fields: dict[str, Any] | None = None,
     ) -> tuple[bool, str]:
         """Update an existing JIRA issue"""
+        write_sent = type_changed = False
         try:
             # Fetch the issue first to get the authoritative project key from the data
             project_key = ""
@@ -2311,6 +2322,7 @@ class Jira:
                 })
 
             if fields:
+                write_sent = True
                 # Jira validates custom fields against the current issue type at request time.
                 # When changing type + setting custom fields in one request, the custom fields
                 # are checked against the original type and silently dropped or rejected.
@@ -2324,9 +2336,10 @@ class Jira:
                     if type_resp.status not in [
                         HttpStatusCode.SUCCESS.value, HttpStatusCode.NO_CONTENT.value
                     ]:
-                        return self._handle_response(
+                        return refused_write(self._handle_response(
                             type_resp, "Issue updated successfully", include_guidance=True
-                        )
+                        ), type_resp, UPDATE_UNCONFIRMED)
+                    type_changed = True
 
                 if fields:
                     response = await self.client.edit_issue(
@@ -2351,7 +2364,7 @@ class Jira:
                                         transition=None,
                                     )
                                     notes.append(_left_out_note("reporter", errors["reporter"]))
-                        except Exception:
+                        except (ValueError, TypeError, AttributeError):  # an unreadable refusal; a retry that failed is not one, and must be reported
                             pass
 
                     if response.status == HttpStatusCode.BAD_REQUEST.value:
@@ -2376,43 +2389,49 @@ class Jira:
                                         "One or more fields have invalid or missing values. "
                                         "Check the field_errors for details and correct the values."
                                     )
-                                return False, json.dumps({
+                                return refused_write((False, json.dumps({
                                     "error": "Issue update failed — required fields are missing or invalid",
                                     "field_errors": readable,
                                     "guidance": guidance,
-                                })
+                                })), response, UPDATE_UNCONFIRMED, type_changed=type_changed)
                         except Exception:
                             pass
 
                     if response.status not in [HttpStatusCode.SUCCESS.value, HttpStatusCode.NO_CONTENT.value]:
-                        return self._handle_response(response, "Issue updated successfully", include_guidance=True)
+                        return refused_write(
+                            self._handle_response(response, "Issue updated successfully", include_guidance=True),
+                            response, UPDATE_UNCONFIRMED, type_changed=type_changed,
+                        )
 
             transition_success = True
             transition_error = None
             if transition:
+                write_sent = True
                 try:
                     tr = await self.client.do_transition(issueIdOrKey=issue_key, transition=transition)
                     if tr.status not in [HttpStatusCode.SUCCESS.value, HttpStatusCode.NO_CONTENT.value]:
                         transition_success = False
-                        transition_error = f"Jira refused the status change (status {tr.status})"
-                        try:
-                            err_data = tr.json()
-                            if isinstance(err_data, dict) and "errorMessages" in err_data:
-                                transition_error = "; ".join(err_data.get("errorMessages", []))
-                        except Exception:
-                            pass
-                        logger.warning(f"Transition to '{status}' failed for {issue_key}: {transition_error}")
+                        transition_error = refused_transition(tr)
+                        logger.warning(f"Transition to '{status}' failed for {issue_key} (status {tr.status})")  # Jira's reason can quote the issue
                 except Exception as e:
                     transition_success = False
-                    transition_error = "Jira could not be reached; try the status change again in a moment"
+                    if write_unconfirmed(e):
+                        transition_error = TRANSITION_UNCONFIRMED
+                    else:
+                        transition_error = "Jira could not be reached; try the status change again in a moment"
                     logger.warning(f"Exception during transition to '{status}' for {issue_key}: {_error_text(e)}")
             if transition and not transition_success and not fields:
                 return False, json.dumps({
-                    "error": f"Nothing was changed: {issue_key} could not move to '{status}': {transition_error}.",
+                    "error": UPDATE_UNCONFIRMED if transition_error == TRANSITION_UNCONFIRMED
+                    else f"Nothing was changed: {issue_key} could not move to '{status}': {transition_error}.",
                 })
 
-            issue_response = await self.client.get_issue(issueIdOrKey=issue_key)
-            if issue_response.status != HttpStatusCode.SUCCESS.value:
+            try:
+                issue_response = await self.client.get_issue(issueIdOrKey=issue_key)
+            except httpx.TransportError as e:  # the update went through; only reading it back failed
+                logger.warning(f"Could not read {issue_key} back after updating it: {_error_text(e)}")
+                issue_response = None
+            if issue_response is None or issue_response.status != HttpStatusCode.SUCCESS.value:
                 site_url = await self._get_site_url()
                 url = f"{site_url}/browse/{issue_key}" if site_url else None
                 message = "Issue updated successfully"
@@ -2448,7 +2467,9 @@ class Jira:
             return True, json.dumps({"message": message, "data": cleaned_data})
 
         except Exception as e:
-            return _jira_failure("updating issue", e)
+            failure = _jira_failure("updating issue", e)
+            unfinished = unfinished_update(e, write_sent=write_sent, type_changed=type_changed)
+            return (False, json.dumps({"error": unfinished})) if unfinished else failure
 
     @tool(
         path="/tools/jira/get_projects",

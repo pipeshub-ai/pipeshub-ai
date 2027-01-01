@@ -824,6 +824,48 @@ describe('a source of a running answer its asker can no longer open', () => {
         }
       }
 
+      for (const isClosed of [false, true]) {
+        it(`${flow.name}: a suggested dashboard that names a record nothing named before waits for a check of that one too: it is ${isClosed ? 'closed' : 'open'}`, async () => {
+          const run = await start(flow)
+          const cards = () => run.res.eventsOf('CUSTOM').filter((e) => e.data.name === 'dashboard_proposed')
+          run.ai.send('TOOL_CALL_RESULT', { runId: RUN, toolCallId: 'c0', content: 'One found', role: 'tool', sourcesRead: { recordIds: ['kept'], complete: true } })
+          await settle(20)
+          await later(600)
+          run.ai.send('TOOL_CALL_START', { runId: RUN, toolCallId: 'c1', toolCallName: 'dashboards__propose' })
+          await settle(20)
+          await later(3000)
+          asked = []
+          if (isClosed) closed = ['parent']
+          const value = { proposalId: 'dpr_1', definition: { schemaVersion: 1, title: 'MARK-title' } }
+          // As the tool writes it, before its call's result.
+          run.ai.send('CUSTOM', { runId: RUN, name: 'dashboard_proposed', value, sourcesRead: { recordIds: ['kept', 'parent'], complete: false } })
+          await settle(20)
+          await later(1000)
+          expect(asked[0], 'the check it waits for').to.have.members(['kept', 'parent'])
+          expect(cards().map((e) => e.data)).to.deep.equal(isClosed ? [] : [{ type: 'CUSTOM', runId: RUN, name: 'dashboard_proposed', value }])
+          expect(marks(run)).to.deep.equal(isClosed ? [] : ['MARK-title'])
+          await ends(run)
+        })
+      }
+
+      it(`${flow.name}: no check answers for the record a suggested dashboard names: it is not shown until one does`, async () => {
+        const run = await start(flow)
+        await reads(run)
+        await later(3000)
+        answers = 'never'
+        run.ai.send('CUSTOM', {
+          runId: RUN, name: 'dashboard_proposed', value: { proposalId: 'dpr_1', definition: { schemaVersion: 1, title: 'MARK-title' } },
+          sourcesRead: { recordIds: ['kept', 'lost', 'parent'], complete: false },
+        })
+        await settle(20)
+        await later(9000)
+        expect(marks(run)).to.deep.equal([])
+        answers = 'yes'
+        await later(30_000)
+        expect(marks(run)).to.deep.equal(['MARK-title'])
+        await ends(run)
+      })
+
       for (const [type, data] of [
         ['STATE_SNAPSHOT', { runId: RUN, snapshot: { status: 'calling_llm' } }],
         ['status', { status: 'retrying', message: 'Trying again' }],

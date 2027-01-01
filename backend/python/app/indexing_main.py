@@ -3870,8 +3870,7 @@ async def start_kafka_consumers(
         window = process_window()
         stage_slots: dict[str, StageSlots] = {}
         if window is not None and window.mode == "on":
-            # The stages wait on the model, so their permits follow the widest window.
-            stage_slots = {name: StageSlots(base, window) for name, base in pipeline_runtime.stage_limits.items()}
+            stage_slots = pipeline_runtime.window_stage_slots(window)
             setattr(
                 app_container,
                 "llm_window_task",

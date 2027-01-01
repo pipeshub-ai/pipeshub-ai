@@ -87,6 +87,7 @@ PINNED = {
     26: "07218bcee9231afec2e8d0a3150fbe4734eac0f004f9f097c90ae1828b0b9013",  # + rebuildClaimToken
     27: "98ac9f8f889fbf5dd29171e14a97b09ec302643582e6b689b067ff3d4a6c6a0f",  # + commenterCount
     28: "3e801d313effc7a848d8b0a981416fa7a1faaec838e369f998332f23371e5ad4",  # + commentersPartial
+    29: "dfb4c260f055ef00563c2830dbe58c969ff58b418a71a64c7b722f7b04e71406",  # + authorsPartial
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -146,10 +147,12 @@ APPS_PINNED = {
     23: "7551cd75354b554d17c7ebdcc048cf1c7dbf22682c85a646c79cfafb3facab9b",  # + chatAuthorsCursor, chatAuthorsClaim, chatAuthorsClaimUntil, chatAuthorsVersion
     24: "8d37e7f29bc77611df6bb394398951709d8ea5a0e96d6da660d08d8ec5b010ca",  # + permissionWarnings
     25: "cbc5485bb318d12903a7fa78181577bfc72bb6df2a11fe961977875323dc6c60",  # + scopeCurrentAt
+    26: "d7c95961d1f0057d595170c87d9cd7e45119369ef7b7da7dd216ee2689b6280c",  # + appMessagesSkipped
 }
 # Change message_record_schema's rule -> bump MESSAGE_SCHEMA_GENERATION, then pin the new hash here.
 MESSAGES_PINNED = {
     1: "8bee417d8ffda7d5a258db46cf62e6d714c0ef1571c818dcdb7d8e1b6130b917",  # + hasAttachments, hasLinks, hasEdits, inThread
+    2: "f975a9a9fe379dfa9f1ac3f51f68dfcef1b9d77e3e67d8a8c624887fca8c8a02",  # + writerKind, appIds, appNames
 }
 
 

@@ -21,6 +21,9 @@ outputs:
   loadtest:
     description: "'true' when the loadtest check should run"
     value: ${{ steps.decide.outputs.loadtest }}
+  installer_macos:
+    description: "'true' when the installer_macos check should run"
+    value: ${{ steps.decide.outputs.installer_macos }}
   frontend:
     description: "'true' when the frontend check should run"
     value: ${{ steps.decide.outputs.frontend }}

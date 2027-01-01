@@ -50,6 +50,7 @@ on:
       - 'backend/python/tests/cohesion/test_c11_workspace_survives_sandbox.py'
       - 'backend/python/tests/unit/harness/access/test_node_budget_live.py'
       - 'backend/python/tests/unit/harness/audit/test_node_evidence.py'
+      - 'backend/python/tests/unit/harness/engines/test_dashboards_engine_grant.py'
       - 'backend/python/tests/unit/harness/engines/test_engine_port_contracts.py'
       - 'backend/python/tests/unit/harness/engines/test_fu3_child_asks.py'
       - 'backend/python/tests/unit/harness/engines/test_qa6fix_engine_memory.py'
@@ -184,6 +185,7 @@ jobs:
             tests/cohesion/test_c11_workspace_survives_sandbox.py
             tests/unit/harness/access/test_node_budget_live.py
             tests/unit/harness/audit/test_node_evidence.py
+            tests/unit/harness/engines/test_dashboards_engine_grant.py
             tests/unit/harness/engines/test_engine_port_contracts.py
             tests/unit/harness/engines/test_fu3_child_asks.py
             tests/unit/harness/engines/test_qa6fix_engine_memory.py

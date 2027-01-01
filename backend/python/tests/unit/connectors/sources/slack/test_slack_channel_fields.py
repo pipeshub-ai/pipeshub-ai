@@ -2,9 +2,20 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
-from app.connectors.sources.slack.common.channel_fields import channel_sharing, channel_type
+from app.connectors.sources.slack.common.channel_fields import (
+    channel_sharing,
+    channel_type,
+)
+
+if TYPE_CHECKING:
+    from app.connectors.sources.slack.individual.connector import (
+        SlackIndividualConnector,
+    )
+    from app.connectors.sources.slack.team.connector import SlackConnector
 
 
 @pytest.mark.parametrize(("conversation", "expected"), [
@@ -50,18 +61,20 @@ def test_a_sharing_the_object_does_not_state_is_left_unknown(conversation: dict)
     assert channel_sharing(conversation) is None
 
 
-def _team():
+def _team() -> SlackConnector:
     from tests.unit.connectors.sources.test_slack_team_connector import _make_connector
     return _make_connector()
 
 
-def _individual():
-    from tests.unit.connectors.sources.test_slack_individual_connector import _make_connector
+def _individual() -> SlackIndividualConnector:
+    from tests.unit.connectors.sources.test_slack_individual_connector import (
+        _make_connector,
+    )
     return _make_connector()
 
 
 @pytest.mark.parametrize("make", [_team, _individual], ids=["team", "individual"])
-def test_both_connectors_keep_the_kind_and_sharing_on_the_channel_group(make) -> None:  # noqa: ANN001
+def test_both_connectors_keep_the_kind_and_sharing_on_the_channel_group(make) -> None:
     c = make()
     shared = c._to_channel_record_group({"id": "C1", "name": "partners", "is_channel": True, "is_shared": True, "is_ext_shared": True})
     dm = c._to_channel_record_group({"id": "D1", "is_im": True, "user": "USLACKBOT"})

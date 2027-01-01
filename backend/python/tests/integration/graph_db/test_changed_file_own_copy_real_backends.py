@@ -25,6 +25,7 @@ import uuid
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -468,7 +469,7 @@ async def make_world(graph, monkeypatch: pytest.MonkeyPatch, swap: bool):
         return "t"
 
     async def download(route, token, **_):
-        record_id = route.rsplit("/", 1)[1]
+        record_id = urlsplit(route).path.rsplit("/", 1)[1]  # the route may carry a query
         return {"data": next(w.src[record_id] for w in worlds if record_id in w.src)}
 
     async def allowed(*_a, **_k):

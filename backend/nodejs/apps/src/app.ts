@@ -290,6 +290,14 @@ import { createToolsetsRouter } from './modules/toolsets/routes/toolsets_routes'
 import { SkillsContainer } from './modules/skills/container/skills.container';
 import { createSkillsRouter } from './modules/skills/routes/skills.routes';
 import { createPromptLibraryRouter } from './modules/prompt_library/routes/prompt.routes';
+import {
+  noStoreForRefusedBodies,
+  whenDashboardsAreOn,
+} from './modules/dashboards/feature';
+import {
+  createDashboardsRouter,
+  DASHBOARDS_API_PREFIX,
+} from './modules/dashboards/routes/dashboards.routes';
 import { McpServersContainer } from './modules/mcp_servers/container/mcp_servers.container';
 import { ApiToolsetsContainer } from './modules/api_toolsets/container/api_toolsets.container';
 import { createApiToolsetsRouter } from './modules/api_toolsets/routes/api_toolsets.routes';
@@ -1101,6 +1109,7 @@ export class Application {
     this.app.use([...PERSON_TEXT_ROUTES], personTextJsonBody());
     this.app.use(express.json({ limit: '10mb' }));
     this.app.use(express.urlencoded({ extended: true }));
+    this.app.use(DASHBOARDS_API_PREFIX, noStoreForRefusedBodies());
     this.app.use(xssSanitizationMiddleware);
 
     // Before the rate limiter (which skips /internal/ paths) and every router.
@@ -1441,6 +1450,12 @@ export class Application {
     this.app.use(
       '/api/v1/prompt-library',
       createPromptLibraryRouter(this.skillsContainer),
+    );
+
+    // saved dashboards; a build or an organisation without them answers as for an unknown address
+    this.app.use(
+      DASHBOARDS_API_PREFIX,
+      whenDashboardsAreOn(createDashboardsRouter(this.skillsContainer)),
     );
 
     // oauth-apps routes — thin proxy to Python connector service

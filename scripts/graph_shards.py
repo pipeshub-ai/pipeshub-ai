@@ -31,7 +31,8 @@ SHARD_COUNT = 7
 # and a connection through tests/integration/real_graph.py. backend/python/tests/cohesion/test_backend_matrix_graph_discovery.py
 # holds that every suite reading a graph endpoint is found by it, and tests/integration/store_lane.py runs the same set locally.
 GRAPH_NEEDS = r"NEO4J_IT_URI|ARANGO_IT_URL|NEO4J_TEST_URI|ARANGO_TEST_URL|tests\.integration\.real_graph"
-GRAPH_NOT = "ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET"
+# CONNSIM_URL: a suite against the connectors simulator, which no graph job serves; it could only skip there.
+GRAPH_NOT = "ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET|CONNSIM_URL"
 # graph_permissions reads KH_PERM_* stores and wipes them: permission-conformance.yml and graph-org-isolation.yml run it, and in a
 # graph job its cases could only skip. graph_to_pg: the copy into PostgreSQL needs both stores and switches ArangoDB to read-only mode; graph-migrate.yml runs it.
 GRAPH_EXCLUDED_DIRS = ("tests/integration/gitlab_simulated", "tests/integration/graph_db/postgres", "tests/integration/kh_browse_cost",
@@ -184,9 +185,9 @@ def discovered() -> list[str]:
     """Every real-graph test file, relative to backend/python.
 
     A file needs a graph store when it, a module it imports or a conftest above it names one. Files that also need
-    storage run in the storage job; files that need a server started at a memory preset (NEO4J_IT_PRESET) are run by
-    hand against one; the GitLab simulator, the PostgreSQL provider and the Knowledge Hub browse cost budgets
-    (permission-conformance.yml, kh-browse-cost) have jobs of their own.
+    storage run in the storage job; files that need a server started at a memory preset (NEO4J_IT_PRESET), or the
+    connectors simulator (CONNSIM_URL), are run by hand against one; the GitLab simulator, the PostgreSQL provider and
+    the Knowledge Hub browse cost budgets (permission-conformance.yml, kh-browse-cost) have jobs of their own.
     """
     with contextlib.chdir(PYTHON_ROOT):  # discovery names modules after paths relative to the import root
         return discover(

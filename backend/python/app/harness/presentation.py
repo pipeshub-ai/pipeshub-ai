@@ -89,6 +89,7 @@ SEARCH_TOOLS = "search_tools"
 # The call id of a question the pre-run asked (no tool call made it).
 PRE_RUN_QUESTION = "pre-run"
 QUESTION_ASKED = "x.pipeshub.question.asked"
+DASHBOARD_PROPOSED = "x.pipeshub.dashboard.proposed"
 # What legacy's ask_user_question outcome carries as `needs_input` (`_default_terminal_outcome`).
 _WAITING_FOR_ANSWERS = "Waiting for user answers"
 _MODEL_NAME = re.compile(r"[^A-Za-z0-9_-]")
@@ -135,6 +136,12 @@ class _CapturedFrames:
     def take(self) -> list[dict[str, Any]]:
         taken, self.frames = self.frames, []
         return taken
+
+    def take_named(self, names: frozenset[str]) -> list[dict[str, Any]]:
+        """The bodies of the frames so named, which are then gone from here; the others stay."""
+        bodies = [f.get("data") if isinstance(f.get("data"), dict) else f for f in self.frames]
+        self.frames = [f for f, b in zip(self.frames, bodies, strict=True) if b.get("name") not in names]
+        return [b for b in bodies if b.get("name") in names]
 
 
 class _DiscardSink:
@@ -197,6 +204,7 @@ class PipesHubPresenter:
         self._summarizer = summarizer or PipesHubToolSummarizer()
         self._log = log or HarnessLog.named("app.harness.presentation")
         self._sink = _CapturedFrames()
+        self._proposals: dict[str, dict[str, Any]] = {}
         self._citations = citations
         self._other_tasks: list[dict[str, Any]] = []
         from app.agents.agent_loop.protocol.result_views import ResultViewBudget
@@ -370,6 +378,7 @@ class PipesHubPresenter:
         that cannot be built never drops the artifacts and citation sources the others carry."""
         # Taken before the artifact stage drains the sink; journaled last, after the outcome's presentation.
         telemetry = self._stage("telemetry", self._telemetry)
+        proposed = self._stage("proposal", lambda: [self._proposal(result)])
         events: list[NewEvent | None] = []
         events.extend(self._stage("result", lambda: [self._result_event(call, result)]))
         events.extend(self._stage("question", lambda: self._question(call, result)))
@@ -380,6 +389,7 @@ class PipesHubPresenter:
             self._stage_failed("artifacts", exc)
         self._call_said(call, result)
         events.extend(self._stage("citations", lambda: [self._citation_sources(call.id)]))
+        events.extend(proposed)
         events.extend(telemetry)
         return tuple(e for e in events if e is not None)
 
@@ -403,13 +413,21 @@ class PipesHubPresenter:
     def _telemetry(self) -> list[NewEvent | None]:
         """The opt-in measurement frames (``includeRetrievalContext``) legacy code wrote to the sink, journaled
         for Node to show as the same CUSTOM frames (SYNC2-F1). None unless the run opted in."""
-        frames = self._sink.frames
-        bodies = [f.get("data") if isinstance(f.get("data"), dict) else f for f in frames]
-        taken = [b for b in bodies if b.get("name") in TELEMETRY_FRAMES]
-        if not taken:
-            return []
-        self._sink.frames = [f for f, b in zip(frames, bodies, strict=True) if b.get("name") not in TELEMETRY_FRAMES]
-        return [self._event(TELEMETRY_EVENT, {"name": b["name"], "value": b.get("value")}) for b in taken]
+        return [
+            self._event(TELEMETRY_EVENT, {"name": b["name"], "value": b.get("value")})
+            for b in self._sink.take_named(TELEMETRY_FRAMES)
+        ]
+
+    def _proposal(self, result: ToolResult) -> NewEvent | None:
+        """The dashboard this call proposed. Calls run side by side, so the frame another one wrote is kept for its own
+        result: each proposal is journaled with the outcome of the call that made it."""
+        from app.agents.actions.dashboards.tools import PROPOSED_FRAME
+
+        for body in self._sink.take_named(frozenset({PROPOSED_FRAME})):
+            self._proposals[str(body["value"]["proposalId"])] = body["value"]
+        made = result.content.get("proposalId") if isinstance(result.content, dict) else None
+        value = self._proposals.pop(str(made), None)
+        return self._event(DASHBOARD_PROPOSED, value) if value is not None else None
 
     def _run_usage(self, ending: RunEnding) -> NewEvent | None:
         """Legacy's ``run_usage`` frame: the main loop's calls from the journal (every attempt's), the

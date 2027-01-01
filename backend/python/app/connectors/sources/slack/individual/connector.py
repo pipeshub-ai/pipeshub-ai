@@ -116,12 +116,14 @@ from app.connectors.sources.slack.common.bursts import (
 )
 from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
 from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
+from app.connectors.sources.slack.common.message_flags import message_flags
 from app.connectors.sources.slack.common.people import file_uploader, message_authors
 from app.connectors.sources.slack.common.rate_limits import Tier
 from app.connectors.sources.slack.common.stream_errors import (
     sanitize_retry_after,
     slack_stream_error,
 )
+from app.connectors.sources.slack.common.threads import is_thread_reply
 from app.connectors.sources.slack.common.token_renewal import (
     RenewingSlackDataSource,
     SlackTokenRenewal,
@@ -1960,6 +1962,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                     for m in burst.messages
                 ),
                 is_reply=True,
+                in_thread=True,
                 mentioned_user_ids=list(mentioned_user_ids),
                 mentioned_group_ids=list(mentioned_group_ids),
                 start_ts=first_ts,
@@ -1969,6 +1972,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 block_containers=bc,
                 involved_user_source_ids=burst_authors,
                 authors=message_authors(burst.messages, ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags(burst.messages),
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
@@ -2352,6 +2356,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 content=aggregated_text,
                 mentioned_user_ids=list(mentioned_user_ids),
                 mentioned_group_ids=list(mentioned_group_ids),
+                in_thread=all(is_thread_reply(m) for m in burst.messages),
                 # True when any message in the burst started a thread, as the
                 # deferred-thread loop below decides it.
                 has_replies=any(
@@ -2365,6 +2370,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 block_containers=bc,
                 involved_user_source_ids=burst_authors,
                 authors=message_authors(burst.messages, ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags(burst.messages),
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
@@ -2489,6 +2495,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 source_updated_at=upd_ts_ms,
                 content=text,
                 thread_id=thread_ts,
+                in_thread=is_thread_reply(msg),
                 has_replies=has_replies,
                 mentioned_user_ids=mentioned_user_ids,
                 mentioned_group_ids=mentioned_group_ids,
@@ -2500,6 +2507,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 block_containers=bc,
                 involved_user_source_ids=[msg.get("user", "")] if msg.get("user") else [],
                 authors=message_authors([msg], ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags([msg]),
                 related_external_records=self._related_for_messages([msg]),
             )
         except Exception as exc:
@@ -2808,6 +2816,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 # Content (with mentions replaced)
                 content=content_with_mentions,
                 thread_id=thread_ts,
+                in_thread=is_thread_reply(msg),
                 has_replies=(
                     (thread_ts == ts if thread_ts else False)
                     and msg.get("reply_count", 0) > 0
@@ -2817,6 +2826,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 is_edited=is_edited,
                 involved_user_source_ids=[user_id] if user_id else [],
                 authors=message_authors([msg], ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags([msg]),
                 # Rebuilt for a reindex, which leaves the link records alone: None keeps
                 # the message's link edges as they are, in step with those records.
                 related_external_records=None,
@@ -3447,6 +3457,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 source_created_at=existing_base.source_created_at or src_ts_ms,
                 source_updated_at=upd_ts_ms,
                 content=text,
+                in_thread=is_thread_reply(md),
                 is_edited=is_edited,
                 start_ts=ts,
                 end_ts=ts,
@@ -3457,6 +3468,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 mentioned_group_ids=self._extract_channel_mentions(md.get("text", "")),
                 involved_user_source_ids=[md.get("user", "")] if md.get("user") else [],
                 authors=message_authors([md], ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags([md]),
                 related_external_records=self._related_for_messages([md]),
             )
             await self.data_entities_processor.on_record_content_update(updated_rec)

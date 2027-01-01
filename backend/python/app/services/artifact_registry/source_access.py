@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
-from app.models.entities import LifecycleStatus
+from app.models.entities import ArtifactType, LifecycleStatus
 from app.utils.image_utils import get_extension_from_mimetype
 
 from .access import AccessPolicy
@@ -106,11 +106,18 @@ async def withheld_versions(
     if not docs:
         return {}
 
-    # The content of a tombstone went with the deleted record: what is left only says so, and its owner is told.
+    # The content of a tombstone went with the deleted record: what is left only says so, and its owner is told. A report's
+    # owner is not: that it is gone would tell them of a record they can no longer open that it was deleted. The same is
+    # read for it as for one that is closed, so that the time it takes doesn't tell either.
+    tombstones = {
+        artifact_id for artifact_id, doc in docs.items() if doc.get("lifecycleStatus") == LifecycleStatus.SOURCE_REMOVED.value
+    }
+    reports = {
+        artifact_id for artifact_id, doc in docs.items() if doc.get("artifactType") == ArtifactType.DASHBOARD_SNAPSHOT.value
+    }
     entries = {
         artifact_id: parse_provenance(artifact_id, doc.get("provenance"))
-        for artifact_id, doc in docs.items()
-        if doc.get("lifecycleStatus") != LifecycleStatus.SOURCE_REMOVED.value
+        for artifact_id, doc in docs.items() if artifact_id not in tombstones - reports
     }
 
     from app.services.record_content.authorizer import TieredRecordAuthorizer
@@ -143,6 +150,8 @@ async def withheld_versions(
         if not needs <= (opened if from_another else opened | published):
             of_owner.setdefault(artifact_id, set()).add(version)
     withheld.update((artifact_id, frozenset(versions)) for artifact_id, versions in of_owner.items())
+    # A report has one version, so it is known which is withheld: whoever reads this can't tell it from one that is closed.
+    withheld.update((artifact_id, AllBut(opened=frozenset(), known=frozenset({1}))) for artifact_id in tombstones & reports)
     return withheld
 
 

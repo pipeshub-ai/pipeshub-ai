@@ -388,6 +388,7 @@ class TestAbstractMethodInventory:
         "backfill_role_carriers",
         "backfill_chat_authors",
         "get_chat_author_stamps",
+        "chat_records_unmarked",
         "get_record_people",
         "get_records_people_summary",
         "get_record_organizations",

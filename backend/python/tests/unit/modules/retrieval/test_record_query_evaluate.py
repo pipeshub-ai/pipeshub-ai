@@ -546,6 +546,33 @@ class TestChatRecordWithNoAuthorEdge:
         assert (self._value(self._row("MESSAGE", ann), missing=True),
                 self._value(self._row("MESSAGE", ann), missing=False)) == (False, True)
 
+    def test_a_chat_record_whose_mark_says_every_writer_is_linked_is_exact_by_author(self) -> None:
+        ann = [{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"}]
+        query = q(group_by={"person_role": "author"})
+        assert may_be_in_another_group(query, {**self._row("MESSAGE", ann), "authorsPartial": False}) is False
+        # An app-only burst: no person of this org wrote it, so it is in no author's group, exactly.
+        assert may_be_in_another_group(query, {**self._row("MESSAGE"), "authorsPartial": False}) is False
+        assert may_be_in_another_group(query, {**self._row("MESSAGE", ann), "authorsPartial": True}) is True
+        # Absent: stored before the mark, read as true.
+        assert may_be_in_another_group(query, self._row("MESSAGE", ann)) is True
+
+    def test_by_person_in_no_role_a_false_mark_leaves_the_other_roles_to_decide(self) -> None:
+        ann = [{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"}]
+        query = q(group_by={"by_person": True})
+        assert may_be_in_another_group(query, {**self._row("MESSAGE", ann), "authorsPartial": False}) is False
+        assert may_be_in_another_group(query, {**self._row("MESSAGE", ann), "authorsPartial": True}) is True
+
+    def test_a_false_mark_never_decides_that_nobody_wrote_a_chat_record(self) -> None:
+        row = {**self._row("MESSAGE"), "authorsPartial": False}
+        assert self._value(row, missing=True) is None
+
+    def test_the_mark_is_read_only_on_chat_records(self) -> None:
+        ann = [{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"}]
+        assert may_be_in_another_group(q(group_by={"person_role": "author"}), {**self._row("MAIL", ann), "authorsPartial": True}) is False
+        assignee = [{"role": "ASSIGNED_TO", "id": "ann", "name": "Ann"}]
+        assert may_be_in_another_group(q(group_by={"person_role": "assignee"}),
+                                       {**self._row("MESSAGE", assignee), "authorsPartial": True}) is False
+
     def test_the_unassigned_lines_keep_a_chat_record_with_no_edge_apart_from_no_author(self) -> None:
         query = q(group_by={"person_role": "author"})
         lines = {g.key: (g.label, g.count) for g in unassigned(query, [self._row("MESSAGE"), self._row("MAIL")])}

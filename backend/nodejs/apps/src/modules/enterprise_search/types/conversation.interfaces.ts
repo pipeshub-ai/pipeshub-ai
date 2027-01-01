@@ -209,7 +209,8 @@ export interface IMessagePart {
    * `engine_task`: a durable engine run's progress lines (`frames`), for the task card after a reload;
    * `approval`: a call held for a person's approval and what became of it (U3);
    * `mcp_sign_in`: MCP servers to sign in to again, for more permission;
-   * `notice`: what the run went without (`code`, `item`, `reason`).
+   * `notice`: what the run went without (`code`, `item`, `reason`);
+   * `dashboard_proposal`: a dashboard the run suggests, for its asker alone.
    */
   type:
     | 'text'
@@ -221,7 +222,14 @@ export interface IMessagePart {
     | 'approval'
     | 'mcp_sign_in'
     | 'context_compacted'
-    | 'notice';
+    | 'notice'
+    | 'dashboard_proposal';
+  /** `dashboard_proposal`: the suggestion's id, its whole definition ({} once a record it was made from is deleted). */
+  proposalId?: string;
+  definition?: Record<string, unknown>;
+  /** `dashboard_proposal` that changes a dashboard: which one, and the version it was made from. */
+  dashboardId?: string;
+  baseVersion?: number;
   /** `notice` `mcp_unavailable`: the server's name, why it was not used, and the instance its action opens. */
   code?: string;
   item?: string;

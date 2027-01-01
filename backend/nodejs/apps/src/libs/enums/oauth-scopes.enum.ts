@@ -47,6 +47,9 @@ export const OAuthScopeNames = Object.freeze({
   PROMPT_READ: 'prompt:read',
   PROMPT_WRITE: 'prompt:write',
 
+  // Dashboards
+  DASHBOARD_READ: 'dashboard:read',
+
   // MCP Servers
   MCP_READ: 'mcp:read',
   MCP_WRITE: 'mcp:write',
