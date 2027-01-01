@@ -782,7 +782,35 @@ def _joined(conditions: Iterable[Condition]) -> Iterator[Condition]:
             yield cond
 
 
+# Past this many undecided keys in one verdict, a record stays unknown rather than being judged under every reading.
+_MAX_UNDECIDED_READINGS = 4
+
+
 def settle(conditions: list[Condition], row: Row, *, recall: bool = False) -> Verdict:
+    """What ``conditions`` say of ``row`` once a field its type never carries is settled (``_settle_carried``), and once
+    an attribute key whose contexts cannot say whether it applies (``attr.UNDECIDED``) is judged under both readings:
+    the record holds no value of it either way, so where lacking it and the key not applying give the same answer
+    (``in``, a range or ``missing: false``: a miss both ways) that answer is exact, and only where they differ
+    (``missing: true``, a negation) does the record stay unknown. A store's attribute prune drops such a record for the
+    same reason, so the scan and the evaluator agree."""
+    verdict = _settle_carried(conditions, row, recall=recall)
+    if verdict.value is not None:
+        return verdict
+    keys = [k for k in attr.undecided(row) if k in verdict.unknown_fields]
+    if not keys or len(keys) > _MAX_UNDECIDED_READINGS:
+        return verdict
+    readings = [_settle_carried(conditions, attr.read_as(row, [k for i, k in enumerate(keys) if mask >> i & 1],
+                                                          [k for i, k in enumerate(keys) if not mask >> i & 1]),
+                                recall=recall) for mask in range(1 << len(keys))]
+    values = {r.value for r in readings}
+    if values == {False}:
+        return Verdict(False)
+    if values == {True}:
+        return Verdict(True)
+    return verdict
+
+
+def _settle_carried(conditions: list[Condition], row: Row, *, recall: bool = False) -> Verdict:
     """What ``conditions`` say of ``row`` once a field its type never carries is settled: unknown for that reason alone in
     one of the conditions that must all hold, it cannot match, whatever the others turn out to be. Below those a not
     may still turn a miss into a match, so there it stays unknown, for the reasons that can change."""

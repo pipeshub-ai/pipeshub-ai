@@ -5,7 +5,8 @@ definitions (no writer stores them yet):
 - the contexts only narrow inside the floor (``attribute_key_scope``): they never bring in another connector's record
   or a type the connector writes no values on;
 - three-valued: a context that rules the record out leaves it out of every condition on the key, negated or not, and
-  counted as not applicable; one naming a dimension the row does not carry leaves it unknown;
+  counted as not applicable; one naming a dimension the row does not carry leaves a record with no value unknown
+  where lacking the key and the key not applying would answer apart, and an exact miss where both leave it out;
 - a key that is not answering (its values or contexts not read whole) is unknown on every record inside the floor;
 - judged from the bound definition and the row alone, with at most ``MAX_APPLICABILITY_CONTEXTS`` contexts;
 - ``describe`` names no record group, readable or not.
@@ -99,7 +100,8 @@ def test_a_dimension_the_row_does_not_carry_is_unknown_never_out() -> None:
     """No store's row carries the source's own type of a record yet: a context naming one cannot be judged."""
     by_type = _def(ApplicabilityContext(record_type="10001"))
     assert _ask([{"field": KEY, "missing": True}], WORLD, by_type) == (set(), {KEY: 2}, {})
-    assert _ask([{"field": KEY, "in": ["Web"]}], WORLD, by_type) == ({"a-set"}, {KEY: 2}, {})
+    # Holding no value, neither empty ticket can hold Web, whether the key applies to it or not: an exact miss.
+    assert _ask([{"field": KEY, "in": ["Web"]}], WORLD, by_type) == ({"a-set"}, {}, {})
     # Another dimension that differs still rules the context out.
     other_group = _def(ApplicabilityContext(record_group=GROUP_B, record_type="10001"))
     assert _ask([{"field": KEY, "missing": True}], WORLD, other_group) == (set(), {KEY: 1}, {KEY: 1})
@@ -112,9 +114,14 @@ def test_a_jira_issue_type_context_reads_unknown_while_the_row_carries_no_issue_
     tickets = [r for r in _resolved(WORLD, bug_only) if r["_key"].endswith("-empty")]
     assert [r["_key"] for r in tickets] == ["a-empty", "b-empty"]
     assert all(attr.is_unknown(r, KEY) and not attr.not_applicable(r, KEY) for r in tickets)
-    for where in ([{"field": KEY, "missing": True}], [{"field": KEY, "missing": False}],
-                  [{"not": {"field": KEY, "in": ["Web"]}}]):
+    # Where lacking the key and the key not applying would answer apart, the tickets are unknown.
+    for where in ([{"field": KEY, "missing": True}], [{"not": {"field": KEY, "in": ["Web"]}}],
+                  [{"not": {"field": KEY, "missing": False}}]):
         assert _ask(where, WORLD, bug_only)[1:] == ({KEY: 2}, {}), where
+    # Where both readings leave them out, they are exact misses, as the store's prune has them.
+    for where in ([{"field": KEY, "missing": False}], [{"field": KEY, "in": ["Web", "Core"]}],
+                  [{"any_of": [{"field": KEY, "in": ["Web"]}, {"field": KEY, "missing": False}]}]):
+        assert _ask(where, WORLD, bug_only)[1:] == ({}, {}), where
 
 
 def test_the_contexts_only_narrow_inside_the_floor() -> None:
@@ -236,3 +243,4 @@ def test_the_keys_whose_condition_prunes_are_the_ones_the_answer_cannot_count() 
         assert pruned_keys(pushdown(RecordQuery.model_validate({"where": where}), binding)) == [KEY]
     for where in ([{"field": KEY, "missing": True}], [{"not": {"field": KEY, "in": ["Web"]}}]):
         assert pruned_keys(pushdown(RecordQuery.model_validate({"where": where}), binding)) == []
+
