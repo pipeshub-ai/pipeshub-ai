@@ -66,7 +66,7 @@ def _app(key: str, org: str) -> dict[str, Any]:
 
 
 def _person(key: str, org: str, source_key: str) -> dict[str, Any]:
-    return {"id": key, "orgId": org, "sourceKey": source_key, "name": "Out Sider", "createdAtTimestamp": 1,
+    return {"id": key, "orgId": org, "sourceKey": source_key, "fullName": "Out Sider", "createdAtTimestamp": 1,
             "updatedAtTimestamp": 1}
 
 
