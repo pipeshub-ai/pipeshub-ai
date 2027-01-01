@@ -647,7 +647,6 @@ class ArtifactRegistryService:
                 source.artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True,
             )
         if not source_doc:
-            from .access import ArtifactNotFoundError
             raise ArtifactNotFoundError(f"Artifact metadata missing for: {source.artifact_id}")
         refuse_as_it_is(source_doc)
         # A copy of what a service-account agent made is still its output, so it is stamped too.
