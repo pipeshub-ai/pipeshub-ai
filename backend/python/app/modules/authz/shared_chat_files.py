@@ -78,7 +78,7 @@ async def closed_chat_files(
 ) -> ClosedChatFiles:
     """Of chat files the user holds a grant on, those only a chat gave them and no chat opens to them now. ``timeout``:
     seconds to wait for each read and for each answer of Node's (a transaction's reads keep its own limit).
-    ``ask_about_all``: every read and the question to Node are about every id, each in one statement, for a caller with many. The
+    ``ask_about_all``: every read and the question to Node are about every id, each in one call, for a caller with many. The
     answer is the same.
 
     Raises ``PermissionVerificationUnavailableError`` when the graph or Node can't say: never an answer."""
@@ -104,7 +104,7 @@ async def _held_through_a_chat(
 ) -> dict[str, str | None]:
     """Of ``record_ids``, those that only a chat gave the user, each with its owner's key: none of the user's edges onto
     it is an owner's or a direct share. All of them count, as no store promises which of two comes first. ``in_one``: read
-    by one statement and not by one for each."""
+    by one call and not by one for each."""
     from app.services.artifact_registry.access import is_direct_share
 
     def edges_of(record_id: str) -> Awaitable[list[dict[str, Any]]]:

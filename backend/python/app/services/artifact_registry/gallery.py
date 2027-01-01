@@ -295,7 +295,7 @@ class ArtifactGalleryService:
         )
 
     async def open_among(self, actor: Actor, artifact_ids: Sequence[str]) -> list[ArtifactDetail]:
-        """Those of `artifact_ids` that `get` opens, in their order; nothing is said of the rest. Each read is one statement
+        """Those of `artifact_ids` that `get` opens, in their order; nothing is said of the rest. Each read is one call
         about all of them, the one of what the files were made from too. A file whose chats could not all be looked through is
         left out without a word. A failed read raises."""
         ids = list(dict.fromkeys(artifact_ids))
