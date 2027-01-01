@@ -867,6 +867,9 @@ def aggregate_value(query: RecordQuery, rows: list[Row]) -> AggregateValue:
         # An added aggregate is the extension's value (``extension_value``), not one number here.
         return AggregateValue(None)
     name = str(query.aggregate.field)
+    if is_attribute_key(name):
+        # A record outside the key neither holds a value of it nor lacks one: it is in neither count.
+        rows = [r for r in rows if attr.applies(r, name)]
     read = [r for r in rows if not _aggregate_unknown(name, r)]
     known = [float(v) for v in (field_value(r, name) for r in read) if v is not None]
     missing, unknown = len(read) - len(known), len(rows) - len(read)
