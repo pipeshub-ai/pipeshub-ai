@@ -466,4 +466,4 @@ async def test_an_outcome_that_could_not_be_recorded_says_why_and_which(
     assert settled is None
     line = logged_line(caplog.records, logging.WARNING, "could not record a model call's outcome on the fleet breaker")
     assert (line.error_class, line.error_type, line.judged, line.trial) == ("timeout", "TimeoutError", "ok", trial)
-    assert_text_free([line], "redis-host")
+    assert_text_free(caplog.records, "redis-host")
