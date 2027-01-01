@@ -38,11 +38,12 @@ export function DashboardCards({ parts, ...place }: Place & { parts: MessagePart
   );
 }
 
-function Numbers({ draft }: { draft: Extract<Draft, { phase: 'open' }> }) {
+function Numbers({ draft, again }: { draft: Extract<Draft, { phase: 'open' }>; again: () => void }) {
   const { t } = useTranslation();
-  const { refresher, definition, description } = draft;
+  const { refresher, definition, description, described } = draft;
   const state = useSyncExternalStore(refresher.subscribe, () => refresher.state, () => refresher.state);
-  const refresh = () => refresher.refresh(true);
+  // What a tile counts is said when the definition is read, not with its numbers.
+  const refresh = () => (described ? refresher.refresh(true) : again());
   return (
     <>
       <Flex align="center" gap="2" wrap="wrap">
@@ -96,12 +97,13 @@ function DashboardCard({ suggestion, latest, writing, conversationId, messageId 
     }
   };
 
+  const savable = draft.phase === 'open' && !writing && !(saving.phase === 'refused' && saving.forGood);
   const line = (text: string) => <Text as="p" size="2" style={{ margin: 0, color: 'var(--text-primary)' }}>{text}</Text>;
   let body;
   if (definition === null) body = line(t('dashboards.card.gone'));
   else if (!wanted) {
     body = <Button variant="soft" color="gray" size="1" className="touch-size" onClick={() => setAsked(true)} style={{ alignSelf: 'flex-start' }}>{t('dashboards.card.show')}</Button>;
-  } else if (draft.phase === 'open') body = <Numbers draft={draft} />;
+  } else if (draft.phase === 'open') body = <Numbers draft={draft} again={again} />;
   else if (draft.phase === 'refused') body = line(t('dashboards.card.changed'));
   else if (draft.phase === 'failed') {
     body = (
@@ -135,14 +137,14 @@ function DashboardCard({ suggestion, latest, writing, conversationId, messageId 
             <Link href={dashboardHref(saving.dashboard.id)}>{t('dashboards.card.open')}</Link>
           </Button>
         </Flex>
-      ) : draft.phase === 'open' && !writing && !(saving.phase === 'refused' && saving.forGood) ? (
+      ) : savable && draft.described ? (
         <LoadingButton
           size="2" className="touch-size" loading={saving.phase === 'sending'} loadingLabel={t('action.saving')} onClick={() => void save()}
           style={{ alignSelf: 'flex-start' }}
         >
           {t('dashboards.card.save')}
         </LoadingButton>
-      ) : null}
+      ) : savable ? line(t('dashboards.tile.notDescribed')) : null}
     </section>
   );
 }

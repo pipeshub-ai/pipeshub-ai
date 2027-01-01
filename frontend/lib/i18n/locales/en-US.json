@@ -12895,6 +12895,7 @@
       "options": "Options for {{title}}",
       "counts": "What this counts",
       "hideCounts": "Hide what this counts",
+      "notDescribed": "This can be saved once every tile says what it counts.",
       "asTable": "View as table",
       "asChart": "View as chart",
       "asNumber": "View as number",
