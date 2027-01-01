@@ -135,6 +135,32 @@ async def test_an_empty_deletion_log_is_left_out_and_one_with_rows_stops_the_cop
         await r.streams()
 
 
+async def test_deletion_log_nodes_left_out_are_not_read_as_nodes_in_no_known_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preflight checks that every node is in exactly one copied or store-private label; the log's nodes are neither, and a
+    copy that leaves them out must not read them as unlabelled."""
+    monkeypatch.setattr(projector, "RECORD_INDEX_V2_WRITE", False)
+    r = _reader()
+    held = {"Record": 3, "DeletionLog": 2}
+
+    async def read(query: str, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        if "db.labels" in query:
+            return [{"label": "Record"}, {"label": "DeletionLog"}]
+        if "db.relationshipTypes" in query:
+            return []
+        if "SHOW CONSTRAINTS" in query:
+            return [{"label": "Record"}]
+        if "AS bad_id" in query:
+            return [{"bad_id": 0, "foreign": 0}]
+        if query == "MATCH (n) RETURN count(n)":
+            return [{"n": sum(held.values())}]
+        label = re.search(r"MATCH \(\w+:`(\w+)`\) RETURN count", query)
+        return [{"n": held.get(label[1], 0) if label else 0}]
+    monkeypatch.setattr(r, "_read", read)
+    assert [p.code for p in await r.preflight("org")] == []
+    held["Stray"] = 1          # a node in no label the copy knows is still found
+    assert [p.code for p in await r.preflight("org")] == ["node_labels"]
+
+
 async def test_deletion_log_rows_are_left_out_while_the_record_index_projector_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """The store-clock switch writes a row on every delete; the projector, the log's only reader, has read none of them."""
     monkeypatch.setattr(projector, "RECORD_INDEX_V2_WRITE", False)
