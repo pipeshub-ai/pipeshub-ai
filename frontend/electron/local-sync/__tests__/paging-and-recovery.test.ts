@@ -20,7 +20,12 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 // left running keeps this process alive, and `node --test` then waits for it with no limit (a CI job hung for 6 hours).
 const managers: LocalSyncManager[] = [];
 function newManager(userData: string): LocalSyncManager {
-  const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: async () => true });
+  const manager = new LocalSyncManager({
+    app: { getPath: () => userData },
+    approveRoot: async () => true,
+    isRootApproved: () => true,
+    connectedServer: () => 'https://pipeshub.example.com',
+  });
   managers.push(manager);
   return manager;
 }

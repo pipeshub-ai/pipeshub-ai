@@ -25,12 +25,16 @@ const ALL_CHANGE_FINAL_PATHS = [
 function setup() {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeshub-userdata-'));
   const syncRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeshub-syncroot-'));
-  const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: async () => true });
-  return { manager, syncRoot, userData };
+  return { manager: reopen(userData), syncRoot, userData };
 }
 
 function reopen(userData: string) {
-  return new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: async () => true });
+  return new LocalSyncManager({
+    app: { getPath: () => userData },
+    approveRoot: async () => true,
+    isRootApproved: () => true,
+    connectedServer: () => 'https://pipeshub.example.com',
+  });
 }
 
 async function seedAllChangeFiles(syncRoot: string): Promise<void> {

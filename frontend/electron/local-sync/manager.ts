@@ -87,6 +87,10 @@ export interface LocalSyncManagerOptions {
   onStatusChange?: (status: ConnectorStatus) => void;
   /** Whether the person at this computer agreed to sync this folder. Asked before anything is mounted or kept. */
   approveRoot: (request: RootRequest) => Promise<boolean>;
+  /** Whether the person already agreed to it. Never asks; read for every pull. */
+  isRootApproved: (request: RootRequest) => boolean;
+  /** The API base URL of the server this app is signed in to now; null when there is none. */
+  connectedServer: () => string | null | undefined;
 }
 
 export interface StartArgs {
@@ -247,6 +251,8 @@ export class LocalSyncManager {
   app: Pick<Electron.App, 'getPath'>;
   onStatusChange?: (status: ConnectorStatus) => void;
   private readonly approveRoot: LocalSyncManagerOptions['approveRoot'];
+  private readonly isRootApproved: LocalSyncManagerOptions['isRootApproved'];
+  private readonly connectedServer: LocalSyncManagerOptions['connectedServer'];
   baseDir: string;
   journal: LocalSyncJournal;
   private runtimes: Map<string, RuntimeState>;
@@ -262,9 +268,11 @@ export class LocalSyncManager {
   /** Per connector: the full walk still being built, whichever run started it. */
   private walksInFlight: Map<string, WalkInFlight>;
 
-  constructor({ app, onStatusChange, approveRoot }: LocalSyncManagerOptions) {
+  constructor({ app, onStatusChange, approveRoot, isRootApproved, connectedServer }: LocalSyncManagerOptions) {
     this.app = app;
     this.approveRoot = approveRoot;
+    this.isRootApproved = isRootApproved;
+    this.connectedServer = connectedServer;
     this.onStatusChange = onStatusChange;
     this.baseDir = path.join(this.app.getPath('userData'), 'local-sync-journal');
     this.journal = new LocalSyncJournal(this.baseDir);
@@ -594,18 +602,25 @@ export class LocalSyncManager {
         ),
       );
     }
+    // Read now, not when its turn comes: the app may be signed in to another server by then.
+    const connectedTo = this.connectedServer();
     const prev = this.pullChain.get(connectorId) || Promise.resolve();
     const promise = prev
       .catch(() => { /* a prior page's failure must not block this one */ })
-      .then(() => this.servePullInner(request));
+      .then(() => this.servePullInner(request, connectedTo));
     this.pullChain.set(connectorId, promise.catch(() => {}));
     return promise;
   }
 
-  private async servePullInner(request: ServePullRequest): Promise<ServePullResponse> {
+  private async servePullInner(
+    request: ServePullRequest,
+    connectedTo: string | null | undefined,
+  ): Promise<ServePullResponse> {
     const { connectorId, runId, batchIndex, mode } = request;
     const meta = this.journal.getMeta(connectorId);
-    if (!meta || !meta.rootPath) {
+    // The same rule as for file contents, before any run, saved page or watcher is touched. A folder that is not
+    // approved for this server gets the answer of an unknown connector, so the answer does not tell them apart.
+    if (!meta || !this.getServedRootPath(connectorId, connectedTo, this.isRootApproved)) {
       return pullFailure(
         request,
         'CONFIG_MISMATCH',
