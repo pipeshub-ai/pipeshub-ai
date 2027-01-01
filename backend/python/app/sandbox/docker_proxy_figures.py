@@ -14,6 +14,7 @@ in ``KEPT_S`` however often the listener is asked. Whatever fails here is logged
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import time
@@ -138,6 +139,10 @@ async def serve_figures(figures: ContainerFigures, host: str, port: int, closed_
         try:
             found = await asyncio.get_running_loop().getaddrinfo(host, port)
             addresses = {str(entry[4][0]) for entry in found}
+            if any(ipaddress.ip_address(address).is_unspecified for address in addresses):
+                # Every interface: the proxy could not tell which of its own addresses to close.
+                logger.error("container figures are off: DOCKER_PROXY_FIGURES_HOST must name one address of this container")
+                return
             closed_to |= addresses
             server = await asyncio.start_server(
                 lambda r, w: _answer(figures, r, w), sorted(addresses), port, limit=MAX_REQUEST_BYTES)

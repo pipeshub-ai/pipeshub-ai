@@ -2367,10 +2367,8 @@ async def serve(
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
-    reaper_task = asyncio.create_task(
-        Reaper(proxy, reaper or ReaperSettings.from_env()).run(stop), name="docker-proxy-reaper",
-    )
-    tasks = [reaper_task]
+    # The reaper's loop, and beside it the container figures when they are asked for.
+    beside = [Reaper(proxy, reaper or ReaperSettings.from_env()).run(stop)]
     if figures_asked(os.environ):
         from app.sandbox.docker_proxy_figures import (
             PORT,
@@ -2379,14 +2377,18 @@ async def serve(
         )
 
         figures = ContainerFigures(Daemon(upstream).json, os.environ.get("DOCKER_PROXY_FIGURES_PROJECT") or "")
-        tasks.append(asyncio.create_task(serve_figures(figures, os.environ["DOCKER_PROXY_FIGURES_HOST"], PORT, proxy.closed_to), name="docker-proxy-figures"))
+        beside.append(serve_figures(figures, os.environ["DOCKER_PROXY_FIGURES_HOST"], PORT, proxy.closed_to))
+
+    async def run_beside() -> None:
+        await asyncio.gather(*beside, return_exceptions=True)
+
+    beside_task = asyncio.create_task(run_beside(), name="docker-proxy-reaper")
     try:
         async with server:
             await stop.wait()
     finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        beside_task.cancel()
+        await asyncio.gather(beside_task, return_exceptions=True)
 
 
 PROXY_UID = 1000

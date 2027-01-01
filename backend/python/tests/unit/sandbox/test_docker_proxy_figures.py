@@ -9,7 +9,12 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from app.sandbox import docker_proxy_figures as figures_module
-from app.sandbox.docker_proxy import DockerApiPolicy, DockerSocketProxy, figures_asked
+from app.sandbox.docker_proxy import (
+    DockerApiPolicy,
+    DockerSocketProxy,
+    figures_asked,
+    serve,
+)
 from app.sandbox.docker_proxy_figures import (
     ContainerFigures,
     memory_in_use,
@@ -142,3 +147,37 @@ async def test_docker_away_is_an_answer_and_not_the_end_of_the_listener(unused_t
         assert (await _ask(port, "GET /metrics HTTP/1.1\r\n\r\n")).startswith("HTTP/1.1 503")
         docker.down = False
         assert (await _ask(port, "GET /metrics HTTP/1.1\r\n\r\n")).startswith("HTTP/1.1 200")
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::"])
+async def test_every_interface_is_refused_as_the_address(host: str, unused_tcp_port_factory: Any) -> None:  # noqa: ANN401
+    """The proxy's own port is closed by address, and a connection never arrives on "any"."""
+    closed_to, port = set[str](), unused_tcp_port_factory()
+    await asyncio.wait_for(serve_figures(ContainerFigures(FakeDocker().ask, "shop"), host, port, closed_to), 10)
+    assert closed_to == set()
+    with pytest.raises(OSError):
+        await asyncio.open_connection("127.0.0.1", port)
+
+
+async def test_the_proxy_serves_the_figures_beside_its_own_port_and_stops_with_them(
+    monkeypatch: pytest.MonkeyPatch, unused_tcp_port_factory: Any, tmp_path: Any,  # noqa: ANN401
+) -> None:
+    import os
+    import signal
+
+    own, port = unused_tcp_port_factory(), unused_tcp_port_factory()
+    monkeypatch.setattr(figures_module, "PORT", port)
+    monkeypatch.setenv("DOCKER_PROXY_FIGURES", "true")
+    monkeypatch.setenv("DOCKER_PROXY_FIGURES_HOST", "127.0.0.1")
+    policy = DockerApiPolicy(frozenset(), frozenset())
+    running = asyncio.ensure_future(serve("127.0.0.1", own, str(tmp_path / "none.sock"), {}, policy, instance="t"))
+    async with asyncio.timeout(20):
+        while True:
+            try:
+                answer = await _ask(port, "GET /metrics HTTP/1.1\r\n\r\n")
+                break
+            except OSError:
+                await asyncio.sleep(0)
+        assert answer.startswith("HTTP/1.1 503")  # there is no daemon behind it here
+        os.kill(os.getpid(), signal.SIGTERM)
+        await running
