@@ -52,7 +52,7 @@ from app.modules.attributes.resolver import (
     parse_extracted_claims,
     resolve,
 )
-from app.modules.attributes.source_refs import REF_TYPES, parse
+from app.modules.attributes.source_refs import REF_TYPES
 from app.modules.attributes.values_pass import connector_stale
 from app.modules.retrieval.record_query.model import (
     FieldCondition,
@@ -208,6 +208,13 @@ UNNAMED_PERSON = "(a person not known here)"
 UNNAMED_RECORD = "(a record you cannot open)"
 
 
+class Named(str):
+    """A PERSON or REFERENCE value as ``attribute_refs`` named it: shown as it is, never read again as a stored form (a
+    readable record may be titled ``x:Launch``)."""
+
+    __slots__ = ()
+
+
 def shown_value(d: AttributeDefinition, value: Any) -> Any:  # noqa: ANN401 - a stored value, or a list of them
     """A stored value as an answer shows it: an enum option by its label (``AttributeDefinition.enum_label``), an
     option the definition does not list as ``UNKNOWN_OPTION``; any other type as stored. Only the values passed in are
@@ -216,8 +223,9 @@ def shown_value(d: AttributeDefinition, value: Any) -> Any:  # noqa: ANN401 - a 
     if d.type in REF_TYPES and value is not None:
         if isinstance(value, (list, tuple, frozenset, set)):
             return list(dict.fromkeys(shown_value(d, v) for v in value))
-        if parse(value) is None:
+        if isinstance(value, Named):
             return value
+        # Not named (a path that named nothing): never the stored id, whatever it holds.
         return UNNAMED_PERSON if d.type is AttributeType.PERSON else UNNAMED_RECORD
     if d.type is not AttributeType.ENUM or value is None:
         return value
@@ -264,6 +272,23 @@ def with_shown_values(rows: Iterable[Mapping[str, Any]], key: str, d: AttributeD
             out.append(dict(row))
             continue
         out.append({**row, VALUES: {**values, key: shown_value(d, values[key])}})
+    return out
+
+
+def with_identities(rows: Iterable[Mapping[str, Any]], key: str, identity: Mapping[str, str]) -> list[dict[str, Any]]:
+    """``rows`` with each of ``key``'s values replaced by who or what it names (``attribute_refs.identities``), for
+    counting by them: two values naming one person count a record once."""
+    out = []
+    for row in rows:
+        values = row.get(VALUES) or {}
+        value = values.get(key)
+        if value is None:
+            out.append(dict(row))
+            continue
+        items = value if isinstance(value, (list, tuple, set, frozenset)) else [value]
+        mapped = list(dict.fromkeys(identity.get(v, v) if isinstance(v, str) else v for v in items))
+        out.append({**row, VALUES: {**values, key: mapped if isinstance(value, (list, tuple, set, frozenset))
+                                    else mapped[0]}})
     return out
 
 
@@ -416,11 +441,14 @@ class AttributeSummary:
 
 def summarize(
     key: str, rows: Iterable[Mapping[str, Any]], *, top: int = MAX_ATTRIBUTE_VALUES,
-    definition: AttributeDefinition | None = None,
+    definition: AttributeDefinition | None = None, identity: Mapping[str, str] | None = None,
 ) -> AttributeSummary:
-    """``definition``: the key's, so its values are counted as shown (``shown_value``)."""
+    """``definition``: the key's, so its values are counted as shown (``shown_value``). ``identity``: a PERSON or
+    REFERENCE key's values by who or what they name (``with_identities``)."""
     if definition is not None and definition.type is AttributeType.ENUM:
         rows = with_shown_values(rows, key, definition)
+    if identity is not None:
+        rows = with_identities(rows, key, identity)
     out = AttributeSummary(key)
     counts: Counter[str] = Counter()
     numbers: list[float] = []
@@ -461,6 +489,6 @@ __all__ = [
     "ABSENT", "EXTRACTED", "MAX_ATTRIBUTE_VALUES", "NAMED", "UNKNOWN", "VALUES", "AttributeBinding", "AttributeQueryError",
     "AttributeSummary", "Route", "RouteReason", "UnknownAttribute", "applies", "bind", "is_unknown", "judged_words", "relative_bounds",
     "needs_coverage", "resolve_row", "route", "summarize", "value_of", "visible",
-    "REMOVED_OPTION", "UNKNOWN_OPTION", "UNNAMED_PERSON", "UNNAMED_RECORD", "options_of", "shown_value",
-    "with_shown_values",
+    "REMOVED_OPTION", "UNKNOWN_OPTION", "Named", "UNNAMED_PERSON", "UNNAMED_RECORD", "options_of", "shown_value",
+    "with_identities", "with_shown_values",
 ]

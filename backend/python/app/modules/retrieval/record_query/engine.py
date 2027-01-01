@@ -184,6 +184,8 @@ DEADLINE_SECONDS = 20.0
 # chat connector's older records name their authors yet (``get_chat_author_stamps``).
 ROLE_CHECK_WAIT_SECONDS = 2.0
 _SERVER_GRACE_SECONDS = 2.0
+#: The least time naming the people and records an answer counts gets after the scan, which may end at the deadline.
+NAMING_FLOOR_SECONDS = 5.0
 # A person id that names the user asking.
 SELF_ID = "me"
 # Names no node: a node key never holds a space. A person condition whose name matched no one carries it, so it
@@ -326,9 +328,12 @@ async def run_record_query(
     query = await resolve_extensions(graph_provider, context, query, query_id=qid, timeout_seconds=deadline_seconds,
                                      declarations=declarations, walk_node_cap=walk_node_cap, apps=apps_read)
     try:
-        refs = await attribute_refs.resolve(graph_provider, context, query, attributes, query_id=qid)
+        async with asyncio.timeout(max(0.0, deadline - clock.monotonic())):
+            refs = await attribute_refs.resolve(graph_provider, context, query, attributes, query_id=qid)
     except attribute_refs.TooManyPeople:
         raise QueryNotRunnable(TOO_MANY_PEOPLE_MSG) from None
+    except TimeoutError as exc:
+        raise EntityAccessError("Record query failed") from exc
     query = refs.query
     pushed = pushdown(query, attributes, holders_only=holders_only)
     parents = ParentAdmission(graph_provider, context, window) if (pushed.get("facts") or {}).get("parents") else None
@@ -448,13 +453,24 @@ async def run_record_query(
     # Split only now, over admitted rows, so the count in the archived line tells of no record the user cannot read.
     admitted_rows, archived = split_archived(query, admitted_rows)
     unchecked = _roles_unchecked(query, admitted_rows, carriers)
+    # Naming runs after a scan that may have used the whole deadline: it gets at least its own floor, and a count it
+    # cannot name in time fails, since an unnamed value would be counted and shown apart from the person it names.
+    naming_deadline = max(deadline, clock.monotonic() + NAMING_FLOOR_SECONDS)
+    try:
+        async with asyncio.timeout(max(0.0, naming_deadline - clock.monotonic())):
+            identities = await attribute_refs.identities(graph_provider, context, query, attributes, admitted_rows)
+    except TimeoutError as exc:
+        raise EntityAccessError("Record query failed") from exc
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
-                     binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume,
+                     binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume, identities=identities,
                      not_exact=[*_qualifiers(query, walk), *([policy.ROLES_STILL_CHECKED] if unchecked else []), *commenters_note,
                                 *_partly_written_roles(context, query, connector_ids), *chat_authors_note],
                      stopped=stopped is not None, rows_in_order=rows_in_order)
-    await attribute_refs.name_result(graph_provider, context, query, attributes, result,
-                                     [r for r in admitted_rows if str(r.get("_key")) in result.matched_ids])
+    try:
+        async with asyncio.timeout(max(0.0, naming_deadline - clock.monotonic())):
+            await attribute_refs.name_result(graph_provider, context, query, attributes, result)
+    except TimeoutError as exc:
+        raise EntityAccessError("Record query failed") from exc
     result.roles_unchecked = dict(unchecked)
     if not result.total and not result.not_exact and not ROLE_EDGES.keys().isdisjoint(result.unknown):
         result.not_exact.append(policy.ROLES_NOT_JUDGED)
@@ -1502,8 +1518,11 @@ def _result(
     query: RecordQuery, admitted: list[Row], *, approximate: bool, app_names: Mapping[str, str] | None = None,
     binding: attr.AttributeBinding | None = None, group_key_cap: int = policy.MAX_GROUP_KEYS,
     stop: SortKey | None = None, resume: SortKey | None = None, not_exact: Sequence[str] = (),
-    stopped: bool = False, rows_in_order: int = 0,
+    stopped: bool = False, rows_in_order: int = 0, identities: Mapping[str, Mapping[str, str]] | None = None,
 ) -> RecordQueryResult:
+    """``identities``: PERSON and REFERENCE values by who or what they name (``attribute_refs.identities``), so a
+    grouping and a summary count by them before either is bounded."""
+    identities = identities or {}
     found = tally(query, admitted, keep_not_classified=MAX_TO_CLASSIFY)
     matched = found.matched
     figure = aggregate_value(query, matched)
@@ -1522,7 +1541,7 @@ def _result(
     unstated = sum(1 for r in unsearchable if r.get("indexingStatus") is None)
     no_state_category = Counter(found.no_state_category)
     grouped_by_state_category = query.group_by is not None and query.group_by.field == STATE_CATEGORY
-    to_group = _grouped_rows(query, matched, binding)
+    to_group = _grouped_rows(query, matched, binding, identities)
     grouped = bounded_groups(query, to_group, key_cap=group_key_cap, app_names=app_names)
     lacking_group = unassigned(query, to_group)
     kinds = {**found.kinds, **{("unassigned", why): Counter(map(record_type, lacking))
@@ -1553,7 +1572,7 @@ def _result(
         matched_ids=frozenset(str(r["_key"]) for r in matched),
         matched_virtual_ids=frozenset(str(r["virtualRecordId"]) for r in matched if r.get("virtualRecordId")),
         told_ids=frozenset(found.told),
-        attribute_summaries={k: attr.summarize(k, matched, definition=_definition(binding, k))
+        attribute_summaries={k: attr.summarize(k, matched, definition=_definition(binding, k), identity=identities.get(k))
                              for k in query.describe if is_attribute_key(k)},
         named=dict(Counter(k for r in admitted for k in r.get(attr.NAMED) or ())),
         includes_extracted=_counts_extracted(query, binding, matched),
@@ -1566,11 +1585,17 @@ def _definition(binding: attr.AttributeBinding | None, key: str) -> AttributeDef
     return binding.definitions.get(key) if binding is not None else None
 
 
-def _grouped_rows(query: RecordQuery, matched: list[Row], binding: attr.AttributeBinding | None) -> list[Row]:
+def _grouped_rows(
+    query: RecordQuery, matched: list[Row], binding: attr.AttributeBinding | None,
+    identities: Mapping[str, Mapping[str, str]] | None = None,
+) -> list[Row]:
     """The rows a grouping counts: by an enum key, its values as shown, so a group is an option's label, never its
-    stored id, and two values shown alike are one group that counts a record once."""
+    stored id, and two values shown alike are one group that counts a record once; by a PERSON key, who its values
+    name, likewise."""
     by = query.group_by
     d = _definition(binding, str(by.field)) if by is not None and is_attribute_key(by.field) else None
+    if d is not None and d.key in (identities or {}):
+        return attr.with_identities(matched, d.key, (identities or {})[d.key])
     if d is None or d.type is not AttributeType.ENUM:
         return matched
     return attr.with_shown_values(matched, d.key, d)

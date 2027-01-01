@@ -23550,7 +23550,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         person = collection_to_label(CollectionNames.PEOPLE.value)
         app = collection_to_label(CollectionNames.APPS.value)
         link = edge_collection_to_relationship(CollectionNames.USER_APP_RELATION.value)
-        rows = await self.client.execute_query(
+        rows = await self._run_or_plan_behind(
             f"""
             CALL {{
               UNWIND $ids AS uid
@@ -23579,7 +23579,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             }}
             RETURN collection, id, sourceUserId, sourceKey ORDER BY collection, id, sourceUserId, sourceKey
             """,
-            parameters={
+            {
                 "org_id": org_id, "connector_id": connector_id, "ids": ids, "accounts": accounts, "keys": keys,
                 "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
             },

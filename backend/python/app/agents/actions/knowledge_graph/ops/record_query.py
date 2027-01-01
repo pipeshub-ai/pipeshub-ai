@@ -536,6 +536,11 @@ async def _find_records(
                                           correlation_id=qid, deadline=deadline)
             except attr.AttributeQueryError as exc:
                 return False, str(exc)
+            # A people attribute names people as a person condition does: the same policy applies to it, in a
+            # condition, a grouping and a summary alike.
+            if binding is not None and not policy.people_and_companies and any(
+                    d.type is AttributeType.PERSON for d in binding.definitions.values()):
+                return False, PEOPLE_NOT_ALLOWED_MSG
             # Only once every key is bound: a key the asker may not see answers as one that does not exist, whatever
             # names its condition holds, and no person or record is looked up for it.
             refused, named_people = await resolve_attribute_words(state, context, query, binding)
@@ -1305,18 +1310,25 @@ async def resolve_attribute_words(
             return people_op._ambiguous(word, [group for group, _ in shown], again=_ATTRIBUTE_AGAIN,
                                         ids_hint=_ATTRIBUTE_IDS_HINT), {}
         if not shown:
-            if any(id(c) in required and word in (w.strip() for w in c.in_ or ()) for c in person_conditions):
-                similar = await similar_members(state, context.org_id, word)
-                return " ".join(filter(None, (people_op._no_match(state, word, context), similar))), {}
             labels[word] = NO_ONE_LABEL
             resolved[word] = [NO_PERSON_ID]
             continue
         group = shown[0][0]
         labels[word] = people_op._label(group)
         resolved[word] = [u["id"] for u in group]
+
+    def asked(w: str) -> str:
+        return shortener.resolve(w.strip()) if shortener is not None else w.strip()
+
     for cond in person_conditions:
-        cond.in_ = list(dict.fromkeys(i for w in cond.in_ or () for i in resolved.get(
-            shortener.resolve(w.strip()) if shortener is not None else w.strip(), [NO_PERSON_ID])))
+        ids = list(dict.fromkeys(i for w in cond.in_ or () for i in resolved.get(asked(w), [NO_PERSON_ID])))
+        # The words of one "in" are alternatives: a condition every match must meet is refused only when none of them
+        # names anyone, or the query would count nothing for a reason it never says.
+        if id(cond) in required and ids == [NO_PERSON_ID]:
+            word = next((asked(w) for w in cond.in_ or () if w.strip()), "")
+            similar = await similar_members(state, context.org_id, word)
+            return " ".join(filter(None, (people_op._no_match(state, word, context), similar))), {}
+        cond.in_ = ids
     logger.debug("find_records attribute people resolved=%d", len(resolved))
     return None, labels
 

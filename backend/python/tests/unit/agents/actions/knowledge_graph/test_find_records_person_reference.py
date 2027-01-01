@@ -15,6 +15,11 @@ import pytest
 from app.agents.actions.knowledge_graph.ops import people as people_op
 from app.agents.actions.knowledge_graph.ops import record_attributes as ra
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.agents.agent_loop.knowledge_graph_policy import (
+    KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
+    KnowledgeGraphMode,
+    KnowledgeGraphPolicy,
+)
 from app.modules.attributes.coverage import INDEXED
 from app.modules.attributes.definition import AttributeType, Cardinality, Visibility
 from app.modules.retrieval import entity_permissions as access_module
@@ -194,3 +199,31 @@ async def test_a_restricted_key_fails_closed_before_any_person_or_record_is_look
     _, nothing = await _find(world, where=[{"field": absent, **condition}])
     assert (ok, text) == (False, nothing.replace(absent, APPROVERS.key))
     assert world["asked"] == [] and world["provider"].account_reads == [] and world["provider"].pushed == []
+
+
+async def test_one_word_of_a_required_in_that_names_nobody_leaves_the_others(world: dict[str, Any]) -> None:
+    """The words of one "in" are alternatives: Zed names nobody, Alice still counts."""
+    ok, text = await _find(world, where=[{"field": OWNERS.key, "in": ["Alice Able", "Zed Nobody"]}], limit=5)
+    assert ok and list(_rows(text)) == ["Issue 2"], text
+    assert '"in":["Alice Able","Zed Nobody"]' in _applied(text)
+
+
+@pytest.mark.parametrize("args", [
+    {"where": [{"field": OWNERS.key, "in": ["Alice Able"]}]},
+    {"where": [{"field": OWNERS.key, "missing": False}]},
+    {"group_by": {"field": OWNERS.key}, "limit": 0},
+    {"describe": [OWNERS.key], "limit": 0},
+])
+async def test_a_mode_that_offers_no_people_takes_no_people_attribute(
+    world: dict[str, Any], args: dict[str, Any],
+) -> None:
+    world["state"][KNOWLEDGE_GRAPH_POLICY_STATE_KEY] = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.TAXONOMY, record_query=True)
+    ok, text = await _find(world, **args)
+    assert (ok, text) == (False, op.PEOPLE_NOT_ALLOWED_MSG)
+    assert world["asked"] == [] and world["provider"].account_reads == [] and world["provider"].pushed == []
+
+
+async def test_a_mode_that_offers_no_people_still_takes_a_record_attribute(world: dict[str, Any]) -> None:
+    world["state"][KNOWLEDGE_GRAPH_POLICY_STATE_KEY] = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.TAXONOMY, record_query=True)
+    ok, text = await _find(world, where=[{"field": RELATED.key, "in": [PLAN]}], limit=5)
+    assert ok and list(_rows(text)) == ["Issue 3"], text

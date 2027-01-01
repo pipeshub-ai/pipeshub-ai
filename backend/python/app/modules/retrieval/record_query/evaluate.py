@@ -1133,11 +1133,6 @@ def _group(query: RecordQuery, key: str, label: str, rows: list[Row]) -> Group:
     return Group(key=key, label=label, count=len(rows), value=found.value, value_unknown=found.unknown)
 
 
-def group_of(query: RecordQuery, key: str, label: str, rows: list[Row]) -> Group:
-    """A group of ``rows``, counted and aggregated as a grouping counts one."""
-    return _group(query, key, label, rows)
-
-
 # The unassigned key of a record whose status maps to no state category, before its raw status.
 NO_STATE_CATEGORY = "no_state_category"
 

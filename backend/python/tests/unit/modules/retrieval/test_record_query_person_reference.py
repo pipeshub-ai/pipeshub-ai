@@ -9,6 +9,7 @@ label, a readable record's title, or one fixed label, never the stored id.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -18,6 +19,7 @@ import pytest
 from app.modules.attributes.claims import Unreadable, unreadable
 from app.modules.attributes.definition import AttributeType, Cardinality
 from app.modules.retrieval import entity_permissions as access_module
+from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.record_query import attribute_refs, engine
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.model import RecordQuery
@@ -41,11 +43,14 @@ DEFS = {
 #: Atlassian namespace key a Jira connector gives him.
 NODES = [
     {"id": "u", "collection": "users", "name": "Asker", "email": "me@example.com"},
+    # The asker's other node: an outsider stored under the same address, holding an account of its own.
+    {"id": "p-me", "collection": "person", "name": "Asker", "email": "me@example.com"},
     {"id": "alice", "collection": "users", "name": "Alice Able", "email": "alice@example.com"},
     {"id": "p-bob", "collection": "person", "name": "Bob Bell", "email": None},
     {"id": "carol", "collection": "users", "name": "Carol Cole", "email": "carol@example.com"},
+    {"id": "dan", "collection": "users", "name": "Dan Doe", "email": None},
 ]
-LINKS = {("u", "acc-me"), ("alice", "acc-alice")}
+LINKS = {("u", "acc-me"), ("p-me", "acc-me-2"), ("alice", "acc-alice"), ("alice", "acc-alice-2")}
 PERSON_KEYS = {"p-bob": "atlassian-cloud:acc-bob"}
 #: Records a relation points at: t10 the asker can read, t11 they cannot.
 TARGETS = {"t10": ("EXT-10", "Launch plan"), "t11": ("EXT-11", "Secret merger")}
@@ -70,21 +75,25 @@ class PeopleProvider(FakeProvider):
         self.account_reads: list[dict[str, Any]] = []
 
     async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
-        return [dict(n) for n in NODES if n["id"] in ids]
+        # As the stores read them: the nodes asked for and every node sharing an address with one.
+        emails = {n["email"] for n in NODES if n["id"] in ids and n["email"]}
+        return [dict(n) for n in NODES if n["id"] in ids or (n["email"] and n["email"] in emails)]
 
     async def get_connector_accounts(self, org_id: str, connector_id: str, *, node_ids: list[str] | None = None,
                                      source_ids: list[str] | None = None,
                                      source_keys: list[str] | None = None) -> list[dict[str, str]]:
         self.account_reads.append({"node_ids": node_ids, "source_ids": source_ids, "source_keys": source_keys})
         assert connector_id == JIRA
-        out = [{"collection": "users", "id": u, "sourceUserId": a} for u, a in sorted(LINKS)
+        kind = {n["id"]: n["collection"] for n in NODES}
+        out = [{"collection": kind[u], "id": u, "sourceUserId": a} for u, a in sorted(LINKS)
                if u in (node_ids or ()) or a in (source_ids or ())]
         out += [{"collection": "person", "id": p, "sourceKey": k} for p, k in PERSON_KEYS.items()
                 if p in (node_ids or ()) or k in (source_keys or ())]
         return out
 
     async def get_records_by_record_ids(self, record_ids: list[str], org_id: str, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
-        return [{"_key": k, "externalRecordId": TARGETS[k][0], "connectorId": JIRA} for k in record_ids if k in TARGETS]
+        return [{"_key": k, "externalRecordId": TARGETS[k][0], "connectorId": JIRA, "recordName": TARGETS[k][1]}
+                for k in record_ids if k in TARGETS]
 
     async def get_records_by_connector_external_ids(self, connector_id: str, external_ids: list[str],
                                                     **kw: Any) -> dict[str, Any]:  # noqa: ANN401
@@ -153,7 +162,7 @@ async def test_the_scan_is_pruned_to_the_resolved_values_not_the_words_asked(rea
     provider = PeopleProvider(_world())
     await _run({"where": [{"field": OWNERS, "in": ["alice"]}]}, provider)
     values = provider.pushed[-1]["attributes"][0]["values"]
-    assert values == ['"$unreadable":', "e:alice@example.com", "u:acc-alice", "u:acc-ghost"]
+    assert values == ['"$unreadable":', "e:alice@example.com", "u:acc-alice", "u:acc-alice-2", "u:acc-ghost"]
     # One read of the accounts for the people asked, never one per row.
     assert [r for r in provider.account_reads if r["node_ids"]] == [{"node_ids": ["alice"], "source_ids": None,
                                                                     "source_keys": None}]
@@ -165,15 +174,96 @@ async def test_a_person_with_no_account_matches_nothing_and_the_askers_own_missi
     _unresolved()
     result = await _run({"where": [{"field": OWNERS, "in": ["carol"]}]})
     assert result.total == 0
-    linkless = {**CONTEXT.__dict__, "user_key": "carol"}
-    linkless.pop("_resolved_access", None)
-    binding = attr.AttributeBinding(DEFS, frozenset(DEFS))
+    note = attribute_refs.NO_OWN_ACCOUNT.format(label="Owners")
+    # Dan has no linked account and no address: nothing can name him, and the answer says why.
+    mine = await _run_as("dan", {"where": [{"field": OWNERS, "in": ["me"]}]})
+    assert mine.total == 0 and note in mine.notes
+    # Carol has no linked account but an address, which a record may hold: it matches, and no note says otherwise.
+    readable.add("r009")
+    addressed = [*_world(), _row(9, {OWNERS: ["e:carol@example.com"]})]
+    mine = await _run_as("carol", {"where": [{"field": OWNERS, "in": ["me"]}]}, PeopleProvider(addressed))
+    assert _ids(mine) == ["r009"] and note not in mine.notes
+
+
+async def _run_as(user: str, query: dict[str, Any], provider: PeopleProvider | None = None) -> Any:  # noqa: ANN401
+    context = {**CONTEXT.__dict__, "user_key": user}
+    context.pop("_resolved_access", None)
     with use_clock(NOW):
-        mine = await engine.run_record_query(PeopleProvider(_world()), type(CONTEXT)(**linkless),
-                                             RecordQuery.model_validate({"where": [{"field": OWNERS, "in": ["me"]}]}),
-                                             attributes=binding, people_and_companies=True)
-    assert mine.total == 0
-    assert attribute_refs.NO_OWN_ACCOUNT.format(label="Owners") in mine.notes
+        return await engine.run_record_query(provider or PeopleProvider(_world()), type(CONTEXT)(**context),
+                                             RecordQuery.model_validate(query),
+                                             attributes=attr.AttributeBinding(DEFS, frozenset(DEFS)),
+                                             people_and_companies=True)
+
+
+async def test_me_is_every_node_of_the_asker_as_a_person_condition_reads_it(readable: set[str]) -> None:
+    """An account linked to the asker's other node (an outsider stored under their address) names them too."""
+    readable.add("r009")
+    rows = [*_world(), _row(9, {OWNERS: ["u:acc-me-2"]})]
+    assert _ids(await _run({"where": [{"field": OWNERS, "in": ["me"]}]}, PeopleProvider(rows))) == ["r001", "r009"]
+    assert _ids(await _run({"where": [{"field": OWNERS, "in": ["u"]}]}, PeopleProvider(rows))) == ["r001", "r009"]
+
+
+def _accounts_world() -> list[dict[str, Any]]:
+    """Alice holds two accounts on six records; Bob one account on four."""
+    return [*(_row(i, {OWNERS: ["u:acc-alice"]}) for i in range(1, 4)),
+            *(_row(i, {OWNERS: ["u:acc-alice-2"]}) for i in range(4, 6)),
+            _row(6, {OWNERS: ["u:acc-alice", "u:acc-alice-2"]}),
+            *(_row(i, {OWNERS: ["u:acc-bob"]}) for i in range(7, 11))]
+
+
+async def test_a_person_is_counted_whole_before_the_groups_and_values_are_bounded(readable: set[str]) -> None:
+    """Each of Alice's accounts alone ranks below Bob; Alice herself, on six records, ranks first."""
+    readable.update(f"r{i:03d}" for i in range(1, 11))
+    result = await _run({"where": [{"field": OWNERS, "missing": False}], "group_by": {"field": OWNERS}, "top": 1,
+                         "limit": 0}, PeopleProvider(_accounts_world()))
+    assert [(g.label, g.count) for g in result.groups] == [("Alice Able (alice@example.com)", 6)]
+    described = await _run({"describe": [OWNERS], "limit": 0}, PeopleProvider(_accounts_world()))
+    assert described.attribute_summaries[OWNERS].values == [("Alice Able (alice@example.com)", 6),
+                                                            ("Bob Bell (not a member)", 4)]
+
+
+async def test_a_readable_title_in_a_stored_form_is_shown_as_the_title(
+    readable: set[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(TARGETS, "t10", ("EXT-10", "x:Launch"))
+    result = await _run({"where": [{"field": RELATED, "in": ["t10"]}], "describe": [RELATED]})
+    shown = result.rows[0]["attributes"][RELATED]
+    assert shown == ["x:Launch"] and attr.shown_value(DEFS[RELATED], shown) == ["x:Launch"]
+    assert result.attribute_summaries[RELATED].values == [("x:Launch", 1)]
+
+
+async def test_resolving_people_stops_at_the_query_deadline(readable: set[str]) -> None:
+    class Slow(PeopleProvider):
+        async def get_connector_accounts(self, *a: Any, **kw: Any) -> list[dict[str, str]]:  # noqa: ANN401
+            await asyncio.sleep(10)
+            return []
+
+    with use_clock(NOW), pytest.raises(EntityAccessError):
+        await engine.run_record_query(Slow(_world()), CONTEXT,
+                                      RecordQuery.model_validate({"where": [{"field": OWNERS, "in": ["alice"]}]}),
+                                      attributes=attr.AttributeBinding(DEFS, frozenset(DEFS)),
+                                      people_and_companies=True, deadline_seconds=0.05)
+
+
+async def test_naming_after_the_scan_has_its_own_bounded_time(
+    readable: set[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+
+    class SlowAfter(PeopleProvider):
+        async def get_connector_accounts(self, *a: Any, **kw: Any) -> list[dict[str, str]]:  # noqa: ANN401
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(10)
+            return []
+
+    monkeypatch.setattr(engine, "NAMING_FLOOR_SECONDS", 0.05)
+    with use_clock(NOW), pytest.raises(EntityAccessError):
+        await engine.run_record_query(SlowAfter(_world()), CONTEXT,
+                                      RecordQuery.model_validate({"group_by": {"field": OWNERS}, "limit": 0}),
+                                      attributes=attr.AttributeBinding(DEFS, frozenset(DEFS)),
+                                      people_and_companies=True, deadline_seconds=0.05)
+    assert calls == 1
 
 
 async def test_missing_counts_only_records_known_to_hold_no_one(readable: set[str]) -> None:

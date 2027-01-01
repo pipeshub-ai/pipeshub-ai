@@ -106,20 +106,28 @@ are never compared with them. A value in no form is unknown, never a value.
 `in` on a person key takes what a person condition takes (`me`, an email, a
 full name, ids from `search_entities`), resolved by the tool after the key is
 bound, so a key the asker may not see fails closed before anyone is looked up;
-`in` on a reference key takes record ids. Before the scan
+`in` on a reference key takes record ids. The words of one `in` are alternatives:
+a required condition is refused only when none of them names anyone. Before the scan
 (`record_query/attribute_refs.py`) a person becomes their accounts on the
 key's connector (`get_connector_accounts`: a member's `userAppRelation`, an
-outsider's source key) and addresses, and `me` the asker's own linked account
-only; a record becomes its external id only when the asker can read it and it
+outsider's source key) and addresses, and `me` the accounts of every node of the
+asker and their address, as a person condition's `me`; a record becomes its external id only when the asker can read it and it
 is of the key's connector (`get_records_by_record_ids`). A record holding an
 account no person is known for is unknown for every person asked about, not a
 miss, unless the connector lists the accounts it could not name
 (`UNRESOLVED_ACCOUNTS`, empty here); so is a bot's account, stored as given.
 The prune holds the resolved values, or only the key when every other value is
-unknown. After the scan only the values an answer shows are named: a person by
-`label_for`, a readable record by its title (`get_records_by_connector_external_ids`),
-anything else by one fixed label; a grouping by a person key merges the groups
-named alike and counts them again over the matches. A stored id is never shown.
+unknown. A grouping or a summary counts who or what a value names, read before
+either is bounded (`identities`: every account and node of one person is one
+group, every unnamed value one more), so a person's rank never depends on how
+their records split across accounts. After the scan only the values an answer
+shows are named: a person by `labels_for`, a readable record by its title
+(`get_records_by_connector_external_ids`), anything else by one fixed label, each
+marked `attributes.Named` so a title is never read as a stored form. A stored id
+is never shown. Resolving before the scan stops at the query's deadline; naming
+after it gets the rest of the deadline or `NAMING_FLOOR_SECONDS`, and a count it
+cannot name in time fails. A mode that offers no people (taxonomy) refuses a
+person key in a condition, a grouping or `describe`.
 
 **Mail fields.** The six fields above and `subject` are `lazy`: the tool's base text leaves them out and points to `describe=["MAIL"]`, which lists the fields only that record type has, from the registry (no data, so no access check), with the recipes: mail involving an address is an `any_of` of `sender_address` and `recipient_address` (no `participant` field); a company name is not a domain. Every one of them is unknown for a record of a connector in `MAIL_FIELDS_NOT_ANSWERED` (both Gmail connectors), and for a mail whose row has no `mail` part. The connectors in `mail_fields.MAIL_FIELD_WRITERS` store the fields: both Outlook connectors (team and personal), from what the mail delta read already selects (`outlook_folders.mail_core_fields`). A value Graph did not return is left out, so it reads as unknown. The personal connector does not read the mailbox's Graph object id, so its mail has no `thread` key. A Microsoft 365 group post stores only its thread, not its sender, recipients or attachment flag. An Outlook mail stored before its connector wrote the fields holds none of them and is unknown for each until a sync writes it again (a new or changed mail, or any mail on a full sync), never a miss. Gmail is not a writer. For the six, absent is unknown, never "none", and `missing` is unknown too; an empty stored text (a `threadId` the source gave none for) is not stored, in the evaluator and in every store's prune alike. One reader, `record_fields.recipients_may_be_missing`, says whether a mail's stored recipients may lack one it has: a recipient list (`toAddresses`, `ccAddresses`, `recipientDomains`) is absent or at the writers' cut (`MAIL_RECIPIENTS_STORED_MAX`), or the mail's `recipientsPartial` mark (To or Cc named an entry that is not an address) is not false. The mail schema stores the mark (generation 2 of the `mails` rule) and a writer of the lists writes it beside them, so `RECIPIENTS_PARTIAL_STORED` is on: every store's row holds it in the `mail` part, and a mark absent beside stored lists reads as partial. On such a mail a `recipient_address` or `recipient_domain` hit is a hit and no hit is unknown, never a miss; every store's prune keeps it (all three lists stored, none at the cut, and the mark false, before a mail is dropped); and a grouping by either field says more groups may exist only when a row in hand is such a mail. `subject` keeps its own rule (its row above): on a mail of a connector that answers mail fields, an empty subject is no subject, so `missing: true` matches it and a subject value does not. With members' emails hidden (`HIDE_EMAIL`), a grouping or describe of `sender_address` or `recipient_address` is refused (it would list every address among the matches); a typed address still filters. Bcc is in no field, pushdown key or index term: a mail is read only by its mailbox's audience, and only the sender's copy holds Bcc. `content_state` reads a mail's `Mail.isDraft` where the record stores no state: `draft`, else `current`, so a draft is `content_state: draft` (no `draft` field); unknown where the flag is not stored or the connector answers no mail field, for a value, for `missing: true` and `missing: false` and in a grouping alike.
 
