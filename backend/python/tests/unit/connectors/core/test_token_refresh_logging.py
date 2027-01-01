@@ -44,6 +44,7 @@ if TYPE_CHECKING:
 
 LOGGER = "connector_service.refresh"
 TYPE = "testapp"
+NO_EXPIRY = "Token for connector c1 has no expiry time, cannot schedule refresh"
 
 
 def _key(connector_id: str) -> str:
@@ -197,6 +198,32 @@ class TestScheduledRefresh:
         [line] = _events(caplog, CR.EVENT_NOT_SCHEDULED)
         assert (line.levelno, _fields(line)["reason"]) == (logging.WARNING, "new_token_due")
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+    @pytest.mark.parametrize(("connector_type", "level"), [
+        ("Notion", logging.INFO), ("Notion Personal", logging.INFO), (TYPE, logging.WARNING),
+    ])
+    async def test_a_scanned_token_without_expiry_warns_unless_the_connector_refreshes_after_a_401(
+        self, service: trs.TokenRefreshService, config: FakeConfigStore, graph: MagicMock,
+        caplog: pytest.LogCaptureFixture, connector_type: str, level: int,
+    ) -> None:
+        stored = _config()
+        del stored["credentials"]["expires_in"]
+        config.store[_key("c1")] = stored
+        _connectors(graph, {**_doc("c1", "o1"), "type": connector_type})
+
+        await service._refresh_all_tokens()
+
+        [line] = _events(caplog, NO_EXPIRY)
+        assert line.levelno == level
+        assert service._refresh_tasks == {}
+
+    async def test_a_notion_token_that_cannot_be_refreshed_still_warns(
+        self, service: trs.TokenRefreshService, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        await service.schedule_token_refresh("c1", "Notion", oauth_service.OAuthToken(access_token="a"))
+
+        [line] = _events(caplog, NO_EXPIRY)
+        assert line.levelno == logging.WARNING
 
 
 class TestFailedRefresh:

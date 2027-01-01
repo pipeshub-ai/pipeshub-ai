@@ -74,6 +74,7 @@ class DeleteDecision:
     record_groups: list[str] = field(default_factory=list)
     groups: list[str] = field(default_factory=list)
     roles: list[str] = field(default_factory=list)
+    tripped_by: tuple[str, ...] = ()    # each kind over the valve, as ``kind:unseen/total``
 
 
 def _node_valve(unseen: int, seen: int, settings: FullSyncDeleteSettings) -> tuple[float, bool]:
@@ -108,13 +109,21 @@ def decide(
     limit = settings.max_delete_fraction_after_scope_change if scope_changed else settings.max_delete_fraction
     if not (records or record_groups or groups or roles):
         return DeleteDecision(False, settings.dry_run, "nothing", group_keep, fraction, limit)
-    tripped = len(records) >= settings.min_deletes_for_valve and fraction > limit
-    for collection, unseen in ((RECORD_GROUPS, record_groups), (GROUPS, groups), (ROLES, roles)):
-        share, over = _node_valve(len(unseen), seen_counts.get(collection, 0), settings)
+    tripped_by: list[str] = []
+    if len(records) >= settings.min_deletes_for_valve and fraction > limit:
+        tripped_by.append(f"records:{len(records)}/{plan.live_records}")
+    for kind, collection, unseen in (
+        ("record_groups", RECORD_GROUPS, record_groups), ("groups", GROUPS, groups), ("roles", ROLES, roles),
+    ):
+        seen = seen_counts.get(collection, 0)
+        share, over = _node_valve(len(unseen), seen, settings)
         if over:
-            tripped, fraction, limit = True, max(fraction, share), settings.max_delete_fraction
-    if tripped:
-        return DeleteDecision(False, settings.dry_run, "valve", group_keep, fraction, limit, records=records)
+            tripped_by.append(f"{kind}:{len(unseen)}/{len(unseen) + seen}")
+            fraction, limit = max(fraction, share), settings.max_delete_fraction
+    if tripped_by:
+        return DeleteDecision(
+            False, settings.dry_run, "valve", group_keep, fraction, limit, records=records, tripped_by=tuple(tripped_by),
+        )
     if settings.dry_run:
         return DeleteDecision(False, True, "dry_run", group_keep, fraction, limit, records, record_groups, groups, roles)
     return DeleteDecision(True, False, "deleted", group_keep, fraction, limit, records, record_groups, groups, roles)
@@ -211,12 +220,15 @@ async def delete_what_full_sync_missed(
     seen_counts = {collection: len(ids) for collection, ids in seen.by_collection.items()}
     decision = decide(plan, kept, settings, scope_changed=scope_changed, seen_counts=seen_counts)
     level = logging.WARNING if decision.reason == "valve" else logging.INFO
+    # The group and role counts come from the plan: a tripped valve leaves the decision's own lists empty.
     logger.log(
         level,
         "full_sync_delete connector=%s would_delete records=%d record_groups=%d groups=%d roles=%d kept=%d "
         "live=%d fraction=%.2f limit=%.2f outcome=%s%s",
-        connector_id, len(decision.records), len(decision.record_groups), len(decision.groups), len(decision.roles),
+        connector_id, len(decision.records), len(plan.unlink.get(RECORD_GROUPS, [])),
+        len(plan.unlink.get(GROUPS, [])), len(plan.unlink.get(ROLES, [])),
         len(kept), plan.live_records, decision.fraction, decision.limit, decision.reason,
+        f" tripped_by={','.join(decision.tripped_by)}"
         "; raise dataRetention.fullSyncDelete.maxDeleteFraction or change the filter to allow it"
         if decision.reason == "valve" else "",
     )

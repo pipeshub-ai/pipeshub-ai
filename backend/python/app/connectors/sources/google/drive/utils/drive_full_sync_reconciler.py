@@ -9,6 +9,7 @@ listing actually finished: a partial run must not treat "not seen" as "deleted".
 
 from __future__ import annotations
 
+import logging
 import sys
 from collections import Counter
 from typing import TYPE_CHECKING
@@ -182,8 +183,10 @@ async def reconcile_unseen_records(
     would delete more than half of the connector's records.
     """
     if ledger.incremental or ledger.incomplete or ledger.item_failures or ledger.skipped_drives:
-        logger.warning(
-            "Skipping stale-record cleanup; the Drive sync did not finish a complete listing"
+        # A run that read changes from a saved token lists nothing in full by design; only a gap is a fault.
+        logger.log(
+            logging.WARNING if ledger.has_gaps else logging.INFO,
+            "Skipping stale-record cleanup; the Drive sync did not finish a complete listing",
         )
         return 0
     if ledger.full_listings == 0 or not ledger.seen:

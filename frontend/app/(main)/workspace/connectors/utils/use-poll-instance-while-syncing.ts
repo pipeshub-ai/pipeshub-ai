@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { isGoneError } from '@/lib/api/api-error';
 import { revalidateSwrKey } from '@/lib/api/swr-cache';
 import { ACTIVE_PERSONAL_CONNECTORS_KEY, ACTIVE_TEAM_CONNECTORS_KEY } from '../cache-keys';
 import { CONNECTOR_INSTANCE_STATUS } from '../constants';
@@ -20,7 +21,7 @@ function isSyncInProgressStatus(status?: string | null): boolean {
   );
 }
 
-/** Refetch one instance while its backend status is QUEUED / SYNCING / FULL_SYNCING: after 5 s, doubling up to every minute. */
+/** Refetch one instance while its backend status is QUEUED / SYNCING / FULL_SYNCING: after 5 s, doubling up to every minute. A refusal (403/404) ends it. */
 export function usePollInstanceWhileSyncing(
   connectorId: string | undefined,
   status?: string | null
@@ -44,7 +45,10 @@ export function usePollInstanceWhileSyncing(
     let delay = FIRST_POLL_MS;
     let timeoutId: number;
     const poll = () => {
-      void refreshConnectorInstanceDetails(connectorId).catch(() => {});
+      void refreshConnectorInstanceDetails(connectorId).catch((error: unknown) => {
+        // Gone or no longer the caller's to open: asking again only repeats the error toast. Other failures may pass.
+        if (isGoneError(error)) window.clearTimeout(timeoutId);
+      });
       delay = Math.min(delay * 2, MAX_POLL_MS);
       timeoutId = window.setTimeout(poll, delay);
     };

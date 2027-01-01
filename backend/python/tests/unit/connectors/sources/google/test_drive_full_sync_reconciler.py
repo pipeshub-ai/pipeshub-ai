@@ -1,13 +1,17 @@
 """Stale-record cleanup runs only after a complete full listing."""
 
 import logging
+from collections.abc import Callable
 from types import SimpleNamespace
+
+import pytest
 
 from app.connectors.sources.google.drive.utils.drive_full_sync_reconciler import (
     FullSyncLedger,
     delete_shared_drive_records,
     reconcile_unseen_records,
 )
+from tests.support.log_capture import logged_line
 
 LOGGER = logging.getLogger("drive-reconcile")
 
@@ -93,6 +97,41 @@ async def test_cleanup_is_skipped_when_the_listing_was_incomplete_or_incremental
 
     assert await reconcile_unseen_records(processor, "drive-1", incomplete, LOGGER) == 0
     assert await reconcile_unseen_records(processor, "drive-1", incremental, LOGGER) == 0
+    assert processor.deleted == []
+
+
+@pytest.mark.parametrize(
+    ("incremental", "gap", "level"),
+    [
+        (True, None, logging.INFO),
+        (True, FullSyncLedger.note_incomplete, logging.WARNING),
+        (True, FullSyncLedger.note_skipped_drive, logging.WARNING),
+        (True, lambda ledger: ledger.fail_item("file-1"), logging.WARNING),
+        (False, FullSyncLedger.note_incomplete, logging.WARNING),
+    ],
+    ids=["changes-only", "changes-incomplete", "changes-skipped-drive", "changes-failed-item", "full-incomplete"],
+)
+async def test_a_skipped_cleanup_warns_only_when_the_run_has_gaps(
+    caplog: pytest.LogCaptureFixture,
+    incremental: bool,
+    gap: Callable[[FullSyncLedger], None] | None,
+    level: int,
+) -> None:
+    processor = _Processor([_record("keep"), _record("gone")])
+    ledger = _ready({"keep"})
+    if incremental:
+        ledger.note_incremental()
+    if gap is not None:
+        gap(ledger)
+
+    with caplog.at_level(logging.INFO, logger=LOGGER.name):
+        assert await reconcile_unseen_records(processor, "drive-1", ledger, LOGGER) == 0
+
+    logged_line(
+        [r for r in caplog.records if r.name == LOGGER.name],
+        level,
+        "Skipping stale-record cleanup; the Drive sync did not finish a complete listing",
+    )
     assert processor.deleted == []
 
 
