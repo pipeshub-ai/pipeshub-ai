@@ -5531,7 +5531,7 @@ class IGraphDBProvider(ABC):
 
     async def get_artifact_details(self, user_id: str, org_id: str, artifact_ids: Sequence[str]) -> list[dict]:
         """``get_artifact_detail`` for each of ``artifact_ids``, in no order, one that it hides left out. A store reads them in
-        one statement, however many of them are there."""
+        one statement, however many of them are there. One row for each artifact: of two edges of the user, an OWNER's."""
         found = [await self.get_artifact_detail(user_id, org_id, artifact_id) for artifact_id in dict.fromkeys(artifact_ids)]
         return [row for row in found if row]
 

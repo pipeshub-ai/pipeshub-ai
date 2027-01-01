@@ -376,6 +376,7 @@ from app.services.graph_db.common.utils import (
     linked_people_args,
     merge_same_id_record_docs,
     new_incarnation_id,
+    one_row_each,
     people_param,
     person_query_ref,
     record_created_at_insert_only,
@@ -22666,7 +22667,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             f"{self._artifact_gallery_match()}\n              AND rec.id IN $artifact_ids\n{self._artifact_gallery_return()}",
             parameters={"user_id": user_id, "org_id": org_id, "artifact_ids": list(dict.fromkeys(artifact_ids))},
         )
-        return [row.get("result", row) for row in rows or []]
+        return one_row_each([row.get("result", row) for row in rows or []])
 
     async def get_kb_children(
         self,

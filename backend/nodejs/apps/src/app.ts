@@ -290,7 +290,10 @@ import { createToolsetsRouter } from './modules/toolsets/routes/toolsets_routes'
 import { SkillsContainer } from './modules/skills/container/skills.container';
 import { createSkillsRouter } from './modules/skills/routes/skills.routes';
 import { createPromptLibraryRouter } from './modules/prompt_library/routes/prompt.routes';
-import { whenDashboardsAreOn } from './modules/dashboards/feature';
+import {
+  noStoreForRefusedBodies,
+  whenDashboardsAreOn,
+} from './modules/dashboards/feature';
 import {
   createDashboardsRouter,
   DASHBOARDS_API_PREFIX,
@@ -1110,6 +1113,7 @@ export class Application {
     this.app.use([...PERSON_TEXT_ROUTES], personTextJsonBody());
     this.app.use(express.json({ limit: '10mb' }));
     this.app.use(express.urlencoded({ extended: true }));
+    this.app.use(DASHBOARDS_API_PREFIX, noStoreForRefusedBodies());
     this.app.use(xssSanitizationMiddleware);
 
     // Before the rate limiter (which skips /internal/ paths) and every router.

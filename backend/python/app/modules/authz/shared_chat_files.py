@@ -102,8 +102,9 @@ async def _held_through_a_chat(
     graph: IGraphDBProvider, user_key: str, record_ids: list[str], transaction: str | None, timeout: float | None,
     *, in_one: bool = False,
 ) -> dict[str, str | None]:
-    """Of ``record_ids``, those the user's own grant on is a chat's, each with its owner's key. ``in_one``: read by one
-    statement and not by one for each."""
+    """Of ``record_ids``, those that only a chat gave the user, each with its owner's key: none of the user's edges onto
+    it is an owner's or a direct share. All of them count, as no store promises which of two comes first. ``in_one``: read
+    by one statement and not by one for each."""
     from app.services.artifact_registry.access import is_direct_share
 
     def edges_of(record_id: str) -> Awaitable[list[dict[str, Any]]]:
@@ -119,11 +120,10 @@ async def _held_through_a_chat(
         found = await gather_with_concurrency(1 if transaction else GRAPH_FANOUT_CONCURRENCY, *map(edges_of, record_ids))
     owners: dict[str, str | None] = {}
     for record_id, edges in zip(record_ids, found, strict=True):
-        # Of two edges of one person the first counts, as for the row that opens the file.
-        by_user = {key: edge for edge in reversed(edges) if (key := _user_key_of(edge))}
-        own = by_user.get(user_key)
-        if own and own.get("role") == "READER" and not is_direct_share(own):
-            owners[record_id] = next((key for key, edge in by_user.items() if edge.get("role") == "OWNER"), None)
+        of_users = [(key, edge) for edge in edges if (key := _user_key_of(edge))]
+        own = [edge for key, edge in of_users if key == user_key]
+        if own and all(edge.get("role") == "READER" and not is_direct_share(edge) for edge in own):
+            owners[record_id] = next((key for key, edge in of_users if edge.get("role") == "OWNER"), None)
     return owners
 
 
@@ -166,14 +166,16 @@ async def _closed(
         }
         for record_id, owner_id in owner_ids.items()
     ]
-    if ask_about_all:  # as the reader's own; what Node says of them is not used
+    if ask_about_all:  # as the reader's own: what Node says of them must not be used
         files += [{"recordId": rid, "ownerId": people.get(user_key, user_key)} for rid in record_ids if rid not in owner_ids]
     if user_key not in people or not files:
         return ClosedChatFiles(set(owners), set())
     roles = await _read(graph.get_user_team_roles(user_key, org_id, transaction=transaction), transaction, timeout)
     teams = [str(row["teamId"]) for row in roles]
     readable, undecided = await _open_now(graph, org_id, people[user_key], teams, files, timeout)
-    return ClosedChatFiles(set(owners) - readable, (undecided & owners.keys()) - readable)
+    # Node answers for the owner it was told. A file whose owner nothing names was asked about under the reader's name, if at all.
+    readable &= owner_ids.keys()
+    return ClosedChatFiles(set(owners) - readable, (undecided & owner_ids.keys()) - readable)
 
 
 async def _open_now(

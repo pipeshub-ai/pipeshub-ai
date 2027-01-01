@@ -179,6 +179,15 @@ class TestArangoGetArtifactDetailQueryShape:
         assert provider.execute_query.await_args.kwargs["bind_vars"]["record_refs"] == ["records/art-1", "records/art-2"]
 
     @pytest.mark.asyncio
+    async def test_of_two_edges_onto_one_the_owners_row_is_given_in_either_order(self, provider) -> None:
+        mine, given = ({"id": "art-1", "permission": {"role": role}} for role in ("OWNER", "READER"))
+        other = {"id": "art-2", "permission": {"role": "READER"}}
+        for rows in ([mine, other, given], [given, other, mine]):
+            provider.execute_query = AsyncMock(return_value=rows)
+            assert sorted(await provider.get_artifact_details("user-key", "org-1", ["art-1", "art-2"]), key=lambda r: r["id"]) == [mine, other]
+            assert await provider.get_artifact_detail("user-key", "org-1", "art-1") == mine
+
+    @pytest.mark.asyncio
     async def test_reads_the_grants_on_many_records_in_one_statement(self, provider) -> None:
         edge = {"_from": "users/u", "_to": "records/a", "role": "READER"}
         provider.http_client = MagicMock(execute_aql=AsyncMock(return_value=[edge, {**edge, "_from": "users/o", "role": "OWNER"}]))

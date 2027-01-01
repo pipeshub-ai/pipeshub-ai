@@ -14,6 +14,7 @@ import { ValidationMiddleware } from '../../../libs/middlewares/validation.middl
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { createDashboardsController } from '../controller/dashboards.controller';
 import { requirePerson } from '../middlewares/require-person.middleware';
+import { quietValidation } from '../refusals';
 import { TileService } from '../services/tile-service';
 import {
   createDashboardSchema,
@@ -118,6 +119,8 @@ export function createDashboardsRouter(container: Container): Router {
     requirePerson,
     dashboards.remove,
   );
+
+  router.use(quietValidation);
 
   return router;
 }

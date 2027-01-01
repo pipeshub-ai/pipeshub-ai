@@ -9,7 +9,6 @@ ARANGO_IT_PASSWORD; without them each case skips.
 from __future__ import annotations
 
 import contextlib
-import itertools
 import logging
 import re
 import uuid
@@ -19,8 +18,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
-from app.services.artifact_registry.access import ArtifactNotFoundError, reader_edge
-from app.services.artifact_registry.gallery import ArtifactGalleryService
 from tests.integration.graph_db import artifact_source_access_support as cases
 from tests.integration.graph_db.authenticator_link_support import failing
 from tests.integration.real_graph import (
@@ -28,7 +25,6 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
-from tests.support.shared_chats import SharedChats
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -141,26 +137,10 @@ async def _one_more_edge(w: cases.SourceWorld, edge: dict[str, object]) -> None:
         )
 
 
-async def test_a_file_held_by_two_edges_is_the_same_among_many_as_alone(
+async def test_a_file_is_a_chats_only_where_no_other_edge_gives_it(
     world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    w, held, unlike = world, {}, {}
-    SharedChats(monkeypatch)
-    for first, then in itertools.permutations(("chat", "direct", "owner"), 2):
-        artifact_id = held[first, then] = await w.make(["src"])
-        for how in (first, then):
-            edge = reader_edge(w.key("reader"), artifact_id, direct=how == "direct", chat=how == "chat", now=1)
-            await _one_more_edge(w, {**edge, "role": "OWNER"} if how == "owner" else edge)
-    gallery = ArtifactGalleryService(w.graph)
-    many = {detail.artifact_id: detail for detail in await gallery.open_among(w.reader, list(held.values()))}
-    for edges, artifact_id in held.items():
-        try:
-            alone = await gallery.get(w.reader, artifact_id)
-        except ArtifactNotFoundError:
-            alone = None
-        if many.get(artifact_id) != alone:
-            unlike[edges] = many.get(artifact_id), alone
-    assert not unlike
+    await cases.a_file_is_a_chats_only_where_no_other_edge_gives_it(world, partial(_one_more_edge, world), monkeypatch)
 
 
 @pytest.fixture
