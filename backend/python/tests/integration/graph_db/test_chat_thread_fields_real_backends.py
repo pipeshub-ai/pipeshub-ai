@@ -6,22 +6,31 @@ unreachable fails the test).
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.modules.retrieval.entity_permissions import AdmittedIds
 from app.modules.retrieval.record_query.pushdown import Pushdown
-from tests.integration.graph_db.test_chat_channel_fields_real_backends import (  # noqa: F401
+from tests.integration.graph_db.test_chat_channel_fields_real_backends import (
     _message,
-    store,
+    chat_store,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 
-async def test_a_chat_row_carries_whether_it_is_part_of_a_thread(store: tuple[Any, str, str, dict]) -> None:  # noqa: F811
+@pytest.fixture(params=["neo4j", "arango", "postgres"])
+async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str, str, dict]]:
+    async with chat_store(request.param, monkeypatch) as made:
+        yield made
+
+
+async def test_a_chat_row_carries_whether_it_is_part_of_a_thread(store: tuple[Any, str, str, dict]) -> None:
     graph, org, run, made = store
     reply, top, old = (_message(org, run, name, None) for name in ("reply", "top", "old"))
     reply.in_thread, top.in_thread = True, False
@@ -36,7 +45,7 @@ async def test_a_chat_row_carries_whether_it_is_part_of_a_thread(store: tuple[An
     assert (rows[old.id].get("message") or {}).get("inThread") is None
 
 
-async def test_a_chat_row_carries_its_flags_and_a_save_that_did_not_decide_them_keeps_them(store: tuple[Any, str, str, dict]) -> None:  # noqa: F811
+async def test_a_chat_row_carries_its_flags_and_a_save_that_did_not_decide_them_keeps_them(store: tuple[Any, str, str, dict]) -> None:
     from app.config.constants.arangodb import (
         Connectors,
         OriginTypes,
@@ -66,7 +75,7 @@ async def test_a_chat_row_carries_its_flags_and_a_save_that_did_not_decide_them_
     assert rows[older.id].get("attachedFile") is True
 
 
-async def test_only_a_chat_row_reads_its_attached_file(store: tuple[Any, str, str, dict]) -> None:  # noqa: F811
+async def test_only_a_chat_row_reads_its_attached_file(store: tuple[Any, str, str, dict]) -> None:
     from app.config.constants.arangodb import (
         Connectors,
         OriginTypes,
