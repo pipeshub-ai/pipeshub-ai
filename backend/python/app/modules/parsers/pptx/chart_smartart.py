@@ -31,15 +31,6 @@ from pptx.chart.plot import PlotTypeInspector
 from pptx.oxml.ns import qn
 from pptx.shapes.group import GroupShape
 
-from app.modules.parsers.chart_table_text import (  # noqa: F401 - the block size and header names are read from here too
-    CHART_BLOCK_CHARS,
-    MAX_CHART_CELLS,
-    MAX_CHART_LABEL_CHARS,
-    MAX_CHART_ROWS,
-    _header_names,
-    chart_table_blocks,
-)
-from app.modules.parsers.chart_table_text import cut as _cut
 from app.modules.parsers.pptx.number_format import format_number
 
 if TYPE_CHECKING:
@@ -47,6 +38,18 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+MAX_CHART_ROWS = 2_000
+# Rows past MAX_CHART_CELLS // columns are not built (one counts-only line says so); series are never dropped.
+MAX_CHART_CELLS = 200_000
+# shortcut: a character budget, not tokens. Number-heavy table text runs about 1.5 characters per cl100k token, so a
+# block stays near 400 tokens: inside a 512-token embedding window with room for a context line. A deployment with a
+# smaller window cuts a block into windows again; count tokens here if one ever does.
+CHART_BLOCK_CHARS = 600
+# A title, axis title or series name past this is cut, so the header every block repeats stays well inside a block.
+MAX_CHART_LABEL_CHARS = 80
+# A wide chart's series are split into column groups, each in its own blocks with the category column, so a header
+# cell keeps at least this much of its series name and every block fits.
+MIN_HEADER_CELL_CHARS = 24
 MAX_DIAGRAM_NODES = 2_000
 MAX_DIAGRAM_CHARS = 20_000
 MAX_DIAGRAM_NODE_CHARS = 1_000
@@ -155,11 +158,14 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
 
 # -- charts ------------------------------------------------------------------------------------------------------------
 
-def chart_text(chart: Any, slide_number: int) -> list[str]:  # noqa: ANN401 - a python-pptx chart
+def chart_text(chart: Any, slide_number: int | None) -> list[str]:  # noqa: ANN401 - a python-pptx chart
     """The chart as text blocks. Each starts with the chart's title and type, its axis titles and the table's header
     row, then holds as many rows as fit ``CHART_BLOCK_CHARS``, so every block reads alone (as a table row carries its
     column names) and none is cut into embedding windows that lose the header. A chart with more series than one
     block's header holds is split into column groups: each group's blocks carry the category column and its series.
+
+    Plots drawn against other categories than the first plot's (a visible secondary category axis) get a table of their
+    own, so no value is read beside another plot's label. ``slide_number`` is for the log; a Word file's chart has none.
 
     Read from the chart XML, not python-pptx's plot classes: python-pptx has no class for 3-D, bar-of-pie, stock or
     surface plots, and its readers walk every declared point. At most ``MAX_CHART_ROWS`` rows are built."""
@@ -174,7 +180,8 @@ def chart_text(chart: Any, slide_number: int) -> list[str]:  # noqa: ANN401 - a 
     xy_plots = [x for x, _ in plots if etree.QName(x).localname in _XY_PLOTS]
     blocks: list[str] = []
     remaining, declared = MAX_CHART_ROWS, 0
-    for kind_plots, table in ((category_plots, _category_table), (xy_plots, _xy_table)):
+    category_groups = [(group, _category_table) for group in _by_categories(chart, category_plots)]
+    for kind_plots, table in (*category_groups, (xy_plots, _xy_table)):
         if not kind_plots:
             continue
         axis_line, header, rows, total = table(chart, kind_plots, date1904=date1904, limit=remaining)
@@ -186,7 +193,7 @@ def chart_text(chart: Any, slide_number: int) -> list[str]:  # noqa: ANN401 - a 
             )
         declared += total
         remaining -= len(rows)
-        blocks.extend(chart_table_blocks([first, axis_line], header, rows, grouped=table is _category_table))
+        blocks.extend(_blocks([first, axis_line], header, rows, grouped=table is _category_table))
     if declared > MAX_CHART_ROWS:
         logger.warning(
             "pptx.chart_text_capped",
@@ -269,6 +276,20 @@ def _category_table(
     return _axis_line(("Category", "Value"), titles), header, rows, total
 
 
+def _by_categories(chart: Any, plots: list[Any]) -> list[list[Any]]:  # noqa: ANN401
+    """The plots that share one category column. A plot without categories of its own, or whose category axis is hidden,
+    is read against the first plot's, as it is drawn."""
+    groups: dict[tuple[tuple[str | None, str | None], ...], list[Any]] = {}
+    for x_chart in plots:
+        labels = tuple((v.getparent().get("idx"), v.text) for v in _xp(x_chart, "./c:ser[1]/c:cat//c:v"))
+        axes = _axes(chart, x_chart, "c:catAx c:dateAx")
+        hidden = bool(axes) and bool(_xp(axes[0], "./c:delete[not(@val) or @val = '1' or @val = 'true']"))
+        if groups and (hidden or not labels):
+            labels = next(iter(groups))
+        groups.setdefault(labels, []).append(x_chart)
+    return list(groups.values())
+
+
 def _categories(axis: Any, x_chart: Any, *, date1904: bool, limit: int) -> tuple[list[str], int]:  # noqa: ANN401
     """The first series' cached category labels (at most *limit*) and how many it declares. Multi-level categories
     read every level, the parent first, so a leaf keeps the group it belongs to."""
@@ -336,6 +357,10 @@ def _series_name(ser: Any, index: int) -> str:  # noqa: ANN401
     return _cut(name, MAX_CHART_LABEL_CHARS) or f"Series {index + 1}"
 
 
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 1] + "\u2026"
+
+
 def _values(
     ser: Any, tag: str, x_chart: Any, axis_format: str | None, *, date1904: bool, limit: int,  # noqa: ANN401
 ) -> tuple[dict[int, str], int]:
@@ -391,6 +416,141 @@ def _xy_table(
     titles = (_axis_title(x_axis), _axis_title(y_axis))
     header = ["Series", titles[0] or "X", titles[1] or "Y", *(["Size"] if sized else [])]
     return _axis_line(("X", "Y"), titles), header, rows, total
+
+
+def _markdown_line(cells: list[str]) -> str:
+    return "| " + " | ".join(map(_escaped, cells)) + " |"
+
+
+def _escaped(cell: object) -> str:
+    return str(cell).replace("|", "\\|").replace("\n", " ")
+
+
+def _header_names(header: list[str], groups: list[list[int]], limits: list[int]) -> list[list[str]]:
+    """Each group's header cells (escaped), cut to that group's limit from the middle, so names that share a start keep
+    the tail that tells them apart ("Net revenue Nort…ment 2017"). Cut names that match another column's anywhere in
+    the chart get their column number ("…#3") instead, never one another column already shows."""
+    shown = [[_middle_fit(header[c], limit) for c in [0, *group]] for group, limit in zip(groups, limits, strict=True)]
+    columns_by_name: dict[str, set[int]] = defaultdict(set)
+    for group, names in zip(groups, shown, strict=True):
+        for c, name in zip([0, *group], names, strict=True):
+            columns_by_name[name].add(c)
+
+    def clashes(c: int, name: str) -> bool:
+        return len(columns_by_name[name]) > 1 and name != _escaped(header[c])
+
+    taken = {name for group, names in zip(groups, shown, strict=True)
+             for c, name in zip([0, *group], names, strict=True) if not clashes(c, name)}
+    numbered: dict[tuple[int, int], str] = {}
+    out = []
+    for group, names, limit in zip(groups, shown, limits, strict=True):
+        cells = []
+        for c, name in zip([0, *group], names, strict=True):
+            if not clashes(c, name) or limit <= len(f"#{c + 1}") + 1:
+                cells.append(name)
+                continue
+            if (c, limit) not in numbered:
+                tag, k = f"#{c + 1}", 0
+                while (candidate := _fit(header[c], limit - len(tag)) + tag) in taken:
+                    k += 1
+                    tag = f"#{c + 1}.{k}"
+                taken.add(candidate)
+                numbered[(c, limit)] = candidate
+            cells.append(numbered[(c, limit)])
+        out.append(cells)
+    return out
+
+
+def _escaped_len(text: str) -> int:
+    return len(text) + text.count("|")
+
+
+def _head(text: str, room: int) -> str:
+    """The longest start of *text* whose escaped form fits *room*: an escape pair is never split."""
+    used = 0
+    for end, char in enumerate(text):
+        used += 2 if char == "|" else 1
+        if used > room:
+            return text[:end]
+    return text
+
+
+def _fit(text: str, limit: int) -> str:
+    """*text* escaped, cut at the end to *limit* characters."""
+    if _escaped_len(text) <= limit:
+        return _escaped(text)
+    return _escaped(_head(text, limit - 1)) + "\u2026"
+
+
+def _middle_fit(text: str, limit: int) -> str:
+    """*text* escaped, cut from the middle to *limit* characters."""
+    if _escaped_len(text) <= limit or limit < 8:
+        return _fit(text, limit)
+    tail = _head(text[::-1], (limit - 1) // 3)[::-1]
+    return _escaped(_head(text, limit - 1 - _escaped_len(tail))) + "\u2026" + _escaped(tail)
+
+
+def _fitted_line(row: list[str], room: int) -> str:
+    """A table row in at most *room* characters where it can: the longest cells are cut first, short ones stay."""
+    line = _markdown_line(row)
+    if len(line) <= room:
+        return line
+    budget = room - 4 - 3 * (len(row) - 1)
+    lengths = sorted(_escaped_len(str(cell)) for cell in row)
+    cap = max(budget, 1)
+    for i, length in enumerate(lengths):
+        share = budget // (len(lengths) - i)
+        if length > share:
+            cap = max(share, 1)
+            break
+        budget -= length
+    return "| " + " | ".join(_fit(str(cell), cap) for cell in row) + " |"
+
+
+def _blocks(lead: list[str], header: list[str], rows: list[list[str]], *, grouped: bool) -> list[str]:
+    """The table cut into blocks of at most ``CHART_BLOCK_CHARS``, each led by the chart's lines and a header row.
+    The header takes at most half of what the chart's lines leave, so rows fit beside it. With *grouped*, the columns
+    after the first are split, in order, into groups that fit; a group's blocks hold the first column and its own."""
+    lead_text = "\n".join(line for line in lead if line)
+    share = (CHART_BLOCK_CHARS - len(lead_text)) // 2
+    groups: list[list[int]] = [[]]
+    width = 4 + _header_width(header[0])
+    for column in range(1, len(header)):
+        if grouped and groups[-1] and width + _header_width(header[column]) > share:
+            groups.append([])
+            width = 4 + _header_width(header[0])
+        groups[-1].append(column)
+        width += _header_width(header[column])
+    limits = [max((share - 9 * (len(group) + 1) - 4) // (len(group) + 1), 1) for group in groups]
+    names = _header_names(header, groups, limits)
+    blocks: list[str] = []
+    for group, cells in zip(groups, names, strict=True):
+        columns = [0, *group]
+        blocks.extend(_packed(lead_text, cells, [[row[c] for c in columns] for row in rows]))
+    return blocks
+
+
+def _header_width(cell: str) -> int:
+    # A header cell and its separator take 9 characters besides the name; a long name is cut, keeping at least this.
+    return min(len(cell), MIN_HEADER_CELL_CHARS) + 9
+
+
+def _packed(lead_text: str, cells: list[str], rows: list[list[str]]) -> list[str]:
+    """*rows* packed into blocks under the chart's lines and the header *cells* (already escaped and cut). A row too
+    long for a block on its own has its longest cells cut, so no block passes ``CHART_BLOCK_CHARS`` and gets split
+    into windows that lose the header."""
+    head = "\n".join([lead_text, "| " + " | ".join(cells) + " |", _markdown_line(["---"] * len(cells))])
+    room = CHART_BLOCK_CHARS - len(head) - 1
+    blocks, current, size = [], [], len(head)
+    for row in rows:
+        line = _fitted_line(row, room)
+        if current and size + 1 + len(line) > CHART_BLOCK_CHARS:
+            blocks.append("\n".join([head, *current]))
+            current, size = [], len(head)
+        current.append(line)
+        size += 1 + len(line)
+    blocks.append("\n".join([head, *current]))
+    return blocks
 
 
 # -- SmartArt ----------------------------------------------------------------------------------------------------------

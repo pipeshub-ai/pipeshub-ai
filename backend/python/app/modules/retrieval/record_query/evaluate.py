@@ -28,6 +28,7 @@ from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_EDGES_ROW_KEY,
     comment_record_types,
 )
+from app.connectors.core.base.data_processor.partial_marks import AUTHORS_PARTIAL_FIELD
 from app.connectors.core.base.data_processor.record_people import PARTIAL_ROLE_WRITERS
 from app.connectors.core.base.data_processor.stated_assignees import states_assignees
 from app.models.content_state import ContentState
@@ -235,9 +236,10 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
     spec = INTERNAL_FIELDS.get(name) or FIELDS.get(name)
     if spec is None:
         raise KeyError(name)
-    if spec.store in (Store.RECORD, Store.CHANNEL) and not _of_types(spec, row):
-        # The record node holds the property for other types too (a mail's mimeType), and a Slack attachment's root
-        # group is its channel, so its row carries the channel part: the field does not apply to either.
+    if spec.store in (Store.RECORD, Store.CHANNEL, Store.MESSAGE) and not _of_types(spec, row):
+        # The record node holds the property for other types too (a mail's mimeType), a Slack attachment's root
+        # group is its channel, so its row carries the channel part, and a mail with an attached file would take
+        # has_file's fallback below: the field applies to none of them.
         return None
     if name == SIZE_BYTES:
         return _file_size(row, spec)
@@ -245,6 +247,11 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
         # OneDrive stores an extension for a folder whose name has a dot (``Plans.pdf``); a folder has none.
         return None
     value = _pull_request_value(row, spec) if _reads_pull_request(row, spec) else stored_value(row, spec)
+    if spec.flag:
+        if value is None and name == "has_file" and row.get(ATTACHED_FILE_ROW_KEY) is True:
+            # Saved before the flag existed, with a file stored as its attachment. No such file says nothing.
+            return "TRUE"
+        return {True: "TRUE", False: "FALSE"}.get(value) if isinstance(value, bool) else None
     if name in _LOWER_CASED and isinstance(value, str):
         # One form per value, so a group never splits pdf, PDF and .pdf.
         value = value.strip().lower()
@@ -336,6 +343,10 @@ def _file_size(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - a number a
     if not value:
         value = (row.get(ROW_SECTIONS[Store.FILE]) or {}).get(spec.row_name)
     return value or None
+
+
+# Whether the record has a file record stored as its attachment, read with the row.
+ATTACHED_FILE_ROW_KEY = "attachedFile"
 
 
 def _iso(epoch_ms: int) -> str:
@@ -615,6 +626,7 @@ ROLES_HELD = "rolesHeld"
 
 
 COMMENTED_BY = EntityRelations.COMMENTED_BY.value
+AUTHORED_BY = EntityRelations.AUTHORED_BY.value
 # The unknown reason of a record whose commenters were not all read: the role's own name, as for any role not written.
 COMMENTER = "commenter"
 
@@ -977,8 +989,8 @@ def other_group(query: RecordQuery, rows: list[Row], shown: list[Group]) -> Grou
 
 def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
     """Whether ``row`` may belong to a group nothing says yet: its value is not known, as a condition on it would be
-    unknown (nobody in a role too, unless that is known; a chat record's authors, whose edges may not be every writer,
-    always), its assignee is named and not linked, classification, which links
+    unknown (nobody in a role too, unless that is known; a chat record's authors unless its ``authorsPartial`` is false),
+    its assignee is named and not linked, classification, which links
     records to organisations, has not succeeded, or the request may not see people and companies. A parent the user
     cannot open is not said here: it reads as none."""
     by = query.group_by
@@ -990,10 +1002,18 @@ def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
         edges = _role_edges(by.person_role)
         if edges == {COMMENTED_BY}:
             return "people" not in row or not _commenters_all_linked(row)
-        # A chat record's writers are linked only where each resolves to a person, and nothing stored counts them: one
-        # author's edge does not say the record is in no other author's group, though it does say someone wrote it.
-        return ("people" not in row or writers_may_lack_edges(edges, row.get("recordType"), row.get("connectorName")) or _assignee_not_linked(row, edges)
-                or _role_held(row, edges, "person", missing=False).value is None)
+        if "people" not in row or _assignee_not_linked(row, edges):
+            return True
+        if writers_may_lack_edges(edges, row.get("recordType"), row.get("connectorName")):
+            # A chat record's writers are linked only where each resolves to a person: its own mark says whether one of
+            # this org's was left without an edge (absent, stored before the mark, reads as true). The row is already
+            # the asker's, so no probe. A false mark puts the record in exactly its authors' groups, none for an app's;
+            # by person in no role, another role's edges still decide as on any record.
+            if row.get(AUTHORS_PARTIAL_FIELD) is not False:
+                return True
+            if edges == {AUTHORED_BY}:
+                return False
+        return _role_held(row, edges, "person", missing=False).value is None
     name = by.field or by.month
     if name is None:
         return False

@@ -14,6 +14,7 @@ import type {
   SyncStrategy,
 } from '../types';
 import { CONNECTOR_SECRET_MASK, CONNECTOR_SERVICE_ACCOUNT_JSON_FIELD_NAME } from '../constants';
+import { isPerUserAccess } from './user-access-mode';
 
 /** The merged structure used to initialize form state. */
 export interface MergedConfig {
@@ -185,6 +186,12 @@ export function mergeConfigWithSchema(
           }
           return result;
         })();
+
+  // A saved connector with no access choice runs in workspace mode, so its form shows that and saves it,
+  // not the default the schema holds for new connectors.
+  if (configResponse && schemaResponse.sync?.customFields?.some((f) => f.name === 'accessMode')) {
+    syncCustomValues.accessMode = isPerUserAccess(configResponse) ? 'per_user' : 'workspace';
+  }
 
   // Sync filter values: prefer nested values, fall back to schema-guided flat extraction
   const rawSyncFilterValues = configResponse?.config?.filters?.sync?.values;

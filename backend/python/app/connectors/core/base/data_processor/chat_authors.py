@@ -24,7 +24,15 @@ CHAT_AUTHORS_CURSOR_FIELD = "chatAuthorsCursor"
 CHAT_AUTHORS_CLAIM_FIELD = "chatAuthorsClaim"
 CHAT_AUTHORS_CLAIM_UNTIL_FIELD = "chatAuthorsClaimUntil"
 CHAT_AUTHORS_VERSION_FIELD = "chatAuthorsVersion"
-CHAT_AUTHORS_VERSION = 1
+# What the store's pass writes once it has copied every older record's authors.
+CHAT_AUTHORS_COPIED_VERSION = 1
+# What the record query asks for: copied, and every chat record of the connector carries ``authorsPartial``
+# (``chat_author_backfill``). A record no write has marked since cannot be settled without re-reading the source, so a
+# connector that still holds one keeps the copied stamp, and its author answers their line.
+CHAT_AUTHORS_VERSION = 2
+# Every stamp the copy pass has reached: a claim on a connector stamped with one pages nothing, so a process that read the
+# stamp before another settled it never pages the connector again or writes the copied stamp over the settled one.
+CHAT_AUTHORS_COPIED_VERSIONS = (CHAT_AUTHORS_COPIED_VERSION, CHAT_AUTHORS_VERSION)
 
 # A stopped process's hold runs out after this, so another process takes the backfill over at the cursor.
 CHAT_AUTHORS_CLAIM_TTL_MS = 120_000
@@ -41,6 +49,8 @@ __all__ = [
     "CHAT_AUTHORS_CLAIM_FIELD",
     "CHAT_AUTHORS_CLAIM_TTL_MS",
     "CHAT_AUTHORS_CLAIM_UNTIL_FIELD",
+    "CHAT_AUTHORS_COPIED_VERSION",
+    "CHAT_AUTHORS_COPIED_VERSIONS",
     "CHAT_AUTHORS_CURSOR_FIELD",
     "CHAT_AUTHORS_PAGE_SIZE",
     "CHAT_AUTHORS_VERSION",

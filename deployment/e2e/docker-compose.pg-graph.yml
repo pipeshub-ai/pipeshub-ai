@@ -1,0 +1,27 @@
+# DEV-ONLY overlay for deployment/e2e/run.sh with E2E_STACK=ST-PG, after docker-compose.pg.yml: the graph on the same
+# PostgreSQL (DATA_STORE=postgres), as docker-compose.postgres-graph.yml installs it. MongoDB, Neo4j and ArangoDB are taken out
+# of the project, so nothing can start one or lean on it unseen. Redis stays the broker, the key-value store and the cache, and
+# Qdrant the vector store. Variables come from the env file run.sh writes.
+services:
+  mongodb: !reset null
+  neo4j: !reset null
+  arango: !reset null
+  mongodb-users: !reset null
+  neo4j-users: !reset null
+  arango-users: !reset null
+
+  pipeshub-ai:
+    environment:
+      - DATA_STORE=postgres
+      # A script run beside the services (the seeds) signs in as the connectors service; each service as itself
+      # (app_from_source.sh).
+      - PG_RUNTIME_SERVICE=connectors
+      - PG_CORE_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD:?}@pgbouncer:6432/${PG_DATABASE}?sslmode=disable
+      - PG_CORE_CONNECTORS_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD}@pgbouncer:6432/${PG_DATABASE}?sslmode=disable
+      - PG_CORE_KH_READ_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD}@pgbouncer:6432/${PG_DATABASE}_kh?sslmode=disable
+      - PG_CORE_QUERY_URL=postgresql://pipeshub_query_login:${PG_QUERY_PASSWORD:?}@pgbouncer:6432/${PG_DATABASE}?sslmode=disable
+      - PG_CORE_INDEXING_URL=postgresql://pipeshub_indexing_login:${PG_INDEXING_PASSWORD:?}@pgbouncer:6432/${PG_DATABASE}?sslmode=disable
+      - PG_CORE_KV_URL=postgresql://pipeshub_kv_login:${PG_KV_PASSWORD:?}@pgbouncer:6432/${PG_DATABASE}?sslmode=disable
+      - PG_RESERVED_DATABASE=${PG_DATABASE}_signin
+      # The lane's PgBouncer keeps prepared statements (max_prepared_statements in pgbouncer.sh), as the install's does.
+      - PG_POOLER_PREPARED=1

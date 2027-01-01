@@ -1,3 +1,8 @@
+import {
+  DASHBOARD_PROPOSAL_PART,
+  proposalIn,
+} from '../../agent-harness/domain/dashboard-proposals';
+import { AGUI_CUSTOM } from '../../agent-harness/projection/frames';
 import { LABEL_ROW_FIELDS } from '../services/conversation/privacy/label.types';
 import {
   flushAnswerDelta,
@@ -84,6 +89,8 @@ export const RELAYED_CUSTOM_EVENTS: ReadonlySet<string> = new Set([
   'tool_unavailable',
   'tools_unavailable',
   'artifact',
+  // A dashboard the run suggests to the asker, whose connection alone this relay writes to.
+  AGUI_CUSTOM.DASHBOARD_PROPOSED,
   // Asked for by an evaluation client, for its own run.
   'retrieval_context',
   'run_usage',
@@ -126,6 +133,9 @@ function withoutNestedLabels(value: unknown, depth: number): unknown {
   if (Array.isArray(value)) {
     return value.map((item) => withoutNestedLabels(item, depth + 1));
   }
+  // A dashboard may name a query as a label field is named: it goes whole, by its own fields.
+  if ((value as Frame).type === DASHBOARD_PROPOSAL_PART)
+    return { type: DASHBOARD_PROPOSAL_PART, ...proposalIn(value) };
   const out: Frame = {};
   for (const [key, item] of Object.entries(value as Frame)) {
     if (
@@ -261,6 +271,10 @@ export class StreamRelay {
       this.deltas.delete(
         this.keyOf('TEXT_MESSAGE_CONTENT', { ...frame, messageId }),
       );
+    }
+    if (name === AGUI_CUSTOM.DASHBOARD_PROPOSED) {
+      const value = proposalIn(frame.value);
+      return value === undefined ? '' : frameOf('CUSTOM', { ...frame, value });
     }
     if ('value' in frame) frame.value = withoutNestedLabels(frame.value, 0);
     return frameOf('CUSTOM', frame);

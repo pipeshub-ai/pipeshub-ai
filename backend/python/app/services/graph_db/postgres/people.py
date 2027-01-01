@@ -401,19 +401,19 @@ class PeopleMixin(IdentityMixin):
             ORDER BY id FOR NO KEY UPDATE""", current_org_id(), record_ids)
 
     async def replace_record_entity_relations(self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
-                                              transaction: str | None = None, *, keep_edge_types: Collection[str] = ()) -> None:
+                                              transaction: str | None = None, *, keep_edge_types: Collection[str] = ()) -> frozenset[str]:
         """Replaces the record's ``entityRelations`` edges of this ``origin`` (an edge without one is INFERRED) to nodes of ``to_collections`` with ``edges``;
         no edges clears them, except those of ``keep_edge_types``. The record is locked, then one statement: the new edges are written and only the record's other edges of that origin go, so a failed write leaves the old
         links, in or out of a transaction, and an edge of another origin stays. Every row is scoped to the ambient org."""
-        await self._replace_entity_relations({record_id: edges}, to_collections, origin, transaction, keep_edge_types)
+        return (await self._replace_entity_relations({record_id: edges}, to_collections, origin, transaction, keep_edge_types)).get(record_id, frozenset())
 
     async def replace_records_entity_relations(self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
-                                               transaction: str | None = None, *, keep_edge_types: Collection[str] = ()) -> None:
+                                               transaction: str | None = None, *, keep_edge_types: Collection[str] = ()) -> dict[str, frozenset[str]]:
         """``replace_record_entity_relations`` for every record of ``edges_by_record`` in one statement, after a lock on them."""
-        await self._replace_entity_relations(edges_by_record, to_collections, origin, transaction, keep_edge_types)
+        return await self._replace_entity_relations(edges_by_record, to_collections, origin, transaction, keep_edge_types)
 
     async def _replace_entity_relations(self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
-                                        transaction: str | None, keep_edge_types: Collection[str]) -> None:
+                                        transaction: str | None, keep_edge_types: Collection[str]) -> dict[str, frozenset[str]]:
         if not edges_by_record or not all(edges_by_record) or not to_collections or not origin:
             raise ValueError("replacing a record's entity relations needs a record, collections and an origin")
         rows = {}       # one row per edge across the records: an ON CONFLICT statement may not touch a row twice
@@ -421,8 +421,9 @@ class PeopleMixin(IdentityMixin):
             for r in self._entity_relation_rows(edges) if edges else []:
                 rows[(r["fc"], r["fi"], r["tc"], r["ti"], r["k"])] = r
 
-        async def go(tx: Tx) -> None:
+        async def go(tx: Tx) -> dict[str, frozenset[str]]:
             await self._lock_named_records(tx, list(edges_by_record))
+            missing: dict[str, set[str]] = {}
             if people := {r["ti"] for r in rows.values() if r["tc"] == CollectionNames.PEOPLE.value}:
                 # Held until the commit, so the delete of a connector waits and then sees the links (``_remove_lone_people``); two writers do not wait for each other.
                 held = await tx.fetch("""/* pipeshub:graph.hold_linked_people */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[])
@@ -431,6 +432,9 @@ class PeopleMixin(IdentityMixin):
                     if look_up_again({(r["fi"], r["ti"]) for r in rows.values() if r["ti"] in gone}):
                         raise SerializationConflict("a person to link was removed meanwhile")
                     self.logger.warning("%d people to link are missing; their records are saved without them", len(gone))
+                    for r in rows.values():
+                        if r["tc"] == CollectionNames.PEOPLE.value and r["ti"] in gone:
+                            missing.setdefault(r["fi"], set()).add(f"{CollectionNames.PEOPLE.value}/{r['ti']}")
             await _note_role_carriers(tx, current_org_id(), role_carrier_probes(e for edges in edges_by_record.values() for e in edges))
             await tx.execute("""/* pipeshub:graph.replace_record_entity_relations */ WITH ins AS (INSERT INTO graph.edges
                 (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
@@ -446,8 +450,9 @@ class PeopleMixin(IdentityMixin):
                 AND NOT EXISTS (SELECT 1 FROM ins i WHERE (i.from_coll, i.from_id, i.to_coll, i.to_id, i.ekey) = (d.from_coll, d.from_id, d.to_coll, d.to_id, d.ekey)))
             SELECT count(*) FROM ins""", current_org_id(), _j(list(rows.values())), list(edges_by_record), list(to_collections),
                              EntityOrigin.INFERRED.value, origin, list(keep_edge_types))
+            return {rid: frozenset(ids) for rid, ids in missing.items()}
 
-        await self._q(go, transaction, write=True)
+        return await self._q(go, transaction, write=True) or {}
 
     async def delete_record_entity_relations(self, record_id: str, to_collection: str, origin: str, transaction: str | None = None) -> int:
         """Deletes the record's ``entityRelations`` edges to nodes of ``to_collection`` of this ``origin`` (an edge without one is INFERRED); how many went."""

@@ -53,6 +53,8 @@ services:
       - NODE_LOG_FILES=false
       - PORT=3000
       - E2E_FAULT=${E2E_FAULT:-}
+      # Dashboards on in this stack before a build has them on (pyrun.py).
+      - E2E_DASHBOARDS=${E2E_DASHBOARDS:-}
       - MODEL_GATEWAY_ENABLED=true
       # The Compose default sizes workers from the CPU count and then re-execs
       # uvicorn's CLI, which would drop pyrun.py's import path.

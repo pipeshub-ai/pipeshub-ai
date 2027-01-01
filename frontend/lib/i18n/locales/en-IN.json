@@ -5171,7 +5171,8 @@
         "notion": {
           "accessMode": {
             "label": "Who can see synced pages",
-            "help": "Notion workspace members in your organization: people whose email matches a Notion workspace member can search every page this connector can read. Notion guests are not included. Only people who connect their Notion account: each person finds only the pages they share from that account, and people who have not connected find nothing. After a change, search results update at the next sync. Switching to connected people only can stop pages opening right away.",
+            "help": "Only people who connect their Notion account: each person finds only the pages they share from that account, and people who have not connected find nothing.\nNotion workspace members in your organization: matched by email, Notion guests not included.\nAfter a change, search results update at the next sync. Switching to connected people only can stop pages opening right away.",
+            "warning": "Everyone whose email matches a member of this Notion workspace will be able to search every page this connector syncs, including pages they can't open in Notion. To avoid this, choose Only people who connect their Notion account.",
             "options": {
               "workspace": "Notion workspace members in your organization",
               "per_user": "Only people who connect their Notion account"
@@ -12858,6 +12859,18 @@
       "switchedOff": "Exact record queries are turned off in Labs.",
       "store": "The store that holds the knowledge graph cannot answer record queries."
     },
+    "card": {
+      "untitled": "Suggested dashboard",
+      "show": "Show numbers",
+      "save": "Save dashboard",
+      "saved": "Saved. Only you can see it.",
+      "savedBefore": "You saved this before.",
+      "open": "Open dashboard",
+      "failed": "The dashboard could not be saved. Try again.",
+      "changed": "This suggestion can't be used any more. Ask for it again.",
+      "tooMany": "You have as many dashboards as one person can keep. Delete one to save another.",
+      "gone": "This suggestion was removed because something it named was deleted. Ask for it again."
+    },
     "page": {
       "back": "All dashboards",
       "options": "Options for this dashboard",
@@ -12882,6 +12895,7 @@
       "options": "Options for {{title}}",
       "counts": "What this counts",
       "hideCounts": "Hide what this counts",
+      "notDescribed": "This can be saved once every tile says what it counts.",
       "asTable": "View as table",
       "asChart": "View as chart",
       "asNumber": "View as number",

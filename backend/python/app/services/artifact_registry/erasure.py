@@ -17,16 +17,19 @@ from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import org_of
 from app.models.entities import (
     ARTIFACT_VERSION_RUN_KEY,
+    ArtifactType,
     LifecycleStatus,
     RecordType,
     deserialize_artifact_versions,
 )
 
-from .lineage import parse_provenance
+from .lineage import every_source, parse_provenance
 from .registry import DRAFT_DISCARDED_REASON
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from .models import ArtifactProvenance
 
 logger = logging.getLogger(__name__)
 
@@ -63,10 +66,16 @@ def _derived_from(document: dict[str, Any], record_ids: frozenset[str], run_ids:
         v.get(ARTIFACT_VERSION_RUN_KEY) in run_ids for v in deserialize_artifact_versions(document.get("versions"))
     )):
         return True
+    # A report names every record in it, also where what it was made from counts as not known.
+    named = every_source if document.get("artifactType") == ArtifactType.DASHBOARD_SNAPSHOT.value else _sources
     for entry in parse_provenance(str(_key(document) or ""), document.get("provenance")):
-        if entry.run_id in run_ids or record_ids.intersection(entry.source_record_ids or ()):
+        if entry.run_id in run_ids or record_ids.intersection(named(entry)):
             return True
     return False
+
+
+def _sources(entry: ArtifactProvenance) -> frozenset[str]:
+    return frozenset(entry.source_record_ids or ())
 
 
 def _key(document: dict[str, Any]) -> str | None:
@@ -93,6 +102,10 @@ class ArtifactEraser:
         keys = [key for key in map(_key, documents[: self._page]) if key is not None]
         artifacts, blobs = await self._erase(org_id, keys)
         return ArtifactErasureReport(artifacts, blobs, remaining=len(documents) > self._page)
+
+    async def erase_one(self, org_id: str, artifact_id: str) -> None:
+        """One artifact of the org, stored bytes and graph."""
+        _ = await self._erase(org_id, [artifact_id])
 
     async def collect_discarded(self, org_id: str, before_ms: int) -> ArtifactErasureReport:
         """Drafts discarded before `before_ms`; one stamped later waits for a later pass."""

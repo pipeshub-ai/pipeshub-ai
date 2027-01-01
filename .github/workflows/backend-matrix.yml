@@ -207,10 +207,16 @@ on:
       # graph_db/test_restricted_page_search_real_backends.py runs the search under people on the stores
       - 'backend/python/app/modules/retrieval/retrieval_service.py'
       - 'backend/python/app/modules/retrieval/allowed_scope.py'
+      # graph_db/test_attached_file_real_backends.py runs a turn's real set-up, with a file attached and without, and its searches
+      - 'backend/python/app/agents/chat_modes/setup.py'
+      - 'backend/python/app/harness/assembly/chat.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/scope.py'
       # graph_db/test_record_filter_{oracle,driver}_real_backends.py run the record-filter engine and both its drivers
       - 'backend/python/app/modules/retrieval/record_filter/**'
       # graph_db/test_dashboard_tiles_real_backends.py answers the tiles of dashboards on the stores, over the worlds of the unit tests
       - 'backend/python/app/modules/dashboards/**'
+      # graph_db/test_report_access_real_backends.py keeps their reports in the artifact registry and asks who may open one
+      - 'backend/python/app/services/artifact_registry/**'
       - 'backend/python/tests/unit/modules/dashboards/*.py'
       - 'backend/python/tests/unit/modules/retrieval/record_query_reference/*.py'
       # graph_db/test_search_under_filters_e2e_real_backends.py runs search, grep and titles end to end
@@ -330,6 +336,8 @@ on:
       - 'backend/python/tests/unit/modules/retrieval/test_record_query_attributes.py'
       - 'backend/python/tests/unit/modules/retrieval/record_query_reference/**'
       - 'backend/python/tests/unit/modules/dashboards/**'
+      # graph_db/test_dashboards_e2e_seed_real_backends.py runs the seed of the dashboards journeys on the stores
+      - 'deployment/e2e/seed_dashboards.py'
       - 'backend/python/tests/permissions/test_explain.py'
       - 'backend/python/tests/permissions/test_record_index_parity.py'
       - 'backend/python/tests/permissions/test_stamp_graph_stores.py'

@@ -5242,7 +5242,8 @@
         "notion": {
           "accessMode": {
             "label": "Quién puede ver las páginas sincronizadas",
-            "help": "Miembros del espacio de trabajo de Notion de tu organización: las personas cuyo correo coincide con un miembro del espacio de trabajo de Notion pueden buscar en todas las páginas que este conector puede leer. Los invitados de Notion no se incluyen. Solo las personas que conecten su cuenta de Notion: cada persona encuentra solo las páginas que comparte desde esa cuenta, y quien no se haya conectado no encuentra nada. Tras un cambio, los resultados de búsqueda se actualizan en la próxima sincronización. Al cambiar a solo personas conectadas, algunas páginas pueden dejar de abrirse de inmediato.",
+            "help": "Solo las personas que conecten su cuenta de Notion: cada persona encuentra solo las páginas que comparte desde esa cuenta, y quienes no la han conectado no encuentran nada.\nMiembros del espacio de trabajo de Notion de tu organización: se identifican por correo electrónico, sin incluir a los invitados de Notion.\nTras un cambio, los resultados de búsqueda se actualizan en la siguiente sincronización. Al cambiar a solo personas conectadas, algunas páginas pueden dejar de abrirse de inmediato.",
+            "warning": "Todas las personas cuyo correo coincida con el de un miembro de este espacio de trabajo de Notion podrán buscar en todas las páginas que sincroniza este conector, incluidas las que no pueden abrir en Notion. Para evitarlo, elige Solo las personas que conecten su cuenta de Notion.",
             "options": {
               "workspace": "Miembros del espacio de trabajo de Notion de tu organización",
               "per_user": "Solo las personas que conecten su cuenta de Notion"
@@ -13075,6 +13076,18 @@
       "switchedOff": "Las consultas exactas de registros están desactivadas en Labs.",
       "store": "El almacén del grafo de conocimiento no puede responder a consultas de registros."
     },
+    "card": {
+      "untitled": "Panel sugerido",
+      "show": "Mostrar números",
+      "save": "Guardar panel",
+      "saved": "Guardado. Solo usted puede verlo.",
+      "savedBefore": "Ya lo había guardado antes.",
+      "open": "Abrir panel",
+      "failed": "No se pudo guardar el panel. Inténtelo de nuevo.",
+      "changed": "Esta sugerencia ya no se puede usar. Vuelva a pedirla.",
+      "tooMany": "Tiene tantos paneles como puede conservar una persona. Elimine uno para guardar otro.",
+      "gone": "Esta sugerencia se quitó porque se eliminó algo que nombraba. Vuelva a pedirla."
+    },
     "page": {
       "back": "Todos los paneles",
       "options": "Opciones de este panel",
@@ -13099,6 +13112,7 @@
       "options": "Opciones de {{title}}",
       "counts": "Qué se cuenta aquí",
       "hideCounts": "Ocultar qué se cuenta aquí",
+      "notDescribed": "Se podrá guardar cuando cada recuadro indique qué cuenta.",
       "asTable": "Ver como tabla",
       "asChart": "Ver como gráfico",
       "asNumber": "Ver como número",

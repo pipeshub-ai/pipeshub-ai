@@ -6326,5 +6326,65 @@
 {"id":"createCredentialRouter POST /internal/custom-sources/:connectorId/remove-access #0 body-empty","derive":"body-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"Connector id is required.","errors":[["INVALID_TYPE","params.connectorId","Connector id is required."]]}},
 {"id":"createCredentialRouter POST /internal/custom-sources/:connectorId/remove-access #0 query-empty","derive":"query-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"Connector id is required.","errors":[["INVALID_TYPE","params.connectorId","Connector id is required."]]}},
 {"id":"createCredentialRouter POST /internal/custom-sources/:connectorId/remove-access #0 params-empty","derive":"params-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"Connector id is required.","errors":[["INVALID_TYPE","params.connectorId","Connector id is required."]]}}
+]},
+{"key":"createDashboardsRouter GET / #0","cases":[
+{"id":"createDashboardsRouter GET / #0 empty-all","payload":{},"expected":{"ok":"60e3f59e590d39b0"}},
+{"id":"createDashboardsRouter GET / #0 body={}","payload":{"body":{}},"expected":{"ok":"e7c1cb85de92a2d4"}},
+{"id":"createDashboardsRouter GET / #0 body=[]","payload":{"body":[]},"expected":{"ok":"09b6ee80c9521589"}},
+{"id":"createDashboardsRouter GET / #0 body=\"s\"","payload":{"body":"s"},"expected":{"ok":"67fa64eb976649a3"}},
+{"id":"createDashboardsRouter GET / #0 body-absent","derive":"body-absent","expected":{"ok":"60e3f59e590d39b0"}},
+{"id":"createDashboardsRouter GET / #0 body-empty","derive":"body-empty","expected":{"ok":"e7c1cb85de92a2d4"}},
+{"id":"createDashboardsRouter GET / #0 query-empty","derive":"query-empty","expected":{"ok":"60e3f59e590d39b0"}},
+{"id":"createDashboardsRouter GET / #0 params-empty","derive":"params-empty","expected":{"ok":"60e3f59e590d39b0"}}
+]},
+{"key":"createDashboardsRouter POST / #0","cases":[
+{"id":"createDashboardsRouter POST / #0 empty-all","payload":{},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
+{"id":"createDashboardsRouter POST / #0 body={}","payload":{"body":{}},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"A dashboard definition is required","errors":[["CUSTOM","body.definition","A dashboard definition is required"]]}},
+{"id":"createDashboardsRouter POST / #0 body=[]","payload":{"body":[]},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request must be a group of fields.","errors":[["INVALID_TYPE","body","The request must be a group of fields."]]}},
+{"id":"createDashboardsRouter POST / #0 body=\"s\"","payload":{"body":"s"},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request must be a group of fields.","errors":[["INVALID_TYPE","body","The request must be a group of fields."]]}},
+{"id":"createDashboardsRouter POST / #0 body-absent","derive":"body-absent","expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
+{"id":"createDashboardsRouter POST / #0 body-empty","derive":"body-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"A dashboard definition is required","errors":[["CUSTOM","body.definition","A dashboard definition is required"]]}},
+{"id":"createDashboardsRouter POST / #0 query-empty","derive":"query-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
+{"id":"createDashboardsRouter POST / #0 params-empty","derive":"params-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}}
+]},
+{"key":"createDashboardsRouter POST /preview #0","cases":[
+{"id":"createDashboardsRouter POST /preview #0 empty-all","payload":{},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
+{"id":"createDashboardsRouter POST /preview #0 body={}","payload":{"body":{}},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"A dashboard definition is required\nTimezone is required.","errors":[["CUSTOM","body.definition","A dashboard definition is required"],["INVALID_TYPE","body.timezone","Timezone is required."]]}},
+{"id":"createDashboardsRouter POST /preview #0 body=[]","payload":{"body":[]},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request must be a group of fields.","errors":[["INVALID_TYPE","body","The request must be a group of fields."]]}},
+{"id":"createDashboardsRouter POST /preview #0 body=\"s\"","payload":{"body":"s"},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request must be a group of fields.","errors":[["INVALID_TYPE","body","The request must be a group of fields."]]}},
+{"id":"createDashboardsRouter POST /preview #0 body-absent","derive":"body-absent","expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
+{"id":"createDashboardsRouter POST /preview #0 body-empty","derive":"body-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"A dashboard definition is required\nTimezone is required.","errors":[["CUSTOM","body.definition","A dashboard definition is required"],["INVALID_TYPE","body.timezone","Timezone is required."]]}},
+{"id":"createDashboardsRouter POST /preview #0 query-empty","derive":"query-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
+{"id":"createDashboardsRouter POST /preview #0 params-empty","derive":"params-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}}
+]},
+{"key":"createDashboardsRouter POST /:dashboardId/results #0","cases":[
+{"id":"createDashboardsRouter POST /:dashboardId/results #0 empty-all","payload":{},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
+{"id":"createDashboardsRouter POST /:dashboardId/results #0 body={}","payload":{"body":{}},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"Version is required.\nTimezone is required.\nTiles is required.","errors":[["INVALID_TYPE","body.version","Version is required."],["INVALID_TYPE","body.timezone","Timezone is required."],["INVALID_TYPE","body.tiles","Tiles is required."]]}},
+{"id":"createDashboardsRouter POST /:dashboardId/results #0 body=[]","payload":{"body":[]},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request must be a group of fields.","errors":[["INVALID_TYPE","body","The request must be a group of fields."]]}},
+{"id":"createDashboardsRouter POST /:dashboardId/results #0 body=\"s\"","payload":{"body":"s"},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request must be a group of fields.","errors":[["INVALID_TYPE","body","The request must be a group of fields."]]}},
+{"id":"createDashboardsRouter POST /:dashboardId/results #0 body-absent","derive":"body-absent","expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
+{"id":"createDashboardsRouter POST /:dashboardId/results #0 body-empty","derive":"body-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"Version is required.\nTimezone is required.\nTiles is required.","errors":[["INVALID_TYPE","body.version","Version is required."],["INVALID_TYPE","body.timezone","Timezone is required."],["INVALID_TYPE","body.tiles","Tiles is required."]]}},
+{"id":"createDashboardsRouter POST /:dashboardId/results #0 query-empty","derive":"query-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
+{"id":"createDashboardsRouter POST /:dashboardId/results #0 params-empty","derive":"params-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}}
+]},
+{"key":"createDashboardsRouter GET /:dashboardId #0","cases":[
+{"id":"createDashboardsRouter GET /:dashboardId #0 empty-all","payload":{},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"Timezone is required.","errors":[["INVALID_TYPE","query.timezone","Timezone is required."]]}},
+{"id":"createDashboardsRouter GET /:dashboardId #0 body={}","payload":{"body":{}},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"Timezone is required.","errors":[["INVALID_TYPE","query.timezone","Timezone is required."]]}},
+{"id":"createDashboardsRouter GET /:dashboardId #0 body=[]","payload":{"body":[]},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"Timezone is required.","errors":[["INVALID_TYPE","query.timezone","Timezone is required."]]}},
+{"id":"createDashboardsRouter GET /:dashboardId #0 body=\"s\"","payload":{"body":"s"},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"Timezone is required.","errors":[["INVALID_TYPE","query.timezone","Timezone is required."]]}},
+{"id":"createDashboardsRouter GET /:dashboardId #0 body-absent","derive":"body-absent","expected":{"status":400,"code":"VALIDATION_ERROR","message":"Timezone is required.","errors":[["INVALID_TYPE","query.timezone","Timezone is required."]]}},
+{"id":"createDashboardsRouter GET /:dashboardId #0 body-empty","derive":"body-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"Timezone is required.","errors":[["INVALID_TYPE","query.timezone","Timezone is required."]]}},
+{"id":"createDashboardsRouter GET /:dashboardId #0 query-empty","derive":"query-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"Timezone is required.","errors":[["INVALID_TYPE","query.timezone","Timezone is required."]]}},
+{"id":"createDashboardsRouter GET /:dashboardId #0 params-empty","derive":"params-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"Timezone is required.","errors":[["INVALID_TYPE","query.timezone","Timezone is required."]]}}
+]},
+{"key":"createDashboardsRouter PUT /:dashboardId #0","cases":[
+{"id":"createDashboardsRouter PUT /:dashboardId #0 empty-all","payload":{},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
+{"id":"createDashboardsRouter PUT /:dashboardId #0 body={}","payload":{"body":{}},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"Version is required.\nShare revision is required.\nA dashboard definition is required","errors":[["INVALID_TYPE","body.version","Version is required."],["INVALID_TYPE","body.shareRevision","Share revision is required."],["CUSTOM","body.definition","A dashboard definition is required"]]}},
+{"id":"createDashboardsRouter PUT /:dashboardId #0 body=[]","payload":{"body":[]},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request must be a group of fields.","errors":[["INVALID_TYPE","body","The request must be a group of fields."]]}},
+{"id":"createDashboardsRouter PUT /:dashboardId #0 body=\"s\"","payload":{"body":"s"},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request must be a group of fields.","errors":[["INVALID_TYPE","body","The request must be a group of fields."]]}},
+{"id":"createDashboardsRouter PUT /:dashboardId #0 body-absent","derive":"body-absent","expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
+{"id":"createDashboardsRouter PUT /:dashboardId #0 body-empty","derive":"body-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"Version is required.\nShare revision is required.\nA dashboard definition is required","errors":[["INVALID_TYPE","body.version","Version is required."],["INVALID_TYPE","body.shareRevision","Share revision is required."],["CUSTOM","body.definition","A dashboard definition is required"]]}},
+{"id":"createDashboardsRouter PUT /:dashboardId #0 query-empty","derive":"query-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
+{"id":"createDashboardsRouter PUT /:dashboardId #0 params-empty","derive":"params-empty","expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}}
 ]}
 ]}

@@ -2367,6 +2367,16 @@ describe('the reader check: who may see an answer', () => {
       expect(view.content).to.equal('')
     })
 
+    it('nothing of a dashboard it suggests, hidden or removed', () => {
+      const definition = { title: 'Overdue of R', queries: { q: { where: [{ container: { ids: [R] } }] } } }
+      const a = answer('Here is a dashboard.', { parts: [{ type: 'text', text: 'Here.' }, { type: 'dashboard_proposal', proposalId: 'dpr_1', definition, dashboardId: 'd1', baseVersion: 2 }] }, { direct: { records: [R] } })
+      const views = [hiddenView(a), ...(['no_access', 'personal', 'deleted'] as const).map((reason) => hiddenRowFor(a, { verdict: 'hidden', reason } as never, { userId: BOB }))]
+      for (const view of views) {
+        expect(view.parts).to.deep.equal([])
+        expect(JSON.stringify(view)).to.not.match(/dashboard_proposal|dpr_1|Overdue|baseVersion/)
+      }
+    })
+
     it('who asked, also when the row names them only as its sender', () => {
       const a = answer('R says.', { requestedBy: undefined, senderId: CAROL }, { direct: { records: [R] } })
       const view = hiddenView(a)

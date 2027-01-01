@@ -8,6 +8,7 @@ import {
   TERMINAL_RUN_STATUSES,
 } from '../domain/execution';
 import { dependencyHealth } from '../ops/dependency-health';
+import { DASHBOARD_PROPOSED } from '../domain/dashboard-proposals';
 import { JournalEvent } from '../domain/journal';
 import { JournalService } from '../application/journal-service';
 import {
@@ -310,6 +311,7 @@ const SAYS: ReadonlySet<string> = new Set([
   'x.pipeshub.answer.finalized',
   'x.pipeshub.goal.presented',
   'x.pipeshub.artifact.presented',
+  DASHBOARD_PROPOSED,
   'x.pipeshub.command.expanded',
   'task.created',
   'task.updated',
@@ -324,6 +326,7 @@ const SAYS: ReadonlySet<string> = new Set([
 const isProgress = ({ type, data }: JournalEvent): boolean =>
   type === 'task.updated' ||
   type === 'child.spawned' ||
+  type === DASHBOARD_PROPOSED ||
   // An engine's last line holds what it answered.
   (type === ENGINE_PROGRESS && data?.['kind'] !== 'finished');
 

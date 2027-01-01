@@ -135,6 +135,7 @@ def test_a_message_gives_the_stored_forms() -> None:
         "to_addresses": ["ann@partner.example", "ops@xn--fa-hia.de"],
         "cc_addresses": [],
         "recipient_domains": ["partner.example", "xn--fa-hia.de"],
+        "recipients_partial": False,
         "has_attachments": True,
         "is_draft": False,
         "received_at_timestamp": 1767225600000,

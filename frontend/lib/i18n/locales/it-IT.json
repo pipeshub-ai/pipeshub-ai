@@ -5371,7 +5371,8 @@
         "notion": {
           "accessMode": {
             "label": "Chi può vedere le pagine sincronizzate",
-            "help": "Membri del workspace Notion nella tua organizzazione: le persone la cui email corrisponde a un membro del workspace Notion possono cercare in ogni pagina che questo connettore può leggere. Gli ospiti di Notion non sono inclusi. Solo le persone che collegano il proprio account Notion: ognuno trova solo le pagine che condivide da quell'account, e chi non si è collegato non trova nulla. Dopo una modifica, i risultati di ricerca si aggiornano alla prossima sincronizzazione. Passando alle sole persone collegate, alcune pagine potrebbero non aprirsi più subito.",
+            "help": "Solo le persone che collegano il proprio account Notion: ognuno trova solo le pagine che condivide da quell'account, e chi non lo ha collegato non trova nulla.\nMembri del workspace Notion nella tua organizzazione: abbinati tramite email, gli ospiti di Notion non sono inclusi.\nDopo una modifica, i risultati di ricerca si aggiornano alla sincronizzazione successiva. Passando alle sole persone collegate, alcune pagine potrebbero non aprirsi più subito.",
+            "warning": "Chiunque abbia un'email che corrisponde a un membro di questo workspace Notion potrà cercare in ogni pagina sincronizzata da questo connettore, comprese le pagine che non può aprire in Notion. Per evitarlo, scegli Solo le persone che collegano il proprio account Notion.",
             "options": {
               "workspace": "Membri del workspace Notion nella tua organizzazione",
               "per_user": "Solo le persone che collegano il proprio account Notion"
@@ -13078,6 +13079,18 @@
       "switchedOff": "Le query esatte sui record sono disattivate in Labs.",
       "store": "L'archivio del grafo della conoscenza non può rispondere alle query sui record."
     },
+    "card": {
+      "untitled": "Dashboard suggerita",
+      "show": "Mostra i numeri",
+      "save": "Salva dashboard",
+      "saved": "Salvata. Solo tu puoi vederla.",
+      "savedBefore": "L'hai già salvata in precedenza.",
+      "open": "Apri dashboard",
+      "failed": "Non è stato possibile salvare la dashboard. Riprova.",
+      "changed": "Questo suggerimento non può più essere usato. Chiedilo di nuovo.",
+      "tooMany": "Hai tante dashboard quante ne può conservare una persona. Eliminane una per salvarne un'altra.",
+      "gone": "Questo suggerimento è stato rimosso perché qualcosa che nominava è stato eliminato. Chiedilo di nuovo."
+    },
     "page": {
       "back": "Tutte le dashboard",
       "options": "Opzioni di questa dashboard",
@@ -13102,6 +13115,7 @@
       "options": "Opzioni per {{title}}",
       "counts": "Che cosa conta",
       "hideCounts": "Nascondi che cosa conta",
+      "notDescribed": "Si potrà salvare quando ogni riquadro indicherà che cosa conta.",
       "asTable": "Mostra come tabella",
       "asChart": "Mostra come grafico",
       "asNumber": "Mostra come numero",

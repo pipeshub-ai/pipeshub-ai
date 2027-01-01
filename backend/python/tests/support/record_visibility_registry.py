@@ -84,6 +84,9 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
         Rule.LIVE, "the Slack reconcile deletes what it returns; a trashed record is already gone",
     ),
     "get_records_by_record_group": (Rule.LIVE, "reindex keyset walk"),
+    "chat_records_unmarked": (
+        Rule.ALL, "a trashed chat record with no mark holds the stamp back until it is purged, which keeps the line: the safe side",
+    ),
     "get_records_by_parent_record": (Rule.LIVE, "reindex keyset walk"),
     "sample_record_ids_in_group": (Rule.LIVE, "access sample of a code repository"),
     "get_records_owned_by": (Rule.LIVE, "a returning owner's records read again as it: one in the trash stays closed until it comes back"),

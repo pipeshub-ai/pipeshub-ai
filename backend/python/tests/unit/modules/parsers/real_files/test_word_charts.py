@@ -1,5 +1,5 @@
-"""A Word file's native charts, through the real Docling converter: dates are indexed as dates, and an XY chart whose
-series have their own X values is noted as unread, never indexed with a value beside another series' X."""
+"""A Word file's native charts, through the real Docling converter: their values are indexed as text that shows dates as
+dates and every value beside its own X value or category, and a chart without values is noted as unread."""
 from __future__ import annotations
 
 import datetime as dt
@@ -59,7 +59,7 @@ async def _indexed(chart_xml: bytes) -> tuple[str, bool]:
     container: BlocksContainer = await processor.create_blocks(doc)
     assert any(block.type == BlockType.IMAGE for block in container.blocks), "Docling did not see the chart"
     text = "\n".join(b.data for b in container.blocks if b.type == BlockType.TEXT and b.data.startswith("Chart"))
-    return text, note_for_unread_pictures(container) is not None
+    return text, note_for_unread_pictures(container, doc) is not None
 
 
 def _xy_xml(kind: str, series: dict[str, list[tuple[float, float]]]) -> bytes:
@@ -99,25 +99,84 @@ async def test_number_categories_stay_numbers() -> None:
     assert "2024-01-01" not in text
 
 
-@pytest.mark.parametrize("kind", ["XY_SCATTER", "BUBBLE"])
-async def test_series_with_their_own_x_values_are_noted_not_mispaired(kind: str) -> None:
+@pytest.mark.parametrize(("kind", "rows"), [
+    ("XY_SCATTER", ["| A | 1 | 3 |", "| A | 2 | 4 |", "| B | 10 | 30 |", "| B | 20 | 40 |"]),
+    ("BUBBLE", ["| A | 1 | 3 | 5 |", "| A | 2 | 4 | 5 |", "| B | 10 | 30 | 5 |", "| B | 20 | 40 | 5 |"]),
+])
+async def test_each_series_keeps_its_own_x_values(kind: str, rows: list[str]) -> None:
     text, noted = await _indexed(_xy_xml(kind, {"A": [(1, 3), (2, 4)], "B": [(10, 30), (20, 40)]}))
-    assert text == ""
-    assert noted
-
-
-async def test_series_sharing_their_x_values_are_indexed() -> None:
-    text, noted = await _indexed(_xy_xml("XY_SCATTER", {"A": [(1.5, 3.5), (2.5, 4.5)], "B": [(1.5, 30.5), (2.5, 40.5)]}))
-    assert "| 1.5 | 3.5 | 30.5 |" in text
-    assert "| 2.5 | 4.5 | 40.5 |" in text
+    assert [row for row in rows if row not in text] == []
     assert not noted
 
 
-def test_a_malformed_chart_part_is_left_as_it_is() -> None:
-    import docx
+def _sales(categories: list[str] | None = None) -> object:
+    from pptx.chart.data import CategoryChartData
 
-    from app.modules.parsers.word_charts import prepare_charts
+    data = CategoryChartData()
+    data.categories = categories or ["North", "South"]
+    data.add_series("Sales", (4.5, 2.5))
+    return data
 
-    package = docx.Document(io.BytesIO(_word_file(b"<not-a-chart"))).part.package
-    prepare_charts(package)
-    assert [part.blob for part in package.iter_parts() if str(part.partname).startswith("/word/charts/")] == [b"<not-a-chart"]
+
+async def test_a_label_that_looks_like_a_number_is_kept_as_written() -> None:
+    text, _ = await _indexed(_chart_xml("COLUMN_CLUSTERED", _sales(["00123", "1e3"])))
+    assert "| 00123 | 4.5 |" in text
+    assert "| 1e3 | 2.5 |" in text
+
+
+async def test_multi_level_categories_keep_every_level() -> None:
+    from pptx.chart.data import CategoryChartData
+
+    data = CategoryChartData()
+    north = data.add_category("North")
+    north.add_sub_category("Q1")
+    north.add_sub_category("Q2")
+    data.add_series("Sales", (4.5, 2.5))
+    text, noted = await _indexed(_chart_xml("COLUMN_CLUSTERED", data))
+    assert "| North / Q1 | 4.5 |" in text
+    assert "| North / Q2 | 2.5 |" in text
+    assert not noted
+
+
+async def test_the_text_names_the_chart() -> None:
+    title = (
+        '<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Sales by region</a:t></a:r></a:p></c:rich></c:tx></c:title>'
+        '<c:autoTitleDeleted val="0"/>'
+    ).encode()
+    xml = _chart_xml("COLUMN_CLUSTERED", _sales())
+    assert xml.count(b'<c:autoTitleDeleted val="0"/>') == 1
+    text, _ = await _indexed(xml.replace(b'<c:autoTitleDeleted val="0"/>', title))
+    assert text.startswith("Chart: Sales by region (column clustered)\n")
+
+
+@pytest.mark.parametrize(("axis_hidden", "own_table"), [(False, True), (True, False)], ids=["shown", "hidden"])
+async def test_a_second_plot_keeps_the_categories_it_is_drawn_against(axis_hidden: bool, own_table: bool) -> None:
+    """A combined chart: a line on a secondary category axis with other labels."""
+    from lxml import etree
+
+    root = etree.fromstring(_chart_xml("COLUMN_CLUSTERED", _sales()))
+    line = etree.fromstring(_chart_xml("LINE", _sales(["Mon", "Tue"])))
+    area, other = (r.find(f".//{{{_C}}}plotArea") for r in (root, line))
+    added = other.find(f"{{{_C}}}lineChart")
+    area.find(f"{{{_C}}}barChart").addnext(added)
+    for axis in [a for a in other if a.tag in (f"{{{_C}}}catAx", f"{{{_C}}}dateAx", f"{{{_C}}}valAx")]:
+        area.append(axis)
+        if axis.tag != f"{{{_C}}}valAx":
+            axis.find(f"{{{_C}}}delete").set("val", "1" if axis_hidden else "0")
+    for k, element in enumerate([*added.iter(f"{{{_C}}}axId"), *list(area)[-2].iter(f"{{{_C}}}axId", f"{{{_C}}}crossAx"),
+                                 *list(area)[-1].iter(f"{{{_C}}}axId", f"{{{_C}}}crossAx")]):
+        element.set("val", ["91", "92", "91", "92", "92", "91"][k])
+    text, _ = await _indexed(etree.tostring(root))
+    assert ("| Mon | 4.5 |" in text) is own_table
+    assert ("| North | 4.5 | 4.5 |" in text) is not own_table
+
+
+async def test_a_chart_without_values_is_noted() -> None:
+    import re
+
+    xml = re.sub(rb"<c:val>.*?</c:val>", b"", _chart_xml("COLUMN_CLUSTERED", _sales()), flags=re.S)
+    assert await _indexed(xml) == ("", True)
+
+
+async def test_a_malformed_chart_is_noted_and_the_document_is_still_read() -> None:
+    assert await _indexed(b"<not-a-chart") == ("", True)

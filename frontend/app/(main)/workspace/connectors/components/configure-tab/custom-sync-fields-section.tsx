@@ -12,6 +12,7 @@ import { connectorTypeKey, localizeSyncField, localizeSyncFieldGroup } from '../
 import { getConnectorUiExtras, pageLimitStatus } from '../../utils/connector-presets';
 import { SettingsSection } from './settings-section';
 import { PresetChips } from './preset-chips';
+import { WorkspaceAccessWarning } from '../user-access/workspace-access-warning';
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
@@ -150,6 +151,15 @@ export function CustomSyncFieldsSection({
         }
       />
     );
+    // shortcut: Notion is the only connector with an access choice; drive this from the schema when another one has it.
+    if (typeKey === 'notion' && field.name === 'accessMode') {
+      return (
+        <Flex key={field.name} direction="column" gap="2">
+          {input}
+          {(values[field.name] ?? field.defaultValue) === 'workspace' ? <WorkspaceAccessWarning reveal /> : null}
+        </Flex>
+      );
+    }
     if (extras?.pageLimitField !== field.name) return input;
     return (
       <Flex key={field.name} direction="column" gap="1">
