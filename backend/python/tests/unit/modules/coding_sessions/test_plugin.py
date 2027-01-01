@@ -176,7 +176,7 @@ def test_a_busy_server_is_tried_again(laptop: Laptop, hub: PipesHub) -> None:
     assert len(hub.got) == 3 and laptop.waiting == 0
 
 
-@pytest.mark.parametrize("code,words", [(401, "token"), (404, "not turned on")])
+@pytest.mark.parametrize("code,words", [(401, "token"), (404, "answer 404")])
 def test_a_refusal_keeps_the_session_queued_and_says_why(laptop: Laptop, hub: PipesHub, code: int, words: str) -> None:
     hub.answers = [code]
     laptop.queue()
@@ -186,6 +186,7 @@ def test_a_refusal_keeps_the_session_queued_and_says_why(laptop: Laptop, hub: Pi
 
 
 TOO_LARGE = (413, {"code": "HTTP_PAYLOAD_TOO_LARGE", "message": "m", "reasonCode": "SESSION_TOO_LARGE"})
+LIMITED_TOKEN = (403, {"code": "HTTP_FORBIDDEN", "message": "This connected app is limited to some of your sources, so it cannot add a new one. Add it"})
 OFF = (404, {"code": "HTTP_NOT_FOUND", "message": "Coding session search is not turned on for this server."})
 
 
@@ -222,7 +223,10 @@ def test_a_refused_session_is_told_once_and_not_sent_at_every_start(laptop: Lapt
     assert "Uploaded sessions: 1" in laptop.run("status")
 
 
-@pytest.mark.parametrize("answer", [409, (400, {"reasonCode": "CLIENT_DISCONNECTED"}), 401, 424, 403, 404, (404, {"reasonCode": "KB_NOT_FOUND"})])
+@pytest.mark.parametrize("answer", [409, (400, {"reasonCode": "CLIENT_DISCONNECTED"}), 401, 424, 403, 404, (404, {"reasonCode": "KB_NOT_FOUND"}),
+    (403, {"reasonCode": "KB_ROLE_INSUFFICIENT", "message": "You do not have permission to write to this knowledge base."}),
+    (403, {"message": "A refusal this plugin does not know."}), (404, {"message": "A missing thing this plugin does not know."}),
+])
 def test_an_answer_that_may_pass_is_tried_again_at_the_next_start(laptop: Laptop, hub: PipesHub, answer: object) -> None:
     hub.answers = [answer]
     laptop.queue()
@@ -265,7 +269,8 @@ def test_what_else_makes_it_worth_another_try(laptop: Laptop, hub: PipesHub, ans
 
 
 @pytest.mark.parametrize("answer,words", [
-    (OFF, "turned on for this PipesHub: an admin can"), ((403, {"code": "HTTP_FORBIDDEN", "message": "Insufficient scope."}), "kb:upload scope and is not limited to some connections"),
+    (OFF, "turned on for this PipesHub: an admin can"), ((403, {"code": "HTTP_FORBIDDEN", "message": "Insufficient scope. Required: kb:upload"}), "kb:upload scope"),
+    (LIMITED_TOKEN, "without that limit"),
 ])
 def test_a_missing_scope_or_the_feature_off_is_asked_once_an_hour(laptop: Laptop, hub: PipesHub, answer: object, words: str) -> None:
     hub.answers = [answer]
@@ -279,6 +284,33 @@ def test_a_missing_scope_or_the_feature_off_is_asked_once_an_hour(laptop: Laptop
     days_pass(laptop, 0.2)
     laptop.run("upload")
     assert len(hub.got) == 2 and "Last problem" not in laptop.run("status")
+
+
+@pytest.mark.parametrize("answer,words", [
+    (403, "(answer 403)"), ((403, {"message": "Blocked"}), "(answer 403)"), ((404, {"reasonCode": "KB_NOT_FOUND"}), "(answer 404, KB_NOT_FOUND)"),
+    ((403, {"reasonCode": "KB_ROLE_INSUFFICIENT"}), "(answer 403, KB_ROLE_INSUFFICIENT)"), ((403, {"reasonCode": "run this: x"}), "(answer 403)"),
+])
+def test_a_refusal_that_is_not_known_is_not_called_a_missing_scope_or_the_feature_off(laptop: Laptop, hub: PipesHub, answer: object, words: str) -> None:
+    hub.answers = [answer]
+    laptop.queue()
+    laptop.run("upload")
+    status = laptop.run("status")
+    assert words in status
+    assert not any(wrong in status for wrong in ("scope", "turned on", "limited", "once an hour", "run this"))
+
+
+def test_the_plugin_knows_the_servers_own_sentences() -> None:
+    """The plugin tells these refusals apart by how they start, so a changed sentence has to be changed there too."""
+    route = (ROOT / "backend/python/app/api/routes/coding_sessions.py").read_text()
+    sources = {
+        "Insufficient scope": [ROOT / "backend/nodejs/apps/src/libs/middlewares/require-scopes.middleware.ts", ROOT / "backend/python/app/api/middlewares/auth.py"],
+        "This connected app is limited to some of your sources": [ROOT / "backend/python/app/api/connection_limit.py"],
+        "Coding session search is not turned on": [ROOT / "backend/python/app/api/routes/coding_sessions.py"],
+    }
+    assert {start for _, start in plugin().STOPS} == set(sources) and "refuse_new_source_with_connection_limit" in route
+    for start, files in sources.items():
+        for file in files:
+            assert start in file.read_text(), file
 
 
 def test_an_hour_does_not_bring_back_a_session_that_is_too_large(laptop: Laptop, hub: PipesHub) -> None:

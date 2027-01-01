@@ -82,7 +82,7 @@ SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{7,63}")
 class Stop(Exception):
     """Nothing can be uploaded until the person changes something: a wrong token, or the server has this turned off.
 
-    ``final``: PipesHub itself said so, and asking at every start of Claude Code would not change it.
+    ``final``: PipesHub said which of these it is, and asking at every start of Claude Code would not change it.
     """
 
     def __init__(self, why: str, *, final: bool = False) -> None:
@@ -392,6 +392,29 @@ def problem_of(answer: urllib.error.HTTPError) -> dict | None:
     return None
 
 
+#: The refusals of every session that a person can do something about, by how PipesHub's message starts: they have no reason code.
+STOPS = {
+    (403, "Insufficient scope"): "the token may not upload: set one with the kb:upload scope",
+    (403, "This connected app is limited to some of your sources"): "the token is limited to some sources: set one without that limit",
+    (404, "Coding session search is not turned on"): "coding session search is not turned on for this PipesHub: an admin can do that in Workspace > Labs",
+}
+
+
+def stop_for(answer: urllib.error.HTTPError) -> Stop:
+    """What a 401, 403, 404 or 424 means for the whole queue. One that is not known is tried again at the next start."""
+    if answer.code == 401:
+        return Stop("PipesHub did not accept the token")
+    if answer.code == 424:
+        return Stop("PipesHub is not fully set up yet")
+    problem = problem_of(answer) or {}
+    for (code, start), why in STOPS.items():
+        if answer.code == code and str(problem.get("message") or "").startswith(start):
+            return Stop(why, final=True)
+    reason = str(problem.get("reasonCode") or "")
+    known = f", {reason}" if re.fullmatch(r"[A-Za-z_]{1,64}", reason) else ""
+    return Stop(f"the upload was refused (answer {answer.code}{known}), by PipesHub or by something in front of it")
+
+
 def put(url: str, token: str, body: bytes) -> dict:
     opener = urllib.request.build_opener(_NoRedirect)
     for attempt in range(ATTEMPTS):
@@ -403,13 +426,7 @@ def put(url: str, token: str, body: bytes) -> dict:
                 return json.loads(answer.read() or b"{}")
         except urllib.error.HTTPError as e:
             if e.code in (401, 403, 404, 424):
-                reasons = {
-                    401: "PipesHub did not accept the token", 403: "the token may not upload: set one that has the kb:upload scope and is not limited to some connections",
-                    404: "coding session search is not turned on for this PipesHub: an admin can do that in Workspace > Labs", 424: "PipesHub is not fully set up yet",
-                }
-                # With a reason code it is about the collection, which the next upload makes again.
-                problem = problem_of(e) if e.code in (403, 404) else None
-                raise Stop(reasons[e.code], final=problem is not None and not problem.get("reasonCode")) from None
+                raise stop_for(e) from None
             if 400 <= e.code < 500 and e.code not in PASSING:
                 reason = (problem_of(e) or {}).get("reasonCode")
                 judged = bool(reason) and reason != "body_too_large"  # that one is the gateway's, before it looks at the token
