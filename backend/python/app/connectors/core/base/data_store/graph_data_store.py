@@ -2369,6 +2369,17 @@ class GraphDataStore(DataStoreProvider):
             record_ids, expected, new_status
         )
 
+    async def compare_and_set_record_revisions(
+        self, rows: Sequence[tuple[str, str | None, str | None]],
+    ) -> list[str]:
+        """For each ``(record key, revision as read, new revision)``: write the record's ``externalRevisionId`` only
+        while it still holds the revision read, checked in the statement that writes. Returns the keys written; a record
+        a sync moved to another revision meanwhile keeps that one. Raises on a store failure."""
+        return await self.graph_provider.compare_and_set_nodes(
+            CollectionNames.RECORDS.value, "externalRevisionId",
+            [(key, {"externalRevisionId": new}, expected) for key, expected, new in rows],
+        )
+
     async def get_existing_record_keys(self, record_ids: list[str]) -> set[str]:
         return await self.graph_provider.get_existing_record_keys(record_ids)
 
@@ -2929,6 +2940,8 @@ _HARMLESS_WRITERS = frozenset({
     "remove_nodes_by_field", "create_taxonomy_node_if_absent", "add_taxonomy_aliases", "take_back_kept_record_group",
     "batch_upsert_records", "batch_upsert_record_groups", "delete_records_recursive", "soft_delete_records", "restore_records",
     "delete_record_by_external_id", "compare_and_set_indexing_status",
+    # a source revision, the mark that says what the connector read: never a field that decides access or place
+    "compare_and_set_record_revisions",
     # a push claim writes the document id and version of the record, never a field that decides access or place
     "claim_push_record", "retag_push_record",
     # clears a record's entityRelations edges to one entity collection: never a hierarchy, group, inherit or grant edge
