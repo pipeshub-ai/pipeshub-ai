@@ -105,6 +105,32 @@ describe('a suggestion that changes a dashboard', () => {
     expect(saveButton()).toBeNull();
   });
 
+  it('is not saved over a dashboard while one of its tiles does not say what it counts, and says why', async () => {
+    const why = 'This can be saved once every tile says what it counts.';
+    const off = (tile: string | number) => ({ tile, status: 'unsupported', reason: 'switched_off' });
+    const requests = [{ tiles: ['t1', 1], keyed: false }];
+    for (const tiles of [[off('t1'), off(1)], [saidOf('t1'), off(1)], [saidOf('t1')]]) {
+      api.preview.mockResolvedValueOnce({ tiles, requests });
+      await show();
+      expect(screen.getByText('What changes')).toBeTruthy();
+      expect(screen.getByText(why)).toBeTruthy();
+      expect(saveButton()).toBeNull();
+      cleanup();
+    }
+    await show();
+    expect(screen.queryByText(why)).toBeNull();
+    expect(saveButton()).toBeTruthy();
+  });
+
+  it('kept as a new one, it needs the same words', async () => {
+    api.preview.mockResolvedValue({ tiles: [saidOf('t1'), { tile: 1, status: 'unsupported', reason: 'switched_off' }], requests: [{ tiles: ['t1', 1], keyed: false }] });
+    api.open.mockRejectedValue(failure(404));
+    await show();
+    await press('Keep it as a new dashboard');
+    expect(screen.getByText('This can be saved once every tile says what it counts.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save dashboard' })).toBeNull();
+  });
+
   it.each(['still counting', 'refused for a minute', 'failed'])('is not saved while its numbers are not there: %s', async (how) => {
     if (how === 'still counting') api.previewResults.mockReturnValue(new Promise(() => {}));
     else if (how === 'failed') api.previewResults.mockRejectedValue(failure(500));
@@ -149,6 +175,23 @@ describe('a suggestion that changes a dashboard', () => {
     await show({ own: false });
     expect(document.body.textContent).not.toContain('Payments');
     expect([api.open.mock.calls, api.preview.mock.calls]).toEqual([[], []]);
+  });
+
+  it('whose words go while it is on the page keeps nothing of them, and nothing can be saved, also where it was kept as new', async () => {
+    const gone = { ...PART, definition: {} } as MessagePart;
+    const card = (part: MessagePart) => <Theme><DashboardCards parts={[part]} own latest writing={false} conversationId="c-1" messageId="m-1" /></Theme>;
+    for (const asNew of [false, true]) {
+      if (asNew) api.open.mockRejectedValue(failure(404));
+      const view = render(card(PART));
+      await settle();
+      if (asNew) await press('Keep it as a new dashboard');
+      expect(screen.getByRole('button', { name: asNew ? 'Save dashboard' : 'Save changes' })).toBeTruthy();
+      view.rerender(card(gone));
+      await settle();
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(document.body.textContent).not.toMatch(/4,321|Past due|Still open|The number of records|can be saved/);
+      cleanup();
+    }
   });
 
   it('asks nothing by itself in an older answer', async () => {
