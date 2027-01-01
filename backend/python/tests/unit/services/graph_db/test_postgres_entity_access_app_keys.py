@@ -23,6 +23,9 @@ class _Tx:
 
 
 class _Provider(ea.EntityAccessMixin):
+    def __init__(self) -> None:
+        pass  # no pool: every read goes to the fake transaction
+
     async def _q(self, fn: Any, _transaction: Any, **_how: Any) -> Any:  # noqa: ANN401
         return await fn(_Tx())
 
