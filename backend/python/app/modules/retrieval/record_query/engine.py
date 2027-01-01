@@ -74,8 +74,8 @@ from app.modules.retrieval.record_fields import (
     role_edges,
 )
 from app.modules.retrieval.record_fields import field as field_spec
+from app.modules.retrieval.record_query import attribute_refs, policy
 from app.modules.retrieval.record_query import attributes as attr
-from app.modules.retrieval.record_query import policy
 from app.modules.retrieval.record_query.evaluate import (
     COMMENTER,
     CONTENT_STATE,
@@ -325,6 +325,11 @@ async def run_record_query(
     query = _parents_as_walks(query)
     query = await resolve_extensions(graph_provider, context, query, query_id=qid, timeout_seconds=deadline_seconds,
                                      declarations=declarations, walk_node_cap=walk_node_cap, apps=apps_read)
+    try:
+        refs = await attribute_refs.resolve(graph_provider, context, query, attributes, query_id=qid)
+    except attribute_refs.TooManyPeople:
+        raise QueryNotRunnable(TOO_MANY_PEOPLE_MSG) from None
+    query = refs.query
     pushed = pushdown(query, attributes, holders_only=holders_only)
     parents = ParentAdmission(graph_provider, context, window) if (pushed.get("facts") or {}).get("parents") else None
     # Out of the query's own time, and at most a part of it.
@@ -448,6 +453,8 @@ async def run_record_query(
                      not_exact=[*_qualifiers(query, walk), *([policy.ROLES_STILL_CHECKED] if unchecked else []), *commenters_note,
                                 *_partly_written_roles(context, query, connector_ids), *chat_authors_note],
                      stopped=stopped is not None, rows_in_order=rows_in_order)
+    await attribute_refs.name_result(graph_provider, context, query, attributes, result,
+                                     [r for r in admitted_rows if str(r.get("_key")) in result.matched_ids])
     result.roles_unchecked = dict(unchecked)
     if not result.total and not result.not_exact and not ROLE_EDGES.keys().isdisjoint(result.unknown):
         result.not_exact.append(policy.ROLES_NOT_JUDGED)
@@ -466,7 +473,7 @@ async def run_record_query(
     result.stopped_before_any = not result.checked_all and not seen_any
     result.connector_ids, result.resolved_query = connector_ids, query
     _count_where(query, admitted_rows, result.matched_ids)
-    result.notes = _notes(query, walk, approximate=result.approximate)
+    result.notes = [*_notes(query, walk, approximate=result.approximate), *refs.notes]
     archived_matched = tally(query, archived).matched
     result.told_ids = _told(result, archived_matched) if of_rows else None
     if archived_matched:

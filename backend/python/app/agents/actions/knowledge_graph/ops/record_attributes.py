@@ -443,9 +443,19 @@ def _number(value: float) -> str:
     return f"{value:,.2f}".rstrip("0").rstrip(".")
 
 
+#: What a condition on a PERSON or REFERENCE key takes, said where ``describe`` names the key: no key is listed
+#: otherwise, so this is where the model learns it.
+TAKES = {
+    AttributeType.PERSON: '"in" takes me, an email, a full name or ids from search_entities; "missing" for none',
+    AttributeType.REFERENCE: ('"in" takes record ids from an earlier result, of the same source; to find the records '
+                              'that point at one record, filter this key by that record\'s id'),
+}
+
+
 def definition_line(d: AttributeDefinition, app_names: Mapping[str, str]) -> str:
     source = app_names.get(d.connector_id) or d.connector_name or "every source"
-    return f"{d.label} ({d.type.value}, from {source}; key {d.key})"
+    takes = f"; {TAKES[d.type]}" if d.type in TAKES else ""
+    return f"{d.label} ({d.type.value}, from {source}; key {d.key}{takes})"
 
 
 def summary_text(d: AttributeDefinition, held: Holders, *, scope: str) -> str:
@@ -455,7 +465,9 @@ def summary_text(d: AttributeDefinition, held: Holders, *, scope: str) -> str:
     if s.unknown:
         parts.append(f"{s.unknown} not known yet")
     if s.values:
-        parts.append("values: " + ", ".join(f"{v} ({n})" for v, n in s.values))
+        # An enum's values are labels already; a PERSON or REFERENCE value never shows in its stored form.
+        show = (lambda v: attr.shown_value(d, v)) if d.type in TAKES else (lambda v: v)
+        parts.append("values: " + ", ".join(f"{show(v)} ({n})" for v, n in s.values))
     elif s.low is not None and s.high is not None:
         show = _day if d.type is AttributeType.DATE else _number
         parts.append(f"from {show(s.low)} to {show(s.high)}")
@@ -630,6 +642,9 @@ async def unmatched_value_lines(
             continue
         d = catalog.definitions[cond.field]
         how = OPTIONS_MATCH if d.type is AttributeType.ENUM else VALUES_MATCH
+        if d.type in TAKES:
+            # Named values are no words "in" takes back; what it takes is said by describe.
+            continue
         lines.append(f"Values of {d.label} on records you can open ({how}): "
                      + ", ".join(f"{v} ({n})" for v, n in held.summary.values))
     return lines

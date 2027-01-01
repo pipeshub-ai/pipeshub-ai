@@ -12491,6 +12491,57 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         )
         return [dict(r) for r in rows or []]
 
+    async def get_connector_accounts(
+        self, org_id: str, connector_id: str, *, node_ids: list[str] | None = None,
+        source_ids: list[str] | None = None, source_keys: list[str] | None = None,
+    ) -> list[dict[str, str]]:
+        """See :meth:`IGraphDBProvider.get_connector_accounts`: a member's links by the edge index on ``_from``, or by
+        the account over the app's links (``_to``), as ``get_user_by_source_id`` reads one; an outsider by key or by
+        ``(orgId, sourceKey)``."""
+        ids = sorted({str(i) for i in node_ids or () if i})
+        accounts = sorted({str(i) for i in source_ids or () if i})
+        keys = sorted({str(k) for k in source_keys or () if k})
+        if not org_id or not connector_id or not (ids or accounts or keys):
+            return []
+        users, people = CollectionNames.USERS.value, CollectionNames.PEOPLE.value
+        links = CollectionNames.USER_APP_RELATION.value
+        rows = await self.http_client.execute_aql(
+            f"""
+            LET app = CONCAT("{CollectionNames.APPS.value}/", @connector_id)
+            LET by_user = (
+                FOR uid IN @ids
+                    LET u = DOCUMENT(CONCAT("{users}/", uid))
+                    FILTER u != null AND u.orgId == @org_id
+                    FOR e IN {links}
+                        FILTER e._from == u._id AND e._to == app AND e.sourceUserId != null
+                        RETURN {{collection: "{users}", id: u._key, sourceUserId: e.sourceUserId}}
+            )
+            LET by_account = LENGTH(@accounts) == 0 ? [] : (
+                FOR e IN {links}
+                    FILTER e._to == app AND e.sourceUserId IN @accounts AND STARTS_WITH(e._from, "{users}/")
+                    LET u = DOCUMENT(e._from)
+                    FILTER u != null AND u.orgId == @org_id
+                    RETURN {{collection: "{users}", id: u._key, sourceUserId: e.sourceUserId}}
+            )
+            LET by_person = (
+                FOR pid IN @ids
+                    LET p = DOCUMENT(CONCAT("{people}/", pid))
+                    FILTER p != null AND p.orgId == @org_id AND p.sourceKey != null
+                    RETURN {{collection: "{people}", id: p._key, sourceKey: p.sourceKey}}
+            )
+            LET by_key = LENGTH(@keys) == 0 ? [] : (
+                FOR p IN {people}
+                    FILTER p.orgId == @org_id AND p.sourceKey IN @keys
+                    RETURN {{collection: "{people}", id: p._key, sourceKey: p.sourceKey}}
+            )
+            FOR row IN UNION_DISTINCT(by_user, by_account, by_person, by_key)
+                SORT row.collection, row.id, row.sourceUserId, row.sourceKey
+                RETURN row
+            """,
+            bind_vars={"org_id": org_id, "connector_id": connector_id, "ids": ids, "accounts": accounts, "keys": keys},
+        )
+        return [{k: str(v) for k, v in dict(r).items() if v is not None} for r in rows or []]
+
     @staticmethod
     def _has_edges(var: str, collections: Iterable[str]) -> str:
         """An AQL expression: whether the vertex id ``var`` has an edge in one of ``collections``."""

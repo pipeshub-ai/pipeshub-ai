@@ -160,6 +160,37 @@ class PeopleMixin(IdentityMixin):
                                    [current_org_id(), [r["id"] for r in found]], None)
         return [self._person_row(r) for r in rows]
 
+    async def get_connector_accounts(self, org_id: str, connector_id: str, *, node_ids: list[str] | None = None,
+                                     source_ids: list[str] | None = None, source_keys: list[str] | None = None) -> list[dict[str, str]]:
+        """See ``IGraphDBProvider.get_connector_accounts``. A member's links by the user are a seek of the edges' primary key; by the account, the
+        app's user links by ``edges_by_target``, as ``get_user_by_source_id`` reads one (row security keeps the link's field out of any index). An
+        outsider by id is a seek of the nodes' primary key; by key, the vetted read ``get_people_by_source_keys`` uses."""
+        ids = sorted({str(i) for i in node_ids or () if i})
+        accounts = sorted({str(i) for i in source_ids or () if i})
+        keys = sorted({str(k) for k in source_keys or () if k})
+        if not self._named_org(org_id) or not connector_id or not (ids or accounts or keys):
+            return []
+        org = current_org_id()
+        out: list[dict[str, str]] = []
+        if ids:
+            rows = await self._id_rows("""/* pipeshub:graph.connector_accounts_of_users */ SELECT e.from_id AS id, e.doc->>'sourceUserId' AS sid
+                FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_id = ANY($2::text[]) AND e.from_coll = 'users'
+                  AND e.to_id = $3 AND e.to_coll = 'apps' AND e.ekey = '' AND e.doc->>'sourceUserId' IS NOT NULL""", [org, ids, connector_id], None)
+            out += [{"collection": CollectionNames.USERS.value, "id": r["id"], "sourceUserId": r["sid"]} for r in rows]
+            rows = await self._id_rows("""/* pipeshub:graph.connector_accounts_of_people */ SELECT n.id, n.doc->>'sourceKey' AS key
+                FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'person' AND n.id = ANY($2::text[]) AND n.doc->>'sourceKey' IS NOT NULL""", [org, ids], None)
+            out += [{"collection": CollectionNames.PEOPLE.value, "id": r["id"], "sourceKey": r["key"]} for r in rows]
+        if accounts:
+            rows = await self._id_rows("""/* pipeshub:graph.connector_accounts_by_source_id */ SELECT e.from_id AS id, e.doc->>'sourceUserId' AS sid
+                FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.to_id = $2 AND e.to_coll = 'apps' AND e.from_coll = 'users'
+                  AND e.ekey = '' AND e.doc->>'sourceUserId' = ANY($3::text[])""", [org, connector_id, accounts], None)
+            out += [{"collection": CollectionNames.USERS.value, "id": r["id"], "sourceUserId": r["sid"]} for r in rows]
+        if keys:
+            out += [{"collection": CollectionNames.PEOPLE.value, "id": str(p["id"]), "sourceKey": str(p["sourceKey"])}
+                    for p in await self.get_people_by_source_keys(org_id, keys) if p.get("sourceKey")]
+        unique = {(r["collection"], r["id"], r.get("sourceUserId", ""), r.get("sourceKey", "")): r for r in out}
+        return [unique[k] for k in sorted(unique)]
+
     async def mark_people_merged(self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None) -> dict[str, Any] | None:
         """See ``IGraphDBProvider.mark_people_merged``: one transaction. It takes the key's lock that ``upsert_person_by_source_key`` takes (there is no
         unique constraint on the key here), then locks the persons' rows, so it serialises with a creator of the key and with another merge."""

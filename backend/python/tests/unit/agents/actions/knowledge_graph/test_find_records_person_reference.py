@@ -1,0 +1,196 @@
+"""``find_records`` on PERSON and REFERENCE attributes: ``in`` takes what a person filter takes (``me``, an email, a
+full name, ids from ``search_entities``) or record ids from an earlier result; an answer names people and records and
+never shows a stored account or external id. A key the asker may not see fails closed before any person or record is
+looked up."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.agents.actions.knowledge_graph.ops import people as people_op
+from app.agents.actions.knowledge_graph.ops import record_attributes as ra
+from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.modules.attributes.coverage import INDEXED
+from app.modules.attributes.definition import AttributeType, Cardinality, Visibility
+from app.modules.retrieval import entity_permissions as access_module
+from app.modules.retrieval.record_query import attribute_refs, engine
+from app.modules.retrieval.record_query import attributes as attr
+from app.modules.retrieval.record_query.policy import RECORDS_TAKE_IDS
+from app.utils.clock import use_clock
+from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
+from tests.unit.modules.retrieval.test_record_query_attributes import (
+    CONTEXT,
+    JIRA,
+    NOW,
+    _definition,
+    _row,
+)
+from tests.unit.modules.retrieval.test_record_query_person_reference import (
+    PeopleProvider,
+)
+
+OWNERS = _definition(f"{JIRA}/customfield_owners", "Owners", AttributeType.PERSON, cardinality=Cardinality.MANY)
+RELATED = _definition(f"{JIRA}/customfield_related", "Related", AttributeType.REFERENCE, cardinality=Cardinality.MANY)
+#: Restricted per user at the source: invisible to everyone, as a key that does not exist.
+APPROVERS = _definition(f"{JIRA}/customfield_approvers", "Approvers", AttributeType.PERSON,
+                        cardinality=Cardinality.MANY, visibility=Visibility.RESTRICTED)
+EVERY = [OWNERS, RELATED, APPROVERS]
+PLAN, SECRET = "11111111-2222-4333-8444-555555555555", "99999999-2222-4333-8444-555555555555"
+TARGETS = {PLAN: ("EXT-10", "Launch plan"), SECRET: ("EXT-11", "Secret merger")}
+ALICE = [{"id": "alice", "collection": "users", "name": "Alice Able", "email": "alice@example.com"}]
+ALICE_TWO = [{"id": "alice2", "collection": "users", "name": "Alice Able", "email": "alice.two@example.com"}]
+#: A stored form: ``u:``, ``e:`` or ``x:`` starting a word, followed by its id.
+STORED_FORM = re.compile(r"(?<![A-Za-z])[uex]:[^\s\"]")
+STORED_IDS = ("acc-", "EXT-1", "bot-1")
+
+
+def _world() -> list[dict[str, Any]]:
+    return [
+        _row(1, {OWNERS.key: ["u:acc-me"], APPROVERS.key: ["u:acc-alice"]}),
+        _row(2, {OWNERS.key: ["u:acc-alice", "u:acc-bob"]}),
+        _row(3, {OWNERS.key: ["u:bot-1"], RELATED.key: ["x:EXT-10", "x:EXT-11"]}),
+        _row(4, None),
+    ]
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    from tests.unit.modules.retrieval import (
+        test_record_query_person_reference as fixtures,
+    )
+
+    monkeypatch.setattr(fixtures, "TARGETS", {PLAN: TARGETS[PLAN], SECRET: TARGETS[SECRET]})
+    provider = PeopleProvider(_world())
+    readable = {"r001", "r002", "r003", "r004", PLAN}
+
+    async def admitted(_provider: object, _context: object, keys: Any) -> frozenset[str]:  # noqa: ANN401
+        return frozenset(k for k in keys if k in readable)
+
+    async def load(connector_id: str) -> dict[str, str]:
+        return {d.key: INDEXED for d in EVERY if d.connector_id == connector_id}
+
+    async def catalog(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
+        return ra.Catalog(attr.visible(EVERY, context.app_ids), EVERY, load)
+
+    matches: dict[str, list[list[dict[str, Any]]]] = {"Alice Able": [ALICE], "alice@example.com": [ALICE]}
+    asked: list[str] = []
+
+    async def match(_state: object, _graph: object, _context: object, word: str, **kw: Any) -> list[Any]:  # noqa: ANN401
+        asked.append(word)
+        return [(group, 0) for group in matches.get(word, [])]
+
+    for module in (engine, access_module, attribute_refs):
+        monkeypatch.setattr(module, "admitted_node_ids", admitted)
+    monkeypatch.setattr(attribute_refs, "UNRESOLVED_ACCOUNTS", {})
+    monkeypatch.setattr(people_op, "match_people", match)
+    monkeypatch.setattr(op, "load_catalog", catalog)
+    monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=CONTEXT))
+    monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
+    monkeypatch.setattr(op, "remember_record_ids", MagicMock())
+    monkeypatch.setattr(op, "note_retrieved_by", MagicMock())
+    monkeypatch.setattr(op, "_caller_note", AsyncMock(return_value=""))
+    monkeypatch.setattr(op, "similar_members", AsyncMock(return_value=""))
+    state = _state()
+    state["graph_provider"] = provider
+    state["current_time"] = "2026-12-20T10:00:00+00:00"
+    state["timezone"] = "UTC"
+    return {"state": state, "provider": provider, "matches": matches, "asked": asked}
+
+
+async def _find(world: dict[str, Any], **kw: Any) -> tuple[bool, str]:  # noqa: ANN401
+    with use_clock(NOW):
+        return await op.execute_find_records(world["state"], **kw)
+
+
+def _rows(text: str) -> dict[str, dict[str, Any]]:
+    return {(r := json.loads(ln[2:]))["title"]: r.get("attributes", {}) for ln in text.splitlines() if ln.startswith("- {")}
+
+
+def _no_stored_form(text: str) -> None:
+    assert not STORED_FORM.search(text), text
+    for stored in STORED_IDS:
+        assert stored not in text, (stored, text)
+
+
+def _applied(text: str) -> str:
+    return next(ln for ln in text.splitlines() if ln.startswith("Conditions as applied: "))
+
+
+@pytest.mark.parametrize("word", ["Alice Able", "alice@example.com", "alice"])
+async def test_a_person_by_name_email_or_id_matches_their_records_and_the_words_stay_as_asked(
+    world: dict[str, Any], word: str,
+) -> None:
+    ok, text = await _find(world, where=[{"field": OWNERS.key, "in": [word]}], limit=5)
+    assert ok, text
+    assert list(_rows(text)) == ["Issue 2"]
+    assert f'"in":["{word}"]' in _applied(text)
+    assert "Alice Able" in json.dumps(_rows(text)["Issue 2"][OWNERS.label])
+    _no_stored_form(text)
+
+
+async def test_me_matches_the_askers_own_account(world: dict[str, Any]) -> None:
+    ok, text = await _find(world, where=[{"field": OWNERS.key, "in": ["me"]}], limit=5)
+    assert ok and list(_rows(text)) == ["Issue 1"]
+    assert world["asked"] == []  # never looked up by name
+    _no_stored_form(text)
+
+
+async def test_a_name_of_two_people_asks_which_one(world: dict[str, Any]) -> None:
+    world["matches"]["Alice Able"] = [ALICE, ALICE_TWO]
+    ok, text = await _find(world, where=[{"field": OWNERS.key, "in": ["Alice Able"]}])
+    assert ok and text.startswith('Several people match "Alice Able":')
+    assert "knowledgegraph__find_records again" in text
+    assert world["provider"].pushed == []  # nothing was scanned
+
+
+async def test_a_name_of_nobody_readable_is_said_and_nothing_runs(world: dict[str, Any]) -> None:
+    ok, text = await _find(world, where=[{"field": OWNERS.key, "in": ["Zed Nobody"]}])
+    assert ok and 'No readable records are linked to a person matching "Zed Nobody"' in text
+    assert world["provider"].pushed == []
+
+
+async def test_a_grouping_names_people_and_never_an_account(world: dict[str, Any]) -> None:
+    ok, text = await _find(world, where=[{"field": OWNERS.key, "missing": False}], group_by={"field": OWNERS.key},
+                           limit=0)
+    assert ok, text
+    assert "- Alice Able (alice@example.com): 1" in text
+    assert f"- {attr.UNNAMED_PERSON}: 1" in text  # the bot: nobody known here
+    _no_stored_form(text)
+
+
+async def test_describe_says_what_in_takes_and_shows_no_stored_value(world: dict[str, Any]) -> None:
+    ok, text = await _find(world, describe=[OWNERS.key, RELATED.key], limit=0)
+    assert ok, text
+    owners = next(ln for ln in text.splitlines() if ln.startswith("Owners (person"))
+    assert ra.TAKES[AttributeType.PERSON] in owners and "Alice Able" in owners
+    assert ra.TAKES[AttributeType.REFERENCE] in next(ln for ln in text.splitlines() if ln.startswith("Related (reference"))
+    _no_stored_form(text)
+
+
+async def test_a_reference_takes_record_ids_and_a_target_the_asker_cannot_read_stays_opaque(
+    world: dict[str, Any],
+) -> None:
+    ok, text = await _find(world, where=[{"field": RELATED.key, "in": [PLAN]}], limit=5)
+    assert ok and _rows(text) == {"Issue 3": {RELATED.label: ["Launch plan", attr.UNNAMED_RECORD]}}
+    assert "Secret merger" not in text and SECRET not in text
+    ok, text = await _find(world, where=[{"field": RELATED.key, "in": [SECRET]}], limit=5)
+    assert ok and "Total: 0 " in text and "Secret merger" not in text
+    _no_stored_form(text)
+    ok, text = await _find(world, where=[{"field": RELATED.key, "in": ["Launch plan"]}])
+    assert text == RECORDS_TAKE_IDS.format(condition=RELATED.label)
+
+
+@pytest.mark.parametrize("condition", [{"in": ["Alice Able"]}, {"in": ["me"]}, {"missing": False}])
+async def test_a_restricted_key_fails_closed_before_any_person_or_record_is_looked_up(
+    world: dict[str, Any], condition: dict[str, Any],
+) -> None:
+    ok, text = await _find(world, where=[{"field": APPROVERS.key, **condition}])
+    absent = f"{JIRA}/customfield_nothing"
+    _, nothing = await _find(world, where=[{"field": absent, **condition}])
+    assert (ok, text) == (False, nothing.replace(absent, APPROVERS.key))
+    assert world["asked"] == [] and world["provider"].account_reads == [] and world["provider"].pushed == []

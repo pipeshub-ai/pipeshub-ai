@@ -74,6 +74,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessError,
     admit,
 )
+from app.modules.retrieval.person_identity import people_of
 from app.modules.retrieval.person_roles import OFFERED_ROLE_NAMES
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.record_fields import (
@@ -84,6 +85,7 @@ from app.modules.retrieval.record_fields import (
     FieldKind,
     Store,
 )
+from app.modules.retrieval.record_query import attribute_refs
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import judge as judge_module
 from app.modules.retrieval.record_query.engine import (
@@ -534,6 +536,12 @@ async def _find_records(
                                           correlation_id=qid, deadline=deadline)
             except attr.AttributeQueryError as exc:
                 return False, str(exc)
+            # Only once every key is bound: a key the asker may not see answers as one that does not exist, whatever
+            # names its condition holds, and no person or record is looked up for it.
+            refused, named_people = await resolve_attribute_words(state, context, query, binding)
+            if refused:
+                return True, refused
+            people = {**people, **named_people}
         passages: dict[str, list[str]] = {}
         names = _people_names(people)
         remembered = _remembered_entities(state, query, names)
@@ -1245,6 +1253,89 @@ async def resolve_person_names(
     return None, labels
 
 
+async def resolve_attribute_words(
+    state: ChatState, context: EntityAccessContext, query: RecordQuery, binding: attr.AttributeBinding | None,
+) -> tuple[str | None, dict[str, str]]:
+    """Each ``in`` word of a PERSON key as a person filter takes it (``me``, an email, a full name, or ids
+    ``search_entities`` returned), turned into that person's ids the engine maps to accounts (``attribute_refs``); each
+    of a REFERENCE key as a record id from an earlier result. A name that names several people is answered with them to
+    choose from, and one that names nobody the asker may see as nobody of that name, as ``resolve_person_names`` does.
+    Returns a reply instead of running, and the label of each person named back."""
+    from app.agents.actions.knowledge_graph.ops import people as people_op
+
+    conditions = attribute_refs.ref_conditions(query, binding)
+    if not conditions:
+        return None, {}
+    assert binding is not None
+    shortener = get_record_id_shortener_if_enabled(state)
+    graph, labels = state["graph_provider"], {}
+    email = (state.get("user_email") or "").strip().casefold()
+    for cond in (c for c in conditions if binding.definitions[c.field].type is AttributeType.REFERENCE):
+        cond.in_ = [shortener.resolve(w) if shortener is not None else w for w in cond.in_ or ()]
+        if not all(map(_ID_FORM.fullmatch, cond.in_)):
+            return RECORDS_TAKE_IDS.format(condition=binding.definitions[cond.field].label), {}
+    person_conditions = [c for c in conditions if binding.definitions[c.field].type is AttributeType.PERSON]
+    words = list(dict.fromkeys(w.strip() for c in person_conditions for w in c.in_ or () if w.strip()))
+    if shortener is not None:
+        words = list(dict.fromkeys(shortener.resolve(w) for w in words))
+    try:
+        by_id = {i for p in await people_of(graph, context.org_id, words) for i in p.ids} if words else set()
+    except Exception as exc:
+        raise EntityAccessError("person lookup failed") from exc
+    required = _required_fields(query.where)
+    resolved: dict[str, list[str]] = {}
+    for word in words:
+        folded = word.casefold()
+        if folded in people_op.SELF_NAMES or (email and folded == email):
+            resolved[word] = [SELF_ID]
+            continue
+        if word in by_id:
+            resolved[word] = [word]
+            continue
+        try:
+            shown = await people_op.match_people(state, graph, context, word, edge_types=list(PERSON_EDGES))
+        except ValueError as exc:
+            return str(exc), {}
+        except EntityAccessError:
+            raise
+        except Exception as exc:
+            raise EntityAccessError("person lookup failed") from exc
+        if len(shown) > 1:
+            note_unnamed(state)
+            return people_op._ambiguous(word, [group for group, _ in shown], again=_ATTRIBUTE_AGAIN,
+                                        ids_hint=_ATTRIBUTE_IDS_HINT), {}
+        if not shown:
+            if any(id(c) in required and word in (w.strip() for w in c.in_ or ()) for c in person_conditions):
+                similar = await similar_members(state, context.org_id, word)
+                return " ".join(filter(None, (people_op._no_match(state, word, context), similar))), {}
+            labels[word] = NO_ONE_LABEL
+            resolved[word] = [NO_PERSON_ID]
+            continue
+        group = shown[0][0]
+        labels[word] = people_op._label(group)
+        resolved[word] = [u["id"] for u in group]
+    for cond in person_conditions:
+        cond.in_ = list(dict.fromkeys(i for w in cond.in_ or () for i in resolved.get(
+            shortener.resolve(w.strip()) if shortener is not None else w.strip(), [NO_PERSON_ID])))
+    logger.debug("find_records attribute people resolved=%d", len(resolved))
+    return None, labels
+
+
+_ATTRIBUTE_AGAIN = 'Call knowledgegraph__find_records again with that person\'s email in the condition\'s "in".'
+_ATTRIBUTE_IDS_HINT = 'To pick a person shown with an id, pass that id in the condition\'s "in".'
+
+
+def _required_fields(conditions: list[Condition]) -> set[int]:
+    """The attribute conditions every match must meet: top level, or inside all_of down from it."""
+    out: set[int] = set()
+    for cond in conditions:
+        if isinstance(cond, FieldCondition) and cond.attribute:
+            out.add(id(cond))
+        elif isinstance(cond, AllOf):
+            out |= _required_fields(cond.all_of)
+    return out
+
+
 def _applied(
     query: RecordQuery, binding: attr.AttributeBinding | None, *, judged_beside: Mapping[str, set[str]] | None = None,
 ) -> str:
@@ -1265,6 +1356,8 @@ def _applied(
         if d is not None and d.type is AttributeType.ENUM and isinstance(node.get("in"), list):
             words = next(asked.get(d.key, iter(())), node["in"])
             out["in"] = list(words) if judged_beside is None else attr.judged_words(d, words, judged_beside.get(d.key, ()))
+        elif d is not None and d.type in (AttributeType.PERSON, AttributeType.REFERENCE) and isinstance(node.get("in"), list):
+            out["in"] = list(next(asked.get(d.key, iter(())), node["in"]))
         return out
 
     return json.dumps(shown(where), ensure_ascii=False, separators=(",", ":"))
