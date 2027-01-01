@@ -7,7 +7,7 @@ unreachable fails the test).
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -16,12 +16,23 @@ from app.modules.retrieval.entity_permissions import AdmittedIds
 from app.modules.retrieval.record_query.evaluate import groups, may_be_in_another_group
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import Pushdown
-from tests.integration.graph_db.test_chat_channel_fields_real_backends import (  # noqa: F401
+from tests.integration.graph_db.test_chat_channel_fields_real_backends import (
     _message,
-    store,
+    store_on,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+
+
+# Here and not taken from the file above: a file's PostgreSQL cases are found by its own fixture (scripts/pg_shared_graph_files.py).
+@pytest.fixture(params=["neo4j", "arango", "postgres"])
+async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str, str, dict]]:
+    async with store_on(request.param, monkeypatch) as made:
+        yield made
+
 
 UNKNOWN = "(not known)"
 GOLDENS: dict[str, dict[str, int]] = {
@@ -57,7 +68,7 @@ def _buckets(field: str, rows: list[dict[str, Any]]) -> dict[str, int]:
     return out
 
 
-async def test_a_chat_row_carries_who_posted_it(store: tuple[Any, str, str, dict]) -> None:  # noqa: F811
+async def test_a_chat_row_carries_who_posted_it(store: tuple[Any, str, str, dict]) -> None:
     graph, org, run, made = store
     rows = {r["_key"]: r.get("message") or {} for r in await _rows(graph, org, run, made)}
     assert (rows[f"{run}-mixed"].get("writerKind"), rows[f"{run}-mixed"].get("appIds"),
@@ -66,13 +77,13 @@ async def test_a_chat_row_carries_who_posted_it(store: tuple[Any, str, str, dict
     assert rows[f"{run}-old"].get("writerKind") is None and rows[f"{run}-old"].get("appIds") is None
 
 
-async def test_each_field_reads_its_golden_buckets(store: tuple[Any, str, str, dict]) -> None:  # noqa: F811
+async def test_each_field_reads_its_golden_buckets(store: tuple[Any, str, str, dict]) -> None:
     graph, org, run, made = store
     rows = await _rows(graph, org, run, made)
     assert {field: _buckets(field, rows) for field in GOLDENS} == GOLDENS
 
 
-async def test_an_app_seen_only_in_a_record_the_asker_cannot_read_is_in_no_group(store: tuple[Any, str, str, dict]) -> None:  # noqa: F811
+async def test_an_app_seen_only_in_a_record_the_asker_cannot_read_is_in_no_group(store: tuple[Any, str, str, dict]) -> None:
     graph, org, run, made = store
     rows = await _rows(graph, org, run, made, admit=[f"{run}-human", f"{run}-old"])
     shown = groups(RecordQuery.model_validate({"group_by": {"field": "posting_app"}}), rows)
