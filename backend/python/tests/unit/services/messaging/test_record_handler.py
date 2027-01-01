@@ -2224,8 +2224,10 @@ class TestAlreadyIndexed:
         gp = handler.event_processor.graph_provider
         gp.get_document.return_value |= {"externalRevisionId": "rev-2", "indexedRevisionId": indexed}
         payload = {"recordId": "r1", "virtualRecordId": "vr1", "mimeType": "application/pdf", "extension": "pdf"}
-        seen = await self._until_it_starts_work(handler, EventTypes.NEW_RECORD.value, payload)
-        assert (IndexingEvent.START_DOWNLOAD in seen) if runs else (seen == self._ACK), seen
+        if runs:
+            assert IndexingEvent.START_DOWNLOAD in await self._until_it_starts_work(handler, EventTypes.NEW_RECORD.value, payload)
+        else:
+            assert [e.event for e in await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)] == self._ACK
 
     @pytest.mark.asyncio
     async def test_a_lost_hand_off_runs_the_record_path_again(self) -> None:
