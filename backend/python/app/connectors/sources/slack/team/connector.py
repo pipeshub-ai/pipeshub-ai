@@ -4749,14 +4749,16 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
 
     async def _settle_app_messages_mark(self) -> None:
         """After a run with app messages indexed: clear the mark and its bound together when this run read every
-        conversation from at or before the bound (no bound: no app-only message was ever left out); else keep both and
+        conversation from before the bound (no bound: no app-only message was ever left out); else keep both and
         tell the admin how to read them back. Where Slack hid history (a plan limit), no sync reads it back and both
         stay: Slack does not say how far back it hid, so the bound may lie there."""
         bound = self._app_skip_from_stored
         window_start = self.full_sync_coverage().window_start_ms
         read_all = self._read_every_message()
         limited = self._history_limited
-        if read_all and not limited and (bound is None or (window_start is not None and window_start <= bound)):
+        # Strictly before: Slack's ``oldest`` is exclusive, so a read from the bound itself leaves out a conversation
+        # that starts on it, and the window's millisecond is floored, so the same millisecond may start after it.
+        if read_all and not limited and (bound is None or (window_start is not None and window_start < bound)):
             try:
                 await self.data_entities_processor.mark_app_messages_skipped(self.connector_id, skipped=False)
             except Exception as exc:
@@ -4768,7 +4770,10 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         log_event(self.logger, "slack.app_messages_mark.kept", connector_id=self.connector_id,
                   skipped_from_ms=bound, window_start_ms=window_start, read_all=read_all, history_limited=limited)
         if read_all and not limited and bound is not None:
-            since = datetime.fromtimestamp(bound / 1000, tz=timezone.utc).date().isoformat()
+            since_day = datetime.fromtimestamp(bound / 1000, tz=timezone.utc).date()
+            since = since_day.isoformat()
+            # A day earlier: a read must start before the bound, and the setting's day may be read in another zone.
+            read_from = (since_day - timedelta(days=1)).isoformat()
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
                 severity=NotificationSeverity.WARNING,
@@ -4776,7 +4781,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 message=(
                     f"{self.display_name}: messages posted only by apps since {since} were left out while app "
                     f"messages were not indexed, and this sync did not read back that far. Set \"Sync Messages From\" "
-                    f"to {since} or earlier and run a full sync."
+                    f"to {read_from} or earlier and run a full sync."
                 ),
             )
 

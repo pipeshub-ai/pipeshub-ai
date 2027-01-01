@@ -178,11 +178,12 @@ async def test_a_recovery_whose_window_starts_after_the_first_skip_keeps_the_mar
     mark, notify = await _recovery(day0 - 29 * DAY_MS, day0 + 2 * DAY_MS - 30 * DAY_MS)
     mark.assert_not_awaited()
     notify.assert_awaited_once()
-    assert "Sync Messages From" in notify.call_args.kwargs["message"]
+    # day0 - 29 days is 2026-12-17 (UTC); the advice names the day before, so a read from it starts before the bound.
+    assert 'Set "Sync Messages From" to 2026-12-16 or earlier' in notify.call_args.kwargs["message"]
 
 
-@pytest.mark.parametrize("window_start", [-DAY_MS, 0], ids=["before", "at"])
-async def test_a_recovery_that_reads_from_the_bound_or_earlier_clears_the_mark_and_the_bound(window_start: int) -> None:
+@pytest.mark.parametrize("window_start", [-DAY_MS, -1], ids=["a-day-before", "a-millisecond-before"])
+async def test_a_recovery_that_reads_from_before_the_bound_clears_the_mark_and_the_bound(window_start: int) -> None:
     """A Sync Messages From date at or before the bound, or a relative window widened to reach it."""
     bound = 1_800_000_000_000
     mark, notify = await _recovery(bound, bound + window_start)
@@ -386,3 +387,10 @@ async def test_a_channel_read_that_fails_after_a_skip_has_stored_the_bound() -> 
     ):
         await c.sync_channel_messages("C1")
     c.data_entities_processor.lower_app_messages_skipped_from.assert_awaited_once_with(c.connector_id, 1_700_000_300_000)
+
+
+async def test_a_recovery_that_reads_from_the_bound_itself_keeps_the_mark() -> None:
+    """Slack's ``oldest`` is exclusive: a read from the bound's own time leaves out the conversation that starts there."""
+    bound = 1_800_000_000_000
+    mark, _ = await _recovery(bound, bound)
+    mark.assert_not_awaited()
