@@ -126,12 +126,20 @@ def point_google_at(monkeypatch: pytest.MonkeyPatch, base: str) -> None:
     monkeypatch.setattr(google_client, "install_send_safe_http", install)
 
 
-def unpaced(monkeypatch: pytest.MonkeyPatch, *families: str) -> None:
-    """The vendor's request budget lifted for these families: the simulator has no limit, and Notion's and Slack's
-    (2.5 requests a second) would spread one sync of a simulated workspace over tens of minutes. Pacing only."""
+UNPACED_RATE = 200
+
+
+def unpaced(monkeypatch: pytest.MonkeyPatch, connector_cls: type, family: str) -> None:
+    """The vendor's request limits lifted for one connector: the simulator has no limit, and Notion's and Slack's
+    (about 3 requests a second) would spread one sync of a simulated workspace over tens of minutes. Both limits a
+    request waits on are lifted: the connector's own (its declared ``resilienceConfig``) and the family's shared
+    budget. Pacing only: retries, backoff on a 429 and everything else stay as shipped."""
     from app.services.rate_budget.families import OVERRIDES_ENV
 
-    monkeypatch.setenv(OVERRIDES_ENV, json.dumps({f: {"rate": 200, "burst": 400} for f in families}))
+    metadata = connector_cls._connector_metadata  # type: ignore[attr-defined]
+    if metadata.get("resilienceConfig", {}).get("rate_limit") is not None:
+        monkeypatch.setitem(metadata, "resilienceConfig", {**metadata["resilienceConfig"], "rate_limit": UNPACED_RATE})
+    monkeypatch.setenv(OVERRIDES_ENV, json.dumps({family: {"rate": UNPACED_RATE, "burst": 2 * UNPACED_RATE}}))
 
 
 async def bounded(name: str, work: Awaitable[Any], seconds: float = PHASE_S) -> Any:  # noqa: ANN401

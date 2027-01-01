@@ -404,7 +404,7 @@ NOTION_VERSION = "2025-09-03"
 async def test_notion_record_type_and_created_filter_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.connectors.sources.notion.connector import NotionConnector
 
-    unpaced(monkeypatch, "notion")
+    unpaced(monkeypatch, NotionConnector, "notion")
     Router(monkeypatch, lambda h: (h or "").lower() == "api.notion.com").install()
     sim = Sim({"Authorization": f"Bearer {NOTION_TOKEN}", "Notion-Version": NOTION_VERSION, "Host": "api.notion.com"})
     await sim.call("DELETE", "/_sim/faults")
@@ -538,7 +538,7 @@ async def test_slack_channel_type_filter_with_text(org: Org, monkeypatch: pytest
     from app.connectors.sources.slack.team.connector import SlackConnector
 
     # The connector builds WebClient(token=...) with Slack's own address and has no setting for another.
-    unpaced(monkeypatch, "slack")
+    unpaced(monkeypatch, SlackConnector, "slack")
     monkeypatch.setattr(slack_client, "WebClient", lambda **kw: slack_sdk.WebClient(base_url=SIM + "/api/", **kw))
     Router(monkeypatch, lambda h: (h or "").lower().endswith("slack.com")).install()
     sim = Sim()
@@ -741,10 +741,14 @@ async def test_dropbox_extension_and_size_filter_with_text(org: Org, monkeypatch
                          marked=set(), label="size")
 
 
+class ArchivedPagesMissing(AssertionError):
+    """Only the archived-page check raises it, so no other failure of the case can pass for the expected one."""
+
+
 @pytest.mark.xfail(strict=True, reason=(
     "A page archived before the first sync is never stored: pages are read through the content search, which "
     "leaves archived pages out, and the listing's recovery of unstored items takes only current ones. An archived "
-    "page stored earlier is kept, so the two differ."), raises=AssertionError)
+    "page stored earlier is kept, so the two differ."), raises=ArchivedPagesMissing)
 async def test_confluence_first_sync_holds_archived_pages(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.connectors.sources.atlassian.confluence_cloud.connector import (
         ConfluenceConnector,
@@ -772,7 +776,7 @@ async def test_confluence_first_sync_holds_archived_pages(org: Org, monkeypatch:
         if found:
             archived[space["key"]] = found
             break
-    if not archived:  # not an AssertionError, so the expected failure above cannot stand for it
+    if not archived:
         raise LookupError("the simulator's data holds no archived page in a shared space")
     key, pages = next(iter(archived.items()))
     connector = await org.add_connector(
@@ -782,7 +786,8 @@ async def test_confluence_first_sync_holds_archived_pages(org: Org, monkeypatch:
     await org.full_sync(connector)
     ids = _by_external([d for d in await org.records(connector.connector_id)
                         if d.get("recordType") == "CONFLUENCE_PAGE"])
-    assert pages <= set(ids), sorted(pages - set(ids))
+    if not pages <= set(ids):
+        raise ArchivedPagesMissing(sorted(pages - set(ids)))
 
 
 # ---- Google Drive ----------------------------------------------------------------------------------------------
