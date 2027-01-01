@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useUserStore } from '@/lib/store/user-store';
-import type { SharedDashboard } from '../types';
+import { createDashboardShareAdapter } from '../share-adapter';
+import type { OwnDashboard, SharedDashboard, TileDescription } from '../types';
 import { answer, dashboard, failure, result, SECRET, tile } from './fixtures';
 import { go, router } from './navigation';
 import { renderPage, switchOn } from './setup-page';
@@ -189,6 +190,48 @@ describe('sharing a dashboard', () => {
     await choose(panel);
     await waitFor(() => expect(toasts()).toEqual(['What your tiles count could not be read just now, so nobody was added. Try again in a minute.']));
     expect(api.share).not.toHaveBeenCalled();
+  });
+
+  /** With other words of the server for one of its tiles, or none of them. */
+  const saying = (id: string, over: Partial<TileDescription> | null): OwnDashboard => {
+    const one = mine({ readers: [{ id: 'u-eve', name: 'Eve', since }] });
+    const tiles = one.description!.tiles.flatMap((said) => (said.tile !== id ? [said] : over ? [{ ...said, ...over }] : []));
+    return { ...one, description: { ...one.description!, tiles } };
+  };
+  const UNSAID = saying('t1', { status: 'unsupported', reason: 'switched_off', sentence: undefined });
+
+  it('gives nobody a tile that does not say what it counts, and says why', async () => {
+    api.open.mockResolvedValue(UNSAID);
+    renderPage();
+    await choose(await openPanel());
+    await waitFor(() => expect(toasts()).toEqual(['Nobody was added. Every tile has to say what it counts before this can be shared.']));
+    expect(api.share).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a text counts nothing, so nothing has to be said of it', saying('t2', null)],
+    ['a tile to repair says what it was to count', saying('t1', { status: 'unsupported', reason: 'needs_repair' })],
+  ])('is not held up where %s', async (_why, shown) => {
+    api.open.mockResolvedValue(shown);
+    api.share.mockResolvedValue(shown);
+    renderPage();
+    await choose(await openPanel());
+    await waitFor(() => expect(api.share).toHaveBeenCalledWith('d-1', { version: 3, shareRevision: 4, people: [BOB.id] }));
+    expect(toasts().join()).not.toMatch(/Nobody was added|nobody was added/);
+  });
+
+  it.each([
+    ['one tile does not say what it counts', UNSAID],
+    ['nothing could be described', { ...UNSAID, description: null, descriptionReason: 'unavailable' as const }],
+    ['the definition is of a newer version', { ...UNSAID, definition: null }],
+  ])('takes somebody off also when %s', async (_when, shown) => {
+    api.unshare.mockResolvedValue({ ...shown, shareRevision: 5, readers: [] });
+    const adapter = createDashboardShareAdapter(shown, ((key: string) => key) as never, { onChanged: vi.fn(), onOutdated: vi.fn() });
+    await expect(adapter.share({ userIds: [BOB.id], teamIds: [], role: 'READER' })).rejects.toThrow();
+    expect(api.share).not.toHaveBeenCalled();
+    await adapter.removeMember('u-eve', 'user');
+    expect(api.unshare).toHaveBeenCalledExactlyOnceWith('d-1', { version: 3, shareRevision: 4, people: ['u-eve'] });
+    expect((await adapter.getSharedMembers()).map((one) => one.id)).not.toContain('u-eve');
   });
 
   it.each([
