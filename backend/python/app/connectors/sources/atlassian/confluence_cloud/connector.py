@@ -1693,7 +1693,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     if email and user_data.get("accountId"):
                         self._listed_accounts[email.lower()].add(user_data["accountId"])
                     if not email:
-                        self.logger.warning(f"Skipping user {user_data.get('accountId')}: it has no email")
+                        self.logger.info(f"Skipping user {user_data.get('accountId')}: it has no email")
                         total_skipped += 1
                         continue
 

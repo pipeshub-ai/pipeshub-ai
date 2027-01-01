@@ -2534,6 +2534,23 @@ class TestFetchGroupMembers:
         assert [u.source_user_id for u in members] == ["acc-d"]
 
     @pytest.mark.asyncio
+    async def test_an_account_listed_without_an_email_is_skipped_at_info(self) -> None:
+        c = self._group_sync_conn([])
+        c.logger = MagicMock()
+        c._account_statuses_known = True
+        c._get_fresh_datasource.return_value.search_users = AsyncMock(return_value=_resp(200, {"results": [
+            {"user": {"accountId": "acc-hidden", "displayName": "H"}},
+            {"user": {"accountId": "acc-d", "email": "d@t.com", "displayName": "D"}},
+        ]}))
+
+        await c._sync_users()
+
+        saved = c.data_entities_processor.on_new_app_users.await_args.args[0]
+        assert [u.source_user_id for u in saved] == ["acc-d"]
+        assert any("acc-hidden" in call.args[0] for call in c.logger.info.call_args_list)
+        assert not any("acc-hidden" in call.args[0] for call in c.logger.warning.call_args_list)
+
+    @pytest.mark.asyncio
     async def test_after_a_restart_an_inactive_account_is_never_linked(self) -> None:
         c = self._group_sync_conn([_resp(200, {"results": [
             {"accountId": "acc-d", "email": "d@t.com", "accountStatus": "inactive"},
