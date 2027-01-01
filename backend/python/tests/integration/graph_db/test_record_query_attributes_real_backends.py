@@ -34,7 +34,8 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
-from app.models.entities import RecordType, TicketRecord
+from app.connectors.sources.notion.property_attributes import attribute_kit_for
+from app.models.entities import RecordType, TicketRecord, WebpageRecord
 from app.models.work_state import state_category_of
 from app.modules.attributes.claims import Unreadable, encode_map, unreadable
 from app.modules.attributes.coverage import BUILDING, INDEXED
@@ -59,6 +60,7 @@ from tests.integration.real_graph import (
     connect_neo4j,
     connect_postgres,
 )
+from tests.unit.connectors.attributes import notion_world
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -234,7 +236,7 @@ async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
                   C.USER_APP_RELATION.value, C.INHERIT_PERMISSIONS.value):
         await aql(f"FOR e IN {edges} FILTER CONTAINS(e._from, @org) OR CONTAINS(e._to, @org) REMOVE e IN {edges}",
                   {"org": org})
-    for docs in (C.RECORDS.value, C.TICKETS.value, C.USERS.value, C.APPS.value):
+    for docs in (C.RECORDS.value, C.TICKETS.value, C.WEBPAGES.value, C.USERS.value, C.APPS.value):
         await aql(f"FOR d IN {docs} FILTER STARTS_WITH(d._key, @org) REMOVE d IN {docs}", {"org": org})
 
 
@@ -595,3 +597,67 @@ async def test_enum_options_are_counted_and_shown_by_label_never_by_stored_id(se
     matched = await run_record_query(g.graph, _context(g), by_label, attributes=binding, anchor=TimeAnchor(NOW),
                                      window=3, people_and_companies=True)
     assert {r["record_id"] for r in matched.rows} == {g.rid(n) for n in "ab"}
+
+
+# ---------------------------------------------------------------- a key narrower than its connector
+
+
+async def _seed_notion(g: Graph) -> tuple[str, dict[str, AttributeDefinition]]:
+    """A Notion workspace of Ann's with the world's rows: three of the Tasks data source (one with no Stage), one of
+    Deals and a page that is no row. Each row's parent at the source is its data source, as the connector stores it."""
+    app, ann = f"{g.org}-app-notion", f"{g.org}-ann"
+    kit = attribute_kit_for(app, Connectors.NOTION.value)
+    found = kit.definitions(notion_world.DEFINITIONS)
+    await g.graph.batch_upsert_nodes([{"id": app, "orgId": g.org, "name": "Notion", "type": "NOTION", "appGroup": "Notion",
+                                       "scope": "team", "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}],
+                                     C.APPS.value)
+    await g.graph.batch_create_edges([_edge(ann, C.USERS.value, app, C.APPS.value, syncState="COMPLETED",
+                                            lastSyncUpdate=1)], C.USER_APP_RELATION.value)
+    names = ("n-shipped", "n-retired", "n-empty", "n-deal", "n-page")
+    pages = dict(zip(names, notion_world.ROWS, strict=True))
+    await g.graph.batch_upsert_records([WebpageRecord(
+        id=g.rid(name), org_id=g.org, external_record_id=g.rid(name), record_name=name, origin=OriginTypes.CONNECTOR,
+        connector_name=Connectors.NOTION, connector_id=app, version=1, source_created_at=NOW - DAY,
+        source_updated_at=NOW - i * 1000, weburl=f"https://www.notion.so/{name}", record_type=RecordType.WEBPAGE,
+        indexing_status=ProgressStatus.COMPLETED.value, extraction_status=ProgressStatus.COMPLETED.value,
+        parent_external_record_id=(page.get("parent") or {}).get("data_source_id") or (page.get("parent") or {}).get("page_id"),
+    ) for i, (name, page) in enumerate(pages.items())])
+    for name, page in pages.items():
+        values = kit.values(page, found.fetched)
+        await _set_claims(g, g.rid(name), {"sourceAttributes": encode_map(values) if values else None})
+    await g.graph.batch_create_edges([_edge(app, C.APPS.value, g.rid(n), C.RECORDS.value, relationshipType="PARENT_CHILD")
+                                      for n in names], C.NODE_RELATIONS.value)
+    await g.graph.batch_create_edges([_edge(g.rid(n), C.RECORDS.value, app, C.APPS.value) for n in names],
+                                     C.BELONGS_TO.value)
+    await g.graph.batch_create_edges([_edge(ann, C.USERS.value, g.rid(n), C.RECORDS.value, type="USER", role="READER")
+                                      for n in names], C.PERMISSION.value)
+    return app, {d.key: d for d in found.definitions}
+
+
+async def test_a_notion_key_is_missing_only_on_the_rows_of_its_own_data_source(seeded: Graph) -> None:
+    """The Tasks Stage is a key of Tasks: the Deals row (whose Stage is another key) and the page that is no row are in
+    neither ``missing: true`` nor ``missing: false``, and not unknown while the key is read. A Jira key, which names no
+    narrower scope, is missing on every Jira record that holds no value, as before."""
+    g = seeded
+    app, defs = await _seed_notion(g)
+    context = dataclasses.replace(_context(g), record_level_app_ids=frozenset({*g.apps.values(), app}))
+    tasks_stage = f"{app}/{notion_world.ref(notion_world.DS_TASKS, 'St%3Ag')}"
+    deals_stage = f"{app}/{notion_world.ref(notion_world.DS_DEALS, 'St%3Ag')}"
+
+    async def ask(cond: dict[str, Any], *, answered: bool = True) -> tuple[set[str], dict[str, int]]:
+        binding = attr.AttributeBinding(defs, frozenset(defs) if answered else frozenset())
+        query = RecordQuery.model_validate({"where": [cond], "limit": 50})
+        result = await run_record_query(g.graph, context, query, attributes=binding, anchor=TimeAnchor(NOW), window=3,
+                                        people_and_companies=True)
+        return {r["record_id"].removeprefix(f"{g.org}-") for r in result.rows}, dict(result.unknown)
+
+    assert await ask({"field": tasks_stage, "missing": True}) == ({"n-empty"}, {})
+    assert await ask({"field": tasks_stage, "missing": False}) == ({"n-shipped", "n-retired"}, {})
+    assert await ask({"field": deals_stage, "missing": True}) == (set(), {})
+    assert await ask({"field": deals_stage, "missing": False}) == ({"n-deal"}, {})
+    assert await ask({"field": tasks_stage, "missing": True}, answered=False) == (set(), {tasks_stage: 3})
+    # Jira's key: the readable Jira tickets with no Severity are missing it, whatever their parent.
+    _, binding, result = await _run(g, {"where": [{"field": g.key(SEV), "missing": True}], "limit": 50}, SEV)
+    # f holds no value; d (read before it changed) and h (never read) are unknown; z is Zendesk's, outside the key.
+    assert {r["record_id"] for r in result.rows} == {g.rid("f")}
+    assert result.unknown == {g.key(SEV): 2}

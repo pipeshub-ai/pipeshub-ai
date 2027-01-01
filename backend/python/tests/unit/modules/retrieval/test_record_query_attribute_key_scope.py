@@ -1,0 +1,149 @@
+"""A key applies only to the records in the scope it names (``app/modules/retrieval/attribute_key_scope.py``): a Notion key to the
+rows of its own data source, a Salesforce key to the records of its object. A record of the key's connector outside that
+scope is in neither ``missing`` nor ``missing: false``, is not unknown and is not counted as empty; a key that names no
+narrower scope (Jira's) applies to every record of its connector, as before (``docs/record-query.md``)."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from app.config.constants.arangodb import Connectors
+from app.connectors.sources.notion.property_attributes import attribute_kit_for
+from app.modules.attributes.claims import encode_map
+from app.modules.attributes.definition import AttributeDefinition, AttributeType
+from app.modules.retrieval.attribute_key_scope import (
+    KEYS_SCOPED_BY_OBJECT,
+    KEYS_SCOPED_BY_PARENT,
+    in_key_scope,
+)
+from app.modules.retrieval.record_query import attributes as attr
+from app.modules.retrieval.record_query.evaluate import tally
+from app.modules.retrieval.record_query.model import RecordQuery
+from tests.unit.connectors.attributes import notion_world as world
+
+APP = "notion-app"
+KIT = attribute_kit_for(APP, Connectors.NOTION.value)
+FOUND = KIT.definitions(world.DEFINITIONS)
+DEFS = {d.key: d for d in FOUND.definitions}
+TASKS_STAGE = f"{APP}/{world.ref(world.DS_TASKS, 'St%3Ag')}"
+DEALS_STAGE = f"{APP}/{world.ref(world.DS_DEALS, 'St%3Ag')}"
+SOURCES = Path(__file__).resolve().parents[4] / "app" / "connectors" / "sources"
+
+
+def _notion_rows() -> dict[str, dict[str, Any]]:
+    """The world's rows as the record query reads them: shipped (Stage Build), retired, empty (no Stage), deal (the
+    Deals data source) and page (no row of any data source)."""
+    names = ("shipped", "retired", "empty", "deal", "page")
+    out = {}
+    for name, page in zip(names, world.ROWS, strict=True):
+        parent = page.get("parent") or {}
+        out[name] = {
+            "_key": name, "recordName": name, "recordType": "WEBPAGE", "connectorName": Connectors.NOTION.value,
+            "connectorId": APP, "externalParentId": parent.get("data_source_id") or parent.get("page_id"),
+            "sourceAttributes": encode_map(KIT.values(page, FOUND.fetched)),
+            "people": [], "organizations": [], "links": [],
+        }
+    return out
+
+
+def _ask(where: list[dict[str, Any]], rows: list[dict[str, Any]], defs: dict[str, AttributeDefinition],
+         *, answered: bool = True) -> tuple[set[str], dict[str, int]]:
+    binding = attr.AttributeBinding(defs, frozenset(defs) if answered else frozenset())
+    resolved = [attr.resolve_row(dict(r), binding) for r in rows]
+    found = tally(RecordQuery.model_validate({"where": where}), resolved)
+    return {r["_key"] for r in found.matched}, dict(found.unknown)
+
+
+# -- Notion: two data sources
+
+
+def test_a_notion_key_is_missing_only_on_its_own_data_sources_rows() -> None:
+    rows = list(_notion_rows().values())
+    # "empty" has no Stage; "deal" is a row of Deals, whose Stage is another key; "page" is no row at all.
+    assert _ask([{"field": TASKS_STAGE, "missing": True}], rows, DEFS) == ({"empty"}, {})
+    assert _ask([{"field": TASKS_STAGE, "missing": False}], rows, DEFS) == ({"shipped", "retired"}, {})
+    assert _ask([{"field": DEALS_STAGE, "missing": True}], rows, DEFS) == (set(), {})
+    assert _ask([{"field": DEALS_STAGE, "missing": False}], rows, DEFS) == ({"deal"}, {})
+
+
+def test_a_row_of_another_data_source_is_not_unknown_while_the_key_is_read() -> None:
+    rows = list(_notion_rows().values())
+    # Every Tasks row may hold the key while its values are still being read; the Deals row and the page cannot.
+    assert _ask([{"field": TASKS_STAGE, "missing": True}], rows, DEFS, answered=False) == (set(), {TASKS_STAGE: 3})
+
+
+def test_a_row_outside_the_key_neither_holds_nor_lacks_it() -> None:
+    binding = attr.AttributeBinding(DEFS, frozenset(DEFS))
+    deal = attr.resolve_row(_notion_rows()["deal"], binding)
+    assert not attr.applies(deal, TASKS_STAGE)
+    assert TASKS_STAGE not in deal[attr.ABSENT] and TASKS_STAGE not in deal[attr.UNKNOWN]
+    assert attr.applies(deal, DEALS_STAGE)
+
+
+def test_a_notion_row_without_its_parent_in_the_row_is_outside_every_key() -> None:
+    row = {**_notion_rows()["empty"], "externalParentId": None}
+    assert _ask([{"field": TASKS_STAGE, "missing": True}], [row], DEFS) == (set(), {})
+
+
+# -- keys that name no narrower scope
+
+
+def _jira(i: int, values: dict[str, Any] | None, *, record_type: str = "TICKET") -> dict[str, Any]:
+    return {"_key": f"j{i}", "recordName": f"j{i}", "recordType": record_type, "connectorName": "JIRA",
+            "connectorId": "jira-app", "externalParentId": f"parent-{i}",
+            "sourceAttributes": json.dumps(values) if values else None, "people": [], "organizations": [], "links": []}
+
+
+def test_a_connector_wide_key_is_missing_on_every_record_of_its_connector_as_before() -> None:
+    key = "jira-app/customfield_10001"
+    d = AttributeDefinition(key=key, label="Team", type=AttributeType.KEYWORD, connector_name="JIRA",
+                            connector_id="jira-app")
+    rows = [_jira(1, {key: "Web"}), _jira(2, None), _jira(3, None)]
+    assert _ask([{"field": key, "missing": True}], rows, {key: d}) == ({"j2", "j3"}, {})
+    assert in_key_scope("JIRA", key, {"recordType": "FILE"})
+
+
+# -- Salesforce: one object's field
+
+
+def test_a_salesforce_key_applies_only_to_records_of_its_object() -> None:
+    key = "sf-app/Case.Region__c"
+    d = AttributeDefinition(key=key, label="Region", type=AttributeType.KEYWORD, connector_name="SALESFORCE",
+                            connector_id="sf-app")
+
+    def row(name: str, record_type: str, values: dict[str, Any] | None) -> dict[str, Any]:
+        return {"_key": name, "recordName": name, "recordType": record_type, "connectorName": "SALESFORCE",
+                "connectorId": "sf-app", "sourceAttributes": json.dumps(values) if values else None,
+                "people": [], "organizations": [], "links": []}
+
+    rows = [row("case-set", "CASE", {key: "EMEA"}), row("case-empty", "CASE", None), row("task", "TASK", None),
+            row("deal", "DEAL", None)]
+    assert _ask([{"field": key, "missing": True}], rows, {key: d}) == ({"case-empty"}, {})
+    assert _ask([{"field": key, "missing": False}], rows, {key: d}) == ({"case-set"}, {})
+
+
+# -- guards
+
+
+def test_every_source_whose_field_ids_are_unique_only_per_kind_names_how_a_record_is_in_a_kind() -> None:
+    """A source whose field id needs its kind (``field_ids_per_kind``) has keys narrower than its connector: the table
+    must say which records are in the kind, or a record of another kind reads as missing the key."""
+    per_kind = [p for p in SOURCES.rglob("*.py") if re.search(r"^\s*field_ids_per_kind = True", p.read_text(encoding="utf-8"), re.M)]
+    assert [str(p.relative_to(SOURCES)) for p in per_kind] == ["notion/property_attributes.py"]
+    assert {Connectors.NOTION.value, Connectors.NOTION_PERSONAL.value} <= KEYS_SCOPED_BY_PARENT
+
+
+@pytest.mark.parametrize("name", sorted({*KEYS_SCOPED_BY_PARENT, *KEYS_SCOPED_BY_OBJECT}))
+def test_every_scoped_connector_is_a_connector(name: str) -> None:
+    assert name in {c.value for c in Connectors}
+
+
+def test_the_salesforce_objects_are_the_ones_its_fields_are_read_for() -> None:
+    from app.connectors.sources.salesforce.custom_fields import SOBJECTS
+
+    assert set(KEYS_SCOPED_BY_OBJECT[Connectors.SALESFORCE.value]) == set(SOBJECTS)

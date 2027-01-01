@@ -887,7 +887,7 @@ timeout_seconds, within)` returns `RecordCandidates(keys, capped)`:
 returns the rows of the ids in `admitted`, the access check's proof
 (Permissions, below), read in windows of `WINDOW` ids; a proof for another
 org is refused. Rows carry: `_key`, `externalRecordId`, `recordName`, `recordType`,
-`connectorName`, `connectorId`, `recordGroupId`, `webUrl`, created/updated
+`connectorName`, `connectorId`, `recordGroupId`, `externalParentId`, `webUrl`, created/updated
 timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
@@ -1031,7 +1031,17 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   unknown on that record until it is read again
   (`values_pass.connector_stale`, the one test the record query and the
   projector share). A retyped key prunes nothing in the scan. A record of another connector is outside the key: never
-  missing. A value from extraction answers only for keys that take one, and
+  missing. So is a record of the key's own connector outside the narrower scope
+  the key names (`retrieval/attribute_key_scope.py`): a Notion key
+  (`<connector id>/<data source id>:<property id>`) applies only to a row whose
+  parent at the source (the row's `externalParentId`) is that data source, and
+  a Salesforce key (`Case.Region__c`) only to a record of its object's type.
+  Such a record is in neither `missing` nor its negation, is not unknown, and
+  is not counted as empty; a key of any other connector applies to every record
+  of the connector. The scope is read from the key and the row alone: nothing
+  is stored, and no store prunes on it (a `missing: true` pushes nothing, and
+  a value condition's prune drops only records without the key, which are
+  misses here too). A value from extraction answers only for keys that take one, and
   the total is then labelled `includes_extracted_values`. Claim maps never
   leave the engine: a row carries only the bound keys' values.
 - **Relative dates.** A date bound may be `now` or `today` with an offset:
