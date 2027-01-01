@@ -271,6 +271,13 @@ class TestDataSourceConnectionsAreGuarded:
         assert resolver._allow_private is True
 
     @pytest.mark.asyncio
+    async def test_a_proxys_accepted_address_is_not_cached_for_other_requests(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:8080")
+        args = MinIODataSource(_team_client("http://10.0.0.5:9000"))._get_client_kwargs()["config"].connector_args
+        assert "proxy.test" in args["resolver"]._proxy_hosts
+        assert args["use_dns_cache"] is False
+
+    @pytest.mark.asyncio
     async def test_private_addresses_stay_out_when_the_deployment_blocks_them(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", "true")
         resolver = MinIODataSource(_team_client("http://10.0.0.5:9000"))._get_client_kwargs()["config"].connector_args["resolver"]
