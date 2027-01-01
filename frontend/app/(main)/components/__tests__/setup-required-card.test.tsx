@@ -12,6 +12,9 @@ import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 
 const who = vi.hoisted(() => ({ isAdmin: true as boolean | null }));
 
+const catalog = vi.hoisted(() => vi.fn());
+vi.mock('@/app/(main)/chat/api', () => ({ ChatApi: { fetchOrgLlmCatalog: catalog } }));
+
 vi.mock('@/lib/store/user-store', () => ({
   useUserStore: (selector: (s: { isAdmin: boolean | null }) => unknown) => selector({ isAdmin: who.isAdmin }),
   selectIsAdmin: (s: { isAdmin: boolean | null }) => s.isAdmin,
@@ -129,6 +132,37 @@ describe('SetupRequiredCard', () => {
     useSetupRequiredStore.getState().show(['embedding', 'storage']);
     card();
     expect(screen.getByText('Ask your workspace admin to finish setting up the workspace.')).toBeTruthy();
+  });
+
+  it('names the missing model to a member, and offers the question only once a model is there', async () => {
+    vi.useFakeTimers();
+    try {
+      who.isAdmin = false;
+      catalog.mockRejectedValueOnce(new Error('down')).mockResolvedValueOnce({ models: [] }).mockResolvedValue({ models: [{}] });
+      useSetupRequiredStore.getState().show(['llm'], { slotId: 's1', question: 'hi' });
+      card({ onAskAgain: () => true, shownSlotId: 's1' });
+      expect(screen.getByText('No AI model is set up yet')).toBeTruthy();
+      // Neither an outage nor an empty answer is a model. The first look is at once, the next 30 s later.
+      for (const wait of [0, 30_000]) {
+        await act(() => vi.advanceTimersByTimeAsync(wait));
+        expect(screen.queryByRole('button', { name: 'Ask it now' })).toBeNull();
+      }
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      expect(screen.getByText('Ready to ask')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Ask it now' })).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(90_000));
+      expect(catalog).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not speak of a question when none is held', () => {
+    who.isAdmin = false;
+    useSetupRequiredStore.getState().show(['llm']);
+    card({ floating: true });
+    expect(screen.getByText('No AI model is set up yet')).toBeTruthy();
+    expect(screen.queryByText(/ask your question here/)).toBeNull();
   });
 
   it('SC-05 dismisses', () => {

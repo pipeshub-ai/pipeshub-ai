@@ -12786,7 +12786,11 @@
     },
     "member": {
       "title": "La configuración del espacio de trabajo no está terminada",
-      "body": "Pide al administrador del espacio de trabajo que termine de configurarlo."
+      "body": "Pide al administrador del espacio de trabajo que termine de configurarlo.",
+      "llm": {
+        "title": "Aún no hay ningún modelo de IA configurado",
+        "body": "Pide al administrador del espacio de trabajo que conecte uno. Podrás hacer tu pregunta aquí en cuanto esté listo."
+      }
     },
     "askAgain": "Preguntar ahora",
     "dismiss": "Descartar"
