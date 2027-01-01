@@ -524,11 +524,23 @@ async def test_a_connector_is_waited_on_until_no_step_of_its_content_runs(label:
     graph = AsyncMock()
     graph.connector_node_handles.return_value = ["Record/r1", f"{label}/v:rev:classify", f"{label}/v:rev:entities"]
     done = {"status": "COMPLETED"}
-    graph.get_document.side_effect = [done, {"status": "IN_PROGRESS"}, done, {"status": "FAILED"}]
+    graph.get_document.side_effect = [done, {"status": "IN_PROGRESS"}, *[done, {"status": "FAILED"}] * 2]
 
     await fp.wait_for_processing(graph, "c1")
 
-    assert graph.connector_node_handles.await_count == 2
+    assert graph.connector_node_handles.await_count == 3
+    # The second step is queued only after the first scan: that scan alone does not count.
+    graph.connector_node_handles.reset_mock()
+    handles = graph.connector_node_handles.return_value
+    graph.connector_node_handles.side_effect = [handles[:2], handles, handles, handles]
+    graph.get_document.side_effect = [done, done, {"status": "QUEUED"}, *[done, done] * 2]
+    await fp.wait_for_processing(graph, "c1")
+    assert graph.connector_node_handles.await_count == 4
+    graph.connector_node_handles.side_effect = None
+    graph.get_document.side_effect = RuntimeError("store unavailable")
+    with pytest.raises(RuntimeError):
+        await fp.wait_for_processing(graph, "c1")
+    assert graph.get_document.await_args.kwargs == {"raise_on_error": True}
     graph.get_document.side_effect = [done, {"status": "QUEUED"}]
     with pytest.raises(AssertionError, match=r"'v:rev:entities': 'QUEUED'"):
         await fp.wait_for_processing(graph, "c1", timeout=0)
