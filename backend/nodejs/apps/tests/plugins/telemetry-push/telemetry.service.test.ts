@@ -1,4 +1,13 @@
+import { createServer, Server, ServerResponse } from 'http';
+import { AddressInfo } from 'net';
 import { flagAbsent } from '../../helpers/mock-kv-store';
+import {
+  captureLogRecords,
+  inRequestContext,
+  LogRecord,
+  newRequestId,
+  recordsOf,
+} from '../../helpers/log-capture';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import axios from 'axios';
@@ -624,6 +633,94 @@ describe('TelemetryService', () => {
       await (svc as any).pushMetricsToServer();
 
       expect(resetStub.called).to.be.false;
+    });
+  });
+
+  // Against a real local collector, so the error is the one axios itself builds.
+  describe('the log line of a failed push', () => {
+    let server: Server;
+    let baseUrl: string;
+    let answer: (res: ServerResponse) => void;
+    let svc: TelemetryService;
+    let records: LogRecord[];
+
+    beforeEach(async () => {
+      server = createServer((req, res) => {
+        req.resume();
+        req.on('end', () => answer(res));
+      });
+      await new Promise<void>((resolve) =>
+        server.listen(0, '127.0.0.1', resolve),
+      );
+      baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+      svc = new TelemetryService(mockKvStore() as any);
+      await flushAsync();
+      (svc as any).metricsServerUrl = `${baseUrl}/collect-metrics`;
+      setCollectionConsent(true);
+      sandbox.stub(metricsBackend, 'serialize').resolves('x{a="b"} 1\n');
+      sandbox.stub(metricsBackend, 'reset');
+      records = captureLogRecords();
+    });
+
+    afterEach(async () => {
+      sinon.restore();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    async function failedPush(
+      method: 'pushMetricsToServer' | 'shipEventsToServer',
+      message: string,
+    ): Promise<LogRecord> {
+      const id = newRequestId('telemetry-push');
+      recordEvent('login');
+      await inRequestContext(id, () => (svc as any)[method]());
+      const lines = recordsOf(records, id).filter((r) => r.message === message);
+      expect(lines).to.have.length(1);
+      return lines[0]!;
+    }
+
+    for (const [method, path] of [
+      ['pushMetricsToServer', '/collect-metrics'],
+      ['shipEventsToServer', '/collect-events'],
+    ] as const) {
+      it(`names ${path} and a failure when the collector refuses it`, async () => {
+        answer = (res) => res.writeHead(520).end();
+        const line = await failedPush(method, 'Server responded with error:');
+
+        expect(line.level).to.equal('warning');
+        expect(line.status).to.equal(520);
+        expect(line.outcome).to.equal('failure');
+        expect(line.metadata.serverUrl).to.equal(`${baseUrl}${path}`);
+      });
+
+      it(`names ${path} and a failure when the collector does not answer`, async () => {
+        answer = (res) => res.destroy();
+        const line = await failedPush(method, 'No response received:');
+
+        expect(line.outcome).to.equal('failure');
+        expect(line.metadata.url).to.equal(`${baseUrl}${path}`);
+      });
+    }
+
+    it('is a failure when the metrics payload is too large', async () => {
+      answer = (res) => res.writeHead(413).end();
+      const line = await failedPush(
+        'pushMetricsToServer',
+        'Collector rejected metrics payload as too large; resetting metric registry',
+      );
+
+      expect(line.outcome).to.equal('failure');
+    });
+
+    it('is a failure when the request could not be built', async () => {
+      sandbox
+        .stub(svc as any, 'createHttpsAgent')
+        .throws(new Error('invalid proxy'));
+      const line = await failedPush('shipEventsToServer', 'Request setup error:');
+
+      expect(line.outcome).to.equal('failure');
     });
   });
 
