@@ -652,6 +652,10 @@ config:
   # follows the switch stored in the app: if that one turns the removal on, an empty value does not turn it off. With no
   # stored switch those answers are hidden and only counted.
   janitorConversationRecordRedactionDryRun: ""
+  # Stored dashboard reports that nobody can open any more (JANITOR_DASHBOARD_REPORTS_DRY_RUN): "false" removes them for good,
+  # "true" only logs them. Empty follows the switch stored in the app, which only logs them unless someone changed it: set
+  # "true" before you put back or move a graph database on its own.
+  janitorDashboardReportsDryRun: ""
   # Chat and agent turns one query worker runs at once (QUERY_MAX_TURNS_PER_WORKER; app default 40, 0 for no limit).
   queryMaxTurnsPerWorker: ""
   # Node API processes in each app pod, 1 to 8 (NODEJS_WORKERS; app default 1). Each can use one CPU and takes a few

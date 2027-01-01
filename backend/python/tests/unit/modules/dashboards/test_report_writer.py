@@ -15,13 +15,23 @@ from app.modules.dashboards import availability, evaluator
 from app.modules.dashboards import report as writer
 from app.modules.dashboards.contract import read_stored
 from app.modules.dashboards.limits import LimitsUnavailable, OverLimit
+from app.modules.dashboards.plan import QueryRun
 from app.modules.dashboards.report import RecordsChanged, ReportsOff, TooManySources
+from app.modules.dashboards.result import RunOutcome
+from app.modules.dashboards.source import RecordsRead, RecordsSource, _Noting
+from app.modules.retrieval.record_query.model import RecordQueryResult
 from app.services.artifact_registry import versioning
 from app.services.artifact_registry.erasure import ArtifactEraser
 from app.services.artifact_registry.versioning import VersionSyncError
 from tests.support.log_capture import assert_text_free
 from tests.unit.modules.dashboards import served
-from tests.unit.modules.dashboards.reports import ARTIFACTS, RECORDS, TILE, Place
+from tests.unit.modules.dashboards.reports import (
+    ARTIFACTS,
+    RECORDS,
+    TILE,
+    Place,
+    naming_no_record,
+)
 from tests.unit.modules.dashboards.worlds import TICKETS, tickets
 from tests.unit.modules.retrieval.record_query_reference import tiles as t
 from tests.unit.modules.retrieval.record_query_reference import world as w
@@ -98,6 +108,70 @@ async def test_what_no_record_stands_for_is_the_maker_s_alone(
     assert place.made_from(report).source_record_ids is None
     # The ids are kept all the same, for a deletion to find.
     assert place.sources(report) == {r.id for r in tickets("a", 2)}
+
+
+@pytest.mark.parametrize("ends", ["first", "last"])
+@pytest.mark.parametrize("query", ["q", "other"], ids=["of one query", "of two"])
+async def test_a_number_that_names_no_record_is_the_maker_s_alone_whenever_it_ends(
+    monkeypatch: pytest.MonkeyPatch, query: str, ends: str,
+) -> None:
+    """The records of the tile beside it do not stand for it."""
+    place = Place(tickets("a", 2, labels=("red",)))
+    other = (TICKETS, {"field": "labels", "in": ["red"]})
+    with served.serving(monkeypatch), naming_no_record(["t2"], ends=ends) as ended:
+        report = await place.make(_of(BAR, {**BAR, "query": query, "group_by": {"field": "status"}}, other=other), ME)
+        content = await place.content(report)
+    assert [run.tiles for run, _ in ended] == ([("t2",), ("t1",)] if ends == "first" else [("t1",), ("t2",)])
+    assert [(t["status"], t["value"]) for t in content["tiles"]] == [("ok", 2), ("ok", 2)]
+    assert report.only_for_maker == ({"tile": "t2", "reason": "sources_unknown"},)
+    assert content["onlyForMaker"] == list(report.only_for_maker)
+    made_from = place.made_from(report)
+    # The ids there are stay with the report, for a deletion to find.
+    assert made_from.source_record_ids is None and place.sources(report) == {r.id for r in tickets("a", 2)}
+
+
+async def test_a_report_of_one_number_that_names_no_record_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    place = Place(tickets("a", 2))
+    with served.serving(monkeypatch), naming_no_record(["t1"]):
+        report = await place.make(_of(NUMBER), ME)
+    assert report.only_for_maker == ({"tile": "t1", "reason": "sources_unknown"},)
+    assert place.made_from(report).source_record_ids is None
+
+
+async def test_one_such_number_among_others_is_the_only_cause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A zero keeps its own reason, and a text has no number that could come from anywhere."""
+    place = Place(tickets("a", 2, labels=("red",)))
+    other = (TICKETS, {"field": "labels", "in": ["red"]})
+    with served.serving(monkeypatch), naming_no_record(["t2", "t4"]):
+        report = await place.make(_of(NUMBER, {**NUMBER, "query": "other"}, TEXT, {**NUMBER, "query": "none"}, other=other, **NONE), ME)
+    assert report.only_for_maker == ({"tile": "t2", "reason": "sources_unknown"}, {"tile": "t4", "reason": "zero"})
+
+
+@pytest.mark.parametrize("silent", [0, 1], ids=["first", "last"])
+async def test_a_tile_counted_twice_is_known_only_if_both_runs_named_their_records(silent: int) -> None:
+    class Counts:
+        def __init__(self) -> None:
+            self.answers = [frozenset({"r-1"}), frozenset({"r-1"})]
+            self.answers[silent] = frozenset()
+
+        async def run(self, *_: object) -> RunOutcome:
+            return RunOutcome("finished", RecordQueryResult(total=1, matched_ids=self.answers.pop(0)))
+
+    read, counts = RecordsRead(), Counts()
+    for _ in range(2):
+        await _Noting(counts, read).run(None, QueryRun("q", ("t1",)), 0.0)  # type: ignore[arg-type]
+    assert read.ids == {"r-1"} and not read.says_of("t1")
+
+
+async def test_a_source_that_notes_nothing_is_never_taken_as_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(RecordsRead, "source", lambda _self, definition, anchor: RecordsSource(definition, anchor))
+    place = Place(tickets("a", 2))
+    inside = tickets("a", 1)[0].container
+    with served.serving(monkeypatch):
+        # The container its sentence names is a source, so the report has one.
+        report = await place.make(_of({**NUMBER, "query": "k"}, k=(TICKETS, {"field": "container", "in": [inside]})), ME)
+    assert place.sources(report) == {inside}
+    assert report.only_for_maker == ({"tile": "t1", "reason": "sources_unknown"},)
 
 
 @pytest.mark.parametrize("missing", [False, True], ids=["has one", "has none"])

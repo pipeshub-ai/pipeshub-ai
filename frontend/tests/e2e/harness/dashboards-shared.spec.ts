@@ -6,8 +6,9 @@
  */
 import type { Page } from '@playwright/test';
 import { expect, test } from '../fixtures/base.fixture';
+import { answersOf } from './support/answers';
 import {
-  ADMIN, answersOf, COUNTED, expectNumbers, lanesMember, lanesSeed, make, ownTitle, ROUTES, signedIn, takeAway, tile, type Person, type Seed,
+  ADMIN, COUNTED, expectNumbers, lanesMember, lanesSeed, make, ownTitle, ROUTES, signedIn, takeAway, tile, type Person, type Seed,
 } from './support/dashboards';
 
 let seed: Seed;
@@ -70,8 +71,8 @@ test('the owner reads what the other will read, then shares it', async ({ page }
 
 test('the reader sees their own numbers and no word only the owner can open, in the dashboard and in their copy of it', async ({ page }) => {
   const answers = answersOf(page);
-  const nothingOfTheOwners = () => {
-    for (const { url, body } of answers) for (const word of ownersWords) expect(body, url).not.toContain(word);
+  const nothingOfTheOwners = async () => {
+    for (const { url, body } of await answers.all()) for (const word of ownersWords) expect(body, url).not.toContain(word);
   };
   const api = await signedIn(page, ADMIN);
   await page.goto('/dashboards/');
@@ -82,8 +83,8 @@ test('the reader sees their own numbers and no word only the owner can open, in 
   await expect(page.getByText(/^Shared by .* · Everybody sees their own numbers$/)).toBeVisible(COUNTED);
   await expect(share(page)).toHaveCount(0);
   await expectNumbers(page, title, seed.expected.admin);
-  expect(answers.some((a) => a.url.includes(`${shared}/results`)), 'the answers were read').toBe(true);
-  nothingOfTheOwners();
+  expect((await answers.all()).some((a) => a.url.includes(`${shared}/results`)), 'the answers were read').toBe(true);
+  await nothingOfTheOwners();
   expect((await api.put(`${ROUTES}/${shared}`, { data: { version: 1, shareRevision: 1, definition: { ...seed.definition, title } } })).status(), 'a reader changes nothing').toBe(404);
   expect((await api.delete(`${ROUTES}/${shared}`)).status(), 'and deletes nothing').toBe(404);
 
@@ -94,7 +95,7 @@ test('the reader sees their own numbers and no word only the owner can open, in 
   for (const narrowed of ['Under one ticket', 'In one project', 'In a project that never was']) {
     await expect(tile(page, narrowed).getByText(/It counts nothing until its filter is repaired/)).toBeVisible(COUNTED);
   }
-  nothingOfTheOwners();
+  await nothingOfTheOwners();
   await api.dispose();
 });
 

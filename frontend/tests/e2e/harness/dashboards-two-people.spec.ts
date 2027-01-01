@@ -6,8 +6,9 @@
  */
 import { expect, test } from '../fixtures/base.fixture';
 import { adminApi } from '../helpers/labs-flag.helper';
+import { answersOf, type Answer } from './support/answers';
 import {
-  ADMIN, answersOf, COUNTED, expectNumbers, lanesMember, lanesSeed, make, ownTitle, ROUTES, signedIn, takeAway, tile, titled, type Person,
+  ADMIN, COUNTED, expectNumbers, lanesMember, lanesSeed, make, ownTitle, ROUTES, signedIn, takeAway, tile, titled, type Person,
   type Seed,
 } from './support/dashboards';
 
@@ -19,7 +20,7 @@ test.use({ storageState: { cookies: [], origins: [] }, timezoneId: 'UTC', locale
 test.describe.configure({ mode: 'serial' });
 
 /** What the answers say of a tile, each thing once, without its title and id. */
-function toldOf(answers: { url: string; body: string }[], title: string): string[] {
+function toldOf(answers: Answer[], title: string): string[] {
   const bodies = answers.filter((a) => a.url.includes(`${ROUTES}/${ofAdmin}`)).map((a) => JSON.parse(a.body) as Record<string, never>);
   const listed = bodies.flatMap((b: { definition?: { tiles: { id: string; title: string }[] } }) => b.definition?.tiles ?? []);
   const id = listed.find((t) => t.title === title)?.id;
@@ -56,14 +57,15 @@ test('each reads their own numbers, and the project of one is in no answer to th
   await page.goto(`/dashboards/?dashboardId=${ofAdmin}`);
   await expectNumbers(page, adminsTitle, seed.expected.admin);
 
-  expect(answers.some((a) => a.url.includes(`${ofAdmin}/results`)), 'the answers were read').toBe(true);
+  const given = await answers.all();
+  expect(given.some((a) => a.url.includes(`${ofAdmin}/results`)), 'the answers were read').toBe(true);
   // Every field the two tiles were sent, and every word they show: the project that is hidden and the one that never was.
-  const [hidden, missing] = ['In one project', 'In a project that never was'].map((title) => toldOf(answers, title));
+  const [hidden, missing] = ['In one project', 'In a project that never was'].map((title) => toldOf(given, title));
   expect(hidden!.length, 'described and counted').toBeGreaterThanOrEqual(2);
   expect(hidden).toEqual(missing);
   const [shown, never] = await Promise.all(['In one project', 'In a project that never was'].map(async (title) => (await tile(page, title).innerText()).replace(title, '')));
   expect(shown).toBe(never);
-  for (const { url, body } of answers) expect(body, url).not.toContain(seed.hidden);
+  for (const { url, body } of await answers.all()) expect(body, url).not.toContain(seed.hidden);
   await expect(page.getByText(seed.hidden)).toHaveCount(0);
   await api.dispose();
 });
@@ -99,6 +101,6 @@ test('after one signs out, the other finds nothing of the first in the same brow
   await expect(page.getByText(membersTitle)).toHaveCount(0);
   await page.goto(`/dashboards/?dashboardId=${ofMember}`);
   await expect(page.getByText("You can't open this any more.")).toBeVisible(COUNTED);
-  for (const { url, body } of answers) for (const word of [membersTitle, seed.hidden]) expect(body, url).not.toContain(word);
+  for (const { url, body } of await answers.all()) for (const word of [membersTitle, seed.hidden]) expect(body, url).not.toContain(word);
   await second.dispose();
 });

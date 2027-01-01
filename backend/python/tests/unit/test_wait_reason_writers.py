@@ -171,6 +171,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/dashboards/report.py', 'dict', "answered['reason']"): 1,
     ('modules/dashboards/report.py', 'dict', "tile['reason']"): 1,
     ('modules/dashboards/report.py', 'dict', "'zero'"): 1,
+    ('modules/dashboards/report.py', 'dict', "'sources_unknown'"): 1,
     ('modules/dashboards/report.py', 'dict', "'parents_not_named'"): 1,
     ('modules/dashboards/report.py', 'dict', "'no_records'"): 1,
     ('modules/dashboards/report.py', 'dict', "'too_many_records'"): 1,

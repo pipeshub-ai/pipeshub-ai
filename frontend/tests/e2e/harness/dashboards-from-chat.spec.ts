@@ -7,8 +7,9 @@
  */
 import type { APIRequestContext } from '@playwright/test';
 import { expect, test } from '../fixtures/base.fixture';
+import { answersOf } from './support/answers';
 import {
-  ADMIN, answersOf, COUNTED, lanesMember, lanesSeed, make, ownTitle, ROUTES, signedIn, takeAway, tile, titled, type Person, type Seed,
+  ADMIN, COUNTED, lanesMember, lanesSeed, make, ownTitle, ROUTES, signedIn, takeAway, tile, titled, type Person, type Seed,
 } from './support/dashboards';
 import { chatInput, conversationPath, lane, noActiveRun, script, ScriptedModel, sendTurn, type Lane } from './support/lane';
 
@@ -67,7 +68,7 @@ test('asked for in the chat, counted for the asker, saved once and opened; a rea
   await counted();
   await expect(page.getByText(answer, { exact: true })).toBeVisible({ timeout: 90_000 });
   await noActiveRun(own, key, conversationId);
-  const numbers = asked.filter((a) => a.url.endsWith(`${ROUTES}/preview`)).flatMap((a) => (JSON.parse(a.body) as { tiles: { value?: number }[] }).tiles.map((t) => t.value));
+  const numbers = (await asked.all()).filter((a) => a.url.endsWith(`${ROUTES}/preview`)).flatMap((a) => (JSON.parse(a.body) as { tiles: { value?: number }[] }).tiles.map((t) => t.value));
   expect(numbers, 'the numbers come from the person’s own request').toEqual(expect.arrayContaining([all, mine]));
   expect(await titled(own, title), 'nothing is kept before it is saved').toEqual([]);
   await card.getByRole('button', { name: 'Save dashboard' }).click();
@@ -97,7 +98,7 @@ test('asked for in the chat, counted for the asker, saved once and opened; a rea
   await expect(theirs.getByTestId('answer-hidden')).toBeVisible({ timeout: 60_000 });
   await expect(tile(theirs, title)).toHaveCount(0);
   await expect(theirs.getByTestId('tile-figure')).toHaveCount(0);
-  expect(theirAnswers.filter((a) => a.url.includes(ROUTES)).map((a) => a.url), 'no numbers are asked for them').not.toContainEqual(expect.stringContaining('/preview'));
+  expect((await theirAnswers.all()).filter((a) => a.url.includes(ROUTES)).map((a) => a.url), 'no numbers are asked for them').not.toContainEqual(expect.stringContaining('/preview'));
   // What the server gives them of the chat, read with their own session: the page showing no card would not say that it was not sent.
   // The question quotes the script, and with it the definition; so the answer alone is looked at.
   const read = await theirApi.get(conversationPath(key, conversationId));

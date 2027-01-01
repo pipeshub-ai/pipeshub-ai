@@ -42,6 +42,10 @@ on:
       - 'scripts/unit_shard_durations.json'
       - 'deployment/docker-compose/docker-compose.yml'
       - 'deployment/docker-compose/env.template'
+      # test_janitor_switch_passthrough.py reads what the guides promise and the chart that passes it.
+      - 'docs/agent-harness-v2/guides/**'
+      - 'deployment/helm/pipeshub-ai/README.md'
+      - 'deployment/helm/pipeshub-ai/templates/_helpers.tpl'
       # scopes.config.test.ts reads the shipped MCP_SCOPES list from these.
       - 'backend/env.template'
       - 'deployment/docker-compose/**/*.yml'

@@ -1713,6 +1713,7 @@ These values are empty by default, which leaves the variable unset, except where
 | `config.indexMaxRemoteImages` | `INDEX_MAX_REMOTE_IMAGES` |
 | `config.janitorOrgPurgeDryRun` | `JANITOR_ORG_PURGE_DRY_RUN` (`false` erases the data of deleted organizations; `true` only logs. Empty follows the setting stored in the app, so clearing the value does not by itself stop an erase) |
 | `config.janitorConversationRecordRedactionDryRun` | `JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN` (`false` empties chat answers that cite a file deleted by an earlier version; `true` makes the whole clean-up of deleted files' text report only. Empty follows the switch stored in the app: if that one turns the removal on, an empty value does not turn it off. With no stored switch they are only counted) |
+| `config.janitorDashboardReportsDryRun` | `JANITOR_DASHBOARD_REPORTS_DRY_RUN` (`false` removes stored dashboard reports that nobody can open any more, for good; `true` only logs them. Empty follows the switch stored in the app, so clearing the value does not by itself stop the removal) |
 | `config.queryMaxTurnsPerWorker` | `QUERY_MAX_TURNS_PER_WORKER` |
 | `config.nodejsWorkers` | `NODEJS_WORKERS` |
 | `config.neo4jTransactionTimeout` | `NEO4J_TRANSACTION_TIMEOUT` (seconds one write into Neo4j may last; 900 by default, as with Compose, `0` for no limit) |

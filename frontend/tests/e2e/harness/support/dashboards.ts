@@ -49,16 +49,6 @@ export const ROUTES = '/api/v1/dashboards';
  */
 export const COUNTED = { timeout: 90_000 };
 
-/** What the browser was given, address by address. */
-export function answersOf(page: Page): { url: string; body: string }[] {
-  const got: { url: string; body: string }[] = [];
-  page.on('response', (response) => {
-    if (!response.url().includes('/api/')) return;
-    void response.text().then((body) => got.push({ url: response.url(), body }), () => undefined);
-  });
-  return got;
-}
-
 /** The person's own session, for what the page has no button for yet. */
 export async function signedIn(page: Page, who: Person): Promise<APIRequestContext> {
   // A new workspace shows its administrator a tour over the page: closed as a person would close it.

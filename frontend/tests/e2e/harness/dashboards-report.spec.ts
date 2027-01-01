@@ -4,8 +4,9 @@
  */
 import type { APIRequestContext, Browser, Page } from '@playwright/test';
 import { expect, test } from '../fixtures/base.fixture';
+import { answersOf } from './support/answers';
 import {
-  ADMIN, answersOf, COUNTED, lanesMember, lanesSeed, make, ownTitle, signedIn, takeAway, tile, type Person, type Seed,
+  ADMIN, COUNTED, lanesMember, lanesSeed, make, ownTitle, signedIn, takeAway, tile, type Person, type Seed,
 } from './support/dashboards';
 
 let seed: Seed;
@@ -33,14 +34,13 @@ test.afterAll(async () => {
 /** Somebody at their own screen, with a dashboard of two tiles under `title`. */
 async function atWork(browser: Browser, who: Person, title: string) {
   const page = await (await browser.newContext({ storageState: { cookies: [], origins: [] }, timezoneId: 'UTC', locale: 'en-US' })).newPage();
-  const answers = answersOf(page);
   const api = await signedIn(page, who);
   const reports: string[] = [];
   made.push({ api, title, reports });
   const { queries, tiles, ...rest } = seed.definition;
   const only = tiles.filter((t) => ['All tickets', 'By priority'].includes(t.title));
   const dashboard = await make(api, { ...rest, title, queries: { all: queries.all }, tiles: only });
-  return { page, api, answers, reports, dashboard };
+  return { page, api, reports, dashboard };
 }
 
 const figure = (page: Page) => tile(page, 'All tickets').getByTestId('tile-figure');
@@ -106,8 +106,10 @@ test('made from a project the other cannot open: shared with nobody, and nothing
   await expect(page.getByText('This report is not available.')).toBeVisible(COUNTED);
   await page.goto('/artifacts/');
   await expect(page.getByRole('heading', { name: 'All artifacts' })).toBeVisible(COUNTED);
-  const seen = answers.filter((a) => a.url.includes('/api/v1/artifacts'));
-  expect(seen.length, 'the report was asked for, and the list').toBeGreaterThanOrEqual(2);
-  for (const { url, body } of answers) for (const word of [closed, seed.hidden]) expect(body, url).not.toContain(word);
+  // The heading is there before the list is asked for.
+  for (const asked of [`/artifacts/${id}/report`, '/artifacts?']) {
+    await expect.poll(async () => (await answers.all()).some((a) => a.url.includes(asked)), { message: `${asked} was answered`, ...COUNTED }).toBe(true);
+  }
+  for (const { url, body } of await answers.all()) for (const word of [closed, seed.hidden]) expect(body, url).not.toContain(word);
   await other.dispose();
 });

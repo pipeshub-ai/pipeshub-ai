@@ -11,14 +11,25 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from app.modules.dashboards.contract import DefinitionRefused
+from app.modules.dashboards.contract import DefinitionRefused, read_stored
 from app.modules.dashboards.report import read_report
 from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.source_access import withheld_versions
 from app.utils import clock
 from tests.unit.modules.dashboards import served
-from tests.unit.modules.dashboards.at_random import FIVE, _key, _tile, five_people
-from tests.unit.modules.dashboards.reports import ARTIFACTS, RECORDS, Place
+from tests.unit.modules.dashboards.at_random import (
+    FIVE,
+    _key,
+    _tile,
+    dashboard,
+    five_people,
+)
+from tests.unit.modules.dashboards.reports import (
+    ARTIFACTS,
+    RECORDS,
+    Place,
+    naming_no_record,
+)
 from tests.unit.modules.dashboards.test_tiles_against_reference import (
     said_by_a_dashboard,
 )
@@ -26,7 +37,7 @@ from tests.unit.modules.retrieval.record_query_reference import tiles as t
 from tests.unit.modules.retrieval.record_query_reference import world as w
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from app.modules.dashboards.contract import Definition
 
@@ -158,6 +169,47 @@ async def test_a_reader_learns_nothing_of_what_they_cannot_open(monkeypatch: pyt
                         wrong.append((seed, maker, reader, "learns", content, again))
     assert not wrong, f"{len(wrong)} wrong; the first: {wrong[0]}"
     assert WORLDS < 100 or given_to, "nobody was given a report"
+
+
+@pytest.mark.timeout(2400)
+@pytest.mark.parametrize("batch", range(BATCHES))
+async def test_every_tile_names_the_records_it_counted(
+    monkeypatch: pytest.MonkeyPatch, record_property: Callable[[str, object], None], batch: int,
+) -> None:
+    """Whole dashboards, of up to twelve tiles: a tile that shows a number has named every record behind it, so none of these
+    reports is closed for that. With one run that names none, each tile it serves is a cause, and no other is a new one."""
+    wrong: list[Any] = []
+    counted = silenced = 0
+    with served.serving(monkeypatch), clock.use_clock(int(w.NOW.timestamp() * 1000)):
+        for seed in seeds(batch, WORLDS):
+            rng = random.Random(seed)
+            records = w.generate_work(seed, 24)
+            definition, request = read_stored(dashboard(rng, records)), t.Request(rng.choice(w.ASKERS), demo_on=rng.random() < 0.5)
+            place = Place(records)
+            with naming_no_record([]) as ended:
+                report = await place.make(definition, request)
+            shown = {tile["tile"]: tile for tile in (await place.content(report))["tiles"]}
+            numbers = [ref for ref, tile in shown.items() if tile["status"] == "ok" and tile["type"] != "text" and tile.get("total")]
+            counted += len(numbers)
+            named = {ref: outcome.result and len(outcome.result.matched_ids) for run, outcome in ended for ref in run.tiles}
+            if missing := [ref for ref in numbers if named[ref] != shown[ref]["total"]]:
+                wrong.append((seed, request, "names fewer than it counted", missing))
+            if any(cause["reason"] == "sources_unknown" for cause in report.only_for_maker):
+                wrong.append((seed, request, "closed", report.only_for_maker))
+            serving = [run for run, _ in ended if not {*numbers}.isdisjoint(run.tiles)]
+            if not serving:
+                continue
+            silent, other = rng.choice(serving), Place(records)
+            with naming_no_record(silent.tiles):
+                closed = await other.make(definition, request)
+            want = {ref for ref in numbers if ref in silent.tiles}
+            silenced += len(want)
+            causes = {cause["tile"] for cause in closed.only_for_maker if cause["reason"] == "sources_unknown"}
+            if causes != want or other.made_from(closed).source_record_ids is not None:
+                wrong.append((seed, request, "one run named none", causes, want))
+    record_property("worlds and tiles", f"{len(seeds(batch, WORLDS))} worlds, {counted} tiles with a number, {silenced} silenced")
+    assert not wrong, f"{len(wrong)} wrong; the first: {wrong[0]}"
+    assert WORLDS < 100 or min(counted, silenced) > WORLDS // BATCHES // 2, "too few of these tiles show a number"
 
 
 class Called(served.Store):

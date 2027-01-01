@@ -141,6 +141,12 @@ CHECKS: dict[str, tuple[str, ...]] = {
         # test_knob_passthrough.py reads these; capacity_blank_env_test.sh runs in the services shard.
         f"{COMPOSE}/docker-compose.yml",
         f"{COMPOSE}/env.template",
+        # test_janitor_switch_passthrough.py reads what the guides promise, the other Compose files and the chart.
+        "docs/agent-harness-v2/guides/**",
+        f"{COMPOSE}/beta/*.yml",
+        f"{COMPOSE}/hot-reload/*.yml",
+        "deployment/helm/pipeshub-ai/README.md",
+        "deployment/helm/pipeshub-ai/templates/_helpers.tpl",
         # test_compose_matrix.py renders every Compose file the guide's table lists (test_compose_parsing_overlay.py
         # reads the parsing overlay too).
         f"{COMPOSE}/docker-compose*.yml",

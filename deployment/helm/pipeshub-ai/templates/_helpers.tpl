@@ -3479,6 +3479,7 @@ An extraEnv entry of the same name wins. */}}
                   "INDEX_MAX_REMOTE_IMAGES" .Values.config.indexMaxRemoteImages
                   "JANITOR_ORG_PURGE_DRY_RUN" .Values.config.janitorOrgPurgeDryRun
                   "JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN" .Values.config.janitorConversationRecordRedactionDryRun
+                  "JANITOR_DASHBOARD_REPORTS_DRY_RUN" .Values.config.janitorDashboardReportsDryRun
                   "QUERY_MAX_TURNS_PER_WORKER" .Values.config.queryMaxTurnsPerWorker
                   "NODEJS_WORKERS" .Values.config.nodejsWorkers
                   "NEO4J_TRANSACTION_TIMEOUT" .Values.config.neo4jTransactionTimeout

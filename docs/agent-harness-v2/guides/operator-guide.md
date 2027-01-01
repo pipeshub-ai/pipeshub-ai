@@ -130,9 +130,11 @@ and after two runs at least a day apart it removes them for good; putting the ri
 back. It holds back when much is missing at once, but not for one or two reports, or up to a tenth of an
 organization's. So first read the settings with `GET /api/v1/configurationManager/platform/settings`, set
 `tasks.dashboardReports.dryRun` in `dataRetention` to `true`, and send the whole `dataRetention` back with `POST` to
-the same path, signed in as an administrator (an access token is refused). `JANITOR_DASHBOARD_REPORTS_DRY_RUN` in the
-environment wins over this setting. Check it again after the restore: one that also puts back the settings brings the
-old value back. Let it remove again only once a daily run logs none of these three lines:
+the same path, signed in as an administrator (an access token is refused). `JANITOR_DASHBOARD_REPORTS_DRY_RUN=true` in
+the environment wins over this setting, also over one a restore puts back: with Compose put it in `.env` and run
+`docker compose up -d`, with Helm set `config.janitorDashboardReportsDryRun=true`. Without it, check the setting again
+after the restore: one that also puts back the settings brings the old value back. Let it remove again, and take the
+variable out if you set it, only once a daily run logs none of these three lines:
 `janitor.dashboard_reports_graph_lacks` (the graph lacks a whole kind of things),
 `janitor.dashboard_reports_too_many_gone` (more is missing than it would remove) and `janitor.dashboard_reports_gone`,
 or the last one only for reports you know are gone. What was seen during the dry run does not count, so nothing goes
