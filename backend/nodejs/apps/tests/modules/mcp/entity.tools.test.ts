@@ -5,6 +5,7 @@ import { z } from 'zod'
 import {
   ALL_ENTITY_CAPABILITIES,
   ENTITIES_TOOL,
+  ENTITY_LOOKUP_UNAVAILABLE_MESSAGE,
   FIND_RECORDS_TOOL,
   EntityCapabilities,
   NO_ENTITY_CAPABILITIES,
@@ -41,6 +42,12 @@ function jsonResponse(status: number, body: unknown): Response {
     headers: { 'content-type': 'application/json' },
   })
 }
+
+/** What fetch throws when nothing listens at the address. */
+const refused = (): Error =>
+  Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error('connect ECONNREFUSED 10.0.0.4:8000'), { code: 'ECONNREFUSED' }),
+  })
 
 const caps = (on: Partial<EntityCapabilities>): EntityCapabilities => ({ ...NO_ENTITY_CAPABILITIES, ...on })
 
@@ -268,10 +275,17 @@ describe('MCP entity tools', () => {
     })
 
     it('turns a transport failure into an error result instead of throwing', async () => {
-      fetchStub.rejects(new Error('connect ECONNREFUSED'))
+      fetchStub.rejects(refused())
       const result = await register().get(FIND_RECORDS_TOOL)!.handler({ action: 'by_person', person: 'me' })
       expect(result.isError).to.equal(true)
-      expect(result.content[0].text).to.include('unavailable')
+      expect(JSON.parse(result.content[0].text)).to.deep.equal({ error: ENTITY_LOOKUP_UNAVAILABLE_MESSAGE })
+    })
+
+    it("does not repeat the text of a failure that is not an outage, nor call it one", async () => {
+      fetchStub.rejects(new Error('unexpected token at 10.0.0.4'))
+      const result = await register().get(FIND_RECORDS_TOOL)!.handler({ action: 'by_person', person: 'me' })
+      expect(result.isError).to.equal(true)
+      expect(result.content[0].text).to.include('Something went wrong').and.not.include('10.0.0.4').and.not.include('unavailable')
     })
 
     it('names the MCP tools in the guidance of a listing it returns', async () => {
@@ -428,13 +442,57 @@ describe('MCP entity tools', () => {
       expect(init.headers.authorization).to.equal('Bearer caller-token')
     })
 
-    it('serves nothing, and caches nothing, when the service cannot answer', async () => {
-      fetchStub.onFirstCall().resolves(jsonResponse(503, { detail: 'down' }))
-      fetchStub.onSecondCall().rejects(new Error('ECONNREFUSED'))
-      fetchStub.onThirdCall().resolves(jsonResponse(200, everything))
-      expect(await callerEntityCapabilities(DEPS, 'k2')).to.deep.equal(NO_ENTITY_CAPABILITIES)
-      expect(await callerEntityCapabilities(DEPS, 'k2')).to.deep.equal(NO_ENTITY_CAPABILITIES)
+    it('does not know, and caches nothing, when the service cannot answer', async () => {
+      fetchStub.onCall(0).resolves(jsonResponse(503, { detail: 'down' }))
+      fetchStub.onCall(1).resolves(jsonResponse(429, { detail: 'busy' }))
+      fetchStub.onCall(2).rejects(refused())
+      fetchStub.onCall(3).rejects(refused())
+      fetchStub.onCall(4).resolves(jsonResponse(200, everything))
+      expect(await callerEntityCapabilities(DEPS, 'k2'), '503').to.equal(undefined)
+      expect(await callerEntityCapabilities(DEPS, 'k2'), '429').to.equal(undefined)
+      expect(await callerEntityCapabilities(DEPS, 'k2'), 'refused twice').to.equal(undefined)
       expect(await callerEntityCapabilities(DEPS, 'k2')).to.deep.equal(everything)
+    })
+
+    it('asks once more when the connection fails', async () => {
+      fetchStub.onFirstCall().rejects(refused())
+      fetchStub.onSecondCall().resolves(jsonResponse(200, everything))
+      expect(await callerEntityCapabilities(DEPS, 'k7')).to.deep.equal(everything)
+      expect(fetchStub.callCount).to.equal(2)
+    })
+
+    describe('past the cache time', () => {
+      let now: number
+      beforeEach(() => {
+        now = Date.now()
+        sinon.stub(Date, 'now').callsFake(() => now)
+      })
+      const peopleOnly = caps({ recordsByPerson: true })
+
+      it("serves the caller's own last answer during an outage, and asks again each time", async () => {
+        fetchStub.onCall(0).resolves(jsonResponse(200, peopleOnly))
+        fetchStub.onCall(1).resolves(jsonResponse(503, { detail: 'down' }))
+        fetchStub.onCall(2).rejects(refused())
+        fetchStub.onCall(3).rejects(refused())
+        fetchStub.onCall(4).resolves(jsonResponse(503, { detail: 'down' }))
+        fetchStub.onCall(5).resolves(jsonResponse(200, everything))
+        expect(await callerEntityCapabilities(DEPS, 'k8')).to.deep.equal(peopleOnly)
+        now += 61_000
+        expect(await callerEntityCapabilities(DEPS, 'k8'), '503').to.deep.equal(peopleOnly)
+        expect(await callerEntityCapabilities(DEPS, 'k8'), 'refused').to.deep.equal(peopleOnly)
+        expect(await callerEntityCapabilities(DEPS, 'k9'), "never another caller's answer").to.equal(undefined)
+        expect(await callerEntityCapabilities(DEPS, 'k8')).to.deep.equal(everything)
+      })
+
+      it('forgets the last answer once the token is refused', async () => {
+        fetchStub.onCall(0).resolves(jsonResponse(200, peopleOnly))
+        fetchStub.onCall(1).resolves(jsonResponse(401, { detail: 'expired' }))
+        fetchStub.onCall(2).resolves(jsonResponse(503, { detail: 'down' }))
+        await callerEntityCapabilities(DEPS, 'k10')
+        now += 61_000
+        expect(await callerEntityCapabilities(DEPS, 'k10')).to.deep.equal(NO_ENTITY_CAPABILITIES)
+        expect(await callerEntityCapabilities(DEPS, 'k10')).to.equal(undefined)
+      })
     })
 
     it('serves nothing for a refused token', async () => {
