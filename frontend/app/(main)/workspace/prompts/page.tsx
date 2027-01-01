@@ -15,8 +15,9 @@ import {
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SettingsSaveBar } from '../components';
-import { useToastStore } from '@/lib/store/toast-store';
-import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
+import { toast, useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { claimStoredSettingsError } from '@/lib/api/stored-settings-error';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { PromptsApi } from './api';
@@ -274,14 +275,12 @@ export default function PromptsPage() {
         description: t('workspace.prompts.toasts.savedDescription'),
       });
     } catch (err: unknown) {
-      if (isUntoldFailure(err)) return;
-      // Our own toast replaces the API client's, so it carries the server's reason and reference, with Try again.
-      addToast({
-        variant: 'error',
-        title: t('workspace.prompts.toasts.saveError'),
-        description: describeFailure(err, t('errorToast.somethingWentWrongDescription')),
-        action: { label: t('action.tryAgain'), onClick: handleSave },
-      });
+      // The API client shows a stored-settings error a tick later: claimed, so it does not follow the toast below.
+      claimStoredSettingsError(err);
+      // One toast: the API client's, with the server's reason and reference, takes our title and Try again. The call is
+      // not made quiet, because a quiet 4xx is left out of the recent errors kept for support.
+      const toastId = toastApiFailure(err, t('workspace.prompts.toasts.saveError'));
+      if (toastId) toast.update(toastId, { action: { label: t('action.tryAgain'), onClick: handleSave } });
     } finally {
       setIsSaving(false);
     }
