@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import signal
+import subprocess
+import sys
 import time
 
 import pytest
@@ -62,6 +66,14 @@ async def test_a_search_matches_a_regex_apart_and_plain_text_here(monkeypatch: p
             graph_provider=object(), blob_store=object(), connector_id="c", org_id="o", user_id="u",
             pattern="target", mode=mode, path="src/")
     assert apart == [True, False]
+
+
+@pytest.mark.skipif(not hasattr(signal, "alarm"), reason="needs SIGALRM")
+def test_the_process_ends_by_itself_when_nobody_is_left_to_stop_it() -> None:
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", search._MATCH_SCRIPT, "1"],
+        input=json.dumps(COSTLY) + "\n" + json.dumps(["a" * 200]), capture_output=True, encoding="ascii", timeout=30, check=False)
+    assert done.returncode == -signal.SIGALRM
 
 
 @pytest.mark.parametrize(("deadline", "seconds"), [("", 40.5), ("120", 108.0), ("0", 540.0)])

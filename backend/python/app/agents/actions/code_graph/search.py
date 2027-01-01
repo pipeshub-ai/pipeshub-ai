@@ -103,8 +103,11 @@ _MAX_LINE = 1000
 # ``re`` cannot be stopped and keeps the GIL for a whole match, so a regex runs in a process of its own, which is killed at
 # ``_match_seconds``. Not the ``regex`` package and its time limit: it reads some patterns another way (``\w``, ``(?i)i``,
 # ``"{e}``, ``[[:x]``).
+# The alarm ends it by itself when the service is gone and nobody is left to kill it.
 _MATCH_SCRIPT = """
-import json, re, sys
+import json, re, signal, sys
+if hasattr(signal, "alarm"):  # not on Windows
+    signal.alarm(int(sys.argv[1]))
 search = re.compile(json.loads(sys.stdin.readline())).search
 print(json.dumps([[i for i, line in enumerate(json.loads(f)) if search(line)] for f in sys.stdin]))
 """
@@ -656,10 +659,11 @@ def _match_seconds() -> float:
 def _isolated_hits(pattern: str, files: list[list[str]]) -> list[set[int]]:
     """For each of ``files``, the positions of its lines that ``pattern`` matches; ``subprocess.TimeoutExpired`` when
     finding them takes more than ``_match_seconds``."""
+    seconds = _match_seconds()
     done = subprocess.run(
-        [sys.executable, "-I", "-c", _MATCH_SCRIPT],
+        [sys.executable, "-I", "-c", _MATCH_SCRIPT, str(int(seconds) + 2)],
         input="\n".join(json.dumps(part) for part in (pattern, *files)),
-        capture_output=True, encoding="ascii", timeout=_match_seconds(), check=True,
+        capture_output=True, encoding="ascii", timeout=seconds, check=True,
     )
     return [set(hits) for hits in json.loads(done.stdout)]
 
