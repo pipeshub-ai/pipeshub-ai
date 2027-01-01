@@ -57,12 +57,18 @@ async def test_a_sync_links_the_commenters_and_a_deleted_comment_leaves_with_the
     ])
     quiet = ws.issue(team, "Nobody said anything")
     unknown = ws.issue(team, "Asked by an old account", comments=[Comment("hello", None, by_app=False)])
+    relayed = ws.issue(team, "Raised in Slack", comments=[Comment("from Slack", None, external="Dana")])
+    apps = ws.issue(team, "Only apps", comments=[Comment("linked a PR", None), Comment("deployed", ws.user("Deploy bot", app=True))])
 
     await env.full_sync()
     assert await _commenters(env, talk) == ({p["alice"].email, p["bob"].email}, 2, False)
     assert await _commenters(env, quiet) == (set(), 0, False)
     # A comment with no user that no app wrote may be a person of the org: counted, never linked, so the record is marked.
     assert await _commenters(env, unknown) == (set(), 1, True)
+    # An integration's external user is not a Linear user, but may be a person of the org: counted, never linked.
+    assert await _commenters(env, relayed) == (set(), 1, True)
+    # An app, with no user or with an app account, is nobody: nobody commented, exactly.
+    assert await _commenters(env, apps) == (set(), 0, False)
     assert (await env.graph.get_commenter_backfill_stamps(env.org_id, [env.connector_id])).get(
         env.connector_id) == COMMENTERS_BACKFILL_VERSION
 

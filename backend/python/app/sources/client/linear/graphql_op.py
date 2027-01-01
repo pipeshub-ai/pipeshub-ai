@@ -227,15 +227,16 @@ class LinearGraphQLOperations:
                         endCursor
                     }
                 }
-                comments(first: 20) {
+                comments(first: 10) {
                     nodes {
                         id
                         body
                         url
                         createdAt
                         updatedAt
-                        user { id name displayName email }
-                        botActor { type }
+                        user { id name displayName email app }
+                        botActor { type userDisplayName }
+                        externalUser { id }
                     }
                     pageInfo {
                         hasNextPage
@@ -325,9 +326,14 @@ class LinearGraphQLOperations:
                 }
                 user {
                     ...UserFields
+                    app
                 }
                 botActor {
                     type
+                    userDisplayName
+                }
+                externalUser {
+                    id
                 }
             }
         """,

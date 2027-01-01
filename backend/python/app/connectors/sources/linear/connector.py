@@ -1240,7 +1240,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         """The commenters of stored issues, for the commenter backfill: one issue listing for the page, filtered by id,
         and the further comment pages of an issue with more than it carries. An issue Linear leaves out of the answer is
         gone, for the deletion passes to take out; one whose ``updatedAt`` differs from the stored one is the next sync's,
-        which reads its commenters with its text. An issue whose further comments could not be read is left unread."""
+        which reads its commenters with its text. An issue whose further comments could not be read is left unread; a refusal
+        that would stop the sync (a dead token, the hourly allowance spent) stops the pass."""
         answers: dict[str, CommentersRead | str] = {}
         ids = [str(r.external_record_id) for r in records if r.external_record_id]
         if not ids:
@@ -1259,6 +1260,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 comments = await self._api.complete(
                     issue, "comments", "issueComments", ["issue", "comments"], page_size=NESTED_PAGE_SIZE)
             except LinearApiError as e:
+                if self._stops_the_sync(e):
+                    # Every issue after it would wait out the same refusal: the pass stops and resumes from its cursor.
+                    raise
                 error_class.log_failure(self.logger, "commenter_backfill.comments_unread", e, level=logging.INFO,
                                         include_error_text=False, connector_id=self.connector_id, record_id=record.id)
                 continue

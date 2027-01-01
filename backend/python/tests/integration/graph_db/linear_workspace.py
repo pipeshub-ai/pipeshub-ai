@@ -65,6 +65,7 @@ class User:
     guest: bool = False
     active: bool = True
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    app: bool = False  # an installed application's account
 
 
 @dataclass(eq=False)
@@ -86,6 +87,8 @@ class Comment:
     updated_at: int = 0
     # With no user: an app wrote it (Linear names it in ``botActor``); False: its author's account was deleted.
     by_app: bool = True
+    # With no user: an integration relayed it for this external user (``externalUser``, and ``botActor`` naming them).
+    external: str | None = None
 
 
 @dataclass(eq=False)
@@ -223,8 +226,8 @@ class LinearWorkspace:
         self.now += ms
         return self.now
 
-    def user(self, name: str, *, guest: bool = False, active: bool = True) -> User:
-        user = User(name, f"{name.lower()}@{self.url_key}.example", guest=guest, active=active)
+    def user(self, name: str, *, guest: bool = False, active: bool = True, app: bool = False) -> User:
+        user = User(name, f"{name.lower().replace(' ', '-')}@{self.url_key}.example", guest=guest, active=active, app=app)
         self.users.append(user)
         return user
 
@@ -521,7 +524,7 @@ class LinearWorkspace:
         if user is None:
             return None
         return {"id": user.id, "name": user.name, "displayName": user.name.lower(), "email": user.email,
-                "avatarUrl": None, "active": user.active, "guest": user.guest, "admin": False,
+                "avatarUrl": None, "active": user.active, "guest": user.guest, "admin": False, "app": user.app,
                 "createdAt": _iso(self.now), "updatedAt": _iso(self.now)}
 
     def _team(self, team: Team) -> dict[str, Any]:
@@ -606,7 +609,9 @@ class LinearWorkspace:
                 "url": f"https://linear.app/{self.url_key}/{page}#comment-{comment.id[:8]}",
                 "createdAt": _iso(comment.created_at), "updatedAt": _iso(comment.updated_at),
                 "parent": None, "user": self._user(comment.user),
-                "botActor": {"type": "integration"} if comment.user is None and comment.by_app else None}
+                "botActor": {"type": "integration", "userDisplayName": comment.external}
+                if comment.user is None and (comment.by_app or comment.external) else None,
+                "externalUser": {"id": f"ext-{comment.external}"} if comment.user is None and comment.external else None}
 
     @staticmethod
     def _label(label: Label) -> dict[str, Any]:

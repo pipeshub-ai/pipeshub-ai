@@ -1571,15 +1571,19 @@ record never read (no `commenterCount`).
   `updated` alone keeps that revision until `updated` moves, so turning the
   writer on indexes no unchanged issue again.
 - **Linear** reads an issue's commenters at sync, from the comments the sync
-  already reads (the issue listing carries the first 20 with their author,
+  already reads (the issue listing carries the first 10 with their author,
   `issueComments` pages the rest), taken through `comments_the_text_shows`
   (`connectors/sources/linear/commenters.py`), the list the issue's text is
   built from; an answer with no comment list leaves them as stored. Every
   comment on an issue is seen by everyone who can open the issue, so each
   one counts. The author is the comment's `user`, linked by its Linear id and
-  email; a comment with no `user` is an app's when `botActor` is set (nobody,
-  never counted), and otherwise an integration's external user or a deleted
-  account, which is counted and never linked, so the record is marked. The
+  email; a `user` with `app` set is an installed application, nobody. A
+  comment with no `user` is an app's, nobody and never counted, only when
+  `botActor` is set and neither `externalUser` nor `botActor.userDisplayName`
+  names a person: Linear sets `botActor` on a comment an integration relayed
+  for someone too. Any other comment with no `user` (an integration's
+  external user, a relayed author, a deleted account) is counted and never
+  linked, so the record is marked. The
   issue's revision already carries which comments its text was made from, so a
   comment deleted in Linear is read again with the commenters. A project's
   text shows comments too, but its commenters are not written: a project has

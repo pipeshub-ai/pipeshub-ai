@@ -27,6 +27,7 @@ from app.connectors.core.base.data_processor.commenters import (
     writes_commenters,
 )
 from app.connectors.sources.linear import connector as linear_module
+from app.connectors.sources.linear.api_gateway import LinearRateLimited
 from app.connectors.sources.linear.commenters import (
     UNNAMED,
     comments_the_text_shows,
@@ -51,9 +52,11 @@ def _time(value: str) -> int | None:
     return int(value[1:]) if value.startswith("t") else None
 
 
-def _comment(body: str, user: dict[str, Any] | None, at: int, *, bot: bool = False) -> dict[str, Any]:
+def _comment(body: str, user: dict[str, Any] | None, at: int, *, bot: bool = False, relayed_for: str | None = None,
+             external: bool = False) -> dict[str, Any]:
     return {"id": f"c{at}", "body": body, "createdAt": _at(at), "user": user,
-            "botActor": {"type": "integration"} if bot else None}
+            "botActor": {"type": "integration", "userDisplayName": relayed_for} if bot or relayed_for else None,
+            "externalUser": {"id": f"ext-{at}"} if external else None}
 
 
 ANN = {"id": "u-ann", "email": "ann@acme.test", "displayName": "ann", "name": "Ann Lee"}
@@ -79,6 +82,21 @@ def test_an_app_is_nobody_and_a_comment_with_no_user_is_counted_but_never_linked
         _comment("from the integration", None, 10, bot=True), _comment("from a deleted account", None, 20),
     ])
     assert linear_commenters(shown, _time) == ([], 1)
+
+
+def test_a_person_an_integration_relayed_is_counted_but_never_linked() -> None:
+    # Linear sets botActor on a comment an integration relayed for someone too: its userDisplayName names them.
+    shown = comments_the_text_shows([
+        _comment("from Slack", None, 10, relayed_for="Dana", external=True),
+        _comment("from Intercom", None, 20, relayed_for="Eve"),
+        _comment("from a form", None, 30, external=True),
+    ])
+    assert linear_commenters(shown, _time) == ([], 3)
+
+
+def test_an_app_account_is_nobody() -> None:
+    app = {"id": "u-app", "email": "bot@acme.test", "displayName": "deploy-bot", "name": "Deploy bot", "app": True}
+    assert linear_commenters(comments_the_text_shows([_comment("deployed", app, 10)]), _time) == ([], 0)
 
 
 def test_a_user_the_text_cannot_name_is_counted_but_never_linked() -> None:
@@ -159,9 +177,12 @@ def _points(operation: str, variables: dict[str, int]) -> int:
 
 def test_the_issue_listing_names_each_comments_author_and_stays_under_linears_cap() -> None:
     fragment = LinearGraphQLOperations.FRAGMENTS["IssueListFields"]
-    comments = fragment[fragment.index("comments(first: 20)"):]
-    assert "user { id name displayName email }" in comments and "botActor { type }" in comments
-    assert "botActor" in LinearGraphQLOperations.FRAGMENTS["CommentFields"]
+    comments = fragment[fragment.index("comments(first: 10)"):]
+    assert "user { id name displayName email app }" in comments
+    assert "botActor { type userDisplayName }" in comments and "externalUser { id }" in comments
+    fields = " ".join(LinearGraphQLOperations.FRAGMENTS["CommentFields"].split())
+    assert "...UserFields app }" in fields and "botActor { type userDisplayName }" in fields
+    assert "externalUser { id }" in fields
     # 10,000 points is the most one query may cost; the listing and the backfill's read by id both ask this many.
     assert _points("issues", {"first": max(ISSUE_PAGE_SIZE, ISSUE_REFRESH_BATCH)}) < 9_000
 
@@ -196,13 +217,15 @@ async def test_a_sync_writes_each_issues_commenters(capture: LinearWorld) -> Non
     issue = w.ws.issue(w.team, "Login fails", comments=[
         Comment("seen it", w.alice, created_at=10), Comment("linked a PR", None, created_at=20),
         Comment("from a deleted account", None, created_at=30, by_app=False),
+        Comment("from Slack", None, created_at=40, external="Dana"),
+        Comment("released", w.ws.user("Deploy bot", app=True), created_at=50),
     ])
     quiet = w.ws.issue(w.team, "Nobody said anything")
     await w.sync()
     written = _written(w)
     ticket = written[issue.id]
     assert [(c.source_id, c.email) for c in ticket.commenters] == [(w.alice.id, w.alice.email)]
-    assert ticket.commenters_unlinked == 1
+    assert ticket.commenters_unlinked == 2
     assert written[quiet.id].commenters == [] and written[quiet.id].commenters_unlinked == 0
 
 
@@ -257,6 +280,20 @@ async def test_an_unread_comment_page_leaves_the_issue_unread(world: LinearWorld
     record = await world.trash.processor.get_record_by_external_id(world.trash.connector_id, issue.id)
     world.ws.failing["issuecomments"] = lambda _: True
     assert await world.connector._read_backfill_commenters([record]) == {}
+
+
+async def test_a_refusal_that_stops_the_sync_stops_the_backfill_read(
+    world: LinearWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    issues = [world.ws.issue(world.team, f"Long {n}", comments=[Comment(f"c{i}", world.alice) for i in range(12)])
+              for n in range(3)]
+    await world.sync()
+    records = [await world.trash.processor.get_record_by_external_id(world.trash.connector_id, i.id) for i in issues]
+    complete = AsyncMock(side_effect=LinearRateLimited("rate limited"))
+    monkeypatch.setattr(world.connector._api, "complete", complete)
+    with pytest.raises(LinearRateLimited):
+        await world.connector._read_backfill_commenters(records)
+    assert complete.await_count == 1
 
 
 async def test_a_first_sync_with_nothing_stored_is_stamped(world: LinearWorld, monkeypatch: pytest.MonkeyPatch) -> None:
