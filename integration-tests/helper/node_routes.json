@@ -7162,6 +7162,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "refuseServiceTokens",
     "validateRequest"
    ]
   },
@@ -7181,6 +7182,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "refuseServiceTokens",
     "validateRequest"
    ]
   },

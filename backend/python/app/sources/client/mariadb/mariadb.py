@@ -472,7 +472,8 @@ class MariaDBClient:
                         except Exception:
                             pass
         except Exception as e:
-            logger.error(f"[MariaDBClient] Query execution failed: {error_text(e)}")
+            # The type only: the database's text can quote a value of the query or of a row. The caller gets it.
+            logger.error(f"[MariaDBClient.execute_query_raw] Query execution failed: {type(e).__name__}")
             raise
 
     @contextlib.asynccontextmanager

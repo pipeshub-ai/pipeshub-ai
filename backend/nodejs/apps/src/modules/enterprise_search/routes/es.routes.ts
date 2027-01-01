@@ -1352,6 +1352,7 @@ export function createSemanticSearchRouter(container: Container): Router {
     '/:searchId/archive',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.SEMANTIC_WRITE),
+    refuseServiceTokens,
     ValidationMiddleware.validate(searchIdParamsSchema),
     archiveSearch,
   );
@@ -1360,6 +1361,7 @@ export function createSemanticSearchRouter(container: Container): Router {
     '/:searchId/unarchive',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.SEMANTIC_WRITE),
+    refuseServiceTokens,
     ValidationMiddleware.validate(searchIdParamsSchema),
     unarchiveSearch,
   );

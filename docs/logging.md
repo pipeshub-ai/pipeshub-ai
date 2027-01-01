@@ -809,6 +809,7 @@ the calls are dispatched, bind their own call's `tool` and `tool_call_id`.
 | `mcp.load.end` | INFO, once per turn | `servers`, `servers_loaded`, `tools_listed`, `failed` |
 | `mcp.instance_tool_rules_not_removed` | `log_failure` at WARNING (the server's delete goes on) | `mcp_server_id`, `error_class`, `error_type` |
 | `openapi.retry` | WARNING | `status`, `reason` |
+| `sql_query.failed` | `log_failure` at ERROR, no error text (a database's message can quote a value of the query or of a row) | `source_type` (postgres, snowflake, mariadb), `connector_id`, `sqlstate` (when the driver gave one), `error_class`, `error_type` |
 | `tool_approval.run_failed` | DEBUG in practice: the executor already logged it | `error_class`, `error_type` |
 | `mcp.route.failed`, `toolset.route.failed` | the failure's class's level | `op` (the step), `error_class`, `error_type`, `error_message` (our own errors only; not for a provider or factory call), the bound ids |
 

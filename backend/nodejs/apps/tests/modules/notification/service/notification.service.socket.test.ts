@@ -17,6 +17,7 @@ import {
   FakeRedisClient,
   FakeRedisProvider,
 } from '../../../helpers/fake-redis-provider';
+import { envGuard } from '../../../helpers/env-guard';
 import { NoRedisProvider } from '../../../../src/libs/services/redis/noRedisProvider';
 import { redisConnectionConfigFromHostPort } from '../../../../src/libs/services/redis/connectionConfig';
 import { UserAccountController } from '../../../../src/modules/auth/controller/userAccount.controller';
@@ -404,6 +405,36 @@ describe('NotificationService over a real socket', () => {
       expect(reply.startsWith('44')).to.be.true;
       expect(JSON.parse(reply.slice(2)).message).to.equal('Unable to check the session right now');
       expect(socketsInRoom(alice.userId)).to.equal(0);
+    });
+  });
+
+  describe('which browser origins may read a polling handshake', () => {
+    const env = envGuard();
+    beforeEach(() => env.snapshot());
+    afterEach(() => env.restore());
+
+    async function allowedOrigin(on: string, origin: string) {
+      const response = await fetch(`${on}/socket.io/?EIO=4&transport=polling`, { headers: { origin } });
+      expect(response.status).to.equal(200);
+      await response.text();
+      return response.headers.get('access-control-allow-origin');
+    }
+
+    it('with ALLOWED_ORIGINS unset, only the default origin of the HTTP API', async () => {
+      delete process.env.ALLOWED_ORIGINS;
+      const { base: on } = await addReplica();
+
+      expect(await allowedOrigin(on, 'https://foreign.example.test')).to.equal(null);
+      expect(await allowedOrigin(on, 'http://localhost:3001')).to.equal('http://localhost:3001');
+    });
+
+    it('with ALLOWED_ORIGINS set, each listed origin and no other', async () => {
+      process.env.ALLOWED_ORIGINS = 'https://app.example.test,https://second.example.test';
+      const { base: on } = await addReplica();
+
+      expect(await allowedOrigin(on, 'https://app.example.test')).to.equal('https://app.example.test');
+      expect(await allowedOrigin(on, 'https://second.example.test')).to.equal('https://second.example.test');
+      expect(await allowedOrigin(on, 'https://foreign.example.test')).to.equal(null);
     });
   });
 
