@@ -40,16 +40,20 @@ class FakeDocker:
         if ident in self.gone:
             return 404, {"message": "no such container"}
         if path.endswith("/json"):
-            return 200, {"Name": f"/shop-redis-{ident}", "RestartCount": 3, "Config": {"Env": ["REDIS_PASSWORD=env-secret"]}}
+            return 200, {"Name": f"/shop-redis-{ident}", "RestartCount": 3, "Config": {"Env": ["REDIS_PASSWORD=env-secret"], "Cmd": ["redis", "--requirepass", "cmd-secret"], "Image": "redis:7", "Hostname": ident}}
         return 200, {"memory_stats": {"usage": 900, "limit": 1000, "stats": {"inactive_file": 100}}}
 
 
 async def test_it_serves_memory_limit_and_restarts_by_service_and_container_and_no_secret() -> None:
     docker = FakeDocker()
     text = await ContainerFigures(docker.ask, "shop").text()
-    assert 'container_memory_usage_total_bytes{compose_service="redis",container_name="shop-redis-a1"} 800' in text
-    assert 'container_memory_usage_limit_bytes{compose_service="redis",container_name="shop-redis-b2"} 1000' in text
-    assert 'container_restarts_total{compose_service="redis",container_name="shop-redis-a1"} 3' in text
+    def labels(ident: str) -> str:
+        return (f'compose_project="shop",compose_service="redis",container_name="shop-redis-{ident}",container_id="{ident}",'
+                f'container_image_name="redis:7",container_hostname="{ident}"')
+
+    assert f"container_memory_usage_total_bytes{{{labels('a1')}}} 800" in text
+    assert f"container_memory_usage_limit_bytes{{{labels('b2')}}} 1000" in text
+    assert f"container_restarts_total{{{labels('a1')}}} 3" in text
     assert "secret" not in text
     assert "com.docker.compose.project%3Dshop" in docker.asked[0]
     # No API version: the daemon answers in its own, so none can be refused.

@@ -3,7 +3,7 @@ set).
 
 Container metrics need the Docker API, and whoever may ask it can read every container's environment, secrets included. So the
 proxy asks, and serves the figures alone, as Prometheus text on ``GET /metrics``: for each running container of one Compose
-project its memory, its memory limit and how often Docker restarted it, named by service and container. Nothing else of the
+project its memory, its memory limit and how often Docker restarted it, with its service, name, id, image and host name. Nothing else of the
 daemon can be reached through this listener, and nothing can be changed.
 
 It listens on one address, the proxy's on the network it shares with the collector, and the proxy's own port is closed there
@@ -56,14 +56,17 @@ def _label(value: object) -> str:
     return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
-def as_text(rows: list[tuple[str, str, tuple[int | None, int | None, int | None]]]) -> str:
+Row = "tuple[dict[str, object], tuple[int | None, int | None, int | None]]"
+
+
+def as_text(rows: list[Row]) -> str:  # type: ignore[valid-type]
     lines: list[str] = []
     for at, (name, kind, explained) in enumerate(_SERIES):
         lines += [f"# HELP {name} {explained}", f"# TYPE {name} {kind}"]
-        lines += [
-            f'{name}{{compose_service="{_label(service)}",container_name="{_label(container)}"}} {figures[at]}'
-            for service, container, figures in rows if figures[at] is not None
-        ]
+        for labels, figures in rows:
+            if figures[at] is not None:
+                named = ",".join(f'{key}="{_label(value)}"' for key, value in labels.items())
+                lines.append(f"{name}{{{named}}} {figures[at]}")
     return "\n".join(lines) + "\n"
 
 
@@ -86,22 +89,27 @@ class ContainerFigures:
             raise RuntimeError(f"the daemon answered {status}")
         return answer
 
-    async def _read(self) -> list[tuple[str, str, tuple[int | None, int | None, int | None]]]:
+    async def _read(self) -> list[Row]:  # type: ignore[valid-type]
         filters = json.dumps({"label": [f"{PROJECT_LABEL}={self._project}"], "status": ["running"]})
         listed = await self._get(f"/containers/json?filters={quote(filters, safe='')}")
         gate = asyncio.Semaphore(AT_ONCE)
 
-        async def one(item: dict[str, Any]) -> tuple[str, str, tuple[int | None, int | None, int | None]]:
+        async def one(item: dict[str, Any]) -> Row:  # type: ignore[valid-type]
             path = f"/containers/{quote(str(item['Id']), safe='')}"
             async with gate:
                 stats = await self._get(f"{path}/stats?stream=false&one-shot=true")
                 info = await self._get(f"{path}/json")
             limit = (stats.get("memory_stats") or {}).get("limit")
             name = str(info.get("Name") or "").lstrip("/")
-            return str((item.get("Labels") or {}).get(SERVICE_LABEL) or name), name, (memory_in_use(stats), limit, info.get("RestartCount"))
+            config = info.get("Config") or {}
+            labels = {
+                "compose_project": self._project, "compose_service": (item.get("Labels") or {}).get(SERVICE_LABEL) or name, "container_name": name,
+                "container_id": item["Id"], "container_image_name": config.get("Image") or "", "container_hostname": config.get("Hostname") or "",
+            }
+            return labels, (memory_in_use(stats), limit, info.get("RestartCount"))
 
         found = await asyncio.gather(*(one(item) for item in listed[:MAX_CONTAINERS]), return_exceptions=True)
-        return sorted(row for row in found if not isinstance(row, BaseException))
+        return sorted((row for row in found if not isinstance(row, BaseException)), key=lambda row: str(row[0]["container_name"]))
 
 
 async def _answer(figures: ContainerFigures, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
