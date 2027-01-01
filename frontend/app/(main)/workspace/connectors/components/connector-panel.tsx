@@ -893,7 +893,7 @@ export function ConnectorPanel() {
       // Navigate to connector type page with connectorType query param
       // and trigger the success dialog
       if (savedConnectorType) {
-        setNewlyConfiguredConnectorId(currentConnectorId);
+        setNewlyConfiguredConnectorId(currentConnectorId, savedConnectorType);
         setAutoStartingId(wasOn ? currentConnectorId : null);
         setShowConfigSuccessDialog(true);
         bumpCatalogRefresh();

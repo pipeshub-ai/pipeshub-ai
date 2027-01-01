@@ -136,6 +136,8 @@ interface ConnectorsState {
   autoStartingId: string | null;
   /** Newly created connector ID (for success dialog) */
   newlyConfiguredConnectorId: string | null;
+  /** That connector's type: its dialog shows on that type's page only. */
+  newlyConfiguredConnectorType: string | null;
   /** Bumped after connector list should refetch (create/save/delete). */
   catalogRefreshToken: number;
   /** IDs of instances we've optimistically removed; filtered out of list updates until the backend stops returning them. */
@@ -253,7 +255,7 @@ interface ConnectorsState {
   setConnectorTypeInfo: (connector: Connector | null) => void;
   setShowConfigSuccessDialog: (show: boolean) => void;
   setAutoStartingId: (id: string | null) => void;
-  setNewlyConfiguredConnectorId: (id: string | null) => void;
+  setNewlyConfiguredConnectorId: (id: string | null, type?: string) => void;
   /** Update the name of a connector instance in all relevant store slices. */
   renameConnectorInstance: (connectorId: string, newName: string) => void;
 }
@@ -347,6 +349,7 @@ const initialState = {
   showConfigSuccessDialog: false,
   autoStartingId: null as string | null,
   newlyConfiguredConnectorId: null as string | null,
+  newlyConfiguredConnectorType: null as string | null,
   catalogRefreshToken: 0,
   deletedInstanceIds: [] as string[],
   removingInstanceIds: [] as string[],
@@ -1016,9 +1019,10 @@ export const useConnectorsStore = create<ConnectorsState>()(
           s.autoStartingId = id;
         }),
 
-      setNewlyConfiguredConnectorId: (id) =>
+      setNewlyConfiguredConnectorId: (id, type) =>
         set((s) => {
           s.newlyConfiguredConnectorId = id;
+          s.newlyConfiguredConnectorType = type ?? null;
         }),
 
       renameConnectorInstance: (connectorId, newName) =>

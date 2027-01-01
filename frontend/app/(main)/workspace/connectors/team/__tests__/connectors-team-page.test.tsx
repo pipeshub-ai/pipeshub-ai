@@ -610,13 +610,13 @@ describe('Team connectors page: starting a sync from the setup dialog', () => {
 });
 
 describe('Team connectors page: a connector the save switched off', () => {
-  function openAfterSave() {
+  function openAfterSave(page = 'connectorType=Jira') {
     const instance = makeInstance({ isActive: false });
-    nav.params = new URLSearchParams('connectorType=Jira');
+    nav.params = new URLSearchParams(page);
     api.getActiveConnectors.mockResolvedValue({ connectors: [instance] });
     api.getConnectorInstance.mockResolvedValue(instance);
     const store = useConnectorsStore.getState();
-    store.setNewlyConfiguredConnectorId('conn-1');
+    store.setNewlyConfiguredConnectorId('conn-1', 'Jira');
     store.setAutoStartingId('conn-1');
     store.setShowConfigSuccessDialog(true);
     return renderInTheme(<TeamConnectorsPage />);
@@ -635,6 +635,38 @@ describe('Team connectors page: a connector the save switched off', () => {
     await waitFor(() => expect(api.toggleConnector).toHaveBeenCalledTimes(2));
     expect(screen.getByRole('dialog')).toBeTruthy();
     expect(start().hasAttribute('disabled')).toBe(true);
+  });
+
+  it('waits for its own page when the save ends on another one, and says there why the start failed', async () => {
+    api.toggleConnector.mockRejectedValue(new Error('Check the API token.'));
+    openAfterSave('connectorType=Slack');
+    await screen.findAllByText('Slack');
+    expect(api.toggleConnector).not.toHaveBeenCalled();
+
+    nav.params = new URLSearchParams('connectorType=Jira');
+    act(() => useConnectorsStore.getState().setConnectorTypeInfo(null));
+
+    expect(await screen.findByRole('dialog', { name: 'Instance is configured and ready to sync!' })).toBeTruthy();
+    expect(api.toggleConnector).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not repeat an old reason on the dialog of the next save', async () => {
+    api.toggleConnector.mockRejectedValue(new Error('Check the API token.'));
+    openAfterSave();
+    expect((await screen.findByRole('alert')).textContent).toBeTruthy();
+    const store = useConnectorsStore.getState();
+    act(() => {
+      store.setShowConfigSuccessDialog(false);
+      store.setNewlyConfiguredConnectorId(null);
+    });
+
+    act(() => {
+      store.setNewlyConfiguredConnectorId('conn-1', 'Jira');
+      store.setShowConfigSuccessDialog(true);
+    });
+
+    const dialog = await screen.findByRole('dialog', { name: 'Instance is configured and ready to sync!' });
+    expect(within(dialog).queryByRole('alert')).toBeNull();
   });
 
   it.each(['back to the list', "another connector's page", 'another page'])('leaves no dialog behind when the admin goes to %s during the start', async (to) => {

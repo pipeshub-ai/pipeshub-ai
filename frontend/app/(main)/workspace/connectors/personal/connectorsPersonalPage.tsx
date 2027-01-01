@@ -45,7 +45,8 @@ import {
 import { MyConnections } from '../components/user-access/my-connections';
 import { CONNECTOR_INSTANCE_STATUS } from '../constants';
 import { getConnectorDocumentationUrl } from '../utils/connector-metadata';
-import { normalizeConnectorTypeKey, useResolvedConnectorTypeParam } from '../utils/resolve-connector-type-param';
+import { useResolvedConnectorTypeParam } from '../utils/resolve-connector-type-param';
+import { useSuccessDialogForPage } from '../utils/use-success-dialog-for-page';
 import type {
   Connector,
   ConnectorInstance,
@@ -61,6 +62,7 @@ const LOCAL_FS_DESKTOP_REQUIRED_TOAST_DURATION_MS = 5000;
 function PersonalConnectorsPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const showConfigSuccessDialog = useSuccessDialogForPage(searchParams.get('connectorType'));
   const addToast = useToastStore((s) => s.addToast);
   const { t } = useTranslation();
 
@@ -82,7 +84,6 @@ function PersonalConnectorsPageContent() {
     personalFilterTab,
     instances,
     connectorTypeInfo,
-    showConfigSuccessDialog,
     newlyConfiguredConnectorId,
     instanceConfigs,
     setRegistryConnectors,
@@ -414,16 +415,6 @@ function PersonalConnectorsPageContent() {
   );
 
   // ── Handlers (type page view) ──────────────────────────────
-  // However the page is left, a start still under way must not open its dialog on another connector's page.
-  const openTypeKey = normalizeConnectorTypeKey(searchParams.get('connectorType') ?? '');
-  useEffect(() => {
-    if (!openTypeKey) return;
-    return () => {
-      setShowConfigSuccessDialog(false);
-      setNewlyConfiguredConnectorId(null);
-    };
-  }, [openTypeKey, setShowConfigSuccessDialog, setNewlyConfiguredConnectorId]);
-
   const handleBackToList = useCallback(() => {
     setConnectorTypeInfo(null);
     clearInstanceData();
@@ -526,6 +517,10 @@ function PersonalConnectorsPageContent() {
 
   // Why the dialog's last start failed, kept with the connector it was for.
   const [startSyncError, setStartSyncError] = useState<{ id: string; message: string } | null>(null);
+  // The reason goes with the dialog, however it closes: the next save of that connector starts without it.
+  useEffect(() => {
+    if (!showConfigSuccessDialog) setStartSyncError(null);
+  }, [showConfigSuccessDialog]);
 
   // The dialog stays open (and closable) while the sync starts; the card shows it either way.
   const handleStartSyncingFromDialog = useCallback(async () => {
