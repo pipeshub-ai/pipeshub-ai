@@ -95,7 +95,7 @@ def _clean(text: str) -> str:
 
 
 def problem_reason(body: object) -> str:
-    """``"<errorCode>: <detail>"`` from a ProblemResponse or GraphQL error body; "" if none."""
+    """``"<errorCode>: <detail>"`` from a ProblemResponse, GraphQL or nested ``error`` body; "" if none."""
     if not isinstance(body, dict):
         return ""
     errors = body.get("errors")
@@ -105,12 +105,15 @@ def problem_reason(body: object) -> str:
         code = extensions.get("code") or extensions.get("classification") if isinstance(extensions, dict) else None
         message = first.get("message")
     else:
-        code = body.get("errorCode") or body.get("error")
+        error = body.get("error")
+        # Another server at the wiki's address, or a proxy, can nest its reason: {"error": {"code", "message"}}.
+        nested = error if isinstance(error, dict) else None
+        code = body.get("errorCode") or (error if nested is None else nested.get("code"))
         title, detail = body.get("title"), body.get("detail")
         message = detail if detail else title
         if title and detail and str(title) not in str(detail):
             message = f"{title}: {detail}"
-        message = message or body.get("message")
+        message = message or (nested or {}).get("message") or body.get("message")
     parts = [str(part) for part in (code, message) if part not in (None, "")]
     return _clean(": ".join(parts)) if parts else ""
 

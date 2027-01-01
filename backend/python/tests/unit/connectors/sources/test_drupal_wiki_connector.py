@@ -308,6 +308,9 @@ class TestConnectionTest:
          "The wiki does not accept what PipesHub asks"),
         (response_of_page(403, "Forbidden"), "read the list of people: Forbidden (HTTP 403)", "'pat:' included"),
         (response_of_page(404, "Not Found"), "Not Found (HTTP 404)", "There is no Drupal Wiki at this one"),
+        # Another server at this address, whose error is an object
+        (response({"error": {"code": "NOT_FOUND", "message": "Cannot GET /api/user"}}, 404),
+         "failed the connection test: NOT_FOUND: Cannot GET /api/user (HTTP 404)", "There is no Drupal Wiki at this one"),
         (response({"status": 400, "detail": "Page size"}, 400), "failed the connection test: Page size (HTTP 400)",
          "The wiki does not accept what PipesHub asks"),
         (response({"status": 503, "detail": "Maintenance"}, 503), "Maintenance (HTTP 503)", "was not available"),

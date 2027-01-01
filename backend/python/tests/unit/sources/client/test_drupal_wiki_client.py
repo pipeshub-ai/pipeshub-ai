@@ -387,7 +387,16 @@ class TestProblemReason:
                             "extensions": {"classification": "QueryNotAllowed"}}]}
         assert problem_reason(body) == "QueryNotAllowed: Operation not allowed"
 
-    @pytest.mark.parametrize("body", [None, [], "text", {}, {"unrelated": 1}])
+    @pytest.mark.parametrize(("body", "reason"), [
+        ({"error": {"code": "NOT_FOUND", "message": "Cannot GET /api/rest"}}, "NOT_FOUND: Cannot GET /api/rest"),
+        ({"error": {"message": "No such route"}}, "No such route"),
+        ({"error": {"code": "NOT_FOUND"}, "message": "No such route"}, "NOT_FOUND: No such route"),
+        ({"error": "Not Found", "message": "No such route"}, "Not Found: No such route"),
+    ])
+    def test_an_error_object_is_read_and_not_printed(self, body: dict, reason: str) -> None:
+        assert problem_reason(body) == reason
+
+    @pytest.mark.parametrize("body", [None, [], "text", {}, {"unrelated": 1}, {"error": {}}, {"error": {"unrelated": 1}}])
     def test_anything_else_gives_nothing(self, body: object) -> None:
         assert problem_reason(body) == ""
 
