@@ -4,11 +4,21 @@
  * the later clock.
  */
 import { expect } from 'chai';
-import { CardAnswersStep } from '../../../src/modules/agent-harness/application/admission/policy-steps';
+import {
+  CardAnswersStep,
+  OpenCardReplyStep,
+} from '../../../src/modules/agent-harness/application/admission/policy-steps';
 import { policyContext } from '../../../src/modules/agent-harness/application/admission/context';
 import { turnAskedAgain } from '../../../src/modules/agent-harness/domain/asked-again';
-import { CARD_ANSWERS_FEATURE } from '../../../src/modules/agent-harness/domain/worker-input';
-import { admittedOpenCardReply } from '../../../src/libs/repositories/agent-harness/run-admission-store/history-turns';
+import {
+  CARD_ANSWERS_FEATURE,
+  OPEN_CARD_REPLY_FEATURE,
+  workerInput,
+} from '../../../src/modules/agent-harness/domain/worker-input';
+import {
+  admittedOpenCardReply,
+  withOpenCardReply,
+} from '../../../src/libs/repositories/agent-harness/run-admission-store/history-turns';
 import { goldenSpecSubject } from './support/golden-run-spec';
 
 const OWNER = '1'.repeat(24);
@@ -69,5 +79,42 @@ describe('a card reply asked again', () => {
     expect(admittedOpenCardReply(turns, 'Summarise the policy', after, { openCardReply: false })).to.equal(false);
     expect(admittedOpenCardReply(turns, 'the European one', after, {}), 'stored before it was decided').to.equal(true);
     expect(admittedOpenCardReply(turns, 'User selections:\n1. "Which region?" → Europe', after, { openCardReply: true })).to.equal(undefined);
+  });
+
+  describe('the open-card decision in the run input', () => {
+    const decide = async (live: boolean, request: Record<string, unknown>) => {
+      const withheld: string[] = [];
+      const context = policyContext(
+        { orgId: 'o', actorId: OWNER, idempotencyKey: 'k', deadlineMs: 1, input: INPUT, ...request } as never,
+        {},
+      );
+      await new OpenCardReplyStep({
+        live: async (feature) => (feature === OPEN_CARD_REPLY_FEATURE ? live : feature === 'chat'),
+        metrics: { withheld: (feature: string) => withheld.push(feature) } as never,
+      }).run(context);
+      return { decided: context.openCardReply, withheld };
+    };
+
+    it('is sent only while a live worker reads it, for a turn in a conversation', async () => {
+      expect(await decide(true, { sessionId: 's-1' })).to.deep.equal({ decided: true, withheld: [] });
+      expect(await decide(false, { sessionId: 's-1', regenerate: { messageId: 'a-1' } })).to.deep.equal({
+        decided: undefined,
+        withheld: [OPEN_CARD_REPLY_FEATURE],
+      });
+      expect(await decide(true, {}), 'a new conversation follows no card').to.deep.equal({ decided: undefined, withheld: [] });
+    });
+
+    it("is the store's decision, never a value the client sent", () => {
+      const sent = { ...INPUT, openCardReply: false };
+      expect(withOpenCardReply(sent, true).openCardReply).to.equal(true);
+      expect(withOpenCardReply(sent, undefined)).to.not.have.property('openCardReply');
+      expect(withOpenCardReply(INPUT, undefined)).to.deep.equal(INPUT);
+    });
+
+    it('reaches a claiming worker only for a run that requires the feature', () => {
+      const input = { ...INPUT, openCardReply: true };
+      expect(workerInput({ input, requires: { foldVersion: 1, features: [OPEN_CARD_REPLY_FEATURE] } })?.openCardReply).to.equal(true);
+      expect(workerInput({ input, requires: { foldVersion: 1, features: [] } })).to.not.have.property('openCardReply');
+    });
   });
 });

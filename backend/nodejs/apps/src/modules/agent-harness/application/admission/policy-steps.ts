@@ -43,6 +43,7 @@ import { OUTPUT_LOCALE_FEATURE } from '../../domain/output-locale';
 import {
   CARD_ANSWERS_FEATURE,
   KEYWORD_SEARCH_BUDGET_FEATURE,
+  OPEN_CARD_REPLY_FEATURE,
 } from '../../domain/worker-input';
 import { OWNER_ONLY_EXECUTORS, SessionRole } from '../../domain/session-roles';
 import {
@@ -1337,6 +1338,37 @@ export class CardAnswersStep implements PolicyStep {
 }
 
 /**
+ * Whether text typed after a card answers it is decided by the store, against the conversation it reads; the run's
+ * input carries that decision (`openCardReply`) while a live worker reads it (`open_card_reply`). Otherwise the worker
+ * decides again from the run's own admission time, as before, which a regenerate after the card expired reads
+ * differently. A turn with no conversation yet follows no card. With no availability wired it is off.
+ */
+export class OpenCardReplyStep implements PolicyStep {
+  readonly name = 'open_card_reply';
+
+  constructor(
+    private readonly workerFeatures?: Pick<
+      WorkerFeatureAvailability,
+      'live' | 'metrics'
+    >,
+  ) {}
+
+  async run(context: PolicyContext): Promise<void> {
+    if (
+      this.workerFeatures === undefined ||
+      context.request.sessionId === undefined
+    ) {
+      return;
+    }
+    if (await servedOrUnknown(this.workerFeatures, OPEN_CARD_REPLY_FEATURE)) {
+      context.openCardReply = true;
+    } else {
+      this.workerFeatures.metrics.withheld(OPEN_CARD_REPLY_FEATURE);
+    }
+  }
+}
+
+/**
  * G-48: a loop run of an agent that grants more than one model pins its others as alternates while a live worker
  * moves a run whose provider is down (`model_fallback`, P4.7); otherwise one route, as before. With no availability
  * wired it is off.
@@ -1640,6 +1672,7 @@ export function policyPipeline(
     new OutputLocaleStep(options.workerFeatures),
     new KeywordSearchBudgetStep(options.workerFeatures),
     new CardAnswersStep(options.workerFeatures),
+    new OpenCardReplyStep(options.workerFeatures),
     concurrently('participants', [
       new OwnerOnlyStep(options.roles),
       new MemoryStep(options.memory, options.logger),

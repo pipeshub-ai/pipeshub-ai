@@ -90,6 +90,9 @@ if TYPE_CHECKING:
 # this build.
 # `card_answers`: a run whose input carries `cardAnswers`, a card reply's option ids, which this worker checks against
 # the card the conversation saved and resumes by (the reply's text otherwise). Every worker of this build reads it.
+# `open_card_reply`: a run whose input carries `openCardReply`, Node's admission decision whether text typed after a
+# card answers it, which this worker reads instead of deciding again from the run's own `createdAt`: a reply asked
+# again after its card expired stays the card's reply. Every worker of this build reads it.
 # `pinned_history`: a spec pinning `x.pipeshub.history` `pinned` (a run whose host chose its earlier turns): the model
 # is given exactly the run input's `previousConversations` and the run's own turn, nothing else of the session's
 # journal. Every worker of this build.
@@ -133,6 +136,7 @@ PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "mcp_first_use",
     "memory_unavailable",
     "model_fallback",
+    "open_card_reply",
     "output_locale",
     "pinned_history",
     "region_aware",

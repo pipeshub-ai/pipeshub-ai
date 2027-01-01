@@ -11,6 +11,7 @@ import type { HarnessRun, RunTransition } from '../../../../src/modules/agent-ha
 import type { JournalEventInput } from '../../../../src/modules/agent-harness/domain/journal';
 import type { WorkerFeature } from '../../../../src/modules/agent-harness/contracts/generated/ext/pipeshub/enums';
 import { LIVENESS_FEATURE } from '../../../../src/modules/agent-harness/domain/worker-compat';
+import { OPEN_CARD_REPLY_FEATURE } from '../../../../src/modules/agent-harness/domain/worker-input';
 import { WorkerFeatureAvailability } from '../../../../src/modules/agent-harness/application/worker-feature-availability';
 import { InMemoryWorkerFeatureSightings } from '../../../../src/modules/agent-harness/adapters/in-memory-worker-feature-sightings';
 import {
@@ -25,8 +26,6 @@ import {
 } from './execution-store-contract';
 import { workerEvent } from './journal-fixtures';
 import { HARNESS_ENABLED } from './rollout';
-
-const OPEN_CARD_REPLY_FEATURE = 'open_card_reply' as WorkerFeature;
 
 /** Open when the reply is admitted (the contract clock starts at `START`), expired by the time it is regenerated. */
 const EXPIRES_AT = START + 60_000;

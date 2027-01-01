@@ -1728,6 +1728,7 @@ export function describeClaimCases(
         'mcp_first_use',
         'memory_unavailable',
         'model_fallback',
+        'open_card_reply',
         'output_locale',
         'pinned_history',
         'region_aware',

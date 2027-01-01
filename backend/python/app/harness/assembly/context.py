@@ -390,7 +390,12 @@ class RunContext(_Frozen):
             spec.principal_ref,
             answers_only=ext.history is not None,
         )
-        open_card_reply = _open_card_reply(history, claim.input_text, run.created_at if run is not None else None)
+        open_card_reply = _open_card_reply(
+            history,
+            claim.input_text,
+            run.created_at if run is not None else None,
+            decided=snapshot.open_card_reply if snapshot is not None else None,
+        )
         checked_answers = _checked_card_answers(snapshot, history, open_card_reply=open_card_reply)
         return cls(
             run_id=claim.run_id,
@@ -627,8 +632,14 @@ def _checked_card_answers(
     )
 
 
-def _open_card_reply(history: Sequence[Mapping[str, JsonValue]], text: str, admitted_at: int | None) -> bool:
-    """Whether ``text``, typed after a card, answers it, as of the run's admission (``admitted_at``, epoch ms)."""
+def _open_card_reply(
+    history: Sequence[Mapping[str, JsonValue]], text: str, admitted_at: int | None, *, decided: bool | None = None,
+) -> bool:
+    """Whether ``text``, typed after a card, answers it: as admission decided it (``decided``, the input's
+    ``openCardReply``) when Node sent that, else as of the run's admission (``admitted_at``, epoch ms). Only admission
+    knows a regenerate keeps its question's stored decision; the run's own clock would read an expired card as closed."""
+    if decided is not None:
+        return decided
     from app.agents.agent_loop.resume import is_open_card_reply
 
     at = datetime.fromtimestamp(admitted_at / 1000, tz=UTC) if admitted_at is not None else None

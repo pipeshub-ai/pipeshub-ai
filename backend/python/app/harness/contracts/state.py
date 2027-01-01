@@ -156,6 +156,10 @@ class RunInputSnapshot(WireModel):
     # A card reply's option ids beside its text (``card_answers``). Sent only to a worker that advertises
     # ``card_answers``; a worker without them reads the reply's text.
     card_answers: tuple[RunCardAnswer, ...] | None = Field(default=None, alias="cardAnswers", max_length=12)
+    # Whether text typed after a card answers it, as Node's admission decided (a regenerate keeps the decision its
+    # question was stored with). Sent only to a worker that advertises ``open_card_reply``; absent, the worker decides
+    # from the run's ``createdAt``.
+    open_card_reply: bool | None = Field(default=None, alias="openCardReply")
     # The chat turn's date bounds ("YYYY-MM-DD" or an ISO 8601 datetime with an offset) and ``strictDates``: every
     # knowledge search of the run stays inside them. Sent only in a run that requires ``turn_filters``.
     created_after: str | None = Field(default=None, alias="createdAfter", max_length=64)

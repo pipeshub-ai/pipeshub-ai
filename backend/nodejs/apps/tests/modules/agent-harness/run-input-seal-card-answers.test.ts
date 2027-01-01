@@ -56,5 +56,52 @@ describe('a run input that carries a card reply', () => {
 
   it('is one of the fields the boot migration looks for in plaintext', () => {
     expect(PLAINTEXT_INPUT_FIELDS).to.include('cardAnswers');
+    expect(PLAINTEXT_INPUT_FIELDS).to.include('openCardReply');
+  });
+});
+
+/**
+ * Whether typed text answers a card (`openCardReply`, admission's decision) is sealed in the reply's own part, beside
+ * its ids: one sealed JSON object per run input, `{"cardAnswers":[…],"openCardReply":true}`, either key absent when
+ * the run has none. A part sealed before the decision was stored opens without it, which the worker reads as "not
+ * decided" and decides again from the run's `createdAt`.
+ */
+describe('a run input that carries the open-card decision', () => {
+  const TYPED = 'the European one';
+  const context = { runId: 'run-1' };
+  const part = async (stored: StoredQueryInput): Promise<unknown> =>
+    JSON.parse(
+      (
+        await testCipher().open('org-1', 'run.input', { ...context, part: 'answers' }, stored.answersSealed!)
+      ).toString('utf8'),
+    );
+
+  it('is sealed in the answers part, in the stored format', async () => {
+    const seal = new RunInputSeal(testCipher());
+    const typed = { query: TYPED, openCardReply: true } as unknown as StoredQueryInput;
+    const stored = await seal.sealInput('org-1', context, typed);
+    expect(stored).to.not.have.property('openCardReply');
+    expect(await part(stored)).to.deep.equal({ openCardReply: true });
+    expect(await seal.openInput('org-1', context, stored)).to.deep.equal(typed);
+
+    const withIds = {
+      query: TYPED,
+      cardAnswers: [{ questionUuid: 'q-1', optionIds: ['eu'], text: TYPED }],
+      openCardReply: false,
+    } as unknown as StoredQueryInput;
+    const both = await seal.sealInput('org-1', context, withIds);
+    expect(JSON.stringify(await part(both))).to.equal(
+      `{"cardAnswers":[{"questionUuid":"q-1","optionIds":["eu"],"text":"${TYPED}"}],"openCardReply":false}`,
+    );
+    expect(await seal.openInput('org-1', context, both)).to.deep.equal(withIds);
+  });
+
+  it('is absent from an input sealed before it was stored', async () => {
+    const seal = new RunInputSeal(testCipher());
+    const earlier = await seal.sealInput('org-1', context, {
+      query: TYPED,
+      cardAnswers: [{ questionUuid: 'q-1', optionIds: ['eu'] }],
+    } as unknown as StoredQueryInput);
+    expect(await seal.openInput('org-1', context, earlier)).to.not.have.property('openCardReply');
   });
 });

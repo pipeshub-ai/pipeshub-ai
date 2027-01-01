@@ -125,6 +125,7 @@ import { withOutputLocale } from '../domain/output-locale';
 import {
   CARD_ANSWERS_FEATURE,
   KEYWORD_SEARCH_BUDGET_FEATURE,
+  OPEN_CARD_REPLY_FEATURE,
   withoutGuardedFields,
 } from '../domain/worker-input';
 import { redactPastedSecrets } from '../domain/pasted-secrets';
@@ -235,6 +236,11 @@ function recordDecisions(
     'cardAnswersRead',
     decided.cardAnswers === true ? true : undefined,
   );
+  setOrClear(
+    command,
+    'openCardReplyRead',
+    decided.openCardReply === true ? true : undefined,
+  );
   // Taken before the input loses them, and kept when the command is decided again with an input that already has.
   setOrClear(
     command,
@@ -248,7 +254,8 @@ function recordDecisions(
     (feature) =>
       (feature !== KEYWORD_SEARCH_BUDGET_FEATURE ||
         decided.keywordSearchBudget === true) &&
-      (feature !== CARD_ANSWERS_FEATURE || decided.cardAnswers === true),
+      (feature !== CARD_ANSWERS_FEATURE || decided.cardAnswers === true) &&
+      (feature !== OPEN_CARD_REPLY_FEATURE || decided.openCardReply === true),
   );
 }
 
