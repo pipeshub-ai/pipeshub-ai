@@ -86,7 +86,7 @@ jobs:
     steps:
       - name: Open or update the issue
         continue-on-error: true      # the run is already red (the job it reports on failed); a refused issue call must not be a second failure
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const title = 'Graph call metrics overhead over budget';
