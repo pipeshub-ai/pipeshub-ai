@@ -569,7 +569,10 @@ jobs:
           sel=("${files[@]}" -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/shared.collected" "${sel[@]}"
           python -m pytest "${sel[@]}" --timeout=600 -rs --durations=20 --junitxml="$RUNNER_TEMP/shared-junit.xml"
-          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/shared-junit.xml" --collected "$RUNNER_TEMP/shared.collected"
+          # The Dropbox editor kept after an account the team list does not name changed the file is a strict xfail: only its last
+          # assertion fails, so it ran; a skip of it still fails.
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/shared-junit.xml" --collected "$RUNNER_TEMP/shared.collected" \
+            --allow-xfail 'test_file_connector_fields_real_backends::test_dropbox_editor_who_is_no_longer_named_does_not_match_as_exact'
 
       # The custom source suites' PostgreSQL cases; their Neo4j and ArangoDB cases run in backend-matrix's graph jobs.
       - name: PostgreSQL custom source suites
@@ -637,11 +640,9 @@ jobs:
           # The Knowledge Hub placement gap is a strict xfail that raises only PlacementMismatch: it ran, so it passes; a skip there still fails.
           # So is the hidden-volume time gap: only a time over the ratio is an expected failure, a wrong answer fails.
           # So is the rows gap of a collection's records that were not uploaded: only the three records it names may be missing.
-          # So is the Dropbox editor kept after an account the team list does not name changed the file: only its last assertion fails.
           python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}" --allow-xfail 'test_record_parent_twins_pg::' \
             --allow-xfail 'test_record_rows_hidden_volume_pg::' \
-            --allow-xfail 'test_record_rows_pg::test_rows_of_a_collection_with_records_that_were_not_uploaded' \
-            --allow-xfail 'test_file_connector_fields_real_backends::test_dropbox_editor_who_is_no_longer_named_does_not_match_as_exact'
+            --allow-xfail 'test_record_rows_pg::test_rows_of_a_collection_with_records_that_were_not_uploaded'
 
   # The two longest of those suites with the source-account writers on (see the step in `python`, shard 4), about 10 and 17 minutes: together
   # they took that shard past its limit.
