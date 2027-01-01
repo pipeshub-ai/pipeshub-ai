@@ -1450,6 +1450,14 @@ class MessageRecord(Record):
     has_attachments: bool | None = None
     has_links: bool | None = None
     has_edits: bool | None = None
+    # Who posted the messages (HUMAN, APP or MIXED), and the posting apps' keys with their names at the same index;
+    # [] for a record people wrote. Once read (``writers_read``, or a kind is set) all three are written, a None as
+    # null: a burst re-saved with an app that names no key must not keep the apps an earlier save stored. Not read:
+    # none is written and the stored ones stay.
+    writer_kind: str | None = None
+    app_ids: list[str] | None = None
+    app_names: list[str] | None = None
+    writers_read: bool = False
 
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         """Returns formatted message-specific metadata for LLM context"""
@@ -1497,6 +1505,9 @@ class MessageRecord(Record):
             **({"hasAttachments": self.has_attachments} if self.has_attachments is not None else {}),
             **({"hasLinks": self.has_links} if self.has_links is not None else {}),
             **({"hasEdits": self.has_edits} if self.has_edits is not None else {}),
+            **({"writerKind": self.writer_kind, "appIds": self.app_ids if self.app_names is not None else None,
+                "appNames": self.app_names if self.app_ids is not None else None}
+               if self.writers_read or self.writer_kind is not None else {}),
         }
 
     @staticmethod
@@ -1549,6 +1560,9 @@ class MessageRecord(Record):
             has_attachments=message_doc.get("hasAttachments"),
             has_links=message_doc.get("hasLinks"),
             has_edits=message_doc.get("hasEdits"),
+            writer_kind=message_doc.get("writerKind"),
+            app_ids=message_doc.get("appIds"),
+            app_names=message_doc.get("appNames"),
             in_thread=message_doc.get("inThread"),
             is_edited=message_doc.get("isEdited", False),
             author_id=message_doc.get("authorId"),
