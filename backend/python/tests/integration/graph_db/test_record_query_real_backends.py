@@ -564,7 +564,8 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
         "_key": g.rid(name), "externalRecordId": g.rid(name), "recordName": f"{name} title",
         "recordType": {"ticket": "TICKET", "deal": "DEAL", "file": "FILE"}[spec.kind],
         "connectorName": spec.connector.value, "connectorId": g.app(spec.connector),
-        "recordGroupId": g.gid(spec.group) if spec.group else None, "webUrl": f"https://example.test/{name}",
+        "recordGroupId": g.gid(spec.group) if spec.group else None, "externalParentId": None, "externalGroupId": None,
+        "webUrl": f"https://example.test/{name}",
         "createdAt": spec.created, "updatedAt": spec.updated,
         "ticket": dict(spec.ticket) if spec.ticket else None, "deal": dict(spec.deal) if spec.deal else None,
         "project": None, "pullRequest": None, "mail": None,
@@ -822,7 +823,7 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     assert set(by_key) == set(LIVE)
     for row in rows:
         assert set(row) == {"_key", "externalRecordId", "recordName", "recordType", "connectorName", "connectorId", "recordGroupId",
-                            "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "mail", "people", "organizations", "links",
+                            "externalParentId", "externalGroupId", "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "mail", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "version",
                             "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities",
                             "commenterCount", "commenterEdges", "authorsPartial", "assigneeStated", "file", "sizeInBytes", "channel", "message", "attachedFile"}
@@ -3114,6 +3115,27 @@ async def test_a_condition_leaves_out_the_types_that_never_have_the_field_on_eve
         assert await told(cond) == await told({"any_of": [cond, cond]})
     files = {"field": "record_type", "in": ["FILE", "CONFLUENCE_PAGE"]}
     assert await told(labelled, files) == (0, {}, 0, {"labels": 5})
+
+
+@every_start
+async def test_a_zendesk_ticket_with_no_due_date_is_unknown_and_one_with_a_due_date_is_decided_on_every_backend(
+        seeded: Graph) -> None:
+    """Zendesk is not in ``CORE_FIELD_WRITERS["due"]``: t4 and t5 hold no due date and are unknown, never "no due date";
+    t1's stored one decides. Jira is a writer: t3 holds none and has none."""
+    g = seeded
+    tickets = {"field": "record_type", "in": ["TICKET"]}
+
+    async def told(*where: dict[str, Any], **asked: Any) -> tuple[list[str], dict[str, int]]:  # noqa: ANN401
+        r = await _told(g, tickets, *where, **asked)
+        return _names(g, r), r.unknown
+
+    assert await told({"field": "due", "missing": True}) == (["t3"], {"due": 2})
+    assert await told({"field": "due", "missing": False}) == (["t1"], {"due": 2})
+    assert await told({"field": "due", "from": "1970-01-01", "to": "1970-01-01"}) == (["t1"], {"due": 2})
+    grouped = await _told(g, tickets, group_by={"month": "due"})
+    assert [(grp.key, grp.count) for grp in grouped.groups] == [("1970-01", 1)]
+    assert sorted((grp.label, grp.count) for grp in grouped.unassigned) == [
+        ("(no due)", 1), ("unknown (due not stored)", 2)]
 
 
 # ---------------------------------------------------------------- commenters

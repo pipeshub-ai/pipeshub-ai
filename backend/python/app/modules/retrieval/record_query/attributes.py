@@ -20,7 +20,9 @@ A record's value for a key is one of three:
   type; neither a match nor a miss, counted apart, and never ``missing``;
 - absent: the record's connector carries the key and the record holds no value for it (``missing``).
 
-A record of another connector is outside the key: never a match, never ``missing``.
+A record of another connector is outside the key: never a match, never ``missing``, never unknown. So is a record of
+the key's connector outside the scope the key names (``attribute_key_scope``: a Notion row of another data source, a Salesforce
+task for a case field, an issue of another repository).
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ from app.modules.attributes.claims import (
 )
 from app.modules.attributes.definition import (
     ANY_SOURCE,
+    Applies,
     AttributeDefinition,
     AttributeType,
     ClaimMethod,
@@ -53,6 +56,10 @@ from app.modules.attributes.resolver import (
     resolve,
 )
 from app.modules.attributes.values_pass import connector_stale
+from app.modules.retrieval.attribute_key_scope import (
+    applicability_subject,
+    in_key_scope,
+)
 from app.modules.retrieval.record_query.model import (
     FieldCondition,
     check_date_bound,
@@ -81,6 +88,10 @@ EXTRACTED = "attributesExtracted"
 #: Keys the record's own stored claims name with a value (the source's map, or an extraction's): the only evidence that a
 #: readable record holds the key. Unknown is not: a key not yet ``indexed`` is unknown on every record of its connector.
 NAMED = "attributesNamed"
+#: Bound keys that do not apply to the record: another connector's key, a type the key's connector writes no values on,
+#: a scope the key names that the record is outside, or a stored applicability context that rules it out. Left out of
+#: every condition on the key, with or without a negation, and counted as not applicable.
+NOT_APPLICABLE = "attributesNotApplicable"
 #: Date keys whose value is a calendar date (the source wrote a bare ``YYYY-MM-DD``), not a time.
 CALENDAR = "attributesCalendar"
 _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -294,8 +305,20 @@ def visible(definitions: Iterable[AttributeDefinition], readable_connectors: Ite
             if d.askable and (d.connector_id in readable or d.connector_id == ANY_SOURCE)}
 
 
-def _applies(d: AttributeDefinition, row: Mapping[str, Any]) -> bool:
+def _of_connector(d: AttributeDefinition, row: Mapping[str, Any]) -> bool:
     return d.connector_id == ANY_SOURCE or str(row.get("connectorId") or "") == d.connector_id
+
+
+def _in_scope(d: AttributeDefinition, row: Mapping[str, Any]) -> bool:
+    """Whether ``row``, a record of ``d``'s connector, is of a type the connector writes values on and inside the
+    narrower scope the key may name (a Notion key's data source, a Salesforce key's object, a repository;
+    ``attribute_key_scope``)."""
+    return d.connector_id == ANY_SOURCE or in_key_scope(d.connector_name, d.key, row)
+
+
+def _applicability(d: AttributeDefinition, row: Mapping[str, Any]) -> Applies:
+    """What ``d``'s stored contexts say of ``row``, judged from the definition and the row alone."""
+    return d.applies_to(applicability_subject(row)) if d.applicability else Applies.IN
 
 
 def _row_value(value: object) -> object:
@@ -329,15 +352,26 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
     found_extracted = found_extracted or {}
     content_rev = str(row.get("contentRev") or "")
     named: list[str] = []
+    outside: list[str] = []
     for key, d in binding.definitions.items():
-        if not _applies(d, row):
+        if not _of_connector(d, row) or not _in_scope(d, row):
+            outside.append(key)
             continue
         claims = parse_extracted_claims(found_extracted, key)
-        if (stored or {}).get(key) is not None or claims:
+        holds = (stored or {}).get(key) is not None or bool(claims)
+        if holds:
             named.append(key)
         if source is None or not binding.answers(key):
             # A claim map that is not readable says nothing, and neither does one whose key's values are still being
-            # read for the connector: unknown, never absent.
+            # read for the connector (its contexts among them): unknown, never absent.
+            unknown.append(key)
+            continue
+        # A stored value decides; without one, the key's contexts may only narrow where it applies.
+        verdict = Applies.IN if holds else _applicability(d, row)
+        if verdict is Applies.OUT:
+            outside.append(key)
+            continue
+        if verdict is Applies.UNKNOWN:
             unknown.append(key)
             continue
         resolution = resolve(
@@ -355,7 +389,7 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
         else:
             absent.append(key)
     out[VALUES], out[UNKNOWN], out[ABSENT], out[EXTRACTED] = values, unknown, absent, extracted
-    out[CALENDAR], out[NAMED] = calendar, named
+    out[CALENDAR], out[NAMED], out[NOT_APPLICABLE] = calendar, named, outside
     return out
 
 
@@ -378,6 +412,11 @@ def value_of(row: Mapping[str, Any], key: str) -> Any:  # noqa: ANN401 - a keywo
 
 def applies(row: Mapping[str, Any], key: str) -> bool:
     return key in (row.get(VALUES) or {}) or key in (row.get(ABSENT) or ()) or is_unknown(row, key)
+
+
+def not_applicable(row: Mapping[str, Any], key: str) -> bool:
+    """A record the key does not apply to (``NOT_APPLICABLE``): never a value, never missing, never unknown."""
+    return key in (row.get(NOT_APPLICABLE) or ())
 
 
 @dataclass
@@ -437,8 +476,8 @@ def relative_bounds(query: RecordQuery) -> bool:
 
 __all__ = [
     "CALENDAR", "is_bare_date", "is_calendar",
-    "ABSENT", "EXTRACTED", "MAX_ATTRIBUTE_VALUES", "NAMED", "UNKNOWN", "VALUES", "AttributeBinding", "AttributeQueryError",
+    "ABSENT", "EXTRACTED", "MAX_ATTRIBUTE_VALUES", "NAMED", "NOT_APPLICABLE", "UNKNOWN", "VALUES", "AttributeBinding", "AttributeQueryError",
     "AttributeSummary", "Route", "RouteReason", "UnknownAttribute", "applies", "bind", "is_unknown", "judged_words", "relative_bounds",
-    "needs_coverage", "resolve_row", "route", "summarize", "value_of", "visible",
+    "needs_coverage", "not_applicable", "resolve_row", "route", "summarize", "value_of", "visible",
     "REMOVED_OPTION", "UNKNOWN_OPTION", "options_of", "shown_value", "with_shown_values",
 ]

@@ -1475,10 +1475,20 @@ def render(
     if result.lacking:
         lines.append("Not matched, because the record holds no value for the field: " + ", ".join(
             f"{n} lack {name}" + _of_kinds(query, result, "lacking", name) for name, n in result.lacking.items()))
-    if result.never_carried:
+    never_kept = {name: n for name, n in result.never_carried.items() if name not in bound}
+    if never_kept:
         lines.append("Not matched: " + ", ".join(
-            f"{n} are of a kind whose {name} we do not keep" for name, n in result.never_carried.items())
+            f"{n} are of a kind whose {name} we do not keep" for name, n in never_kept.items())
             + " (whether the source has any is not known here).")
+    uncounted = [key for key in result.not_applicable_uncounted if key in bound]
+    if outside := {key: n for key, n in result.never_carried.items() if key in bound and key not in uncounted}:
+        lines.append("Not matched, because the attribute does not apply to the record (its type, or where it is "
+                     "filed): " + ", ".join(f"{n} records for {named(key)}" for key, n in outside.items()) + ".")
+    if uncounted:
+        # The store read only records holding the key: those it does not apply to were never read, so no count is whole.
+        lines.append("Not counted: records an attribute does not apply to (their type, or where they are filed), for "
+                     + ", ".join(named(key) for key in uncounted)
+                     + "; only records whose stored values name it were read.")
     if result.included_without_value:
         lines.append("Included because a negated condition matches a record with no value: " + ", ".join(
             f"{n} with no {name}" + _of_kinds(query, result, "included", name)

@@ -42,7 +42,7 @@ graph providers, or the `find_records` agent tool.
 | `source_status` | text | ticket | `Ticket.sourceStatus` |
 | `priority` | value (`Priority`) | ticket | `Ticket.priority` |
 | `resolved` | date | ticket, pull request | `Ticket.resolvedAtTimestamp`; a pull request's `closedAtTimestamp`, else its `mergedAtTimestamp`, once it is done or cancelled (none while open; unknown when closed without either date) |
-| `due` | date | ticket | `Ticket.dueDateTimestamp` |
+| `due` | date | ticket | `Ticket.dueDateTimestamp`; a ticket with none is unknown, never "no due date", unless its connector is in `CORE_FIELD_WRITERS["due"]` (`carried_fields.py`; Core fields a connector writes, below) |
 | `amount` | number | deal | `Deal.amount` |
 | `close_date` | date | deal | `Deal.closeDate` |
 | `deal_outcome` | value: WON, LOST, OPEN | deal | derived from `Deal.isClosed`, `Deal.isWon` |
@@ -231,6 +231,31 @@ whose node is not written yet. A `missing` condition on these
 is unknown too, a grouping puts them under `unknown (<field> not stored)`, not
 under `(no <field>)`, and a `min`, `max` or `avg` of `resolved` counts them as not
 known. An open pull request has no resolved date.
+
+**Core fields a connector writes.** `CORE_FIELD_WRITERS` in `carried_fields.py`
+maps a core field to the connectors that store it for every record of the
+field's types, so that a record of theirs holding none has none. A record of
+the field's types that holds no value and whose `connectorName` is not in the
+field's set may have one at its source: it is unknown for a value, a range,
+`missing: true` and `missing: false` alike, and a grouping by the field puts it
+under `unknown (<field> not stored)`, not under `(no <field>)`, so a total over a
+scope that holds such a connector tells those records as not counted. A stored
+value always decides, whatever the connector. A record of a listed connector,
+and every field the table does not name, is judged by the field alone. No
+store prunes on such a field or on a core field's `missing` before the
+evaluator (`Pushdown` has no key for either), so every store returns these
+records. The first entry is `due`: Jira (Cloud and Data Center, team and
+personal, and `JIRA PERSONAL`, the name Jira Cloud personal tickets synced
+before its rename still carry), GitLab (team and personal) and Linear store the source's due date on
+every ticket they write. Zendesk is not in it: its tickets stored before it
+wrote due dates are not known to be written again, so a Zendesk ticket with no
+due date is unknown until a pass that read every stored ticket says otherwise.
+Salesforce is not in it: it stores none on a case. Nor is the custom source:
+a pushed item's fields are what its pusher sent, and one left out says
+nothing. A test keeps every connector whose code passes a due date to a record
+either in the set or in a named not-yet set. A connector joins a set in
+its own change, once every record it stored before is known to hold the field.
+The record query names no connector; it reads the table.
 
 A record with both a ticket and a pull request node reads the ticket's values, and
 the candidate scan prunes on the ticket's labels too: a pull request's labels are
@@ -455,13 +480,16 @@ one for an id that exists nowhere, and the records linking to it cannot tell it
 exists.
 
 **No value is a miss; not written yet is unknown.** A field the sync writes
-(a ticket's due date, priority or status, a deal's amount) that holds no
-value means the record has none: a miss for any value or range, counted in
-`lacking` and named ("N lack due"), and a match for `missing` and under
-`not`. So a ticket with no due date is never a possible match for "past
-due", and a negated condition that admits it says so ("3 with no due"),
-counted in `included_without_value`. A record is unknown for the field only
-while its value cannot be known yet: its type node (ticket, deal, project,
+(a ticket's priority or status, a deal's amount, and a ticket's due date where
+its connector is in `CORE_FIELD_WRITERS["due"]`) that holds no value means
+the record has none: a miss for any value or range, counted in `lacking` and
+named ("N lack due"), and a match for `missing` and under `not`. So a Jira
+ticket with no due date is never a possible match for "past due", and a
+negated condition that admits it says so ("3 with no due"), counted in
+`included_without_value`. A record is unknown for the field only while its
+value cannot be known yet: its connector is not known to store the field
+(Core fields a connector writes, above; a Zendesk ticket with no due date is
+a possible match for "past due"), its type node (ticket, deal, project,
 mail) is not in the row, a derived field's input node is not written
 (`resolution_days` reads the ticket, `deal_outcome` the deal;
 `DERIVED_INPUT_NODE`), a list field was stored before the property existed,
@@ -717,7 +745,8 @@ there are.
   a role its connector is not known to write) `unknown (<name> not known)`, and
   for the commenter role `unknown (commenters not read)`; for a field or a month
   (a field that can be not known and is not: a stored placeholder, a value every record has at its source) `unknown (<name> not stored)`;
-  for a source's attribute or a mail field not answered `unknown (<name> not read)`. A list field and state
+  for a source's attribute or a mail field not answered `unknown (<name> not read)`, and for a source's
+  attribute `(<name> does not apply)` for records outside the key. A list field and state
   category add `(no <name> kept)` for a type that keeps none and say
   `unknown (<name> not stored)` (or `not stored or not read`); state category
   also gives `no state category: status '<status>'` per raw status; a parent
@@ -862,7 +891,7 @@ timeout_seconds, within)` returns `RecordCandidates(keys, capped)`:
 returns the rows of the ids in `admitted`, the access check's proof
 (Permissions, below), read in windows of `WINDOW` ids; a proof for another
 org is refused. Rows carry: `_key`, `externalRecordId`, `recordName`, `recordType`,
-`connectorName`, `connectorId`, `recordGroupId`, `webUrl`, created/updated
+`connectorName`, `connectorId`, `recordGroupId`, `externalParentId`, `externalGroupId`, `webUrl`, created/updated
 timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
@@ -1006,7 +1035,51 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   unknown on that record until it is read again
   (`values_pass.connector_stale`, the one test the record query and the
   projector share). A retyped key prunes nothing in the scan. A record of another connector is outside the key: never
-  missing. A value from extraction answers only for keys that take one, and
+  missing. So is a record of the key's own connector of a type the connector
+  writes no values on (`attribute_key_scope.KEY_RECORD_TYPES`: Jira, Zendesk,
+  Linear and GitHub write them on tickets only, so a Jira attachment or
+  comment holds no Jira key), and one outside the narrower scope
+  the key names (`retrieval/attribute_key_scope.py`): a Notion key
+  (`<connector id>/<data source id>:<property id>`) applies only to a row whose
+  parent at the source (the row's `externalParentId`) is that data source, and
+  a Salesforce key (`Case.Region__c`) only to a record of its object's type,
+  and a GitHub label key (`<connector id>/labels:<repository id>`) only to an
+  issue whose group at the source (the row's `externalGroupId`) is that
+  repository's work items (`KEYS_SCOPED_BY_REPOSITORY`). Jira, Zendesk and
+  Linear keys name no narrower scope: `KEYS_CONNECTOR_WIDE` pins each with the
+  reason, and a guard fails on a value-writing connector in no such table.
+  Such a record is in neither `missing` nor its negation, is not unknown, and
+  is not counted as empty: a condition on the key leaves it out, negated or
+  not, and the answer counts it as a record the attribute does not apply to
+  (`never_carried`, the key's own line), or, when an attribute prune kept the
+  scan from reading such records, says they are not counted (below); grouped by the key it is
+  `(<key> does not apply)`, never `(no <key>)`. Inside that floor a definition
+  may narrow further with stored applicability contexts
+  (`AttributeDefinition.applicability`), judged against the row alone
+  (`attribute_key_scope.applicability_subject`: its connector and record
+  group; no row carries the source's own type of a record, such as a Jira
+  issue type, yet): a stored value decides; a context that rules the record
+  out leaves it out as above; a dimension the row does not carry leaves it
+  unknown; a key not answering is unknown on every record inside the floor,
+  never applying everywhere; at most `MAX_APPLICABILITY_CONTEXTS` contexts a
+  definition, and `describe` names no record group. Contexts never widen what
+  the floor allows, and nothing writes them yet. A custom source's key applies to every record of the
+  source (`KEYS_FOR_EVERY_RECORD`); every connector that writes
+  `source_attributes` is in one of these tables. The scope is read from the
+  key and the row alone: nothing
+  is stored, and no store prunes on it (a `missing: true` pushes nothing, and
+  a value condition's prune drops only records without the key, which are
+  misses or records the key does not apply to, never matches). After such a
+  prune those records are not read, so neither is counted: the answer says
+  records the attribute does not apply to are not counted for any key a
+  condition names (`RecordQueryResult.not_applicable_uncounted`, set whenever
+  `pushdown.pruned_keys` is not empty: a record outside the pruned key is
+  usually outside the others too) instead of giving a short count. `missing: true` and a negation prune
+  nothing, and count them. A record of another connector is left out the same way:
+  a condition on the key that must hold scans the key's connector alone
+  (`engine._attribute_connectors`, `missing` included), and a negated,
+  `any_of` or grouping use, which reads every connector, leaves the other
+  connectors' records out of the key, counted as not applicable. A value from extraction answers only for keys that take one, and
   the total is then labelled `includes_extracted_values`. Claim maps never
   leave the engine: a row carries only the bound keys' values.
 - **Relative dates.** A date bound may be `now` or `today` with an offset:
