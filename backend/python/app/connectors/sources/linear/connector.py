@@ -120,17 +120,17 @@ from app.connectors.sources.linear.api_gateway import (
     LinearTransientError,
     classify,
 )
+from app.connectors.sources.linear.commenters import (
+    comments_the_text_shows,
+    linear_commenters,
+    shown_name,
+)
 from app.connectors.sources.linear.common.apps import LinearApp
 from app.connectors.sources.linear.cycles import (
     cycle_external_id,
     cycle_name,
     cycles_sync_point_key,
     sync_team_cycles,
-)
-from app.connectors.sources.linear.commenters import (
-    comments_the_text_shows,
-    linear_commenters,
-    shown_name,
 )
 from app.connectors.sources.linear.declaration import LINEAR_DECLARATION
 from app.connectors.sources.linear.discussion import kept, stamp_of, with_stamp
