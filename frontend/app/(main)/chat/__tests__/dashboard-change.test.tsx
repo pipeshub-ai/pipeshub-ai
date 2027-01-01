@@ -30,8 +30,8 @@ const own = (over: object = {}) => ({
   id: 'd-1', version: 3, shareRevision: 5, relation: 'owner', withheld: null, definition: NOW, description: { tiles: [saidOf('t1')], requests: [{ tiles: ['t1'], keyed: false }] }, ...over,
 });
 const failure = (statusCode: number, reasonCode?: string, details?: object) => ({ message: 'secret Payments', statusCode, reasonCode, details });
-const readersSee = (shareRevision: number) =>
-  failure(409, 'readers_see_changes', { readers: 2, shareRevision, changes: [{ tile: 't1', parts: ['title'], title: 'Past due' }] });
+const readersSee = (shareRevision: number, sentence: object[] | undefined = saidOf('t1').sentence) =>
+  failure(409, 'readers_see_changes', { readers: 2, shareRevision, changes: [{ tile: 't1', parts: ['title'], title: 'Past due', sentence }] });
 
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 const press = async (name: string) => { fireEvent.click(screen.getByRole('button', { name })); await settle(); };
@@ -234,6 +234,18 @@ describe('a suggestion that changes a dashboard', () => {
     await settle();
     expect(api.save.mock.calls.map(([, { shareRevision, confirmAudience }]) => [shareRevision, confirmAudience])).toEqual([[5, undefined], [6, 6], [7, 7]]);
     expect(screen.getByRole('status').textContent).toBe('These changes are in your dashboard.');
+  });
+
+  it('takes no yes to a tile that does not say what it counts', async () => {
+    api.save.mockRejectedValue(readersSee(6, []));
+    await show();
+    await press('Save changes');
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog.textContent).toContain('This can be saved once every tile says what it counts.');
+    expect(within(dialog).queryByRole('button', { name: 'Save' })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(document.activeElement).toBe(saveButton()));
+    expect(api.save).toHaveBeenCalledTimes(1);
   });
 
   it('gives the keyboard back to Save changes when the question to readers is not answered with yes', async () => {
