@@ -82,6 +82,9 @@ on:
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
       - 'backend/python/app/connectors/sources/google/drive/team/**'
       - 'backend/python/app/connectors/sources/dropbox/**'
+      # test_file_connector_fields_real_backends.py stores Box records and reads back Drive people
+      - 'backend/python/app/connectors/sources/box/**'
+      - 'backend/python/app/connectors/sources/google/common/drive_people.py'
       - 'backend/python/app/schema/**'
       - 'backend/python/app/modules/code_graph/**'
       - 'backend/python/app/modules/indexing/vector_membership_backfill.py'
