@@ -418,6 +418,9 @@ export async function callerEntityCapabilities(
 ): Promise<EntityCapabilities | undefined> {
   const hit = capsCache.get(cacheKey);
   if (hit && Date.now() - hit.at < CAPS_TTL_MS) return hit.caps;
+  // Read again when it is needed: a refusal of another request may have deleted it meanwhile.
+  const lastAnswer = (): EntityCapabilities | undefined =>
+    capsCache.get(cacheKey)?.caps;
   try {
     const response = await new AIServiceCommand<unknown>({
       uri: `${deps.aiBackend}/api/v1/search/entities/capabilities`,
@@ -427,7 +430,7 @@ export async function callerEntityCapabilities(
       maxAttempts: CAPS_ATTEMPTS,
     }).execute();
     if (response.statusCode >= 500 || response.statusCode === 429)
-      return hit?.caps;
+      return lastAnswer();
     if (response.statusCode >= 400) {
       // Refused: an earlier answer no longer holds for this token.
       capsCache.delete(cacheKey);
@@ -439,7 +442,7 @@ export async function callerEntityCapabilities(
     capsCache.set(cacheKey, { caps, at: Date.now() });
     return caps;
   } catch (error: unknown) {
-    return unansweredKind(error) ? hit?.caps : NO_ENTITY_CAPABILITIES;
+    return unansweredKind(error) ? lastAnswer() : NO_ENTITY_CAPABILITIES;
   }
 }
 

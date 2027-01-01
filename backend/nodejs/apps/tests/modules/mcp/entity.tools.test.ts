@@ -484,6 +484,26 @@ describe('MCP entity tools', () => {
         expect(await callerEntityCapabilities(DEPS, 'k8')).to.deep.equal(everything)
       })
 
+      for (const [what, fail] of [
+        ['a 503', () => Promise.resolve(jsonResponse(503, { detail: 'down' }))],
+        ['no answer', () => Promise.reject(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))],
+      ] as const) {
+        it(`does not serve an answer that another request's refusal deleted while it waited for ${what}`, async () => {
+          const key = `race ${what}`
+          let answerSlow!: () => void
+          fetchStub.onCall(0).resolves(jsonResponse(200, peopleOnly))
+          fetchStub.onCall(1).returns(new Promise<void>((resolve) => { answerSlow = resolve }).then(fail))
+          fetchStub.onCall(2).resolves(jsonResponse(401, { detail: 'expired' }))
+          fetchStub.rejects(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))
+          await callerEntityCapabilities(DEPS, key)
+          now += 61_000
+          const slow = callerEntityCapabilities(DEPS, key)
+          expect(await callerEntityCapabilities(DEPS, key)).to.deep.equal(NO_ENTITY_CAPABILITIES)
+          answerSlow()
+          expect(await slow).to.equal(undefined)
+        })
+      }
+
       it('forgets the last answer once the token is refused', async () => {
         fetchStub.onCall(0).resolves(jsonResponse(200, peopleOnly))
         fetchStub.onCall(1).resolves(jsonResponse(401, { detail: 'expired' }))
