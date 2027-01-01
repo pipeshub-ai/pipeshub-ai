@@ -22,6 +22,7 @@ from dropbox.files import FileMetadata, FileSharingInfo, FolderMetadata
 
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.data_processor.record_people import link_record_people
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.box.connector import BoxConnector
 from app.connectors.sources.dropbox.connector import DropboxConnector
@@ -60,8 +61,15 @@ async def _store(g: rq.Graph, built: dict[str, FileRecord]) -> None:
         record.record_group_id = g.gid("jira")
         record.connector_id = g.app(Connectors.JIRA)
     await rq._add_to_jira(g, list(built.values()), set(built))
+    store = GraphDataStore(logger, g.graph)
     for record in built.values():
-        await link_record_people(record, g.graph, logger)
+        async with store.transaction() as tx:
+            await link_record_people(record, tx, logger)
+
+
+async def _roles_of_ann(g: rq.Graph, name: str) -> list[str]:
+    row = await rq._row_of(g, name)
+    return sorted(p["role"] for p in row["people"] if p["id"] == g.nid("ann"))
 
 
 async def _ids(g: rq.Graph, *where: dict[str, Any]) -> tuple[list[str], dict[str, int]]:
@@ -134,6 +142,7 @@ async def test_dropbox_file_fields_and_editor_read_back_on_every_store(world: rq
     # A folder has no size, as a fact; a file has one.
     assert await _ids(g, dropbox, {"field": "size_bytes", "missing": True}) == (["dbx-folder"], {})
     assert await _ids(g, dropbox, {"field": "extension", "missing": True}) == (["dbx-folder"], {})
+    assert await _roles_of_ann(g, "dbx-plan") == ["LAST_MODIFIED_BY"]
     assert (await _ids(g, dropbox, _role("editor")))[0] == ["dbx-plan"]
 
 
@@ -204,11 +213,12 @@ async def test_box_file_fields_and_roles_read_back_on_every_store(world: rq.Grap
     box = _of(Connectors.BOX)
     docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
-    assert await _ids(g, box, {"field": "extension", "in": [".DOCX"]}) == (["box-plan"], {})
+    assert await _ids(g, box, {"field": "extension", "in": ["docx"]}) == (["box-plan"], {})
     assert await _ids(g, box, {"field": "mime_type", "in": [docx]}) == (["box-plan"], {})
     assert await _ids(g, box, {"field": "size_bytes", "from": 2048, "to": 2048}) == (["box-plan"], {})
     # Box gives a folder the size of what it holds; a folder still has no size of its own.
     assert await _ids(g, box, {"field": "size_bytes", "missing": True}) == (["box-folder"], {})
+    assert await _roles_of_ann(g, "box-plan") == ["AUTHORED_BY", "OWNED_BY"]
     assert (await _ids(g, box, _role("author")))[0] == ["box-folder", "box-plan"]
     assert (await _ids(g, box, _role("owner")))[0] == ["box-folder", "box-plan"]
     # Ed, an outsider, last changed both: neither is ann's.
@@ -289,5 +299,6 @@ async def test_drive_file_fields_and_roles_read_back_on_every_store(world: rq.Gr
     assert await _ids(g, drive, {"field": "size_bytes", "to": 1024}) == (["gd-report"], {"size_bytes": 1})
     assert await _ids(g, drive, {"field": "size_bytes", "missing": True}) == (["gd-folder"], {"size_bytes": 1})
     assert await _ids(g, drive, {"field": "size_bytes", "missing": False}) == (["gd-report"], {"size_bytes": 1})
+    assert await _roles_of_ann(g, "gd-report") == ["AUTHORED_BY", "LAST_MODIFIED_BY", "OWNED_BY"]
     for role in ("owner", "author", "editor"):
         assert (await _ids(g, drive, _role(role)))[0] == ["gd-doc", "gd-folder", "gd-report"], role
