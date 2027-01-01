@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.core.org_context import spawn_in_request
-from app.models.entities import writes_values
+from app.models.entities import stores_values
 from app.modules.attributes.coverage import INDEXED, CoverageStore
 from app.modules.attributes.definition import AttributeType
 from app.modules.record_index.catalog import (
@@ -192,14 +192,14 @@ class Catalog:
 
     async def covered(self, binding: attr.AttributeBinding, *, deadline: float | None = None) -> attr.AttributeBinding:
         """``binding`` with its ``indexed`` keys: a connector key answers only while its coverage says ``indexed`` and
-        its connector writes values (``writes_values``). A connector taken off that list no longer refreshes what it
-        stored, so its keys read as unknown, never as answered, whatever its stored coverage still says. ``deadline``
-        is the question's (``question_deadline``).
+        its connector's values are kept current (``stores_values``). A connector taken off the writers list no longer
+        refreshes what it stored, so its keys read as unknown, never as answered, whatever its stored coverage still
+        says. ``deadline`` is the question's (``question_deadline``).
 
         Raises:
             CoverageUnavailable: a connector's coverage could not be read before the deadline.
         """
-        needing = [d for d in binding.definitions.values() if attr.needs_coverage(d) and writes_values(d.connector_name)]
+        needing = [d for d in binding.definitions.values() if attr.needs_coverage(d) and stores_values(d.connector_name)]
         connectors = sorted({d.connector_id for d in needing})
         states = dict(zip(connectors, await asyncio.gather(*(self._coverage_of(c, deadline) for c in connectors)),
                           strict=True))

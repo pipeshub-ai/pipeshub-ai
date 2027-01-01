@@ -620,6 +620,13 @@ def writes_values(connector: object) -> bool:
             return False
     return connector in SOURCE_ATTRIBUTE_WRITERS
 
+
+def stores_values(connector: object) -> bool:
+    """Whether ``connector``'s records store source attribute values that are kept current: a listed connector
+    (``writes_values``), or a custom source, which writes its own whatever the list holds. The writer and every reader
+    that decides whether a value answers ask this one question, so they never disagree."""
+    return writes_values(connector) or getattr(connector, "value", connector) == Connectors.CUSTOM_SOURCE.value
+
 #: The connectors whose values reach ``sourceAttributes`` through the claim writer once ``attr_rev.ATTR_REV_WRITE`` is on: their
 #: upsert records only the source version, and the claim writer merges the values after it commits. Any other connector's upsert
 #: keeps writing the map itself, so turning the switch on loses none of its values.
@@ -1084,7 +1091,7 @@ class Record(StampedOnce):
         # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
         # A custom source writes them already: its records name a connector the previous release's schema refuses
         # anyway, so the field adds no new way for a rolled-back release to fail on them.
-        if (writes_values(self.connector_name) or self.connector_name == Connectors.CUSTOM_SOURCE) and self.source_attributes is not None:
+        if stores_values(self.connector_name) and self.source_attributes is not None:
             if writes_claims(self.connector_name):
                 # The claim writer owns the map: it merges the values after this upsert commits, so a write here would
                 # replace the keys of every other chunk. The upsert records the version its fields were read at.
