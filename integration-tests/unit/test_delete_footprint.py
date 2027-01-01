@@ -518,6 +518,22 @@ async def test_a_record_still_being_enriched_at_the_deadline_says_so() -> None:
         await fp.wait_for_connector_records(graph, "c1", ["a"], timeout=0, enriched=True)
 
 
+@pytest.mark.parametrize("label", ["StageState", "stageStates"])
+@pytest.mark.asyncio
+async def test_a_connector_is_waited_on_until_no_step_of_its_content_runs(label: str) -> None:
+    graph = AsyncMock()
+    graph.connector_node_handles.return_value = ["Record/r1", f"{label}/v:rev:classify", f"{label}/v:rev:entities"]
+    done = {"status": "COMPLETED"}
+    graph.get_document.side_effect = [done, {"status": "IN_PROGRESS"}, done, {"status": "FAILED"}]
+
+    await fp.wait_for_processing(graph, "c1")
+
+    assert graph.connector_node_handles.await_count == 2
+    graph.get_document.side_effect = [done, {"status": "QUEUED"}]
+    with pytest.raises(AssertionError, match=r"'v:rev:entities': 'QUEUED'"):
+        await fp.wait_for_processing(graph, "c1", timeout=0)
+
+
 @pytest.mark.asyncio
 async def test_without_enriched_an_indexed_record_is_settled_while_enrichment_runs() -> None:
     """A same-collection duplicate keeps the extractionStatus it copied, so most waits must not hang on it."""

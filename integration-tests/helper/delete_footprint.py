@@ -164,6 +164,29 @@ async def wait_for_connector_records(
         await asyncio.sleep(POLL)
 
 
+async def wait_for_processing(graph: "GraphProviderProtocol", connector_id: str, *, timeout: int = 480) -> None:
+    """Block until no processing step of the connector's content is queued or running.
+
+    Entity extraction runs beside classification and sets no status on the record, so its edges can still be on
+    their way when ``wait_for_connector_records(enriched=True)`` returns. Call it after that: the steps are queued together.
+    """
+    deadline = asyncio.get_event_loop().time() + timeout
+    while True:
+        running = {}
+        for handle in await graph.connector_node_handles(connector_id):
+            if handle.startswith(("StageState/", "stageStates/")):
+                key = handle.split("/", 1)[1]
+                status = (await graph.get_document(key, "stageStates") or {}).get("status")
+                if status in ("QUEUED", "IN_PROGRESS", "PAUSED"):
+                    running[key] = status
+        if not running:
+            return
+        assert asyncio.get_event_loop().time() < deadline, (
+            f"Processing of {connector_id} not finished after {timeout}s: {running}"
+        )
+        await asyncio.sleep(POLL)
+
+
 @dataclass(frozen=True)
 class GraphFootprint:
     handles: tuple[str, ...]
