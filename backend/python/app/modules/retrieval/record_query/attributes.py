@@ -22,7 +22,7 @@ A record's value for a key is one of three:
 
 A record of another connector is outside the key: never a match, never ``missing``, never unknown. So is a record of
 the key's connector outside the scope the key names (``attribute_key_scope``: a Notion row of another data source, a Salesforce
-task for a case field, a GitHub issue of another repository).
+task for a case field, an issue of another repository).
 """
 
 from __future__ import annotations
@@ -311,7 +311,7 @@ def _of_connector(d: AttributeDefinition, row: Mapping[str, Any]) -> bool:
 
 def _in_scope(d: AttributeDefinition, row: Mapping[str, Any]) -> bool:
     """Whether ``row``, a record of ``d``'s connector, is of a type the connector writes values on and inside the
-    narrower scope the key may name (a Notion key's data source, a Salesforce key's object, a GitHub key's repository;
+    narrower scope the key may name (a Notion key's data source, a Salesforce key's object, a repository;
     ``attribute_key_scope``)."""
     return d.connector_id == ANY_SOURCE or in_key_scope(d.connector_name, d.key, row)
 
