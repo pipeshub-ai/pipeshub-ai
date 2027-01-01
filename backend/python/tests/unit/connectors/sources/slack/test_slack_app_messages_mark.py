@@ -224,21 +224,18 @@ def _skipping_connector(stored_from: int | None) -> SlackConnector:
 
 async def test_a_skipped_message_stores_its_own_time_and_a_skipped_reply_its_threads_start() -> None:
     c = _skipping_connector(None)
-    c._note_app_skip({"ts": "1700000500.000100", "bot_id": "B1"})
-    await c._store_app_skip_bound()
+    await c._note_app_skip({"ts": "1700000500.000100", "bot_id": "B1"})
     c.data_entities_processor.lower_app_messages_skipped_from.assert_awaited_once_with(c.connector_id, 1_700_000_500_000)
-    c._note_app_skip({"ts": "1700000900.000000", "thread_ts": "1700000100.000000", "bot_id": "B1"})
-    await c._store_app_skip_bound()
+    await c._note_app_skip({"ts": "1700000900.000000", "thread_ts": "1700000100.000000", "bot_id": "B1"})
     assert c.data_entities_processor.lower_app_messages_skipped_from.await_args.args[1] == 1_700_000_100_000
 
 
 async def test_a_later_skip_only_lowers_the_bound() -> None:
     c = _skipping_connector(1_700_000_100_000)
-    c._note_app_skip({"ts": "1700000500.000000", "bot_id": "B1"})
-    await c._store_app_skip_bound()
+    await c._note_app_skip({"ts": "1700000500.000000", "bot_id": "B1"})
     c.data_entities_processor.lower_app_messages_skipped_from.assert_not_awaited()
-    c._note_app_skip({"ts": "1700000000.000000", "bot_id": "B1"})
-    await c._store_app_skip_bound()
+    await c._note_app_skip({"ts": "1700000000.000000", "bot_id": "B1"})
+    await c._note_app_skip({"ts": "1700000050.000000", "bot_id": "B1"})
     c.data_entities_processor.lower_app_messages_skipped_from.assert_awaited_once_with(c.connector_id, 1_700_000_000_000)
 
 
@@ -281,11 +278,15 @@ async def test_a_failed_bound_write_in_thread_growth_stops_the_run_and_leaves_it
     c = _skipping_connector(None)
     c.channel_groups_cache["C1"] = "rg"
     c._members_unread_channel_ids = set()
-    c._note_app_skip({"ts": "1700000300.000000", "bot_id": "B1"})
     c.data_entities_processor.lower_app_messages_skipped_from = AsyncMock(side_effect=RuntimeError("store down"))
+
+    async def scan(_cid: str, _oldest: str | None) -> bool:
+        await c._note_app_skip({"ts": "1700000300.000000", "bot_id": "B1"})
+        return True
+
     with (
         patch.object(SlackConnector, "_refresh_user_caches", new_callable=AsyncMock),
-        patch.object(SlackConnector, "_scan_channel_thread_growth", new_callable=AsyncMock, return_value=True),
+        patch.object(SlackConnector, "_scan_channel_thread_growth", new=scan),
         pytest.raises(AppSkipBoundNotStoredError),
     ):
         await c._sync_thread_growth()
@@ -305,11 +306,9 @@ async def test_channels_storing_the_bound_side_by_side_never_leave_a_higher_one_
         stored.append(value)
 
     c.data_entities_processor.lower_app_messages_skipped_from = AsyncMock(side_effect=write)
-    c._note_app_skip({"ts": "2.0", "bot_id": "B1"})          # 2000: the first worker's value
-    first = asyncio.create_task(c._store_app_skip_bound())
+    first = asyncio.create_task(c._note_app_skip({"ts": "2.0", "bot_id": "B1"}))    # 2000: its write is slow
     await asyncio.sleep(0)
-    c._note_app_skip({"ts": "1.0", "bot_id": "B1"})          # 1000 while the first write waits
-    second = asyncio.create_task(c._store_app_skip_bound())
+    second = asyncio.create_task(c._note_app_skip({"ts": "1.0", "bot_id": "B1"}))   # 1000 while the first waits
     await asyncio.sleep(0)
     gate.set()
     await asyncio.gather(first, second)
@@ -350,3 +349,40 @@ async def test_a_bot_message_parent_the_growth_scan_leaves_out_lowers_the_bound(
         await c._scan_channel_thread_growth("C1", "1700000000.000000")
     handled.assert_not_awaited()
     assert c._app_skip_from == 1_700_000_200_000
+
+
+async def test_a_growth_scan_whose_next_page_fails_has_stored_the_bound_of_the_page_before() -> None:
+    """The scan returns early on a failed page; the bound its first page lowered is already stored, so a recovery that
+    does not read back to it keeps the mark."""
+    c = _skipping_connector(None)
+    pages = iter([
+        MagicMock(success=True, data={"messages": [{"ts": "1700000200.000000", "bot_id": "B1", "text": "deploy"}],
+                                      "response_metadata": {"next_cursor": "p2"}}),
+        MagicMock(success=False, error="internal_error", data={}),
+    ])
+    ds = MagicMock()
+    ds.conversations_history = AsyncMock(side_effect=lambda **_kw: next(pages))
+    with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
+        assert await c._scan_channel_thread_growth("C1", "1700000000.000000") is False
+    c.data_entities_processor.lower_app_messages_skipped_from.assert_awaited_once_with(c.connector_id, 1_700_000_200_000)
+    mark, _ = await _recovery(1_700_000_200_000, 1_700_000_200_000 + DAY_MS)
+    mark.assert_not_awaited()
+
+
+async def test_a_channel_read_that_fails_after_a_skip_has_stored_the_bound() -> None:
+    """A failure later in the page (here the link lookup, before anything is saved) leaves the skip's bound stored."""
+    import contextlib
+    c = _skipping_connector(None)
+    c.channel_groups_cache["C1"] = "rg"
+    ds = MagicMock()
+    ds.conversations_history = AsyncMock(return_value=MagicMock(success=True, data={"messages": [
+        {"ts": "1700000300.000000", "bot_id": "B1", "text": "deployed"},
+        {"ts": "1700009000.000000", "user": "U1", "text": "thanks"}], "response_metadata": {}}))
+    with (
+        patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds),
+        patch.object(SlackConnector, "_enrich_link_records_linked_id", new_callable=AsyncMock,
+                     side_effect=RuntimeError("lookup failed")),
+        contextlib.suppress(Exception),
+    ):
+        await c.sync_channel_messages("C1")
+    c.data_entities_processor.lower_app_messages_skipped_from.assert_awaited_once_with(c.connector_id, 1_700_000_300_000)

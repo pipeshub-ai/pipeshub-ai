@@ -117,7 +117,10 @@ from app.connectors.sources.slack.common.bursts import (
     unsaved_ts,
 )
 from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
-from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
+from app.connectors.sources.slack.common.full_sync_keep import (
+    AppSkipBoundNotStoredError,
+    SlackFullSyncKeepMixin,
+)
 from app.connectors.sources.slack.common.message_flags import message_flags
 from app.connectors.sources.slack.common.people import file_uploader, message_authors
 from app.connectors.sources.slack.common.rate_limits import Tier
@@ -378,11 +381,6 @@ class RateLimiter:
 
 
 # ── Connector declaration ──────────────────────────────────────────────────────
-
-class AppSkipBoundNotStoredError(RuntimeError):
-    """The lowered ``appMessagesSkippedFrom`` was not written: the run stops before it saves or moves a sync point past
-    the messages it left out."""
-
 
 @ConnectorBuilder("Slack Workspace")\
     .in_group("Slack")\
@@ -1741,7 +1739,6 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     rec.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
             await self._enrich_link_records_linked_id(records)
-            await self._store_app_skip_bound()
             await self._save_and_delete_regrouped(
                 records, live_messages(msgs), lambda ts: channel_record_ids(channel_id, ts), channel_id,
                 unsaved=unsaved,
@@ -2521,7 +2518,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             app_posted(m) for m in burst.messages
         ):
             for m in burst.messages:
-                self._note_app_skip(m)
+                await self._note_app_skip(m)
             self.logger.debug(
                 f"[BotFilter] Skipping all-bot burst in channel={ctx.channel_id} "
                 f"({len(burst.messages)} msgs, first_ts={first_ts})"
@@ -2657,7 +2654,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # indexed because those flow through the normal thread path
                 # downstream.
                 if not bot_messages_enabled and app_posted(msg):
-                    self._note_app_skip(msg)
+                    await self._note_app_skip(msg)
                     self.logger.debug(
                         f"[BotFilter] Skipping bot-parent thread ts={ts} in "
                         f"channel={ctx.channel_id}"
@@ -2697,7 +2694,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             app_posted(msg)
             and not self.indexing_filters.is_enabled(IndexingFilterKey.BOT_MESSAGES)
         ):
-            self._note_app_skip(msg)
+            await self._note_app_skip(msg)
             self.logger.debug(
                 f"[BotFilter] Skipping single bot message ts={ts} in "
                 f"channel={ctx.channel_id}"
@@ -3295,13 +3292,13 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
     # Threads whose replies Slack refused, read again on later syncs
     # =========================================================================
 
-    def _pending_parent_skipped(self, channel_id: str, ts: str, parent: dict[str, Any]) -> bool:
+    async def _pending_parent_skipped(self, channel_id: str, ts: str, parent: dict[str, Any]) -> bool:
         """A bot parent is not retried while bot messages are not indexed."""
         if self.indexing_filters.is_enabled(
             IndexingFilterKey.BOT_MESSAGES
         ) or not app_posted(parent):
             return False
-        self._note_app_skip(parent)
+        await self._note_app_skip(parent)
         self.logger.debug(
             f"Thread ts={ts} in {channel_id} has a bot parent and bot messages "
             f"are not indexed; no longer retried"
@@ -3375,7 +3372,6 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                             f"channel history was only partly scanned"
                         )
                         continue
-                    await self._store_app_skip_bound()
                     await self.audit_log_sync_point.update_sync_point(
                         chan_key, {"last_check_time": now_ms}
                     )
@@ -3497,7 +3493,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 if subtype in SKIP_SUBTYPES:
                     if subtype == "bot_message":
                         # Left out like any app post while bot messages are not indexed: it lowers the bound.
-                        self._note_app_skip(md)
+                        await self._note_app_skip(md)
                     continue
                 # Pure bot messages (bot_id without user) are dropped only
                 # when bot indexing is off; otherwise they participate in
@@ -3507,7 +3503,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     and not md.get("user")
                     and not bot_messages_enabled
                 ):
-                    self._note_app_skip(md)
+                    await self._note_app_skip(md)
                     continue
                 if md.get("thread_ts") and md.get("thread_ts") != ts:
                     continue
@@ -3516,7 +3512,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     # Bot-parent threads: skip when filter is off
                     # (no parent record, no thread RG, no replies).
                     if not bot_messages_enabled and app_posted(md):
-                        self._note_app_skip(md)
+                        await self._note_app_skip(md)
                         continue
                     try:
                         parent = md
@@ -3631,7 +3627,6 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 records.extend(recs)
             self._apply_indexing_filters(records, IndexingFilterKey.MESSAGES)
             await self._enrich_link_records_linked_id(records)
-            await self._store_app_skip_bound()
             await self._save_and_delete_regrouped(
                 records, changed_msgs, lambda ts: channel_record_ids(channel_id, ts), channel_id,
                 unsaved=unsaved,
@@ -4722,31 +4717,29 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             url for msg in msgs for url in self._extract_urls(msg.get("text", ""))
         ])
 
-    def _note_app_skip(self, msg: dict[str, Any]) -> None:
-        """An app-only message left with no record: the run's bound falls to its conversation's start, since a thread
-        is read only by a run that reads from at or before its first message."""
+    async def _note_app_skip(self, msg: dict[str, Any]) -> None:
+        """An app-only message left with no record: the bound falls to its conversation's start, since a thread is read
+        only by a run that reads from at or before its first message. A lower bound is written before this returns, so
+        no exit of the caller, a failed page included, loses it; a failed write raises ``AppSkipBoundNotStoredError``
+        and stops the run. Written only when it falls, under one lock across the channels synced side by side, so a
+        higher value never lands after a lower one."""
         start = msg.get("thread_ts") or msg.get("ts")
         try:
             start_ms = int(float(start) * 1000)
         except (TypeError, ValueError):
             return
-        if start_ms > 0 and (self._app_skip_from is None or start_ms < self._app_skip_from):
-            self._app_skip_from = start_ms
-
-    async def _store_app_skip_bound(self) -> None:
-        """Store the run's bound where it fell below the stored one; called before the records read with the skipped
-        messages are saved and before any sync point moves. A failed write raises and fails the run. Channels sync
-        side by side: the compare, the write and the stored copy are one step under the lock, so a worker holding a
-        higher value cannot write after one holding a lower."""
+        if start_ms <= 0:
+            return
         async with self._app_skip_lock():
-            lowered = self._app_skip_from
-            if lowered is None or (self._app_skip_from_stored is not None and lowered >= self._app_skip_from_stored):
+            if self._app_skip_from is None or start_ms < self._app_skip_from:
+                self._app_skip_from = start_ms
+            if self._app_skip_from_stored is not None and start_ms >= self._app_skip_from_stored:
                 return
             try:
-                await self.data_entities_processor.lower_app_messages_skipped_from(self.connector_id, lowered)
+                await self.data_entities_processor.lower_app_messages_skipped_from(self.connector_id, start_ms)
             except Exception as exc:
                 raise AppSkipBoundNotStoredError("app message skip bound not stored") from exc
-            self._app_skip_from_stored = lowered
+            self._app_skip_from_stored = start_ms
 
     def _app_skip_lock(self) -> asyncio.Lock:
         lock = self.__dict__.get("_app_skip_write_lock")
@@ -4786,9 +4779,6 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     f"to {since} or earlier and run a full sync."
                 ),
             )
-
-    async def _before_sync_point_moves(self) -> None:
-        await self._store_app_skip_bound()
 
     def _read_every_message(self) -> bool:
         """Whether this run read every conversation from its start, so app-only records an earlier run left out are
