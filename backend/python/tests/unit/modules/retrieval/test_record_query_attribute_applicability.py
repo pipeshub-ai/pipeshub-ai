@@ -105,6 +105,18 @@ def test_a_dimension_the_row_does_not_carry_is_unknown_never_out() -> None:
     assert _ask([{"field": KEY, "missing": True}], WORLD, other_group) == (set(), {KEY: 1}, {KEY: 1})
 
 
+def test_a_jira_issue_type_context_reads_unknown_while_the_row_carries_no_issue_type_id() -> None:
+    """A Jira field context names issue types by id. No store's row carries a ticket's issue-type id yet, so a ticket
+    without a value is neither out nor missing under such a context: unknown, for every condition on the key."""
+    bug_only = _def(ApplicabilityContext(connector=APP, record_type="10004"))
+    tickets = [r for r in _resolved(WORLD, bug_only) if r["_key"].endswith("-empty")]
+    assert [r["_key"] for r in tickets] == ["a-empty", "b-empty"]
+    assert all(attr.is_unknown(r, KEY) and not attr.not_applicable(r, KEY) for r in tickets)
+    for where in ([{"field": KEY, "missing": True}], [{"field": KEY, "missing": False}],
+                  [{"not": {"field": KEY, "in": ["Web"]}}]):
+        assert _ask(where, WORLD, bug_only)[1:] == ({KEY: 2}, {}), where
+
+
 def test_the_contexts_only_narrow_inside_the_floor() -> None:
     """A context naming the connector, or every group, brings in no record the floor leaves out: not another
     connector's, not a type the connector writes no values on."""
