@@ -2224,7 +2224,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         short, a data source that could not be confirmed, a malformed answer or a failed save leaves the catalog as
         stored and the run without values, never failed."""
         self._property_read = _PropertyRead()
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(self.connector_name):
             return
         try:
             data_sources = await self._all_data_sources()
@@ -2384,7 +2384,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         connector-wide definitions read here could save an older schema over a newer one a sync saved meanwhile. A
         store failure, an unreadable scope or a scope no sync saved yet leaves the definitions unread, so rows store
         only their version and their values read as unknown. Returned, not kept: a sync on this instance keeps its own."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(self.connector_name):
             return _PropertyRead()
         gen_only = await self._type_gen_only()
         if not gen_only.gen_read:
@@ -2409,7 +2409,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         as unknown, never as cleared; otherwise it leaves what is stored. A page that is not a row holds no values: a
         row moved out of its data source must not keep the values it had there as current. ``props``: a reindex's
         own; a sync reads with the instance's."""
-        if self._per_user or not entities.SOURCE_ATTRIBUTES_WRITE:
+        if self._per_user or not entities.writes_values(self.connector_name):
             return
         props = props or self._property_read
         record.source_version = _row_read_version(record.source_updated_at, get_epoch_timestamp_in_ms())

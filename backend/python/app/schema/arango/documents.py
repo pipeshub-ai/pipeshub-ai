@@ -456,7 +456,7 @@ app_schema = {
             "commentersBackfilled": {"type": ["integer", "null"], "minimum": 1},
             # True once a sync ran with app messages left out (Slack's bot-message filter off): records posted only by
             # apps are then missing, so an answer on who posted is not exact. A later sync with the filter on clears it
-            # only when it reads every message from appMessagesSkippedFrom or earlier.
+            # only when it reads every message from before appMessagesSkippedFrom.
             "appMessagesSkipped": {"type": ["boolean", "null"]},
             # Epoch ms: the earliest conversation start (the thread's first message, else the message itself) of an
             # app-only message a sync left with no record. Cleared together with appMessagesSkipped.

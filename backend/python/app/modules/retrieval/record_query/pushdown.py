@@ -426,6 +426,10 @@ def _push(
     elif isinstance(cond, FieldCondition) and field(cond.field).store is Store.MAIL:
         # Decided in the evaluator (``subject``): a store cannot read it as the evaluator does.
         return
+    elif isinstance(cond, FieldCondition) and field(cond.field).store is Store.MESSAGE and field(cond.field).multi:
+        # Decided in the evaluator (``posting_app``): a group value matches a key, any other value a name, and the
+        # ticket-list pushdown below reads neither (every store refuses a property outside its ticket lists).
+        return
     elif isinstance(cond, FieldCondition) and field(cond.field).multi and cond.in_:
         out.setdefault("lists", []).append(PushedList(
             property=str(field(cond.field).property), values=_keywords(cond.in_),

@@ -86,6 +86,7 @@ from app.modules.retrieval.record_query.evaluate import (
     STATE_CATEGORY,
     aggregate_value,
     bounded_groups,
+    described_values,
     edge_may_be_untold,
     evaluate,
     field_value,
@@ -346,6 +347,7 @@ async def run_record_query(
     chat_authors_note = await _chat_authors_not_all_read(
         graph_provider, context, query, connector_ids,
         wait_seconds=min(ROLE_CHECK_WAIT_SECONDS, (deadline - clock.monotonic()) / 4), deadline=deadline, query_id=qid)
+    app_messages_note = _app_messages_not_indexed(context, query, connector_ids)
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
     decided: dict[str, Row | None] = {}
@@ -467,7 +469,8 @@ async def run_record_query(
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume, identities=identities.values,
                      not_exact=[*_qualifiers(query, walk), *([policy.ROLES_STILL_CHECKED] if unchecked else []), *commenters_note,
                                 *([policy.PEOPLE_COUNTED_APART] if identities.cut else []),
-                                *_partly_written_roles(context, query, connector_ids), *chat_authors_note],
+                                *_partly_written_roles(context, query, connector_ids), *chat_authors_note,
+                                *app_messages_note],
                      stopped=stopped is not None, rows_in_order=rows_in_order)
     try:
         async with asyncio.timeout(max(0.0, naming_deadline - clock.monotonic())):
@@ -978,6 +981,30 @@ def _author_bounds(conditions: list[Condition], *, negated: bool = False) -> set
         elif isinstance(cond, EntityCondition) and cond.entity.type == "person":
             out.add(not negated)
     return out
+
+
+_APP_WRITER_FIELDS = frozenset({"writer_kind", "posting_app"})
+
+
+def _app_messages_not_indexed(context: EntityAccessContext, query: RecordQuery, connector_ids: list[str]) -> list[str]:
+    """The fixed line for a question on who posted, over a connector whose syncs left out the records only apps posted
+    (``appMessagesSkipped``): what a stored record says of its own messages is exact, but those records are missing.
+    A connector the question's own sources or record types leave out does not count, as in
+    ``_chat_authors_not_all_read``."""
+    by = query.group_by
+    asks = ((by is not None and by.field in _APP_WRITER_FIELDS)
+            or any(name in _APP_WRITER_FIELDS for name in query.describe)
+            or any(isinstance(c, FieldCondition) and c.field in _APP_WRITER_FIELDS for c in walk_conditions(query.where)))
+    marked = context.apps_skipping_app_messages & set(connector_ids)
+    if not asks or not marked:
+        return []
+    pushed = pushdown(query)
+    sources, kinds = pushed.get("sources"), pushed.get("record_types")
+    if not _admits(kinds, RecordType.MESSAGE.value):
+        return []
+    if any(_admits(sources, str(context.app_types.get(app))) for app in marked):
+        return [policy.APP_MESSAGES_NOT_INDEXED]
+    return []
 
 
 async def _chat_authors_not_all_read(
@@ -1637,13 +1664,25 @@ def _described(query: RecordQuery, matched: list[Row]) -> dict[str, list[Group]]
             # which the answer explains how to ask for.
             continue
         counts: Counter[str] = Counter()
+        labels: dict[str, tuple[int, str]] = {}
         for row in matched:
+            shown = described_values(name, row)
+            if shown is not None:
+                # A value passed back must select what it described: a posting app by its group value, labelled with
+                # the name on its newest record.
+                counts.update({k for k, _ in shown})
+                stamp = row.get("updatedAt") or 0
+                for k, label in shown:
+                    if k not in labels or stamp >= labels[k][0]:
+                        labels[k] = (stamp, label)
+                continue
             value = field_value(row, name)
             if isinstance(value, list):
                 counts.update(set(value))
             elif value is not None:
                 counts[str(value)] += 1
-        out[name] = [Group(key=k, label=k, count=n) for k, n in counts.most_common(MAX_DESCRIBED_VALUES)]
+        out[name] = [Group(key=k, label=labels[k][1] if k in labels else k, count=n)
+                     for k, n in counts.most_common(MAX_DESCRIBED_VALUES)]
     return out
 
 

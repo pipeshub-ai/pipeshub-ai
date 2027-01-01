@@ -11,7 +11,7 @@ a field Zendesk shows to staff alone would tell end users it exists.
 
 from __future__ import annotations
 
-from app.config.constants.arangodb import EntityRelations
+from app.config.constants.arangodb import Connectors, EntityRelations
 from app.connectors.core.interfaces.connector.declaration import (
     ConnectorDeclaration,
     FieldDeclaration,
@@ -24,7 +24,7 @@ from app.models.entities import RecordType
 
 # Raised with any change to what the connector writes for a part declared below; that part's ``since`` takes it too.
 ZENDESK_DECLARATION_VERSION = 1
-# The declaration while the ticket values are written (``SOURCE_ATTRIBUTES_WRITE``): it adds the due date, which is
+# The declaration while the ticket values are written (``entities.writes_values``): it adds the due date, which is
 # written only then.
 ZENDESK_DUE_DECLARATION_VERSION = 2
 
@@ -60,4 +60,4 @@ ZENDESK_DUE_DECLARATION = _declaration(ZENDESK_DUE_DECLARATION_VERSION, (*_TICKE
 def zendesk_declaration() -> ConnectorDeclaration:
     """What the connector writes now. A declaration names only what is written, so ``due`` is declared only while the
     ticket values, and with them the due date, are written."""
-    return ZENDESK_DUE_DECLARATION if entities.SOURCE_ATTRIBUTES_WRITE else ZENDESK_DECLARATION
+    return ZENDESK_DUE_DECLARATION if entities.writes_values(Connectors.ZENDESK) else ZENDESK_DECLARATION

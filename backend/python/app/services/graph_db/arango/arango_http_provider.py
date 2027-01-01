@@ -28529,7 +28529,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         }},
                         "file": fl == null ? null : {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}},
                         "message": mg == null ? null : {{inThread: mg.inThread, hasAttachments: mg.hasAttachments,
-                                                         hasLinks: mg.hasLinks, hasEdits: mg.hasEdits}},
+                                                         hasLinks: mg.hasLinks, hasEdits: mg.hasEdits,
+                                                         writerKind: mg.writerKind, appIds: mg.appIds,
+                                                         appNames: mg.appNames}},
                         // A ternary, not AND: AQL runs a subquery under AND for every row, and the false branch is lazy from 3.12.1.
                         "attachedFile": (r.recordType IN @attached_file_types) ? LENGTH(FOR af, ae IN 1..1 OUTBOUND r {CollectionNames.NODE_RELATIONS.value}
                             FILTER ae.relationshipType IN @attached_relations AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", af)
@@ -34075,7 +34077,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     name: a.name,
                     type: a.type,
                     permissionModel: a.permissionModel,
-                    accessLimit: a.accessLimit
+                    accessLimit: a.accessLimit,
+                    appMessagesSkipped: a.appMessagesSkipped
                 }}
         )
 

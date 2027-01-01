@@ -12206,7 +12206,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
               // then a limited one for whom its limit admits.
               AND __APP_OF_ORG__ AND __TEAM_APP_IN_ORG__
               AND ((__UNLIMITED__) OR __LIMIT_ADMITS__)
-            RETURN collect(app {{.id, .name, .type, .permissionModel, .accessLimit}}) AS apps
+            RETURN collect(app {{.id, .name, .type, .permissionModel, .accessLimit, .appMessagesSkipped}}) AS apps
         }}
 
         WITH u, principals, apps,
@@ -31980,7 +31980,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   message: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(mg:Message)
                     RETURN {{inThread: mg.inThread, hasAttachments: mg.hasAttachments, hasLinks: mg.hasLinks,
-                            hasEdits: mg.hasEdits}} LIMIT 1
+                            hasEdits: mg.hasEdits, writerKind: mg.writerKind, appIds: mg.appIds,
+                            appNames: mg.appNames}} LIMIT 1
                   }}),
                   attachedFile: CASE WHEN rec.recordType IN $attached_file_types THEN EXISTS {{
                     MATCH (rec)-[af:NODE_RELATION]->(f:Record)

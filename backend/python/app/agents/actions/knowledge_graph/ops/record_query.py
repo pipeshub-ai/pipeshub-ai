@@ -141,6 +141,7 @@ from app.modules.retrieval.record_query.policy import (
     RECORDS_TAKE_IDS,
     ROLE_NOT_CHECKED,
     ROLE_NOT_WRITTEN,
+    SHOWN_WHEN_STOPPED,
     SOURCE_NOT_A_RECORD,
     STOPPED_BEFORE_ANY_MSG,
     TOP_GROUPS_CAPPED,
@@ -1425,11 +1426,17 @@ def _at_least(result: RecordQueryResult) -> bool:
     return result.approximate and not _unbounded(result)
 
 
+def _standing(result: RecordQueryResult) -> str:
+    """The qualifiers a count that stopped early still says (``SHOWN_WHEN_STOPPED``)."""
+    return "".join(f" ({line})" for line in result.not_exact if line in SHOWN_WHEN_STOPPED)
+
+
 def _total_note(result: RecordQueryResult, exact: str) -> str:
+    standing = _standing(result)
     if result.approximate and (unbounded := _unbounded(result)):
-        return f" ({'; '.join(unbounded)}; {_STOPPED_NO_BOUND[result.stopped or 'limit']}; {_NARROWER})"
+        return f" ({'; '.join(unbounded)}; {_STOPPED_NO_BOUND[result.stopped or 'limit']}; {_NARROWER})" + standing
     if result.approximate:
-        return _APPROXIMATE_NOTE[result.stopped or "limit"]
+        return _APPROXIMATE_NOTE[result.stopped or "limit"] + standing
     return f" ({'; '.join(result.not_exact)})" if result.not_exact else f" ({exact})"
 
 
@@ -1491,7 +1498,7 @@ def render(
     total = f"at least {result.total}" if _at_least(result) else str(result.total)
     exact = number_label(NumberClass.INCLUDES_EXTRACTED_VALUES if result.includes_extracted else NumberClass.EXACT)
     if result.stopped_before_any:
-        lines = [STOPPED_BEFORE_ANY_MSG]
+        lines = [STOPPED_BEFORE_ANY_MSG + _standing(result)]
     else:
         lines = [NO_MATCHES_MSG] if not result.total and not result.approximate and not result.not_exact else []
         lines += [f"Total: {total} matching records you can open" + _total_note(result, exact)]
@@ -1607,7 +1614,9 @@ def render(
     lines += [type_fields_guide(record_type) for record_type in query.described_types]
     for name, values in result.described.items():
         lines.append(f"Values of {name} among the matches: " + (
-            ", ".join(f"{g.key} ({g.count})" for g in values) or "none"))
+            # The value first, in the form a condition takes back; a label of its own (a posting app's name) after it.
+            ", ".join(f"{g.key} ({g.count})" if g.label == g.key else f"{g.key} {g.label!r} ({g.count})"
+                      for g in values) or "none"))
     lines += attribute_lines or []
     if query.text is not None:
         lines += _text_lines(query, result, cite_refs, shortener, attributes)
