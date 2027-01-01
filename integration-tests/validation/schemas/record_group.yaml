@@ -8,6 +8,22 @@ fields:
       - OPEN
       - STRICT
       - RESTRICTED
+  # A chat conversation's sharing and kind; absent when the source did not say.
+  channel_sharing:
+    required: false
+    type: string
+    enum:
+      - EXTERNAL
+      - ORG
+      - NONE
+  channel_type:
+    required: false
+    type: string
+    enum:
+      - PUBLIC
+      - PRIVATE
+      - DM
+      - GROUP_DM
   connector_id:
     required: true
     type: string

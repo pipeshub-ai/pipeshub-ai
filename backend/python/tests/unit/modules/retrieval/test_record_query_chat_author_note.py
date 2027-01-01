@@ -3,7 +3,6 @@ to their authors yet: until its backfill stamps it, a total over it is a lower b
 from __future__ import annotations
 
 import asyncio
-import time
 from unittest.mock import AsyncMock, MagicMock
 
 from app.config.constants.arangodb import Connectors
@@ -11,6 +10,7 @@ from app.connectors.core.base.data_processor.chat_authors import CHAT_AUTHORS_VE
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import engine, policy
 from app.modules.retrieval.record_query.model import RecordQuery
+from tests.support.settle import settle
 
 NOTE = [policy.CHAT_AUTHORS_NOT_ALL_READ]
 NO_BOUND = [policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND]
@@ -62,15 +62,19 @@ async def test_a_failed_read_of_the_stamps_reads_as_not_stamped() -> None:
 
 async def test_a_stalled_read_of_the_stamps_gives_up_in_its_share_of_the_deadline() -> None:
     # The read runs before the scan: a stalled store must not hold the question past its deadline.
+    given_up = asyncio.Event()
+
     async def stalled(*_: object) -> dict:
-        await asyncio.sleep(30)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            given_up.set()
         return {}
 
     graph = MagicMock()
     graph.get_chat_author_stamps = stalled
-    started = time.monotonic()
-    assert await _note(AUTHOR, graph, wait_seconds=0.05, s=Connectors.SLACK_WORKSPACE) == NOTE
-    assert time.monotonic() - started < 5
+    assert await settle(_note(AUTHOR, graph, wait_seconds=0.05, s=Connectors.SLACK_WORKSPACE)) == NOTE
+    assert given_up.is_set()
 
 
 async def test_another_role_or_another_connector_reads_nothing() -> None:
