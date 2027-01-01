@@ -1263,6 +1263,7 @@
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/dashboard-proposal-audience.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/dashboard-proposal-cut-runs.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/model-response.ts",
         "backend/python/tests/unit/harness/test_dashboards_tools.py",
         "backend/nodejs/apps/tests/modules/agent-harness/projection/**",
         "backend/nodejs/apps/tests/integrations/slack-bot/tool-display.test.ts",
