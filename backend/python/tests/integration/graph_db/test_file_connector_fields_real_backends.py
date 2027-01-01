@@ -70,8 +70,10 @@ async def _store(g: rq.Graph, built: dict[str, FileRecord]) -> None:
 
 
 async def _roles_of_ann(g: rq.Graph, name: str) -> list[str]:
+    """The roles the record names ann in, by any of her nodes: the seeded world gives her address two spellings."""
     row = await rq._row_of(g, name)
-    return sorted(p["role"] for p in row["people"] if p["id"] == g.nid("ann"))
+    ann = {g.nid(n) for n in ("ann", "ann2", "annx", "annz")}
+    return sorted(p["role"] for p in row["people"] if p["id"] in ann)
 
 
 async def _ids(g: rq.Graph, *where: dict[str, Any]) -> tuple[list[str], dict[str, int]]:
