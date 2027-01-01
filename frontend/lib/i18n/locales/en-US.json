@@ -12859,6 +12859,18 @@
       "switchedOff": "Exact record queries are turned off in Labs.",
       "store": "The store that holds the knowledge graph cannot answer record queries."
     },
+    "card": {
+      "untitled": "Suggested dashboard",
+      "show": "Show numbers",
+      "save": "Save dashboard",
+      "saved": "Saved. Only you can see it.",
+      "savedBefore": "You saved this before.",
+      "open": "Open dashboard",
+      "failed": "The dashboard could not be saved. Try again.",
+      "changed": "This suggestion can't be used any more. Ask for it again.",
+      "tooMany": "You have as many dashboards as one person can keep. Delete one to save another.",
+      "gone": "This suggestion was removed because something it named was deleted. Ask for it again."
+    },
     "page": {
       "back": "All dashboards",
       "options": "Options for this dashboard",
@@ -12883,6 +12895,7 @@
       "options": "Options for {{title}}",
       "counts": "What this counts",
       "hideCounts": "Hide what this counts",
+      "notDescribed": "This can be saved once every tile says what it counts.",
       "asTable": "View as table",
       "asChart": "View as chart",
       "asNumber": "View as number",
