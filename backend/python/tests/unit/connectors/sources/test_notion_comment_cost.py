@@ -1,0 +1,197 @@
+"""What Notion's comments cost a sync and a stream, counted on a fake Notion the real connector talks to.
+
+Notion has no way to find which blocks carry comments (no block field, and list-comments takes one block or page id),
+so reading a page's inline comments costs one request per block. These pin where that cost is paid, and that a
+comment left unread never reads as "no comments".
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+import httpx
+import pytest
+
+from app.models.entities import RecordType
+from tests.unit.connectors.sources.test_notion_row_properties import _connector
+
+if TYPE_CHECKING:
+    from app.connectors.sources.notion.connector import NotionConnector
+
+_EDITED = "2026-01-02T03:04:00.000Z"
+_PAGE = "page-1"
+
+
+def _text(value: str) -> list[dict]:
+    return [{"type": "text", "plain_text": value, "text": {"content": value, "link": None}, "href": None,
+             "annotations": {"bold": False, "italic": False, "strikethrough": False, "underline": False,
+                             "code": False, "color": "default"}}]
+
+
+def _block(block_id: str, text: str) -> dict:
+    return {"object": "block", "id": block_id, "type": "paragraph", "has_children": False,
+            "created_time": _EDITED, "last_edited_time": _EDITED, "in_trash": False,
+            "parent": {"type": "page_id", "page_id": _PAGE}, "paragraph": {"rich_text": _text(text), "color": "default"}}
+
+
+def _comment(comment_id: str, parent: str, text: str) -> dict:
+    kind = "page_id" if parent == _PAGE else "block_id"
+    return {"object": "comment", "id": comment_id, "discussion_id": f"d-{comment_id}", "parent": {"type": kind, kind: parent},
+            "created_time": _EDITED, "last_edited_time": _EDITED, "created_by": {"object": "user", "id": "u1"},
+            "rich_text": _text(text), "attachments": []}
+
+
+class _Notion:
+    """One page of ``blocks`` paragraphs; ``comments`` maps a page or block id to the comments on it."""
+
+    def __init__(self, blocks: int = 10, comments: dict[str, list[str]] | None = None) -> None:
+        self.blocks = [_block(f"b{i}", f"paragraph {i}") for i in range(blocks)]
+        self.comments = {parent: [_comment(f"c-{parent}-{n}", parent, t) for n, t in enumerate(texts)]
+                         for parent, texts in (comments or {}).items()}
+        self.requests: Counter = Counter()
+        self.page = _page()
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        parts = request.url.path.removeprefix("/v1/").split("/")
+        listing = {"object": "list", "has_more": False, "next_cursor": None}
+        if parts[0] == "blocks" and parts[-1] == "children":
+            self.requests["children"] += 1
+            return httpx.Response(200, json={**listing, "results": self.blocks if parts[1] == _PAGE else []})
+        if parts[0] == "comments":
+            self.requests["comments"] += 1
+            return httpx.Response(200, json={**listing, "results": self.comments.get(request.url.params["block_id"], [])})
+        if parts[0] == "pages" and len(parts) == 2:
+            self.requests["page"] += 1
+            return httpx.Response(200, json=self.page)
+        self.requests[parts[0]] += 1
+        return httpx.Response(200, json={**listing, "results": []})
+
+
+def _page() -> dict:
+    return {"object": "page", "id": _PAGE, "last_edited_time": _EDITED, "created_time": _EDITED,
+            "url": f"https://notion.so/{_PAGE}", "parent": {"type": "workspace", "workspace": True}, "properties": {}}
+
+
+def _stored(revision: str | None) -> SimpleNamespace:
+    return SimpleNamespace(
+        id="r-1", external_record_id=_PAGE, record_type=RecordType.WEBPAGE, record_name="Plan",
+        external_revision_id=revision, weburl=f"https://notion.so/{_PAGE}", is_placeholder=False,
+        parent_external_record_id=None, parent_record_type=None, indexing_status=None, record_group_id=None,
+    )
+
+
+def _workspace(notion: _Notion) -> NotionConnector:
+    connector = _connector(notion, per_user=False)  # type: ignore[arg-type]
+
+    async def nothing(*_a: object, **_k: object) -> None:
+        return None
+
+    connector._resolve_child_reference_blocks = nothing
+    return connector
+
+
+async def _sync(connector: NotionConnector) -> str:
+    rows = await connector._records_for_search_object(_page(), "page")
+    return rows[0][0].external_revision_id
+
+
+async def _stream(connector: NotionConnector, revision: str | None) -> str:
+    """The streamed page as text: its blocks and block groups, comments included."""
+    response = await connector._stream_record_once(_stored(revision))
+    body = b"".join([chunk async for chunk in response.body_iterator])
+    return json.dumps(json.loads(body))
+
+
+# ---- the stream ------------------------------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_page_read_with_no_comments_streams_without_one_comments_call() -> None:
+    notion = _Notion(blocks=10)
+    connector = _workspace(notion)
+    revision = await _sync(connector)
+    assert notion.requests["comments"] == 11  # the sync's full read: the page and each of its 10 blocks
+    connector._sync_comments.clear()  # indexed after the next sync began, or after a restart
+    notion.requests.clear()
+    await _stream(connector, revision)
+    assert notion.requests["comments"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_commented_page_the_cache_lost_streams_its_comments_again() -> None:
+    notion = _Notion(blocks=10, comments={"b3": ["fix the date"]})
+    connector = _workspace(notion)
+    revision = await _sync(connector)
+    connector._sync_comments.clear()  # indexed after a restart
+    notion.requests.clear()
+    assert "fix the date" in await _stream(connector, revision)
+    assert notion.requests["comments"] == 11
+
+
+@pytest.mark.asyncio
+async def test_a_commented_page_streams_from_the_syncs_cache() -> None:
+    notion = _Notion(blocks=10, comments={"b3": ["fix the date"]})
+    connector = _workspace(notion)
+    revision = await _sync(connector)
+    assert set(connector._sync_comments) == {_PAGE}
+    notion.requests.clear()
+    assert "fix the date" in await _stream(connector, revision)
+    assert notion.requests["comments"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_page_with_no_comments_takes_no_cache_slot() -> None:
+    connector = _workspace(_Notion(blocks=10))
+    await _sync(connector)
+    assert connector._sync_comments == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revision", [f"{_EDITED}|unread", None])
+async def test_a_page_not_read_in_full_streams_its_comments_live(revision: str | None) -> None:
+    notion = _Notion(blocks=4, comments={"b1": ["see the appendix"]})
+    connector = _workspace(notion)
+    assert "see the appendix" in await _stream(connector, revision)
+    assert notion.requests["comments"] == 5
+
+
+@pytest.mark.asyncio
+async def test_a_reindexed_page_reads_its_comments_live_once() -> None:
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    revision = await _sync(connector)
+    notion.comments = {"b2": [_comment("c-new", "b2", "added since the sync")]}
+    connector._live_comment_pages.add(_PAGE)  # what reindex_records notes
+    notion.requests.clear()
+    assert "added since the sync" in await _stream(connector, revision)
+    assert notion.requests["comments"] == 5
+    assert connector._live_comment_pages == set()
+
+
+@pytest.mark.asyncio
+async def test_reindex_has_each_page_read_its_comments_live() -> None:
+    connector = _workspace(_Notion())
+    connector._load_access_mode = _returning(True)
+    connector.data_entities_processor.reindex_existing_records = _returning(None)
+    await connector.reindex_records([_stored(_EDITED)])
+    assert connector._live_comment_pages == {_PAGE}
+
+
+@pytest.mark.asyncio
+async def test_a_page_a_reindex_found_changed_is_saved_unread() -> None:
+    """A reindex saves the new edit time without a walk: as a full read, its next sync would skip the
+    walk and its stream the comments, and comments added with the edit would never be read."""
+    notion = _Notion(blocks=4, comments={"b1": ["new with the edit"]})
+    notion.page = {**_page(), "last_edited_time": "2026-02-01T00:00:00.000Z"}
+    connector = _workspace(notion)
+    fresh, _ = await connector._check_and_fetch_updated_record(_stored(_EDITED))
+    assert fresh.external_revision_id.endswith("|unread")
+    assert "new with the edit" in await _stream(connector, fresh.external_revision_id)
+
+
+def _returning(value: object) -> object:
+    async def answer(*_a: object, **_k: object) -> object:
+        return value
+    return answer

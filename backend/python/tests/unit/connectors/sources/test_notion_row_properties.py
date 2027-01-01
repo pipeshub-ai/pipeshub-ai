@@ -354,7 +354,8 @@ class TestRequests:
         connector._sync_comments.clear()
         notion.requests.clear()
         await _stream(connector, revision)
-        assert notion.requests == {"page": 1, "blocks": 1, "comments": 1}  # the page's comments, as before
+        # The sync read the page's comments and found none: its revision says so, and the stream reads none.
+        assert notion.requests == {"page": 1, "blocks": 1}
 
     async def test_an_ordinary_page_costs_nothing_extra(self) -> None:
         notion = _Notion(_page(parent="page_id"))

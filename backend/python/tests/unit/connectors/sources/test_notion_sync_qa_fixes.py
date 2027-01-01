@@ -411,7 +411,7 @@ async def test_stream_reuses_the_comments_the_sync_read_for_that_revision() -> N
                                        revision=revision)
     conn._fetch_comments_for_blocks.assert_not_awaited()
     await conn._attach_stream_comments(BlocksContainer(blocks=[], block_groups=[]), "p1", None, MagicMock(),
-                                       revision="another")
+                                       revision="another|comments:0123456789abcdef")
     conn._fetch_comments_for_blocks.assert_awaited_once()
 
 
