@@ -64,3 +64,29 @@ async def test_a_chat_row_carries_its_flags_and_a_save_that_did_not_decide_them_
     assert not rows[flagged.id].get("attachedFile")
     assert (rows[older.id].get("message") or {}).get("hasAttachments") is None
     assert rows[older.id].get("attachedFile") is True
+
+
+async def test_only_a_chat_row_reads_its_attached_file(store: tuple[Any, str, str, dict]) -> None:  # noqa: F811
+    from app.config.constants.arangodb import (
+        Connectors,
+        OriginTypes,
+        ProgressStatus,
+        RecordRelations,
+    )
+    from app.models.entities import FileRecord, MailRecord, RecordType
+    graph, org, run, made = store
+    mail = MailRecord(id=f"{run}-mail", org_id=org, record_name="Plan", record_type=RecordType.MAIL, external_record_id=f"ext-{run}-mail",
+                      version=1, origin=OriginTypes.CONNECTOR, connector_name=Connectors.GOOGLE_MAIL, connector_id=f"{run}-mail-app",
+                      indexing_status=ProgressStatus.COMPLETED.value)
+    file = FileRecord(id=f"{run}-mail-file", org_id=org, record_name="plan.pdf", record_type=RecordType.FILE, external_record_id=f"ext-{run}-mf",
+                      version=1, origin=OriginTypes.CONNECTOR, connector_name=Connectors.GOOGLE_MAIL, connector_id=f"{run}-mail-app",
+                      is_file=True, indexing_status=ProgressStatus.COMPLETED.value)
+    await graph.batch_upsert_records([mail, file])
+    made[CollectionNames.RECORDS.value] = {mail.id, file.id}
+    made[CollectionNames.MAILS.value] = {mail.id}
+    await graph.create_record_relation(mail.id, file.id, RecordRelations.ATTACHMENT.value)
+
+    rows = {r["_key"]: r for r in await graph.get_record_query_rows(
+        org, admitted=AdmittedIds.for_system_job(org, [mail.id]), pushdown=Pushdown())}
+    # has_file's fallback is a chat record's: a mail's attached file is its has_attachment.
+    assert rows[mail.id].get("attachedFile") is False

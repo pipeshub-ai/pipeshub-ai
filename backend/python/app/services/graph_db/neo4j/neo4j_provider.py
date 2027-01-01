@@ -232,6 +232,7 @@ from app.modules.named_entities.graph_ops import (
 )
 from app.modules.pipeline import parser_identity
 from app.modules.retrieval.record_fields import (
+    CHAT_TYPES,
     MAIL_FIELDS_NOT_ANSWERED,
     MAIL_LIST_CUT_AT,
     recipients_partial_stored,
@@ -31824,6 +31825,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     def _record_query_row(self, facts: PushedFacts, params: dict[str, Any]) -> str:
         """The map read for row ``rec``; the edges in ``facts`` are read whole, so the cap never hides one a condition or a group decides on."""
         params["attached_relations"] = attachment_param()
+        params["attached_file_types"] = sorted(CHAT_TYPES)
         people_decide = []
         if facts.get("people"):
             params["fact_people"] = list(facts["people"])
@@ -31909,7 +31911,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                     RETURN {{inThread: mg.inThread, hasAttachments: mg.hasAttachments, hasLinks: mg.hasLinks,
                             hasEdits: mg.hasEdits}} LIMIT 1
                   }}),
-                  attachedFile: EXISTS {{
+                  attachedFile: rec.recordType IN $attached_file_types AND EXISTS {{
                     MATCH (rec)-[af:NODE_RELATION]->(f:Record)
                     WHERE af.relationshipType IN $attached_relations AND f.orgId = $org_id
                       AND coalesce(f.isDeleted, false) = false
