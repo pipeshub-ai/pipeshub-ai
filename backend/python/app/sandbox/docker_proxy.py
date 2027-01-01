@@ -59,6 +59,9 @@ but ``/_ping`` and ``/version`` carries the caller's credential
 (``Authorization: Bearer``, ``caller_token``): reaching ``sandbox-control`` is
 not enough to create a container.
 
+``DOCKER_PROXY_FIGURES`` (off unless set) opens a second, read-only listener for a monitoring collector: memory and
+restarts of this stack's containers, see ``app.sandbox.docker_proxy_figures``.
+
 It also removes its own sandbox containers that outlive any run (a worker
 that crashed mid-run leaves its container behind), see ``Reaper``.
 
@@ -1428,6 +1431,8 @@ class DockerSocketProxy:
         self.limits = limits or ProxyLimits()
         # Open connections per client address.
         self._connections: dict[str, int] = {}
+        # Addresses of this container where only the container figures are served (``docker_proxy_figures``).
+        self.closed_to: set[str] = set()
         self._sidecar = SidecarStats(sidecar_stats_file)
         self._containers_lock = asyncio.Lock()
         self._containers_cache: tuple[float, dict[str, Any] | None, str | None] | None = None
@@ -1647,6 +1652,10 @@ class DockerSocketProxy:
         if task is not None:
             self._inflight.add(task)
             task.add_done_callback(self._inflight.discard)
+        here = client_w.get_extra_info("sockname")
+        if isinstance(here, tuple) and here and here[0] in self.closed_to:
+            client_w.close()
+            return
         peer = client_w.get_extra_info("peername")
         client = str(peer[0]) if isinstance(peer, tuple) and peer else str(peer or "")
         open_now = self._connections.get(client, 0)
@@ -2316,6 +2325,12 @@ def _containers_query(label: str) -> str:
     return f"/containers/json?all=1&filters={quote(filters, safe='')}"
 
 
+def figures_asked(env: Mapping[str, str]) -> bool:
+    """Whether to serve the container figures, and the address they may be served on is named."""
+    asked = (env.get("DOCKER_PROXY_FIGURES") or "").strip().lower() not in ("", "false", "0", "no", "off")
+    return asked and bool((env.get("DOCKER_PROXY_FIGURES_HOST") or "").strip())
+
+
 async def serve(
     host: str,
     port: int,
@@ -2355,12 +2370,23 @@ async def serve(
     reaper_task = asyncio.create_task(
         Reaper(proxy, reaper or ReaperSettings.from_env()).run(stop), name="docker-proxy-reaper",
     )
+    tasks = [reaper_task]
+    if figures_asked(os.environ):
+        from app.sandbox.docker_proxy_figures import (
+            PORT,
+            ContainerFigures,
+            serve_figures,
+        )
+
+        figures = ContainerFigures(Daemon(upstream).json, os.environ.get("DOCKER_PROXY_FIGURES_PROJECT") or "")
+        tasks.append(asyncio.create_task(serve_figures(figures, os.environ["DOCKER_PROXY_FIGURES_HOST"], PORT, proxy.closed_to), name="docker-proxy-figures"))
     try:
         async with server:
             await stop.wait()
     finally:
-        reaper_task.cancel()
-        await asyncio.gather(reaper_task, return_exceptions=True)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 PROXY_UID = 1000

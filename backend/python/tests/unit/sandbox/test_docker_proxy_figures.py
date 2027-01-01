@@ -1,0 +1,140 @@
+"""The container figures: memory and restarts alone, of one project, on an address where the proxy itself does not answer."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from app.sandbox import docker_proxy_figures as figures_module
+from app.sandbox.docker_proxy import DockerApiPolicy, DockerSocketProxy, figures_asked
+from app.sandbox.docker_proxy_figures import (
+    ContainerFigures,
+    memory_in_use,
+    serve_figures,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+LABELS = {"com.docker.compose.project": "shop", "com.docker.compose.service": "redis", "secret.label": "label-secret"}
+
+
+class FakeDocker:
+    """Answers as the daemon does, secrets included."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+        self.gone: set[str] = set()
+        self.down = False
+
+    async def ask(self, path: str) -> tuple[int, Any]:
+        self.asked.append(path)
+        if self.down:
+            raise ConnectionRefusedError("unix:///var/run/docker.sock")
+        if path.startswith("/containers/json"):
+            return 200, [{"Id": "a1", "Labels": LABELS}, {"Id": "b2", "Labels": LABELS}]
+        ident = path.split("/")[2]
+        if ident in self.gone:
+            return 404, {"message": "no such container"}
+        if path.endswith("/json"):
+            return 200, {"Name": f"/shop-redis-{ident}", "RestartCount": 3, "Config": {"Env": ["REDIS_PASSWORD=env-secret"]}}
+        return 200, {"memory_stats": {"usage": 900, "limit": 1000, "stats": {"inactive_file": 100}}}
+
+
+async def test_it_serves_memory_limit_and_restarts_by_service_and_container_and_no_secret() -> None:
+    docker = FakeDocker()
+    text = await ContainerFigures(docker.ask, "shop").text()
+    assert 'container_memory_usage_total_bytes{compose_service="redis",container_name="shop-redis-a1"} 800' in text
+    assert 'container_memory_usage_limit_bytes{compose_service="redis",container_name="shop-redis-b2"} 1000' in text
+    assert 'container_restarts_total{compose_service="redis",container_name="shop-redis-a1"} 3' in text
+    assert "secret" not in text
+    assert "com.docker.compose.project%3Dshop" in docker.asked[0]
+    # No API version: the daemon answers in its own, so none can be refused.
+    assert all(path.startswith("/containers/") for path in docker.asked)
+
+
+async def test_a_container_that_ended_meanwhile_is_left_out_and_the_rest_is_served() -> None:
+    docker = FakeDocker()
+    docker.gone.add("a1")
+    text = await ContainerFigures(docker.ask, "shop").text()
+    assert "shop-redis-a1" not in text and "shop-redis-b2" in text
+
+
+async def test_docker_is_asked_once_however_often_the_listener_is() -> None:
+    docker, now = FakeDocker(), [0.0]
+    figures = ContainerFigures(docker.ask, "shop", lambda: now[0])
+    await asyncio.gather(*(figures.text() for _ in range(5)))
+    asked = len(docker.asked)
+    now[0] = figures_module.KEPT_S
+    await figures.text()
+    assert (asked, len(docker.asked)) == (5, 10)
+
+
+def test_memory_in_use_is_what_docker_stats_shows() -> None:
+    assert memory_in_use({"memory_stats": {"usage": 100, "stats": {"total_inactive_file": 30}}}) == 70
+    assert memory_in_use({"memory_stats": {"usage": 100, "stats": {"inactive_file": 300}}}) == 100
+    assert memory_in_use({"memory_stats": {}}) is None
+
+
+@pytest.mark.parametrize(("asked", "on"), [(None, False), ("", False), ("false", False), ("Off", False), ("0", False), ("true", True), ("unix:///x", True)])
+def test_it_is_off_unless_asked_for(asked: str | None, on: bool) -> None:
+    env = {"DOCKER_PROXY_FIGURES_HOST": "container-figures", **({} if asked is None else {"DOCKER_PROXY_FIGURES": asked})}
+    assert figures_asked(env) is on
+    assert figures_asked({"DOCKER_PROXY_FIGURES": "true"}) is False
+
+
+@contextlib.asynccontextmanager
+async def _listening(docker: FakeDocker, port: int, closed_to: set[str]) -> AsyncIterator[None]:
+    task = asyncio.create_task(serve_figures(ContainerFigures(docker.ask, "shop"), "127.0.0.1", port, closed_to))
+    async with asyncio.timeout(10):
+        while True:
+            try:
+                _reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.close()
+                break
+            except OSError:
+                await asyncio.sleep(0)
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def _ask(port: int, request: str) -> str:
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(request.encode())
+    answer = (await asyncio.wait_for(reader.read(), 10)).decode()
+    writer.close()
+    return answer
+
+
+async def test_only_the_figures_can_be_had_there_and_the_proxy_is_closed_on_that_address(unused_tcp_port_factory: Any) -> None:  # noqa: ANN401
+    docker, port, closed_to = FakeDocker(), unused_tcp_port_factory(), set[str]()
+    async with _listening(docker, port, closed_to):
+        assert "container_restarts_total" in await _ask(port, "GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n")
+        asked = len(docker.asked)
+        for request in ("GET /containers/json", "POST /containers/create", "POST /metrics", "GET /containers/a1/json"):
+            assert (await _ask(port, f"{request} HTTP/1.1\r\nHost: x\r\n\r\n")).startswith("HTTP/1.1 404")
+        assert len(docker.asked) == asked
+        assert closed_to == {"127.0.0.1"}
+    proxy = DockerSocketProxy(None, "/nowhere.sock", anonymous=DockerApiPolicy(frozenset(), frozenset()))
+    proxy.closed_to = closed_to
+    own = unused_tcp_port_factory()
+    async with await asyncio.start_server(proxy.handle, "127.0.0.1", own):
+        answer = ""
+        with contextlib.suppress(ConnectionError):  # closed with the request unread: an end or a reset
+            answer = await _ask(own, "GET /_ping HTTP/1.1\r\nHost: x\r\n\r\n")
+        assert answer == ""
+
+
+async def test_docker_away_is_an_answer_and_not_the_end_of_the_listener(unused_tcp_port_factory: Any) -> None:  # noqa: ANN401
+    docker, port = FakeDocker(), unused_tcp_port_factory()
+    docker.down = True
+    async with _listening(docker, port, set()):
+        assert (await _ask(port, "GET /metrics HTTP/1.1\r\n\r\n")).startswith("HTTP/1.1 503")
+        docker.down = False
+        assert (await _ask(port, "GET /metrics HTTP/1.1\r\n\r\n")).startswith("HTTP/1.1 200")
