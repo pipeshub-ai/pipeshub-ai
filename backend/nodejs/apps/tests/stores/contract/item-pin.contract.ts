@@ -152,6 +152,23 @@ export function describeItemPinContract(fx: () => ItemPinFixture): void {
       expect(new Set((await fx().stored(orgId)).map((row) => row.place)).size, 'each in a place of its own').to.equal(MAX_KEPT_PINS);
     }).timeout(60_000);
 
+    it('at the limit a pin that cannot be kept takes no place from another', async () => {
+      const hidden = files(MAX_KEPT_PINS, 'hidden');
+      for (const item of hidden) await pin(ada, item, seeing(hidden));
+      const before = await repo.list(ada);
+      const error = await repo.pin(ada, file('x'.repeat(129)), seeing(hidden)).catch((e: unknown) => e);
+      expect(error).to.be.instanceOf(Error);
+      expect(await repo.list(ada)).to.deep.equal(before);
+    }).timeout(60_000);
+
+    it('at the limit one item pinned many times at once takes the place of one', async () => {
+      const hidden = files(MAX_KEPT_PINS, 'hidden');
+      for (const item of hidden) await pin(ada, item, seeing(hidden));
+      await Promise.all(Array.from({ length: 6 }, () => pin(ada, file('new'), seeing(hidden))));
+      const ids = (await itemsOf(ada)).map((i) => i.id);
+      expect(ids).to.have.length(MAX_KEPT_PINS).and.include('new');
+    }).timeout(60_000);
+
     it('leaves the id of an erased person nowhere, and what others have as it was', async () => {
       for (const item of [dashboard(), file()]) await pin(ada, item);
       await pin(bob, dashboard());

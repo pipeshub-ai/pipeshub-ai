@@ -1,4 +1,6 @@
 /** PostgreSQL implementation of the item pin repository (`DOC_STORE=postgres`). Row-level security holds every statement to the organisation. */
+import { createHash } from 'node:crypto';
+import { registerLockKey } from '../../db';
 import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { kernelTx } from '../pg';
 import {
@@ -21,6 +23,12 @@ import {
   type PinOwner,
   type PinsSeen,
 } from './types';
+
+/** One lock for each person: whoever pins for them reads what they have only once it is held, and keeps it until the pin is there. */
+const PERSON_LOCK = registerLockKey('item_pins_person', 7406);
+
+const lockOf = ({ orgId, userId }: PinOwner): number =>
+  createHash('md5').update(`${orgId}/${userId}`).digest().readInt32BE(0);
 
 interface Row {
   kind: PinKind;
@@ -54,6 +62,7 @@ export class PgItemPinRepository implements ItemPinRepository, Importable {
     if (!me) throw new Error('the owner of a pin must be a valid user id');
     return inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, owner.orgId);
+      await k.advisoryXactLock(PERSON_LOCK, lockOf(owner));
       for (let left = PIN_TRIES; left > 0; left -= 1) {
         const pins = await pinsOf(k, me);
         const there = pins.find((p) => p.kind === kind && p.item_id === id);
@@ -67,7 +76,7 @@ export class PgItemPinRepository implements ItemPinRepository, Importable {
           await takeOff(k, me, [room.giveUp]);
           continue;
         }
-        // Everybody who takes the next place looks at the same one, and an index lets one of them have it.
+        // The index has the last word on a place, for a row that was not written here.
         const made = await k.query<Row>(
           `/* pipeshub:pins.pin */ INSERT INTO dashboards.item_pins (org_id, id, user_id, kind, item_id, pinned_at, place)
              VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7) ON CONFLICT DO NOTHING RETURNING kind, item_id, pinned_at, place`,
