@@ -5359,7 +5359,11 @@
           "queued": {
             "title": "Queued",
             "row": "Waiting their turn to be indexed"
-          }
+          },
+          "notSupported": "Not supported",
+          "infoLabel": "What {{cell}} includes",
+          "indexed": "Indexed",
+          "indexingFailed": "Indexing failed"
         },
         "actions": {
           "syncNow": "Sync now",
@@ -5369,9 +5373,6 @@
         "list": {
           "showAll": "Show all {{n, number}}",
           "showFewer": "Show fewer"
-        },
-        "notIndexed": {
-          "title": "Not indexed, by setting or by nature"
         },
         "status": {
           "FAILED": "Couldn't be indexed",

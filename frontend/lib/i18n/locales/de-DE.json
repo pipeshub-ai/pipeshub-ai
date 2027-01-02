@@ -5373,7 +5373,11 @@
           "queued": {
             "title": "In der Warteschlange",
             "row": "Warten darauf, indiziert zu werden"
-          }
+          },
+          "notSupported": "Nicht unterstützt",
+          "infoLabel": "Was „{{cell}}“ umfasst",
+          "indexed": "Indiziert",
+          "indexingFailed": "Indizierung fehlgeschlagen"
         },
         "actions": {
           "syncNow": "Jetzt synchronisieren",
@@ -5383,9 +5387,6 @@
         "list": {
           "showAll": "Alle {{n, number}} anzeigen",
           "showFewer": "Weniger anzeigen"
-        },
-        "notIndexed": {
-          "title": "Nicht indiziert – wegen Einstellungen oder der Art des Inhalts"
         },
         "status": {
           "FAILED": "Konnte nicht indiziert werden",

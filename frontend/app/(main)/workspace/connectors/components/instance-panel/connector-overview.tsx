@@ -16,6 +16,7 @@ import {
   deriveEntitiesStatus,
   deriveRecordsStatus,
 } from '@/app/components/indexing-stats/derive-records-status';
+import { CategoryInfo } from './category-info';
 import { OverviewStatsGridShimmer } from './overview-stats-shimmer';
 import { LastRunSummary, lastRunLines } from './last-run-summary';
 import { ConnectorProgressLine } from '../connector-progress-line';
@@ -36,14 +37,15 @@ const K = 'workspace.connectors.progress';
 
 // Failures and missing models need someone; the rest is how the content is.
 const NEEDS_ATTENTION = new Set(['FAILED', 'ENABLE_MULTIMODAL_MODELS']);
-// The four Records cells split every status between them, so they add up to the total and each click
+// The five Records cells split every status between them, so they add up to the total and each click
 // opens exactly the records its number counts.
 const BEING_INDEXED: IndexingStatus[] = ['QUEUED', 'IN_PROGRESS'];
 // Not started and paused records count as not indexed, yet they still get indexed without another sync.
 const UNFINISHED: IndexingStatus[] = ['NOT_STARTED', 'PAUSED', ...BEING_INDEXED];
-const NOT_INDEXED: IndexingStatus[] = [
-  'NOT_STARTED', 'PAUSED', 'EMPTY', 'FILE_TYPE_NOT_SUPPORTED', 'PASSWORD_PROTECTED', 'AUTO_INDEX_OFF', 'SKIPPED', 'ENABLE_MULTIMODAL_MODELS',
-];
+// Not indexed yet, but it can be: by itself, by Manual index, or once a model that reads images is added.
+const NOT_INDEXED: IndexingStatus[] = ['NOT_STARTED', 'PAUSED', 'AUTO_INDEX_OFF', 'ENABLE_MULTIMODAL_MODELS'];
+// Cannot be indexed as the file is; only a new version of it changes that.
+const NOT_SUPPORTED: IndexingStatus[] = ['EMPTY', 'FILE_TYPE_NOT_SUPPORTED', 'PASSWORD_PROTECTED', 'SKIPPED'];
 // Long lists start short: the biggest few, the rest on request.
 const ROWS_SHOWN = 3;
 
@@ -91,6 +93,32 @@ function SubLabel({ children }: { children: React.ReactNode }) {
 }
 
 function Stat({
+  label,
+  value,
+  sub,
+  valueColor,
+  onClick,
+  info,
+}: {
+  label: string;
+  value: string | number;
+  sub?: string;
+  valueColor?: string;
+  onClick?: () => void;
+  /** Shown to the right of the cell, outside its button. */
+  info?: React.ReactNode;
+}) {
+  const cell = <StatCell label={label} value={value} sub={sub} valueColor={valueColor} onClick={onClick} />;
+  if (!info) return cell;
+  return (
+    <Flex align="start" gap="1" style={{ alignSelf: 'start', minWidth: 0 }}>
+      {cell}
+      {info}
+    </Flex>
+  );
+}
+
+function StatCell({
   label,
   value,
   sub,
@@ -255,6 +283,7 @@ export function ConnectorOverview({
   const backlog = countOf(BEING_INDEXED);
   const failed = countOf(['FAILED']);
   const notIndexed = countOf(NOT_INDEXED);
+  const notSupported = countOf(NOT_SUPPORTED);
   // The line sits right above the cells and is read at another moment, from another count: left alone it gives
   // a different backlog than the cells under it. It counts every unfinished record, as the progress answer does,
   // so it never says "up to date" over records still to index. The line and the Being indexed cell each get the
@@ -289,6 +318,11 @@ export function ConnectorOverview({
   if (notStarted > 0 && !notIndexedGroups.some((g) => g.indexingStatus === 'NOT_STARTED')) {
     notIndexedGroups.push({ indexingStatus: 'NOT_STARTED', reason: null, count: notStarted });
   }
+  const notSupportedGroups = byReason.filter((g) => NOT_SUPPORTED.includes(g.indexingStatus as IndexingStatus));
+  const statusLabel = (s: IndexingStatus) => t(`${K}.status.${s}`, { defaultValue: s });
+  const infoFor = (cell: string, categories: string[]) => (
+    <CategoryInfo label={t(`${K}.records.infoLabel`, { cell })} categories={categories} />
+  );
   const stages = [
     { status: 'IN_PROGRESS' as const, count: inProgress, title: t(`${K}.records.inProgress.title`), text: t(`${K}.records.inProgress.row`) },
     { status: 'QUEUED' as const, count: byStatus.QUEUED ?? 0, title: t(`${K}.records.queued.title`), text: t(`${K}.records.queued.row`) },
@@ -333,7 +367,7 @@ export function ConnectorOverview({
   })).sort((a, b) => b.count - a.count);
   const shownProblems = allProblems ? problems : problems.slice(0, ROWS_SHOWN);
   const hasAttention = problems.length > 0;
-  const hasDetails = records?.total !== 0 && (stages.length > 0 || notIndexedGroups.length > 0 || Boolean(classification) || Boolean(!loading && stats?.byRecordType?.length));
+  const hasDetails = records?.total !== 0 && (stages.length > 0 || notIndexedGroups.length > 0 || notSupportedGroups.length > 0 || Boolean(classification) || Boolean(!loading && stats?.byRecordType?.length));
 
   return (
     <Flex direction="column" gap="6">
@@ -485,12 +519,13 @@ export function ConnectorOverview({
         {loading ? (
           <OverviewStatsGridShimmer />
         ) : records ? (
-          <Grid columns={{ initial: '2', sm: '4' }} gap="3">
+          <Grid columns={{ initial: '2', sm: '3' }} gap="3">
             <Stat
               label={t(`${K}.records.searchable`)}
               value={records.completed}
               sub={t(`${K}.records.ofTotal`, { total: records.total })}
               onClick={onViewRecords ? () => onViewRecords(['COMPLETED'], records.completed) : undefined}
+              info={infoFor(t(`${K}.records.searchable`), [t(`${K}.records.indexed`)])}
             />
             <Stat
               label={t(`${K}.records.${onHold ? 'onHold' : 'indexing'}`)}
@@ -499,17 +534,26 @@ export function ConnectorOverview({
                 ? (backlogEta != null ? etaLabel(t, backlogEta) : t(`${K}.eta.unknown`))
                 : undefined}
               onClick={onViewRecords ? () => onViewRecords(BEING_INDEXED, backlog) : undefined}
+              info={infoFor(t(`${K}.records.indexing`), [t(`${K}.records.queued.title`), t(`${K}.records.inProgress.title`)])}
             />
             <Stat
               label={t(`${K}.count.failed`)}
               value={failed}
               valueColor={failed > 0 ? 'var(--red-11)' : undefined}
               onClick={onViewRecords ? () => onViewRecords(['FAILED'], failed) : undefined}
+              info={infoFor(t(`${K}.count.failed`), [t(`${K}.records.indexingFailed`)])}
             />
             <Stat
               label={t(`${K}.records.notIndexed`)}
               value={notIndexed}
               onClick={onViewRecords ? () => onViewRecords(NOT_INDEXED, notIndexed) : undefined}
+              info={infoFor(t(`${K}.records.notIndexed`), NOT_INDEXED.map(statusLabel))}
+            />
+            <Stat
+              label={t(`${K}.records.notSupported`)}
+              value={notSupported}
+              onClick={onViewRecords ? () => onViewRecords(NOT_SUPPORTED, notSupported) : undefined}
+              info={infoFor(t(`${K}.records.notSupported`), NOT_SUPPORTED.map(statusLabel))}
             />
           </Grid>
         ) : null}
@@ -538,21 +582,24 @@ export function ConnectorOverview({
               </Flex>
             ))}
 
-            {notIndexedGroups.length ? (
-              <Flex direction="column" gap="1">
-                <SubLabel>{t(`${K}.notIndexed.title`)}</SubLabel>
+            {([
+              [t(`${K}.records.notIndexed`), notIndexedGroups],
+              [t(`${K}.records.notSupported`), notSupportedGroups],
+            ] as const).map(([title, groups]) => groups.length ? (
+              <Flex key={title} direction="column" gap="1">
+                <SubLabel>{title}</SubLabel>
                 <Flex direction="column">
-                  {notIndexedGroups.map((g) => (
+                  {groups.map((g) => (
                     <ListRow
                       key={`${g.indexingStatus}:${g.reason}`}
-                      text={[t(`${K}.status.${g.indexingStatus}`, { defaultValue: g.indexingStatus }), g.reason].filter(Boolean).join(': ')}
+                      text={[statusLabel(g.indexingStatus as IndexingStatus), g.reason].filter(Boolean).join(': ')}
                       count={g.count}
-                      action={rowLink(notIndexedGroups, g)}
+                      action={rowLink(groups, g)}
                     />
                   ))}
                 </Flex>
               </Flex>
-            ) : null}
+            ) : null)}
 
             {classification ? (
               <AiEnrichmentSection

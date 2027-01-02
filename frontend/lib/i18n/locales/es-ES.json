@@ -5431,7 +5431,11 @@
           "queued": {
             "title": "En cola",
             "row": "Esperando su turno para indexarse"
-          }
+          },
+          "notSupported": "No compatible",
+          "infoLabel": "Qué incluye «{{cell}}»",
+          "indexed": "Indexado",
+          "indexingFailed": "La indexación falló"
         },
         "actions": {
           "syncNow": "Sincronizar ahora",
@@ -5441,9 +5445,6 @@
         "list": {
           "showAll": "Mostrar todo ({{n, number}})",
           "showFewer": "Mostrar menos"
-        },
-        "notIndexed": {
-          "title": "Sin indexar, por configuración o por su naturaleza"
         },
         "status": {
           "FAILED": "No se pudo indexar",

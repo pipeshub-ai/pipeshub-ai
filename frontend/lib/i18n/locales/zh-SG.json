@@ -5447,7 +5447,11 @@
           "queued": {
             "title": "排队中",
             "row": "正在排队等待索引"
-          }
+          },
+          "notSupported": "不支持",
+          "infoLabel": "“{{cell}}”包含哪些内容",
+          "indexed": "已索引",
+          "indexingFailed": "索引失败"
         },
         "actions": {
           "syncNow": "立即同步",
@@ -5457,9 +5461,6 @@
         "list": {
           "showAll": "显示全部 {{n, number}} 项",
           "showFewer": "收起"
-        },
-        "notIndexed": {
-          "title": "未索引（因设置或内容本身）"
         },
         "status": {
           "FAILED": "无法索引",

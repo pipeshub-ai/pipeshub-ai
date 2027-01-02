@@ -5627,7 +5627,11 @@
           "queued": {
             "title": "Ve frontě",
             "row": "Čekají, až na ně přijde řada"
-          }
+          },
+          "notSupported": "Nepodporováno",
+          "infoLabel": "Co zahrnuje „{{cell}}“",
+          "indexed": "Zaindexováno",
+          "indexingFailed": "Indexování selhalo"
         },
         "actions": {
           "syncNow": "Synchronizovat nyní",
@@ -5637,9 +5641,6 @@
         "list": {
           "showAll": "Zobrazit vše ({{n, number}})",
           "showFewer": "Zobrazit méně"
-        },
-        "notIndexed": {
-          "title": "Neindexováno – kvůli nastavení nebo povaze obsahu"
         },
         "status": {
           "FAILED": "Nelze indexovat",

@@ -5447,7 +5447,11 @@
           "queued": {
             "title": "대기열",
             "row": "인덱싱 차례를 기다리는 중"
-          }
+          },
+          "notSupported": "지원되지 않음",
+          "infoLabel": "{{cell}}에 포함되는 항목",
+          "indexed": "인덱싱됨",
+          "indexingFailed": "인덱싱 실패"
         },
         "actions": {
           "syncNow": "지금 동기화",
@@ -5457,9 +5461,6 @@
         "list": {
           "showAll": "{{n, number}}개 모두 보기",
           "showFewer": "간략히 보기"
-        },
-        "notIndexed": {
-          "title": "인덱싱되지 않음(설정 또는 항목 특성 때문)"
         },
         "status": {
           "FAILED": "인덱싱 실패",

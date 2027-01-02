@@ -5560,7 +5560,11 @@
           "queued": {
             "title": "In coda",
             "row": "In attesa del proprio turno per l'indicizzazione"
-          }
+          },
+          "notSupported": "Non supportato",
+          "infoLabel": "Cosa include «{{cell}}»",
+          "indexed": "Indicizzato",
+          "indexingFailed": "Indicizzazione non riuscita"
         },
         "actions": {
           "syncNow": "Sincronizza ora",
@@ -5570,9 +5574,6 @@
         "list": {
           "showAll": "Mostra tutti ({{n, number}})",
           "showFewer": "Mostra meno"
-        },
-        "notIndexed": {
-          "title": "Non indicizzati, per impostazione o per natura"
         },
         "status": {
           "FAILED": "Non indicizzabili",
