@@ -82,8 +82,8 @@ PARSER_VERSION = "2026.12.13"
 # imported package of that name).
 # java, csharp and php 2027.01.11: a receiver is typed by the binding that reaches it, per method (never another
 # method's same-named parameter); `var x = F()` / `$x = $y->f()` give `=this.F()` / `=T.F()` / `=f()`, which the
-# builder types from F's declared return type, recorded in the type table as `Owner.F()`. Java's table drops a name
-# written with two types.
+# builder types from F's declared return type, recorded in the type table as `Owner.F()` (`?` when F's overloads
+# disagree). Java's table drops a name written with two types.
 LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"java": "2027.01.11", "kotlin": "2026.12.29", "ruby": "2026.12.29",
                                             "go": "2026.12.31", "csharp": "2027.01.11", "php": "2027.01.11"}
 

@@ -9,7 +9,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.modules.parsers.code_parser.models import EXPLICIT, PendingEdgeFact, Relation
+from app.modules.parsers.code_parser.models import (
+    AMBIGUOUS_RETURN,
+    EXPLICIT,
+    PendingEdgeFact,
+    Relation,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -235,16 +240,21 @@ def _bindings(member: Node, src: bytes) -> dict:
             scope = statement.parent if statement.type == "local_declaration_statement" else statement
             for declarator in (c for c in node.named_children if c.type == "variable_declarator"):
                 value = next((c for c in declarator.named_children
-                              if c.type not in ("identifier", "bracketed_argument_list")), None)
+                              if c.type not in ("identifier", "bracketed_argument_list", "tuple_pattern")), None)
                 add(declarator.child_by_field_name("name"), scope, node.start_byte,
                     _value(node.child_by_field_name("type"), value))
+                for pattern in (c for c in declarator.named_children if c.type == "tuple_pattern"):
+                    # `var (r, s) = Pair();`: each name bound, untyped (it shadows a field)
+                    for name in (n for n in [pattern, *_walk(pattern, frozenset())] if n.type == "tuple_pattern"):
+                        for ident in name.children_by_field_name("name"):
+                            add(ident, scope, node.start_byte, None)
         elif kind == "foreach_statement":
             left = node.child_by_field_name("left")
             if left is not None and left.type == "identifier":
                 add(left, node, node.start_byte, node.child_by_field_name("type"))
         elif kind == "catch_declaration":
             add(node.child_by_field_name("name"), node.parent, node.parent.start_byte, node.child_by_field_name("type"))
-        elif kind in ("declaration_pattern", "declaration_expression"):
+        elif kind in ("declaration_pattern", "declaration_expression", "recursive_pattern"):
             add(node.child_by_field_name("name"), _nearest(node, _BLOCKS), node.start_byte,
                 node.child_by_field_name("type"))
         elif kind in ("from_clause", "let_clause", "join_clause"):
@@ -335,7 +345,14 @@ def _call_mark(value: Node, src: bytes, scopes: dict, depth: int) -> str | None:
         call, function = inner, inner.child_by_field_name("function")
     suffix = "#await" if awaited else ""
     if function is not None and function.type in ("identifier", "generic_name"):
-        return f"=this.{type_name(function, src)}(){suffix}"
+        called = type_name(function, src)
+        block = _nearest(call, frozenset({"block"}))
+        while block is not None:   # a local function of that name is the callee, not the type's method
+            if any(c.type == "local_function_statement" and (n := c.child_by_field_name("name")) is not None
+                   and _text(n, src) == called for c in block.named_children):
+                return None
+            block = _nearest(block, frozenset({"block"}))
+        return f"=this.{called}(){suffix}"
     if function is None or function.type != "member_access_expression":
         return None
     name, obj = function.child_by_field_name("name"), function.child_by_field_name("expression")
@@ -412,3 +429,5 @@ def _returns(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfig)
     for key, types in found.items():
         if len(types) == 1 and None not in types:
             table.setdefault(key, next(iter(types)))
+        elif len(types) > 1:
+            table.setdefault(key, AMBIGUOUS_RETURN)

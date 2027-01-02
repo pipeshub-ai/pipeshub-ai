@@ -9,7 +9,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.modules.parsers.code_parser.models import PendingEdgeFact, Relation
+from app.modules.parsers.code_parser.models import (
+    AMBIGUOUS_RETURN,
+    PendingEdgeFact,
+    Relation,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -136,6 +140,7 @@ _FUNCS = frozenset({"function_definition", "method_declaration", "anonymous_func
 _STOP = _FUNCS | {"class_declaration", "anonymous_class", "interface_declaration", "trait_declaration",
                   "enum_declaration"}
 _CLASSES = frozenset({"class_declaration", "interface_declaration", "trait_declaration", "enum_declaration"})
+_ASSIGNMENTS = frozenset({"assignment_expression", "reference_assignment_expression"})
 _CALLS = frozenset({"member_call_expression", "nullsafe_member_call_expression", "scoped_call_expression",
                     "function_call_expression", "variable_name"})
 
@@ -165,23 +170,26 @@ def _bindings(scope: Node, src: bytes) -> dict:
             out.setdefault(_text(var, src), []).append((at, typ))
 
     def assign(node: Node, names: set[str] | None = None) -> None:
+        # A write is seen after the whole assignment: `$r = $r->with()` reads the `$r` before it.
         left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
         if right is None or right.type == "null":
             return   # `$x = null;` before the real value
-        if left is not None and left.type == "list_literal":
-            for var in left.named_children:
-                add(var, node.start_byte, None)
+        if left is not None and left.type == "list_literal":   # `[$a, [$b], 'k' => $c] = ...`: each write untyped
+            for var in _walk(left, frozenset()):
+                add(var, node.end_byte, None)
             return
         if names is not None and (left is None or _text(left, src) not in names):
             return
         typ: object = None
-        if right.type == "object_creation_expression":
+        if node.type == "reference_assignment_expression":
+            pass   # `$r =& $y`: an alias, untyped
+        elif right.type == "object_creation_expression":
             created = next((c for c in right.named_children if c.type in _NAMES), None)
             name = _split(_text(created, src))[0] if created is not None else ""
             typ = name if name[:1].isupper() else None
         elif right.type in _CALLS:
             typ = right
-        add(left, node.start_byte, typ)
+        add(left, node.end_byte, typ)
 
     params = scope.child_by_field_name("parameters")
     for param in params.named_children if params is not None else ():
@@ -189,11 +197,11 @@ def _bindings(scope: Node, src: bytes) -> dict:
     body = scope.child_by_field_name("body") if scope.type != "program" else scope
     for node in _walk(body, _STOP) if body is not None else ():
         kind = node.type
-        if kind == "assignment_expression":
+        if kind in _ASSIGNMENTS:
             assign(node)
         elif kind == "anonymous_function" and (by_ref := _by_ref_uses(node, src)):
             inner = node.child_by_field_name("body")
-            for write in (n for n in _walk(inner, _STOP) if n.type == "assignment_expression") if inner else ():
+            for write in (n for n in _walk(inner, _STOP) if n.type in _ASSIGNMENTS) if inner else ():
                 assign(write, by_ref)
         elif kind == "foreach_statement":
             for child in node.named_children[1:]:
@@ -247,7 +255,12 @@ def _lookup(node: Node, name: str, at: int, src: bytes, scopes: dict, depth: int
 
 
 def _resolved(typ: object, src: bytes, scopes: dict, depth: int) -> str | None:
-    return _call_mark(typ, src, scopes, depth) if typ is not None and not isinstance(typ, str) else typ
+    if typ is None or isinstance(typ, str):
+        return typ
+    key = ("php", "mark", typ.start_byte, typ.end_byte, depth)   # each binding is typed once per depth, not per read
+    if key not in scopes:
+        scopes[key] = _call_mark(typ, src, scopes, depth)
+    return scopes[key]
 
 
 def _call_mark(value: Node, src: bytes, scopes: dict, depth: int) -> str | None:
@@ -263,8 +276,8 @@ def _call_mark(value: Node, src: bytes, scopes: dict, depth: int) -> str | None:
     if name is None or name.type not in _NAMES:
         return None
     called = _split(_text(name, src))[0]
-    if value.type == "function_call_expression":
-        return f"={called}()"
+    if value.type == "function_call_expression":   # `\Other\make()` is not this namespace's make: untyped
+        return f"={called}()" if name.type != "qualified_name" else None
     if value.type == "scoped_call_expression":
         scope = value.child_by_field_name("scope")
         text = _text(scope, src) if scope is not None else ""
@@ -273,7 +286,8 @@ def _call_mark(value: Node, src: bytes, scopes: dict, depth: int) -> str | None:
         owner = _split(text)[0] if scope is not None and scope.type in _NAMES else ""
         return f"={owner}.{called}()" if owner[:1].isupper() else None
     obj = value.child_by_field_name("object")
-    if obj is not None and obj.type == "member_access_expression" and _text(obj, src).startswith("$this->"):
+    if obj is not None and obj.type == "member_access_expression" \
+            and (this := obj.child_by_field_name("object")) is not None and _text(this, src) == "$this":
         prop = obj.child_by_field_name("name")
         owner = _properties(value, src, scopes).get(_text(prop, src)) if prop is not None else None
         return f"={owner}.{called}()" if owner else None
@@ -339,3 +353,5 @@ def _returns(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfig)
     for key, types in found.items():
         if len(types) == 1 and None not in types:
             table.setdefault(key, next(iter(types)))
+        elif len(types) > 1:
+            table.setdefault(key, AMBIGUOUS_RETURN)

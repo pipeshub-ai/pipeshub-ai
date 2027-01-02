@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from app.modules.parsers.code_parser.models import AMBIGUOUS_RETURN
+
 if TYPE_CHECKING:
     from tree_sitter import Node
 
@@ -83,9 +85,9 @@ def _bindings(member: Node, src: bytes) -> dict:
     """name -> [(scope start, scope end, declared at, type)] for one member of a class body."""
     out: dict = {}
 
-    def add(name: Node | None, scope: Node | None, at: int, typ: object) -> None:
+    def add(name: Node | None, scope: Node | None, at: int, typ: object, end: int | None = None) -> None:
         if name is not None and scope is not None:
-            out.setdefault(_text(name, src), []).append((scope.start_byte, scope.end_byte, at, typ))
+            out.setdefault(_text(name, src), []).append((scope.start_byte, end or scope.end_byte, at, typ))
 
     for node in _walk(member, _BODIES):
         kind = node.type
@@ -111,9 +113,12 @@ def _bindings(member: Node, src: bytes) -> dict:
             types = caught.named_children if caught is not None else []
             add(node.child_by_field_name("name"), node.parent, node.parent.start_byte,
                 _jtype(types[0], src) if len(types) == 1 else None)   # `catch (A | B e)`: no one type
-        elif kind == "resource":
-            add(node.child_by_field_name("name"), _nearest(node, frozenset({"try_with_resources_statement"})),
-                node.start_byte, _value(node.child_by_field_name("type"), node.child_by_field_name("value"), src))
+        elif kind == "resource":   # in scope up to the end of the try body, not in its catch or finally
+            statement = _nearest(node, frozenset({"try_with_resources_statement"}))
+            body = statement.child_by_field_name("body") if statement is not None else None
+            add(node.child_by_field_name("name"), statement, node.start_byte,
+                _value(node.child_by_field_name("type"), node.child_by_field_name("value"), src),
+                body.end_byte if body is not None else None)
         elif kind == "local_variable_declaration":
             for declarator in (c for c in node.named_children if c.type == "variable_declarator"):
                 add(declarator.child_by_field_name("name"), node.parent, node.start_byte,
@@ -155,7 +160,7 @@ def _lookup(node: Node, name: str, at: int, src: bytes, scopes: dict, *, fields_
             depth: int = 0) -> tuple[bool, str | None]:
     """(found, type) of *name* read at *at* inside *node*: members' bindings and class fields outward, then the
     file's agreeing fields. With *fields_only* (`this.x`), the enclosing class body's fields only, else none."""
-    parent, child = node.parent, node
+    parent, child, crossed = node.parent, node, False
     while parent is not None:
         if (parent.type in _BODIES or parent.parent is None) and not fields_only:
             key = ("java", "m", child.start_byte, child.end_byte)
@@ -163,8 +168,11 @@ def _lookup(node: Node, name: str, at: int, src: bytes, scopes: dict, *, fields_
                 scopes[key] = _bindings(child, src)
             found, typ = _pick(scopes[key], name, at)
             if found:
-                return True, _resolved(typ, src, scopes, depth)
+                typ = _resolved(typ, src, scopes, depth)
+                # A local captured by a local or anonymous class: its `this` is not the reader's `this`.
+                return True, None if crossed and typ and typ.startswith("=this.") else typ
         if parent.type in _BODIES:
+            crossed = True
             key = ("java", "f", parent.start_byte, parent.end_byte)
             if key not in scopes:
                 scopes[key] = _fields(parent, src)
@@ -272,3 +280,5 @@ def type_table(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfi
     for key, types in returns.items():
         if len(types) == 1 and None not in types:
             table.setdefault(key, next(iter(types)))
+        elif len(types) > 1:
+            table.setdefault(key, AMBIGUOUS_RETURN)

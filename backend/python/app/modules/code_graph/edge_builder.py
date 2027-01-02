@@ -50,6 +50,7 @@ from app.modules.code_graph.ts_config import TsConfigs, is_ts_config
 from app.modules.parsers.code_parser.languages import c_family as c_family_parser
 from app.modules.parsers.code_parser.languages.rust import HELD, POINTED, PRELUDE
 from app.modules.parsers.code_parser.models import (
+    AMBIGUOUS_RETURN,
     CONSTRUCT,
     DECLARATION,
     DECORATOR,
@@ -2864,7 +2865,8 @@ class _Builder:
             owner_row = self.index.rows[self._enclosing_type(declared) or ""]
             key = (f"{owner_row.name}." if owner_row is not None else "") + f"{row.name}()"
             returned = self._types(row.record_id).get(key + (f"#{awaited}" if awaited else ""))
-            types = self._type_candidates(returned, row.record_id, family) if returned else []
+            types = self._type_candidates(returned, row.record_id, family) \
+                if returned and returned != AMBIGUOUS_RETURN else []
             return bool(returned), len(types) == 1, self._methods_on(types[0], name) or None if len(types) == 1 else None
 
         _, typed, found = target(method)
@@ -2872,8 +2874,8 @@ class _Builder:
             return None, CONFIDENCE_INFERRED, None
         if found and owner:
             # F declared again up the chain or in another partial part is an overload the builder cannot tell from
-            # the one called (no parameter types): every recorded return must reach the same m, else no edge.
-            # shortcut: a part whose own overloads disagree records nothing and is not checked; add a marker if seen.
+            # the one called (no parameter types): every recorded return must reach the same m, else no edge. A part
+            # whose own overloads disagree records AMBIGUOUS_RETURN, which reaches nothing.
             for _, parts in self._type_chain(owner):
                 for part in parts:
                     other = self.index.method_index[(part, function)] or self._method_by_owner_name(part, function)

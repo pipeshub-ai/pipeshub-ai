@@ -198,10 +198,11 @@ def test_call_typing(lang: str, src: bytes, call: str, want: list) -> None:
 
 @pytest.mark.parametrize(("lang", "src", "want"), [
     pytest.param("java", b"class B<T> { T get() {} <K> K any() {} Foo<T> box() {} Foo m(int x) {} Bar m() {} void v() {} }",
-                 {"B.box()": "Foo"}, id="java"),
+                 {"B.box()": "Foo", "B.m()": "?"}, id="java"),
     pytest.param("csharp", b"class B<T> { T Get() {} K Any<K>() {} Task<Foo> LoadAsync() {} Foo M(int x) {} Bar M() {} "
                  b"IList<T> All() {} }",
-                 {"B.LoadAsync()": "Task`1", "B.LoadAsync()#await": "Foo", "B.All()": "IList`1"}, id="csharp"),
+                 {"B.LoadAsync()": "Task`1", "B.LoadAsync()#await": "Foo", "B.All()": "IList`1", "B.M()": "?"},
+                 id="csharp"),
     pytest.param("php", b"<?php class B { function me(): static {} function s(): ?self {} function r(): ?\\App\\Req {} "
                  b"function n(): int {} function u() {} }\nfunction make(): Router {}",
                  {"B.me()": "B", "B.s()": "B", "B.r()": "Req", "make()": "Router"}, id="php"),
@@ -235,3 +236,40 @@ def test_java_table_drops_a_name_written_with_two_types() -> None:
 ])
 def test_scope_shadows_a_same_named_field(lang: str, src: bytes, call: str, want: list) -> None:
     assert _t(src, lang, call) == want
+
+
+# CodeRabbit round 1: each case typed the receiver wrongly before its fix.
+@pytest.mark.parametrize(("lang", "src", "call", "want"), [
+    pytest.param("java", b"class A { Request r; void g() { try (var r = new Res()) { r.use(); } catch (Exception e) "
+                 b"{ r.get(); } } }", "get", ["Request"], id="java-try-resource-not-in-catch"),
+    pytest.param("java", b"class Outer { Request mk() { return null; } void g() { var x = mk(); class Inner { "
+                 b"Router mk() { return null; } void h() { x.go(); } } } }", "go", [None],
+                 id="java-captured-this-call-untyped"),
+    pytest.param("csharp", b"class A { Request r; void F(Router r) { r.A(); } void G() { var (r, (s, t)) = Pair(); "
+                 b"r.Get(); t.Get(); } }", "Get", [None, None], id="cs-deconstruction-shadows-field"),
+    pytest.param("csharp", b"class A { Request r; void G(object o) { if (o is Router {} r) { r.Get(); } } }", "Get",
+                 ["Router"], id="cs-recursive-pattern"),
+    pytest.param("csharp", b"class A { Request Make() => null; void G() { Router Make() => null; var x = Make(); "
+                 b"x.Get(); } }", "Get", [None], id="cs-local-function-not-the-method"),
+    pytest.param("php", b"<?php function g() { $r = make(); [[$r]] = o(); $r->get(); }", "get", [None],
+                 id="php-nested-destructuring-write"),
+    pytest.param("php", b"<?php function g() { $r = make(); ['a' => [$r]] = o(); $r->get(); }", "get", [None],
+                 id="php-keyed-nested-destructuring-write"),
+    pytest.param("php", b"<?php function g(Request $r) { $r = $r->with(); }", "with", ["Request"],
+                 id="php-assignment-rhs-reads-the-earlier-binding"),
+    pytest.param("php", b"<?php function g() { $r = make(); $o = new Router(); $r =& $o; $r->get(); }", "get", [None],
+                 id="php-reference-assignment-write"),
+    pytest.param("php", b"<?php namespace App; function g() { $r = \\Other\\make(); $r->get(); }", "get", [None],
+                 id="php-qualified-function-untyped"),
+    pytest.param("php", b"<?php class C { private Outer $a; private Store $b; function g() { "
+                 b"$x = $this->a->b->make(); $x->go(); } }", "go", [None], id="php-this-property-chain-untyped"),
+])
+def test_coderabbit_round_1(lang: str, src: bytes, call: str, want: list) -> None:
+    assert _t(src, lang, call) == want
+
+
+def test_php_reassigned_chain_is_linear() -> None:
+    """`$q = $q->where(..)` repeated: each binding is typed once, not once per later read (it was exponential)."""
+    src = b"<?php function f(Query $q) {\n" + b"    $q = $q->where('a', 1);\n    $q->get();\n" * 300 + b"}\n"
+    calls = [f for f in parse_code(src, "php").pending if f.relation == CALLS and f.to_name == "where"]
+    assert len(calls) == 300 and calls[0].receiver_type == "Query"

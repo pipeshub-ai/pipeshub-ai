@@ -200,6 +200,23 @@ async def test_java_inherited_overload_with_another_return_links_nothing(graph, 
 
 
 @pytest.mark.asyncio
+async def test_java_inherited_overloads_that_disagree_link_nothing(graph, index_file) -> None:
+    """Base's own overloads `Router get(int)` / `Other get(double)` disagree, so Base records no one return; that
+    still blocks Derived's `Request get(String)` for `get(1)`."""
+    files = {
+        "o/Router.java": b"package o;\nclass Router { void go() {} }\n",
+        "o/Request.java": b"package o;\nclass Request { void go() {} }\n",
+        "o/Other.java": b"package o;\nclass Other { void go() {} }\n",
+        "o/Base.java": b"package o;\nclass Base { Router get(int i) { return null; } Other get(double d) { return null; } }\n",
+        "o/Derived.java": b"package o;\nclass Derived extends Base { Request get(String s) { return null; } "
+                          b"void m() { var x = get(1); x.go(); } }\n",
+    }
+    targets = await _calls_from(graph, index_file, "java", files, "o/Derived.java")
+    assert not {"o/Request.java::method:Request.go", "o/Router.java::method:Router.go",
+                "o/Other.java::method:Other.go"} & targets
+
+
+@pytest.mark.asyncio
 async def test_java_covariant_override_still_typed(graph, index_file) -> None:
     """Base `Animal make()`, Derived `Dog make()` (Dog extends Animal): both reach `Animal.eat`, so it links."""
     files = {

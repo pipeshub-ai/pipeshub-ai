@@ -78,6 +78,9 @@ PROPERTY_DONOR = "copies:"
 # The modifier prefix of an explicit interface implementation (`explicit:IHandler` on C#'s
 # `Task IHandler.Handle(..)`): it implements IHandler.Handle and is no member of its own type by that name.
 EXPLICIT = "explicit:"
+# The Java, C# and PHP type-table value of `Owner.F()` when F's declarations in that type declare different return
+# types: no type, and the builder does not take another declaration of F (up the chain, another partial part) instead.
+AMBIGUOUS_RETURN = "?"
 # The receiver type the parser gives an untyped parameter of a pytest test or fixture: `=fixture:<name>`, for the
 # builder to type from the fixture of that name.
 FIXTURE_MARK = "=fixture:"
