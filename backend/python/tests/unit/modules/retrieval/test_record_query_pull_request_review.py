@@ -15,7 +15,11 @@ from app.modules.retrieval.record_query.evaluate import tally
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
 from app.services.graph_db.postgres import record_query as pg
-from tests.unit.modules.retrieval.test_record_query_engine import CONTEXT, FakeProvider, _row
+from tests.unit.modules.retrieval.test_record_query_engine import (
+    CONTEXT,
+    FakeProvider,
+    _row,
+)
 
 
 def q(**kw: object) -> RecordQuery:

@@ -14,7 +14,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.config.constants.arangodb import RecordRelations
-from app.connectors.core.base.data_processor.data_source_entities_processor import DataSourceEntitiesProcessor
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
+)
 from app.connectors.core.base.data_processor.record_links import mentions_in
 from app.connectors.sources.github_teams.constants import PR_PAGE_SIZE
 from app.connectors.sources.github_teams.pull_requests import PullRequestsSync

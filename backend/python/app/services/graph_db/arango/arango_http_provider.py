@@ -28524,7 +28524,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                             status: pull.status, stateCategory: pull.stateCategory, labels: pull.labels,
                             milestone: pull.milestone, closedAt: pull.closedAtTimestamp,
                             mergedAt: pull.mergedAtTimestamp, isDraft: pull.isDraft,
-                            requestedTeams: pull.requestedTeams,
+                            requestedTeams: pull.requestedTeams, reviewDecision: pull.reviewDecision,
+                            reviewReadAt: pull.reviewReadAt,
                         }},
                         "deal": d == null ? null : {{
                             amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed,

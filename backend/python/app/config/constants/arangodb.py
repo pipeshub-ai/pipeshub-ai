@@ -814,6 +814,8 @@ class RecordRelations(Enum):
     # source that names the cause on the effect (Zendesk's problem_id) needs this.
     CAUSED_BY = "CAUSED_BY"
     RELATED = "RELATED"
+    # A pull request -> an issue it may close (GitHub's PullRequest.closingIssuesReferences).
+    CLOSES = "CLOSES"
     FOREIGN_KEY = "FOREIGN_KEY"
     # An output artifact (chart, PDF, spreadsheet, ...) was produced by
     # running a specific version of a CODE artifact. Auto-captured by the

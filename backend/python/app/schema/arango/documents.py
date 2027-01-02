@@ -1288,6 +1288,9 @@ pull_request_record_schema = {
             # null: the connector did not read them (not known, never "not a draft" or "no team").
             "isDraft": {"type": ["boolean", "null"]},
             "requestedTeams": {"type": ["array", "null"], "items": {"type": "string"}},
+            "reviewDecision": {"type": ["string", "null"]},
+            # null: not read; set with a null reviewDecision: GitHub gave none.
+            "reviewReadAt": {"type": ["integer", "null"]},
         },
     },
 }

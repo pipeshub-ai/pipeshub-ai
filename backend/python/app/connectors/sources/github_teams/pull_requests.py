@@ -47,7 +47,7 @@ from app.models.work_state import StateCategory
 from app.sources.external.github.github_async import GhObject
 from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
-from app.utils.time_conversion import datetime_to_epoch_ms
+from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
 
 from .common.utils import (
     STALE_RESUME_STATUSES,
@@ -63,6 +63,7 @@ from .common.utils import (
 )
 from .constants import ISSUE_PAGE_SIZE, PR_PAGE_SIZE
 from .models import GitHubLiterals, RecordUpdate
+from .review_state import ReviewState, ReviewStateReader
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
@@ -110,6 +111,7 @@ class PullRequestsSync:
     def __init__(self, connector: "GitHubTeamsConnector") -> None:
         self.c = connector
         self.logger = connector.logger
+        self.review_state = ReviewStateReader(connector)
 
     # ------------------------------------------------------------------
     # PR stub -> PullRequestRecord (invoked from IssuesSync's shared batch)
@@ -351,8 +353,10 @@ class PullRequestsSync:
     async def _build_pr_records(self, repo: GhObject, prs: list[Any]) -> list[RecordUpdate]:
         c = self.c
         record_updates: list[RecordUpdate] = []
+        # One GraphQL call for the page: the review decision and closing issues the REST listing does not carry.
+        reviews = await self.review_state.read(repo, [pr.number for pr in prs])
         for pr in prs:
-            record_update = await self.process_pull_request(repo, pr)
+            record_update = await self.process_pull_request(repo, pr, reviews.get(pr.number))
             if not record_update:
                 continue
             record_updates.append(record_update)
@@ -369,8 +373,14 @@ class PullRequestsSync:
                 record_updates.extend(file_updates)
         return record_updates
 
-    async def process_pull_request(self, repo: GhObject, pr: Any) -> RecordUpdate | None:
+    async def process_pull_request(
+        self, repo: GhObject, pr: Any, review: ReviewState | None = None,
+    ) -> RecordUpdate | None:
         """Map a ``PullRequest`` to a ``PullRequestRecord``.
+
+        ``review`` is what the page's GraphQL read gave for it. None (not read) leaves its review decision not known
+        and its links as stored: the save rewrites a record's links only when they are given, so a missed read never
+        drops a closing link.
 
         No existing-record lookup here — see the note in
         ``IssuesSync._process_issue_to_ticket``: ``_process_record`` runs the
@@ -460,10 +470,14 @@ class PullRequestsSync:
                 # Both on the listing payload too; a payload without them (or of another shape) leaves them unknown.
                 is_draft=raw.get("draft") if isinstance(raw.get("draft"), bool) else None,
                 requested_teams=_team_names(raw.get("requested_teams")),
+                review_decision=review.decision if review else None,
+                review_read_at=get_epoch_timestamp_in_ms() if review else None,
                 inherit_permissions=True,
                 # Jira keys and addresses in the title and description join the PR
                 # to those records, in whichever connector holds them.
-                related_external_records=mentions_in(pr.title or "", getattr(pr, "body", "") or ""),
+                related_external_records=(
+                    [*mentions_in(pr.title or "", getattr(pr, "body", "") or ""), *review.closes] if review else None
+                ),
             )
             if not self._prs_indexing_enabled():
                 pr_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
@@ -597,7 +611,8 @@ class PullRequestsSync:
         if getattr(record, "external_revision_id", None) == new_rev:
             return None
 
-        ru = await self.process_pull_request(repo, pr)
+        reviews = await self.review_state.read(repo, [pr.number])
+        ru = await self.process_pull_request(repo, pr, reviews.get(pr.number))
         if not ru:
             return None
         return (ru.record, ru.new_permissions)
