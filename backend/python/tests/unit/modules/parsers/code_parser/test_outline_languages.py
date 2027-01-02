@@ -286,3 +286,18 @@ def test_the_subs_of_a_block_form_perl_package_are_named() -> None:
     assert _reconstruct(_parse("lib/Foo.pm", src), src) == src
     assert {r["qualified"] for r in symbols_jsonl("lib/Foo.pm", src)} == {
         "module:Foo", "function:Foo.new", "module:Bar", "function:old"}
+
+
+@pytest.mark.parametrize(("path", "src", "expected"), [
+    ("lib/ops.ml", b"let (+) x y = x - y\nlet f x = x\n", {"function:(+)", "function:f"}),
+    ("lib/ops.mli", b"val (+) : int -> int -> int\nval f : int\n", {"function:(+)", "function:f"}),
+    ("lib/Init.pm", b"BEGIN { sub f { 1 } }\nsub top { 3 }\n", {"function:f", "function:top"}),
+    ("src/swap.ads", b"generic\n   type T is private;\n   with function Compare (A, B : T) return Boolean;\n"
+     b"procedure Swap (A, B : in out T);\n", {"function:Swap"}),
+    ("src/foo.ads", b"generic\n   type T is private;\n   with procedure P;\npackage Foo is\n   procedure F;\nend Foo;\n",
+     {"function:F"}),
+], ids=["ocaml-operator", "ocaml-interface-operator", "perl-begin-block", "ada-generic-subprogram", "ada-generic-package"])
+def test_operators_phase_blocks_and_generics_are_named(path, src, expected) -> None:
+    """Formal parameters of a generic (`with function Compare`, `with procedure P`) stay unnamed."""
+    assert _reconstruct(_parse(path, src), src) == src
+    assert {r["qualified"] for r in symbols_jsonl(path, src)} == expected
