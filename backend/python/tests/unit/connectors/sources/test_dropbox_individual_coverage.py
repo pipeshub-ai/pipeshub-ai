@@ -529,6 +529,27 @@ class TestDropboxPassExtensionFilter:
 # ===========================================================================
 class TestProcessDropboxEntry:
     @pytest.mark.asyncio
+    async def test_a_files_created_time_is_not_made_up_from_the_client_clock(self):
+        # files.stone: client_modified is unverified, for display only; Dropbox gives no creation time.
+        c, _, _ = _make_connector()
+        _mock_temp_link(c)
+        _mock_sharing_success(c)
+        modified = datetime(2026, 3, 10, tzinfo=timezone.utc)
+        entry = _make_file_entry(server_modified=modified, client_modified=datetime(2019, 1, 1, tzinfo=timezone.utc))
+        result = await c._process_dropbox_entry(entry, "uid", "u@test.com", "uid")
+        assert result.record.source_created_at is None
+        assert result.record.source_updated_at == int(modified.timestamp() * 1000)
+        assert result.record.source_times_not_given == {"source_created_at"}
+
+    @pytest.mark.asyncio
+    async def test_a_folder_gets_no_source_time(self):
+        c, _, _ = _make_connector()
+        _mock_sharing_success(c)
+        result = await c._process_dropbox_entry(_make_folder_entry(), "uid", "u@test.com", "uid")
+        assert result.record.source_created_at is None and result.record.source_updated_at is None
+        assert result.record.source_times_not_given == {"source_created_at", "source_updated_at"}
+
+    @pytest.mark.asyncio
     async def test_content_changed_when_revision_differs(self):
         existing = MagicMock()
         existing.id = "existing-id"

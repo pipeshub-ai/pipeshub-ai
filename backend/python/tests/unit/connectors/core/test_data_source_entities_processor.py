@@ -351,6 +351,45 @@ class TestAccessRuleFollowsTheSource:
         tx_store.batch_update_nodes.assert_not_called()
 
 
+class TestSourceTimesTheSourceDoesNotGive:
+    """A record sent with a source time as None keeps the stored one (a connector that fills it later), unless it names
+    that time in ``source_times_not_given``: its source has none, so a time an older build made up does not stay."""
+
+    @staticmethod
+    def _existing() -> MagicMock:
+        existing = TestAccessRuleFollowsTheSource._existing("OPEN")
+        existing.source_created_at = 1_600_000_000_000
+        existing.source_updated_at = 1_600_000_100_000
+        return existing
+
+    @pytest.mark.asyncio
+    async def test_a_time_the_source_does_not_give_is_stored_empty(self) -> None:
+        proc, tx_store = _make_processor(), _make_tx_store()
+        tx_store.get_record_by_external_id.return_value = self._existing()
+        tx_store.batch_update_nodes = AsyncMock()
+        record = _make_record(external_revision_id="rev-1", source_created_at=None, source_updated_at=None,
+                              source_times_not_given=frozenset({"source_created_at", "source_updated_at"}))
+
+        await proc._process_record(record, [], tx_store)
+
+        written = TestAccessRuleFollowsTheSource._written(tx_store)
+        assert written.source_created_at is None and written.source_updated_at is None
+
+    @pytest.mark.asyncio
+    async def test_a_time_only_left_out_keeps_the_stored_one(self) -> None:
+        proc, tx_store = _make_processor(), _make_tx_store()
+        tx_store.get_record_by_external_id.return_value = self._existing()
+        tx_store.batch_update_nodes = AsyncMock()
+        record = _make_record(external_revision_id="rev-1", source_created_at=None, source_updated_at=None,
+                              source_times_not_given=frozenset({"source_created_at"}))
+
+        await proc._process_record(record, [], tx_store)
+
+        written = TestAccessRuleFollowsTheSource._written(tx_store)
+        assert written.source_created_at is None
+        assert written.source_updated_at == 1_600_000_100_000
+
+
 class TestAPlaceholderWritesNoContentEdges:
     """A stub names no one and links nothing. Connectors save stubs through the
     same record save (ancestor backfills), and a real sync of the same record
@@ -7002,6 +7041,22 @@ class TestOnRecordsMovedReindex:
         await proc.on_records_moved([("/ns/-/blob/HEAD/src/a.py", new_record, [])])
 
         assert new_record.source_created_at == 1_700_000_000_000
+        assert new_record.source_updated_at == 1_700_000_100_000
+
+    async def test_a_move_keeps_no_time_the_source_does_not_give(self) -> None:
+        tx_store = _make_tx_store()
+        old_record = _make_old_record(record_id="rec-ts", external_revision_id="sha-identical", version=3)
+        old_record.source_created_at = 1_700_000_000_000
+        old_record.source_updated_at = 1_700_000_100_000
+        new_record = _make_code_record(record_id="fresh-uuid", external_revision_id="sha-identical", version=0)
+        new_record.source_created_at = None
+        new_record.source_updated_at = None
+        new_record.source_times_not_given = frozenset({"source_created_at"})
+        proc = _setup_proc_for_moved(tx_store, old_record=old_record)
+
+        await proc.on_records_moved([("/ns/-/blob/HEAD/src/a.py", new_record, [])])
+
+        assert new_record.source_created_at is None
         assert new_record.source_updated_at == 1_700_000_100_000
 
     async def test_empty_moves_is_noop(self) -> None:
