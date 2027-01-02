@@ -129,6 +129,8 @@ PICKERS = [
     _field("customfield_29", "Rank", "any", "com.pyxis.greenhopper.jira:gh-lexo-rank"),
     _field("customfield_30", "Story points", "number", "com.pyxis.greenhopper.jira:jsw-story-points"),
     _field("customfield_31", "Request type", "sd-customerrequesttype", "com.atlassian.servicedesk:vp-origin"),
+    _field("customfield_32", "Team", "any", "com.atlassian.teams:rm-teams-custom-field-team"),
+    _field("customfield_33", "Squad", "team", _CT + "atlassian-team"),
 ]
 
 
@@ -192,3 +194,13 @@ def test_a_field_of_a_type_jira_defines_is_open_to_issue_readers_and_an_app_s_is
     untyped, _ = ca.catalog_definitions([{"id": "customfield_40", "name": "Tier", "custom": True,
                                           "schema": {"type": "string"}}], connector_id="jira-1", connector_name="JIRA")
     assert [d.visibility for d in untyped] == [Visibility.RESTRICTED]
+
+
+def test_the_team_field_is_a_keyword_by_team_name_and_a_team_not_visible_is_unreadable() -> None:
+    defs = _picker_defs()
+    assert defs["customfield_32"].type is AttributeType.KEYWORD and defs["customfield_33"].type is AttributeType.KEYWORD
+    assert defs["customfield_32"].visibility is Visibility.RECORD
+    team = {"id": "36885b3c-1bf0-4f85-a357-c5b858c31de4", "name": "Platform", "title": "Platform", "isVisible": True,
+            "isShared": True}
+    values = ca.issue_attributes({"customfield_32": team, "customfield_33": {**team, "isVisible": False}}, _picker_defs())
+    assert values == {"jira-1/customfield_32": "Platform", "jira-1/customfield_33": unreadable(Unreadable.READ_FAILED)}
