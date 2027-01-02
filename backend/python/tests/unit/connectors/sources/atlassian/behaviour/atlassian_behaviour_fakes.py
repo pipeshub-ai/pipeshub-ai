@@ -501,6 +501,7 @@ class FakeCheckpointStore:
     async def forget_page_labels(self, org_id: str, record_ids: list[str]) -> None:
         for record_id in record_ids:
             self.nodes.get("webpages", {}).get(record_id, {}).pop("labels", None)
+            self.nodes.get("webpages", {}).get(record_id, {}).pop("labelsReadAt", None)
         self.node_writes.append(("forget", list(record_ids)))
 
     async def get_sync_point(self, key: str, raise_on_error: bool = False) -> Optional[dict[str, Any]]:

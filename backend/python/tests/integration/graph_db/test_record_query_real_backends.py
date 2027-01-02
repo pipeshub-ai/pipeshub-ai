@@ -1713,32 +1713,35 @@ async def test_confluence_page_labels_are_read_only_for_a_connector_that_stores_
 @every_start
 async def test_a_pages_labels_are_kept_by_a_save_that_did_not_read_them_and_taken_off_by_forget(seeded: Graph) -> None:
     """The writer's contract on every store: a page saved with labels stores them, a later save without them (None: not
-    read) keeps them, the backfill's node write replaces them, and ``forget_page_labels`` takes them off."""
+    read) keeps them, the labels pass's node write replaces them, and ``forget_page_labels`` takes them off, each with its
+    read time."""
     g = seeded
     base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_id": f"{g.org}-app-wiki",
             "connector_name": Connectors.CONFLUENCE, "version": 1, "source_created_at": 1, "source_updated_at": 1,
             "indexing_status": ProgressStatus.COMPLETED.value, "record_type": RecordType.CONFLUENCE_PAGE}
-    page = WebpageRecord(**base, id=f"{g.org}-lp", external_record_id="lp", record_name="lp", labels=["ops"])
+    t1, t2 = clock.now_ms() - 2000, clock.now_ms() - 1000
+    page = WebpageRecord(**base, id=f"{g.org}-lp", external_record_id="lp", record_name="lp", labels=["ops"], labels_read_at=t1)
 
     async def stored() -> Any:  # noqa: ANN401
         (row,) = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, [page.id]), pushdown=Pushdown())
-        return (row["webpage"] or {}).get("labels")
+        webpage = row["webpage"] or {}
+        return webpage.get("labels"), webpage.get("labelsReadAt")
 
     await g.graph.batch_upsert_records([page])
-    assert await stored() == ["ops"]
-    await g.graph.batch_upsert_records([page.model_copy(update={"labels": None, "version": 2})])
-    assert await stored() == ["ops"]
+    assert await stored() == (["ops"], t1)
+    await g.graph.batch_upsert_records([page.model_copy(update={"labels": None, "labels_read_at": None, "version": 2})])
+    assert await stored() == (["ops"], t1)
     async with GraphDataStore(logging.getLogger("test"), g.graph).transaction() as tx:
-        await tx.batch_upsert_nodes([{"id": page.id, "orgId": g.org, "labels": []}], C.WEBPAGES.value)
-    assert await stored() == []
+        await tx.batch_upsert_nodes([{"id": page.id, "orgId": g.org, "labels": [], "labelsReadAt": t2}], C.WEBPAGES.value)
+    assert await stored() == ([], t2)
     async with GraphDataStore(logging.getLogger("test"), g.graph).transaction() as tx:
         await tx.forget_page_labels(g.org, [page.id, f"{g.org}-no-such-page"])
-    assert await stored() is None
+    assert await stored() == (None, None)
     # Another org's id names nothing here.
-    await g.graph.batch_upsert_records([page.model_copy(update={"labels": ["ops"], "version": 3})])
+    await g.graph.batch_upsert_records([page.model_copy(update={"labels": ["ops"], "labels_read_at": t1, "version": 3})])
     async with GraphDataStore(logging.getLogger("test"), g.graph).transaction() as tx:
         await tx.forget_page_labels(f"{g.org}-other", [page.id])
-    assert await stored() == ["ops"]
+    assert await stored() == (["ops"], t1)
 
 
 @every_start

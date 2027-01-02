@@ -83,6 +83,7 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from app.utils import clock
 from tests.support.log_capture import (
     assert_event_absent,
     assert_not_logged,
@@ -194,7 +195,7 @@ class ContentSearch:
         self.comments: list[dict[str, Any]] | httpx.Response | None = None
         self.attachments: list[dict[str, Any]] = []
         self.indexed: dict[str, dict[str, Any]] | httpx.Response | None = None
-        # The page listing by creation (the labels backfill), by cursor; None answers it as any other page search.
+        # The page listing by creation (the labels pass), by cursor; None answers it as any other page search.
         self.by_created: dict[str | None, Any] | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -4100,7 +4101,7 @@ def labelled(page: dict[str, Any], *names: str, prefix: str = "global", more: bo
 
 
 class TestPageLabels:
-    """A page's labels are asked for, written and backfilled only while ``PAGE_LABELS_WRITE`` is on; a read that cannot be
+    """A page's labels are asked for, written and read again in the labels pass only while ``PAGE_LABELS_WRITE`` is on; a read that cannot be
     kept whole leaves them unknown, never the list of an earlier read."""
 
     @pytest.fixture
@@ -4128,7 +4129,7 @@ class TestPageLabels:
 
         assert db.records["10"].labels is None and "labels" not in db.records["10"].to_arango_record()
         assert not [e for e in self._expands(search) if "metadata.labels" in e]
-        assert not [q for q in search.queries if "order by created" in q.get("cql", "")], "no backfill"
+        assert not [q for q in search.queries if "order by created" in q.get("cql", "")], "no labels pass"
         assert checkpoints.node_writes == []
 
     @pytest.mark.usefixtures("writing")
@@ -4147,11 +4148,14 @@ class TestPageLabels:
                       labelled(v1_page("11", version=2), "a", "b", more=True))
         search.by_created = {None: search_page([])}
         checkpoints.node_writes.clear()
-        await connector._sync_spaces_content([ENG])
+        with clock.use_clock(1_800_000_000_000):
+            await connector._sync_spaces_content([ENG])
 
         assert all("metadata.labels" in e for e in self._expands(search))
         assert db.records["10"].labels == ["ops", "mine", "Release-Notes"]
-        assert db.records["10"].to_arango_record()["labels"] == ["ops", "mine", "Release-Notes"]
+        # Stamped with the time the listing request was sent.
+        assert db.records["10"].to_arango_record() | {"_key": None} == {
+            "_key": None, "orgId": db.org_id, "labels": ["ops", "mine", "Release-Notes"], "labelsReadAt": 1_800_000_000_000}
         # The cut list is never stored, and the one an earlier read stored is taken off before the save.
         assert db.records["11"].labels is None and "labels" not in db.records["11"].to_arango_record()
         assert checkpoints.node_writes[0] == ("forget", [db.records["11"].id])
@@ -4167,9 +4171,14 @@ class TestPageLabels:
         assert db.records["10"].labels == []
         assert db.records["11"].labels is None
 
-    async def test_the_backfill_reads_stored_pages_by_creation_from_its_cursor_until_the_listing_ends(
+    @staticmethod
+    def _rotation_reads(search: ContentSearch, kind: str = "type=page") -> list[dict[str, Any]]:
+        return [q for q in search.queries if "order by created" in q.get("cql", "") and q.get("cql", "").startswith(kind)]
+
+    async def test_the_rotation_reads_stored_pages_by_creation_with_the_time_it_asked_and_starts_again_when_done(
         self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """A label change moves no page version, so the pass never ends: once the listing ends it starts again."""
         api.on("GET", f"{V2}/spaces/77/pages", in_space("20", "21"))
         api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
         serve_bodies(api)
@@ -4178,29 +4187,56 @@ class TestPageLabels:
         connector, _ = await ready_connector(db, checkpoints)
         await connector._sync_spaces_content([ENG])
         monkeypatch.setattr(page_labels, "PAGE_LABELS_WRITE", True)
-        monkeypatch.setattr(connector_module, "PAGE_LABELS_BACKFILL_PAGES_PER_SYNC", 1)
+        # One request for the blog posts' pass, one for the pages'.
+        monkeypatch.setattr(connector_module, "PAGE_LABELS_ROTATION_REQUESTS_PER_SYNC", 2)
         search.by_created = {
             None: search_page([labelled(v1_page("20"), "ops"), labelled(v1_page("99"), "not-stored")], cursor="c1"),
             "c1": search_page([labelled(v1_page("21"), "x", more=True), labelled(v1_page("20"), "ops")]),
         }
         ids = {name: db.records[name].id for name in ("20", "21")}
 
-        await connector._backfill_page_labels("ENG", RecordType.CONFLUENCE_PAGE)
-        assert checkpoints.nodes["webpages"] == {ids["20"]: {"id": ids["20"], "orgId": db.org_id, "labels": ["ops"]}}
-        backfill = [q for q in search.queries if "order by created" in q.get("cql", "")]
-        assert [q.get("expand") for q in backfill] == ["metadata.labels"]
-        assert [q.get("limit") for q in backfill] == ["50"]
+        with clock.use_clock(1_000):
+            await connector._rotate_page_labels(["ENG"])
+        assert checkpoints.nodes["webpages"] == {
+            ids["20"]: {"id": ids["20"], "orgId": db.org_id, "labels": ["ops"], "labelsReadAt": 1_000}}
+        assert [(q.get("expand"), q.get("limit")) for q in self._rotation_reads(search)] == [("metadata.labels", "50")]
 
-        await connector._backfill_page_labels("ENG", RecordType.CONFLUENCE_PAGE)
-        assert [q.get("cursor") for q in search.queries if "order by created" in q.get("cql", "")] == [None, "c1"]
+        with clock.use_clock(2_000):
+            await connector._rotate_page_labels(["ENG"])
+        assert [q.get("cursor") for q in self._rotation_reads(search)] == [None, "c1"]
+        assert checkpoints.nodes["webpages"][ids["20"]]["labelsReadAt"] == 2_000
         assert ("forget", [ids["21"]]) in checkpoints.node_writes
 
-        search.queries.clear()
-        await connector._backfill_page_labels("ENG", RecordType.CONFLUENCE_PAGE)
-        assert not [q for q in search.queries if "order by created" in q.get("cql", "")], "the listing ended: done"
+        with clock.use_clock(3_000):
+            await connector._rotate_page_labels(["ENG"])
+        assert [q.get("cursor") for q in self._rotation_reads(search)] == [None, "c1", None], "the next pass"
+        assert checkpoints.nodes["webpages"][ids["20"]]["labelsReadAt"] == 3_000
 
     @pytest.mark.usefixtures("writing")
-    async def test_a_backfill_page_not_read_keeps_the_cursor(self, api, db, checkpoints, search) -> None:
+    async def test_one_budget_a_sync_is_shared_and_the_unit_whose_last_pass_is_oldest_goes_first(
+        self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("20"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        self._listing(search, v1_page("20"))
+        search.by_created = {None: search_page([labelled(v1_page("20"), "ops")])}
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        monkeypatch.setattr(connector_module, "PAGE_LABELS_ROTATION_REQUESTS_PER_SYNC", 1)
+        keys = {kind: next(k for k in checkpoints.sync_points if "labels_rotation" in k and kind in k)
+                for kind in ("CONFLUENCE_PAGE", "CONFLUENCE_BLOGPOST")}
+
+        for older, kind in (("CONFLUENCE_PAGE", "type=page"), ("CONFLUENCE_BLOGPOST", "type=blogpost")):
+            for unit, key in keys.items():
+                checkpoints.sync_points[key] = {"cursor": "", "passStartedAt": "", "lastPassStartedAt": 5 if unit == older else 9}
+            search.queries.clear()
+            await connector._rotate_page_labels(["ENG"])
+            assert len(self._rotation_reads(search, "type=")) == 1, "one request, the whole sync's budget"
+            assert len(self._rotation_reads(search, kind)) == 1, older
+
+    @pytest.mark.usefixtures("writing")
+    async def test_a_rotation_page_not_read_keeps_the_cursor(self, api, db, checkpoints, search) -> None:
         api.on("GET", f"{V2}/spaces/77/pages", in_space("20"))
         api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
         serve_bodies(api)
@@ -4211,12 +4247,12 @@ class TestPageLabels:
         await connector._sync_spaces_content([ENG])
 
         search.queries.clear()
-        await connector._backfill_page_labels("ENG", RecordType.CONFLUENCE_PAGE)
-        assert [q.get("cursor") for q in search.queries if "order by created" in q.get("cql", "")] == ["c1"]
+        await connector._rotate_page_labels(["ENG"])
+        assert [q.get("cursor") for q in self._rotation_reads(search)] == ["c1"]
         assert checkpoints.nodes["webpages"][db.records["20"].id]["labels"] == ["ops"]
 
     @pytest.mark.usefixtures("writing")
-    async def test_a_failed_read_of_the_stored_pages_keeps_the_backfill_cursor(self, api, db, checkpoints, search) -> None:
+    async def test_a_failed_read_of_the_stored_pages_keeps_the_rotation_cursor(self, api, db, checkpoints, search) -> None:
         """An outage of the stored-record read is not "none of these pages are stored": nothing moves on."""
         api.on("GET", f"{V2}/spaces/77/pages", in_space("20"))
         api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
@@ -4225,19 +4261,19 @@ class TestPageLabels:
         search.by_created = {None: search_page([])}
         connector, _ = await ready_connector(db, checkpoints)
         await connector._sync_spaces_content([ENG])
-        key = next(k for k in checkpoints.sync_points if "labels_backfill" in k and "CONFLUENCE_PAGE" in k)
-        checkpoints.sync_points[key] = {"cursor": "c1", "done": ""}
+        key = next(k for k in checkpoints.sync_points if "labels_rotation" in k and "CONFLUENCE_PAGE" in k)
+        checkpoints.sync_points[key] = {"cursor": "c1", "passStartedAt": 5}
         search.by_created = {"c1": search_page([labelled(v1_page("20"), "ops")])}
 
         async def outage(*_: object, **__: object) -> dict:
             raise RuntimeError("graph unavailable")
         db.get_records_by_external_ids = outage  # type: ignore[method-assign]
-        await connector._backfill_page_labels("ENG", RecordType.CONFLUENCE_PAGE)
+        await connector._rotate_page_labels(["ENG"])
 
-        assert checkpoints.sync_points[key]["cursor"] == "c1" and not checkpoints.sync_points[key]["done"]
+        assert checkpoints.sync_points[key] == {"cursor": "c1", "passStartedAt": 5}
 
     @pytest.mark.usefixtures("writing")
-    async def test_a_refused_label_write_keeps_the_backfill_cursor(self, api, db, checkpoints, search) -> None:
+    async def test_a_refused_label_write_keeps_the_rotation_cursor(self, api, db, checkpoints, search) -> None:
         api.on("GET", f"{V2}/spaces/77/pages", in_space("20"))
         api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
         serve_bodies(api)
@@ -4245,16 +4281,15 @@ class TestPageLabels:
         search.by_created = {None: search_page([])}
         connector, _ = await ready_connector(db, checkpoints)
         await connector._sync_spaces_content([ENG])
-        key = next(k for k in checkpoints.sync_points if "labels_backfill" in k and "CONFLUENCE_PAGE" in k)
-        checkpoints.sync_points[key] = {"cursor": "c1", "done": ""}
+        key = next(k for k in checkpoints.sync_points if "labels_rotation" in k and "CONFLUENCE_PAGE" in k)
+        checkpoints.sync_points[key] = {"cursor": "c1", "passStartedAt": 5}
         search.by_created = {"c1": search_page([labelled(v1_page("20"), "ops")])}
 
         async def refused(nodes: list, collection: str) -> bool:
             return False
         checkpoints.batch_upsert_nodes = refused  # type: ignore[method-assign]
-        with pytest.raises(Exception, match="did not save"):
-            await connector._backfill_page_labels("ENG", RecordType.CONFLUENCE_PAGE)
-        assert checkpoints.sync_points[key]["cursor"] == "c1" and not checkpoints.sync_points[key]["done"]
+        await connector._rotate_page_labels(["ENG"])
+        assert checkpoints.sync_points[key] == {"cursor": "c1", "passStartedAt": 5}
 
     @pytest.mark.usefixtures("writing")
     async def test_an_offset_next_link_is_followed_as_an_offset(self, api, db, checkpoints, search) -> None:
@@ -4268,5 +4303,4 @@ class TestPageLabels:
         connector, _ = await ready_connector(db, checkpoints)
         await connector._sync_spaces_content([ENG])
 
-        backfill = [q for q in search.queries if "order by created" in q.get("cql", "")]
-        assert [(q.get("start"), q.get("cursor")) for q in backfill][:2] == [(None, None), ("50", None)]
+        assert [(q.get("start"), q.get("cursor")) for q in self._rotation_reads(search)][:2] == [(None, None), ("50", None)]

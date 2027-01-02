@@ -48,23 +48,45 @@ def test_read_page_labels(item: dict[str, Any], read: PageLabelsRead) -> None:
     assert read_page_labels(item) == read
 
 
-def _page(labels: list[str] | None) -> WebpageRecord:
+READ_AT = 1_767_225_600_000
+_UNSET: Any = object()
+
+
+def _page(labels: list[str] | None, read_at: Any = _UNSET) -> WebpageRecord:  # noqa: ANN401
+    stamp = (READ_AT if labels is not None else None) if read_at is _UNSET else read_at
     return WebpageRecord(org_id="o", record_name="p", record_type=RecordType.CONFLUENCE_PAGE, external_record_id="1",
                          version=1, origin=OriginTypes.CONNECTOR, connector_name=Connectors.CONFLUENCE, connector_id="c",
-                         labels=labels)
+                         labels=labels, labels_read_at=stamp)
 
 
-def test_a_page_writes_labels_only_when_they_were_read() -> None:
-    assert "labels" not in _page(None).to_arango_record()
-    assert _page([]).to_arango_record()["labels"] == []
+def test_a_page_writes_labels_only_when_they_were_read_and_always_with_their_read_time() -> None:
+    assert not {"labels", "labelsReadAt"} & set(_page(None).to_arango_record())
+    assert _page([]).to_arango_record() | {"_key": None} == {"_key": None, "orgId": "o", "labels": [], "labelsReadAt": READ_AT}
     assert _page(["ops"]).to_arango_record()["labels"] == ["ops"]
+    assert _page(["ops"]).to_arango_record()["labelsReadAt"] == READ_AT
+
+
+@pytest.mark.parametrize(("labels", "read_at"), [(["ops"], None), (None, READ_AT), (["ops"], -1), (["ops"], 1.5)])
+def test_a_webpage_record_refuses_labels_without_their_read_time_and_the_reverse(labels: Any, read_at: Any) -> None:  # noqa: ANN401
+    with pytest.raises(ValueError):
+        _page(labels, read_at)
 
 
 def test_a_stored_page_reads_its_labels_back_and_none_stored_stays_unknown() -> None:
     record_doc = {**_page(None).to_arango_base_record(), "id": "r1"}
-    assert WebpageRecord.from_arango_record({"labels": ["ops"]}, record_doc).labels == ["ops"]
+    back = WebpageRecord.from_arango_record({"labels": ["ops"], "labelsReadAt": READ_AT}, record_doc)
+    assert (back.labels, back.labels_read_at) == (["ops"], READ_AT)
     assert WebpageRecord.from_arango_record({}, record_doc).labels is None
-    assert WebpageRecord.from_arango_record({"labels": "ops"}, record_doc).labels is None
+    assert WebpageRecord.from_arango_record({"labels": "ops", "labelsReadAt": READ_AT}, record_doc).labels is None
+
+
+@pytest.mark.parametrize("read_at", [None, "2027-01-01", True, -1])
+def test_a_stored_list_without_a_read_time_loads_as_not_known(read_at: Any) -> None:  # noqa: ANN401
+    """So a save of the record read back writes neither, rather than the list without its age."""
+    record_doc = {**_page(None).to_arango_base_record(), "id": "r1"}
+    back = WebpageRecord.from_arango_record({"labels": ["ops"], "labelsReadAt": read_at}, record_doc)
+    assert (back.labels, back.labels_read_at) == (None, None)
+    assert not {"labels", "labelsReadAt"} & set(back.to_arango_record())
 
 
 @pytest.mark.parametrize("labels", [[""], ["x" * 256], [f"l{i}" for i in range(PAGE_LABELS_STORED_MAX + 1)]])
