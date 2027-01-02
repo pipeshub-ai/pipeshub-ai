@@ -257,13 +257,19 @@ COMMANDS = [
     "cat {first} | wc -c", "grep -l alpha {first}", "grep -l alpha .", "find . -type f | wc -l", "grep -r nothing .",
     "echo {first} | xargs cat", "find . -type d | xargs ls",
     "rg -l alpha .", "rg -c alpha .", "rg --files .", "rg -l alpha {first}",
+    # Options that would leave the links unfollowed, in every form the program takes, and values that look like "--".
+    "rg --no-follow -l alpha .", "rg -l alpha . --no-follow", "rg --no-follow -l -e alpha -g -- .", "find . -type f | xargs rg --no-follow -l alpha",
+    "grep --di recurse -l alpha .", "grep --di=rec -l alpha .", "grep -l alpha . --dir recurse", "grep -ld recurse alpha .",
+    "grep --exclude -- -rl alpha .", "grep -rl -d skip alpha .",
+    "ls -lRH .", "ls -lR . -H", "ls -lR --dereference-command-line .", "ls -lR --dereference-command-line-s .", "ls -lR -I -- .", "ls -lR --ignore -- .",
+    "ls -lR . -I", "ls -lR . --hide", "find . -type d | xargs ls -lH", "file -h {first}", "file --no-d {first}", "file -F -- {first}",
 ]
 
 
 @pytest.mark.parametrize("command", COMMANDS)
 async def test_a_command_gives_what_it_gives_on_the_files_themselves(records: Path, tmp_path: Path, command: str) -> None:
-    if command.startswith("rg") and shutil.which("rg") is None:
-        pytest.skip("no ripgrep")
+    if any(shutil.which(name) is None and re.search(rf"(^|xargs ){name} ", command) for name in ("rg", "file")):
+        pytest.skip("not installed")
     for age, i in enumerate(READABLE):
         os.utime(stored(records, i), (1_700_000_000 + age, 1_700_000_000 + age))
     plain = tmp_path / "plain"
@@ -282,13 +288,56 @@ async def test_a_command_gives_what_it_gives_on_the_files_themselves(records: Pa
     assert (ok, lines(out)) == (expected[0], lines(expected[1]))
 
 
+@pytest.mark.parametrize("held", [True, False])
+@pytest.mark.parametrize("command", [
+    "ls -lR -I -- .", "ls -lRH .", "ls -lR . --hide", "ls -lR . -I", "ls --hyperlink=always -R .", "ls -R --hyp .", "ls -lR --deref-command-line .",
+    "ls -lH {folder}", "find . -type d | xargs ls -lH", "file -h {first}", "rg --color always --hyperlink-format default -l alpha .",
+    "rg --color=always --hyperlink-format=file://{{host}}{{path}} alpha .", "rg --no-follow --files .",
+])
+async def test_no_option_shows_where_a_file_is_stored(
+    records: Path, monkeypatch: pytest.MonkeyPatch, command: str, held: bool,
+) -> None:
+    if not held:  # so few open files allowed that the links name the stored files
+        real = asyncio.create_subprocess_exec
+        few = (
+            "import os,resource,sys;resource.setrlimit(resource.RLIMIT_NOFILE,(200,200));os.execv(sys.executable,[sys.executable,*sys.argv[1:]])"
+        )
+        monkeypatch.setattr(ss.asyncio, "create_subprocess_exec", lambda exe, *args, **kwargs: real(exe, "-c", few, *args, **kwargs))
+    _ok, out = await run(records, command.format(first=name(0), folder=vrid(0)))
+    assert "Board" not in out
+    assert "doc0" not in out
+    assert "->" not in out
+
+
+@pytest.mark.parametrize(("command", "becomes"), [
+    ("rg --no-follow -l x .", "rg --follow -l x ."),
+    ("rg --no-foll x .", "rg --follow --no-foll x ."),  # ripgrep takes whole names only, and says so
+    ("rg -e --no-follow .", "rg --follow -e --no-follow ."),
+    ("rg -l x -- --no-follow", "rg --follow -l x -- --no-follow"),
+    ("rg --hyperlink-format default x .", "rg --follow x ."),
+    ("ls -lHR .", "ls -L -lR ."),
+    ("ls -H .", "ls -L ."),
+    ("ls -IH .", "ls -L -IH ."),
+    ("ls -I --hyperlink .", "ls -L -I --hyperlink ."),
+    ("ls --h .", "ls -L --h ."),  # ambiguous: ls refuses it
+    ("file -bh a", "file -L -b a"),
+    ("file -F -h a", "file -L -F -h a"),
+    ("xargs -0 rg --no-follow x", "xargs -0 rg --follow x"),
+    ("wc -l a", "wc -l a"),
+])
+def test_what_would_undo_following_a_link_is_taken_out(command: str, becomes: str) -> None:
+    assert ss._following_links(command.split()) == becomes.split()
+
+
 @pytest.mark.parametrize(("args", "walks"), [
     ("-rl x .", True), ("-lR x .", True), ("--recursive x", True), ("--dereference-rec x", True), ("-l x f", False),
     ("-e r f", False), ("-er f", False), ("-e -r f", False), ("-- -r f", False), ("-d skip x", False), ("-dskip x", False),
     ("--directories read x", False), ("--regexp -r f", False), ("--regexp=-r f", False), ("-A 3 -r x", True), ("-m1 -r x", True),
+    ("--di recurse x", True), ("--di=rec x", True), ("--di re x", False), ("--exclude -r x f", False), ("--exclude=x -r x", True),
+    ("--devices=skip x f", False), ("--de x f", False), ("--der x", True), ("-ld recurse x", True), ("-dread x", False),
 ])
 def test_a_recursive_grep_is_recognised(args: str, walks: bool) -> None:
-    assert ss._grep_walks_folders(args.split()) is walks
+    assert (ss._following_links(["grep", *args.split()]) != ["grep", *args.split()]) is walks
 
 
 # ---- files that change meanwhile ----
@@ -315,6 +364,53 @@ async def test_a_record_removed_between_two_stages_is_no_failure(records: Path, 
     ok, out = await run(records, "grep -rlZ alpha . | xargs -0 grep -l alpha")
     assert ok, out
     assert sorted(out.split()) == [f"./{name(0)}", f"./{name(2)}"]
+
+
+@pytest.mark.parametrize("held", [True, False])
+async def test_a_record_removed_between_two_stages_is_not_one_without_the_text(
+    records: Path, monkeypatch: pytest.MonkeyPatch, held: bool,
+) -> None:
+    """``grep -L`` lists the files that do not hold the text; one that is gone is not among them."""
+    real = ss._sanitize_xargs_input
+
+    def removed_first(*args: object) -> bytes:
+        stored(records, 1).unlink()
+        return real(*args)
+
+    monkeypatch.setattr(ss, "_sanitize_xargs_input", removed_first)
+    if not held:
+        monkeypatch.setattr(ss, "_LANDLOCK_EXEC", str(_without_held_files(records)))
+    _ok, out = await run(records, "grep -rlZ alpha . | xargs -0 grep -L alpha")
+    assert out == "No matches found."
+    ok, out = await run(records, "grep -rl alpha . | grep -c json")
+    assert (ok, out.strip()) == (True, "2")
+
+
+def _without_held_files(records: Path) -> Path:
+    """The wrapper as it runs where not all files may be open at once."""
+    source = Path(landlock_exec.__file__).read_text().replace("    hold = os.path", "    hold = False and os.path")
+    assert "hold = False" in source
+    copy = records.parents[2] / "landlock_exec.py"
+    copy.write_text(source)
+    return copy
+
+
+@pytest.mark.parametrize("command", ["grep -rl alpha . | wc -l", "grep -rl alpha . | sort | head -3", "grep -rl alpha ."])
+async def test_a_view_that_cannot_be_finished_fails_the_whole_pipeline(
+    records: Path, monkeypatch: pytest.MonkeyPatch, command: str,
+) -> None:
+    """Later commands would run in the unfinished folder, and ``wc -l`` would answer 0."""
+    broken = records.parents[2] / "landlock_exec.py"
+    source = Path(landlock_exec.__file__).read_text().replace(
+        "                os.symlink(", "                if number > FIRST_FILE_FD:\n                    raise OSError(28, 'No space left on device')\n                os.symlink(")
+    assert "No space" in source
+    broken.write_text(source)
+    monkeypatch.setattr(ss, "_LANDLOCK_EXEC", str(broken))
+    ok, out = await run(records, command)
+    assert not ok
+    assert out.startswith("Command failed (exit 126)")
+    assert "No space left on device" in out
+    assert "Board" not in out
 
 
 async def test_few_open_files_allowed_still_searches(records: Path) -> None:
@@ -362,7 +458,7 @@ async def test_a_memory_folder_of_somebody_else_is_not_used(records: Path, views
 
 
 async def test_a_cancelled_command_leaves_no_view(records: Path, views: Path) -> None:
-    task = asyncio.create_task(tool(records).run_command("c1", "grep -rE '(a|aa)+$' ."))
+    task = asyncio.create_task(tool(records).run_command("c1", f"tail -f {name(0)}"))  # stays until it is ended
     for _ in range(500):
         if views.is_dir() and os.listdir(views):
             break

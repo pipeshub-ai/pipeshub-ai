@@ -235,11 +235,13 @@ def view_files(groups, *, build: bool):  # noqa: ANN001, ANN201
             number += 1
             fd = _open_below(libc, folder_fd, real, rel, openat2=openat2) if folder_fd >= 0 else -1
             if fd < 0:
-                if hold and not build:
-                    # Gone since the first command made the entry: nothing to read, as no failure.
-                    fd = os.open(os.devnull, os.O_RDONLY)
-                    os.dup2(fd, number)
-                    os.close(fd)
+                if not build:
+                    # Gone since the first command made the entry, so the entry goes too: a link that leads
+                    # nowhere would fail a search, and an empty file would count as one without the text.
+                    try:  # noqa: SIM105 - one import less for every command
+                        os.unlink(name)
+                    except FileNotFoundError:
+                        pass
                 continue
             if build:
                 parent = os.path.dirname(name)
@@ -282,7 +284,7 @@ def main(argv: list[str]) -> None:
         else:
             limit_resources()
             confine(*argv[1:sep])
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, MemoryError) as e:
         # Of a view only the reason is told: the error can name a stored path.
         said = f"cannot use the record view: {getattr(e, 'strerror', None) or type(e).__name__}" if argv[1].startswith("--view=") else e
         sys.stderr.write(f"landlock: refusing to run unconfined: {said}\n")

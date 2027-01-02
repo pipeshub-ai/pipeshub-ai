@@ -1338,59 +1338,120 @@ def _view_of(view_dir: str, sources: list[tuple[str, str, list[tuple[str, str]]]
     return _View(view_dir, groups)
 
 
-# What makes each binary treat a view's symbolic links as the files they stand for.
-_FOLLOW_LINKS_FLAG = {"find": "-L", "ls": "-L", "file": "-L", "rg": "--follow"}
+@dataclass(frozen=True)
+class _LinkRule:
+    """How a binary is made to treat a view's symbolic links as the files they stand for."""
+
+    flag: str  # makes it follow links
+    # What would undo that, or print where a link leads: taken out, as on the files themselves it changes nothing.
+    undo: frozenset[str]
+    short_values: str  # short options that take a value
+    long: str  # its long options; "=" after one whose value may be the next argument
+    abbreviates: bool = True  # GNU programs take any unambiguous beginning of a long option
+
+    @functools.cached_property
+    def long_names(self) -> dict[str, bool]:
+        return {f"--{name.rstrip('=')}": name.endswith("=") for name in self.long.split()}
+
+    def long_option(self, name: str) -> str:
+        """The option that *name* means; *name* itself when it is unknown or ambiguous (the binary then refuses it)."""
+        if name in self.long_names or not self.abbreviates:
+            return name
+        meant = [full for full in self.long_names if full.startswith(name)]
+        return meant[0] if len(meant) == 1 else name
+
+
+_GREP_LINK_RULE = _LinkRule(
+    # Given only to a grep that walks folders already; no option turns it off, and a later -d still decides over it.
+    "-R", frozenset(), "efmABCdDX",
+    "after-context= basic-regexp before-context= binary binary-files= byte-offset color colour context= count"
+    " dereference-recursive devices= directories= exclude= exclude-dir= exclude-from= extended-regexp file= files-with-matches"
+    " files-without-match fixed-regexp fixed-strings group-separator= help ignore-case include= initial-tab invert-match label="
+    " line-buffered line-number line-regexp max-count= no-filename no-group-separator no-ignore-case no-messages null null-data"
+    " only-matching perl-regexp quiet recursive regexp= silent text unix-byte-offsets version with-filename word-regexp",
+)
+_LINK_RULES = {
+    "grep": _GREP_LINK_RULE, "egrep": _GREP_LINK_RULE, "fgrep": _GREP_LINK_RULE,
+    "find": _LinkRule("-L", frozenset(), "", "", abbreviates=False),  # the validator refuses -P and -H
+    "ls": _LinkRule(
+        "-L", frozenset({"-H", "--dereference-command-line", "--dereference-command-line-symlink-to-dir", "--hyperlink"}), "ITw",
+        "all almost-all author block-size= classify color context dereference dereference-command-line"
+        " dereference-command-line-symlink-to-dir directory dired escape file-type format= full-time group-directories-first help"
+        " hide= hide-control-chars human-readable hyperlink ignore= ignore-backups indicator-style= inode kibibytes literal no-group"
+        " numeric-uid-gid quote-name quoting-style= recursive reverse show-control-chars si size sort= tabsize= time= time-style="
+        " version width= zero",
+    ),
+    "file": _LinkRule(
+        "-L", frozenset({"-h", "--no-dereference"}), "eFfmP",
+        "apple brief checking-printout compile debug dereference exclude= exclude-quiet= extension files-from= help keep-going list"
+        " magic-file= mime mime-encoding mime-type no-buffer no-dereference no-pad no-sandbox parameter= preserve-date print0 raw"
+        " separator= special-files uncompress uncompress-noreport version",
+    ),
+    "rg": _LinkRule(
+        "--follow", frozenset({"--no-follow", "--hyperlink-format"}), "ABCEMTdefgjmrt",
+        "after-context= before-context= color= colors= context= context-separator= dfa-size-limit= encoding= engine="
+        " field-context-separator= field-match-separator= file= generate= glob= hostname-bin= hyperlink-format= iglob= ignore-file="
+        " max-columns= max-count= max-depth= max-filesize= maxdepth= no-follow path-separator= pre= pre-glob= regex-size-limit="
+        " regexp= replace= sort= sortr= threads= type= type-add= type-clear= type-not=",
+        abbreviates=False,
+    ),
+}
+
+
+def _read_options(args: list[str], rule: _LinkRule) -> tuple[list[tuple[str, str]], list[str]]:
+    """The options among *args* as (name, value), each long one by its full name, and *args* without those that *rule*
+    takes out. Read as the binary reads them, so that no value is taken for an option or for the ``--`` that ends them."""
+    options: list[tuple[str, str]] = []
+    kept: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            break
+        following = args[i + 1] if i + 1 < len(args) else ""
+        width = 1
+        if arg.startswith("--"):
+            name, has_value, value = arg.partition("=")
+            name = rule.long_option(name)
+            if not has_value and rule.long_names.get(name):
+                value, width = following, 2
+            options.append((name, value))
+            if name not in rule.undo:
+                kept += args[i:i + width]
+        elif len(arg) > 1 and arg[0] == "-":
+            end = next((n for n, ch in enumerate(arg[1:], 1) if ch in rule.short_values), None)
+            letters, value = (arg[1:], "") if end is None else (arg[1:end + 1], arg[end + 1:])
+            if end is not None and not value:
+                value, width = following, 2
+            options += [(f"-{ch}", "") for ch in letters[:-1]] + [(f"-{letters[-1]}", value)]
+            left = "".join(ch for ch in letters if f"-{ch}" not in rule.undo)
+            if left:
+                kept += [f"-{left}{arg[len(letters) + 1:]}", *args[i + 1:i + width]]
+        else:
+            kept.append(arg)
+        i += width
+    return options, [*kept, *args[i:]]
 
 
 def _following_links(tokens: list[str]) -> list[str]:
     """A stage for a run in a view: the same command, which there gives what it would give on the files themselves."""
-    binary = tokens[0]
-    if binary == "xargs":
+    if tokens[0] == "xargs":
         sub = _find_xargs_sub_binary(tokens, 0)
         return tokens if sub is None else [*tokens[:sub], *_following_links(tokens[sub:])]
-    if binary in ("grep", "egrep", "fgrep"):
-        # -R is -r that follows links. Only for a search that walks folders already; a later -d still decides over it.
-        return [binary, "-R", *tokens[1:]] if _grep_walks_folders(tokens[1:]) else tokens
-    flag = _FOLLOW_LINKS_FLAG.get(os.path.basename(binary))
-    if flag is None:
+    rule = _LINK_RULES.get(os.path.basename(tokens[0]))
+    if rule is None:
         return tokens
-    if flag == "-L" and binary != "find":
-        # Last, so that it decides over an option like ``ls -H``.
-        end = tokens.index("--") if "--" in tokens else len(tokens)
-        return [*tokens[:end], flag, *tokens[end:]]
-    return [binary, flag, *tokens[1:]]
+    options, kept = _read_options(tokens[1:], rule)
+    if rule is _GREP_LINK_RULE and not any(_walks_folders(name, value) for name, value in options):
+        return tokens
+    return [tokens[0], rule.flag, *kept]
 
 
-def _grep_walks_folders(args: list[str]) -> bool:
-    """Whether a grep with *args* searches folders (``-r``, ``-R``, ``-d recurse``, in any spelling)."""
-    value_next = False
-    for i, arg in enumerate(args):
-        if value_next:
-            value_next = False
-            continue
-        if arg == "--":
-            break
-        following = args[i + 1] if i + 1 < len(args) else "-"
-        if arg.startswith("--"):
-            name, _, value = arg.partition("=")
-            if len(name) > len("--re") and any(f.startswith(name) for f in _GREP_RECURSIVE_LONG_FLAGS):
-                return True
-            if len(name) > len("--di") and "--directories".startswith(name):
-                if "recurse".startswith(value or following):
-                    return True
-                value_next = not value
-            else:
-                value_next = arg in ("--regexp", "--file", "--max-count", "--include", "--exclude", "--exclude-dir")
-        elif arg.startswith("-"):
-            options = _short_options("grep", arg)
-            if "-r" in options or "-R" in options:
-                return True
-            if options and options[-1][1] in _SHORT_OPTIONS_WITH_VALUE["grep"]:
-                value = arg[len(options) + 1:]
-                if options[-1] == "-d" and "recurse".startswith(value or following):
-                    return True
-                value_next = not value
-    return False
+def _walks_folders(name: str, value: str) -> bool:
+    """Whether this grep option makes it search folders. ``-d`` takes a beginning of its value too; "re" could be "read"."""
+    if name in ("-d", "--directories"):
+        return value.startswith("rec") and "recurse".startswith(value)
+    return name in ("-r", "-R", *_GREP_RECURSIVE_LONG_FLAGS)
 
 
 def _sanitize_xargs_input(data: bytes, cwd: str, view: _View | None = None) -> bytes:
@@ -1460,7 +1521,9 @@ def _force_xargs_null_delimited(tokens: list[str]) -> list[str]:
     return tokens[:insert_at] + ["-0"] + tokens[insert_at:]
 
 
-_NOT_RUN_EXIT = 126  # landlock_exec could not confine the command, or make its view
+# landlock_exec could not confine the command, or make its view (xargs has the same exit code for reasons of its own).
+_NOT_RUN_EXIT = 126
+_NOT_RUN_MESSAGE = b"landlock: refusing to run unconfined"
 _LANDLOCK_EXEC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "landlock_exec.py")
 # Locale only: the app's environment holds its secrets, and no stage needs them.
 _STAGE_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "LC_COLLATE")
@@ -1892,6 +1955,11 @@ async def _run_subprocess(
                 _communicate_capped(proc, stdin_data if i > 0 else None, cap),
                 timeout=remaining,
             )
+            if proc.returncode == _NOT_RUN_EXIT and stderr_bytes.startswith(_NOT_RUN_MESSAGE):
+                # Whatever the later stages made of its missing output would pass for an answer ("0" from ``wc -l``).
+                reason = _truncate(stderr_bytes.decode("utf-8", errors="replace").strip(), 200)
+                logger.warning("[storage_pattern_match] the command was not run: %s", reason)
+                return False, f"Command failed (exit {_NOT_RUN_EXIT}): {reason}"
             if truncated:
                 if fail_on_truncation:
                     return False, "Error: command output reached its cap"
@@ -1934,8 +2002,6 @@ async def _run_subprocess(
                 return True, _truncate(stdout, max_output_chars)
             return True, "No matches found."
 
-        if exit_code == _NOT_RUN_EXIT:
-            logger.warning("[storage_pattern_match] the command was not run: %s", _truncate(stderr.strip(), 200))
         error_detail = stderr.strip() or stdout.strip() or f"exit code {exit_code}"
         return False, f"Command failed (exit {exit_code}): {_truncate(error_detail, 2000)}"
 
