@@ -1366,6 +1366,30 @@ class TestMovesAndDeletions:
         assert [c.args for c in processor.delete_record_by_external_id.await_args_list] == [("conn-1", "attachment:88")]
         assert checkpoints["owed/space/all"] == {"pages": owed_after}
 
+    @pytest.mark.parametrize(("listed_by", "removed"), [(2, [("conn-1", "attachment:88")]), (4, [])])
+    @pytest.mark.asyncio
+    async def test_an_attachment_of_a_page_trashed_during_the_sync_stays_only_if_another_page_lists_it(
+        self, connector: DrupalWikiConnector, processor: MagicMock, listed_by: int, removed: list
+    ) -> None:
+        # Space 12 is read first and lists page 2. It is trashed before the trash is read, where the wiki lists no
+        # attachment with it. 88 was listed in space 12: with page 2 itself, or with page 4, where it moved to.
+        self.wiki(connector, processor, {
+            12: [page_payload(2), page_payload(4)], 91: [page_payload(3, space_id=91), page_payload(2, space_id=91)],
+        }, {91: [3]})
+        connector._reading_order = AsyncMock(return_value=[12, 91])
+        processor.get_records_by_parent = AsyncMock(side_effect=lambda _c, parent, record_type=None, **_k: (
+            [attachment_record(88, page_id=2)] if (parent, record_type) == ("page:2", RecordType.FILE.value) else []
+        ))
+        rows = {listed_by: [{"id": 88, "fileName": "a.pdf", "lastModified": 1000}]}
+        connector.data_source.list_attachments = AsyncMock(
+            side_effect=lambda page_id, **_k: response(rows.pop(page_id, []))  # once: not any more in the trash
+        )
+        connector.data_source.get_attachment = AsyncMock(side_effect=lambda a: response({"id": a}))
+
+        await connector._sync_pages({12: {"id": 12, "type": "BASIC"}, 91: {"id": 91, "type": "TRASH"}})
+
+        assert [c.args for c in processor.delete_record_by_external_id.await_args_list] == removed
+
     @pytest.mark.asyncio
     async def test_the_attachments_a_trashed_page_is_listed_with_go_along_with_it(
         self, connector: DrupalWikiConnector, processor: MagicMock

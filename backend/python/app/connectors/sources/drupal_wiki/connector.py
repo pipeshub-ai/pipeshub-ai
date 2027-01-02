@@ -306,8 +306,8 @@ class PageListing:
     stored_shared: set[int] = field(default_factory=set)
     # page -> {external id: record id} of its stored attachments, from the same read as ``stored``
     stored_attachments: dict[int, dict[str, str]] = field(default_factory=dict)
-    # every attachment listed this run
-    attachments_listed: set[str] = field(default_factory=set)
+    # every attachment listed this run -> the page that listed it last
+    attachments_listed: dict[str, int] = field(default_factory=dict)
     # pages saved this run, and the grants digest each page record was saved with
     written: set[int] = field(default_factory=set)
     written_as: dict[int, str] = field(default_factory=dict)
@@ -1393,7 +1393,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                             tree = parents or {}
                         records = await self._build_page_records(page, tree, listing)
                         if arrived:
-                            await self._remove_attachments_left_behind(page_id, space_id, listing)
+                            await self._remove_attachments_left_behind(
+                                page_id, space_id, {record.external_record_id for record, _ in records}, listing
+                            )
                 except (DrupalWikiSyncError, DrupalWikiAuthError):
                     raise
                 except Exception as e:
@@ -1956,7 +1958,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 async with _time_limit(PAGE_TIME_LIMIT_S):
                     rows: list[dict[str, Any]] = []
                     await self._list_page_attachments(page_id, rows)
-                    listing.attachments_listed |= {attachment_external_id(a["id"]) for a in rows}
+                    listing.attachments_listed |= {attachment_external_id(a["id"]): page_id for a in rows}
                     stored = listing.stored_attachments.get(page_id, {})
                     if any(
                         attachment_external_id(a["id"]) not in stored
@@ -2016,15 +2018,21 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         if left := [p.id for p in subpages if moved_to is None or p.external_record_group_id != str(moved_to)]:
             await self.data_entities_processor.on_records_detached_from_parent(left)
 
-    async def _remove_attachments_left_behind(self, page_id: int, space_id: int, listing: PageListing) -> None:
-        """Remove the stored attachments of a page that came into the private space ``space_id`` which the wiki did not
-        list with it: they are still stored in the space the page came from, whose readers could go on reading them. A
-        page whose list of attachments failed is owed, so they come back with it."""
+    async def _remove_attachments_left_behind(
+        self, page_id: int, space_id: int, arriving: set[str], listing: PageListing
+    ) -> None:
+        """Remove the stored attachments of a page that came into the private space ``space_id`` which are not
+        ``arriving`` with it: they are still stored in the space the page came from, whose readers could go on reading
+        them. That the page had them in that space earlier this run does not count; one that another page lists moved
+        there and stays. A page whose list of attachments failed is owed, so they come back with it."""
         for attachment in await self.data_entities_processor.get_records_by_parent(
             self.connector_id, page_external_id(page_id), RecordType.FILE.value
         ):
             external_id = attachment.external_record_id
-            if attachment.external_record_group_id == str(space_id) or external_id in listing.attachments_listed:
+            if (
+                attachment.external_record_group_id == str(space_id) or external_id in arriving
+                or listing.attachments_listed.get(external_id, page_id) != page_id
+            ):
                 continue
             await self.data_entities_processor.delete_record_by_external_id(self.connector_id, external_id)
             if (attachment_id := source_id_from_external(external_id, ATTACHMENT_ID_PREFIX)) is not None:
@@ -2059,7 +2067,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             # The page is still written; it is owed until its attachments are listed, so the
             # next run writes it again even below its space's checkpoint.
             listing.incomplete.add(page_id)
-        listing.attachments_listed |= {attachment_external_id(a.get("id")) for a in source_attachments}
+        listing.attachments_listed |= {attachment_external_id(a.get("id")): page_id for a in source_attachments}
         if listed_in_full:
             await self._remove_attachments_gone(page_id, listing)
 
