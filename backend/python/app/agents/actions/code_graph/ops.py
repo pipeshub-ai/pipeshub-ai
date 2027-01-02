@@ -118,8 +118,9 @@ _TEXT_RECORD_TYPES = ("FILE", "CODE_FILE")
 
 
 # Languages the parser extracts cross-file facts for (calls and imports). Every
-# other language is indexed for containment only, so an empty walk there says
-# nothing about the code -- and without saying so, it reads as "no callers".
+# other language has no import edges (name-only calls, symbols only, or containment
+# only), so an empty walk there says nothing about the code -- and without saying
+# so, it reads as "no callers".
 EDGE_LANGUAGES = frozenset(
     name for name, cfg in LANGUAGES.items() if cfg.call_types and cfg.import_handler_name
 )
@@ -128,6 +129,9 @@ EDGE_LANGUAGES = frozenset(
 NAME_ONLY_LANGUAGES = frozenset(
     name for name, cfg in LANGUAGES.items() if cfg.call_types and not cfg.import_handler_name
 )
+# Named symbols, outline and read_code by symbol, and no facts (T3): a config with no call types. A new language
+# config lands here, so the coverage note names it with no hand list.
+SYMBOLS_ONLY_LANGUAGES = frozenset(name for name, cfg in LANGUAGES.items() if not cfg.call_types)
 # Calls and imports resolve and types have methods, but no INHERITS/IMPLEMENTS/OVERRIDES:
 # Go satisfies interfaces implicitly, so nothing in the source names the link. (C has no
 # methods, so it has nothing to miss.)
@@ -167,7 +171,8 @@ def coverage_for(blocks: "Iterable[dict[str, Any]]") -> dict[str, Any] | None:
     if not languages and not no_heritage:
         return None
     name_only = sorted(languages & NAME_ONLY_LANGUAGES)
-    missing = sorted(languages - NAME_ONLY_LANGUAGES)
+    symbols_only = sorted(languages & SYMBOLS_ONLY_LANGUAGES)
+    missing = sorted(languages - NAME_ONLY_LANGUAGES - SYMBOLS_ONLY_LANGUAGES)
     parts = []
     if no_heritage:
         parts.append(
@@ -192,6 +197,8 @@ def coverage_for(blocks: "Iterable[dict[str, Any]]") -> dict[str, Any] | None:
                "are no IMPORTS edges. " + " ".join(_HERITAGE_NOTES[n] for n in with_heritage)
                + (f" {has(without)} no heritage edges." if without else ""))
         )
+    if symbols_only:
+        parts.append(f"For {', '.join(symbols_only)}: symbols and outline only; no call, import or inheritance edges.")
     if missing:
         parts.append(
             f"No CALLS, IMPORTS or heritage edges are extracted for {', '.join(missing)}; "
