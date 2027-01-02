@@ -268,6 +268,8 @@ COMMANDS = [
     "grep --di recurse -l alpha .", "grep --di=rec -l alpha .", "grep -l alpha . --dir recurse", "grep -ld recurse alpha .",
     "grep --exclude -- -rl alpha .", "grep -rl -d skip alpha .",
     "ls -lRH .", "ls -lR . -H", "ls -lR --dereference-command-line .", "ls -lR --dereference-command-line-s .", "ls -lR -I -- .", "ls -lR --ignore -- .",
+    "find . -type d | xargs -I L ls -l L", "find . -type d | xargs -IL find L -type f", "find . -type d | xargs -I R grep -rl alpha R",
+    "find . -type f | xargs -I f rg -l alpha f", "find . -type d | xargs -I{{}} find {{}} -type f",
     "ls -lR . -I", "ls -lR . --hide", "find . -type d | xargs ls -lH", "file -h {first}", "file --no-d {first}", "file -F -- {first}",
 ]
 
@@ -299,6 +301,7 @@ async def test_a_command_gives_what_it_gives_on_the_files_themselves(records: Pa
     "ls -lR -I -- .", "ls -lRH .", "ls -lR . --hide", "ls -lR . -I", "ls --hyperlink=always -R .", "ls -R --hyp .", "ls -lR --deref-command-line .",
     "ls -lH {folder}", "find . -type d | xargs ls -lH", "file -h {first}", "rg --color always --hyperlink-format default -l alpha .",
     "rg --color=always --hyperlink-format=file://{{host}}{{path}} alpha .", "rg --no-follow --files .",
+    "find . -type d | xargs -I L ls -lR L",
 ])
 async def test_no_option_shows_where_a_file_is_stored(
     records: Path, monkeypatch: pytest.MonkeyPatch, command: str, held: bool,
@@ -330,9 +333,30 @@ async def test_no_option_shows_where_a_file_is_stored(
     ("file -F -h a", "file -L -F -h a"),
     ("xargs -0 rg --no-follow x", "xargs -0 rg --follow x"),
     ("wc -l a", "wc -l a"),
+    ("xargs -I {} ls {}", "xargs -I {} ls -L {}"),
+    ("xargs -0 -I L ls -l L/x", "xargs -0 -I {file} ls -L -l {file}/x"),
+    ("xargs -IL find L -name {file}", "xargs -I {{file}} find -L {{file}} -name {file}"),
+    ("xargs --replace=R -r -- grep -r x R", "xargs -I {file} -r -- grep -R -r x {file}"),
+    ("xargs -I FILE grep x FILE", "xargs -I FILE grep x FILE"),
+    ("xargs -I x -IR -n 1 grep -r a R", "xargs -I {file} -I {file} -n 1 grep -R -r a {file}"),
+    ("xargs -I f rg -l f x", "xargs -I {file} rg --follow -l {file} x"),
+    ("xargs -I l xargs -I l ls l", "xargs -I {file} xargs -I {file} {file}s {file}"),
+    ("xargs -iL xargs ls L", "xargs -I {file} xargs ls -L {file}"),
 ])
 def test_what_would_undo_following_a_link_is_taken_out(command: str, becomes: str) -> None:
     assert ss._following_links(command.split()) == becomes.split()
+
+
+@pytest.mark.parametrize("command", [
+    "find -P {} -type f", "find -H {} -type f", "find -PL {}", "find {} -printf %l", "find {} -ls", "find {} -lname x", "find {} -xtype l",
+    "xargs find {} -printf %l", "find -D stat {}", "find -files0-from x",
+])
+def test_a_find_behind_xargs_passes_the_checks_of_one_in_front(command: str) -> None:
+    for whole in (f"find . -type d -print0 | xargs -0 -I{{}} {command}", command.replace("xargs ", "")):
+        ok, why = ss._validate_command(whole)
+        assert not ok
+        assert "allowlist" in why
+    assert ss._validate_command("find . -type d -print0 | xargs -0 -I{} find {} -maxdepth 1 -mtime -1 -name x")[0]
 
 
 @pytest.mark.parametrize(("args", "walks"), [

@@ -346,6 +346,21 @@ def _find_xargs_sub_binary(parts: list[str], index: int) -> int | None:
     return None
 
 
+def _find_primaries_error(args: list[str]) -> str | None:
+    """Why a find with *args* is refused: an allowlist of read-only primaries, in
+    addition to the denylist. Any "-"-prefixed argument not in it is rejected
+    outright (numeric values like the "-1" in "-mtime -1" are exempted, since
+    they are option VALUES, not primaries)."""
+    for arg in args:
+        if not arg.startswith("-") or arg in _FIND_ALLOWED_PRIMARIES:
+            continue
+        try:
+            float(arg)
+        except ValueError:
+            return f"Error: find primary '{arg}' is not in the read-only allowlist."
+    return None
+
+
 def _validate_xargs_subcommand(parts: list[str], xargs_index: int) -> str | None:
     """Validate the sub-command invoked by the xargs at ``parts[xargs_index]``.
 
@@ -378,6 +393,8 @@ def _validate_xargs_subcommand(parts: list[str], xargs_index: int) -> str | None
         sub_flag_err = _check_dangerous_flags(sub_binary, _own_args(parts, sub_index))
         if sub_flag_err:
             return sub_flag_err
+        if sub_binary == "find" and (find_err := _find_primaries_error(parts[sub_index + 1:])):
+            return find_err
 
         if sub_binary != "xargs":
             return None
@@ -799,22 +816,8 @@ def _validate_command(command: str) -> tuple[bool, str]:
             if len(operands) > 1:
                 return False, "Error: uniq accepts at most one input file (a second operand is written to)."
 
-        # find: allowlist of read-only primaries, checked in addition to the
-        # denylist above. Any "-"-prefixed argument not in the allowlist is
-        # rejected outright (numeric values like the "-1" in "-mtime -1" are
-        # exempted, since they are option VALUES, not primaries).
-        if binary == "find":
-            for arg in parts[1:]:
-                if not arg.startswith("-") or arg in _FIND_ALLOWED_PRIMARIES:
-                    continue
-                try:
-                    float(arg)
-                    continue
-                except ValueError:
-                    pass
-                return False, (
-                    f"Error: find primary '{arg}' is not in the read-only allowlist."
-                )
+        if binary == "find" and (find_err := _find_primaries_error(parts[1:])):
+            return False, find_err
 
         # xargs takes a sub-command as its argument -- validate that too,
         # walking through any further nested xargs (xargs -0 xargs ...).
@@ -1437,7 +1440,10 @@ def _following_links(tokens: list[str]) -> list[str]:
     """A stage for a run in a view: the same command, which there gives what it would give on the files themselves."""
     if tokens[0] == "xargs":
         sub = _find_xargs_sub_binary(tokens, 0)
-        return tokens if sub is None else [*tokens[:sub], *_following_links(tokens[sub:])]
+        if sub is None:
+            return tokens
+        own, command = _with_safe_replace_string(tokens[:sub], tokens[sub:])
+        return [*own, *_following_links(command)]
     rule = _LINK_RULES.get(os.path.basename(tokens[0]))
     if rule is None:
         return tokens
@@ -1445,6 +1451,33 @@ def _following_links(tokens: list[str]) -> list[str]:
     if rule is _GREP_LINK_RULE and not any(_walks_folders(name, value) for name, value in options):
         return tokens
     return [tokens[0], rule.flag, *kept]
+
+
+def _with_safe_replace_string(own: list[str], command: list[str]) -> tuple[list[str], list[str]]:
+    """The same xargs (*own* up to its *command*) with another replace string when the one of ``-I`` is part of a flag that
+    ``_following_links`` adds: xargs puts the path in every place of it, so ``-I L`` would make ``-L`` a wrong option."""
+    replace, kept, places, i = "", [own[0]], [], 1
+    while i < len(own):
+        arg = own[i]
+        width = 2 if arg in _XARGS_VALUE_FLAGS else 1
+        given = own[i + 1] if arg == "-I" and i + 1 < len(own) else arg[2:] if arg.startswith(("-I", "-i")) else None
+        if arg.partition("=")[0] == "--replace":
+            given = arg.partition("=")[2]
+        if given is None:
+            kept += own[i:i + width]
+        else:
+            replace = given or "{}"  # of several the last one counts
+            places.append(len(kept) + 1)
+            kept += ["-I", replace]
+        i += width
+    if not replace or not any(replace in rule.flag for rule in _LINK_RULES.values()):
+        return own, command
+    other = "{file}"
+    while any(other in arg for arg in command):
+        other = f"{{{other}}}"
+    for place in places:
+        kept[place] = other
+    return kept, [command[0], *(arg.replace(replace, other) for arg in command[1:])]  # xargs leaves the name as it is
 
 
 def _walks_folders(name: str, value: str) -> bool:
