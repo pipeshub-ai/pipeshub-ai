@@ -13,12 +13,14 @@
 # (Neo4j 6, Qdrant 6, Redis 2, Mongo 2). The app is 2 to 24 CPUs at 4 GB per CPU.
 #
 # The app is the only service with a published port (BENCH_PORT_HTTP -> 3000), so several stacks can
-# share a host. One app container only: a replica run is not built. The fake provider has 1 CPU and
+# share a host. It is on 127.0.0.1 unless APP_BIND_ADDRESS names another address, as in the file below it:
+# !override replaces the whole list, so the address has to be repeated here.
+# One app container only: a replica run is not built. The fake provider has 1 CPU and
 # mailpit with minio share 1 more (BENCH_AUX_CPUSET), so no container floats over the others' cores.
 services:
   pipeshub-ai:
     ports: !override
-      - "${BENCH_PORT_HTTP:?set BENCH_PORT_HTTP}:3000"
+      - "${APP_BIND_ADDRESS:-127.0.0.1}:${BENCH_PORT_HTTP:?set BENCH_PORT_HTTP}:3000"
     deploy: !reset null
     pids_limit: 16384
     cpus: ${BENCH_APP_CPUS:?set BENCH_APP_CPUS}

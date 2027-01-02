@@ -719,7 +719,8 @@ def test_bench_compose_pins_every_container() -> None:
         sets.append(svc["cpuset"])
     assert len(set(sets)) == len(sets) - 1  # mailpit and minio share the auxiliary set, nothing else does
     assert doc["services"]["mailpit"]["cpuset"] == doc["services"]["minio"]["cpuset"]
-    assert doc["services"]["pipeshub-ai"]["ports"] == ["${BENCH_PORT_HTTP:?set BENCH_PORT_HTTP}:3000"]
+    assert doc["services"]["pipeshub-ai"]["ports"] == [
+        "${APP_BIND_ADDRESS:-127.0.0.1}:${BENCH_PORT_HTTP:?set BENCH_PORT_HTTP}:3000"]
     assert "ports" not in doc["services"]["fake-ai"]
     assert "pipeshub-ai-replica" not in doc["services"]  # a replica run is not built, so nothing pretends to it
 

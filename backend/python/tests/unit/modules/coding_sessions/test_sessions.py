@@ -9,7 +9,15 @@ import pytest
 from app.connectors.sources.localKB.push.contract import parse_envelope
 from app.modules.coding_sessions.redact import redact_text
 from app.modules.coding_sessions.render import Origin, render, split_turns
-from app.modules.coding_sessions.transcript import Turn, attach_file, read_session
+from app.modules.coding_sessions.transcript import (
+    MAX_ANSWER,
+    MAX_COMMAND,
+    MAX_DIFF,
+    MAX_PROMPT,
+    Turn,
+    attach_file,
+    read_session,
+)
 from tests.support.cpu_budget import thread_cpu
 
 SID = "29e3177a-23d7-441c-ba95-336d43de4311"
@@ -159,6 +167,53 @@ def test_secrets_never_reach_a_record(secret: str, where: str) -> None:
     log.tool("Agent", {"description": leak, "prompt": leak}).tool("mcp__claude-artifacts__publish_version", {"title": leak, "content": leak}, "https://claude.ai/artifact/a1")
     log.lines.append(json.dumps({"type": "ai-title", "aiTitle": leak}))
     assert secret not in json.dumps(documents(log, ("/w/n.md", leak)))
+
+
+def _slash_command(args: str) -> str:
+    return f"<command-name>/deploy</command-name>\n<command-args>{args}</command-args>"
+
+
+#: Every place a session text gets a prefix or is cut, with the length it is cut to.
+WRITERS = {
+    "write": (MAX_DIFF, lambda log, t: log.tool("Write", {"file_path": "/w/a.yaml", "content": t})),
+    "edit-old": (MAX_DIFF // 2, lambda log, t: log.tool("Edit", {"file_path": "/w/a.yaml", "old_string": t, "new_string": "b"})),
+    "edit-new": (MAX_DIFF // 2, lambda log, t: log.tool("Edit", {"file_path": "/w/a.yaml", "old_string": "a", "new_string": t})),
+    "multi-edit": (MAX_DIFF // 2, lambda log, t: log.tool("MultiEdit", {"file_path": "/w/a.yaml", "edits": [{"old_string": "a", "new_string": t}]})),
+    "notebook": (MAX_DIFF // 2, lambda log, t: log.tool("NotebookEdit", {"notebook_path": "/w/a.ipynb", "new_source": t})),
+    "command": (MAX_COMMAND, lambda log, t: log.tool("Bash", {"command": t})),
+    "subagent": (MAX_COMMAND, lambda log, t: log.tool("Agent", {"description": "Look", "prompt": t})),
+    "answer": (MAX_ANSWER, lambda log, t: log.say(t)),
+    "plain-answer": (MAX_ANSWER, lambda log, t: log.add("assistant", t)),
+    "prompt": (MAX_PROMPT, lambda log, t: log.user(t)),
+    "slash-command": (MAX_PROMPT, lambda log, t: log.user(_slash_command(t))),
+}
+
+
+@pytest.mark.parametrize("line", ["client_secret: {}", '  "client_secret": "{}",', "client_secret = '{}'"])
+@pytest.mark.parametrize("writer", WRITERS)
+def test_an_assigned_secret_is_removed_before_its_line_gets_a_prefix(writer: str, line: str) -> None:
+    value = "q7Rk2mXv9Tz4" + "Lp8Wn3Yc6Bd1"
+    log = Log().user("Hello")
+    WRITERS[writer][1](log, f"{line.format(value)}\nregion: eu\n{line.format(value)}")
+    stored = json.dumps(documents(log), ensure_ascii=False)
+    assert value not in stored and "«REDACTED:generic-secret»" in stored and "region: eu" in stored
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+def test_a_private_key_is_removed_though_the_cut_takes_its_end(writer: str) -> None:
+    limit, write = WRITERS[writer]
+    line = "x = 1\n"
+    key = "-----BEGIN " + "PRIVATE KEY-----\n" + ("FAKEKEYBODY" * 5 + "\n") * 40 + "-----END " + "PRIVATE KEY-----\n"
+    before = line * (limit * 2 // 3 // len(line) - 30)  # the key starts in the head that is kept and ends after it
+    log = Log().user("Hello")
+    write(log, before + key + line * (limit // len(line)))
+    stored = json.dumps(documents(log), ensure_ascii=False)
+    assert "FAKEKEYBODY" not in stored and "«REDACTED:private-key»" in stored
+
+
+def test_a_slash_command_keeps_the_words_around_a_removed_secret() -> None:
+    log = Log().user(_slash_command("staging --token hunter2hunter2"))
+    assert [t.prompt for t in read_session(log.lines).turns] == ["/deploy staging --token «REDACTED:flag-secret»"]
 
 
 @pytest.mark.parametrize("code", ["token=get_token(user1)", "max_tokens=4096", "secret=$SECRET_1", "--token-file ./a", "api_key=settings.api_key"])
