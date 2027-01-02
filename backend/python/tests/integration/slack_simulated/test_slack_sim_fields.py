@@ -13,6 +13,10 @@ The SDK client is pointed at the simulator; every Slack call of the run goes the
                       none
   TC-SLSIM-FIELD-004  channel kind: PUBLIC and PRIVATE
   TC-SLSIM-FIELD-005  app messages not indexed marks the connector; a full sync with them indexed clears the mark
+  TC-SLSIM-FIELD-006  authors: a member's post names them, a post the same member made through an app names nobody,
+                      and a burst where they typed one message and an app posted another names them
+  TC-SLSIM-FIELD-007  channel sharing: a Slack Connect channel EXTERNAL (and PRIVATE), a workspace channel NONE
+  TC-SLSIM-FIELD-008  files and edits: has_file, edited, and each file's extension from its name, not Slack's code
 
 Environment: SLACK_SIM_URL (unset skips), NEO4J_IT_URI / NEO4J_IT_PASSWORD, PG_CORE_URL.
 """
@@ -61,6 +65,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(600)]
 
 SIM = os.environ.get("SLACK_SIM_URL", "").rstrip("/")
 GENERAL, SECRET = "C0000001", "C0000003"
+AUTHORED_BY = "AUTHORED_BY"
 APP_A = {"id": "A0SIMAPP01", "bot_id": "B0SIMAPP01", "name": "Build Watcher"}
 APP_B = {"id": "A0SIMAPP02", "bot_id": "B0SIMAPP02", "name": "Deploy Bell"}
 HOOK = {"bot_id": "B0SIMHOOK1", "username": "Dana Example"}
@@ -350,3 +355,58 @@ async def test_tc_slsim_field_005_app_messages_mark(world: World) -> None:
     assert await world.app_messages_skipped() is True, "an incremental sync must not clear the mark"
     await world.sync(full=True)
     assert await world.app_messages_skipped() is None
+
+
+def _author_emails(row: dict[str, Any]) -> list[str]:
+    return sorted(p.get("email") or "" for p in row.get("people") or [] if p.get("role") == AUTHORED_BY)
+
+
+async def test_tc_slsim_field_006_authors(world: World) -> None:
+    member = _poster(GENERAL)
+    email = _sim("GET", "/_sim/slack/expected")["users"][member]["email"]
+    typed, through_app, both = _quiet_slots(GENERAL, 3, 120)
+    posted = {
+        "typed": _post(GENERAL, typed, user=member, text="Standup notes"),
+        "app": _post(GENERAL, through_app, user=member, text="Build 412 passed", app=APP_A),
+        "both": _post(GENERAL, both, user=member, text="Deploying now"),
+    }
+    _post(GENERAL, both + 60, user=member, text="Deploy 88 finished", app=APP_B)
+    await world.sync(full=True)
+    rows = await world.messages()
+    got = {k: _author_emails(_channel_record(rows, GENERAL, ts)) for k, ts in posted.items()}
+    assert got == {"typed": [email], "app": [], "both": [email]}
+
+
+async def test_tc_slsim_field_007_channel_sharing(world: World) -> None:
+    world_doc = _sim("GET", "/_sim/slack/expected")
+    readable = set(world_doc["bot"]["channels"])
+    shared = next(c for c, ch in world_doc["channels"].items() if ch["ext_shared"] and c in readable)
+    await world.sync(full=True)
+    rows = await world.messages()
+    sharing = {g: {(field_value(r, "shared_channel"), field_value(r, "channel_type")) for r in rows
+                   if r["externalGroupId"] == g} for g in (GENERAL, shared)}
+    assert sharing == {GENERAL: {("NONE", "PUBLIC")}, shared: {("EXTERNAL", "PRIVATE")}}
+
+
+async def test_tc_slsim_field_008_files_and_edits(world: World) -> None:
+    with_files, edited, plain = _quiet_slots(GENERAL, 3, 300)
+    posted = {
+        "files": _post(GENERAL, with_files, text="notes attached",
+                       files=[{"name": "notes.txt"}, {"name": "build.py"}, {"name": "photo.jpeg"}]),
+        "edited": _post(GENERAL, edited, text="fixed typo", edited_at=edited + 120),
+        "plain": _post(GENERAL, plain, text="nothing else here"),
+    }
+    await world.sync(full=True)
+    rows = await world.messages()
+    flags = {k: (_message(r := _channel_record(rows, GENERAL, ts)).get("hasAttachments"), _message(r).get("hasEdits"))
+             for k, ts in posted.items()}
+    assert flags == {"files": (True, False), "edited": (False, True), "plain": (False, False)}
+    files = [n for n in await world.graph.get_nodes_by_filters(
+                 CollectionNames.RECORDS.value, {"connectorId": world.connector_id})
+             if n.get("recordType") == "FILE" and n.get("recordName") in ("notes.txt", "build.py", "photo.jpeg")]
+    ids = [n.get("id") or n.get("_key") for n in files]
+    file_rows = await world.graph.get_record_query_rows(
+        world.org, admitted=AdmittedIds.for_system_job(world.org, ids), pushdown=Pushdown())
+    by_id = {(n.get("id") or n.get("_key")): n.get("recordName") for n in files}
+    got = {by_id[r["_key"]]: field_value(r, "extension") for r in file_rows if r.get("_key") in by_id}
+    assert got == {"notes.txt": "txt", "build.py": "py", "photo.jpeg": "jpeg"}
