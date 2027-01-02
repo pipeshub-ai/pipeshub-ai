@@ -99,7 +99,9 @@ def _read_grants(
         if role == "uploader":
             continue
         permission_type = PermissionType.READ
-        if role in ("editor", "co-owner"):
+        # A viewer uploader may edit a file, though not rename or delete it (Box's collaborator roles table,
+        # https://support.box.com/hc/en-us/articles/360044196413).
+        if role in ("editor", "co-owner", "viewer uploader"):
             permission_type = PermissionType.WRITE
         elif role == "owner":
             permission_type = PermissionType.OWNER
