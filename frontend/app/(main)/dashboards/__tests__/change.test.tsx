@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { useToastStore } from '@/lib/store/toast-store';
 import { canChange, canRemove, changed, moveTile } from '../edit';
+import type { Tiles } from '../refresh';
 import type { OwnDashboard, ResultsRequest } from '../types';
+import { usePrint } from '../use-printing';
 import { SECRET, answer, dashboard, deferred, definition, failure, result, tile } from './fixtures';
 import { go } from './navigation';
 import { renderPage, switchOn } from './setup-page';
@@ -670,5 +672,136 @@ describe('on paper', () => {
     await choose('Print');
     await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
     vi.unstubAllGlobals();
+  });
+
+  describe('the rows a table does not show yet', () => {
+    const LIST = [...TILES, tile({ id: 't4', title: 'The list', type: 'table', columns: ['title'], rows: 1, width: 'full' })];
+    const page = (at: number) => answer([result('t4', {
+      type: 'table', value: 3, total: 3, rows: [{ id: `r${at}`, title: `Row ${at + 1}`, url: '', app: 'Jira', cells: {} }], ...(at < 2 ? { nextPageMark: String(at + 1) } : {}),
+    })]);
+    const print = vi.fn();
+    let later: (at: number) => Promise<ReturnType<typeof answer>>;
+    const paper = (when: 'beforeprint' | 'afterprint') => act(() => { window.dispatchEvent(new Event(when)); });
+    /** Long enough for a print that should not come. */
+    const noPrint = async () => {
+      await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+      expect(print).not.toHaveBeenCalled();
+    };
+
+    beforeEach(() => {
+      print.mockReset();
+      vi.stubGlobal('print', print);
+      later = async (at) => page(at);
+      api.open.mockResolvedValue(kept({}, LIST));
+      api.results.mockImplementation(async (_id: string, request: ResultsRequest) => {
+        if (request.pageMarks) return later(Number(request.pageMarks[0].mark));
+        return answer(request.tiles.map((id) => (id === 't4' ? page(0).tiles![0] : result(id, { value: 4321 }))));
+      });
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('are read before our own Print, which says how far it is', async () => {
+      const second = deferred<ReturnType<typeof answer>>();
+      later = (at) => (at === 2 ? second.promise : Promise.resolve(page(at)));
+      // Its rows are some of very many: none of them is waited for.
+      const first = api.results.getMockImplementation()!;
+      api.open.mockResolvedValue(kept({}, [...LIST, { ...LIST[3], id: 't5', title: 'Too long' }]));
+      api.results.mockImplementation(async (id: string, request: ResultsRequest) => {
+        const got = await first(id, request);
+        return request.pageMarks ? got : { ...got, tiles: [...got.tiles.slice(0, -1), { ...page(0).tiles![0], tile: 't5', rows: [], status: 'partial', reason: 'at_least', value: 20_000 }] };
+      });
+      await choose('Print');
+      const dialog = await screen.findByRole('alertdialog', { name: 'Getting the page ready for paper' });
+      await within(dialog).findByText('2 of 3 rows');
+      await noPrint();
+      await act(async () => second.resolve(page(2)));
+      await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      paper('beforeprint');
+      for (const row of ['Row 1', 'Row 2', 'Row 3', '3 of 3']) expect(screen.getByText(row)).toBeTruthy();
+      expect(screen.getByText(/on this paper/).textContent).toMatch(/^Only 0 of .*20,000/);
+    });
+
+    it('are left out when the person does not want to wait, and the paper says so', async () => {
+      later = () => new Promise(() => {});
+      await choose('Print');
+      await press('Print without the rest');
+      await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(screen.getByText('1 of 3')).toBeTruthy();
+      paper('beforeprint');
+      expect(screen.getByText('Only 1 of 3 rows are on this paper.')).toBeTruthy();
+      expect(screen.queryByText('1 of 3')).toBeNull();
+      paper('afterprint');
+      expect(screen.getByText('1 of 3')).toBeTruthy();
+    });
+
+    it('cancelled, nothing is printed and the keyboard is back at the menu', async () => {
+      later = () => new Promise(() => {});
+      await choose('Print');
+      fireEvent.keyDown(await screen.findByRole('alertdialog'), { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      await noPrint();
+      await waitFor(() => expect(document.activeElement).toBe(button('Options for this dashboard')));
+    });
+
+    it('that could not be read are missing on paper, without the offer to try again', async () => {
+      later = async () => { throw failure(503); };
+      await choose('Print');
+      await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+      expect(screen.getByText('The next rows could not be read. Try again.')).toBeTruthy();
+      paper('beforeprint');
+      expect(screen.getByText('Only 1 of 3 rows are on this paper.')).toBeTruthy();
+      expect(screen.queryByText('The next rows could not be read. Try again.')).toBeNull();
+    });
+
+    it('nothing is printed of a page that ended meanwhile, or was left', async () => {
+      later = async () => { throw failure(403); };
+      await choose('Print');
+      await screen.findByText("You can't open this any more.");
+      await noPrint();
+      cleanup();
+
+      const slow = deferred<ReturnType<typeof answer>>();
+      later = () => slow.promise;
+      await choose('Print');
+      await screen.findByRole('alertdialog');
+      cleanup();
+      await act(async () => slow.resolve(page(1)));
+      await noPrint();
+    });
+
+    it('nor of one that somebody saved meanwhile: its values are gone until the new one is open', async () => {
+      later = async () => {
+        api.open.mockReturnValue(new Promise(() => {}));
+        throw failure(409);
+      };
+      await choose('Print');
+      await waitFor(() => expect(api.open).toHaveBeenCalledTimes(2));
+      expect(screen.getByRole('button', { name: 'Options for this dashboard', hidden: true })).toBeTruthy();
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      await noPrint();
+    });
+
+    it('nor after the page was left while its tiles are still held', async () => {
+      const read = deferred<boolean>();
+      const { result: hook, unmount } = renderHook(() => usePrint({ readForPaper: () => read.promise } as unknown as Tiles));
+      act(() => hook.current.print());
+      expect(hook.current.waiting).toBe(true);
+      unmount();
+      await act(async () => read.resolve(true));
+      await noPrint();
+    });
+
+    it('a count that stopped early says that there are more, and is not waited for', async () => {
+      api.results.mockImplementation(async (_id: string, request: ResultsRequest) => answer(request.tiles.map((id) => (id === 't4'
+        ? { ...page(0).tiles![0], status: 'partial', reason: 'at_least', value: 20_000 }
+        : result(id, { value: 4321 })))));
+      await choose('Print');
+      await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+      expect(api.results.mock.calls.flatMap(([, request]) => (request as ResultsRequest).pageMarks ?? [])).toEqual([]);
+      paper('beforeprint');
+      expect(screen.getByText(/^Only 1 of .*20,000.* rows are on this paper\.$/)).toBeTruthy();
+    });
   });
 });

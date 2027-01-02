@@ -31,6 +31,7 @@ The card an answer shows for a suggested dashboard (`chat/components/message-are
 - **No Edit without the whole of it.** `canChange`: not with a tile of a newer version, whose id is all the page holds, not while `withheld`, and not while the tiles cannot be described. A save would lose the rest, or nobody could see what it changes.
 - **What can be dragged has arrows as well.** The focus stays on the arrow, and the place is announced.
 - **Paper shows the dashboard alone, whole, in the light theme.** Times are said in full, and each tile says what it counts. A new part of the page that is only for the screen gets `data-print="no"`; a box that scrolls gets a rule in `print.css`.
+- **No table on paper looks whole when it is not.** Our own Print reads the rest of the tables first (`readForPaper`, `components/print-dialog.tsx`), for half a minute and 40 pages at most: the server counts 60 runs a minute for one person (`limits.py`), and the page needs up to twelve of them to refresh. The browser's own print command waits for nothing. Wherever rows are still missing, the table says on paper how many it has of how many (`onPaper`).
 - **A dashboard that was deleted, or may not be opened any more, leaves the pins at once.** `DeleteDialog` and `useOpenDashboard` tell the pins' store (`forget`); the next answer of the server says the same.
 - **Off means absent.** With `ENABLE_DASHBOARDS` off, unknown or unreadable, the page is the not-found page and asks nothing.
 

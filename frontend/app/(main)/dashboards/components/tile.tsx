@@ -36,10 +36,12 @@ export interface TileProps {
   onShowMore: () => void;
   /** Always says what is counted, for a tile that nobody has kept yet. */
   explained?: boolean;
+  /** A sheet of paper is made of it: a table says there which of its rows are missing. */
+  onPaper?: boolean;
   heading?: 'h2' | 'h3';
 }
 
-export function Tile({ definition, description, state, timezone, onRetry, onShowMore, explained = false, heading: Heading = 'h2' }: TileProps) {
+export function Tile({ definition, description, state, timezone, onRetry, onShowMore, explained = false, onPaper = false, heading: Heading = 'h2' }: TileProps) {
   const { t } = useTranslation();
   const headingId = useId();
   const [asTable, setAsTable] = useState(false);
@@ -109,6 +111,7 @@ export function Tile({ definition, description, state, timezone, onRetry, onShow
           timezone={timezone}
           state={state}
           onShowMore={onShowMore}
+          onPaper={onPaper}
         />
       ) : null}
 

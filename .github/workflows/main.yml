@@ -185,7 +185,7 @@ jobs:
           read -r -a specs <<< "$SERVED_UI_SPECS"
           # The dashboards files must be in the report with all of their tests: a pattern that stopped matching them would read as a
           # pass. A count changes with its file.
-          held() { python3 ../scripts/assert_no_skips.py test-results/playwright-junit.xml --expect-suite 'dashboards/states.spec.ts=17' --expect-suite 'dashboards/card.spec.ts=2' --expect-suite 'dashboards/change.spec.ts=12' --expect-suite 'dashboards/pins.spec.ts=5' --allow author-filters/; }
+          held() { python3 ../scripts/assert_no_skips.py test-results/playwright-junit.xml --expect-suite 'dashboards/states.spec.ts=17' --expect-suite 'dashboards/card.spec.ts=2' --expect-suite 'dashboards/change.spec.ts=17' --expect-suite 'dashboards/pins.spec.ts=5' --allow author-filters/; }
           npx playwright test --project=served-ui "${specs[@]}"
           held
           AF_THEME=dark npx playwright test --project=served-ui "${specs[@]}"
