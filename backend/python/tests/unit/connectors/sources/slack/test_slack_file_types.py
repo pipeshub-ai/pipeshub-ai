@@ -24,6 +24,9 @@ def test_extension_is_the_names(name: str, code: str, want: str) -> None:
 @pytest.mark.parametrize(("name", "code", "want"), [
     ("Quarterly plan", "pdf", "pdf"),
     ("Untitled", "png", "png"),
+    ("Untitled", "markdown", "md"),
+    ("Untitled", "MARKDOWN", "md"),
+    ("Untitled", "jpg", "jpg"),
     ("Untitled", "text", None),
     ("Untitled", "python", None),
     ("Untitled", "post", None),

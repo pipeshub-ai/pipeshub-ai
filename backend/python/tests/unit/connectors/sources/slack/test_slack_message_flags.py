@@ -114,3 +114,14 @@ def test_a_file_deleted_in_place_changes_the_revision_and_a_live_one_keeps_it() 
 def test_a_file_marked_tombstoned_is_no_attachment() -> None:
     assert has_attachments([{"files": [{"id": "F1", "is_tombstoned": True}]}]) is False
     assert has_attachments([{"files": [{"id": "F1", "is_tombstoned": False}]}]) is True
+
+
+def test_a_file_marked_tombstoned_changes_the_revision() -> None:
+    from app.connectors.sources.slack.team.connector import SlackConnector
+
+    live = {"ts": "1.0", "user": "U1", "text": "see file", "files": [{"id": "F1", "mode": "hosted"}]}
+    flagged = {**live, "files": [{"id": "F1", "mode": "hosted", "is_tombstoned": True}]}
+    # The reconcile rewrites a record only when its revision moves, so a flag-only tombstone must move it.
+    assert SlackConnector._content_revision([flagged]) != SlackConnector._content_revision([live])
+    assert SlackConnector._content_revision([{**live, "files": [{"id": "F1", "is_tombstoned": False}]}]) == (
+        SlackConnector._content_revision([live]))
