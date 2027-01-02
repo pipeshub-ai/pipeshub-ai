@@ -54,6 +54,16 @@ describe('CategoryInfo', () => {
     expect(document.activeElement).toBe(button);
   });
 
+  it('opens on a mouse click after Escape closed what a hover opened', async () => {
+    const button = renderInfo();
+    pointer(button, 'pointerover', 'mouse');
+    fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    pointer(button, 'pointerdown', 'mouse');
+    fireEvent.click(button);
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+  });
+
   it('leaves focus where the reader is when a hover opens and closes it', async () => {
     renderInTheme(
       <>

@@ -14,7 +14,8 @@ export function CategoryInfo({ label, categories }: { label: string; categories:
   const closedByHover = useRef(false);
   // A finger has no hover: its enter and leave come with the tap, which toggles it instead.
   const hover = (next: boolean) => (e: React.PointerEvent) => {
-    if (e.pointerType === 'touch') return;
+    // Leaving after Escape closed it is not a close, and must not mark the next one as the hover's.
+    if (e.pointerType === 'touch' || next === open) return;
     closedByHover.current = !next;
     setOpen(next);
   };
@@ -29,8 +30,8 @@ export function CategoryInfo({ label, categories }: { label: string; categories:
           onPointerLeave={hover(false)}
           onPointerDown={(e) => { pointer.current = e.pointerType; }}
           onClick={(e) => {
-            // Hovering already opened it: a click must not toggle it shut under the pointer.
-            if (pointer.current && pointer.current !== 'touch') e.preventDefault();
+            // Hovering already opened it: a click must not toggle it shut under the pointer. Closed, it opens.
+            if (open && pointer.current && pointer.current !== 'touch') e.preventDefault();
             pointer.current = null;
           }}
           style={{
