@@ -3,7 +3,7 @@
 It holds what a real account holds: system fields beside custom ones, one title on two field ids (one shown in the
 portal, one not), a field whose portal flag is missing, a deactivated field, a ticket holding an option the field no
 longer lists, empty values of every shape, and the types that are not attributes (long text, a card fragment, a
-lookup).
+lookup to a custom object).
 """
 
 from __future__ import annotations
@@ -36,7 +36,9 @@ TICKET_FIELDS: list[dict[str, Any]] = [
      "visible_in_portal": True, "active": True},
     {"id": 360009, "type": "textarea", "title": "Agent notes", "visible_in_portal": False, "active": True},
     {"id": 360010, "type": "partialcreditcard", "title": "Card", "visible_in_portal": True, "active": True},
-    {"id": 360011, "type": "lookup", "title": "Account manager", "relationship_target_type": "zen:user",
+    # A lookup to a custom object: its value is a record id, so it is no attribute. Lookups to users, organizations
+    # and tickets are (test_zendesk_lookup_and_staff_fields.py).
+    {"id": 360011, "type": "lookup", "title": "Account record", "relationship_target_type": "zen:custom_object:account",
      "visible_in_portal": False, "active": True},
     {"id": 360012, "type": "tagger", "title": "Old tier", "visible_in_portal": True, "active": False,
      "custom_field_options": [{"id": 41, "name": "Gold", "value": "gold"}]},
