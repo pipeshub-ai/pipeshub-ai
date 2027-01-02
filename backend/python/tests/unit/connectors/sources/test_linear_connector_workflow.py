@@ -22,6 +22,7 @@ from app.connectors.core.registry.filters import (
     IndexingFilterKey,
     SyncFilterKey,
 )
+from app.connectors.sources.linear.api_gateway import LinearAuthError
 from app.connectors.sources.linear.connector import (
     LINEAR_CONFIG_PATH,
     PROJECTS_CHECKPOINT_KEY,
@@ -43,6 +44,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.graphql.response import GraphQLError, GraphQLResponse
+from tests.support.log_capture import logged_line
 from tests.support.memory_sync_point import memory_sync_point
 
 
@@ -218,6 +220,7 @@ class TestLinearInit:
         mock_ds.organization = AsyncMock(side_effect=list(responses))
         with patch("app.connectors.sources.linear.connector.LinearClient") as mock_client_cls, \
                 patch("app.connectors.sources.linear.connector.LinearDataSource", return_value=mock_ds), \
+                patch("app.connectors.sources.linear.connector.renew_access_token", new=AsyncMock(return_value="it is not renewed")), \
                 patch("app.connectors.sources.linear.connector.asyncio.sleep", new=AsyncMock()):
             mock_client_cls.build_from_services = AsyncMock(return_value=MagicMock())
             return connector, mock_ds, await connector.init()
@@ -233,14 +236,24 @@ class TestLinearInit:
         assert mock_ds.organization.await_count == 2
 
     @pytest.mark.asyncio
-    async def test_init_does_not_retry_rejected_credentials(self) -> None:
+    async def test_init_does_not_retry_rejected_credentials(self, caplog: pytest.LogCaptureFixture) -> None:
         rejected = GraphQLResponse(
             success=False, message="Authentication required", status_code=400,
             errors=[GraphQLError(message="Authentication required", extensions={"code": "AUTHENTICATION_ERROR"})],
         )
 
-        with pytest.raises(ConnectorInitError, match="Authentication required"):
+        with caplog.at_level(logging.WARNING, logger="test.linear.workflow"), \
+                pytest.raises(ConnectorInitError) as raised:
             await self._init_with_organization_responses(rejected, self._organization())
+
+        # The person is told what to do; why the token was refused and not renewed is for the log.
+        assert str(raised.value) == (
+            "Linear rejected the saved credentials. Replace the API key or reconnect Linear in the connector's "
+            "settings, then try again."
+        )
+        assert isinstance(raised.value.__cause__, LinearAuthError)
+        logged_line(caplog.records, logging.WARNING, "Failed to initialize Linear client", "Authentication required")
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
     @pytest.mark.asyncio
     async def test_connection_test_asks_again_after_organization_query_times_out(self) -> None:
