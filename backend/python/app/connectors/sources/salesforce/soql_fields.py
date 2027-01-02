@@ -43,16 +43,17 @@ DROPPABLE: dict[str, frozenset[str]] = {
     "Product2": frozenset({"productcode", "family", "isactive", "stockkeepingunit", "description"}),
     "Opportunity": frozenset({
         "account.name", "stagename", "amount", "expectedrevenue", "closedate", "probability", "type",
-        "description", "owner.name", "iswon", "isclosed",
+        "description", "owner.name", "iswon", "isclosed", "createdbyid", "lastmodifiedbyid",
     }),
     "OpportunityLineItem": frozenset({"quantity", "unitprice", "totalprice"}),
     "Case": frozenset({
         "subject", "status", "priority", "type", "owner.email", "owner.name", "contact.email",
-        "contact.name", "createdby.email", "createdby.name", "isclosed", "description",
+        "contact.name", "createdby.email", "createdby.name", "isclosed", "description", "closeddate",
+        "lastmodifiedbyid",
     }),
     "Task": frozenset({
         "subject", "status", "priority", "activitydate", "description", "what.name", "tasksubtype",
-        "owner.name", "owner.email", "createdby.name", "createdby.email",
+        "owner.name", "owner.email", "createdby.name", "createdby.email", "lastmodifiedbyid",
     }),
 }
 

@@ -240,6 +240,7 @@ from app.models.entities import (
     RecordGroup,
     RecordGroupType,
     RecordType,
+    SourcePerson,
     TicketRecord,
 )
 from app.modules.indexing.parse_now_marker import PARSE_NOW_AT, PARSE_NOW_STATUS, ParseNowStatus
@@ -443,6 +444,8 @@ class SalesforceOpportunity(_CustomFieldsRow):
     OwnerId: Optional[str] = None
     IsWon: Optional[bool] = None
     IsClosed: bool | None = None
+    CreatedById: str | None = None
+    LastModifiedById: str | None = None
     IsDeleted: Optional[bool] = None
     SystemModstamp: Optional[str] = None
     CreatedDate: Optional[str] = None
@@ -482,8 +485,10 @@ class SalesforceCase(_CustomFieldsRow):
     Owner: Optional[Dict[str, Any]] = None
     Contact: Optional[Dict[str, Any]] = None
     CreatedBy: Optional[Dict[str, Any]] = None
+    LastModifiedById: str | None = None
     IsDeleted: Optional[bool] = None
     IsClosed: bool | None = None
+    ClosedDate: str | None = None
     SystemModstamp: Optional[str] = None
     CreatedDate: Optional[str] = None
     LastModifiedDate: Optional[str] = None
@@ -504,6 +509,7 @@ class SalesforceTask(_CustomFieldsRow):
     What: Optional[Dict[str, Any]] = None
     Owner: Optional[Dict[str, Any]] = None
     CreatedBy: Optional[Dict[str, Any]] = None
+    LastModifiedById: str | None = None
     ActivityDate: Optional[str] = None
     SystemModstamp: Optional[str] = None
     CreatedDate: Optional[str] = None
@@ -781,6 +787,10 @@ _FIELD_STEPS = {
     "OpportunityLineItem": (SOLD_IN_SYNC_POINT_KEY, RecordType.DEAL), "Case": (CASES_SYNC_POINT_KEY, RecordType.CASE),
     "Task": (TASKS_SYNC_POINT_KEY, RecordType.TASK),
 }
+# Beside a step's checkpoint: which of its queries' field lists every record it holds was read with. To be raised with each
+# field a step's records newly hold, so the next sync reads all of them once and no record lacks it for good.
+_FIELDS_READ_KEY = "fieldsRead"
+_FIELDS_READ = {"Opportunity": 1, "Case": 1, "Task": 1}
 # Among a step's ``hiddenFields``: not every one of its records was written without the others yet.
 _NOT_KNOWN = "?"
 # Beside such a checkpoint, under its key with this ending and kept on a full sync: how every text of the kind was made
@@ -801,6 +811,11 @@ _TEXTS_VERSION = 1
 _DELETED_IS_LISTED_MS = 14 * 24 * 60 * 60 * 1000
 # Files moved out of the org-wide files group into their parent's group (FILES_LAYOUT 2).
 FILES_LAYOUT_VERSION = 2
+
+def _salesforce_user(user_id: str | None) -> SourcePerson | None:
+    """A record's creator or last editor, by the user id the user sync links people by (``OwnerId`` links the same)."""
+    return SourcePerson(source_id=user_id) if user_id else None
+
 
 def _accumulate_latest_feed_epoch(
     feed_records: List[SalesforceFeedRecord],
@@ -3240,6 +3255,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         # Left out before, and nobody is asked about them now, as without a licence. Records written from now on hold them.
         unasked = stored - asked - {_NOT_KNOWN}
         since = point.get("lastSyncTimestamp")
+        if (point.get(_FIELDS_READ_KEY) or 0) < _FIELDS_READ.get(sobject, 0):
+            # Its records were written before they held every field they hold now: all of them are read once more.
+            since = None
         # Whatever could say what is hidden now is out of search. The other texts stand, unless they lack what came back.
         self._only_hides_more = stored - {_NOT_KNOWN} <= hidden
         self._texts_since = texts.get("lastSyncTimestamp") if self._only_hides_more else None
@@ -4394,7 +4412,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     )
                     await self._save_step_checkpoint(
                         DEALS_SYNC_POINT_KEY,
-                        {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
+                        {"lastSyncTimestamp": checkpoint_for(run_started_ms), _FIELDS_READ_KEY: _FIELDS_READ["Opportunity"]},
                     )
                 attribute_steps_ok["Opportunity"] = await self._run_step("Opportunity", OPPORTUNITY_SOQL, _opportunities)
 
@@ -4470,7 +4488,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     )
                     await self._save_step_checkpoint(
                         CASES_SYNC_POINT_KEY,
-                        {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
+                        {"lastSyncTimestamp": checkpoint_for(run_started_ms), _FIELDS_READ_KEY: _FIELDS_READ["Case"]},
                     )
                 attribute_steps_ok["Case"] = await self._run_step("Case", CASE_SOQL, _cases)
 
@@ -4534,7 +4552,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     )
                     await self._save_step_checkpoint(
                         TASKS_SYNC_POINT_KEY,
-                        {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
+                        {"lastSyncTimestamp": checkpoint_for(run_started_ms), _FIELDS_READ_KEY: _FIELDS_READ["Task"]},
                     )
                 attribute_steps_ok["Task"] = await self._run_step("Task", TASK_SOQL, _tasks)
                 if attribute_steps_ok["Task"]:
@@ -5443,6 +5461,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             owner_id=opp.OwnerId,
             is_won=opp.IsWon,
             is_closed=opp.IsClosed,
+            created_by=_salesforce_user(opp.CreatedById),
+            last_modified_by=_salesforce_user(opp.LastModifiedById),
             created_date=str(opp.CreatedDate) if opp.CreatedDate else None,
             close_date=str(opp.CloseDate) if opp.CloseDate else None,
             source_attributes=self._custom_attributes("Opportunity", opp.sf_custom_fields),
@@ -5517,6 +5537,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             reporter_email=reporter.get("Email"),
             creator_name=created_by.get("Name"),
             creator_email=created_by.get("Email"),
+            last_modified_by=_salesforce_user(case_row.LastModifiedById),
+            # An open case is not resolved, whatever ClosedDate still holds from before it was reopened.
+            resolved_at=_parse_salesforce_timestamp(case_row.ClosedDate) if case_row.IsClosed else None,
             source_attributes=self._custom_attributes("Case", case_row.sf_custom_fields),
             source_created_at=_parse_salesforce_timestamp(case_row.CreatedDate),
             source_updated_at=_parse_salesforce_timestamp(case_row.LastModifiedDate),
@@ -5608,6 +5631,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             creator_name=created_by.get("Name"),
             creator_email=created_by.get("Email"),
             due_date=_parse_salesforce_timestamp(task_row.ActivityDate),
+            last_modified_by=_salesforce_user(task_row.LastModifiedById),
             source_attributes=self._custom_attributes("Task", task_row.sf_custom_fields),
             source_created_at=_parse_salesforce_timestamp(task_row.CreatedDate),
             source_updated_at=_parse_salesforce_timestamp(task_row.LastModifiedDate),
@@ -5697,8 +5721,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 safe_id = _sanitize_soql_id(external_id)
                 soql = (
                     "SELECT Id, Name, AccountId, Account.Name, StageName, Amount, ExpectedRevenue, CloseDate, "
-                    "Probability, Type, Description, OwnerId, Owner.Name, IsWon, IsClosed, "
-                    f"CreatedDate, LastModifiedDate, SystemModstamp FROM Opportunity "
+                    "Probability, Type, Description, OwnerId, Owner.Name, IsWon, IsClosed, CreatedById, "
+                    "LastModifiedById, CreatedDate, LastModifiedDate, SystemModstamp FROM Opportunity "
                     f"WHERE Id = '{safe_id}' AND SystemModstamp >= {soql_datetime}"
                 )
                 soql = await self._readable_soql(api_version, "Opportunity", soql)
@@ -5712,7 +5736,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 soql = (
                     "SELECT Id, CaseNumber, Subject, Status, Priority, Type, OwnerId, Owner.Email, "
                     "Owner.Name, AccountId, Contact.Email, Contact.Name, CreatedBy.Email, "
-                    "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp, IsClosed FROM Case "
+                    "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp, IsClosed, ClosedDate, "
+                    "LastModifiedById FROM Case "
                     f"WHERE Id = '{safe_id}' AND LastModifiedDate >= {soql_datetime}"
                 )
                 soql = await self._readable_soql(api_version, "Case", soql)
@@ -5726,8 +5751,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 soql = (
                     "SELECT Id, Subject, Status, Priority, ActivityDate, Description, WhoId, "
                     "WhatId, What.Name, What.Type, OwnerId, TaskSubtype, "
-                    "Owner.Name, Owner.Email, CreatedBy.Name, CreatedBy.Email, "
-                    f"CreatedDate, LastModifiedDate, SystemModstamp FROM Task "
+                    "Owner.Name, Owner.Email, CreatedBy.Name, CreatedBy.Email, LastModifiedById, "
+                    "CreatedDate, LastModifiedDate, SystemModstamp FROM Task "
                     f"WHERE Id = '{safe_id}' AND LastModifiedDate >= {soql_datetime}"
                 )
                 soql = await self._readable_soql(api_version, "Task", soql)
