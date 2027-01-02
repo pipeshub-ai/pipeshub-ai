@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from app.modules.parsers.code_parser.models import (
     AMBIGUOUS_RETURN,
+    LATE_STATIC_RETURN,
     PendingEdgeFact,
     Relation,
 )
@@ -205,13 +206,11 @@ def _bindings(scope: Node, src: bytes) -> dict:
                 assign(write, by_ref)
         elif kind == "foreach_statement":
             for child in node.named_children[1:]:
-                if child.type == "pair":
-                    for var in child.named_children:
-                        add(var, node.start_byte, None)
-                elif child.type == "variable_name":
+                if child.type == "variable_name":
                     add(child, node.start_byte, None)
-                elif child.type == "by_ref":
-                    add(next(iter(child.named_children), None), node.start_byte, None)
+                elif child.type in ("pair", "by_ref", "list_literal"):   # `$k => [$a, 'x' => [$b]]`: each untyped
+                    for var in _walk(child, frozenset()):
+                        add(var, node.start_byte, None)
         elif kind == "catch_clause":
             caught = node.child_by_field_name("type")
             types = caught.named_children if caught is not None else []
@@ -233,6 +232,8 @@ def _lookup(node: Node, name: str, at: int, src: bytes, scopes: dict, depth: int
         if scope.type in _STOP:   # a class body: no function holds the call
             return None
         scope = scope.parent
+    hits: set[str | None] = set()
+    late = False
     while True:
         if scope is None:   # top-level code
             scope = node
@@ -241,17 +242,20 @@ def _lookup(node: Node, name: str, at: int, src: bytes, scopes: dict, depth: int
         key = ("php", scope.start_byte, scope.end_byte)
         if key not in scopes:
             scopes[key] = _bindings(scope, src)
-        hits = {_resolved(typ, src, scopes, depth) for declared, typ in scopes[key].get(name, ()) if declared <= at}
-        if hits:
-            return next(iter(hits)) if len(hits) == 1 else None
-        if scope.type == "arrow_function" or (scope.type == "anonymous_function" and name in {
-                _text(v, src).lstrip("&").strip() for c in scope.named_children
-                if c.type == "anonymous_function_use_clause" for v in c.named_children}):
+        hits |= {_resolved(typ, src, scopes, depth) for declared, typ in scopes[key].get(name, ())
+                 if late or declared <= at}
+        captured = scope.type == "anonymous_function" and name in {
+            _text(v, src).lstrip("&").strip() for c in scope.named_children
+            if c.type == "anonymous_function_use_clause" for v in c.named_children}
+        if captured or (scope.type == "arrow_function" and not hits):
+            # A closure's own writes may not run: the captured value stays possible. A `use (&$r)` reads the
+            # value at the call, so every write of the outer function counts, later ones too.
+            late = late or (captured and name in _by_ref_uses(scope, src))
             node, scope = scope, scope.parent
             while scope is not None and scope.type not in _FUNCS:
                 scope = scope.parent
             continue
-        return None
+        return next(iter(hits)) if len(hits) == 1 else None
 
 
 def _resolved(typ: object, src: bytes, scopes: dict, depth: int) -> str | None:
@@ -332,8 +336,8 @@ def receiver_type(call: Node, src: bytes, scopes: dict, cfg: LanguageConfig, fil
 
 
 def _returns(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfig) -> None:
-    """`Owner.f()` (a method) or `f()` (a function) -> its declared return type; `self` / `static` are the class
-    itself. Two declarations that disagree give no entry."""
+    """`Owner.f()` (a method) or `f()` (a function) -> its declared return type; `self` is the class itself,
+    `static` the class the call is made on (LATE_STATIC_RETURN). Two declarations that disagree give no entry."""
     from app.modules.parsers.code_parser.engine import _nodes_of_types
 
     found: dict[str, set[str | None]] = {}
@@ -347,7 +351,9 @@ def _returns(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfig)
             continue
         returns = function.child_by_field_name("return_type")
         written = _text(returns, src).lstrip("?").strip() if returns is not None else ""
-        typ = _text(owner_name, src) if owner_name is not None and written in ("self", "static") else _type(returns, src)
+        # `static` is the called class, resolved by the builder against the call's owner; `self` is this one
+        typ = LATE_STATIC_RETURN if owner_name is not None and written == "static" else \
+            _text(owner_name, src) if owner_name is not None and written == "self" else _type(returns, src)
         key = f"{_text(owner_name, src)}.{_text(name, src)}()" if owner_name is not None else f"{_text(name, src)}()"
         found.setdefault(key, set()).add(typ)
     for key, types in found.items():

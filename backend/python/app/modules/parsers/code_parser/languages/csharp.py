@@ -248,10 +248,21 @@ def _bindings(member: Node, src: bytes) -> dict:
                     for name in (n for n in [pattern, *_walk(pattern, frozenset())] if n.type == "tuple_pattern"):
                         for ident in name.children_by_field_name("name"):
                             add(ident, scope, node.start_byte, None)
-        elif kind == "foreach_statement":
-            left = node.child_by_field_name("left")
+        elif kind == "foreach_statement":   # in scope from the body: `foreach (Router r in r.All())` reads the outer r
+            left, body = node.child_by_field_name("left"), node.child_by_field_name("body")
+            at = body.start_byte if body is not None else node.end_byte
             if left is not None and left.type == "identifier":
-                add(left, node, node.start_byte, node.child_by_field_name("type"))
+                add(left, node, at, node.child_by_field_name("type"))
+            elif left is not None and left.type == "tuple_pattern":   # `foreach (var (r, s) in pairs)`: untyped
+                for pattern in (n for n in [left, *_walk(left, frozenset())] if n.type == "tuple_pattern"):
+                    for ident in pattern.children_by_field_name("name"):
+                        add(ident, node, at, None)
+        elif kind == "accessor_declaration" and any(c.type in ("set", "init", "add", "remove") for c in node.children):
+            # the implicit `value`: the property's (indexer's, event's) type, never a same-named field
+            declaration = node.parent.parent if node.parent is not None else None
+            if declaration is not None:
+                out.setdefault("value", []).append((node.start_byte, node.end_byte, node.start_byte,
+                                                    declaration.child_by_field_name("type")))
         elif kind == "catch_declaration":
             add(node.child_by_field_name("name"), node.parent, node.parent.start_byte, node.child_by_field_name("type"))
         elif kind in ("declaration_pattern", "declaration_expression", "recursive_pattern"):
@@ -418,14 +429,16 @@ def _returns(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfig)
             hidden |= _type_params(scope, src) if scope.type in _TYPES else set()
             scope = scope.parent
         key = f"{_text(owner_name, src)}.{_text(name, src)}()"
-        outer = _ctype(returns, src)
+        # `Request[] M()`: not Request (an unknown return still counts against an overload that disagrees)
+        outer = None if returns.type == "array_type" else _ctype(returns, src)
         found.setdefault(key, set()).add(None if type_name(returns, src) in hidden else outer)
         args = next((c for c in returns.named_children if c.type == "type_argument_list"), None) \
             if returns.type == "generic_name" else None
         inner = args.named_children[0] if outer and outer.split("`")[0] in _TASKS and args is not None \
             and len(args.named_children) == 1 else None
         found.setdefault(key + "#await", set()).add(
-            None if inner is None or type_name(inner, src) in hidden else _ctype(inner, src))
+            None if inner is None or inner.type == "array_type" or type_name(inner, src) in hidden
+            else _ctype(inner, src))
     for key, types in found.items():
         if len(types) == 1 and None not in types:
             table.setdefault(key, next(iter(types)))

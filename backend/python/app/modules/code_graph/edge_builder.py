@@ -56,6 +56,7 @@ from app.modules.parsers.code_parser.models import (
     DECORATOR,
     FIXTURE_MARK,
     INITIALIZER,
+    LATE_STATIC_RETURN,
     PROPERTY_DONOR,
     READ,
     RETURNS,
@@ -2865,8 +2866,11 @@ class _Builder:
             owner_row = self.index.rows[self._enclosing_type(declared) or ""]
             key = (f"{owner_row.name}." if owner_row is not None else "") + f"{row.name}()"
             returned = self._types(row.record_id).get(key + (f"#{awaited}" if awaited else ""))
-            types = self._type_candidates(returned, row.record_id, family) \
-                if returned and returned != AMBIGUOUS_RETURN else []
+            if returned == LATE_STATIC_RETURN:   # PHP `: static`: the class the call is made on
+                types = [owner] if owner else []
+            else:
+                types = self._type_candidates(returned, row.record_id, family) \
+                    if returned and returned != AMBIGUOUS_RETURN else []
             return bool(returned), len(types) == 1, self._methods_on(types[0], name) or None if len(types) == 1 else None
 
         _, typed, found = target(method)

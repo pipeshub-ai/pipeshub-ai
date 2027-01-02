@@ -205,7 +205,7 @@ def test_call_typing(lang: str, src: bytes, call: str, want: list) -> None:
                  id="csharp"),
     pytest.param("php", b"<?php class B { function me(): static {} function s(): ?self {} function r(): ?\\App\\Req {} "
                  b"function n(): int {} function u() {} }\nfunction make(): Router {}",
-                 {"B.me()": "B", "B.s()": "B", "B.r()": "Req", "make()": "Router"}, id="php"),
+                 {"B.me()": "static", "B.s()": "B", "B.r()": "Req", "make()": "Router"}, id="php"),
 ])
 def test_declared_returns_in_the_type_table(lang: str, src: bytes, want: dict) -> None:
     table = parse_code(src, lang).type_table
@@ -266,6 +266,48 @@ def test_scope_shadows_a_same_named_field(lang: str, src: bytes, call: str, want
 ])
 def test_coderabbit_round_1(lang: str, src: bytes, call: str, want: list) -> None:
     assert _t(src, lang, call) == want
+
+
+# CodeRabbit round 2: each case typed the receiver wrongly before its fix.
+@pytest.mark.parametrize(("lang", "src", "call", "want"), [
+    pytest.param("java", b"class A { Request r; void g() { for (Router r : r.all()) { r.get(); } } }", "all",
+                 ["Request"], id="java-enhanced-for-collection-reads-the-field"),
+    pytest.param("java", b"class A { Request r; void g() { for (Router r : r.all()) { r.get(); } } }", "get",
+                 ["Router"], id="java-enhanced-for-body-reads-the-loop-variable"),
+    pytest.param("csharp", b"class A { Request r; void G() { foreach (Router r in r.All()) { r.Get(); } } }", "All",
+                 ["Request"], id="cs-foreach-collection-reads-the-field"),
+    pytest.param("csharp", b"class A { Request r; void G() { foreach (Router r in r.All()) { r.Get(); } } }", "Get",
+                 ["Router"], id="cs-foreach-body-reads-the-loop-variable"),
+    pytest.param("csharp", b"class A { Request r; void G() { foreach (var (r, (s, t)) in Pairs()) { r.Get(); "
+                 b"t.Get(); } } }", "Get", [None, None], id="cs-foreach-tuple-shadows-field"),
+    pytest.param("csharp", b"class A { Request value; Router P { set { value.Get(); } } }", "Get", ["Router"],
+                 id="cs-setter-value-is-the-property-type"),
+    pytest.param("php", b"<?php function g($pairs) { $r = make(); foreach ($pairs as [$r]) { $r->get(); } }", "get",
+                 [None], id="php-foreach-destructuring-write"),
+    pytest.param("php", b"<?php function g($pairs) { $r = make(); foreach ($pairs as $k => ['a' => [$r]]) "
+                 b"{ $r->get(); } }", "get", [None], id="php-foreach-keyed-nested-destructuring-write"),
+    pytest.param("php", b"<?php function g() { $r = new Request(); $f = function ($c) use ($r) { "
+                 b"if ($c) $r = new Router(); $r->go(); }; }", "go", [None], id="php-closure-keeps-the-captured-value"),
+    pytest.param("php", b"<?php function g() { $r = new Request(); $f = function () use ($r) { $r->go(); }; "
+                 b"$r = new Router(); }", "go", ["Request"], id="php-value-capture-is-a-snapshot"),
+    pytest.param("php", b"<?php function g() { $r = make(); $f = function () use (&$r) { $r->go(); }; "
+                 b"$r = new Router(); $f(); }", "go", [None], id="php-reference-capture-sees-later-writes"),
+    pytest.param("php", b"<?php function g() { $r = new Router(); $f = function () use (&$r) { $r->go(); }; }",
+                 "go", ["Router"], id="php-reference-capture-one-write"),
+])
+def test_coderabbit_round_2(lang: str, src: bytes, call: str, want: list) -> None:
+    assert _t(src, lang, call) == want
+
+
+@pytest.mark.parametrize(("lang", "src", "want"), [
+    pytest.param("java", b"class B { Foo[] all() {} Foo one() {} Bar m() {} Bar[] m(int x) {} }",
+                 {"B.one()": "Foo", "B.m()": "?"}, id="java"),
+    pytest.param("csharp", b"class B { Foo[] All() {} Task<Foo[]> LoadAsync() {} Bar M() {} Bar[] M(int x) {} }",
+                 {"B.LoadAsync()": "Task`1", "B.M()": "?"}, id="csharp"),
+])
+def test_an_array_return_is_not_its_element_type(lang: str, src: bytes, want: dict) -> None:
+    table = parse_code(src, lang).type_table
+    assert {k: v for k, v in table.items() if k.endswith((")", "#await"))} == want
 
 
 def test_php_reassigned_chain_is_linear() -> None:

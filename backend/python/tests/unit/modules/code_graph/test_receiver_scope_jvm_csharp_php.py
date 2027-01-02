@@ -241,3 +241,16 @@ async def test_csharp_partial_overload_with_another_return_links_nothing(graph, 
     }
     targets = await _calls_from(graph, index_file, "csharp", files, "N/A.cs")
     assert not {"N/Types.cs::method:N.Request.Go", "N/Types.cs::method:N.Router.Go"} & targets
+
+
+@pytest.mark.asyncio
+async def test_php_static_return_is_the_called_class(graph, index_file) -> None:
+    """`Base::make(): static` called as `Child::make()`: the result is a Child, so `go` is Child's, not Base's."""
+    files = {
+        "src/Base.php": b"<?php\nnamespace App;\nclass Base { static function make(): static { return new static(); }"
+                        b" function go() {} }\n",
+        "src/Child.php": b"<?php\nnamespace App;\nclass Child extends Base { function go() {} }\n",
+        "src/Ctl.php": b"<?php\nnamespace App;\nclass Ctl { function g() { $r = Child::make(); $r->go(); } }\n",
+    }
+    targets = await _calls_from(graph, index_file, "php", files, "src/Ctl.php")
+    assert "src/Child.php::method:App.Child.go" in targets and "src/Base.php::method:App.Base.go" not in targets

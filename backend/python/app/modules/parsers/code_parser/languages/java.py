@@ -123,8 +123,10 @@ def _bindings(member: Node, src: bytes) -> dict:
             for declarator in (c for c in node.named_children if c.type == "variable_declarator"):
                 add(declarator.child_by_field_name("name"), node.parent, node.start_byte,
                     _value(node.child_by_field_name("type"), declarator.child_by_field_name("value"), src))
-        elif kind == "enhanced_for_statement":
-            add(node.child_by_field_name("name"), node, node.start_byte, _jtype(node.child_by_field_name("type"), src))
+        elif kind == "enhanced_for_statement":   # in scope from the body: `for (Router r : r.all())` reads the outer r
+            body = node.child_by_field_name("body")
+            add(node.child_by_field_name("name"), node, body.start_byte if body is not None else node.end_byte,
+                _jtype(node.child_by_field_name("type"), src))
         elif kind == "instanceof_expression" and node.child_by_field_name("name") is not None:
             add(node.child_by_field_name("name"), _nearest(node, _BLOCKS), node.start_byte,
                 _jtype(node.child_by_field_name("right"), src))
@@ -269,7 +271,9 @@ def type_table(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfi
         name = method.child_by_field_name("name")
         if owner_name is None or name is None:
             continue
-        typ = _jtype(method.child_by_field_name("type"), src)
+        declared = method.child_by_field_name("type")
+        # `Request[] make()`: not Request (an unknown return still counts against an overload that disagrees)
+        typ = None if declared is not None and declared.type == "array_type" else _jtype(declared, src)
         hidden = _type_params(method, src)
         scope = owner
         while scope is not None:
