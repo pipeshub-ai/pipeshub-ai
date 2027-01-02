@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import re
 import threading
 import time
@@ -55,6 +56,7 @@ from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from app.services.graph_db.ingest_rows import DetailsRow, Page
 from tests.support.eventually import until
+from tests.support.log_capture import failure_line
 from tests.support.openapi_spec import openapi_spec
 from tests.support.schema_config import SchemaConfig
 from tests.unit.connectors.sources.custom_source.test_sweep import Store, own_app
@@ -1427,8 +1429,10 @@ async def test_a_batch_that_cannot_be_noted_for_the_full_sync_is_asked_for_again
         assert reason(answer) == (503, "server_busy")
         assert answer.headers["retry-after"]
         assert len(tried) == 3
-        assert "custom_source.full_sync_not_noted" in caplog.text
-    assert "words of the store" not in caplog.text + answer.text
+        failure_line(
+            caplog.records, "custom_source.full_sync_not_noted", "unavailable", logging.WARNING, "words of the store"
+        )
+    assert "words of the store" not in answer.text
 
 
 async def test_a_session_that_closed_meanwhile_does_not_hide_what_was_saved(world: World) -> None:

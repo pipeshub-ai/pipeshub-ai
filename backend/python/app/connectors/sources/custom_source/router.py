@@ -496,8 +496,8 @@ async def _typed(
 async def _mark_seen(
     request: Request, ctx: IngestContext, session: str, decoded: Decoded, results: Iterable[dict],
 ) -> None:
-    """A full sync must not take what was sent and not saved. Fails the request if it cannot be noted and nothing of
-    it was saved: a request that saved entries always answers for them."""
+    """A full sync must not take what was sent and not saved. If the session is closed, a request that saved entries
+    still answers for them, and one that saved nothing fails. If the store fails, see ``_noted``."""
     results = list(results)
     keys = [
         (r["entity"], r["id"]) for r in results
@@ -521,7 +521,8 @@ async def _noted(writer: object, ctx: IngestContext, session: str, keys: list, b
     again, whatever it saved: the full sync would otherwise not hear of these entries."""
     for attempt in range(3):
         try:
-            return await writer.seen_in_session(ctx, session, keys, bad)
+            await writer.seen_in_session(ctx, session, keys, bad)
+            return
         except RequestRefused:
             raise
         except Exception as e:

@@ -1182,7 +1182,8 @@ class Writer:
                     # Also a row alone: it carries the source's round, and everything is decided again below.
                     writes = (await self._decide(state, work, row))[0].writes is not None
             if not writes:
-                # A full sync that opened since the read above takes what is answered from now on as not sent.
+                # A full sync that opened since the read above would take this as not sent. This narrows that window and
+                # does not close it: only what is sent after the full sync opened is promised to count.
                 again = await _own_app(tx, ctx)
                 writes = again is not None and _source_state(again).round > state.source.round
             if writes:
