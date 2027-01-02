@@ -312,7 +312,7 @@ export function ConnectorOverview({
 
   const viewButton = (statuses: IndexingStatus[], expected: number) =>
     onViewRecords ? (
-      <Button size="1" variant="ghost" onClick={() => onViewRecords(statuses, expected)} style={{ flexShrink: 0 }}>
+      <Button size="1" variant="ghost" className="touch-size" onClick={() => onViewRecords(statuses, expected)} style={{ flexShrink: 0 }}>
         {t(`${K}.viewRecords`)}
       </Button>
     ) : null;
