@@ -206,7 +206,19 @@ type Getter = (url: URL) => Promise<string>;
 // proxy's address and the proxy would resolve the client's host.
 const directAgent = new https.Agent();
 
-const httpsGet: Getter = (url) =>
+/** What one guarded fetch may take: the `accept` header it sends and the most bytes it reads. */
+interface GuardedGetLimits {
+  accept: string;
+  maxBytes: number;
+  /** The error a body over `maxBytes` fails with. */
+  tooLarge: string;
+}
+
+/**
+ * An https GET of a URL a client gave us: public addresses only (checked at connect), no redirects,
+ * at most `maxBytes`, within `FETCH_TIMEOUT_MS`.
+ */
+const guardedHttpsGet = (url: URL, limits: GuardedGetLimits): Promise<Buffer> =>
   new Promise((resolve, reject) => {
     const host = url.hostname.replace(/^\[|\]$/g, '');
     // An address in the URL never reaches `lookup`, so it is checked here.
@@ -219,13 +231,13 @@ const httpsGet: Getter = (url) =>
       {
         agent: envProxyAgentOptions().proxyEnv ? directAgent : undefined,
         lookup: guardedLookup,
-        headers: { accept: 'application/json' },
+        headers: { accept: limits.accept },
         // `timeout` is an idle timeout that every chunk resets; the signal caps the whole fetch.
         timeout: FETCH_TIMEOUT_MS,
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       },
       (res) => {
-        // Redirects are not followed: the document must live at the client id itself.
+        // Redirects are not followed: a document must live at the client id itself, and a logo at its logo_uri.
         if (res.statusCode !== 200) {
           res.resume();
           reject(new Error(`HTTP ${String(res.statusCode)}`));
@@ -235,14 +247,14 @@ const httpsGet: Getter = (url) =>
         let size = 0;
         res.on('data', (chunk: Buffer) => {
           size += chunk.length;
-          if (size > MAX_DOCUMENT_BYTES) {
-            req.destroy(new Error('document is too large'));
+          if (size > limits.maxBytes) {
+            req.destroy(new Error(limits.tooLarge));
             return;
           }
           chunks.push(chunk);
         });
         res.on('end', () => {
-          resolve(Buffer.concat(chunks).toString('utf8'));
+          resolve(Buffer.concat(chunks));
         });
         res.on('error', reject);
       },
@@ -252,6 +264,37 @@ const httpsGet: Getter = (url) =>
     });
     req.on('error', reject);
   });
+
+const httpsGet: Getter = async (url) =>
+  (
+    await guardedHttpsGet(url, {
+      accept: 'application/json',
+      maxBytes: MAX_DOCUMENT_BYTES,
+      tooLarge: 'document is too large',
+    })
+  ).toString('utf8');
+
+/** The bytes of an image a client names (its `logo_uri`), under the same address rules as its document. */
+export type ImageGetter = (url: URL, maxBytes: number) => Promise<Buffer>;
+
+const httpsImageGet: ImageGetter = (url, maxBytes) =>
+  guardedHttpsGet(url, {
+    accept: 'image/png,image/jpeg,image/gif,image/webp',
+    maxBytes,
+    tooLarge: 'image is too large',
+  });
+
+let imageGetter: ImageGetter = httpsImageGet;
+
+/** Fetches a client's image. Tests replace the network call with `setClientImageGetter`. */
+export function getClientImage(url: URL, maxBytes: number): Promise<Buffer> {
+  return imageGetter(url, maxBytes);
+}
+
+/** Tests replace the image fetch; `undefined` restores it. */
+export function setClientImageGetter(fn?: ImageGetter): void {
+  imageGetter = fn ?? httpsImageGet;
+}
 
 let getter: Getter = httpsGet;
 
