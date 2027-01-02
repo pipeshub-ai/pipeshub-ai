@@ -24,7 +24,7 @@ import {
 } from '../../constants';
 import { GroupType, type Group } from '../../groups/types';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
-import { isProcessedError } from '@/lib/api';
+import { isProcessedError, toastApiFailure } from '@/lib/api';
 import { missingSetupOf } from '@/lib/api/setup-required';
 import {
   validateEmail,
@@ -454,14 +454,12 @@ export function InviteUsersSidebar({
           duration: 5000,
         });
       } else {
-        addToast({
-          variant: 'error',
-          title: isEditMode
+        toastApiFailure(
+          err,
+          isEditMode
             ? t('workspace.users.invite.editError', 'Failed to update invite')
             : t('workspace.users.invite.errorGeneric', 'Failed to send invite'),
-          ...(apiMessage ? { description: apiMessage } : {}),
-          duration: 5000,
-        });
+        );
       }
     } finally {
       setIsInviting(false);
