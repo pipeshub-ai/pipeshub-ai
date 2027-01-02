@@ -1381,12 +1381,14 @@ class _Builder:
                 confidence=confidence, line=fact.get("line"), resolution=resolution,
                 context=fact.get("context"),
             )
-            key = (source, self._block_key(target), heritage)
-            if fact.get("context") != SINGLETON_MIXIN:
-                self._instance_heritage.add(key)
-                self.singleton_mixins.discard(key)
-            elif key not in self._instance_heritage:
-                self.singleton_mixins.add(key)
+            # Only a Ruby heritage edge can be an `extend` (the overrides pass reads no other): kept for no other edge.
+            if heritage in _TYPE_RELATIONS and rules_for(family).modules_are_mixins:
+                key = (source, self._block_key(target), heritage)
+                if fact.get("context") != SINGLETON_MIXIN:
+                    self._instance_heritage.add(key)
+                    self.singleton_mixins.discard(key)
+                elif key not in self._instance_heritage:
+                    self.singleton_mixins.add(key)
             if source != self._source_key(block_id, fact):
                 # Written from an owner's point of view: any other file's impl of the same type may write this very edge, so
                 # which fact's data it keeps depends on the order the files are resolved in (see ``claim_owner_edges``).
