@@ -278,12 +278,19 @@ def test_code_that_only_names_a_secret_is_kept(code: str) -> None:
     'token:"', 'token:\\"', 'token:"a\\\\\\" ', "token:\"x token:'", 'token:\\"\\\\',
 ])
 def test_hostile_text_is_read_in_linear_time(hostile: str) -> None:
-    big = hostile * (1_000_000 // len(hostile))
-    log = Log().user(big).say(big).tool("Bash", {"command": "gh pr create"}, big).tool("Artifact", {"content": big}, "https://claude.ai/artifact/a1")
-    with thread_cpu() as cpu:
-        documents(log)
-    # A quadratic pattern takes far longer than this on 1 MB. The curl shapes are linear and still near 10 s on a CI runner.
-    assert cpu.seconds < 30
+    def cpu_seconds(size: int) -> float:
+        text = hostile * (size // len(hostile))
+        log = Log().user(text).say(text).tool("Bash", {"command": "gh pr create"}, text).tool("Artifact", {"content": text}, "https://claude.ai/artifact/a1")
+        readings = []
+        for _ in range(2):  # the faster of two: load only ever adds time
+            with thread_cpu() as cpu:
+                documents(log)
+            readings.append(cpu.seconds)
+        return min(readings)
+
+    # A ratio, not a time bound: coverage and a shared CI core slow both inputs alike. Four times the text costs about
+    # 4x when the reading is linear and 16x when it is quadratic. The floor keeps timer noise out of the fast shapes.
+    assert cpu_seconds(500_000) < 10 * max(cpu_seconds(125_000), 0.1)
 
 
 @pytest.mark.parametrize("header", [
