@@ -6,6 +6,7 @@
 #   docker_pull_retry.sh IMAGE...                pull each image
 #   docker_pull_retry.sh --compose FILE... [-- SERVICE...]
 #                                                pull every image the files name, or those of the services
+#                                                and of what they depend on
 set -euo pipefail
 
 attempts=5
@@ -20,7 +21,7 @@ if [ "${1:-}" = "--compose" ]; then
     shift
   done
   [ "${1:-}" != "--" ] || shift
-  pull+=(pull --quiet "$@")
+  pull+=(pull --quiet --include-deps "$@")
 else
   [ "$#" -gt 0 ] || { echo "::error::no image to pull"; exit 2; }
   pull=()
