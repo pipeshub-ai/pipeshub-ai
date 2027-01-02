@@ -636,7 +636,7 @@ async def test_a_block_comment_the_re_check_cannot_read_keeps_the_page_owed() ->
 @pytest.mark.parametrize("stored", [f"{_EDITED}|comments:none|bc:owed", f"{_EDITED}|bc:owed"])
 async def test_a_re_check_with_a_refused_read_keeps_the_owed_mark(stored: str) -> None:
     """The re-check did not read every block's comments: the page still owes them, and is not counted read. Over a
-    page stored from a refused read, the new comment state alone is written, the mark kept."""
+    page that indexed no comments, the new comment state alone is written, the mark kept."""
     notion = _Notion(blocks=4)
     connector = _workspace(notion)
     notion.comment_status["b1"] = 403
@@ -645,8 +645,7 @@ async def test_a_re_check_with_a_refused_read_keeps_the_owed_mark(stored: str) -
     page = SimpleNamespace(**{**vars(_stored(stored)), "parent_external_record_id": None})
     connector.data_entities_processor.get_record_by_external_id.return_value = page
     rows = await connector._records_for_search_object(_page(), "page", recheck_comments=True)
-    # Over a complete read the page is saved; a revision-only write never drops the mark.
-    assert records.revisions == ({} if "comments:none" in stored else {"r-1": f"{_EDITED}|comments:refused|bc:owed"})
+    assert records.revisions == {"r-1": f"{_EDITED}|comments:refused|bc:owed"}  # never without the mark
     assert rows is None or all(_owes_block_comments(r.external_revision_id) for r, _ in rows
                                if r.external_record_id == _PAGE)
     assert _PAGE in connector._comments_refused
@@ -720,22 +719,34 @@ async def test_a_page_read_in_full_again_leaves_the_refused_count() -> None:
     # Stored by a refused read before the refusal had a part of its own: the same text, refused again.
     (_EDITED, {"b1": 403}, f"{_EDITED}|comments:refused"),
     (f"{_EDITED}|bc:owed", {"b1": 403}, f"{_EDITED}|comments:refused|bc:owed"),
-    # Read comments granted since, and the page has none: nothing the index lacks.
+    # A refused read that found no comments indexed none: read comments granted since, and the page has none.
     (f"{_EDITED}|comments:refused", {}, f"{_EDITED}|comments:none"),
     (f"{_EDITED}|comments:refused", {"b1": 404}, _EDITED),
+    # The comments a refused read found, found again with the refusal gone.
+    (f"{_EDITED}|comments:refused:0123456789abcdef", {}, None),
 ])
 async def test_the_re_check_writes_a_new_comment_state_alone_without_indexing_the_page_again(
     stored: str, refused: dict[str, int], written: str,
 ) -> None:
-    notion = _Notion(blocks=4)
+    notion = _Notion(blocks=4, comments={"b1": ["kept"]} if written is None else None)
     notion.comment_status.update(refused)
     connector = _workspace(notion)
+    if written is None:
+        stored, written = _stored_digest(stored), _stored_digest(f"{_EDITED}|comments:0123456789abcdef")
     records = _Records()
     processor = connector.data_entities_processor
     processor.batch_update_nodes = records.batch_update_nodes
     processor.get_record_by_external_id.return_value = _known(stored)
     assert await connector._records_for_search_object(_page(), "page", recheck_comments=True) is None
     assert records.revisions == {"r-1": written}
+
+
+def _stored_digest(revision: str) -> str:
+    """``revision`` with the digest of the one comment ``c-b1-0`` in place of the placeholder."""
+    from app.connectors.sources.notion.connector import _comment_digest
+
+    digest = _comment_digest({"b1": [(_comment("c-b1-0", "b1", "kept"), "b1")]})
+    return revision.replace("0123456789abcdef", digest or "")
 
 
 @pytest.mark.asyncio
@@ -760,3 +771,52 @@ async def test_the_re_check_saves_a_page_whose_indexed_text_changed(
     rows = await connector._records_for_search_object(_page(), "page", recheck_comments=True)
     assert rows and rows[0][0].external_revision_id != stored
     assert records.revisions == {}
+
+
+# ---- a refused read indexes the comments it could read ----------------------------------------------------------
+
+async def _recheck(connector: NotionConnector, stored: str) -> tuple[object, _Records]:
+    records = _Records()
+    processor = connector.data_entities_processor
+    processor.batch_update_nodes = records.batch_update_nodes
+    processor.get_record_by_external_id.return_value = _known(stored)
+    return await connector._records_for_search_object(_page(), "page", recheck_comments=True), records
+
+
+@pytest.mark.asyncio
+async def test_an_owed_page_a_refused_re_check_found_comments_on_is_saved() -> None:
+    """Stored owing its block comments, none indexed; the re-check read b1's comment and was refused b2's."""
+    notion = _Notion(blocks=4, comments={"b1": ["readable note"]})
+    notion.comment_status["b2"] = 403
+    connector = _workspace(notion)
+    rows, records = await _recheck(connector, f"{_EDITED}|bc:owed")
+    assert records.revisions == {}
+    assert rows and rows[0][0].external_revision_id.startswith(f"{_EDITED}|comments:refused:")
+    assert _owes_block_comments(rows[0][0].external_revision_id)
+    connector._sync_comments.clear()
+    assert "readable note" in await _stream(connector, rows[0][0].external_revision_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("first", "later"), [
+    ({"b2": 403}, {}),  # the refusal gone
+    ({"b2": 403}, {"b2": 404}),  # the refused block gone
+    ({"b2": 404}, {}),  # a block gone during the first read
+])
+async def test_a_comment_a_refused_read_indexed_leaves_the_index_once_it_is_gone(
+    first: dict[str, int], later: dict[str, int],
+) -> None:
+    notion = _Notion(blocks=4, comments={"b1": ["resolved since"]})
+    notion.comment_status.update(first)
+    connector = _workspace(notion)
+    stored = await _sync_edited(connector)
+    assert "comments:refused:" in stored or "comments:partial:" in stored
+    notion.comments.clear()
+    notion.comment_status.clear()
+    notion.comment_status.update(later)
+    rows, records = await _recheck(connector, stored)
+    assert records.revisions == {}  # saved, so indexed again
+    revision = rows[0][0].external_revision_id
+    assert revision in (f"{_EDITED}|comments:none", _EDITED, f"{_EDITED}|comments:refused")
+    connector._sync_comments.clear()
+    assert "resolved since" not in await _stream(connector, revision)
