@@ -57,6 +57,7 @@ from app.modules.attributes.values_pass import ChunkRead, chunk_is_current
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import attributes as attr
 from app.services.graph_db import attr_rev
+from app.sources.client.github.github import GitHubResponse
 from app.utils.clock import use_clock
 from app.utils.logger import log_record_fields
 from tests.integration.graph_db.test_record_query_attributes_real_backends import (
@@ -473,7 +474,7 @@ async def test_a_label_pass_and_a_sweep_from_the_first_issue_make_a_total_exact(
 
     async def ds_call(_method: object, repo_id: int, **kwargs: Any) -> Any:  # noqa: ANN401
         page = _labels(repo_id, [i for i, _ in REPOS[repo_id][2]]) if kwargs["page"] == 1 else []
-        return SimpleNamespace(success=True, data=page, error=None, next_cursor=None)  # a data source's answer
+        return GitHubResponse(success=True, data=page)
 
     c.runtime.ds_call = ds_call
     repo = SimpleNamespace(id=101, full_name="acme/web", has_issues=True)
