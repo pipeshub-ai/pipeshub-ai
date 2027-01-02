@@ -820,6 +820,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._comments_refused: set[str] = set()
         # Pages this run saved with their block comments owed: the run's status says how many.
         self._block_comments_deferred: set[str] = set()
+        # Whether each page this run read still owes its block comments, over what a listing snapshot says.
+        self._owed_read: dict[str, bool] = {}
         # Requests the owed block comments may still cost this run (None: not planned yet), and every
         # block-listing and comments request the connector made, which that budget is spent from.
         self._owed_budget: int | None = None
@@ -2625,6 +2627,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._comments_saved = set()
         self._comments_refused = set()
         self._block_comments_deferred = set()
+        self._owed_read = {}
         self._owed_budget = None
         self._recheck_read_at = None
         self._stored_files_by_page = None
@@ -2683,11 +2686,15 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         first, within this run's request budget. Their mark is the checkpoint: one left unread is read by a later
         run, one whose blocks carry none keeps its indexed text and loses only the mark (``_records_for_search_object``).
         In per-user mode each person's pass reads the owed pages they list, from the same budget."""
-        owed = {i: _edit_part(r.external_revision_id) or "" for i, r in stored.items()
-                if _owes_block_comments(r.external_revision_id)}
+        # ``stored`` is the listing's snapshot: a page this run read already says whether it still owes them.
+        owed = {i: r.external_revision_id for i, r in stored.items()
+                if self._owed_read.get(i, _owes_block_comments(r.external_revision_id))}
         self._block_comments_deferred |= owed.keys()
+        # Pages no owed read was refused first, newest first. A refused read stores its comments as unknown, and a
+        # page refused every run would otherwise spend every run's budget before an older page got a turn.
         todo = [
-            i for i in sorted(owed, key=lambda i: (owed[i], i), reverse=True)
+            i for i in sorted(owed, key=lambda i: (
+                _reads_own_comments_only(owed[i]), _edit_part(owed[i]) or "", i), reverse=True)
             if i in live and self._recheck_tries[i] < self._COMMENT_RECHECK_TRIES_PER_RUN
         ]
         if not todo:
@@ -4782,6 +4789,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             self._block_comments_deferred.add(obj_id)
         else:
             self._block_comments_deferred.discard(obj_id)
+        self._owed_read[obj_id] = owed
         self._walked_pages.add(obj_id)
         self._sync_comments.pop(obj_id, None)
         files_indexing_enabled = self._indexing_wanted(RecordType.FILE)
@@ -4822,6 +4830,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     # page still marked owing its block comments is counted as owing them.
                     if _owes_block_comments(existing.external_revision_id):
                         self._block_comments_deferred.add(obj_id)
+                        self._owed_read[obj_id] = True
                     return []
                 if is_live_record(existing):
                     self.progress.note_unchanged(kept)
