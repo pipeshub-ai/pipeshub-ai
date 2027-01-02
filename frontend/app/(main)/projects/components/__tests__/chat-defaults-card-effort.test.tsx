@@ -28,8 +28,8 @@ const MODEL = {
   defaultReasoningEffort: 'low',
 };
 
-function seed(pick: 'high' | null) {
-  useChatStore.getState().setAvailableModelsForCtx(ASSISTANT_CTX, [MODEL] as never);
+function seed(pick: 'high' | null, model: Record<string, unknown> = MODEL) {
+  useChatStore.getState().setAvailableModelsForCtx(ASSISTANT_CTX, [model] as never);
   useChatStore.setState((state) => ({
     settings: {
       ...state.settings,
@@ -64,5 +64,13 @@ describe('ChatDefaultsCard reasoning effort row', () => {
     show();
     expect(screen.queryByText('High')).toBeNull();
     expect(screen.getByText(/Default \(Low\)/)).toBeTruthy();
+  });
+
+  it('names a self-hosted model with no effort of its own "Off" while the choice is off', () => {
+    seed('high', { ...MODEL, locality: 'local', defaultReasoningEffort: undefined });
+    useFeatureFlagsStore.setState({ flags: { ENABLE_REASONING_EFFORT_CHOICE: false } } as never);
+    show();
+    expect(screen.queryByText('High')).toBeNull();
+    expect(screen.getByText('Off')).toBeTruthy();
   });
 });

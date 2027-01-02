@@ -11,6 +11,7 @@ import {
   useChatStore,
   ASSISTANT_CTX,
   isModelReasoningCapable,
+  isModelLocal,
   getModelDefaultReasoningEffort,
 } from '@/chat/store';
 import type { ModelOverride } from '@/chat/types';
@@ -36,6 +37,7 @@ export function ChatDefaultsCard() {
     ? getAppliedReasoningEffortLabel(t, {
         picked: reasoningEffortOverride,
         modelDefault: getModelDefaultReasoningEffort(ASSISTANT_CTX, displayModel),
+        local: isModelLocal(ASSISTANT_CTX, displayModel),
       })
     : null;
 
