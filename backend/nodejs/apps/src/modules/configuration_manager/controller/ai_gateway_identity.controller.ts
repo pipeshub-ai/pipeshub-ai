@@ -147,6 +147,7 @@ export function putIdentityPolicy(keyValueStoreService: KeyValueStoreService) {
 const BACKGROUND_KEY_ALLOWED_IN: ReadonlyMap<string, string> = new Map([
   ['litellmProxy', 'in LiteLLM'],
   ['openAICompatible', 'in your gateway'],
+  ['openRouter', "in OpenRouter (the allowed models of the key's guardrail)"],
 ]);
 // The only kinds background work calls through a gateway. The others are left out: image, speech and decision checks
 // send the model's own key (image and speech reach the proxy's /health; decision builds its client with `apiKey`), and
