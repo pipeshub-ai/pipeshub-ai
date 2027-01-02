@@ -4100,6 +4100,12 @@ def labelled(page: dict[str, Any], *names: str, prefix: str = "global", more: bo
     return {**page, "metadata": {"labels": block}}
 
 
+def _points(n: int) -> Any:  # noqa: ANN401
+    async def budget() -> int:
+        return n
+    return budget
+
+
 class TestPageLabels:
     """A page's labels are asked for, written and read again in the labels pass only while ``PAGE_LABELS_WRITE`` is on; a read that cannot be
     kept whole leaves them unknown, never the list of an earlier read."""
@@ -4187,8 +4193,8 @@ class TestPageLabels:
         connector, _ = await ready_connector(db, checkpoints)
         await connector._sync_spaces_content([ENG])
         monkeypatch.setattr(page_labels, "PAGE_LABELS_WRITE", True)
-        # One request for the blog posts' pass, one for the pages'.
-        monkeypatch.setattr(connector_module, "PAGE_LABELS_ROTATION_REQUESTS_PER_SYNC", 2)
+        # 1 point for the blog posts' empty page, 5 for a page of two pages with a label each.
+        monkeypatch.setattr(connector, "_page_labels_points_budget", _points(6))
         search.by_created = {
             None: search_page([labelled(v1_page("20"), "ops"), labelled(v1_page("99"), "not-stored")], cursor="c1"),
             "c1": search_page([labelled(v1_page("21"), "x", more=True), labelled(v1_page("20"), "ops")]),
@@ -4223,7 +4229,7 @@ class TestPageLabels:
         search.by_created = {None: search_page([labelled(v1_page("20"), "ops")])}
         connector, _ = await ready_connector(db, checkpoints)
         await connector._sync_spaces_content([ENG])
-        monkeypatch.setattr(connector_module, "PAGE_LABELS_ROTATION_REQUESTS_PER_SYNC", 1)
+        monkeypatch.setattr(connector, "_page_labels_points_budget", _points(1))
         keys = {kind: next(k for k in checkpoints.sync_points if "labels_rotation" in k and kind in k)
                 for kind in ("CONFLUENCE_PAGE", "CONFLUENCE_BLOGPOST")}
 
@@ -4234,6 +4240,26 @@ class TestPageLabels:
             await connector._rotate_page_labels(["ENG"])
             assert len(self._rotation_reads(search, "type=")) == 1, "one request, the whole sync's budget"
             assert len(self._rotation_reads(search, kind)) == 1, older
+
+    async def test_the_budget_is_half_the_quota_in_the_time_since_the_pass_last_ran_up_to_an_hour(
+        self, db, checkpoints,
+    ) -> None:
+        """Atlassian's OAuth quota is 65,000 points an hour; the pass takes at most half of what the time since it last ran
+        allows, so the rest of the sync keeps the other half."""
+        connector, _ = await ready_connector(db, checkpoints)
+        minute = 60 * 1000
+        with clock.use_clock(10 * 60 * minute):
+            assert await connector._page_labels_points_budget() == 65_000 // 2 // 4, "never ran: a quarter hour"
+        with clock.use_clock(10 * 60 * minute + 30 * minute):
+            assert await connector._page_labels_points_budget() == 65_000 // 2 // 2
+        with clock.use_clock(20 * 60 * minute):
+            assert await connector._page_labels_points_budget() == 65_000 // 2, "an hour at most"
+        with clock.use_clock(20 * 60 * minute - minute):
+            assert await connector._page_labels_points_budget() == 0, "a clock that went back allows nothing"
+
+    def test_a_listing_request_is_charged_one_point_plus_one_a_page_and_one_a_label(self) -> None:
+        assert connector_module._listing_points([]) == 1
+        assert connector_module._listing_points([labelled(v1_page("1"), "a", "b"), v1_page("2")]) == 1 + 2 + 2
 
     @pytest.mark.usefixtures("writing")
     async def test_a_rotation_page_not_read_keeps_the_cursor(self, api, db, checkpoints, search) -> None:
