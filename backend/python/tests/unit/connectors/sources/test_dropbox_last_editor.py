@@ -20,6 +20,7 @@ LOGGER = logging.getLogger("dropbox-last-editor")
 ANN = "dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc"  # an account id of the documented length (40)
 OUTSIDER = "dbid:AAB00000000000000000000000000000000"
 LAST = EntityRelations.LAST_MODIFIED_BY.value
+OWNED = EntityRelations.OWNED_BY.value
 WHEN = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
@@ -94,6 +95,8 @@ async def test_a_file_in_a_shared_folder_names_its_last_editor(team: DropboxConn
     record = await _record(team, _file(ANN))
     assert record.last_modified_by == SourcePerson(source_id="dbmid:ann", email="ann@example.com", display_name="Ann Ash")
     assert LAST not in record.people_unknown
+    # Outside a member's own space the owner is not told, and no stored owner outlives that.
+    assert record.owners == [] and OWNED not in record.people_unknown
 
 
 @pytest.mark.parametrize("entry", [_file(shared=False), _file(None), _file(OUTSIDER)])
