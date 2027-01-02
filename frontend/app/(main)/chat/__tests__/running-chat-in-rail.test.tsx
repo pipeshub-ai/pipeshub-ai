@@ -162,6 +162,19 @@ describe('a question in a chat past the newest five', () => {
     expect(useChatStore.getState().conversationsVersion).toBe(before + 1);
   });
 
+  it('has them read again when the new answer opens with a question card', async () => {
+    const before = useChatStore.getState().conversationsVersion;
+    const slotId = openChat('from-more');
+    await act(async () => {
+      void streamRegenerateForSlot(slotId, 'm0', { modelKey: 'm1', modelName: 'gpt-5', modelFriendlyName: 'GPT' } as never);
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    });
+    const toolData = { name: 'ask_user_question', questions: [{ question: 'Which region?', options: [] }] };
+    await sends(['CUSTOM', { name: 'ask_user_question', value: { status: 'success', toolData } }]);
+
+    expect(useChatStore.getState().conversationsVersion).toBe(before + 1);
+  });
+
   it('leads them, or has them read again, when a command starts a run', async () => {
     const before = useChatStore.getState().conversationsVersion;
     void followDurableRunInSlot(openChat('c7'), undefined, 'c7', 'run-1', '/run ls');
