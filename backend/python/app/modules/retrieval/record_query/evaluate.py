@@ -957,13 +957,13 @@ _T, _F, _OUT, _UNK = "match", "miss", "outside", "unknown"
 def _either(conditions: list[Condition], row: Row, keys: frozenset[str], *, recall: bool) -> bool | None:
     """``conditions``' answer where every reading of the undecided ``keys`` gives the same one, else None. Each key
     is read both ways wherever it is named, independently, so the outcomes found are a superset of the joint
-    readings': a single one is exact. Linear in the size of the conditions."""
+    readings': a single answer is exact, and where each key is named once the superset is exact too. Linear in the
+    size of the conditions."""
     outcomes = _fold_all([_outcomes(c, row, keys, recall=recall) for c in conditions], top=True)
-    if len(outcomes) != 1:
-        return None
-    (only,) = outcomes
-    # At the top a part outside its keys leaves the record out (``settle``); unknown stays undecided.
-    return {_T: True, _F: False, _OUT: False}.get(only)
+    # At the top a part outside its keys leaves the record out (``settle``), so outside and a miss are one answer;
+    # unknown for another reason decides nothing.
+    answers = {{_T: True, _F: False, _OUT: False}.get(o) for o in outcomes}
+    return answers.pop() if len(answers) == 1 and None not in answers else None
 
 
 def _kind(verdict: Verdict) -> str:
