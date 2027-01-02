@@ -119,6 +119,17 @@ class Decision(unittest.TestCase):
         self.assertEqual(results, {"lint": True, "coverage": None})
         self.assertEqual(rerun_gate.to_skip(JOBS | {"new": {"needs": ["rerun-gate", "lint"]}}, results), [])
 
+    def test_the_supply_chain_check_runs_on_every_commit_with_what_needs_it(self) -> None:
+        jobs = {"supply-chain": {"needs": "rerun-gate", "name": "Supply chain (locks)"}, "lint": {"needs": "rerun-gate"},
+                "summary": {"needs": ["rerun-gate", "supply-chain"], "if": "always()"}}
+        listing = [{"name": "rerun-gate / last-result", "conclusion": "success", "steps": [{"name": 'Already passed on #7: "supply-chain"'}]},
+                   {"name": "lint", "conclusion": "success"}, {"name": "summary", "conclusion": "success"}]
+        ran = {"name": "Supply chain (locks)", "conclusion": "success"}
+        for name, earlier in (("ran", [*listing, ran]), ("skipped earlier", [*listing, ran | {"conclusion": "skipped"}])):
+            with self.subTest(name):
+                results = rerun_gate.last_results(jobs, [{"id": 1, "head_sha": "a"}], lambda _, listed=earlier: listed, "7")[0]
+                self.assertEqual(rerun_gate.to_skip(jobs, results), ["lint"])
+
     def test_the_most_specific_name_wins(self) -> None:
         jobs = {"matrix": {"name": "${{ matrix.suite }} · ${{ matrix.backend }}", "strategy": {}},
                 "storage": {"name": "storage · ${{ matrix.backend }}", "strategy": {}}, "build": {"uses": "./x.yml"}}
@@ -213,6 +224,19 @@ class EveryWorkflow(unittest.TestCase):
                     asks = re.escape(f"!contains(needs.rerun-gate.outputs.passed, '\"{job_id}\"')")
                     self.assertRegex(" ".join(str(job.get("if")).split()), rf"(^|&& |\$\{{\{{ ){asks}( \}}\}}|\))?$")
         self.assertGreater(checked, 50)
+
+    def test_the_gate_never_skips_a_supply_chain_check(self) -> None:
+        checked = 0
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+            if "rerun-gate" not in jobs:
+                continue
+            skip = rerun_gate.to_skip(jobs, dict.fromkeys(jobs.keys() - {"rerun-gate"}, True))
+            for job_id, job in jobs.items():
+                if any("supply_chain.py check" in str(step.get("run")) for step in job.get("steps") or []):
+                    checked += 1
+                    self.assertNotIn(job_id, skip, f"{path.name}: add the job to rerun_gate.EVERY_COMMIT")
+        self.assertGreater(checked, 0)
 
     def test_a_matrix_that_runs_in_part_can(self) -> None:
         checked = 0
