@@ -79,6 +79,7 @@ from app.modules.retrieval.record_query.extensions import registry
 from app.modules.retrieval.record_query.model import (
     BUILTIN_AGGREGATES,
     AllOf,
+    AnyOf,
     EntityCondition,
     ExtensionCondition,
     FieldCondition,
@@ -865,22 +866,47 @@ def settle(conditions: list[Condition], row: Row, *, recall: bool = False) -> Ve
     the record holds no value of it either way, so where lacking it and the key not applying give the same answer
     (``in``, a range or ``missing: false``: a miss both ways) that answer is exact, and only where they differ
     (``missing: true``, a negation) does the record stay unknown. A store's attribute prune drops such a record for the
-    same reason, so the scan and the evaluator agree."""
+    same reason, so the scan and the evaluator agree, past ``_MAX_UNDECIDED_READINGS`` keys too (``_misses_either_way``)."""
     verdict = _settle_carried(conditions, row, recall=recall)
     if verdict.value is not None:
         return verdict
     keys = [k for k in attr.undecided(row) if k in verdict.unknown_fields]
-    if not keys or len(keys) > _MAX_UNDECIDED_READINGS:
+    if not keys:
         return verdict
-    readings = [_settle_carried(conditions, attr.read_as(row, [k for i, k in enumerate(keys) if mask >> i & 1],
-                                                          [k for i, k in enumerate(keys) if not mask >> i & 1]),
-                                recall=recall) for mask in range(1 << len(keys))]
-    values = {r.value for r in readings}
-    if values == {False}:
-        return Verdict(False)
-    if values == {True}:
-        return Verdict(True)
-    return verdict
+    if len(keys) <= _MAX_UNDECIDED_READINGS:
+        values = {r.value for r in _readings(conditions, row, keys, recall=recall)}
+        if values == {False}:
+            return Verdict(False)
+        if values == {True}:
+            return Verdict(True)
+        return verdict
+    # Too many keys to read every way at once. The prune drops a record for one condition that must hold (or an any_of
+    # of them) missing it under both readings of its own key, however many conditions there are, so the same misses
+    # are found one condition at a time.
+    return Verdict(False) if any(_misses_either_way(c, row, recall=recall) for c in _joined(conditions)) else verdict
+
+
+def _readings(conditions: list[Condition], row: Row, keys: list[str], *, recall: bool) -> list[Verdict]:
+    """``conditions`` settled under every reading of the undecided ``keys``: each key lacked or not applying."""
+    return [_settle_carried(conditions, attr.read_as(row, [k for i, k in enumerate(keys) if mask >> i & 1],
+                                                     [k for i, k in enumerate(keys) if not mask >> i & 1]),
+                            recall=recall) for mask in range(1 << len(keys))]
+
+
+def _misses_either_way(cond: Condition, row: Row, *, recall: bool) -> bool:
+    """Whether ``cond``, one condition that must hold, is a miss under every reading of the undecided keys it is open
+    for: an ``any_of`` when every branch is, anything else by its own readings while they stay within the cap."""
+    verdict = _settle_carried([cond], row, recall=recall)
+    if verdict.value is not None:
+        return verdict.value is False
+    keys = [k for k in attr.undecided(row) if k in verdict.unknown_fields]
+    if not keys:
+        return False
+    if isinstance(cond, AnyOf):
+        return all(_misses_either_way(branch, row, recall=recall) for branch in cond.any_of)
+    if len(keys) > _MAX_UNDECIDED_READINGS:
+        return False
+    return {r.value for r in _readings([cond], row, keys, recall=recall)} == {False}
 
 
 def _settle_carried(conditions: list[Condition], row: Row, *, recall: bool = False) -> Verdict:

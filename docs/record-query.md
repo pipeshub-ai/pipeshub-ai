@@ -1090,7 +1090,9 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   out leaves it out as above; a dimension the row does not carry leaves a
   record with no value undecided (`attributes.UNDECIDED`): it lacks the key or
   the key does not apply to it, and `evaluate.settle` judges the conditions
-  under both readings, so it is an exact miss where both leave it out (`in`, a
+  under both readings (past `_MAX_UNDECIDED_READINGS` such keys at once, each
+  condition that must hold, or an `any_of` of them, under the readings of its
+  own keys: every record a prune drops is still found a miss), so it is an exact miss where both leave it out (`in`, a
   range, `missing: false`) and unknown only where they differ (`missing: true`,
   a negation), and unknown when grouped by the key; a key not answering is unknown on every record inside the floor,
   never applying everywhere; at most `MAX_APPLICABILITY_CONTEXTS` contexts a
