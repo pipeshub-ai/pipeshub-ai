@@ -24,6 +24,7 @@ import gzip
 import hashlib
 import io
 import json
+import zlib
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -264,6 +265,7 @@ def diff_from_rows(
     (blocks with ``recordId``; edges sourced from them); ``after`` the same files' rows once the branch's files are
     projected and the build ran. Rows of unchanged files the build did not touch may be left out of both sides.
     """
+    after_edges = list(after_edges)      # read twice below; a generator would be spent by the first read
     changed = {f.record_id for f in files}
     replaced = changed | set(deleted.values())
     before_by_key = {b["_key"]: b for b in before_blocks}
@@ -326,7 +328,7 @@ def decode(data: bytes) -> BranchDiff:
         if len(raw) > _MAX_INFLATED_BYTES:
             raise BranchDiffFormatError("stored diff inflates past the cap")
         doc = json.loads(raw)
-    except (OSError, EOFError, ValueError) as exc:
+    except (OSError, EOFError, ValueError, zlib.error) as exc:
         if isinstance(exc, BranchDiffFormatError):
             raise
         raise BranchDiffFormatError("stored diff is not a readable gzip JSON document") from exc
