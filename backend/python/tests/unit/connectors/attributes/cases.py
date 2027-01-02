@@ -37,8 +37,11 @@ from tests.unit.connectors.sources.atlassian.jira.test_custom_attributes_golden 
 _JIRA_ATTRIBUTE_IDS = frozenset({
     "customfield_10016", "customfield_10040", "customfield_10041", "customfield_10050", "customfield_10051",
     "customfield_10052", "customfield_10053", "customfield_10057", "customfield_10060", "customfield_10063",
-    "customfield_10064", "customfield_10300", "customfield_x",
+    "customfield_10064", "customfield_10300", "customfield_x", "customfield_10055", "customfield_10056",
+    "customfield_10058", "customfield_10065", "customfield_10066", "customfield_10067",
 })
+#: Fields of no type Jira defines (an app's, or none stated): the app may hide them from some issue readers.
+_JIRA_APP_FIELD_IDS = frozenset({"customfield_10063", "customfield_10064", "customfield_x", "customfield_10065"})
 
 
 def _jira_renamed(definitions: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -53,6 +56,8 @@ def _jira_renamed(definitions: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _jira_other(value: Any) -> Any:  # noqa: ANN401
+    if isinstance(value, dict) and ("accountId" in value or "accountType" in value):
+        return {**value, "accountId": f"twin-{value.get('accountId')}"}
     if isinstance(value, dict):
         return {**value, "value": f"twin-{value.get('value') or value.get('name')}"}
     if isinstance(value, list):
@@ -81,7 +86,7 @@ def _jira_twin(world: World, field_ids: frozenset[str]) -> World:
 JIRA = ConformanceCase(
     name="jira", source=JIRA_SOURCE, definitions=[f for f in FIELD_LIST if isinstance(f, dict)], records=ISSUES,
     attribute_ids=_JIRA_ATTRIBUTE_IDS, renamed=_jira_renamed, twin=_jira_twin, connector_id="jira-site-1",
-    connector_name="JIRA",
+    connector_name="JIRA", hidden={"issue_reader": _JIRA_APP_FIELD_IDS},
 )
 
 
