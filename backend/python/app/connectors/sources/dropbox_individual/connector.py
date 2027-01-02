@@ -528,7 +528,7 @@ class DropboxIndividualConnector(BaseConnector):
                 extension=get_file_extension(entry.name) if is_file else None,
                 path=entry.path_lower,
                 mime_type=get_mimetype_enum_for_dropbox(entry),
-                sha256_hash=entry.content_hash if is_file and hasattr(entry, 'content_hash') else None,
+                # No sha256_hash: Dropbox's content_hash hashes the SHA-256 of each 4 MB block, not the file's bytes.
             )
 
             file_record.rewrite_permissions = True
