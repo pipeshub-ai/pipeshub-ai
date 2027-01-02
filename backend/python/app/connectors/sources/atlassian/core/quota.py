@@ -16,6 +16,10 @@ from app.sources.client.resilience import ResiliencePolicy
 API_TOKEN_REQUESTS_PER_SECOND = 10
 # About 3 points a call keeps one connector under the 65,000 points an hour of the default quota.
 OAUTH_REQUESTS_PER_SECOND = 6
+# The default (global pool) points quota of an OAuth app, an hour. A request costs 1 point, plus 1 for each page, space
+# or attachment and 2 for each user, group or permission it involves; API-token traffic has burst limits only
+# (https://developer.atlassian.com/cloud/confluence/rate-limiting/, read 2027-01-02).
+OAUTH_POINTS_PER_HOUR = 65_000
 
 
 class AtlassianQuotaExhausted(Exception):

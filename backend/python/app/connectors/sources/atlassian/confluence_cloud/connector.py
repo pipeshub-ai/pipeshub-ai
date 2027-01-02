@@ -171,6 +171,7 @@ from app.connectors.sources.atlassian.core.oauth import AtlassianScope
 from app.connectors.sources.atlassian.core.people import confluence_people
 from app.connectors.sources.atlassian.core.quota import (
     API_TOKEN_REQUESTS_PER_SECOND,
+    OAUTH_POINTS_PER_HOUR,
     OAUTH_REQUESTS_PER_SECOND,
     AtlassianQuotaExhausted,
     QuotaAwarePolicy,
@@ -267,17 +268,30 @@ CONTENT_EXPAND_PARAMS = (
 )
 
 
+def _listing_points(items: list[Any]) -> int:
+    """What Atlassian charges a listing request against the points quota: 1, plus 1 for each content item and each label
+    object it returns (``quota.OAUTH_POINTS_PER_HOUR``)."""
+    labels = 0
+    for item in items:
+        block = ((item.get("metadata") or {}).get("labels") if isinstance(item, dict) else None) or {}
+        found = block.get("results") if isinstance(block, dict) else None
+        labels += len(found) if isinstance(found, list) else 0
+    return 1 + len(items) + labels
+
+
 def content_expand() -> str:
     """The expansions of a page or blog post listing: with the page's labels while they are written (read at call time)."""
     return f"{CONTENT_EXPAND_PARAMS},{page_labels.PAGE_LABELS_EXPAND}" if page_labels.PAGE_LABELS_WRITE else CONTENT_EXPAND_PARAMS
 
 
-# Items per request of the labels pass (metadata only), and the requests one sync spends on it across every space and
-# type. About 3 points a call, 1,200 requests are some 3,600 of the 65,000 points an hour of the OAuth quota, well under
-# half of an hourly sync's share; at hourly syncs they read 10 million pages (200,000 requests) in about seven days,
-# inside PAGE_LABELS_FRESH_MS.
+# Items per request of the labels pass (metadata only).
 PAGE_LABELS_ROTATION_LIMIT = 50
-PAGE_LABELS_ROTATION_REQUESTS_PER_SYNC = 1200
+# The labels pass of a sync spends at most this share of the points the quota allows in the time since the pass last ran,
+# so the rest of the sync, and of the next, keep the other half. That time counts up to one hour (the quota is hourly),
+# and as a quarter of one when the pass never ran.
+PAGE_LABELS_SHARE_OF_QUOTA = 0.5
+PAGE_LABELS_BUDGET_WINDOW_MS = 60 * 60 * 1000
+PAGE_LABELS_UNTIMED_MS = 15 * 60 * 1000
 
 # Page size Confluence gives an expanded v1 collection (children.attachment) when it names
 # no limit; CONTENT_EXPAND_PARAMS asks for none.
@@ -3305,7 +3319,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
         A label change moves no page version or modification time, so a listing by last change never sees one: a stored
         list is only as fresh as this pass, and the reader takes one older than ``PAGE_LABELS_FRESH_MS`` as not known.
-        ``PAGE_LABELS_ROTATION_REQUESTS_PER_SYNC`` requests are shared by every space and type. The unit whose last whole
+        One points budget (``_page_labels_points_budget``) is shared by every space and type. The unit whose last whole
         pass began longest ago goes first (one with none before any), since its lists are the oldest; each reads on from
         its cursor at most once a sync, and one whose pass ends starts the next at the next sync.
         """
@@ -3320,7 +3334,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 last = point.get("lastPassStartedAt")
                 units.append((last if isinstance(last, int) and not isinstance(last, bool) else 0,
                               space_key, record_type, key, point))
-        budget = PAGE_LABELS_ROTATION_REQUESTS_PER_SYNC
+        budget = await self._page_labels_points_budget()
         for _, space_key, record_type, key, point in sorted(units, key=lambda u: (u[0], u[1], u[2].value)):
             if budget <= 0:
                 break
@@ -3334,21 +3348,33 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self._note_problem(f"Space {space_key}: couldn't read some page labels; the next sync goes on",
                                    unread=False)
 
+    async def _page_labels_points_budget(self) -> int:
+        """The points this sync's labels pass may spend: ``PAGE_LABELS_SHARE_OF_QUOTA`` of what ``OAUTH_POINTS_PER_HOUR``
+        allows in the time since the pass last ran, that time counted up to ``PAGE_LABELS_BUDGET_WINDOW_MS``. The same
+        for an API-token connection, which has no points quota: its burst limits are shared with the rest of the sync."""
+        key = generate_record_sync_point_key(RecordType.WEBPAGE.value, "labels_rotation", "budget")
+        now = clock.now_ms()
+        last = (await self.pages_sync_point.read_sync_point(key) or {}).get("lastRunAt")
+        timed = isinstance(last, int) and not isinstance(last, bool)
+        elapsed = min(max(now - last, 0), PAGE_LABELS_BUDGET_WINDOW_MS) if timed else PAGE_LABELS_UNTIMED_MS
+        await self.pages_sync_point.update_sync_point(key, {"lastRunAt": now})
+        return int(OAUTH_POINTS_PER_HOUR * elapsed / (60 * 60 * 1000) * PAGE_LABELS_SHARE_OF_QUOTA)
+
     async def _rotate_page_labels_of(
         self, space_key: str, record_type: RecordType, key: str, point: dict[str, Any], budget: int,
     ) -> int:
         """One unit's part of ``_rotate_page_labels``: from its cursor, by creation, ``PAGE_LABELS_ROTATION_LIMIT`` items
-        a request, metadata only, at most ``budget`` requests. Stores each stored page's labels with the time the request
-        was sent. A page of the listing that is not read in full, or a failed write, keeps the cursor; a page whose labels
-        cannot be kept whole has its stored labels taken off. Returns the requests made."""
+        a request, metadata only, until it has spent ``budget`` points. Stores each stored page's labels with the time the
+        request was sent. A page of the listing that is not read in full, or a failed write, keeps the cursor; a page whose
+        labels cannot be kept whole has its stored labels taken off. Returns the points spent (``_listing_points``)."""
         cursor: str | None = point.get("cursor") or None
         started = point.get("passStartedAt")
         if cursor is None or not isinstance(started, int) or isinstance(started, bool):
             cursor, started = None, clock.now_ms()
         datasource = await self._get_fresh_datasource()
         list_content = datasource.get_pages_v1 if record_type == RecordType.CONFLUENCE_PAGE else datasource.get_blogposts_v1
-        written = requests = 0
-        while requests < budget:
+        written = requests = spent = 0
+        while spent < budget:
             # A next link names an offset or a cursor, and the listing sends a cursor in preference to an offset.
             start, cursor_token = self._split_pagination_token(cursor)
             # Before the request: a label changed while it is in flight is never taken as read after the change.
@@ -3359,6 +3385,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                                           expand=page_labels.PAGE_LABELS_EXPAND)
             data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
             listed = read_page(data, listed_item_id) if data is not None else None
+            spent += _listing_points(listed.results if listed is not None else [])
             if listed is None:
                 self._note_problem(f"Space {space_key}: couldn't read a page of the labels pass; the next sync goes on",
                                    unread=False)
@@ -3404,8 +3431,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             await self.pages_sync_point.update_sync_point(key, {**point, "cursor": next_cursor, "passStartedAt": started})
             cursor = next_cursor
         self.logger.debug("confluence.labels_rotation.read", extra={
-            "space_key": space_key, "record_type": record_type.value, "written": written, "requests": requests})
-        return requests
+            "space_key": space_key, "record_type": record_type.value, "written": written, "requests": requests,
+            "points": spent})
+        return spent
 
     async def _save_batch_checkpoint(
         self, sync_point_key: str, items: list[dict[str, Any]], *, nothing_skipped: bool,
