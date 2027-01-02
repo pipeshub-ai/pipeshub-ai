@@ -2299,11 +2299,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/codegraph@c.5e29fdb02c26",
+      "ref": "toolset:pipeshub/codegraph@c.a57f6a7156aa",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "codegraph",
-      "version": "c.5e29fdb02c26",
+      "version": "c.a57f6a7156aa",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -2408,7 +2408,7 @@
           },
           {
             "name": "get_neighbour",
-            "description": "Walk a symbol's edges: CALLS, INDIRECT_CALL, METHOD/CONTAINS, INHERITS/IMPLEMENTS, OVERRIDES, IMPORTS_FROM. A read shows none of these.",
+            "description": "Walk a symbol's edges: CALLS, INDIRECT_CALL, METHOD/CONTAINS, INHERITS/IMPLEMENTS, OVERRIDES, BINDS, IMPORTS_FROM. A read shows none of these.",
             "inputSchema": {
               "parameters": [
                 {
@@ -2445,7 +2445,7 @@
                 {
                   "name": "edge_types",
                   "type": "array",
-                  "description": "Leave unset on the first walk. Setting ['CALLS'] alone hides METHOD/CONTAINS/INHERITS so you cannot chain. Narrow only after a full walk, e.g. ['CALLS'] for call sites, ['INHERITS','IMPLEMENTS'] for heritage. Full set when omitted: CONTAINS, DEFINES, METHOD, CALLS, INDIRECT_CALL, IMPORTS, IMPORTS_FROM, RE_EXPORTS, EXPORTS, INHERITS, IMPLEMENTS, OVERRIDES.",
+                  "description": "Leave unset on the first walk. Setting ['CALLS'] alone hides METHOD/CONTAINS/INHERITS so you cannot chain. Narrow only after a full walk, e.g. ['CALLS'] for call sites, ['INHERITS','IMPLEMENTS'] for heritage. Full set when omitted: CONTAINS, DEFINES, METHOD, CALLS, INDIRECT_CALL, IMPORTS, IMPORTS_FROM, RE_EXPORTS, EXPORTS, INHERITS, IMPLEMENTS, OVERRIDES, BINDS.",
                   "required": false,
                   "items": {
                     "type": "string"
@@ -2490,7 +2490,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:306c9c44d6d3cd346ab221adc00ad10de52c45cc2b6d5a88f8cc840dd22cf94a"
+            "digest": "sha256:e55101b80b7f484139e2e494044d73a542f7a5bc474147334da13912fecc7b19"
           },
           {
             "name": "read_code",
@@ -2555,7 +2555,7 @@
           },
           {
             "name": "find_symbol_path",
-            "description": "Trace how two symbols in the same language are connected",
+            "description": "Trace how two symbols are connected",
             "inputSchema": {
               "parameters": [
                 {
@@ -2629,7 +2629,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:0db64bd0f7d09baaf0e512b7992e2577a6ab2b5ed24067d4ef944407c173d3c8"
+            "digest": "sha256:278689f0c691e4af961c43965f7799f9c9280900aa83203dd791943c8927c97e"
           },
           {
             "name": "search_code",
@@ -2840,7 +2840,7 @@
                 {
                   "name": "edge_types",
                   "type": "array",
-                  "description": "Relationships to follow backwards; omit for all of them (CALLS, INDIRECT_CALL, IMPORTS_FROM, INHERITS, IMPLEMENTS, OVERRIDES), plus IMPORTS, which lists the files that import what is reached. ['CALLS'] for callers only.",
+                  "description": "Relationships to follow backwards; omit for all of them (CALLS, INDIRECT_CALL, IMPORTS_FROM, INHERITS, IMPLEMENTS, OVERRIDES, BINDS), plus IMPORTS, which lists the files that import what is reached. ['CALLS'] for callers only.",
                   "required": false,
                   "items": {
                     "type": "string"
@@ -2858,7 +2858,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:394ac0ca349f69a359dbd7a2203030fbf38200c8d1642a34ff61ad16ee323819"
+            "digest": "sha256:7f467700184d1aff9fe069fe0bfb58e5359e24acc7c32ff37e7f19bcb10ae47f"
           },
           {
             "name": "impact_of_diff",
@@ -2993,7 +2993,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:84ee2c9c89bd2c8c3e41552584b0f9c106d859f94527c50006ae34496993068a",
+      "descriptorSetDigest": "sha256:d631980b6dc23331b16c1addcbe8c9a9fa0e2c54d83a17f85a010e41fafd2f53",
       "deprecated": false,
       "createdAt": 0
     },

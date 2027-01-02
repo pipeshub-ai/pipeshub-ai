@@ -284,7 +284,7 @@ class FakeGraphProvider:
                 _, _, anchor_key = edge[anchor_f].partition("/")
                 out.append({"anchorKey": anchor_key, "collection": collection, "key": key,
                             "direction": label, "relationshipType": edge["relationshipType"],
-                            "_edge": n})
+                            "_edge": n, **({"binding": edge["binding"]} if edge.get("binding") else {})})
         if after is None:
             for row in out:
                 row.pop("_edge")

@@ -143,7 +143,7 @@ def _repo_blocks(blocks: list[tuple[str, str]]) -> MagicMock:
 
 async def test_a_language_bump_marks_only_repos_with_that_languages_old_blocks(monkeypatch) -> None:
     monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "lua", "2099.01.01")
-    others = [("python", PARSER_VERSION), ("ruby", version.parser_version_for("ruby"))]
+    others = [("python", version.parser_version_for("python")), ("ruby", version.parser_version_for("ruby"))]
     assert await find_stale_repos(_repo_blocks(others), "org") == [], "a bump leaves other languages alone"
     assert len(await find_stale_repos(_repo_blocks([*others, ("lua", PARSER_VERSION)]), "org")) == 1
     assert await find_stale_repos(_repo_blocks([*others, ("lua", "2099.01.01")]), "org") == []

@@ -204,6 +204,8 @@ from app.schema.arango.documents import (
     webpage_record_schema,
 )
 from app.schema.arango.edges import (
+    NODE_RELATIONS_SCHEMA_GENERATION,
+    RECORD_LINKS_SCHEMA_GENERATION,
     agent_has_knowledge_schema,
     agent_has_mcp_server_schema,
     agent_has_skill_schema,
@@ -1972,6 +1974,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         self._skill_schema_guards: dict[str, RecordSchemaGuard] = {}
         # The guards of TYPED_SCHEMA_GUARDS for the current client, by collection name; the client holds the same table for its 1620 handling.
         self._typed_schema_guards: dict[str, RecordSchemaGuard] = {}
+        self._edge_schema_guards: dict[str, RecordSchemaGuard] = {}
         # The walk index's actual name, found by its fields (is_trash_walk_index_ready).
         self._purge_walk_index = PURGE_WALK_INDEX
         self._index_names: dict[tuple[str, tuple[str, ...], bool], str] = {}
@@ -2164,6 +2167,14 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 self.http_client, self.logger, schema=record_group_schema, generation=RECORD_GROUP_SCHEMA_GENERATION,
                 collection=CollectionNames.RECORD_GROUPS.value,
             )
+            # The relation enums: an older start's narrower one refuses every edge batch holding a newer relation.
+            self._edge_schema_guards = {
+                name: RecordSchemaGuard(self.http_client, self.logger, schema=schema, generation=generation, collection=name)
+                for name, schema, generation in (
+                    (CollectionNames.NODE_RELATIONS.value, node_relations_schema, NODE_RELATIONS_SCHEMA_GENERATION),
+                    (CollectionNames.RECORD_LINKS.value, record_links_schema, RECORD_LINKS_SCHEMA_GENERATION),
+                )
+            }
             self._skill_schema_guards = {
                 name: RecordSchemaGuard(
                     self.http_client, self.logger, schema=schema, generation=AGENT_SKILLS_SCHEMA_GENERATION,
@@ -2212,7 +2223,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             return []
         return [
             g for g in (client.record_guard, client.apps_guard, client.user_guard, client.record_group_guard,
-                        *self._skill_schema_guards.values(), *self._typed_schema_guards.values())
+                        *self._skill_schema_guards.values(), *self._typed_schema_guards.values(),
+                        *self._edge_schema_guards.values())
             if g is not None
         ]
 
@@ -2256,7 +2268,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         elif client is not None and name == CollectionNames.USERS.value:
             guard = client.user_guard
         elif client is not None:
-            guard = self._skill_schema_guards.get(name) or self._typed_schema_guards.get(name)
+            guard = (self._skill_schema_guards.get(name) or self._typed_schema_guards.get(name)
+                     or self._edge_schema_guards.get(name))
         if guard is not None:
             # The guard's locked recheck decides from reads that can be out of date by the time the schema is written; the schema
             # update itself is not fenced, so a paused older start can still overwrite a newer schema, and the newer process's
@@ -2316,6 +2329,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             # fields a newer one adds, and nothing else applies these later.
             reported = {
                 CollectionNames.APPS.value, CollectionNames.USERS.value, CollectionNames.PEOPLE.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.AGENT_SKILL_VERSIONS.value,
+                # An older relation enum refuses every edge batch holding a newer relation (BINDS).
+                CollectionNames.NODE_RELATIONS.value, CollectionNames.RECORD_LINKS.value,
                 *MEMORY_NODE_COLLECTIONS,
             }
             edge_collection_names = {ed["edge_collection"] for ed in EDGE_DEFINITIONS} | set(ADDED_EDGE_COLLECTIONS)
@@ -8302,7 +8317,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 sourceColumnNumber: edge.sourceColumnNumber,
                 provenance: edge.provenance,
                     line: edge.line,
-                    confidence: edge.confidence
+                    confidence: edge.confidence,
+                    binding: edge.binding
             }}
         """
 
@@ -8379,7 +8395,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     sourceColumnNumber: edge.sourceColumnNumber,
                     provenance: edge.provenance,
                     line: edge.line,
-                    confidence: edge.confidence
+                    confidence: edge.confidence,
+                    binding: edge.binding
                 }}
             """
 

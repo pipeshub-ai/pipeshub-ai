@@ -35,6 +35,12 @@ from app.schema.arango.documents import (
     user_schema,
     webpage_record_schema,
 )
+from app.schema.arango.edges import (
+    NODE_RELATIONS_SCHEMA_GENERATION,
+    RECORD_LINKS_SCHEMA_GENERATION,
+    node_relations_schema,
+    record_links_schema,
+)
 from app.services.graph_db.arango.record_schema_guard import (
     generation_of_schema,
     is_record_schema_error,
@@ -311,6 +317,34 @@ def test_a_change_to_the_stored_recipient_cap_fails_the_mails_pin() -> None:
     assert _hash(changed) != MAILS_PINNED[MAIL_SCHEMA_GENERATION]
 
 
+# Change node_relations_schema / record_links_schema (a RecordRelations value added changes both) -> bump its generation
+# and pin the new hash here.
+NODE_RELATIONS_PINNED = {
+    1: "45e3510c59e0f711119267b8acc01898a0427717c4f28c2e2034873501fe1665",  # + BINDS
+}
+RECORD_LINKS_PINNED = {
+    1: "2d376f3adf08c6316594d91ad48944fce4de335905d623c30c367b44af92b4d3",  # + BINDS
+}
+
+
+@pytest.mark.parametrize(
+    ("schema", "pinned", "generation"),
+    [
+        (node_relations_schema, NODE_RELATIONS_PINNED, NODE_RELATIONS_SCHEMA_GENERATION),
+        (record_links_schema, RECORD_LINKS_PINNED, RECORD_LINKS_SCHEMA_GENERATION),
+    ],
+    ids=["node_relations", "record_links"],
+)
+def test_the_relation_enum_rule_hashes_are_pinned_to_their_generation(
+    schema: dict, pinned: dict[int, str], generation: int
+) -> None:
+    assert generation in pinned, "a new generation needs its rule hash pinned here"
+    assert _hash(schema) == pinned[generation], (
+        "an edge schema changed (a new relation?): raise its generation and pin the new hash in this file"
+    )
+    assert generation_of_schema(schema) == generation
+
+
 # The ledger is the append-only record of every pin that has shipped. The pin tables above must agree with it, so a
 # merge that swaps an old pin's hash for a new rule's hash has to edit a ledger line too, which review can see; CI
 # (check_schema_ledger_append_only.py) fails a PR that changes a line the base branch already has.
@@ -325,6 +359,8 @@ _LEDGER_TABLES = (
     "mails",
     "messages",
     "webpages",
+    "node_relations",
+    "record_links",
 )
 _LEDGER_LINE = re.compile(
     rf"({'|'.join(_LEDGER_TABLES)}) ([1-9][0-9]*) ([0-9a-f]{{64}})"
@@ -383,6 +419,8 @@ _TABLES = {
     "mails": MAILS_PINNED,
     "messages": MESSAGES_PINNED,
     "webpages": WEBPAGES_PINNED,
+    "node_relations": NODE_RELATIONS_PINNED,
+    "record_links": RECORD_LINKS_PINNED,
 }
 _H1, _H2, _H3 = "1" * 64, "2" * 64, "3" * 64
 _SYNTHETIC = f"# a comment\n\nrecords 1 {_H1}\nrecords 2 {_H2}\napps 1 {_H3}\n"

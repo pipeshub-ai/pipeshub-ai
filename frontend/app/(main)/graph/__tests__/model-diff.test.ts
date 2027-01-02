@@ -105,7 +105,7 @@ describe('diffModel', () => {
     expect(style).toContain('dashed');
     expect(style).toContain('edge[family = \\"types\\"]');
     expect(style).toContain('hollow');
-    for (const family of ['calls', 'types', 'imports', 'members']) expect(style).toContain(`edge[family = \\"${family}\\"]`);
+    for (const family of ['calls', 'types', 'binds', 'imports', 'members']) expect(style).toContain(`edge[family = \\"${family}\\"]`);
   });
 });
 

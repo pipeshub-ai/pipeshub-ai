@@ -6443,7 +6443,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                    rel.sourceColumnNumber AS sourceColumnNumber,
                    rel.provenance AS provenance,
                    rel.line AS line,
-                   rel.confidence AS confidence
+                   rel.confidence AS confidence,
+                   rel.binding AS binding
             LIMIT $limit
             """
             results = await self.client.execute_query(
@@ -6467,6 +6468,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                     "provenance": row.get("provenance"),
                     "line": row.get("line"),
                     "confidence": row.get("confidence"),
+                    "binding": row.get("binding"),
                 })
             return neighbours
         except Exception as e:
@@ -6532,7 +6534,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                    rel.sourceColumnNumber AS sourceColumnNumber,
                    rel.provenance AS provenance,
                    rel.line AS line,
-                   rel.confidence AS confidence
+                   rel.confidence AS confidence,
+                   rel.binding AS binding
             {"ORDER BY cursor" if paged else ""}
             LIMIT $limit
             """
@@ -6561,6 +6564,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                     "provenance": row.get("provenance"),
                     "line": row.get("line"),
                     "confidence": row.get("confidence"),
+                    "binding": row.get("binding"),
                 })
             return neighbours
         except Exception as e:

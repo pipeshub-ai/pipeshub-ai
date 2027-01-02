@@ -5,7 +5,7 @@ Eleven tools over the blocks + recordLinks graph the indexing pipeline builds:
   query_code_graph    — module structure, and the symbols a directory or file holds
   get_neighbour       — what reaches a file or symbol, and what it reaches
   read_code           — source for a symbol, a line range, or a whole file
-  find_symbol_path    — how two same-language symbols are connected
+  find_symbol_path    — how two symbols are connected (across languages through a binding)
   search_code         — definitions by name, or lines by text or regex
   search_semantic     — code by what it does, in plain words
   outline             — a file's definitions with signatures and line ranges
@@ -675,12 +675,12 @@ class CodeGraph:
         path="/tools/codegraph/get_neighbour",
         short_description=(
             "Walk a symbol's edges: CALLS, INDIRECT_CALL, METHOD/CONTAINS, INHERITS/"
-            "IMPLEMENTS, OVERRIDES, IMPORTS_FROM. A read shows none of these."
+            "IMPLEMENTS, OVERRIDES, BINDS, IMPORTS_FROM. A read shows none of these."
         ),
         description=(
             "Use for the structure one hop around a file or symbol: METHOD/CONTAINS (its "
             "class), CALLS, INDIRECT_CALL, INHERITS/IMPLEMENTS, "
-            "OVERRIDES, IMPORTS_FROM. A read shows none of these. For what a change "
+            "OVERRIDES, BINDS, IMPORTS_FROM. A read shows none of these. For what a change "
             "breaks, use impact.\n\n"
             "Give it something you already hold — a `record_id`, a `file_path` on its "
             "own, or `(file_path, qualified_name)`; omit `qualified_name` to walk every "
@@ -984,14 +984,15 @@ class CodeGraph:
 
     @tool(
         path="/tools/codegraph/find_symbol_path",
-        short_description="Trace how two symbols in the same language are connected",
+        short_description="Trace how two symbols are connected",
         description=(
             "Use when you hold both ends and ask how the first reaches the second. "
             "Walks every edge type (calls, imports, inheritance, containment), not just "
             "calls, each the way it points.\n\n"
             "Returns the path hop by hop, each hop with an `explain` sentence. If only "
             "the second reaches the first, that path is returned with `reversed: true`.\n\n"
-            "Only edges the parser could prove — one language and one repository. "
+            "Only edges the parser could prove, in one repository, plus inferred jni and "
+            "pybind11 bindings between languages (said in the hop's `explain`). "
             "Two layers talking over HTTP have no path here. Read the route handler "
             "instead.\n\n"
             "With one end only, get_neighbour from it (and from the far end) usually "
@@ -1338,7 +1339,7 @@ class CodeGraph:
             "the nearest hop (`impacted_files`). Symbols that build on it rather than call "
             "it are also named in each file's `built_on`; `edge_types=['CALLS']` follows "
             "calls only (callers, their callers, ...). Callers typed as an interface or "
-            "base it implements are reached too (`via_override`); files importing what is "
+            "base it implements are reached too (`via_override`; jni: `via_binding`); files importing what is "
             "reached have `via: \"imports\"`. Test code it reaches is listed apart "
             "in `impacted_tests`; `include_tests=true` merges it into `impacted_files`. "
             "Only edges the parser could prove; `coverage` says when a language has none. "
@@ -1425,42 +1426,70 @@ class CodeGraph:
                   "user_id": self._user_id, "connector_id": connector_id, "repo": repo,
                   "include_tests": include_tests}
         through: dict[str, Any] = {}
+        bound: dict[str, Any] = {}   # through BINDS: the declaration a binding implements, not a base
         # An outage is not an absence: a base walk that failed or was cut leaves callers unseen.
-        partial = False
+        partial = False   # the walk to the bases itself
+        missed: set[str] = set()   # the relations whose caller walk failed or was cut
         try:
             up = await get_neighbour_impl(**common, file_path=path, qualified_name=qualified_name,
-                                          direction="outbound", edge_types=["OVERRIDES"],
+                                          direction="outbound", edge_types=["OVERRIDES", "BINDS"],
                                           depth=_DISPATCH_BASES)
             if up.get("error"):
                 self._log.warning("codegraph: overridden methods of %s unavailable: %s",
                                   qualified_name, up["error"])
             partial = bool(up.get("error") or up.get("truncated"))
-            bases = [(n["file_path"], n["qualified_name"]) for n in up.get("neighbors") or []
-                     if n.get("relation") == "OVERRIDES" and n.get("file_path") and n.get("qualified_name")]
-            for base_path, base_name in bases:
+            ups = [n for n in up.get("neighbors") or []
+                   if n.get("relation") in ("OVERRIDES", "BINDS") and n.get("file_path") and n.get("qualified_name")]
+            # A base past a binding (impl -BINDS-> native -OVERRIDES-> interface) is reached through the binding too.
+            crossed: set[str] = set()
+            for n in sorted(ups, key=lambda n: n.get("hop") or 1):
+                if n["relation"] == "BINDS" or n.get("via") in crossed:
+                    crossed.add(f"{n['file_path']}#{n['qualified_name']}")
+            bases = [(n["file_path"], n["qualified_name"],
+                      "BINDS" if f"{n['file_path']}#{n['qualified_name']}" in crossed else n["relation"]) for n in ups]
+            for base_path, base_name, relation in bases:
                 walk = await get_neighbour_impl(**common, file_path=base_path, qualified_name=base_name,
                                                 direction="inbound", edge_types=["CALLS"], depth=1)
                 rows = [{"file_path": n.get("file_path"), "qualified_name": n.get("qualified_name"),
                          "line": n.get("line")} for n in walk.get("neighbors") or []]
-                partial = partial or bool(walk.get("error") or walk.get("truncated"))
+                if walk.get("error") or walk.get("truncated"):
+                    missed.add(relation)
                 if walk.get("error"):
                     self._log.warning("codegraph: walk from overridden method %s failed: %s",
                                       base_name, walk["error"])
                     continue
                 if rows:
-                    through[f"{base_path}::{base_name}"] = rows
+                    (bound if relation == "BINDS" else through)[f"{base_path}::{base_name}"] = rows
         except Exception:
             self._log.warning("codegraph: callers through overridden methods unavailable", exc_info=True)
             partial = True
-        if through or partial:
+        over_partial = partial or "OVERRIDES" in missed
+        if through or over_partial:
             result["through_overridden_methods"] = {
                 "note": ("This method overrides the ones below. Code that calls them -- `self.m()` "
                          "inside the base class, or on a value typed as the base -- runs this "
                          "method when the object is this subclass, so it is reached too."
                          + (" Not every overridden method's callers were read: get_neighbour inbound "
-                            "CALLS on a base lists them." if partial else "")),
+                            "CALLS on a base lists them." if over_partial else "")
+                         if through else
+                         "The methods this one may override, or their callers, could not all be read: get_neighbour "
+                         "outbound OVERRIDES, then inbound CALLS on each, lists them."),
                 "by_base": through,
-                **({"truncated": True} if partial else {}),
+                **({"truncated": True} if over_partial else {}),
+            }
+        if bound or "BINDS" in missed:
+            result["through_bindings"] = {
+                "note": ("This function implements the declarations below in another language (an inferred jni or "
+                         "pybind11 binding, not a proven call). Code that calls them runs this function, so it is "
+                         "reached too."
+                         + (" Not every declaration's callers were read: get_neighbour inbound CALLS on a "
+                            "declaration lists them." if partial or "BINDS" in missed else "")
+                         if bound else
+                         "This function implements declarations in another language (an inferred jni or pybind11 "
+                         "binding), but their callers could not be read: get_neighbour outbound BINDS, then inbound "
+                         "CALLS on each, lists them."),
+                "by_declaration": bound,
+                **({"truncated": True} if partial or "BINDS" in missed else {}),
             }
         return result
 

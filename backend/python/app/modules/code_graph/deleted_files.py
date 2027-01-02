@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import uuid4
 
 from app.config.constants.arangodb import CollectionNames
+from app.modules.code_graph.bindings import changed_bindings
 from app.modules.code_graph.block_projection import (
     changed_folder_scope,
     changed_includes,
@@ -60,13 +61,13 @@ async def defined_names(graph_provider: IGraphDBProvider, org_id: str, record_id
     rows = await graph_provider.get_nodes_by_filters(
         collection=CollectionNames.BLOCKS.value,
         filters={"orgId": org_id, "recordId": record_id},
-        return_fields=["name", "kind", "pendingEdges", "macroTable"],
+        return_fields=["name", "kind", "pendingEdges", "macroTable", "modifiers"],
         raise_on_error=True,
     ) or []
     names = {
         row["name"] for row in rows
         if isinstance(row.get("name"), str) and row["name"] and row.get("kind") != "file_summary"
-    } | changed_macros(rows, ())
+    } | changed_macros(rows, ()) | changed_bindings(rows, ())  # the other end of each binding key is re-resolved
     info = await graph_provider.get_file_paths_for_records(
         org_id=org_id, record_ids=[record_id], raise_on_error=True,
     )

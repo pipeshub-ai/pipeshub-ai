@@ -9231,20 +9231,23 @@
       "calls": "호출",
       "types": "상속",
       "imports": "가져오기",
-      "members": "멤버"
+      "members": "멤버",
+      "binds": "바인딩"
     },
     "group": {
       "in": {
         "calls": "호출하는 곳",
         "types": "하위 타입 및 재정의",
         "imports": "가져오는 곳",
-        "members": "소속"
+        "members": "소속",
+        "binds": "다른 언어에서 바인딩됨"
       },
       "out": {
         "calls": "호출 대상",
         "types": "확장, 구현, 재정의",
         "imports": "가져오는 대상",
-        "members": "멤버"
+        "members": "멤버",
+        "binds": "다른 언어에 바인딩"
       }
     },
     "link": {
@@ -9267,6 +9270,10 @@
       "OVERRIDES": {
         "out": "재정의",
         "in": "재정의됨"
+      },
+      "BINDS": {
+        "out": "바인딩함 (추론)",
+        "in": "바인딩됨 (추론)"
       },
       "IMPORTS": {
         "out": "가져옴",

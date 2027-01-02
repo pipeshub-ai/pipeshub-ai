@@ -59,6 +59,7 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "modules/code_graph/import_resolution.py": (4, _CODE_GRAPH),
     "modules/code_graph/module_refs.py": (2, _CODE_GRAPH),
     "modules/code_graph/resolvers/c_family.py": (2, _CODE_GRAPH),
+    "modules/code_graph/version.py": (1, "parser versions by language name (java, c, cpp), not file types"),
     "modules/parsers/code_parser/engine.py": (3, _CODE_GRAPH),
     "modules/parsers/code_parser/file_role.py": (3, _CODE_GRAPH),
     "modules/parsers/code_parser/lang_config.py": (4, _CODE_GRAPH),

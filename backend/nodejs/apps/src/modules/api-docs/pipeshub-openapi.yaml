@@ -113432,8 +113432,8 @@ paths:
         `pipeshub_code_search`, `pipeshub_code_semantic_search`, `pipeshub_code_outline`,
         `pipeshub_code_impact`, `pipeshub_code_impact_of_diff`, `pipeshub_code_history` and
         `pipeshub_code_entry_points`. `pipeshub_code_impact`'s optional
-        `edge_types` takes any of `CALLS`, `INDIRECT_CALL`, `IMPORTS_FROM`, `INHERITS`, `IMPLEMENTS` and
-        `OVERRIDES`; another value is refused. Their usage guidance (call `pipeshub_code_impact`
+        `edge_types` takes any of `CALLS`, `INDIRECT_CALL`, `IMPORTS_FROM`, `INHERITS`, `IMPLEMENTS`,
+        `OVERRIDES` and `BINDS`; another value is refused. Their usage guidance (call `pipeshub_code_impact`
         before grep for who-calls and what-breaks questions, and search the call text only when a
         result says it is incomplete or the symbol is used as a value, such as a callback) is sent in
         the `initialize` result's `instructions`. They are listed and callable only when the caller can read at least one

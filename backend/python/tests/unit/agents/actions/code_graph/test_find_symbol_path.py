@@ -195,8 +195,9 @@ class TestDepth:
         result = await _path(graph, max_depth=99)
         assert result["found"] is False and result["searched_hops"] == MAX_PATH_DEPTH
         # One query per hop, capped: three forward passes (calls, calls with dispatch, every relation)
-        # and once more from the far end when the forward search finds nothing.
-        assert graph.calls == 4 * MAX_PATH_DEPTH
+        # and once more from the far end when the forward search finds nothing; plus the miss note's one outbound
+        # BINDS probe (does the target implement a declaration in another language).
+        assert graph.calls == 4 * MAX_PATH_DEPTH + 1
 
     async def test_a_depth_short_of_the_path_misses(self, graph) -> None:
         assert (await _path(graph, max_depth=2))["found"] is False

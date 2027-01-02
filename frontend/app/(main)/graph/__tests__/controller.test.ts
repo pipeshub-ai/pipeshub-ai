@@ -28,7 +28,7 @@ beforeEach(() => useGraphStore.getState().reset());
 describe('groupReads', () => {
   it('reads each default family on each side, and members only when asked for', () => {
     expect(groupReads('any', []).map((r) => `${r.side}:${r.family}`)).toEqual([
-      'in:calls', 'in:types', 'in:imports', 'out:calls', 'out:types', 'out:imports',
+      'in:calls', 'in:types', 'in:binds', 'in:imports', 'out:calls', 'out:types', 'out:binds', 'out:imports',
     ]);
     expect(groupReads('inbound', ['CALLS', 'METHOD'])).toEqual([
       { side: 'in', family: 'calls', types: ['CALLS'] },
@@ -37,7 +37,7 @@ describe('groupReads', () => {
   });
 
   it('reads the default set when the filter names no type it knows', () => {
-    expect(groupReads('outbound', ['NOT_A_TYPE']).map((r) => r.family)).toEqual(['calls', 'types', 'imports']);
+    expect(groupReads('outbound', ['NOT_A_TYPE']).map((r) => r.family)).toEqual(['calls', 'types', 'binds', 'imports']);
   });
 });
 
@@ -46,7 +46,7 @@ describe('ExplorerController', () => {
     const { controller, api } = setup(fakeExpand(MIXED));
     await controller.open('block:a');
     expect(useGraphStore.getState().trail).toEqual(['block:a']);
-    expect(reads(api)).toHaveLength(6);
+    expect(reads(api)).toHaveLength(8);
     for (const req of reads(api)) expect(req).toMatchObject({ source: 'code', nodeIds: ['block:a'], includeTests: false, limit: GROUP_PAGE });
     const model = controller.getSnapshot().model;
     expect(model.centre).toBe('block:a');

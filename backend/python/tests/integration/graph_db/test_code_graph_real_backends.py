@@ -108,7 +108,8 @@ class _Repo:
 
 
 _LANGUAGES = {"py": ("python", "text/x-python"), "cs": ("csharp", "text/x-csharp"), "php": ("php", "text/x-php"),
-              "ts": ("typescript", "text/typescript")}
+              "ts": ("typescript", "text/typescript"), "java": ("java", "text/x-java-source"), "c": ("c", "text/x-c"),
+              "cpp": ("cpp", "text/x-c++"), "pyi": ("python", "text/x-python")}
 
 
 async def _write_repo(graph: IGraphDBProvider, org_id: str, connector_id: str, group_id: str,

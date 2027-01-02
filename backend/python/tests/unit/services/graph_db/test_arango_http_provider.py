@@ -1616,8 +1616,8 @@ class TestEnsureSchema:
         seeded.assert_awaited_once()      # the rest of the schema is still ensured
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("collection", ["agentSkills", "agentSkillVersions"])
-    async def test_a_skills_schema_not_applied_fails_the_ensure(self, connected_provider, collection) -> None:
+    @pytest.mark.parametrize("collection", ["agentSkills", "agentSkillVersions", "nodeRelations", "recordLinks"])
+    async def test_a_skills_or_relation_enum_schema_not_applied_fails_the_ensure(self, connected_provider, collection) -> None:
         """An older skills schema refuses the fields a newer one adds; the caller retries, nothing else re-applies it."""
         connected_provider.http_client.apps_guard = None
         connected_provider.http_client.has_collection = AsyncMock(return_value=True)

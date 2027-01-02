@@ -25,11 +25,12 @@ from app.modules.code_graph.version import (
     parse_version,
     parser_version_for,
 )
-from app.modules.parsers.code_parser import engine, languages
+from app.modules.parsers.code_parser import bindings, engine, languages
 from app.modules.parsers.code_parser.lang_config import LANGUAGES
 from app.modules.parsers.code_parser.languages import cython
 
 PINS = Path(__file__).with_name("parser_versions.json")
+_BINDING_LANGUAGES = ("java", "c", "cpp", "python")
 
 
 def _canon(value: object) -> str:
@@ -52,6 +53,7 @@ def _handler_modules(name: str) -> set:
                                             languages.BODY_HANDLERS)}
     # The whole module, not the function: a handler's helpers and constants change its output too.
     modules = {engine} | {inspect.getmodule(fn) for fn in found if fn is not None}
+    modules |= {bindings} if name in _BINDING_LANGUAGES else set()  # mark_bindings runs after their parse (CG13)
     return modules | ({cython} if name == "python" else set())
 
 
@@ -157,7 +159,7 @@ async def test_each_block_node_is_stamped_with_its_languages_version(graph, inde
     await index_file("rb", "app/a.rb", b"class A < B\n  def run; end\nend\n", "ruby")
     await index_file("py", "app/b.py", b"class C:\n    def run(self):\n        pass\n", "python")
     stamps = {(doc["language"], doc["parserVersion"]) for doc in graph.blocks.values() if doc.get("language")}
-    assert stamps == {("ruby", parser_version_for("ruby")), ("python", PARSER_VERSION)}
+    assert stamps == {("ruby", parser_version_for("ruby")), ("python", parser_version_for("python"))}
 
 
 def test_a_block_is_stamped_by_its_stored_language(monkeypatch: pytest.MonkeyPatch) -> None:

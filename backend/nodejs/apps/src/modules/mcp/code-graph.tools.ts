@@ -100,7 +100,7 @@ const edgeTypes = z
   .optional()
   .describe(
     'Any of CALLS, INDIRECT_CALL, IMPORTS, IMPORTS_FROM, RE_EXPORTS, EXPORTS, INHERITS, ' +
-      'IMPLEMENTS, OVERRIDES, CONTAINS, DEFINES, METHOD; omit for all.',
+      'IMPLEMENTS, OVERRIDES, BINDS, CONTAINS, DEFINES, METHOD; omit for all.',
   );
 // The query service's IMPACT_RELATIONS: a value impact cannot follow is refused here.
 const impactEdgeTypes = z
@@ -112,6 +112,7 @@ const impactEdgeTypes = z
       'INHERITS',
       'IMPLEMENTS',
       'OVERRIDES',
+      'BINDS',
     ]),
   )
   .optional()

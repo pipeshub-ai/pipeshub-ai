@@ -198,8 +198,9 @@ def _merge(groups: Iterable[list[dict[str, Any]] | None]) -> list[dict[str, Any]
             entry["symbols"] += [s for s in row.get("symbols", ()) if s not in entry["symbols"]]
             if row.get("built_on"):
                 entry["built_on"] = list(dict.fromkeys([*entry.get("built_on", ()), *row["built_on"]]))
-            if row.get("via_override"):
-                entry["via_override"] = {**row["via_override"], **entry.get("via_override", {})}
+            for why in ("via_override", "via_binding", "binding"):   # per-symbol reasons, from every change
+                if row.get(why):
+                    entry[why] = {**row[why], **entry.get(why, {})}
     return sorted(by_file.values(), key=lambda f: (f["nearest_hop"], f["file_path"]))
 
 

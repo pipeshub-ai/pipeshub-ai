@@ -39,6 +39,7 @@ class Relation:
     # Cross-file -- target is a bare name, deferred to the resolver.
     CALLS = "CALLS"
     INDIRECT_CALL = "INDIRECT_CALL"
+    BINDS = "BINDS"
     IMPORTS = "IMPORTS"
     IMPORTS_FROM = "IMPORTS_FROM"
     RE_EXPORTS = "RE_EXPORTS"

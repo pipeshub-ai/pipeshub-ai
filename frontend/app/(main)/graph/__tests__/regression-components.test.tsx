@@ -511,12 +511,13 @@ describe('the address filters survive the first pass and a replayed mount', () =
 describe('the legend is the filter', () => {
   it('draws each kind of link in its own hue and greys out a hidden one', async () => {
     const { FamilyChips } = await import('../components/family-chips');
-    const { container } = ui(<FamilyChips enabled={['calls', 'types', 'imports']} groups={[]} onToggle={vi.fn()} />);
+    const { container } = ui(<FamilyChips enabled={['calls', 'types', 'binds', 'imports']} groups={[]} onToggle={vi.fn()} />);
     const marks = [...container.querySelectorAll('span[aria-hidden=true]')].map((d) => (d as HTMLElement).style.cssText);
     expect(marks[0]).toContain('var(--violet-10)');
     expect(marks[1]).toContain('var(--orange-10)');
-    expect(marks[2]).toContain('var(--blue-10)');
-    expect(marks[3]).toContain('var(--gray-10)'); // members: hidden by default
+    expect(marks[2]).toContain('var(--orange-10)'); // binds: drawn like overrides
+    expect(marks[3]).toContain('var(--blue-10)');
+    expect(marks[4]).toContain('var(--gray-10)'); // members: hidden by default
   });
 
   it('colours the kinds of node apart, from the data explorer palette', async () => {

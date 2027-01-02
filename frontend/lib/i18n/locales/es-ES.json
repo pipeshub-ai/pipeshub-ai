@@ -9397,20 +9397,23 @@
       "calls": "Llamadas",
       "types": "Herencia",
       "imports": "Importaciones",
-      "members": "Miembros"
+      "members": "Miembros",
+      "binds": "Enlaces"
     },
     "group": {
       "in": {
         "calls": "Llamado por",
         "types": "Subtipos y sobrescrituras",
         "imports": "Importado por",
-        "members": "Pertenece a"
+        "members": "Pertenece a",
+        "binds": "Enlazado desde otro lenguaje"
       },
       "out": {
         "calls": "Llama a",
         "types": "Extiende, implementa, sobrescribe",
         "imports": "Importa",
-        "members": "Miembros"
+        "members": "Miembros",
+        "binds": "Enlazado a otro lenguaje"
       }
     },
     "link": {
@@ -9433,6 +9436,10 @@
       "OVERRIDES": {
         "out": "sobrescribe",
         "in": "sobrescrito por"
+      },
+      "BINDS": {
+        "out": "enlaza (inferido)",
+        "in": "enlazado por (inferido)"
       },
       "IMPORTS": {
         "out": "importa",
