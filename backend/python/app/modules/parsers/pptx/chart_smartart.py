@@ -10,8 +10,7 @@ adds, at the slide and frame of each:
 - a SmartArt diagram: one text item listing its nodes in tree order, read from the diagram's data part.
 
 A chart or diagram that cannot be read is skipped with a warning (slide number and error type only) and never fails
-the deck. A chart past what one document may cost (``DrawingBudget``) stays as a picture, without its text; a diagram
-past it is left out. Each says so with one warning. Imported only where a converter is built: the module loads Docling.
+the deck. Imported only where a converter is built: the module loads Docling.
 """
 from __future__ import annotations
 
@@ -81,7 +80,8 @@ def pptx_format_option() -> PowerpointFormatOption:
 
 
 class DrawingBudget:
-    """What one document's charts, or its diagrams, may still cost. A backend, made for one document, holds its own."""
+    """What one document's charts, or its diagrams, may still cost. A backend, made for one document, holds its own. A
+    chart past it stays as a picture without text or image, a diagram past it is left out, with one warning for each."""
 
     def __init__(self) -> None:
         self._drawings = self._elements = self._chars = 0
@@ -124,11 +124,12 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
         if not self._chart_budget.take():
             # Docling's own reader is skipped too: it builds a table of every value on each call.
             try:
-                doc.add_picture(parent=parent_slide, prov=self._generate_prov(shape, slide_ind, "", slide_size))
+                prov = self._generate_prov(shape, slide_ind, "", slide_size)
             except MemoryError:
                 raise
-            except Exception as exc:  # a malformed frame (position, or an item Docling refuses) skips this chart only
-                logger.warning("pptx.chart_picture_skipped", extra={"slide_number": slide_ind + 1, "error_type": type(exc).__name__})
+            except Exception:  # a malformed frame: kept without its position, and never fails the deck
+                prov = None
+            doc.add_picture(parent=parent_slide, prov=prov)
             return
         texts_before = len(doc.texts)
         try:
