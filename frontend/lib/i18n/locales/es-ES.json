@@ -5471,7 +5471,19 @@
           "byType": "Por tipo",
           "showDetails": "Mostrar detalles",
           "hideDetails": "Ocultar detalles",
-          "onHold": "En espera: indexación en pausa"
+          "onHold": "En espera: indexación en pausa",
+          "inProgress": {
+            "title": "Indexándose ahora",
+            "row": "Se están indexando en este momento"
+          },
+          "queued": {
+            "title": "En cola",
+            "row": "Esperando su turno para indexarse"
+          },
+          "notSupported": "No compatible",
+          "infoLabel": "Qué incluye «{{cell}}»",
+          "indexed": "Indexado",
+          "indexingFailed": "La indexación falló"
         },
         "actions": {
           "syncNow": "Sincronizar ahora",
@@ -5482,9 +5494,6 @@
           "showAll": "Mostrar todo ({{n, number}})",
           "showFewer": "Mostrar menos"
         },
-        "notIndexed": {
-          "title": "Sin indexar, por configuración o por su naturaleza"
-        },
         "status": {
           "FAILED": "No se pudo indexar",
           "ENABLE_MULTIMODAL_MODELS": "Necesita un modelo de IA que lea imágenes",
@@ -5493,7 +5502,8 @@
           "EMPTY": "Vacío",
           "SKIPPED": "Omitido",
           "PAUSED": "En pausa",
-          "PASSWORD_PROTECTED": "Protegido con contraseña"
+          "PASSWORD_PROTECTED": "Protegido con contraseña",
+          "NOT_STARTED": "Sin empezar"
         },
         "history": {
           "title": "Sincronizaciones recientes",

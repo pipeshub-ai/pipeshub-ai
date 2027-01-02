@@ -182,6 +182,17 @@ def test_a_jira_key_is_missing_on_every_ticket_of_its_connector_as_before() -> N
     assert not in_key_scope("JIRA", JIRA_KEY, {"recordType": "FILE"})
 
 
+def test_an_any_of_branch_whose_all_of_needs_another_connectors_key_is_no_branch() -> None:
+    """A Zendesk ticket whose due date is not known: the first branch needs a Jira key, which cannot hold on it, so the
+    branch is no branch of the ticket's and its due date is not asked; the second branch is a plain miss."""
+    ticket = {"_key": "z1", "recordName": "z1", "recordType": "TICKET", "connectorName": "ZENDESK",
+              "connectorId": "zendesk-app", "ticket": {"status": "OPEN", "priority": "HIGH", "dueAt": None},
+              "people": [], "organizations": [], "links": []}
+    where = [{"any_of": [{"all_of": [{"field": JIRA_KEY, "in": ["Web"]}, {"field": "due", "from": "2026-01-01"}]},
+                         {"field": "priority", "in": ["LOW"]}]}]
+    assert _ask(where, [ticket], {JIRA_KEY: JIRA_DEF}) == (set(), {})
+
+
 def _jira_world() -> list[dict[str, Any]]:
     """A ticket with the key, one without, and an attachment and a comment of the same site, which Jira stores no field
     values on."""

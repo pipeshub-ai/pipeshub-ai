@@ -5399,7 +5399,19 @@
           "byType": "By type",
           "showDetails": "Show details",
           "hideDetails": "Hide details",
-          "onHold": "Waiting: indexing is paused"
+          "onHold": "Waiting: indexing is paused",
+          "inProgress": {
+            "title": "Indexing now",
+            "row": "Being indexed right now"
+          },
+          "queued": {
+            "title": "Queued",
+            "row": "Waiting their turn to be indexed"
+          },
+          "notSupported": "Not supported",
+          "infoLabel": "What {{cell}} includes",
+          "indexed": "Indexed",
+          "indexingFailed": "Indexing failed"
         },
         "actions": {
           "syncNow": "Sync now",
@@ -5410,9 +5422,6 @@
           "showAll": "Show all {{n, number}}",
           "showFewer": "Show fewer"
         },
-        "notIndexed": {
-          "title": "Not indexed, by setting or by nature"
-        },
         "status": {
           "FAILED": "Couldn't be indexed",
           "ENABLE_MULTIMODAL_MODELS": "Needs an AI model that reads images",
@@ -5421,7 +5430,8 @@
           "EMPTY": "Empty",
           "SKIPPED": "Skipped",
           "PAUSED": "Paused",
-          "PASSWORD_PROTECTED": "Password-protected"
+          "PASSWORD_PROTECTED": "Password-protected",
+          "NOT_STARTED": "Not started"
         },
         "history": {
           "title": "Recent syncs",

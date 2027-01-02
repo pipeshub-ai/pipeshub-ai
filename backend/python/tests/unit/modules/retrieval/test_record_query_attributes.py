@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import random
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ from app.modules.attributes.claims import (
     unreadable,
 )
 from app.modules.attributes.definition import (
+    ApplicabilityContext,
     AttributeDefinition,
     AttributeType,
     Cardinality,
@@ -32,8 +34,10 @@ from app.modules.retrieval.record_query.evaluate import (
     NO_VALUE,
     VALUE_UNKNOWN,
     _group_keys,
+    _settle_carried,
     evaluate,
     settle,
+    tally,
 )
 from app.modules.retrieval.record_query.model import FieldCondition, RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
@@ -750,3 +754,205 @@ async def test_an_aggregate_counts_an_unreadable_value_apart_from_a_record_holdi
                                                limit=0), POINTS, SEVERITY)
     by_key = {g.key: (g.count, g.value_unknown) for g in grouped.groups}
     assert by_key == {"High": (3, 0), "Low": (1, 1)}
+
+
+@pytest.mark.parametrize("where", [
+    [{"field": SEVERITY, "missing": False}],
+    [{"field": SEVERITY, "in": ["High"]}],
+])
+async def test_the_scan_prune_and_the_evaluator_agree_on_records_whose_applicability_is_unknown(
+        readable: set[str], where: list[dict[str, Any]]) -> None:
+    """A context naming an issue type the row does not carry leaves the empty tickets' applicability unknown. A value
+    condition or ``missing: false`` prunes them in the scan; the same condition under a double negation (which prunes
+    nothing) reaches the evaluator with them. Both give the same exact total with nothing unknown: holding no value,
+    neither ticket can match, whether the key applies to it or not. ``missing: true`` cannot tell them apart."""
+    readable.update({"r001", "r002", "r003"})
+    bug_only = _definition(SEVERITY, "Severity", AttributeType.KEYWORD,
+                           applicability=(ApplicabilityContext(connector=JIRA, record_type="10004"),))
+    binding = attr.AttributeBinding({SEVERITY: bug_only}, frozenset({SEVERITY}))
+
+    async def run(query_where: list[dict[str, Any]]) -> tuple[set[str], dict[str, int], int | None, int]:
+        provider = FakeProvider([_row(1, {SEVERITY: "High"}), _row(2, None), _row(3, None)])
+        with use_clock(NOW):
+            result = await engine.run_record_query(provider, CONTEXT, q(where=query_where), attributes=binding,
+                                                   people_and_companies=True)
+        return {r["record_id"] for r in result.rows}, dict(result.unknown), result.total, provider.row_reads
+
+    pruned = await run(where)
+    unpruned = await run([{"not": {"not": where[0]}}])
+    assert pruned[:3] == unpruned[:3]
+    assert pruned[1] == {}
+    assert (await run([{"field": SEVERITY, "missing": True}]))[1] == {SEVERITY: 2}
+
+
+_MANY = [f"{JIRA}/customfield_1006{i}" for i in range(6)]
+
+
+@pytest.mark.parametrize("where", [
+    [{"field": k, "missing": False} for k in _MANY],
+    [{"field": k, "in": ["High"]} for k in _MANY],
+    [{"any_of": [{"field": k, "in": ["High"]} for k in _MANY]}],
+])
+async def test_the_scan_prune_and_the_evaluator_agree_past_the_readings_cap(
+        readable: set[str], where: list[dict[str, Any]]) -> None:
+    """More undecided keys than settle enumerates readings for: each pruned condition is still a miss under both readings
+    of its own key, so the empty tickets are exact misses under a double negation as well as in the pruned scan."""
+    readable.update({"r001", "r002", "r003"})
+    bug_only = (ApplicabilityContext(connector=JIRA, record_type="10004"),)
+    definitions = {k: _definition(k, f"Field {i}", AttributeType.KEYWORD, applicability=bug_only)
+                   for i, k in enumerate(_MANY)}
+    binding = attr.AttributeBinding(definitions, frozenset(_MANY))
+
+    async def run(query_where: list[dict[str, Any]]) -> tuple[set[str], dict[str, int], int | None]:
+        provider = FakeProvider([_row(1, dict.fromkeys(_MANY, "High")), _row(2, None), _row(3, None)])
+        with use_clock(NOW):
+            result = await engine.run_record_query(provider, CONTEXT, q(where=query_where), attributes=binding,
+                                                   people_and_companies=True)
+        return {r["record_id"] for r in result.rows}, dict(result.unknown), result.total
+
+    pruned = await run(where)
+    unpruned = await run([{"not": {"not": c}} for c in where])
+    assert pruned == unpruned
+    assert pruned[1] == {}
+
+
+def test_a_stale_chunk_stays_unknown_where_the_keys_contexts_cannot_decide() -> None:
+    """Holding no value of a key whose context names an issue type the row does not carry, a record read in a chunk
+    older than its last change may hold one now: unknown for every condition, never undecided, which would make a value
+    condition an exact miss. Read at its current version it is undecided."""
+    bug_only = _definition(SEVERITY, "Severity", AttributeType.KEYWORD,
+                           applicability=(ApplicabilityContext(connector=JIRA, record_type="10004"),))
+    binding = attr.AttributeBinding({SEVERITY: bug_only}, frozenset({SEVERITY}))
+    stale = attr.resolve_row(_row(1, {POINTS: 3}, claims_mode=True, read_at=50), binding)
+    current = attr.resolve_row(_row(2, {POINTS: 3}, claims_mode=True), binding)
+    assert (attr.undecided(stale), stale[attr.UNKNOWN]) == ((), [SEVERITY])
+    assert (attr.undecided(current), current[attr.UNKNOWN]) == ((SEVERITY,), [SEVERITY])
+    found = tally(q(where=[{"field": SEVERITY, "in": ["High"]}]), [stale, current])
+    assert ([r["_key"] for r in found.matched], dict(found.unknown)) == ([], {SEVERITY: 1})
+
+
+def test_a_stale_chunk_stays_unknown_where_the_keys_contexts_rule_the_record_out() -> None:
+    """A context naming another record group rules out a record holding no value, but only a value read now can say it
+    holds none: read in a chunk older than its last change, or never read, the record is unknown, as a stored value
+    decides over every context. Read at its current version it is outside the key."""
+    elsewhere = _definition(SEVERITY, "Severity", AttributeType.KEYWORD,
+                            applicability=(ApplicabilityContext(connector=JIRA, record_group="other"),))
+    binding = attr.AttributeBinding({SEVERITY: elsewhere}, frozenset({SEVERITY}))
+    stale = attr.resolve_row(_row(1, {POINTS: 3}, claims_mode=True, read_at=50), binding)
+    never_read = _row(2, {POINTS: 3}, claims_mode=True)
+    never_read["valuesAsOf"] = None
+    unread = attr.resolve_row(never_read, binding)
+    current = attr.resolve_row(_row(3, {POINTS: 3}, claims_mode=True), binding)
+    for row in (stale, unread):
+        assert (row[attr.UNKNOWN], row[attr.NOT_APPLICABLE]) == ([SEVERITY], [])
+    assert (current[attr.UNKNOWN], current[attr.NOT_APPLICABLE]) == ([], [SEVERITY])
+    for where in ([{"field": SEVERITY, "in": ["High"]}], [{"field": SEVERITY, "missing": True}]):
+        found = tally(q(where=where), [stale, unread, current])
+        assert ([r["_key"] for r in found.matched], dict(found.unknown)) == ([], {SEVERITY: 2}), where
+
+
+_OTHER_KEY = f"{JIRA}/customfield_10099"
+
+
+@pytest.mark.parametrize("sibling", [
+    {"field": "priority", "in": ["LOW"]},  # a plain miss: the ticket is HIGH
+    {"field": _OTHER_KEY, "in": ["x"]},  # a key whose context the row cannot decide
+])
+def test_a_negated_all_of_with_a_part_on_a_key_the_record_is_outside_of_leaves_it_out(sibling: dict[str, Any]) -> None:
+    """A ticket filed outside Severity's record group is in no condition on Severity, negated or not: an all_of with a
+    part on it is outside whatever its other parts say, so its negation does not match it either."""
+    elsewhere = _definition(SEVERITY, "Severity", AttributeType.KEYWORD,
+                            applicability=(ApplicabilityContext(connector=JIRA, record_group="other"),))
+    bug_only = _definition(_OTHER_KEY, "Other", AttributeType.KEYWORD,
+                           applicability=(ApplicabilityContext(connector=JIRA, record_type="10004"),))
+    binding = attr.AttributeBinding({SEVERITY: elsewhere, _OTHER_KEY: bug_only}, frozenset({SEVERITY, _OTHER_KEY}))
+    ticket = attr.resolve_row(_row(1, {POINTS: 3}, claims_mode=True), binding)
+    assert attr.not_applicable(ticket, SEVERITY)
+    found = tally(q(where=[{"not": {"all_of": [{"field": SEVERITY, "in": ["Web"]}, sibling]}}]), [ticket])
+    assert ([r["_key"] for r in found.matched], dict(found.unknown)) == ([], {})
+
+
+def test_a_negated_all_of_stays_unknown_for_an_undecided_key_a_false_sibling_hides() -> None:
+    """not(all_of(Other in [x], priority in [LOW])) on a HIGH ticket holding no value of a key whose context it cannot
+    judge: lacking the key, the all_of is false and its negation a match; the key not applying, the all_of is outside
+    and the ticket left out. The readings differ, so the ticket is unknown for the key, as not(Other in [x]) is."""
+    bug_only = _definition(_OTHER_KEY, "Other", AttributeType.KEYWORD,
+                           applicability=(ApplicabilityContext(connector=JIRA, record_type="10004"),))
+    binding = attr.AttributeBinding({_OTHER_KEY: bug_only}, frozenset({_OTHER_KEY}))
+    ticket = attr.resolve_row(_row(1, {POINTS: 3}, claims_mode=True), binding)
+    assert attr.undecided(ticket) == (_OTHER_KEY,)
+    for where in ([{"not": {"all_of": [{"field": _OTHER_KEY, "in": ["x"]}, {"field": "priority", "in": ["LOW"]}]}}],
+                  [{"not": {"field": _OTHER_KEY, "in": ["x"]}}]):
+        found = tally(q(where=where), [ticket])
+        assert ([r["_key"] for r in found.matched], dict(found.unknown)) == ([], {_OTHER_KEY: 1}), where
+
+
+_FIVE = [f"{JIRA}/customfield_1007{i}" for i in range(5)]
+
+
+@pytest.mark.parametrize("named", [4, 5])
+@pytest.mark.parametrize(("joined", "sibling", "matched"), [
+    ("any_of", {"field": "priority", "in": ["HIGH"]}, ["r001"]),  # a true sibling: a match under every reading
+    ("all_of", {"field": "priority", "in": ["LOW"]}, []),  # a false sibling: a miss under every reading
+])
+def test_a_sibling_that_decides_every_reading_decides_past_the_readings_cap(
+        named: int, joined: str, sibling: dict[str, Any], matched: list[str]) -> None:
+    """A HIGH ticket holding no value of keys whose issue-type contexts it cannot judge: a sibling that decides the
+    any_of or the all_of whatever those keys read decides it with five keys as with four, and nothing is unknown."""
+    bug_only = (ApplicabilityContext(connector=JIRA, record_type="10004"),)
+    keys = _FIVE[:named]
+    binding = attr.AttributeBinding(
+        {k: _definition(k, f"Field {i}", AttributeType.KEYWORD, applicability=bug_only) for i, k in enumerate(keys)},
+        frozenset(keys))
+    ticket = attr.resolve_row(_row(1, {POINTS: 3}, claims_mode=True), binding)
+    assert attr.undecided(ticket) == tuple(keys)
+    where = [{joined: [*({"field": k, "in": ["x"]} for k in keys), sibling]}]
+    found = tally(q(where=where), [ticket])
+    assert ([r["_key"] for r in found.matched], dict(found.unknown)) == (matched, {})
+
+
+def _random_tree(rng: random.Random, keys: list[str], *, repeat: bool) -> dict[str, Any]:
+    """A condition over ``keys`` (each named once, or some twice with ``repeat``) and a priority or two, in any_of,
+    all_of and not, nested."""
+    def key_leaf(k: str) -> dict[str, Any]:
+        return rng.choice([{"field": k, "in": ["x"]}, {"field": k, "missing": True}, {"field": k, "missing": False}])
+    leaves = [key_leaf(k) for k in keys] + [key_leaf(rng.choice(keys)) for _ in range(rng.randint(1, 2) if repeat else 0)]
+    leaves += [{"field": "priority", "in": [rng.choice(["HIGH", "LOW"])]} for _ in range(rng.randint(0, 2))]
+    rng.shuffle(leaves)
+
+    def build(parts: list[dict[str, Any]]) -> dict[str, Any]:
+        if len(parts) == 1:
+            node = parts[0]
+        else:
+            cut = sorted(rng.sample(range(1, len(parts)), min(len(parts) - 1, rng.randint(1, 2))))
+            groups = [parts[a:b] for a, b in zip([0, *cut], [*cut, len(parts)], strict=True)]
+            node = {rng.choice(["any_of", "all_of"]): [build(g) for g in groups]}
+        return {"not": node} if rng.random() < 0.3 else node
+    return build(leaves)
+
+
+@pytest.mark.parametrize("named", [4, 5])
+@pytest.mark.parametrize("repeat", [False, True])
+def test_settle_agrees_with_every_joint_reading_of_the_undecided_keys(named: int, repeat: bool) -> None:
+    """Over generated conditions: settle's answer is the one every joint reading of the undecided keys gives, and
+    unknown only where they differ. With each key named once this holds exactly past the cap too; with a key named
+    twice past the cap, settle may stay unknown where the readings agree, but never answers otherwise."""
+    bug_only = (ApplicabilityContext(connector=JIRA, record_type="10004"),)
+    keys = _FIVE[:named]
+    binding = attr.AttributeBinding(
+        {k: _definition(k, f"Field {i}", AttributeType.KEYWORD, applicability=bug_only) for i, k in enumerate(keys)},
+        frozenset(keys))
+    ticket = attr.resolve_row(_row(1, {POINTS: 3}, claims_mode=True), binding)
+    rng = random.Random(f"{named}-{repeat}")
+    for _ in range(300):
+        tree = _random_tree(rng, keys, repeat=repeat)
+        conditions = list(q(where=[tree]).where)
+        every = {_settle_carried(conditions, attr.read_as(ticket, [k for i, k in enumerate(keys) if m >> i & 1],
+                                                          [k for i, k in enumerate(keys) if not m >> i & 1])).value
+                 for m in range(1 << named)}
+        exact = every.pop() if len(every) == 1 else None
+        got = settle(conditions, ticket).value
+        if repeat and named > 4:
+            assert got in (None, exact), tree
+        else:
+            assert got == exact, tree

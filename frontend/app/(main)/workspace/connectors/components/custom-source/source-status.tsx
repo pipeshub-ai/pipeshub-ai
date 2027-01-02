@@ -11,7 +11,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { formatDateTime } from '@/lib/utils/formatters';
 import type { IndexingProgress } from '../../utils/connector-progress';
 import { CustomSourceApi } from './api';
-import { BEING_INDEXED, NOT_INDEXED, recordsHref } from '../../utils/records-link';
+import { LEFT_OUT, recordsHref, UNFINISHED } from '../../utils/records-link';
 import type { IndexingStatus } from '@/app/(main)/knowledge-base/types';
 import { Stat } from '../instance-panel/connector-overview';
 import { ReadFailed } from './shared';
@@ -39,13 +39,13 @@ export function SourceStatus({ sourceId }: { sourceId: string }) {
     ? [
         ['items', counts.total],
         ['indexed', counts.indexed, ['COMPLETED']],
-        ['waiting', counts.indexing, BEING_INDEXED],
+        ['waiting', counts.indexing, UNFINISHED],
         ['failed', counts.failed, ['FAILED']],
       ] as [string, number, IndexingStatus[]?][]
     : null;
   // Skipped, unsupported, empty, password-protected and switched-off records are in no figure above.
   const rest = figures ? figures[0][1] - figures.slice(1).reduce((sum, [, n]) => sum + n, 0) : 0;
-  if (figures && rest > 0) figures.push(['notIndexed', rest, NOT_INDEXED]);
+  if (figures && rest > 0) figures.push(['notIndexed', rest, LEFT_OUT]);
   const indexing = progress.data?.indexing;
   const backlog = indexing ? indexing.waiting + indexing.inProgress : 0;
 

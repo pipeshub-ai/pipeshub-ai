@@ -1517,7 +1517,8 @@ def _get_embedding_model_impl(
 # Bedrock/Anthropic snapshot suffixes (e.g. 20250219) are not x.y minors.
 _CLAUDE_SNAPSHOT_DATE_MIN = 100
 
-_CLAUDE_TIER_PATTERN = r"([a-z]+)"
+# Bounded: a name that repeats "claude" is otherwise read to its end from every one of them.
+_CLAUDE_TIER_PATTERN = r"([a-z]{1,32})"
 
 
 def _claude_version_minor(raw: str | None) -> int | None:
@@ -2444,7 +2445,8 @@ def _bedrock_anthropic_uses_adaptive_thinking(model_name: str | None) -> bool:
         return False
 
     # IDs like ``claude-4-6`` with no tier token.
-    return bool(re.search(r"claude.*4[-_.]([67]|[6-9]\d)", lowered))
+    # Searched after the first "claude", not with ``claude.*``, whose time grows with the square of a name that repeats it.
+    return bool(re.search(r"4[-_.]([67]|[6-9]\d)", lowered.partition("claude")[2]))
 
 
 def _claude_thinking_off(model_name: str | None) -> str:

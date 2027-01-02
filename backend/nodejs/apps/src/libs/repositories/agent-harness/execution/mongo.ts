@@ -139,6 +139,7 @@ import {
   AgentRunModel,
   runFromDocument,
   storedHistoryRef,
+  activeSessionFilter,
 } from './schema/execution.schema';
 import { MongoJournalStore } from '../journal/mongo';
 import type { RunLists } from '../../../../modules/agent-harness/ports/run-lists';
@@ -1999,7 +2000,7 @@ export class MongoExecutionStore
   ): Promise<HarnessRun | null> {
     const run = await AgentRunModel.findOne({
       orgId,
-      activeSessionKey: activeSessionKey(orgId, sessionId),
+      activeSessionKey: activeSessionFilter(activeSessionKey(orgId, sessionId)),
     }).lean();
     return run ? this.toRun(run) : null;
   }
