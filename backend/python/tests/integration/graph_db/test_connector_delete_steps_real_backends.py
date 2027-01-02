@@ -29,6 +29,7 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
 from app.models.entities import Person
 from app.services.graph_db.arango import connector_delete as arango_steps
+from app.services.graph_db.deletion_log import DELETION_LOG_NEO4J_LABEL
 from app.services.graph_db.neo4j import connector_delete as neo4j_steps
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -199,9 +200,10 @@ async def sizes(graph: IGraphDBProvider, w: World) -> dict[str, int]:
 
 
 async def leftovers(graph: IGraphDBProvider, w: World) -> list[str]:
-    """Every node of ``a``, the delete's own notes of it, and every edge that names one of its nodes."""
+    """Every node of ``a``, the delete's own notes of it, and every edge that names one of its nodes. Not the deletion log, which outlives
+    the connector on purpose (``app/services/graph_db/deletion_log.py``)."""
     if _is_neo4j(graph):
-        return await _read(graph, "MATCH (n) WHERE n.connectorId = $a OR n.id = $a OR n.id STARTS WITH $prefix RETURN labels(n)[0] + ' ' + coalesce(n.id, '')", "",
+        return await _read(graph, f"MATCH (n) WHERE NOT n:{DELETION_LOG_NEO4J_LABEL} AND (n.connectorId = $a OR n.id = $a OR n.id STARTS WITH $prefix) RETURN labels(n)[0] + ' ' + coalesce(n.id, '')", "",
                            a=w.a, prefix=f"{w.a}-")
     found: list[str] = []
     for c in (*NODES, arango_steps.DELETE_NOTES):
