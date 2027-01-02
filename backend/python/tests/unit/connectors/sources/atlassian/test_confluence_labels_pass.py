@@ -154,7 +154,7 @@ class TestOAuthPacer:
 
 
 class TestApiTokenPacer:
-    async def test_an_api_token_is_paced_by_429_alone(self) -> None:
+    async def test_an_api_token_has_no_points_cap_and_stops_on_a_429(self) -> None:
         pacer = ApiTokenPacer()
         for _ in range(5_000):
             assert await pacer.allow()

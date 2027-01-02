@@ -3332,7 +3332,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         A label change moves no page version or modification time, so a listing by last change never sees one: a stored
         list is only as fresh as this pass, and the reader takes one older than ``PAGE_LABELS_FRESH_MS`` as not known.
         Over OAuth the pass keeps to its share of the app's hourly points (``labels_pass.OAuthPacer``, the ledger every
-        install of the app shares); over an API token it reads until Atlassian answers 429. The unit whose last whole pass
+        install of the app shares); over an API token it reads until Atlassian answers 429 or its time in the sync is spent. The unit whose last whole pass
         began longest ago goes first (one with none before any), since its lists are the oldest; each reads on from its
         cursor at most once a sync, and one whose pass ends starts the next at the next sync. Ends with one
         ``labels_pass.end`` line, and a sync problem when a whole pass is projected past ``PAGE_LABELS_FRESH_MS``.

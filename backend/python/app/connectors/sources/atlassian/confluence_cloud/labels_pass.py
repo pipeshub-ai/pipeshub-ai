@@ -45,6 +45,9 @@ PAGE_LABELS_PER_ITEM_MAX = 25
 # until this much is held, so one answer never takes the pass past its share.
 PAGE_LABELS_REQUEST_RESERVE = 1 + PAGE_LABELS_ROTATION_LIMIT * (1 + PAGE_LABELS_PER_ITEM_MAX)
 DAY_MS = 24 * 60 * 60 * 1000
+# Over an API token no quota bounds the pass, so it keeps to this much of each sync and goes on at the next one: a sync
+# is never held up by more than this.
+PAGE_LABELS_API_TOKEN_BUDGET_S = 10 * 60
 
 
 def listing_points(items: list[Any]) -> int:
@@ -157,14 +160,17 @@ class OAuthPacer:
 
 class ApiTokenPacer:
     """An API token is outside the points quota (Atlassian's burst limits pace each call), so no share applies: the
-    pass reads until Atlassian answers 429. The client's policy waits out that answer's Retry-After for every other call
-    of the connector, and the pass goes on at the next sync."""
+    pass reads until Atlassian answers 429 or ``PAGE_LABELS_API_TOKEN_BUDGET_S`` of this sync has gone. The client's
+    policy waits out a 429's Retry-After for every other call of the connector, and the pass goes on at the next sync."""
 
     def __init__(self) -> None:
         self.counts = PacerCounts()
         self.stopped = False
+        self._ends = clock.monotonic() + PAGE_LABELS_API_TOKEN_BUDGET_S
 
     async def allow(self) -> bool:
+        if not self.stopped and clock.monotonic() >= self._ends:
+            self.stopped = True
         return not self.stopped
 
     def charge(self, status: int | None, headers: Mapping[str, str] | None, items: list[Any]) -> None:
