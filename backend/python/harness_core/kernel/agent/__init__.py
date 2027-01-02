@@ -717,6 +717,14 @@ class Agent:
         await obs.write_state(self, goal, "calling_llm", turn_index=turn_index, started_at=self.started_at)  # pyright: ignore[reportArgumentType]
         await obs.append_timeline(self, "llm_call", f"Calling LLM (turn {turn_index})", "calling_llm", {"turn_index": turn_index})
 
+        # A question sent while the run goes on is read here, ahead of the next model call. Not on the
+        # first turn (nothing has run yet) nor the wrap-up one (no turn follows it to answer).
+        if runtime.steer_inbox is not None and turn_index > 0 and not final_answer_only:
+            for steered in await runtime.steer_inbox.drain():
+                # Framed, or a model that reads it as the newest request drops the task it was doing.
+                note = f"While you were working, the user sent another message:\n{steered.text}\n\nReply to it, and still finish their earlier request."
+                await context.add(UserMessage(content=note))  # pyright: ignore[reportOptionalMemberAccess]
+
         messages = await context.messages()  # pyright: ignore[reportOptionalMemberAccess]
 
         tool_schemas = tool_schemas_for_turn(self, spec, runtime)

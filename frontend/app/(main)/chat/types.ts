@@ -2525,6 +2525,8 @@ export interface QueuedSend {
   requestExtras?: Record<string, unknown>;
   /** What was chosen for a question the setup card held: it goes out with it. */
   turn?: TurnOptions;
+  /** Handed to the answer that runs, which has not said it read it yet: shown as sent, and not edited or removed meanwhile. */
+  steering?: boolean;
 }
 
 /** The request fields the composer clears once a message is sent. */

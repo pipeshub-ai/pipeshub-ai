@@ -163,7 +163,7 @@ def serialize_tool_args(args: object) -> str:
 
 
 class MessagePart(TypedDict, total=False):
-    type: Literal["text", "reasoning", "tool_call", "sub_agent", "mcp_sign_in", "context_compacted", "notice", "dashboard_proposal"]
+    type: Literal["text", "reasoning", "tool_call", "sub_agent", "mcp_sign_in", "context_compacted", "notice", "dashboard_proposal", "user_input"]
     # On a `dashboard_proposal` part (`actions/dashboards/tools.py`): a dashboard suggested to the person who asked. Theirs
     # alone: no other reader of the answer is given it, nor a later model.
     proposalId: str
@@ -173,6 +173,8 @@ class MessagePart(TypedDict, total=False):
     item: str
     reason: str
     instance: str
+    # On the `user_input` part: the question's number among those the run read midway.
+    messageSeq: int
     # On the `mcp_sign_in` part (`mcp_sign_in.py`): the servers to sign in to again.
     servers: list[dict[str, Any]]
     # On the `context_compacted` part: the durable timeline's view of a reduction (QAFIX4), the chat's row.
@@ -296,6 +298,13 @@ class TranscriptCollector(EventEmitter):
         if any(part.get("type") == "context_compacted" for part in self.parts):
             return
         self.parts.insert(0, {"type": "context_compacted", "compacted": compacted})
+
+    def record_user_input(self, seq: int, content: str) -> None:
+        """A question the run read midway, saved where it was read: after the steps before it, so a reload shows it there."""
+        part: MessagePart = {"type": "user_input", "content": content, "messageSeq": seq}
+        if self._root_run_id is not None:
+            part["runId"] = self._root_run_id
+        self.parts.append(part)
 
     def _final_text_part(self, content: str) -> MessagePart:
         part: MessagePart = {"type": "text", "content": content}

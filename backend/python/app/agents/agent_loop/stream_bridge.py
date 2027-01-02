@@ -54,6 +54,7 @@ from app.agents.agent_loop.private_turn import turn_profile
 from app.agents.agent_loop.protocol.run_usage import emit_run_usage
 from app.agents.agent_loop.respond import AnswerFinalizer
 from app.agents.agent_loop.retrieval_ledger import emit_prefetch_retrieval_context
+from app.agents.agent_loop.steering import STEER_REGISTRY, SteeredInput
 from app.agents.agent_loop.turn_log import AgentRunTiming
 from app.agents.chat_modes.policy import ChatModePolicy, resolve_chat_mode_policy
 from app.agents.chat_modes.private_mode import (
@@ -356,6 +357,8 @@ def _open_context(
     chat_state["sse_protocol"] = protocol
     # The generated id when the client sent none; artifacts are stamped with it.
     chat_state["run_id"] = run_id
+    # What a question sent while this answer runs is put into; the loop reads it before its next model call.
+    chat_state["steer_inbox"] = STEER_REGISTRY.get(run_id)
     # Model profile fields from etcd llm_config go in at construction, not
     # after: `model_post_init` resolves this request's image policy from
     # `llm_provider`, and a later assignment would leave it on the
@@ -368,6 +371,23 @@ def _open_context(
         run_id=run_id, cancellation_token=cancellation_token,
         invocation=invocation,
     )
+    inbox = chat_state["steer_inbox"]
+    if inbox is not None and context.has_ui_client:
+        async def _announce(read: list[SteeredInput]) -> None:
+            collector = context.transcript_collector
+            for item in read:
+                # In the saved steps where it was read, and live in the timeline, as a steering message of a durable run.
+                if collector is not None:
+                    collector.record_user_input(item.seq, item.text)
+                payload = {"messageSeq": item.seq, "content": item.text}
+                for evt in context.formatter.custom_event(context, name="user_input", value=payload):
+                    await event_sink.write(evt)
+            # The browser takes what was read out of its queue.
+            value = {"ids": [i.id for i in read], "items": [{"id": i.id, "text": i.text} for i in read]}
+            for evt in context.formatter.custom_event(context, name="steer_read", value=value):
+                await event_sink.write(evt)
+
+        inbox.announce = _announce
     return context, queue, event_sink
 
 
@@ -575,6 +595,7 @@ async def _stream_run(
             log.debug("%s: _DONE enqueued, starting cleanup", stream_label)
             if cancellation_registry is not None:
                 await cancellation_registry.unregister(run_id)
+                STEER_REGISTRY.unregister(run_id)
             await _cancel_orphaned_agent_tasks(agent)
             if context.conversation_id:
                 cancel_run_tasks(context.conversation_id)
@@ -733,6 +754,7 @@ async def run_agent_loop_stream(
     )
     if cancellation_registry is not None:
         await cancellation_registry.register(run_id, cancellation_token, run_owner)
+        STEER_REGISTRY.register(run_id, run_owner)
     # `stage_timer` stops at the first agent event; this one times the rest
     # of the run (turns, tools, pattern-match wait, finish) for the turn's
     # end line. Same flag, so off together; the counts are kept either way.
@@ -788,6 +810,7 @@ async def run_agent_loop_stream(
         run_timing.end(log, "error", exc=exc, code=error_code)
         if cancellation_registry is not None:
             await cancellation_registry.unregister(run_id)
+            STEER_REGISTRY.unregister(run_id)
         yield _pre_stream_error_frame(protocol, user_message, error_code)
         return
 
@@ -897,6 +920,7 @@ async def run_chat_stream(
     )
     if cancellation_registry is not None:
         await cancellation_registry.register(run_id, cancellation_token, run_owner)
+        STEER_REGISTRY.register(run_id, run_owner)
     run_timer = RunTimer()
     run_timing = AgentRunTiming(
         run_timer, run_id=run_id, model=model_name, mode=query_info.get("chatMode"),
@@ -916,6 +940,7 @@ async def run_chat_stream(
         run_timing.end(log, "error", error_class=refused.error_class, code=refused.code)
         if cancellation_registry is not None:
             await cancellation_registry.unregister(run_id)
+            STEER_REGISTRY.unregister(run_id)
         yield _pre_stream_error_frame(protocol, refused.message, refused.code)
         return
     except asyncio.CancelledError:
@@ -926,6 +951,7 @@ async def run_chat_stream(
         run_timing.end(log, "error", exc=exc, code=error_code)
         if cancellation_registry is not None:
             await cancellation_registry.unregister(run_id)
+            STEER_REGISTRY.unregister(run_id)
         yield _pre_stream_error_frame(protocol, user_message, error_code)
         return
 

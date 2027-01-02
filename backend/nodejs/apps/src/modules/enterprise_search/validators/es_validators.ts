@@ -225,6 +225,12 @@ export const cancelRunBodySchema = z.object({
   runId: z.string().check(guidCheck('runId must be a valid UUID')),
 });
 
+/** Body of `POST .../steer`: a question sent while run `runId` answers, matching Python's `SteerRunRequest`. */
+export const steerRunBodySchema = cancelRunBodySchema.extend({
+  clientMessageId: z.string().min(1).max(128),
+  text: z.string().min(1).max(20_000),
+});
+
 /** Title body shared by conversation/agent rename endpoints. */
 const titleBodySchema = z.object({
   title: z
@@ -548,6 +554,12 @@ export const agentConversationForkSchema = z.object({
 export const cancelConversationStreamParamsSchema =
   conversationIdParamsSchema.extend({
     body: cancelRunBodySchema,
+  });
+
+/** Schema for POST /:conversationId/steer — hand a question to the run that is answering. */
+export const steerConversationStreamParamsSchema =
+  conversationIdParamsSchema.extend({
+    body: steerRunBodySchema,
   });
 
 /** `projectId: null` unlinks — see `setConversationProject`, es_controller.ts. */

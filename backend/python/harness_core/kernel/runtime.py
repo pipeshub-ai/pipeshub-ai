@@ -79,6 +79,9 @@ class AgentRuntime:
     event_emitter: EventEmitter | None = None
     budget: BudgetManager | None = None
     cancellation_token: CancellationToken | None = None
+    # Input sent while the run goes on, read before each model call (`Agent.step`). Anything with
+    # async `drain() -> list` of objects with `.text`; None for a run that takes none.
+    steer_inbox: Any = None
     # Set by `ControlPlane.start()` when `ControlPlaneConfig.opik` is active
     # (see `transport/opik_tracing.py`) — read by `Agent.run()` to decide
     # whether a ROOT run (no parent) should open its own Opik trace so every

@@ -4317,6 +4317,58 @@ export const cancelConversationStream =
     }
   };
 
+/**
+ * Hands a question to the in-flight run of `/conversations/:conversationId/stream`, for its loop to read
+ * before the next model call. Same owner filter as `cancelConversationStream`; Python's `/chat/steer`
+ * checks the run's owner again. `{ status: 'not_active' }` (never a 4xx) when the run is over, is on
+ * another worker or takes no more: the client keeps the question in its queue, which sends it later.
+ */
+export const steerConversationStream =
+  (appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    const { conversationId } = req.params;
+    const { runId, clientMessageId, text } = req.body as {
+      runId: string;
+      clientMessageId: string;
+      text: string;
+    };
+    const orgId = String(req.user?.orgId);
+    try {
+      const conversation = await convRepo().findLive(
+        CHAT_SCOPE,
+        String(conversationGrantOf(req).session._id),
+        orgId,
+        undefined,
+        { editionFilter: editionKindOf(req) },
+      );
+      if (!conversation) {
+        throw new NotFoundError('Conversation not found or unauthorized');
+      }
+      const aiResponse = await new AIServiceCommand<{ status: string }>({
+        uri: `${appConfig.aiBackend}/api/v1/chat/steer`,
+        method: HttpMethod.POST,
+        headers: {
+          ...(req.headers as Record<string, string>),
+          'Content-Type': 'application/json',
+        },
+        body: { runId, conversationId, clientMessageId, text },
+        // The browser keeps the question queued when this fails; a retry here would only delay that.
+        maxAttempts: 1,
+      }).execute();
+      if (aiResponse.statusCode !== 200) {
+        throw handleBackendError(aiResponse, 'Steer Conversation Stream');
+      }
+      res.status(HTTP_STATUS.OK).json(aiResponse.data);
+    } catch (error: unknown) {
+      // The error middleware writes the one failure line.
+      next(handleBackendError(error, 'Steer Conversation Stream'));
+    }
+  };
+
 export const updateTitle = async (
   req: AuthenticatedUserRequest,
   res: Response,

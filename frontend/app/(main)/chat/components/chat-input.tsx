@@ -120,6 +120,7 @@ import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { attachmentErrorMessage } from '@/chat/utils/attachment-error';
 import { showRemoteRunInProgressToast } from '@/chat/utils/remote-run-toast';
 import { giveBackText, giveBackWithFiles, queueForReturn, queuedItem, shouldQueueSend } from '@/chat/utils/queued-send';
+import { sendFirstQueuedNow } from '@/chat/utils/send-now';
 import { streamRegenerateForSlot, cancelStreamForSlot } from '@/chat/streaming';
 import { isRemoteRunStoppable } from '@/chat/utils/remote-run';
 import { useTranslation } from 'react-i18next';
@@ -363,6 +364,10 @@ interface SpeechInputButtonProps {
  * composer: the first message of a chat swaps the composer for another one.
  */
 const DOUBLE_CLICK_MS = 500;
+/** How long Ctrl+S after Ctrl+X still sends the first queued question now. */
+const SEND_NOW_CHORD_MS = 2000;
+/** Pressing one of these between the two keys of the chord (holding Ctrl) does not break it. */
+const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta']);
 let sendClickedAt = 0;
 /** `detail` is 0 for a press from the keyboard, which is never the end of a double click. */
 const endsDoubleClickOnSend = (event: React.MouseEvent) => event.detail > 0 && Date.now() - sendClickedAt < DOUBLE_CLICK_MS;
@@ -538,6 +543,8 @@ export function ChatInput({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<ComposerInputHandle>(null);
+  /** When Ctrl+X was last pressed, the first half of Ctrl+X, Ctrl+S (send the first queued question now); 0 when none waits. */
+  const sendNowChordAt = useRef(0);
   /** The box around the field and its /command menu: a click there keeps the menu open. */
   const composerBoxRef = useRef<HTMLDivElement>(null);
   const chipsScrollRef = useRef<HTMLDivElement>(null);
@@ -2290,6 +2297,19 @@ export function ChatInput({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (!MODIFIER_KEYS.has(e.key)) {
+      // Ctrl+X, then Ctrl+S: send the first queued question now. Ctrl+X is not taken (a selection is still cut), and
+      // Ctrl+S is left to the browser unless a queued question goes.
+      const second = e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 's';
+      const armed = sendNowChordAt.current !== 0 && Date.now() - sendNowChordAt.current <= SEND_NOW_CHORD_MS;
+      const first = e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'x';
+      sendNowChordAt.current = first ? Date.now() : 0;
+      const slotId = variant === 'widget' ? null : useChatStore.getState().activeSlotId;
+      if (second && armed && slotId && !e.nativeEvent.isComposing && sendFirstQueuedNow(slotId)) {
+        e.preventDefault();
+        return;
+      }
+    }
     if (slashMenuOpen && slashEntries.length > 0) {
       const count = slashEntries.length;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {

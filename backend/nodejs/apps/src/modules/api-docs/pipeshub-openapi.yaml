@@ -67369,6 +67369,108 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /conversations/{conversationId}/steer:
+    post:
+      tags:
+        - Conversations
+      summary: Hand a question to an in-flight chat stream
+      description: |
+        Gives a question to a `POST /conversations/stream` or
+        `POST /conversations/{conversationId}/messages/stream` run that is
+        still generating. The run reads it before its next model call and goes
+        on; its stream then carries a `steer_read` event whose `ids` are the
+        `clientMessageId`s it has read.
+
+        The answer is `{ status }`:
+        `accepted`: the run took it. It is read only if the run makes another
+        model call, so a question that arrives with the last answer is never
+        read: the caller sends it as a new message when the stream ends.
+        `not_active`: the run is over or is not served by this worker.
+        `full`: the run takes no more questions.
+        In the last two the caller sends the question as a new message, after
+        the answer.
+
+        Only the conversation's owner can steer; any other caller, or a
+        missing or deleted conversation, is `404`. A `runId` registered under
+        another user, org or conversation is `403`.
+      operationId: steerConversationStream
+      security:
+        - bearerAuth: []
+        - oauth2: [conversation:chat]
+      parameters:
+        - name: conversationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: objectId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - runId
+                - clientMessageId
+                - text
+              properties:
+                runId:
+                  type: string
+                  format: uuid
+                  pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+                  description: The `runId` sent when the stream was started.
+                clientMessageId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: The caller's id for this question, echoed in `steer_read`.
+                text:
+                  type: string
+                  minLength: 1
+                  maxLength: 20000
+      responses:
+        '200':
+          description: Whether the run took the question.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    enum: [accepted, not_active, full]
+        '400':
+          description: A field is missing or invalid (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The token is missing the `conversation:chat` scope, or `runId` is a
+            running stream registered under a different user, org or
+            conversation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Conversation not found or not owned by the caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /conversations/{conversationId}/cancel:
     post:
       tags:

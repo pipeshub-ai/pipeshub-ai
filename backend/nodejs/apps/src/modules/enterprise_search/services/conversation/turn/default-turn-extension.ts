@@ -44,7 +44,7 @@ export const defaultTurnExtension: TurnExtension = {
       body: { runId, conversationId },
     }).execute(),
   toolCardFor: () => undefined,
-  relayedCustomEvents: new Set<string>(),
+  relayedCustomEvents: new Set<string>(['user_input', 'steer_read']),
   streamFor: () => ({
     respondingAgentView: () => Promise.resolve(undefined),
     runLimits: () => DEFAULT_RUN_LIMITS,

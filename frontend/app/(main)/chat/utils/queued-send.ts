@@ -210,6 +210,7 @@ export function takeFirst(slotId: string): QueuedSend | null {
 export function requeueFirst(slotId: string, item: QueuedSend, failed?: string): void {
   const queue = queueOf(slotOf(slotId)).filter((q) => q.clientMessageId !== item.clientMessageId);
   const back: QueuedSend = { ...item };
+  delete back.steering;
   if (failed) back.failed = failed;
   else delete back.failed;
   setQueue(slotId, [back, ...queue]);
@@ -230,6 +231,14 @@ export function holdQueue(slotId: string): void {
 export function removeQueued(slotId: string, id: string): void {
   const queue = queueOf(slotOf(slotId));
   if (queue.some((q) => q.clientMessageId === id)) setQueue(slotId, queue.filter((q) => q.clientMessageId !== id));
+}
+
+/** Marks a question as handed to the running answer (or not any more, when the answer did not take it). */
+export function markSteering(slotId: string, id: string, on: boolean): void {
+  const queue = queueOf(slotOf(slotId));
+  if (queue.some((q) => q.clientMessageId === id)) {
+    setQueue(slotId, queue.map((q) => (q.clientMessageId === id ? { ...q, steering: on || undefined } : q)));
+  }
 }
 
 /** A refused question tries again when the chat is next free. */

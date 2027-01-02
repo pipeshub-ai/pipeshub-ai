@@ -61,6 +61,7 @@ import {
   uploadChatAttachmentsInternal,
   deleteChatAttachment,
   cancelConversationStream as cancelConversationStreamHandler,
+  steerConversationStream as steerConversationStreamHandler,
   cancelAgentConversationStream as cancelAgentConversationStreamHandler,
 } from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { chatListScope, withListScope } from '../helpers/list-scope'
@@ -91,6 +92,7 @@ const getConversationById = (...args: Parameters<typeof getConversationByIdHandl
 const getAgentConversationById = (...args: Parameters<typeof getAgentConversationByIdHandler>) => inRequestOrg(getAgentConversationByIdHandler(...args))
 const regenerateAgentAnswers = (...args: Parameters<typeof regenerateAgentAnswersHandler>) => inRequestOrg(regenerateAgentAnswersHandler(...args))
 const cancelConversationStream = (...args: Parameters<typeof cancelConversationStreamHandler>) => inRequestOrg(cancelConversationStreamHandler(...args))
+const steerConversationStream = (...args: Parameters<typeof steerConversationStreamHandler>) => inRequestOrg(steerConversationStreamHandler(...args))
 const cancelAgentConversationStream = (...args: Parameters<typeof cancelAgentConversationStreamHandler>) => inRequestOrg(cancelAgentConversationStreamHandler(...args))
 const listAllArchivesConversation = (appConfig: any) =>
   withListScope(listAllArchivesConversationUnscoped(appConfig), 'chat', { includeProjects: false })
@@ -15756,6 +15758,73 @@ describe('Enterprise Search Controller', () => {
         params: { conversationId: VALID_OID },
         body: { runId: 'run-123' },
       })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      expect(next.calledOnce).to.be.true
+      expect(res.json.called).to.be.false
+    })
+  })
+
+  describe('steerConversationStream', () => {
+    const body = { runId: 'run-123', clientMessageId: 'm1', text: 'also check 2025' }
+
+    it('forwards the question with the conversation id to Python /chat/steer and returns its answer', async () => {
+      const handler = steerConversationStream(createMockAppConfig())
+      restoreIfStubbed(ChatSession, 'findOne')
+      sinon.stub(ChatSession, 'findOne').resolves(createMockConversationDoc())
+      let capturedBody: any = null
+      let capturedUri = ''
+      const executeStub = sinon
+        .stub(AIServiceCommand.prototype, 'execute')
+        .callsFake(async function (this: any) {
+          capturedBody = JSON.parse(this.body)
+          capturedUri = this.uri
+          return { statusCode: 200, data: { status: 'accepted' } } as any
+        })
+
+      const req = createMockRequest({ params: { conversationId: VALID_OID }, body })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      expect(next.called).to.be.false
+      expect(res.json.calledWith({ status: 'accepted' })).to.be.true
+      expect(executeStub.calledOnce).to.be.true
+      expect(capturedUri).to.contain('/api/v1/chat/steer')
+      expect(capturedBody).to.deep.equal({ ...body, conversationId: VALID_OID })
+    })
+
+    it('never reaches Python when the conversation is not owned by the caller', async () => {
+      const handler = steerConversationStream(createMockAppConfig())
+      restoreIfStubbed(ChatSession, 'findOne')
+      sinon.stub(ChatSession, 'findOne').resolves(null)
+      const executeStub = sinon.stub(AIServiceCommand.prototype, 'execute')
+
+      const req = createMockRequest({ params: { conversationId: VALID_OID }, body })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      expect(next.calledOnce).to.be.true
+      expect(executeStub.called).to.be.false
+    })
+
+    it('passes a Python refusal (not the owner) on as an error, not as an answer', async () => {
+      const handler = steerConversationStream(createMockAppConfig())
+      restoreIfStubbed(ChatSession, 'findOne')
+      sinon.stub(ChatSession, 'findOne').resolves(createMockConversationDoc())
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 403,
+        data: null,
+        msg: 'You do not own this run',
+      } as any)
+
+      const req = createMockRequest({ params: { conversationId: VALID_OID }, body })
       const res = createMockResponse()
       const next = createMockNext()
 
