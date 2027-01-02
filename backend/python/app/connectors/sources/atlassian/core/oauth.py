@@ -53,7 +53,6 @@ class AtlassianScope(Enum):
     CONFLUENCE_GROUP_READ = "read:group:confluence"
     CONFLUENCE_USER_DETAILS_READ = "read:user:confluence"
     CONFLUENCE_SPACE_DETAILS_READ = "read:space:confluence"
-    CONFLUENCE_PERMISSION_READ = "read:permission:confluence"
     CONFLUENCE_FOLDER_READ = "read:folder:confluence"
     CONFLUENCE_EMAIL_ADDRESS_READ = "read:email-address:confluence"
     # Write/Delete Scopes
@@ -182,7 +181,6 @@ class AtlassianScope(Enum):
             cls.CONFLUENCE_BLOGPOST_READ.value,
             cls.CONFLUENCE_COMMENT_READ.value,
             cls.CONFLUENCE_ATTACHMENT_READ.value,
-            cls.CONFLUENCE_PERMISSION_READ.value,
             cls.CONFLUENCE_FOLDER_READ.value,
             cls.OFFLINE_ACCESS.value,
             cls.CONFLUENCE_AUDIT_LOG_READ.value,
