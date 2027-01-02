@@ -341,3 +341,16 @@ def test_coderabbit_round_3(lang: str, src: bytes, call: str, want: list) -> Non
 def test_java_anonymous_class_return_is_not_the_enclosing_class() -> None:
     src = b"class A { Request make() { return null; } void g() { new Object() { Router make() { return null; } }; } }"
     assert parse_code(src, "java").type_table["A.make()"] == "Request"
+
+
+# CodeRabbit round 4: a by-reference closure's foreach or catch write reaches the outer variable.
+@pytest.mark.parametrize(("src", "want"), [
+    pytest.param(b"<?php function g() { $r = make(); $f = function () use (&$r) { foreach ([new Router()] as $r) {} }; "
+                 b"$f(); $r->go(); }", [None], id="php-by-ref-closure-foreach-write"),
+    pytest.param(b"<?php function g() { $r = make(); $f = function () use (&$r) { try {} catch (Oops $r) {} }; "
+                 b"$f(); $r->go(); }", [None], id="php-by-ref-closure-catch-write"),
+    pytest.param(b"<?php function g() { $r = new Router(); $f = function () use (&$s) { foreach ($x as $r) {} }; "
+                 b"$r->go(); }", ["Router"], id="php-by-ref-closure-other-name-untouched"),
+])
+def test_coderabbit_round_4(src: bytes, want: list) -> None:
+    assert _t(src, "php", "go") == want

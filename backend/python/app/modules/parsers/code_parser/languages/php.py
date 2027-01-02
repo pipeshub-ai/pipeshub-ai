@@ -166,11 +166,13 @@ def _bindings(scope: Node, src: bytes) -> dict:
     """name -> [(declared at, type | value node to type later | None)] in one function (or the program)."""
     out: dict = {}
 
+    names: set[str] | None = None   # set while scanning a closure: only its `use (&$r)` names are written
+
     def add(var: Node | None, at: int, typ: object) -> None:
-        if var is not None and var.type == "variable_name":
+        if var is not None and var.type == "variable_name" and (names is None or _text(var, src) in names):
             out.setdefault(_text(var, src), []).append((at, typ))
 
-    def assign(node: Node, names: set[str] | None = None) -> None:
+    def assign(node: Node) -> None:
         # A write is seen after the whole assignment: `$r = $r->with()` reads the `$r` before it.
         left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
         if right is None or right.type == "null":
@@ -178,8 +180,6 @@ def _bindings(scope: Node, src: bytes) -> dict:
         if left is not None and left.type == "list_literal":   # `[$a, [$b], 'k' => $c] = ...`: each write untyped
             for var in _walk(left, frozenset()):
                 add(var, node.end_byte, None)
-            return
-        if names is not None and (left is None or _text(left, src) not in names):
             return
         typ: object = None
         if node.type == "reference_assignment_expression":
@@ -195,15 +195,18 @@ def _bindings(scope: Node, src: bytes) -> dict:
     params = scope.child_by_field_name("parameters")
     for param in params.named_children if params is not None else ():
         add(param.child_by_field_name("name"), scope.start_byte, _type(param.child_by_field_name("type"), src))
-    body = scope.child_by_field_name("body") if scope.type != "program" else scope
-    for node in _walk(body, _STOP) if body is not None else ():
+
+    def visit(node: Node) -> None:
+        nonlocal names
         kind = node.type
         if kind in _ASSIGNMENTS:
             assign(node)
-        elif kind == "anonymous_function" and (by_ref := _by_ref_uses(node, src)):
+        elif kind == "anonymous_function" and names is None and (by_ref := _by_ref_uses(node, src)):
             inner = node.child_by_field_name("body")
-            for write in (n for n in _walk(inner, _STOP) if n.type in _ASSIGNMENTS) if inner else ():
-                assign(write, by_ref)
+            names = by_ref   # every write in the closure (assignment, foreach, catch) binds the outer name
+            for write in _walk(inner, _STOP) if inner is not None else ():
+                visit(write)
+            names = None
         elif kind == "foreach_statement":   # written after the collection: `foreach ($r->all() as $r)` reads the old $r
             for child in node.named_children[1:]:
                 if child.type == "variable_name":
@@ -220,6 +223,10 @@ def _bindings(scope: Node, src: bytes) -> dict:
                 add(var, node.start_byte, None)
             if kind == "static_variable_declaration":
                 add(node.child_by_field_name("name"), node.start_byte, None)
+
+    body = scope.child_by_field_name("body") if scope.type != "program" else scope
+    for node in _walk(body, _STOP) if body is not None else ():
+        visit(node)
     return out
 
 
