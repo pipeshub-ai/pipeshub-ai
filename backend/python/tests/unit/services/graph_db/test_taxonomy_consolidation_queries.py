@@ -102,6 +102,9 @@ class TestMoveEdgesNeo4j:
         assert "n.mergedFrom = null" not in query  # only a legacy restore clears merge history
         assert "OPTIONAL MATCH (r)-[x:BELONGS_TO_TOPIC]->(target)" in query
         assert "WITH r, e, target, count(x) AS existing" in query
+        # The record's lock is taken before the check for an edge already on the target.
+        assert query.index("SET r.matchLock = true") < query.index("OPTIONAL MATCH")
+        assert "REMOVE r.matchLock" in query
         assert params["ids"] == ["e1", "e2", "e3"]
         assert {k: params[k] for k in ("from_key", "to_key", "org_id", "set_merged_from", "only_merged_from")} == {
             "from_key": "a", "to_key": "b", "org_id": "org-1", "set_merged_from": "a", "only_merged_from": None,
@@ -199,6 +202,7 @@ def _arango_move(keys: list[str], *, target: dict | None = None) -> ArangoHTTPPr
         return [1] * (len(binds["keys"]) - 1)
 
     p.http_client.execute_aql = AsyncMock(side_effect=answer)
+    p.http_client.begin_transaction = AsyncMock(return_value="txn-batch")
     return p
 
 
@@ -225,6 +229,59 @@ class TestMoveEdgesArango:
         assert binds["provenance"] == "mergedFrom" and binds["keys"] == ["k1", "k2", "k3"]
         assert binds["@edges"] == "belongsToTopic"
         assert binds["from_id"] == "topics/a" and binds["to_id"] == "topics/b"
+        p.http_client.begin_transaction.assert_awaited_once_with(
+            read=["belongsToTopic"], write=["belongsToTopic"], exclusive=["belongsToTopic"],
+        )
+        assert calls[2].kwargs["txn_id"] == "txn-batch"
+        assert calls[3].kwargs["txn_id"] == "txn-batch"
+        p.http_client.commit_transaction.assert_awaited_once_with("txn-batch")
+
+    async def test_uses_caller_transaction_without_opening_exclusive_one(self) -> None:
+        p = _arango_move(["k1"])
+        moved = await p.move_taxonomy_edges(
+            TOPICS, "a", "b", "org-1", set_merged_from="a", transaction="caller-txn",
+        )
+        assert moved == 1
+        p.http_client.begin_transaction.assert_not_awaited()
+        p.http_client.commit_transaction.assert_not_awaited()
+        calls = p.http_client.execute_aql.await_args_list
+        assert calls[2].kwargs["txn_id"] == "caller-txn"
+        assert calls[3].kwargs["txn_id"] == "caller-txn"
+
+    async def test_aborts_owned_transaction_when_batch_write_fails(self) -> None:
+        p = _arango_move(["k1"])
+        base_answer = p.http_client.execute_aql.side_effect
+
+        async def fail_on_dedupe(query: str, **kwargs: object) -> list:
+            if "REMOVE e" in query:
+                raise RuntimeError("write failed")
+            return await base_answer(query, **kwargs)
+
+        p.http_client.execute_aql = AsyncMock(side_effect=fail_on_dedupe)
+        with pytest.raises(RuntimeError, match="write failed"):
+            await p.move_taxonomy_edges(TOPICS, "a", "b", "org-1", set_merged_from="a")
+        p.http_client.abort_transaction.assert_awaited_once_with("txn-batch")
+        p.http_client.commit_transaction.assert_not_awaited()
+
+    async def test_retries_owned_transaction_on_write_conflict(self) -> None:
+        p = _arango_move(["k1"])
+        p.http_client.begin_transaction = AsyncMock(side_effect=["txn-1", "txn-2"])
+        base_answer = p.http_client.execute_aql.side_effect
+        attempts = 0
+
+        async def conflict_once(query: str, **kwargs: object) -> list:
+            nonlocal attempts
+            if "REMOVE e" in query and attempts == 0:
+                attempts += 1
+                raise RuntimeError("[1200] write-write conflict")
+            return await base_answer(query, **kwargs)
+
+        p.http_client.execute_aql = AsyncMock(side_effect=conflict_once)
+        moved = await p.move_taxonomy_edges(TOPICS, "a", "b", "org-1", set_merged_from="a")
+        assert moved == 1
+        assert p.http_client.begin_transaction.await_count == 2
+        p.http_client.abort_transaction.assert_awaited_once_with("txn-1")
+        p.http_client.commit_transaction.assert_awaited_once_with("txn-2")
 
     async def test_a_hub_node_is_read_and_moved_a_batch_at_a_time(self) -> None:
         p = _arango_move([f"k{i}" for i in range(10007)])

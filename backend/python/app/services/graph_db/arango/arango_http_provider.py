@@ -29719,6 +29719,17 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             **binds, "provenance": provenance, "only_merged_from": only_merged_from,
             "set_merged_from": set_merged_from,
         }
+        edges_col = bind_vars["@edges"]
+
+        async def _apply_batch(keys: list[str], txn_id: str | None) -> int:
+            moved = 0
+            for query, query_binds in ((dedupe, binds), (repoint, repoint_binds)):
+                rows = await self.http_client.execute_aql(
+                    query, bind_vars={**query_binds, "keys": keys}, txn_id=txn_id,
+                )
+                moved += len(rows or [])
+            return moved
+
         total = 0
         while True:
             batch = await self.http_client.execute_aql(
@@ -29726,12 +29737,33 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             )
             if not batch:
                 return total
-            moved = 0
-            for query, query_binds in ((dedupe, binds), (repoint, repoint_binds)):
-                rows = await self.http_client.execute_aql(
-                    query, bind_vars={**query_binds, "keys": list(batch)}, txn_id=transaction,
-                )
-                moved += len(rows or [])
+            keys = list(batch)
+            if transaction is not None:
+                moved = await _apply_batch(keys, transaction)
+            else:
+                # Hold the edge collection exclusively across dedupe + repoint so a
+                # concurrent classification cannot commit a record -> target edge
+                # between the two statements and leave a duplicate.
+                attempt = 0
+                while True:
+                    txn: str | None = None
+                    committed = False
+                    try:
+                        txn = await self.http_client.begin_transaction(
+                            read=[edges_col], write=[edges_col], exclusive=[edges_col],
+                        )
+                        moved = await _apply_batch(keys, txn)
+                        await self.http_client.commit_transaction(txn)
+                        committed = True
+                        break
+                    except Exception as exc:
+                        attempt += 1
+                        if attempt >= _WRITE_CONFLICT_ATTEMPTS or not (_is_write_conflict(exc) or _is_lock_timeout(exc)):
+                            raise
+                    finally:
+                        if txn is not None and not committed:
+                            await asyncio.shield(self._abort_quietly(txn))
+                    await asyncio.sleep(random.uniform(0.02, 0.1) * attempt)
             total += moved
             if not moved:
                 # Read but not moved (changed underneath): reading again

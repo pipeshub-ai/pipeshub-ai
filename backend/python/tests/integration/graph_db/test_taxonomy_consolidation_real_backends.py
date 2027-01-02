@@ -416,6 +416,99 @@ async def test_edges_linked_to_a_merged_node_are_found_and_swept(backend) -> Non
     assert await consolidator.stray_nodes(TOPICS, org) == []
 
 
+async def test_a_move_racing_a_classification_leaves_one_edge_on_the_target(backend) -> None:
+    """Classification links a record to the winner in a transaction still open
+    when a merge moves that record's edge from the loser to the same winner.
+    On Neo4j the move waits for the record lock; on ArangoDB it waits for an
+    exclusive lock on the edge collection. Either way it sees the committed
+    edge and keeps it."""
+    provider, db, run = backend
+    org = f"org-{run}"
+    win, lose, rec = f"win-{run}", f"lose-{run}", f"r1-{run}"
+    await db.topic(win, "Bug bash", org, created=1)
+    await db.topic(lose, "Bug-bash", org, created=2)
+    await db.link(rec, org, lose)
+
+    classify = await provider.begin_transaction([], [EDGES], explicit=True)
+    move: asyncio.Task[int] | None = None
+    exclusive_begin_entered = asyncio.Event()
+    orig_begin_transaction = None
+    try:
+        await provider.batch_create_edges(
+            [{"_from": f"{CollectionNames.RECORDS.value}/{rec}", "_to": f"{TOPICS}/{win}", "createdAtTimestamp": 2}],
+            EDGES, transaction=classify,
+        )
+        if not isinstance(db, _Neo4j):
+            orig_begin_transaction = provider.http_client.begin_transaction
+
+            async def _track_exclusive_begin(
+                read: list[str],
+                write: list[str],
+                exclusive: list[str] | None = None,
+                lock_timeout_seconds: float | None = None,
+            ) -> str:
+                if EDGES in (exclusive or ()):
+                    exclusive_begin_entered.set()
+                return await orig_begin_transaction(
+                    read,
+                    write,
+                    exclusive=exclusive,
+                    lock_timeout_seconds=lock_timeout_seconds,
+                )
+
+            provider.http_client.begin_transaction = _track_exclusive_begin
+        move = asyncio.create_task(provider.move_taxonomy_edges(TOPICS, lose, win, org, set_merged_from=lose))
+        if isinstance(db, _Neo4j):
+            # Wait for the write query for this test's source edge to block while
+            # classification still holds its locks.
+            async with asyncio.timeout(5):
+                while not await db.q(
+                    "SHOW TRANSACTIONS YIELD parameters, status "
+                    "WHERE parameters.from_key = $source AND parameters.ids IS NOT NULL "
+                    "AND status STARTS WITH 'Blocked' RETURN status",
+                    source=lose,
+                ):
+                    if move.done():
+                        await move
+                        pytest.fail("The move completed before blocking on classification")
+                    await asyncio.sleep(0.05)
+        else:
+            # ArangoDB blocks the move's exclusive transaction on the edge
+            # collection until classification commits. Wait for the move to
+            # reach begin_transaction(exclusive=[EDGES]) rather than sleeping,
+            # so slow target validation or key lookup cannot mask a missing lock.
+            begin_wait = asyncio.create_task(exclusive_begin_entered.wait())
+            try:
+                async with asyncio.timeout(5):
+                    done, _ = await asyncio.wait(
+                        {begin_wait, move}, return_when=asyncio.FIRST_COMPLETED,
+                    )
+            finally:
+                begin_wait.cancel()
+                await asyncio.gather(begin_wait, return_exceptions=True)
+            if move in done:
+                await move
+                pytest.fail("The move completed before blocking on classification")
+        await provider.commit_transaction(classify)
+    except BaseException:
+        if move is not None:
+            move.cancel()
+        try:
+            await provider.rollback_transaction(classify)
+        except Exception:
+            logger.exception("Failed to roll back classification")
+        finally:
+            if move is not None:
+                await asyncio.gather(move, return_exceptions=True)
+        raise
+    finally:
+        if orig_begin_transaction is not None:
+            provider.http_client.begin_transaction = orig_begin_transaction
+    await move
+
+    assert [t for t, _, _ in await db.edges(rec)] == [win]
+
+
 async def test_strays_on_a_chain_sweep_to_its_end_and_each_undo_restores_them(backend) -> None:
     provider, db, run = backend
     org = f"org-{run}"
