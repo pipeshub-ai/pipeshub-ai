@@ -752,18 +752,12 @@ async def test_dropbox_extension_and_size_filter_with_text(org: Org, monkeypatch
                          marked=set(), label="size")
 
 
-class ArchivedPagesMissing(AssertionError):
-    """A page archived before the first sync that the sync did not store."""
-
-
-@pytest.mark.xfail(strict=True, raises=ArchivedPagesMissing, reason=(
-    "A page archived before the first sync is found only by a content search whose cqlcontext names the archived "
-    "status. The connector asks so from #9926 and the simulator answers it from pipeshub-ai/connectors-simulator#162; "
-    "until both are merged the page is not stored. Once they are, this passes and the mark comes off."))
 async def test_confluence_first_sync_holds_archived_pages(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page archived before the first sync is stored, streams its content, and is found by filter and text."""
     from app.connectors.sources.atlassian.confluence_cloud.connector import (
         ConfluenceConnector,
     )
+    from app.models import content_state
 
     Router(monkeypatch, _atlassian).install()
     basic = "Basic " + base64.b64encode(f"{JIRA_SA}:sim-token".encode()).decode()
@@ -781,24 +775,49 @@ async def test_confluence_first_sync_holds_archived_pages(org: Org, monkeypatch:
             path = (page.get("_links") or {}).get("next") or ""
         return out
 
-    archived: dict[str, set[str]] = {}
-    for space in [s for s in await listing("/wiki/api/v2/spaces?limit=250") if s.get("type") != "personal"]:
-        found = {str(p["id"]) for p in await listing(f"/wiki/api/v2/spaces/{space['id']}/pages?limit=250&status=archived")}
-        if found:
-            archived[space["key"]] = found
-            break
-    if not archived:
-        raise LookupError("the simulator's data holds no archived page in a shared space")
-    key, pages = next(iter(archived.items()))
+    # An archived space's pages are still current, so the archived pages asked about are in a current space.
+    space = next(s for s in await listing("/wiki/api/v2/spaces?limit=250")
+                 if s.get("type") != "personal" and s.get("status") == "current")
+    # (archive it, phrase): the phrase is in one archived page and one current page; one archived page lacks it.
+    seeded = [(True, True), (False, True), (True, False)]
+    made: list[str] = []
+    for n, (_, phrase) in enumerate(seeded):
+        body = f"<p>Filed away near the dock: {PHRASE}.</p>" if phrase else "<p>Nothing of note.</p>"
+        out = await sim.call("POST", "/wiki/api/v2/pages", {
+            "spaceId": space["id"], "status": "current", "title": f"Joint archived {n} {uuid.uuid4().hex[:6]}",
+            "body": {"representation": "storage", "value": body}})
+        made.append(str(out["id"]))
+    to_archive = [i for i, (archive, _) in zip(made, seeded, strict=True) if archive]
+    await sim.call("POST", "/wiki/rest/api/content/archive", {"pages": [{"id": i} for i in to_archive]})
+    marked_ext = {i for i, (_, phrase) in zip(made, seeded, strict=True) if phrase}
+    archived = {str(p["id"]) for p in await listing(f"/wiki/api/v2/spaces/{space['id']}/pages?limit=250&status=archived")}
+    pages = {str(p["id"]) for p in await listing(f"/wiki/api/v2/spaces/{space['id']}/pages?limit=250")}
+    assert set(to_archive) <= archived <= pages, (sorted(to_archive), sorted(archived)[:10])
+
     connector = await org.add_connector(
         ConfluenceConnector, Connectors.CONFLUENCE.value, "Atlassian",
         auth={"authType": "API_TOKEN", "baseUrl": ATLASSIAN_SITE, "email": JIRA_SA, "apiToken": "sim-token"},
-        sync={"space_keys": {"operator": "in", "type": "list", "value": [key]}})
+        sync={"space_keys": {"operator": "in", "type": "list", "value": [space["key"]]}})
     await org.full_sync(connector)
     ids = _by_external([d for d in await org.records(connector.connector_id)
                         if d.get("recordType") == "CONFLUENCE_PAGE"])
-    if not pages <= set(ids):
-        raise ArchivedPagesMissing(sorted(pages - set(ids)))
+    assert archived <= set(ids), ("archived pages not stored", sorted(archived - set(ids))[:10])
+    assert set(ids) == pages, sorted(set(ids) ^ pages)[:10]
+
+    # Every page streams, the archived ones too: a read by id that named only the current status would not find them.
+    streamed = await org.index(connector, kinds={"CONFLUENCE_PAGE"})
+    assert archived <= set(streamed.values()), ("archived pages not streamed", sorted(archived - set(streamed.values())))
+    text = {org.text.owner[v]: t for v, t in org.text.text.items()}
+    archived_marked = ids[to_archive[0]]
+    assert PHRASE in text[archived_marked], text[archived_marked][:300]
+
+    # No content state is stored yet (CONTENT_STATE_WRITE off), so a query that names none counts archived pages;
+    # once it is stored, the query names both states to count them.
+    where: list[dict[str, Any]] = [{"field": "record_type", "in": ["CONFLUENCE_PAGE"]}]
+    if content_state.CONTENT_STATE_WRITE:
+        where.append({"field": "content_state", "in": ["current", "archived"]})
+    await _ask_and_check(org, JIRA_SA, [connector.connector_id], where, want={ids[e] for e in pages},
+                         marked={ids[e] for e in marked_ext}, label="archived pages")
 
 
 # ---- Google Drive ----------------------------------------------------------------------------------------------
