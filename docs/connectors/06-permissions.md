@@ -179,7 +179,7 @@ In a full sync, the first write of an existing record replaces its grants. At th
 
 ## Asking people to connect (per-user connectors)
 
-`send_connect_request` (`core/base/user_access_invites.py`) sends the in-app notification and the email. Set `ConnectRequest.sign_in=False` when the person pastes a token instead of signing in; the default is true.
+`send_connect_request` (`core/base/user_access_invites.py`) sends the in-app notification and the email. Both ask for a personal access token: it reads every page its owner can open, while a sign-in reads only the pages picked in it. Signing in stays available in the app and on the connect page when the connector has an OAuth app.
 
 For a source where the person picks a workspace (Notion), the request names it. The connector's sign-in, its sync and each matching person's sign-in store the name with `save_workspace_name`, under `/services/connectors/{id}/workspace`, apart from the credentials. A later answer without a name keeps the stored one, unless it is for another workspace. `forget_workspace_name` drops it when the connector's sign-in settings are replaced, and `delete_all_connections` when the connector is deleted. It is only a hint: an unknown name sends people to their admin.
 
