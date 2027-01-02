@@ -318,6 +318,8 @@ async def test_an_address_two_users_share_loses_only_the_replaced_accounts_grant
         return await remove_by_address(c, email, **kw)
 
     processor.remove_user_access_to_connector = AsyncMock(side_effect=spy)
+    expected = {name: pages_read - {"old dave"} if name in ("dave", "twin") else pages_read
+                for name, pages_read in as_main.items()}
     _confluence(world, dave=NEW_DAVE, twin=True, emails_shown=True)
     for _ in range(3):
         await _sync_users_and_groups(world)
@@ -325,8 +327,8 @@ async def test_an_address_two_users_share_loses_only_the_replaced_accounts_grant
         remove.assert_not_awaited()
         after = await _readers(world, pages)
         # Linking the new account moves "new dave" (its pseudo-group) to the user the lookup returns for the address.
-        assert {name: after[name] ^ (as_main[name] - {"old dave"}) for name in after
-                if after[name] != as_main[name] - {"old dave"}} in ({"dave": {"new dave"}}, {"twin": {"new dave"}})
+        assert {name: after[name] ^ want for name, want in expected.items()
+                if after[name] != want} in ({"dave": {"new dave"}}, {"twin": {"new dave"}})
     assert removed == [_email("dave", run)], "the replaced account's grants go once, on the first pass"
 
 
