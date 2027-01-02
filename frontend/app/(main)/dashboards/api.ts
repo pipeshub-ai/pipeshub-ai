@@ -6,6 +6,8 @@ import type {
   DraftDescription,
   DraftRequest,
   DraftResults,
+  OwnDashboard,
+  ReadersChange,
   ResultsAnswer,
   ResultsRequest,
   SavedDashboard,
@@ -37,6 +39,25 @@ export const DashboardsApi = {
 
   async results(id: string, request: ResultsRequest, signal?: AbortSignal): Promise<ResultsAnswer> {
     const { data } = await apiClient.post<ResultsAnswer>(`${BASE_URL}/${encodeURIComponent(id)}/results`, request, { signal, ...quiet });
+    return data;
+  },
+
+  /** One of the person's own, from the version they were shown. The same key makes one, however often it is sent. */
+  async copy(id: string, version: number, key: string): Promise<Pick<OwnDashboard, 'id' | 'version'>> {
+    const { data } = await apiClient.post<OwnDashboard>(`${BASE_URL}/${encodeURIComponent(id)}/copy`, { version }, {
+      headers: { 'Idempotency-Key': key }, ...quiet,
+    });
+    return data;
+  },
+
+  /** To be read by more people of the organisation; the version is the one whose words the person was shown. */
+  async share(id: string, change: ReadersChange): Promise<OwnDashboard> {
+    const { data } = await apiClient.post<OwnDashboard>(`${BASE_URL}/${encodeURIComponent(id)}/share`, change, quiet);
+    return data;
+  },
+
+  async unshare(id: string, change: ReadersChange): Promise<OwnDashboard> {
+    const { data } = await apiClient.post<OwnDashboard>(`${BASE_URL}/${encodeURIComponent(id)}/unshare`, change, quiet);
     return data;
   },
 

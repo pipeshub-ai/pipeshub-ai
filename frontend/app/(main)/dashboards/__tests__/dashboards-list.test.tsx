@@ -13,7 +13,7 @@ const api = vi.hoisted(() => ({ capabilities: vi.fn(), list: vi.fn(), open: vi.f
 vi.mock('../api', () => ({ DashboardsApi: api }));
 
 const listed = (...titles: string[]): DashboardList => ({
-  items: titles.map((title) => ({ id: `id-${title}`, title, savedAt: new Date().toISOString() })),
+  items: titles.map((title) => ({ id: `id-${title}`, title, savedAt: new Date().toISOString(), relation: 'owner' as const })),
   pagination: { page: 1, limit: 25, totalCount: titles.length, totalPages: 1 },
 });
 

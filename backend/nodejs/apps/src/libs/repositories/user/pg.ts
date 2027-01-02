@@ -1555,6 +1555,22 @@ export class PgUserRepository implements UserRepository, Importable {
     });
   }
 
+  async holdLivePeople(
+    orgId: string,
+    ids: string[],
+    tx?: Tx,
+  ): Promise<string[]> {
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      // FOR SHARE, as `holdLiveAdmin`.
+      const { rows } = await k.query<{ id: string }>(
+        "/* pipeshub:identity.user_hold_live_people */ SELECT u.id FROM identity.users u WHERE u.org_id = $1 AND u.id = ANY($2::text[]) AND u.kind <> 'service' AND NOT u.is_deleted AND NOT u.is_disabled ORDER BY u.id FOR SHARE",
+        [k.orgId, ids.flatMap((id) => oidOf(id) ?? [])],
+      );
+      return rows.map((r) => r.id);
+    });
+  }
+
   async holdRemoved(
     orgId: string,
     id: string,

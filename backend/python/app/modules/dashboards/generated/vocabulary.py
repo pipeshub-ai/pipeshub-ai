@@ -68,10 +68,10 @@ class RefusalCode(
 
 
 class PartName(
-    RootModel[Literal['schemaVersion', 'title', 'layout', 'timezone', 'weekStartsOn', 'refreshSeconds', 'queries', 'tiles', 'where', 'field', 'in', 'from', 'to', 'missing', 'person', 'role', 'is', 'ids', 'container', 'parent', 'all_of', 'any_of', 'not', 'id', 'type', 'width', 'query', 'measure', 'op', 'columns', 'sort', 'rows', 'group_by', 'person_role', 'month', 'text']]
+    RootModel[Literal['schemaVersion', 'title', 'layout', 'timezone', 'weekStartsOn', 'refreshSeconds', 'queries', 'tiles', 'where', 'field', 'in', 'from', 'to', 'missing', 'person', 'role', 'is', 'ids', 'removed', 'container', 'parent', 'all_of', 'any_of', 'not', 'id', 'type', 'width', 'query', 'measure', 'op', 'columns', 'sort', 'rows', 'group_by', 'person_role', 'month', 'text']]
 ):
     root: Annotated[
-        Literal['schemaVersion', 'title', 'layout', 'timezone', 'weekStartsOn', 'refreshSeconds', 'queries', 'tiles', 'where', 'field', 'in', 'from', 'to', 'missing', 'person', 'role', 'is', 'ids', 'container', 'parent', 'all_of', 'any_of', 'not', 'id', 'type', 'width', 'query', 'measure', 'op', 'columns', 'sort', 'rows', 'group_by', 'person_role', 'month', 'text'],
+        Literal['schemaVersion', 'title', 'layout', 'timezone', 'weekStartsOn', 'refreshSeconds', 'queries', 'tiles', 'where', 'field', 'in', 'from', 'to', 'missing', 'person', 'role', 'is', 'ids', 'removed', 'container', 'parent', 'all_of', 'any_of', 'not', 'id', 'type', 'width', 'query', 'measure', 'op', 'columns', 'sort', 'rows', 'group_by', 'person_role', 'month', 'text'],
         Field(
             description="Every part of a definition by its name. A refusal's path is made of these, of positions and of the names of queries; any other name reads `?`."
         ),

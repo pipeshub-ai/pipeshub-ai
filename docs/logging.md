@@ -1244,14 +1244,16 @@ saved changes get no line here; the team service's own log has them.
 
 The same mechanism, for the dashboards people save (`/api/v1/dashboards`). `target` is the dashboard's id unless a row says otherwise,
 and `version` the version a change made. `origin` is `proposal` when an answer had suggested this very dashboard to the same
-person, else `page`. Never a title, a definition, a filter value or a number of theirs.
+person, `copy` for a copy of a dashboard they could open, else `page`. Never a title, a definition, a filter value or a number of theirs.
 
 | Event | Outcome | `reason` | Notes |
 | --- | --- | --- | --- |
-| `dashboard.create` | `success` | | `version`, `origin`; none for a request sent again with its `Idempotency-Key`, which makes nothing |
-| `dashboard.save` | `success`, `failure` | failure: `not_found` | `version` and `origin` on success; a save that lost against another one (409) writes none |
+| `dashboard.create` | `success`, `failure` | failure, of a copy that was written and not given: `access_ended`, `not_confirmed` | `version` and `origin` on success; none for a request sent again with its `Idempotency-Key`, which makes nothing. After `access_ended` nobody can open the copy; after `not_confirmed` its owner may, when only the store's answer was lost |
+| `dashboard.save` | `success`, `failure` | failure: `not_found` | `version` and `origin` on success, also when the owner took out what they cannot open; a save that lost against another one (409) writes none |
 | `dashboard.delete` | `success`, `failure` | failure: `not_found` | |
 | `dashboard.open` | `failure` | `not_found` | opening it, or asking for its results |
+| `dashboard.share`, `dashboard.unshare` | `success`, `failure` | failure: `not_found` | `count`: the people named in the request, so not how many were added or taken off; `version` of the words that were shared |
+| `dashboard.admin_unshare` | `success`, `failure` | failure: `not_found` | an administrator took every reader off; the actor is the administrator, `count` how many read it |
 | `dashboard.hand_over`, `dashboard.give_back` | `success` | | a delete gave a person's dashboards to an admin, a restore gave them back; `target` is the person, `count` how many; none is written for none |
 
 `not_found` is one reason for a dashboard of another person, of another organisation and for none, as the answer is; an id that is no

@@ -9,6 +9,7 @@ import { SECURITY_EVENTS } from './security-events';
 import { PROJECT_EVENTS } from './project-events';
 import { ACCOUNT_EVENTS } from './account-events';
 import { ACCESS_EVENTS } from './access-events';
+import { DASHBOARD_EVENTS } from './dashboard-events';
 import { ORG_EVENTS } from './org-events';
 
 /** The built-in notification kinds. Add an entry here to add a trigger. */
@@ -23,6 +24,7 @@ export const SHARED_NOTIFICATION_EVENTS: readonly NotificationEventDefinition<an
     ...ACCOUNT_EVENTS,
     ...ACCESS_EVENTS,
     ...ORG_EVENTS,
+    ...DASHBOARD_EVENTS,
   ];
 
 /** The shared kinds plus the ones a host added with `useNotificationExtensions`. */

@@ -91,6 +91,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'findOpen',
   'findOpenable',
   'findOpenableSummaries',
+  'listShared',
   'findOpeningMessage',
   'findOwned',
   'findOwnedByInitiator',

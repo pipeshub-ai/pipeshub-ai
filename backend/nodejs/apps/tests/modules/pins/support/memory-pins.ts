@@ -17,12 +17,15 @@ export class MemoryPins implements ItemPinRepository {
   }
 
   async pin(owner: PinOwner, item: PinnedItem, seen: PinsSeen): Promise<ItemPinDto | 'too-many' | 'unsure'> {
-    let row = this.rows.find((r) => this.of(owner)(r) && this.is(item)(r));
+    const there = (): Stored | undefined => this.rows.find((r) => this.of(owner)(r) && this.is(item)(r));
+    let row = there();
     while (!row) {
       const room = roomFor(this.rows.filter(this.of(owner)).reverse(), seen);
       if (typeof room === 'string') return room;
-      if ('giveUp' in room) await this.unpin(owner, [room.giveUp]);
-      else this.rows.push((row = { ...owner, kind: item.kind, id: item.id, pinnedAt: new Date((this.now += 1000)), place: room.place }));
+      if ('giveUp' in room) {
+        await this.unpin(owner, [room.giveUp]);
+        row = there(); // another request may have pinned it meanwhile
+      } else this.rows.push((row = { ...owner, kind: item.kind, id: item.id, pinnedAt: new Date((this.now += 1000)), place: room.place }));
     }
     return { kind: row.kind, id: row.id, pinnedAt: row.pinnedAt };
   }

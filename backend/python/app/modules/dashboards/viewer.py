@@ -23,7 +23,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
 )
 from app.core.org_context import bound_org_id
 from app.modules.dashboards import availability
-from app.modules.dashboards.contract import query_conditions
+from app.modules.dashboards.contract import lost_a_key, query_conditions
 from app.modules.dashboards.generated.enums import TIME_ZONES
 from app.modules.dashboards.words import UnknownTimeZone
 from app.modules.demo_data.access import excluded_demo_connector_ids
@@ -157,6 +157,8 @@ class Viewer:
         """Why this answer cannot count ``tile``, for anyone in the same position; None when it can."""
         if self.unsupported is not None or self.policy is None:
             return self.unsupported
+        if lost_a_key(query):
+            return "needs_repair"
         people = "person_role" in tile.get("group_by", {}) or any("person" in c for c in query_conditions(query))
         return "people_not_allowed" if people and not self.policy.people_and_companies else None
 
