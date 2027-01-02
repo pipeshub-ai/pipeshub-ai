@@ -1067,13 +1067,15 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.findById(kept._id)).to.include({ isDeleted: false });
     });
 
-    it('softDeleteInactiveBefore deletes the org\'s chats unused since the cutoff, oldest first, but pinned and temporary ones', async () => {
+    it('softDeleteInactiveBefore deletes the org\'s chats unused since the cutoff, oldest first, but pinned, archived and temporary ones', async () => {
       const org = fx.newId(), other = fx.newId(), u1 = fx.newId();
       const old1 = await open(org, u1);
       const old2 = await open(org, u1);
       const pinned = await open(org, u1);
       await repo.setPinned(pinned._id, { orgId: org, userId: u1 }, true);
       const temporary = await open(org, u1, { isTemporary: true, expiresAt: new Date(Date.now() + 60_000) });
+      const archived = await open(org, u1);
+      await repo.setArchived(CHAT, archived._id, org, { by: u1 });
       const elsewhere = await open(other, u1);
       const cutoff = Date.now() + 60_000;
       // A dry run counts and changes nothing.
@@ -1084,7 +1086,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.softDeleteInactiveBefore(org, cutoff, 10)).to.equal(1);
       expect(await repo.softDeleteInactiveBefore(org, cutoff, 10)).to.equal(0);
       for (const gone of [old1, old2]) expect(await repo.findById(gone._id)).to.include({ isDeleted: true });
-      for (const kept of [pinned, temporary, elsewhere]) expect((await repo.findById(kept._id))!.isDeleted).to.not.equal(true);
+      for (const kept of [pinned, temporary, archived, elsewhere]) expect((await repo.findById(kept._id))!.isDeleted).to.not.equal(true);
       // A chat used after the cutoff stays.
       const recent = await open(org, u1);
       expect(await repo.softDeleteInactiveBefore(org, Date.now() - 60_000, 10)).to.equal(0);

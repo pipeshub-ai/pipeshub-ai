@@ -4536,7 +4536,7 @@
         "daysInvalid": "Introduce un número entero de {{min}} a {{max}}.",
         "dryRunLabel": "Primero solo comprobar, sin eliminar nada",
         "dryRunHint": "La tarea solo cuenta los chats que eliminaría (hasta 500 por ejecución) y registra el número en el servidor. Un ajuste del servidor puede anular este interruptor.",
-        "keeps": "Los chats fijados y temporales nunca se eliminan. Los chats compartidos y de proyecto cuentan si su propietario no los ha usado.",
+        "keeps": "Los chats fijados, archivados y temporales nunca se eliminan. Los chats compartidos y de proyecto cuentan si su propietario no los ha usado.",
         "afterwards": "Un chat eliminado desaparece al instante. Sus archivos y datos se borran tras el periodo de gracia, pero solo mientras la limpieza de conversaciones se ejecute de verdad, no en vista previa.",
         "save": "Guardar",
         "saved": "Guardado.",

@@ -2409,6 +2409,7 @@ export class MongoConversationRepository implements ConversationRepository {
       lastActivityAt: { $lt: cutoff },
       isPinned: { $ne: true },
       isTemporary: { $ne: true },
+      isArchived: { $ne: true },
     };
     const ids = (
       await ChatSession.find(inactive, { _id: 1 })

@@ -4591,7 +4591,7 @@
         "daysInvalid": "Inserisci un numero intero da {{min}} a {{max}}.",
         "dryRunLabel": "Prima solo controlla, non eliminare nulla",
         "dryRunHint": "L'attività conta soltanto le chat che eliminerebbe (al massimo 500 per esecuzione) e registra il numero sul server. Un'impostazione del server può sovrascrivere questo interruttore.",
-        "keeps": "Le chat fissate e temporanee non vengono mai eliminate. Le chat condivise e di progetto sono incluse se il proprietario non le ha usate.",
+        "keeps": "Le chat fissate, archiviate e temporanee non vengono mai eliminate. Le chat condivise e di progetto sono incluse se il proprietario non le ha usate.",
         "afterwards": "Una chat eliminata scompare subito. I suoi file e dati vengono cancellati dopo il periodo di tolleranza, ma solo mentre la pulizia delle conversazioni è in esecuzione davvero, non in anteprima.",
         "save": "Salva",
         "saved": "Salvato.",

@@ -4729,7 +4729,7 @@
         "daysInvalid": "Zadejte celé číslo od {{min}} do {{max}}.",
         "dryRunLabel": "Nejprve jen zkontrolovat, nic nemazat",
         "dryRunHint": "Úloha jen spočítá chaty, které by smazala (nejvýše 500 za běh), a počet zapíše do protokolu serveru. Nastavení serveru může tento přepínač přepsat.",
-        "keeps": "Připnuté a dočasné chaty se nikdy nemažou. Sdílené a projektové chaty se počítají, pokud je jejich vlastník nepoužil.",
+        "keeps": "Připnuté, archivované a dočasné chaty se nikdy nemažou. Sdílené a projektové chaty se počítají, pokud je jejich vlastník nepoužil.",
         "afterwards": "Smazaný chat zmizí hned. Jeho soubory a data se vymažou po ochranné lhůtě, ale jen když úklid konverzací běží naostro, ne v náhledu.",
         "save": "Uložit",
         "saved": "Uloženo.",

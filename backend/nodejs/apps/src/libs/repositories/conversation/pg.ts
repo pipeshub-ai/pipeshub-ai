@@ -2814,7 +2814,7 @@ export class PgConversationRepository
           const { rows } = await k.query<{ n: string }>(
             `/* pipeshub:conversation.inactive_sessions */ SELECT count(*)::text AS n FROM (SELECT id
               FROM conversation.chat_sessions WHERE org_id = $1 AND NOT is_deleted AND NOT is_pinned
-              AND NOT is_temporary AND last_activity_at < $2 ORDER BY last_activity_at LIMIT $3) picked`,
+              AND NOT is_temporary AND NOT is_archived AND last_activity_at < $2 ORDER BY last_activity_at LIMIT $3) picked`,
             [k.orgId, new Date(cutoff), limit],
           );
           return Number(rows[0]?.n ?? 0);
@@ -2824,7 +2824,7 @@ export class PgConversationRepository
           `/* pipeshub:conversation.soft_delete_inactive */ UPDATE conversation.chat_sessions s SET is_deleted = true,
             last_activity_at = $4, updated_at = $4, deleted_at = $5
             FROM (SELECT id FROM conversation.chat_sessions WHERE org_id = $1 AND NOT is_deleted AND NOT is_pinned
-              AND NOT is_temporary AND last_activity_at < $2 ORDER BY last_activity_at LIMIT $3 FOR UPDATE SKIP LOCKED) picked
+              AND NOT is_temporary AND NOT is_archived AND last_activity_at < $2 ORDER BY last_activity_at LIMIT $3 FOR UPDATE SKIP LOCKED) picked
             WHERE s.org_id = $1 AND s.id = picked.id RETURNING s.id`,
           [k.orgId, new Date(cutoff), limit, now, now.getTime()],
         );

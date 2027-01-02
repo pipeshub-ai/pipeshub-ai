@@ -4595,7 +4595,7 @@
         "daysInvalid": "Enter a whole number from {{min}} to {{max}} days.",
         "dryRunLabel": "Preview first, delete nothing",
         "dryRunHint": "The task only counts the chats it would delete (up to 500 per run) and logs the count on the server. A server setting can override this switch.",
-        "keeps": "Pinned and temporary chats are never deleted. Shared and project chats are included when their owner has not used them.",
+        "keeps": "Pinned, archived and temporary chats are never deleted. Shared and project chats are included when their owner has not used them.",
         "afterwards": "A deleted chat disappears at once. Its files and data are erased after the grace period, but only while the conversation cleanup is running for real, not in preview.",
         "save": "Save",
         "saved": "Saved.",
