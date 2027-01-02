@@ -529,7 +529,7 @@ class TestDropboxPassExtensionFilter:
 # ===========================================================================
 class TestProcessDropboxEntry:
     @pytest.mark.asyncio
-    async def test_dropboxs_block_hash_is_not_stored_as_the_files_sha256(self):
+    async def test_dropboxs_block_hash_is_not_stored_as_the_files_sha256(self) -> None:
         # content_hash is SHA-256 over the SHA-256 of each 4 MB block, not the SHA-256 of the file's bytes.
         c, _, _ = _make_connector()
         _mock_temp_link(c)
