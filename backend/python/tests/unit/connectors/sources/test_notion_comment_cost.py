@@ -1,0 +1,413 @@
+"""What Notion's comments cost a sync and a stream, counted on a fake Notion the real connector talks to.
+
+Notion has no way to find which blocks carry comments (no block field, and list-comments takes one block or page id),
+so reading a page's inline comments costs one request per block. These pin where that cost is paid, and that a
+comment left unread never reads as "no comments".
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+import httpx
+import pytest
+
+from app.models.entities import RecordType
+from tests.unit.connectors.sources.test_notion_row_properties import _connector
+
+if TYPE_CHECKING:
+    from app.connectors.sources.notion.connector import NotionConnector
+
+_EDITED = "2026-01-02T03:04:00.000Z"
+_PAGE = "page-1"
+
+
+def _text(value: str) -> list[dict]:
+    return [{"type": "text", "plain_text": value, "text": {"content": value, "link": None}, "href": None,
+             "annotations": {"bold": False, "italic": False, "strikethrough": False, "underline": False,
+                             "code": False, "color": "default"}}]
+
+
+def _block(block_id: str, text: str) -> dict:
+    return {"object": "block", "id": block_id, "type": "paragraph", "has_children": False,
+            "created_time": _EDITED, "last_edited_time": _EDITED, "in_trash": False,
+            "parent": {"type": "page_id", "page_id": _PAGE}, "paragraph": {"rich_text": _text(text), "color": "default"}}
+
+
+def _comment(comment_id: str, parent: str, text: str) -> dict:
+    kind = "page_id" if parent == _PAGE else "block_id"
+    return {"object": "comment", "id": comment_id, "discussion_id": f"d-{comment_id}", "parent": {"type": kind, kind: parent},
+            "created_time": _EDITED, "last_edited_time": _EDITED, "created_by": {"object": "user", "id": "u1"},
+            "rich_text": _text(text), "attachments": []}
+
+
+class _Notion:
+    """One page of ``blocks`` paragraphs; ``comments`` maps a page or block id to the comments on it."""
+
+    def __init__(self, blocks: int = 10, comments: dict[str, list[str]] | None = None) -> None:
+        self.blocks = [_block(f"b{i}", f"paragraph {i}") for i in range(blocks)]
+        self.comments = {parent: [_comment(f"c-{parent}-{n}", parent, t) for n, t in enumerate(texts)]
+                         for parent, texts in (comments or {}).items()}
+        self.requests: Counter = Counter()
+        self.page = _page()
+        # page or block id -> the status Notion answers its comments with instead
+        self.comment_status: dict[str, int] = {}
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        parts = request.url.path.removeprefix("/v1/").split("/")
+        listing = {"object": "list", "has_more": False, "next_cursor": None}
+        if parts[0] == "blocks" and parts[-1] == "children":
+            self.requests["children"] += 1
+            return httpx.Response(200, json={**listing, "results": self.blocks if parts[1] == _PAGE else []})
+        if parts[0] == "comments":
+            self.requests["comments"] += 1
+            if (status := self.comment_status.get(request.url.params["block_id"])) is not None:
+                code = {403: "restricted_resource", 404: "object_not_found"}.get(status, "internal_server_error")
+                return httpx.Response(status, json={"object": "error", "status": status, "code": code})
+            return httpx.Response(200, json={**listing, "results": self.comments.get(request.url.params["block_id"], [])})
+        if parts[0] == "pages" and len(parts) == 2:
+            self.requests["page"] += 1
+            return httpx.Response(200, json=self.page)
+        self.requests[parts[0]] += 1
+        return httpx.Response(200, json={**listing, "results": []})
+
+
+def _page() -> dict:
+    return {"object": "page", "id": _PAGE, "last_edited_time": _EDITED, "created_time": _EDITED,
+            "url": f"https://notion.so/{_PAGE}", "parent": {"type": "workspace", "workspace": True}, "properties": {}}
+
+
+def _stored(revision: str | None) -> SimpleNamespace:
+    return SimpleNamespace(
+        id="r-1", external_record_id=_PAGE, record_type=RecordType.WEBPAGE, record_name="Plan",
+        external_revision_id=revision, weburl=f"https://notion.so/{_PAGE}", is_placeholder=False,
+        parent_external_record_id=None, parent_record_type=None, indexing_status=None, record_group_id=None,
+    )
+
+
+def _workspace(notion: _Notion) -> NotionConnector:
+    connector = _connector(notion, per_user=False)  # type: ignore[arg-type]
+
+    async def nothing(*_a: object, **_k: object) -> None:
+        return None
+
+    connector._resolve_child_reference_blocks = nothing
+    return connector
+
+
+async def _sync(connector: NotionConnector) -> str:
+    rows = await connector._records_for_search_object(_page(), "page")
+    return rows[0][0].external_revision_id
+
+
+async def _sync_edited(connector: NotionConnector) -> str:
+    """The sync of a page read in full before and edited since."""
+    connector.data_entities_processor.get_record_by_external_id.return_value = SimpleNamespace(
+        **{**vars(_stored("2025-12-01T00:00:00.000Z")), "parent_external_record_id": None})
+    return await _sync(connector)
+
+
+async def _stream(connector: NotionConnector, revision: str | None) -> str:
+    """The streamed page as text: its blocks and block groups, comments included."""
+    response = await connector._stream_record_once(_stored(revision))
+    body = b"".join([chunk async for chunk in response.body_iterator])
+    return json.dumps(json.loads(body))
+
+
+# ---- the stream ------------------------------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_page_read_with_no_comments_streams_without_one_comments_call() -> None:
+    notion = _Notion(blocks=10)
+    connector = _workspace(notion)
+    revision = await _sync(connector)
+    assert notion.requests["comments"] == 11  # the sync's full read: the page and each of its 10 blocks
+    connector._sync_comments.clear()  # indexed after the next sync began, or after a restart
+    notion.requests.clear()
+    await _stream(connector, revision)
+    assert notion.requests["comments"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_commented_page_the_cache_lost_streams_its_comments_again() -> None:
+    notion = _Notion(blocks=10, comments={"b3": ["fix the date"]})
+    connector = _workspace(notion)
+    revision = await _sync(connector)
+    connector._sync_comments.clear()  # indexed after a restart
+    notion.requests.clear()
+    assert "fix the date" in await _stream(connector, revision)
+    assert notion.requests["comments"] == 11
+
+
+@pytest.mark.asyncio
+async def test_a_commented_page_streams_from_the_syncs_cache() -> None:
+    notion = _Notion(blocks=10, comments={"b3": ["fix the date"]})
+    connector = _workspace(notion)
+    revision = await _sync(connector)
+    assert set(connector._sync_comments) == {_PAGE}
+    notion.requests.clear()
+    assert "fix the date" in await _stream(connector, revision)
+    assert notion.requests["comments"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_page_with_no_comments_takes_no_cache_slot() -> None:
+    connector = _workspace(_Notion(blocks=10))
+    await _sync(connector)
+    assert connector._sync_comments == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revision", [f"{_EDITED}|unread", None])
+async def test_a_page_not_read_in_full_streams_its_comments_live(revision: str | None) -> None:
+    notion = _Notion(blocks=4, comments={"b1": ["see the appendix"]})
+    connector = _workspace(notion)
+    assert "see the appendix" in await _stream(connector, revision)
+    assert notion.requests["comments"] == 5
+
+
+class _Records:
+    """Stored revisions, as ``batch_update_nodes`` writes them."""
+
+    def __init__(self, fails: bool = False) -> None:
+        self.revisions: dict[str, str] = {}
+        self.fails = fails
+
+    async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool:
+        if self.fails:
+            raise RuntimeError("store down")
+        assert collection == "records"
+        self.revisions.update({n["_key"]: n["externalRevisionId"] for n in nodes})
+        return True
+
+
+class _Store:
+    """Stored revisions, as ``compare_and_set_record_revisions`` writes them inside a transaction."""
+
+    def __init__(self, revisions: dict[str, str | None], fails: bool = False) -> None:
+        self.revisions = revisions
+        self.fails = fails
+
+    async def compare_and_set_record_revisions(self, rows: list) -> list[str]:
+        if self.fails:
+            raise RuntimeError("store down")
+        written = [key for key, expected, _ in rows if key in self.revisions and self.revisions[key] == expected]
+        self.revisions.update({key: new for key, _, new in rows if key in written})
+        return written
+
+
+
+def _reindexing(connector: NotionConnector, stored: SimpleNamespace, store: _Store) -> list:
+    """The reindex's stand-ins; returns what it queues."""
+    queued: list = []
+    connector._load_access_mode = _returning(False)
+    connector._ensure_workspace_from_bot = _returning(None)
+    connector._bot_ids_complete = True
+    connector._write_unchanged_row_values = _returning(None)
+    connector.data_entities_processor.get_record_by_external_id.return_value = stored
+    connector.data_store_provider = store
+    connector.data_entities_processor.reindex_existing_records = lambda records: _append(queued, records)
+    return queued
+
+
+async def _retrieve_fails(*_a: object, **_k: object) -> None:
+    raise RuntimeError("Notion is down")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["unchanged", "retrieve_failed", "per_user"])
+async def test_a_reindex_makes_every_later_stream_read_the_comments(path: str) -> None:
+    """A comment added since the sync reaches the index whichever way the reindex queued the page: every stream of it
+    (the reindex's, a retry, one after a restart) reads the comments, until a sync reads them all again."""
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    revision = await _sync_edited(connector)
+    assert revision == f"{_EDITED}|comments:none"
+    notion.comments = {"b2": [_comment("c-new", "b2", "added since the sync")]}
+    stored = SimpleNamespace(**{**vars(_stored(revision)), "parent_external_record_id": None})
+    store = _Store({"r-1": revision})
+    queued = _reindexing(connector, stored, store)
+    if path == "retrieve_failed":
+        connector._check_and_fetch_updated_record = _retrieve_fails
+    if path == "per_user":
+        connector._load_access_mode = _returning(True)
+    await connector.reindex_records([stored])
+    assert queued == [[stored]]
+    assert store.revisions == {"r-1": _EDITED}
+    for _ in range(2):
+        connector._sync_comments.clear()
+        notion.requests.clear()
+        assert "added since the sync" in await _stream(connector, store.revisions["r-1"])
+        assert notion.requests["comments"] == 5
+
+
+@pytest.mark.asyncio
+async def test_a_reindex_keeps_a_revision_a_sync_stored_meanwhile() -> None:
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    revision = await _sync_edited(connector)
+    stored = SimpleNamespace(**{**vars(_stored(revision)), "parent_external_record_id": None})
+    store = _Store({"r-1": "2026-03-01T00:00:00.000Z|comments:none"})  # a sync's newer, complete read
+    _reindexing(connector, stored, store)
+    await connector.reindex_records([stored])
+    assert store.revisions == {"r-1": "2026-03-01T00:00:00.000Z|comments:none"}
+
+
+@pytest.mark.asyncio
+async def test_a_reindex_that_cannot_mark_the_comments_says_so_after_queuing() -> None:
+    from app.connectors.sources.notion.connector import ReindexIncomplete
+
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    revision = await _sync_edited(connector)
+    stored = SimpleNamespace(**{**vars(_stored(revision)), "parent_external_record_id": None})
+    queued = _reindexing(connector, stored, _Store({"r-1": revision}, fails=True))
+    with pytest.raises(ReindexIncomplete):
+        await connector.reindex_records([stored])
+    assert queued == [[stored]]  # the rest of the reindex still happens
+
+
+@pytest.mark.asyncio
+async def test_a_refused_read_stays_unknown_while_another_read_of_the_page_runs() -> None:
+    """A reindex or another person's pass reading the same page clears the connector's refusal set at its start: the
+    sync's own read must still store its comments as unknown."""
+    notion = _Notion(blocks=4, comments={"b1": ["behind the refusal"]})
+    connector = _workspace(notion)
+    notion.comment_status["b1"] = 403
+    read = connector._fetch_comments_for_blocks
+
+    async def read_then_another_starts(*args: object, **kwargs: object) -> object:
+        out = await read(*args, **kwargs)
+        connector._comments_refused.clear()
+        return out
+
+    connector._fetch_comments_for_blocks = read_then_another_starts
+    assert await _sync_edited(connector) == _EDITED
+
+
+@pytest.mark.asyncio
+async def test_a_re_check_with_a_refused_read_does_not_count_the_page_read() -> None:
+    """Else the rotation moves past it, and its comments stay unknown until the whole rotation comes round."""
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    notion.comment_status["b1"] = 403
+    stored = SimpleNamespace(**{**vars(_stored(f"{_EDITED}|comments:none")), "parent_external_record_id": None})
+    connector.data_entities_processor.get_record_by_external_id.return_value = stored
+    await connector._records_for_search_object(_page(), "page", recheck_comments=True)
+    assert _PAGE in connector._comments_refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recheck", [False, True])
+async def test_a_refused_comments_read_removes_no_stored_file(recheck: bool) -> None:
+    """The attachments of comments a refused read did not see are not gone."""
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    notion.comment_status["b1"] = 403
+    pruned: list = []
+    connector._prune_removed_files = lambda page, current: _append(pruned, page)
+    # The re-check reads a page as stored; a sync reads one edited since.
+    stored = SimpleNamespace(**{**vars(_stored(_EDITED if recheck else "2025-12-01T00:00:00.000Z")),
+                                "parent_external_record_id": None})
+    connector.data_entities_processor.get_record_by_external_id.return_value = stored
+    await connector._records_for_search_object(_page(), "page", recheck_comments=recheck)
+    assert notion.requests["comments"] == 5
+    assert pruned == []
+    notion.comment_status.clear()
+    await connector._records_for_search_object(_page(), "page", recheck_comments=recheck)
+    assert pruned == [_PAGE]
+
+
+def _failing_comments(notion: _Notion, _connector: NotionConnector, status: int, block: str = "b1") -> None:
+    notion.comment_status[block] = status
+
+
+async def _append(into: list, value: object) -> None:
+    into.append(value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [403, 404])
+async def test_a_refused_comments_read_stores_the_comments_as_unknown(status: int) -> None:
+    """A read Notion refused is not a read that found none: a later stream, whose reader may read them, asks."""
+    notion = _Notion(blocks=4, comments={"b1": ["behind the refusal"]})
+    connector = _workspace(notion)
+    _failing_comments(notion, connector, status)
+    revision = await _sync_edited(connector)
+    assert revision == _EDITED  # no comment part: unknown
+    assert connector._sync_comments == {}
+    notion.comment_status.clear()
+    notion.requests.clear()
+    assert "behind the refusal" in await _stream(connector, revision)
+    assert notion.requests["comments"] == 5
+
+
+@pytest.mark.asyncio
+async def test_a_promoted_placeholder_streams_its_comments_live() -> None:
+    """A placeholder promoted by the sweep is saved with its edit time and no comment read."""
+    notion = _Notion(blocks=4, comments={"b1": ["kept on the page"]})
+    connector = _workspace(notion)
+    assert "kept on the page" in await _stream(connector, _EDITED)
+    assert notion.requests["comments"] == 5
+
+
+@pytest.mark.asyncio
+async def test_the_re_check_writes_that_a_page_has_none_without_indexing_it_again() -> None:
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    records = _Records()
+    processor = connector.data_entities_processor
+    processor.batch_update_nodes = records.batch_update_nodes
+    stored = SimpleNamespace(**{**vars(_stored(_EDITED)), "parent_external_record_id": None})
+    processor.get_record_by_external_id.return_value = stored
+    assert await connector._records_for_search_object(_page(), "page", recheck_comments=True) is None
+    assert records.revisions == {"r-1": f"{_EDITED}|comments:none"}
+
+
+@pytest.mark.asyncio
+async def test_a_page_a_reindex_found_changed_is_saved_unread() -> None:
+    """A reindex saves the new edit time without a walk: as a full read, its next sync would skip the
+    walk and its stream the comments, and comments added with the edit would never be read."""
+    notion = _Notion(blocks=4, comments={"b1": ["new with the edit"]})
+    notion.page = {**_page(), "last_edited_time": "2026-02-01T00:00:00.000Z"}
+    connector = _workspace(notion)
+    fresh, _ = await connector._check_and_fetch_updated_record(_stored(_EDITED))
+    assert fresh.external_revision_id.endswith("|unread")
+    assert "new with the edit" in await _stream(connector, fresh.external_revision_id)
+
+
+def _returning(value: object) -> object:
+    async def answer(*_a: object, **_k: object) -> object:
+        return value
+    return answer
+
+
+@pytest.mark.asyncio
+async def test_a_reindex_marks_the_comments_unknown_through_the_real_data_store() -> None:
+    """The stand-in above supplies the write itself: this one goes through ``GraphDataStore`` to the provider."""
+    from unittest.mock import MagicMock
+
+    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+
+    class _Provider:
+        def __init__(self, revisions: dict[str, str | None]) -> None:
+            self.revisions = revisions
+
+        async def compare_and_set_nodes(self, collection: str, field: str, rows: list) -> list[str]:
+            assert (collection, field) == ("records", "externalRevisionId")
+            written = [key for key, _, expected in rows if self.revisions.get(key) == expected]
+            self.revisions.update({key: updates[field] for key, updates, _ in rows if key in written})
+            return written
+
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    revision = await _sync_edited(connector)
+    stored = SimpleNamespace(**{**vars(_stored(revision)), "parent_external_record_id": None})
+    provider = _Provider({"r-1": revision})
+    _reindexing(connector, stored, _Store({}))
+    connector.data_store_provider = GraphDataStore(MagicMock(), provider)  # type: ignore[arg-type]
+    await connector.reindex_records([stored])
+    assert provider.revisions == {"r-1": _EDITED}
