@@ -227,6 +227,32 @@ async def test_a_repository_listed_whole_in_an_earlier_run_counts_toward_coverag
 
 
 @pytest.mark.usefixtures("claims_on")
+async def test_a_repository_listed_whole_before_a_window_was_set_leaves_coverage_until_listed_whole_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A full-history sync marked it listed whole; a window set since means issues updated before it are never read
+    again, so a sweep from the watermark counts for nothing and drops the mark."""
+    from datetime import datetime, timezone
+
+    from app.connectors.sources.github import connector as gh
+
+    window = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(gh, "sync_window_start", lambda _filters: window)
+    monkeypatch.setattr(la, "sync_window_start", lambda _filters: window)
+    c = _connector()
+    repo, sync, store = _owing_sweep(c, {"last_sync_time": 1_700_000_000_000, la.LISTED_WHOLE: True})
+
+    assert await sync.fetch_issues_batched(repo) is True
+
+    labels = c.label_attributes
+    assert "901" not in labels.covered and "901" not in labels.listed_whole
+    assert not store.data[API].get(la.LISTED_WHOLE)
+    await labels.record_coverage()
+    stored = await cov.CoverageStore(c.config_service).load(ORG, CONNECTOR)
+    assert cov.INDEXED not in set(stored.values())
+
+
+@pytest.mark.usefixtures("claims_on")
 async def test_another_repository_s_failed_claim_write_does_not_keep_this_one_from_being_listed_whole() -> None:
     c = _connector()
     repo, sync, store = _owing_sweep(c, {"last_sync_time": None})
