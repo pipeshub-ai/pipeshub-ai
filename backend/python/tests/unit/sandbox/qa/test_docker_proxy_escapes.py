@@ -321,7 +321,8 @@ async def served(tmp_path, policy: DockerApiPolicy) -> AsyncIterator[tuple[_Fake
     plain = {"Id": "e" * 64, "Config": {"Labels": None}}
     daemon = _FakeDaemon({"own": owned, "f" * 64: owned, "other": other, "legacy": legacy, "plain": plain})
     sock = str(tmp_path / "d.sock")
-    upstream = await asyncio.start_unix_server(daemon.handle, sock)
+    # As many waiting connections as Docker's own socket takes: asyncio's 100 refuses some of the 150 clients below when the loop is late.
+    upstream = await asyncio.start_unix_server(daemon.handle, sock, backlog=512)
     proxy = DockerSocketProxy(policy, sock, caller_token=TOKEN, instance="stack-a")
     server = await asyncio.start_server(proxy.handle, "127.0.0.1", 0)
     yield daemon, server.sockets[0].getsockname()[1]
