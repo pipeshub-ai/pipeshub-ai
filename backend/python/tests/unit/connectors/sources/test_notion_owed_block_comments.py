@@ -133,3 +133,28 @@ async def test_a_page_whose_comments_were_refused_is_not_counted_read() -> None:
     connector._records_for_search_object = read
     await connector._read_owed_block_comments(live, stored)
     assert "a" not in connector._comments_saved
+
+
+@pytest.mark.asyncio
+async def test_a_page_whose_cleared_mark_could_not_be_written_is_not_counted_read() -> None:
+    """Through the real page read: its blocks carry none, but the revision write failed, so it still owes them."""
+    from tests.unit.connectors.sources.test_notion_comment_cost import (
+        _EDITED,
+        _PAGE,
+        _known,
+        _Notion,
+        _page,
+        _Records,
+        _workspace,
+    )
+
+    connector = _workspace(_Notion(blocks=3))
+    stored = _known(f"{_EDITED}|comments:none|bc:owed")
+    connector.data_entities_processor.get_record_by_external_id.return_value = stored
+    connector.data_entities_processor.batch_update_nodes = _Records(fails=True).batch_update_nodes
+    connector._owed_budget = 1000
+    await connector._read_owed_block_comments({_PAGE: _page()}, {_PAGE: stored})
+    assert _PAGE not in connector._comments_saved
+    assert connector.full_sync_coverage().read_failed is True
+    connector._report_incomplete_reasons()
+    assert connector.last_sync_summary["blockCommentsPending"] == 1
