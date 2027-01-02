@@ -1164,7 +1164,11 @@ async def test_salesforce_case_and_deal_fields_with_text(org: Org, monkeypatch: 
         "instance_url": f"https://{SALESFORCE_HOST}", "clientId": oauth["client_id"],
         "clientSecret": oauth["client_secret"]}})
     assert await connector.init() is not False
-    await org.full_sync(connector)
+    try:
+        await org.full_sync(connector)
+    finally:
+        # A query the simulator does not model answers 501: name it, so the gap is not read as a connector fault.
+        assert await sim.call("GET", "/_sim/salesforce/unmodeled") == []
     docs = await org.records(connector.connector_id)
     ids = _by_external([d for d in docs if d.get("recordType") in ("CASE", "DEAL")])
     assert {c["Id"] for c in served_cases} | {o["Id"] for o in served_deals} <= set(ids), sorted(ids)
