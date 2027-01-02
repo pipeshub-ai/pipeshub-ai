@@ -441,6 +441,11 @@ def _comment_state(revision: str | None) -> tuple[str | None, str | None]:
     return _part_state(_comment_part(revision))
 
 
+def _comments_incomplete(revision: str | None) -> bool:
+    """True for a revision a read Notion refused some comments of wrote (a 403, or a 404 that found comments)."""
+    return _comment_state(revision)[0] in ("refused", "partial")
+
+
 def _comments_part_for(state: str, digest: str | None) -> str | None:
     """The comment part a read writes: ``state`` as ``_part_state`` names it, ``digest`` of the comments it found."""
     if state == "read":
@@ -4947,9 +4952,13 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # What was indexed is the whole page, and only the revision's comment state moves: a page stored before a
         # read wrote that it found none, or one whose owed block comments turned out to be none. Not on one in our
         # trash: that write would skip the save's own rules for it.
-        # Whether a read was complete is not indexed text; the digest of the comments it found is, refused or not.
+        # Whether a read was complete is not indexed text; the digest of the comments it found is, refused or not. Not
+        # when this read completes an incomplete one: that page's stream read its comments live, so the index may hold
+        # one its sync never saw, deleted since, which the two digests cannot show.
         revision_only = (
             recheck_comments and same_edit and is_live_record(existing)
+            and not (_comments_incomplete(existing.external_revision_id)
+                     and not _comments_incomplete(record.external_revision_id))
             and existing.external_revision_id != record.external_revision_id
             and _as_indexed(existing.external_revision_id) == _as_indexed(record.external_revision_id)
         )
