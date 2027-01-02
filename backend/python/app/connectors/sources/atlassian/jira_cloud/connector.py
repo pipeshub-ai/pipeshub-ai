@@ -169,6 +169,7 @@ from app.connectors.sources.atlassian.jira.declaration import jira_declaration
 from app.connectors.sources.atlassian.jira.work_fields import (
     WORK_SYSTEM_FIELDS,
     WorkFieldIds,
+    jira_status,
     stored_work_ticket,
     with_stored_work_fields,
     work_field_ids,
@@ -6190,7 +6191,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Extract and map status to standardized value
         status_obj = fields.get("status", {})
         raw_status = status_obj.get("name") if status_obj else None
-        status = self.value_mapper.map_status(raw_status)
+        status = jira_status(status_obj, self.value_mapper.map_status(raw_status))
 
         # Extract and map priority to standardized value
         priority_obj = fields.get("priority", {})
