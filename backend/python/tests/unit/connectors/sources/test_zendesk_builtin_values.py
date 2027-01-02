@@ -246,6 +246,7 @@ class TestConnector:
 
     def test_the_page_sideloads_are_asked_only_while_values_are_written(
             self, zendesk_connector, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
         assert zendesk_connector._ticket_includes("users,groups,organizations") == "users,groups,organizations"
         monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.ZENDESK}))
         assert zendesk_connector._ticket_includes("users").split(",") == [
@@ -318,8 +319,10 @@ def _midnight(day: dt.date) -> int:
     return int(dt.datetime(day.year, day.month, day.day, tzinfo=dt.UTC).timestamp() * 1000)
 
 
-async def test_no_due_date_is_written_before_the_ticket_values_are(zendesk_connector) -> None:
+async def test_no_due_date_is_written_before_the_ticket_values_are(zendesk_connector,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     """Written earlier, the tickets the values' first full read had not yet reached would read "no due date"."""
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
     settings = _account_zone(zendesk_connector, "UTC")
     record = await _ticket_record(zendesk_connector, {"id": 601, "type": "task", "due_at": "2026-03-05T12:00:00Z"})
     assert record.due_date is None
@@ -566,6 +569,7 @@ async def test_the_group_cleanup_keeps_nothing_while_the_zone_reads(zendesk_conn
 def test_the_due_date_is_declared_only_while_it_is_written(zendesk_connector,
                                                            monkeypatch: pytest.MonkeyPatch) -> None:
     """A declaration names only what the connector writes, and the due date is written only with the values."""
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
     off = zendesk_connector.connector_declaration()
     off.validate()
     assert off.record_types[0].field("due") is None and off.version == 1

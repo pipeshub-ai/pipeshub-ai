@@ -66,6 +66,10 @@ from tests.support.data_store import runs_in_its_transaction
 # ---------------------------------------------------------------------------
 
 
+# The ticket model a finished sync records now: the values model while Zendesk writes its ticket values
+# (``SOURCE_ATTRIBUTE_WRITERS``), else the grant model.
+CURRENT_TICKET_MODEL = ZendeskConnector._ticket_model()
+
 @pytest.fixture()
 def mock_logger():
     return logging.getLogger("test.zendesk")
@@ -6294,7 +6298,7 @@ class TestRunSyncAdditions:
         ({"lastEndTime": 100}, True),
         ({"lastEndTime": 100, "grantModel": 1}, True),
         ({"lastEndTime": 100, "grantModel": 2}, True),
-        ({"lastEndTime": 100, "grantModel": TICKET_GRANT_MODEL}, False),
+        ({"lastEndTime": 100, "grantModel": CURRENT_TICKET_MODEL}, False),
         ({}, False),
     ])
     @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
@@ -6312,7 +6316,7 @@ class TestRunSyncAdditions:
     @pytest.mark.parametrize("stored, cleared", [
         ({"lastEndTime": 100, "grantModel": 2}, True),
         ({}, True),
-        ({"lastEndTime": 100, "grantModel": TICKET_GRANT_MODEL}, False),
+        ({"lastEndTime": 100, "grantModel": CURRENT_TICKET_MODEL}, False),
     ])
     @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
            new_callable=AsyncMock, return_value=({}, {}))
@@ -6342,7 +6346,7 @@ class TestRunSyncAdditions:
 
         zendesk_connector._sync_tickets.assert_not_awaited()
 
-    @pytest.mark.parametrize("refreshing, stamped", [(True, 1), (False, TICKET_GRANT_MODEL)])
+    @pytest.mark.parametrize("refreshing, stamped", [(True, 1), (False, CURRENT_TICKET_MODEL)])
     async def test_a_refresh_counts_only_once_it_finishes(self, zendesk_connector, refreshing, stamped) -> None:
         """Cut short, a refresh must run again; a first sync cut short just resumes."""
         datasource = _ready(zendesk_connector)
@@ -6361,7 +6365,7 @@ class TestRunSyncAdditions:
         assert states[SYNC_POINT_KEY]["grantModel"] == stamped
 
     @pytest.mark.parametrize("stored_before, on_the_page, stamped", [
-        pytest.param("none", False, TICKET_GRANT_MODEL, id="first-sync"),
+        pytest.param("none", False, CURRENT_TICKET_MODEL, id="first-sync"),
         pytest.param("never-updated", True, None, id="stored-at-version-0-on-the-page"),
         pytest.param("updated", True, None, id="stored-and-updated-on-the-page"),
         pytest.param("never-updated", False, None, id="stored-only-on-a-later-page"),
@@ -6558,7 +6562,7 @@ class TestRunSyncAdditions:
 
         await zendesk_connector._sync_tickets()
 
-        assert states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+        assert states[SYNC_POINT_KEY]["grantModel"] == CURRENT_TICKET_MODEL
 
 
 class TestConverterReachesTheBlock:
@@ -6652,7 +6656,7 @@ class TestUnlicensedSync:
         }))
         datasource.list_group_memberships = AsyncMock()
         zendesk_connector.records_sync_point.read_sync_point = AsyncMock(
-            return_value={"lastEndTime": 1767312000, "grantModel": TICKET_GRANT_MODEL}
+            return_value={"lastEndTime": 1767312000, "grantModel": CURRENT_TICKET_MODEL}
         )
         user = _app_user()
         zendesk_connector._fetch_users = AsyncMock(return_value=([user], {"1": user}, True))
@@ -7391,7 +7395,7 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         done, unlinked = await graph.full_sync()
 
         assert (done, sorted(unlinked)) == (True, [])
-        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == CURRENT_TICKET_MODEL
         assert {"101", "102"} <= set(graph.states[SYNC_POINT_KEY]["pendingTicketIds"])
 
     async def test_a_ticket_looked_up_by_id_grants_the_people_only_that_answer_names(
@@ -7556,7 +7560,7 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         assert (done, sorted(unlinked)) == (False, [])
         graph.connector.data_source.show_multiple_tickets.assert_not_awaited()
         # Recorded as current, the tickets the export left out would never be looked up again.
-        assert graph.states.get(SYNC_POINT_KEY, {}).get("grantModel") != TICKET_GRANT_MODEL
+        assert graph.states.get(SYNC_POINT_KEY, {}).get("grantModel") != CURRENT_TICKET_MODEL
         assert graph.connector._ticket_sync_complete is False
 
     @pytest.mark.parametrize("before", [
@@ -7583,7 +7587,7 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         assert record_101 in {
             record_id for call in processor.clear_projected_properties.await_args_list for record_id in call.args[0]
         }
-        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == CURRENT_TICKET_MODEL
 
     async def test_a_model_refresh_whose_delete_of_a_gone_ticket_failed_stays_owed(self, graph) -> None:
         """The processor answers a failed delete instead of raising; taken as done, 102 would stay stored and no
@@ -7626,7 +7630,7 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         await graph.connector.run_sync()
 
         assert {"101", "ticket_101_comment_5_attachment_88"}.isdisjoint(graph.records)
-        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == CURRENT_TICKET_MODEL
         assert "101" not in graph.states[SYNC_POINT_KEY]["pendingTicketIds"]
 
     async def test_a_quarantined_ticket_whose_old_copy_cannot_be_deleted_keeps_the_model_owed(
@@ -7662,7 +7666,7 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         await graph.connector.run_sync()
 
         assert "101" in graph.records
-        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == CURRENT_TICKET_MODEL
         assert "101" not in graph.states[SYNC_POINT_KEY]["pendingTicketIds"]
 
     async def test_a_model_refresh_that_cannot_list_stored_tickets_stays_owed(
@@ -7688,7 +7692,7 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         mock_tx_store.get_records_by_record_type = AsyncMock(side_effect=working)
         await graph.connector.run_sync()
 
-        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == CURRENT_TICKET_MODEL
         assert await graph.connector._ticket_grants_outdated() is False
 
     @pytest.mark.parametrize("owed", [True, False])

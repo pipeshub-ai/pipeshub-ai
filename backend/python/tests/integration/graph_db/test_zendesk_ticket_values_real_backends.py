@@ -347,7 +347,7 @@ async def test_an_open_key_is_an_exact_total_over_the_tickets_ann_can_open(world
     assert ok and text.splitlines()[0] == "Total: 2 matching records you can open (exact)", text
     ok, text = await ask(where=[{"field": key, "in": ["apac"]}])
     assert ok and text.splitlines()[0] == "Total: 1 matching records you can open (exact)", text
-    ok, text = await ask(where=[{"field": world.key(SEATS), "gte": 6}], limit=0)
+    ok, text = await ask(where=[{"field": world.key(SEATS), "from": 6}], limit=0)
     assert ok and text.splitlines()[0] == "Total: 1 matching records you can open (exact)", text
     _free_of_hidden(text)
 

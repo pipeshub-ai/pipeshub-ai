@@ -25,7 +25,10 @@ from app.connectors.sources.atlassian.jira.custom_attributes import (
 from app.connectors.sources.zendesk import custom_fields
 from app.connectors.sources.zendesk.connector import ZendeskAuthError
 from app.connectors.sources.zendesk.custom_fields import END_USER, SOURCE, STAFF
-from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION
+from app.connectors.sources.zendesk.declaration import (
+    ZENDESK_DECLARATION,
+    ZENDESK_DUE_DECLARATION,
+)
 from app.models import entities
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.claims import encode_map
@@ -469,7 +472,9 @@ class TestValues:
         assert datasource.list_ticket_fields.await_count == 1
         assert [c for c in datasource.mock_calls if not str(c).startswith("call.list_ticket_fields")] == []
 
-    async def test_nothing_is_set_while_values_are_not_written(self, zendesk_connector) -> None:
+    async def test_nothing_is_set_while_values_are_not_written(self, zendesk_connector,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
         _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
         await zendesk_connector._load_ticket_fields()
         record = await _ticket_record(zendesk_connector, zendesk_world.TICKETS[0])
@@ -680,6 +685,7 @@ class TestTicketModel:
 
     def test_tickets_are_reread_once_only_when_values_start_being_written(
             self, zendesk_connector, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
         assert zendesk_connector._ticket_model() == 3
         monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.ZENDESK}))
         assert zendesk_connector._ticket_model() == 4
@@ -751,10 +757,10 @@ async def test_the_query_side_twin_does_see_a_change_to_an_open_field(readable: 
 
 # ------------------------------------------------------------------------------------ declaration and guards
 
-def test_the_declaration_validates_and_names_no_custom_field() -> None:
-    text = ZENDESK_DECLARATION.validate()
-    assert ZENDESK_DECLARATION.version >= 1
-    assert SOURCE.declaration() is ZENDESK_DECLARATION
+@pytest.mark.parametrize("declaration", [ZENDESK_DECLARATION, ZENDESK_DUE_DECLARATION], ids=["off", "on"])
+def test_the_declaration_validates_and_names_no_custom_field(declaration: Any) -> None:  # noqa: ANN401
+    text = declaration.validate()
+    assert declaration.version >= 1
     for field in zendesk_world.TICKET_FIELDS:
         assert str(field["id"]) not in text or field["type"] in ("subject", "priority", "assignee")
         if str(field["id"]).startswith("360"):
@@ -762,7 +768,9 @@ def test_the_declaration_validates_and_names_no_custom_field() -> None:
 
 
 def test_the_connector_publishes_the_declaration(zendesk_connector) -> None:
-    assert zendesk_connector.connector_declaration() is ZENDESK_DECLARATION
+    # Zendesk writes its ticket values (``SOURCE_ATTRIBUTE_WRITERS``), so it declares the due date.
+    assert zendesk_connector.connector_declaration() is ZENDESK_DUE_DECLARATION
+    assert SOURCE.declaration() is ZENDESK_DUE_DECLARATION
 
 
 def test_zendesk_values_go_through_the_claim_writer() -> None:
