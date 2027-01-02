@@ -235,7 +235,7 @@ async def test_failed_page_is_not_saved_and_holds_the_checkpoint() -> None:
                                                 _page("b", "2026-01-01T10:00:00.000Z")]))
     conn = _connector_with(ds)
 
-    async def attachments(page_id: str, url: str = "") -> tuple[list, dict]:
+    async def attachments(page_id: str, url: str = "", **_: object) -> tuple[list, dict]:
         if page_id == "b":
             raise RuntimeError("HTTP 429 after retries")
         return [], {}
@@ -284,7 +284,7 @@ async def test_a_page_unread_in_a_walk_from_a_checkpoint_is_shown_with_its_reaso
     conn.logger = logging.getLogger("test.notion")
     conn.pages_sync_point.read_sync_point = AsyncMock(return_value={"last_sync_time": OLD})
 
-    async def attachments(page_id: str, url: str = "") -> tuple[list, dict]:
+    async def attachments(page_id: str, url: str = "", **_: object) -> tuple[list, dict]:
         if page_id == "b":
             raise RuntimeError("HTTP 429 after retries")
         return [], {}

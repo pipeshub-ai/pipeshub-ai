@@ -18,23 +18,20 @@ from tests.cohesion.support import REPO_ROOT
 
 APP = "pipeshub-ai"
 CHART = REPO_ROOT / "deployment" / "helm" / "pipeshub-ai"
-DOCUMENTS = (*sorted((REPO_ROOT / "docs" / "agent-harness-v2" / "guides").glob("*.md")), COMPOSE_DIR / "ADVANCED_DEPLOYMENT.md")
+DOCUMENTS = (*sorted((REPO_ROOT / "docs" / "agent-harness-v2" / "guides").glob("*.md")), COMPOSE_DIR / "ADVANCED_DEPLOYMENT.md", COMPOSE_DIR / "env.template")
 # Stacks of the test suites: nobody installs the product from them.
 TEST_STACKS = {"integration", "tests"}
-SWITCH = re.compile(r"\bJANITOR_[A-Z0-9_]*[A-Z0-9]\b")
-
-# Named in a document, and not passed by these files yet. Shrink it; do not add to it.
-KNOWN_GAPS = {
-    "JANITOR_ORG_PURGE_DRY_RUN": {
-        "beta/docker-compose.build.neo4j.slim.yml",
-        "beta/docker-compose.build.opensearch.neo4j.yml",
-        "docker-compose.build.neo4j.yml",
-        "docker-compose.prod-legacy.yml",
-        "hot-reload/docker-compose.dev.arango.yml",
-        "hot-reload/docker-compose.dev.neo4j.yml",
-    },
+# The Compose files that define the whole app; the others run over docker-compose.yml.
+WHOLE_APP = {
+    "beta/docker-compose.build.neo4j.slim.yml",
+    "beta/docker-compose.build.opensearch.neo4j.yml",
+    "docker-compose.build.neo4j.yml",
+    "docker-compose.prod-legacy.yml",
+    "docker-compose.yml",
+    "hot-reload/docker-compose.dev.arango.yml",
+    "hot-reload/docker-compose.dev.neo4j.yml",
 }
-
+SWITCH = re.compile(r"\bJANITOR_[A-Z0-9_]*[A-Z0-9]\b")
 
 def _named() -> dict[str, str]:
     """Each switch a document names, with the first document that does."""
@@ -44,7 +41,7 @@ def _named() -> dict[str, str]:
 def _whole_app_files() -> dict[str, dict[str, str]]:
     """What each Compose file that defines the whole app passes to it, by the file's path in the folder."""
     files: dict[str, dict[str, str]] = {}
-    for path in sorted(COMPOSE_DIR.rglob("*.yml")):
+    for path in sorted(COMPOSE_DIR.rglob("docker-compose*.yml")):
         where = path.relative_to(COMPOSE_DIR)
         app = None if TEST_STACKS & set(where.parts) else compose_services(path).get(APP)
         if app and not is_fragment(app):
@@ -62,13 +59,13 @@ def _passes(file: str, name: str) -> bool:
 
 
 def test_the_checks_below_have_something_to_check() -> None:
-    assert "JANITOR_DASHBOARD_REPORTS_DRY_RUN" in NAMED
-    assert {"docker-compose.yml", "docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml"} <= FILES.keys()
+    assert {"JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN", "JANITOR_DASHBOARD_REPORTS_DRY_RUN", "JANITOR_ORG_PURGE_DRY_RUN"} <= NAMED.keys()
+    assert set(FILES) == WHOLE_APP
 
 
 @pytest.mark.parametrize("name", sorted(NAMED))
 def test_every_compose_file_passes_a_switch_a_document_names(name: str) -> None:
-    missing = {file for file in FILES if not _passes(file, name)} - KNOWN_GAPS.get(name, set())
+    missing = {file for file in FILES if not _passes(file, name)}
     assert not missing, f"{NAMED[name]} names {name}; pass it as - {name}=${{{name}:-}} in {sorted(missing)}"
 
 
@@ -85,8 +82,3 @@ def test_the_chart_offers_a_switch_a_document_names(name: str) -> None:
     key = passed.group(1)
     assert yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))["config"].get(key) == ""
     assert f"| `config.{key}` | `{name}` " in (CHART / "README.md").read_text(encoding="utf-8")
-
-
-def test_a_gap_that_is_closed_leaves_the_list() -> None:
-    closed = {(name, file) for name, files in KNOWN_GAPS.items() for file in files if name not in NAMED or file not in FILES or _passes(file, name)}
-    assert not closed, f"remove these from KNOWN_GAPS: {sorted(closed)}"
