@@ -21,8 +21,8 @@ def file_uploader(
         source_id=uid,
         email=user_id_to_email.get(uid),
         display_name=user_id_to_name.get(uid),
-        # Bot ids start with "B"; app uploads may carry bot_id beside a user id.
-        is_service_account=bool(file.get("bot_id")) or uid == SLACKBOT_USER_ID or uid.startswith("B"),
+        # An app's upload may carry bot_id beside a user id; the id itself is opaque.
+        is_service_account=bool(file.get("bot_id")) or uid == SLACKBOT_USER_ID,
     )
 
 
