@@ -2238,7 +2238,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await run_before_consumers("connectors", app_container)
         except Exception as e:
             # As for the coordinator above: raising here would leave /health at 200 with nothing consumed.
-            logger.critical(f"A step before the consumers failed: {error_text(e)}", exc_info=True)
+            error_class.log_failure(logger, "connectors.before_consumers.failed", e, level=logging.CRITICAL)
             app.state.startup_error = "a step before the consumers failed"
             return
 
