@@ -922,7 +922,9 @@ def settle(conditions: list[Condition], row: Row, *, recall: bool = False) -> Ve
     the record holds no value of it either way, so where lacking it and the key not applying give the same answer
     (``in``, a range or ``missing: false``: a miss both ways) that answer is exact, and only where they differ
     (``missing: true``, a negation) does the record stay unknown. A store's attribute prune drops such a record for the
-    same reason, so the scan and the evaluator agree, past ``_MAX_UNDECIDED_READINGS`` keys too (``_misses_either_way``)."""
+    same reason, so the scan and the evaluator agree, past ``_MAX_UNDECIDED_READINGS`` keys too (``_either``, then
+    ``_misses_either_way``). Up to that many keys every joint reading is tried: a key named twice is read the same way
+    in both places, which ``_either``'s one pass cannot tell."""
     verdict = _settle_carried(conditions, row, recall=recall)
     # Every undecided key the conditions name, not only those the verdict is open for: a definite part (a false
     # sibling in an all_of) may hide one whose readings would change the answer under a negation.
@@ -936,12 +938,79 @@ def settle(conditions: list[Condition], row: Row, *, recall: bool = False) -> Ve
             (value,) = values
             return verdict if verdict.value is value else Verdict(value)
         return verdict if verdict.value is None else Verdict(None, frozenset(keys))
-    # Too many keys to read every way at once. The prune drops a record for one condition that must hold (or an any_of
-    # of them) missing it under both readings of its own key, however many conditions there are, so the same misses
-    # are found one condition at a time.
+    # Too many keys to read every way at once. Read each undecided key both ways at once instead, in one pass over the
+    # conditions (``_either``): an answer it gives holds under every reading. Else the prune's rule: a condition that
+    # must hold (or an any_of of them) missing under both readings of its own keys, one condition at a time.
+    either = _either(conditions, row, frozenset(keys), recall=recall)
+    if either is not None:
+        return verdict if verdict.value is either else Verdict(either)
     if any(_misses_either_way(c, row, recall=recall) for c in _joined(conditions)):
         return verdict if verdict.value is False else Verdict(False)
     return verdict if verdict.value is None else Verdict(None, frozenset(keys))
+
+
+# What a condition can come to over the readings of the undecided keys: a match, a miss, outside the keys it reads
+# (``_outside_mark``), or unknown for another reason.
+_T, _F, _OUT, _UNK = "match", "miss", "outside", "unknown"
+
+
+def _either(conditions: list[Condition], row: Row, keys: frozenset[str], *, recall: bool) -> bool | None:
+    """``conditions``' answer where every reading of the undecided ``keys`` gives the same one, else None. Each key
+    is read both ways wherever it is named, independently, so the outcomes found are a superset of the joint
+    readings': a single one is exact. Linear in the size of the conditions."""
+    outcomes = _fold_all([_outcomes(c, row, keys, recall=recall) for c in conditions], top=True)
+    if len(outcomes) != 1:
+        return None
+    (only,) = outcomes
+    # At the top a part outside its keys leaves the record out (``settle``); unknown stays undecided.
+    return {_T: True, _F: False, _OUT: False}.get(only)
+
+
+def _kind(verdict: Verdict) -> str:
+    if verdict.value is not None:
+        return _T if verdict.value else _F
+    return _OUT if _outside_mark(verdict) else _UNK
+
+
+def _outcomes(cond: Condition, row: Row, keys: frozenset[str], *, recall: bool) -> set[str]:
+    if isinstance(cond, Not):
+        flip = {_T: _F, _F: _T}
+        return {flip.get(o, o) for o in _outcomes(cond.not_, row, keys, recall=recall)}
+    if isinstance(cond, AllOf):
+        return _fold_all([_outcomes(c, row, keys, recall=recall) for c in cond.all_of], top=False)
+    if isinstance(cond, AnyOf):
+        return _fold_any([_outcomes(c, row, keys, recall=recall) for c in cond.any_of])
+    named = _attribute_keys([cond]) & keys
+    if not named:
+        return {_kind(evaluate(cond, row, recall=recall))}
+    if isinstance(cond, FieldCondition):
+        # One key: lacking it (held with no value) or not applying.
+        return {_kind(evaluate(cond, attr.read_as(row, named, ()), recall=recall)),
+                _kind(evaluate(cond, attr.read_as(row, (), named), recall=recall))}
+    return {_UNK}
+
+
+def _fold_all(parts: list[set[str]], *, top: bool) -> set[str]:
+    """An all_of's outcomes from its parts' (``_combined``): nested, a part outside its keys makes it outside whatever
+    the others are; at the top a failed condition is a plain miss first."""
+    rank = [_F, _OUT, _UNK, _T] if top else [_OUT, _F, _UNK, _T]
+    out = {_T}
+    for part in parts:
+        out = {min(a, b, key=rank.index) for a in out for b in part}
+    return out
+
+
+def _fold_any(parts: list[set[str]]) -> set[str]:
+    """An any_of's outcomes from its branches' (``_combined``): a branch outside its keys is no branch while another
+    applies, and the any_of is outside only when every branch is."""
+    def pair(a: str, b: str) -> str:
+        if a == _OUT or b == _OUT:
+            return b if a == _OUT else a
+        return _T if _T in (a, b) else _UNK if _UNK in (a, b) else _F
+    out = {_OUT}
+    for part in parts:
+        out = {pair(a, b) for a in out for b in part}
+    return out
 
 
 def _attribute_keys(conditions: Iterable[Condition]) -> set[str]:
