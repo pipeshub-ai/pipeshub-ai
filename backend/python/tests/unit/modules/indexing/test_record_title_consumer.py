@@ -55,6 +55,11 @@ class FakeStore:
         self.deletes: list[tuple[str, str, list[str]]] = []
         self.failed_next: list[int] = []
         self.upsert_errors: list[Exception] = []
+        self.pause_s = 0.0
+        self.throttled_next: list[float] = []
+
+    def provider_pause_s(self) -> float:
+        return self.pause_s
 
     async def upsert_entities_batch(
         self, entities: list, batch_size: int = 64, *, merge_membership: bool = True,
@@ -63,6 +68,8 @@ class FakeStore:
             raise self.upsert_errors.pop(0)
         self.upserts.append({"entities": list(entities), "merge": merge_membership})
         failed = self.failed_next.pop(0) if self.failed_next else 0
+        if self.throttled_next:
+            return EntityWriteOutcome(failed=len(entities), retry_after=self.throttled_next.pop(0))
         return EntityWriteOutcome(written=len(entities) - failed, failed=failed)
 
     async def delete_entities(self, org_id: str, entity_type: str, entity_ids: list[str]) -> None:
@@ -91,6 +98,7 @@ def _writer(graph: FakeGraph, store: FakeStore, **kwargs: Any) -> RecordTitleWri
     kwargs.setdefault("flush_seconds", 60.0)
     kwargs.setdefault("max_attempts", 3)
     kwargs.setdefault("retry_first_seconds", 0.0)
+    kwargs.setdefault("requeue_wait_seconds", 0.0)
     return RecordTitleWriter(logger=LOGGER, graph_provider=graph, get_store=AsyncMock(return_value=store), **kwargs)
 
 
@@ -446,6 +454,82 @@ class TestFailures:
         held.return_value = False
         await _feed(writer, _msg("r1"))
         assert [e.entity_id for e in store.written()] == ["r1"]
+
+    @pytest.mark.parametrize("how", ["refused write", "raised", "paused already"])
+    async def test_a_rate_limited_batch_waits_on_the_topic_however_long_it_lasts(self, how: str, monkeypatch, caplog) -> None:
+        """Three attempts within seconds, then five requeues at once: a provider that refused for a minute lost the names."""
+        from app.services.llm_gateway.embedding_gateway import EmbeddingRateLimited
+
+        graph, store, requeue = FakeGraph(), FakeStore(), AsyncMock(return_value=True)
+        graph.records = {"r1": _record()}
+        writer = _writer(graph, store, requeue=requeue)
+        pauses = AsyncMock()
+        monkeypatch.setattr(writer, "_pause", pauses)
+        for _ in range(20):
+            if how == "refused write":
+                store.throttled_next = [12.0]
+            elif how == "raised":
+                store.upsert_errors = [EmbeddingRateLimited("slow down", retry_after=12.0)]
+            else:
+                store.pause_s = 12.0
+            await writer.handle(_msg("r1"))
+            assert await writer.flush() is False
+        assert writer._pending == {} and requeue.await_count == 20
+        assert {m["payload"].get("attempt", 0) for call in requeue.await_args_list for m in call.args[0]} == {0}
+        assert {c.args[0] for c in pauses.await_args_list} == {12.0}
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        store.pause_s = 0.0
+        store.upserts.clear()
+        await _feed(writer, _msg("r1"))
+        assert [e.entity_id for e in store.written()] == ["r1"]
+
+    async def test_a_failed_batch_waits_longer_each_time_it_goes_back(self, monkeypatch) -> None:
+        graph, store, requeue = FakeGraph(), FakeStore(), AsyncMock(return_value=True)
+        graph.records = {"r1": _record()}
+        writer = _writer(graph, store, requeue=requeue, requeue_wait_seconds=5.0, max_attempts=1)
+        pauses = AsyncMock(side_effect=lambda _s: requeue.assert_awaited())  # back on the topic before the wait
+        monkeypatch.setattr(writer, "_pause", pauses)
+        for attempt in range(5):
+            requeue.reset_mock()
+            store.failed_next = [1]
+            message = _msg("r1")
+            message.payload["attempt"] = attempt
+            await writer.handle(message)
+            await writer.flush()
+        assert [c.args[0] for c in pauses.await_args_list] == [5.0, 10.0, 20.0, 40.0, 60.0]
+
+    async def test_a_dropped_name_is_asked_for_again_through_its_connector(self, monkeypatch, caplog) -> None:
+        from app.modules.indexing.entity_index_rebuild import EntityIndexState
+
+        graph, store, requeue = FakeGraph(), FakeStore(), AsyncMock(return_value=True)
+        graph.records, graph.update_node = {"r1": _record()}, AsyncMock(return_value=True)
+        store.failed_next = [1, 1, 1]
+        message = _msg("r1")
+        message.payload["attempt"] = 5
+        writer = _writer(graph, store, requeue=requeue)
+        await writer.handle(message)
+        assert await writer.flush() is False
+        requeue.assert_not_awaited()
+        graph.update_node.assert_awaited_once_with("app-1", "apps", {EntityIndexState.EXHAUSTED: True})
+        assert [r for r in caplog.records if r.levelno == logging.ERROR]
+
+    async def test_a_shutdown_does_not_sit_through_a_wait(self, monkeypatch) -> None:
+        graph, store, requeue = FakeGraph(), FakeStore(), AsyncMock(return_value=True)
+        graph.records, store.pause_s = {"r1": _record()}, 30.0
+        writer = _writer(graph, store, requeue=requeue)
+        waiting, pause = asyncio.Event(), writer._pause
+
+        async def seen_pause(seconds: float) -> None:
+            waiting.set()
+            await pause(seconds)
+
+        monkeypatch.setattr(writer, "_pause", seen_pause)
+        await writer.start()
+        await writer.handle(_msg("r1"))
+        flushing = asyncio.create_task(writer.flush())
+        await waiting.wait()
+        await asyncio.wait_for(writer.aclose(), 20)  # the wait itself is 30 s
+        assert await flushing is False and writer._pending == {}
 
     async def test_a_flip_at_shutdown_puts_the_accepted_events_back_on_the_topic_without_an_attempt(self, monkeypatch) -> None:
         from app.services.messaging.precision_flip import PrecisionFlip

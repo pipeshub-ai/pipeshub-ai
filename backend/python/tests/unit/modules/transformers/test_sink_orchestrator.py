@@ -357,6 +357,26 @@ class TestSyncRecordGroupEntity:
         entities = orch.entity_vector_store.upsert_entities_batch.call_args[0][0]
         assert [e.entity_type for e in entities] == [EntityType.RECORD, EntityType.RECORD_GROUP]
 
+    @pytest.mark.asyncio
+    async def test_points_that_were_not_written_are_asked_for_again(self) -> None:
+        """A folder's name was lost until another of its records was indexed; nothing said so."""
+        from app.modules.indexing.entity_index_rebuild import EntityIndexState
+
+        orch = self._make_orchestrator_with_evs(group_doc={"groupName": "Engineering"})
+        orch.graph_provider.get_record_people = AsyncMock(return_value=[{"id": "u-ann", "name": "Ann Lee", "email": "a@x.example"}])
+        orch.graph_provider.get_person_nodes = AsyncMock(return_value=[])
+        orch.entity_vector_store.upsert_entities_batch = AsyncMock(return_value=EntityWriteOutcome(failed=1))
+        await orch._sync_record_identity_entities(self._make_ctx_with_group())
+        marks = [c.args for c in orch.graph_provider.update_node.await_args_list]
+        lost = {EntityIndexState.EXHAUSTED: True}
+        assert marks == [("conn-1", "apps", lost), ("org-1", "organizations", lost)]
+
+    @pytest.mark.asyncio
+    async def test_a_complete_write_asks_for_nothing(self) -> None:
+        orch = self._make_orchestrator_with_evs(group_doc={"groupName": "Engineering"})
+        await orch._sync_record_identity_entities(self._make_ctx_with_group())
+        orch.graph_provider.update_node.assert_not_awaited()
+
     @staticmethod
     def _ticket_ctx() -> MagicMock:
         """As indexing hands it: a base Record, which does not hold the type its Ticket node stores."""

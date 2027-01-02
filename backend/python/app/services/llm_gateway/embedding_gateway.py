@@ -17,6 +17,7 @@ import asyncio
 import functools
 import inspect
 import threading
+import time
 from typing import TYPE_CHECKING, TypeVar
 
 import httpx
@@ -46,6 +47,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from langchain_core.embeddings import Embeddings
+
+    from app.services.llm_gateway.throttle_pause import ThrottlePause
 
 _R = TypeVar("_R")
 
@@ -178,11 +181,14 @@ class EmbeddingGateway:
             slept_s=slept_s, max_attempts=self._max_attempts,
         )
 
-    def rate_limited(self, exc: BaseException, decision: RetryDecision) -> EmbeddingRateLimited | None:
+    def rate_limited(
+        self, exc: BaseException, decision: RetryDecision, *, pause_s: float = 0.0,
+    ) -> EmbeddingRateLimited | None:
         """The error to raise when ``decision`` refused another send and the provider's wait should be handed to the caller: its
         Retry-After is beyond the call's allowance, or a throttle that said how long to wait cannot be sent again (its
-        attempts or the retry budget are used up)."""
-        wait = retry_after_of(exc) or 0.0
+        attempts or the retry budget are used up). ``pause_s`` stands in for a throttle that named no wait: what is left of
+        the key's own pause (``ThrottlePause``)."""
+        wait = retry_after_of(exc) or (pause_s if self.retry_kind(exc) is RetryKind.THROTTLE else 0.0)
         if decision.retry or decision.reason == NOT_RETRYABLE or wait <= 0:
             return None
         if decision.reason != RETRY_AFTER_BEYOND_BUDGET and self.retry_kind(exc) is not RetryKind.THROTTLE:
@@ -263,13 +269,19 @@ class EmbeddingGateway:
         with self._lock:
             return self._flights.setdefault((key, loop_id), asyncio.Lock())
 
-    async def call(self, make_call: Callable[[], Awaitable[_R]]) -> _R:
+    async def call(self, make_call: Callable[[], Awaitable[_R]], *, pause: ThrottlePause | None = None) -> _R:
         """Run ``make_call`` (one request to a remote embedding provider), repeating a failed one under the retry policy:
         at most ``MAX_ATTEMPTS`` requests, a budget token per repeat, a Retry-After beyond the call's wait allowance
-        raised as ``EmbeddingRateLimited``. Whatever the provider raised is re-raised once the policy gives up."""
+        raised as ``EmbeddingRateLimited``. Whatever the provider raised is re-raised once the policy gives up.
+
+        ``pause``: the key's shared pause, for work that can wait (indexing). Each request then waits for its turn, a 429
+        pauses the key for every such caller, and one that is still refused is handed back as ``EmbeddingRateLimited``."""
         slept = 0.0
         attempt = 0
         while True:
+            if pause is not None:
+                slept += await pause.wait_turn(slept_s=slept)
+            sent_at = time.monotonic()
             seen, token = wire.open_scope()
             try:
                 result = await make_call()
@@ -282,19 +294,25 @@ class EmbeddingGateway:
                     # The stage job has used its sends: this request never left and a repeat is refused the same way, so
                     # none is made and no retry-budget token is spent. The refusal is the job's, as the caller gets it.
                     raise
+                paused = 0.0
+                if pause is not None and self.retry_kind(exc) is RetryKind.THROTTLE:
+                    paused = pause.note(retry_after_of(exc), sent_at=sent_at)
                 decision = self.decide(attempt, exc, slept_s=slept)
                 if not decision.retry:
-                    limited = self.rate_limited(exc, decision)
+                    limited = self.rate_limited(exc, decision, pause_s=paused)
                     if limited is not None:
                         raise limited from exc
                     raise
-                slept += decision.delay_s
                 attempt += 1
-                await asyncio.sleep(decision.delay_s)
+                if not paused:  # the next turn waits the pause out
+                    slept += decision.delay_s
+                    await asyncio.sleep(decision.delay_s)
                 continue
             finally:
                 wire.close_scope(token)
             self.note_success()
+            if pause is not None:
+                pause.served(sent_at=sent_at)
             return result
 
 

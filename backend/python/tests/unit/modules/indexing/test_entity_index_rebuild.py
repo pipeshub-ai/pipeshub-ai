@@ -1054,6 +1054,25 @@ class TestTheSweepQueuesGivenUpPassesAgain:
         assert app[EntityIndexState.STATE] == MARKER
         assert app[EntityIndexState.EXHAUSTED] is False and app[EntityIndexState.FAILURES] == 0
 
+    async def test_a_point_lost_while_a_pass_runs_is_written_by_the_next_one(self) -> None:
+        """A first sync indexes records while the connector's first pass runs, on pages it may already have done."""
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.docs[ORGS]["org-1"] = _done_org()
+        graph.sources[(GROUPS, "app-1")] = [{"_key": "g1", "name": "Eng", "orgId": "org-1"}]
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1"), _rec("r2"), _rec("r3")]
+        rebuilder = _rebuilder(graph, store)
+        assert await rebuilder.tick() == "connector"
+        app = graph.docs[APPS]["app-1"]
+        app[EntityIndexState.EXHAUSTED] = True  # as entity_index_repair.points_lost marks it
+        await _run_until_idle(rebuilder)
+        assert app[EntityIndexState.STATE] == MARKER and app[EntityIndexState.EXHAUSTED] is True
+
+        store.upserts.clear()
+        graph.docs[ORGS]["org-1"][EntityIndexState.SWEPT_AT] = NOW - mod.SWEEP_INTERVAL_MS - 1
+        await _run_until_idle(rebuilder)
+        assert "g1" in [e.entity_id for e in store.written()] and app[EntityIndexState.EXHAUSTED] is False
+
     async def test_the_orgs_own_given_up_pass_runs_again(self) -> None:
         graph, store = FakeGraph(), FakeStore()
         graph.docs[ORGS]["org-1"] = _org(**_given_up(ORG_MARKER))

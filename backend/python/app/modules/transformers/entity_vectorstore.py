@@ -71,8 +71,10 @@ from app.exceptions.indexing_exceptions import (
 )
 from app.models.entities import ENTITY_FACET_FIELDS
 from app.modules.indexing.embed_resume import POINT_PRECISION
+from app.modules.indexing.rate_limit_deferral import provider_rate_limit_wait
 from app.modules.retrieval import degraded_notice
 from app.services.llm_gateway.embedding_gateway import get_embedding_gateway
+from app.services.llm_gateway.throttle_pause import pause_of
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.services.messaging.work_hold import embedding_held
 from app.services.vector_db.collection_epoch import POINT_EPOCH, Fence
@@ -175,6 +177,8 @@ class EntityWriteOutcome:
     unchanged: int = 0
     skipped: int = 0
     failed: int = 0
+    # Seconds the embedding provider asked for when it refused part of the write as too frequent; None for any other failure.
+    retry_after: float | None = None
 
 
 @dataclass(frozen=True)
@@ -1223,18 +1227,28 @@ class EntityVectorStore:
 
     # asyncio.to_thread rather than run_in_executor: it carries contextvars
     # (tracing) into the worker thread.
-    async def _embed(self, texts: list[str]) -> list[list[float]]:
+    async def _embed(self, texts: list[str], *, paced: bool = False) -> list[list[float]]:
+        """``paced``: a write, which waits while the provider refuses this key's requests; a search does not."""
         embeddings = self._dense_embeddings
         if isinstance(embeddings, EmbeddingServerEmbeddings):
             return await asyncio.to_thread(embeddings.embed_documents, texts)
-        return await get_embedding_gateway().call(lambda: asyncio.to_thread(embeddings.embed_documents, texts))
+        return await get_embedding_gateway().call(
+            lambda: asyncio.to_thread(embeddings.embed_documents, texts), pause=pause_of(embeddings) if paced else None,
+        )
 
     async def _embed_witnessed(self, texts: list[str]) -> tuple[list[list[float]], tuple[str, bool] | None]:
         """Vectors for entities and the precision the bundled server says made them (None for any other provider)."""
         if isinstance(self._dense_embeddings, EmbeddingServerEmbeddings):
             vectors, precision, fallback = await asyncio.to_thread(self._dense_embeddings.embed_documents_witnessed, texts)
             return vectors, (precision, fallback)
-        return await self._embed(texts), None
+        return await self._embed(texts, paced=True), None
+
+    def provider_pause_s(self) -> float:
+        """Seconds for which the embedding provider refuses this index's writes as too frequent; 0 when it does not."""
+        embeddings = getattr(self, "_dense_embeddings", None)
+        if embeddings is None or isinstance(embeddings, EmbeddingServerEmbeddings):
+            return 0.0
+        return pause_of(embeddings).remaining()
 
     def _guard(self) -> PrecisionGuard:
         guard = getattr(self, "_precision_guard", None)
@@ -1361,6 +1375,9 @@ class EntityVectorStore:
                     self.logger, "entity_index.upsert_failed", exc, include_error_text=False,
                     batch_start=start, count=len(named),
                 )
+                wait = provider_rate_limit_wait(exc)
+                if wait is not None:
+                    outcome.retry_after = max(wait, outcome.retry_after or 0.0)
             unwritten = [e for e in named if self._key_of(e) not in settled]
             if unwritten:
                 # Checked again on the next write: it may have been dropped

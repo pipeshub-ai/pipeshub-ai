@@ -892,7 +892,8 @@ class EntityIndexRebuilder:
                 EntityIndexState.STATE: run.marker,
                 EntityIndexState.ATTEMPTS: 0,
                 EntityIndexState.FAILURES: 0,
-                EntityIndexState.EXHAUSTED: False,
+                # Not EXHAUSTED: it was cleared when the pass began, so a mark that is there now is of a point indexing lost
+                # meanwhile (entity_index_repair), maybe on a page this pass had already done. The next sweep runs it again.
             })
             return
         attempts = run.attempts + 1

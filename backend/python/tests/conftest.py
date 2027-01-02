@@ -597,6 +597,15 @@ def _gone_cleanup_state_is_per_test() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _provider_pauses_are_per_test() -> Iterator[None]:
+    """A 429 pauses its provider key for the whole process: a later test must not meet it."""
+    yield
+    module = sys.modules.get("app.services.llm_gateway.throttle_pause")
+    if module is not None:
+        module.forget_pauses()
+
+
+@pytest.fixture(autouse=True)
 def _indexing_gate_is_per_test() -> Iterator[None]:
     """The AI-mode gate a service installs at start is process-wide (``app.modules.pipeline.ai_mode``). One a test left
     behind, over a stubbed configuration, would make every later indexing test in the worker refuse its model steps."""

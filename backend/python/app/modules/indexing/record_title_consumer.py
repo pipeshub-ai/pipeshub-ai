@@ -15,15 +15,17 @@ a message is buffered; a full batch is written before the handler that completed
 is the back-pressure), and a partial one after ``RECORD_TITLE_FLUSH_SECONDS``. The handler acknowledges a message once it is
 buffered, so events still buffered when the process dies (at most ``RECORD_TITLE_FLUSH_SECONDS``
 worth) are lost. A batch that cannot be written is retried, then published again to the same topic,
-at most ``MAX_REQUEUES`` times per event, then dropped with a logged reason. While the embedding model is on hold
-(``work_hold.py``) a batch goes back on the topic instead, with no attempt counted. What is lost or dropped
-is only repaired by a rebuild of the entity index (a version or embedding model change).
+at most ``MAX_REQUEUES`` times per event with a growing wait after each, then dropped with a logged reason. While the
+embedding model is on hold (``work_hold.py``) or its provider refuses requests as too frequent, a batch goes back on the
+topic instead, with no attempt counted. What is dropped is written again after the org's next daily sweep of the entity
+index (``entity_index_repair``); what a dying process loses, by a rebuild of that index.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +33,8 @@ from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org, spawn_detached
 from app.models.entities import EntityRecord, EntityType
 from app.modules.indexing.entity_facets import has_item_type, item_types_of
+from app.modules.indexing.entity_index_repair import points_lost
+from app.modules.indexing.rate_limit_deferral import provider_rate_limit_wait
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.config import messaging_env
 from app.services.messaging.precision_flip import PrecisionFlip
@@ -58,6 +62,9 @@ CONSUMER_CLIENT = "record_title_client"
 _RETRY_FIRST_S = 1.0
 _RETRY_MAX_S = 15.0
 _HOLD_PAUSE_S = 5.0  # between batches that go back on the topic while the embedding model is on hold
+_THROTTLE_PAUSE_MAX_S = 30.0  # longest pause between batches that go back while the provider refuses requests
+_REQUEUE_WAIT_FIRST_S = 5.0  # after a failed batch went back on the topic; doubles with each time it did
+_REQUEUE_WAIT_MAX_S = 60.0
 MAX_REQUEUES = 5
 _RECORD_FIELDS = ["id", "orgId", "recordName", "connectorId", "recordGroupId", "isDeleted", "recordType"]
 
@@ -99,9 +106,21 @@ def parse_title_event(payload: object) -> TitleEvent | None:
     )
 
 
+class _Throttled(Exception):
+    """The embedding provider refused the batch as too frequent: it waits, nothing is wrong with it."""
+
+    def __init__(self, wait_s: float) -> None:
+        super().__init__(f"the embedding provider asked to wait {wait_s:.0f}s")
+        self.wait_s = wait_s
+
+
 def _key_of(row: dict[str, Any]) -> str | None:
     key = row.get("id") or row.get("_key")
     return key if isinstance(key, str) and key else None
+
+
+def _belongs_to(row: dict[str, Any], org_id: str) -> bool:
+    return row.get("orgId") == org_id
 
 
 class RecordTitleWriter:
@@ -117,6 +136,7 @@ class RecordTitleWriter:
         flush_seconds: float | None = None,
         max_attempts: int | None = None,
         retry_first_seconds: float = _RETRY_FIRST_S,
+        requeue_wait_seconds: float = _REQUEUE_WAIT_FIRST_S,
     ) -> None:
         self.logger = logger
         self.graph = graph_provider
@@ -127,9 +147,11 @@ class RecordTitleWriter:
         self.flush_seconds = max(0.05, flush_seconds or messaging_env.record_title_flush_seconds)
         self.max_attempts = max(1, max_attempts or messaging_env.max_delivery_attempts)
         self._retry_first_seconds = retry_first_seconds
+        self._requeue_wait_s = requeue_wait_seconds
         self._pending: dict[tuple[str, str], TitleEvent] = {}
         self._lock = asyncio.Lock()
         self._idle_task: asyncio.Task[None] | None = None
+        self._closing = asyncio.Event()  # ends the waits below, so a shutdown does not sit through them
 
     # ------------------------------------------------------------------
     # Message handler
@@ -164,6 +186,7 @@ class RecordTitleWriter:
 
     async def aclose(self) -> None:
         """Stop the timer and write what is buffered, once."""
+        self._closing.set()
         task, self._idle_task = self._idle_task, None
         if task is not None:
             async with self._lock:  # an in-flight flush holds the lock: let it finish, it owns a popped batch
@@ -252,7 +275,19 @@ class RecordTitleWriter:
                 await self._hand_back_pending()
                 await asyncio.sleep(_HOLD_PAUSE_S)
                 return False
-            return await self._write_with_retry(batch, attempts or self.max_attempts)
+            try:
+                return await self._write_with_retry(batch, attempts or self.max_attempts)
+            except _Throttled as throttled:
+                for event in batch:
+                    self._buffer(event)
+                self.logger.warning("Record title batch of %d goes back on the topic: %s", len(batch), throttled)
+                await self._hand_back_pending()
+                await self._pause(min(max(throttled.wait_s, 1.0), _THROTTLE_PAUSE_MAX_S))
+                return False
+
+    async def _pause(self, seconds: float) -> None:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._closing.wait(), seconds)
 
     async def _write_with_retry(self, batch: list[TitleEvent], attempts: int) -> bool:
         delay = self._retry_first_seconds
@@ -260,7 +295,7 @@ class RecordTitleWriter:
         for attempt in range(1, attempts + 1):
             try:
                 reason = await self._on_worker(lambda: self._write(batch)) or ""
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, _Throttled):
                 raise
             except PrecisionFlip as flip:
                 # Not a failure: the entity index holds another weight precision than the server serves.
@@ -271,6 +306,8 @@ class RecordTitleWriter:
                 await asyncio.sleep(max(self._retry_first_seconds, 1.0))  # the idle flush loop must not spin on it
                 return False
             except Exception as exc:
+                if (wait := provider_rate_limit_wait(exc)) is not None:
+                    raise _Throttled(wait) from exc
                 reason = f"{type(exc).__name__}"
                 self.logger.warning(
                     "Record title batch of %d failed (attempt %d/%d): %s", len(batch), attempt, attempts, error_text(exc),
@@ -281,16 +318,45 @@ class RecordTitleWriter:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, _RETRY_MAX_S)
         again = [e for e in batch if e.attempt < MAX_REQUEUES]
-        self.logger.error(
+        dropped = [e for e in batch if e.attempt >= MAX_REQUEUES]
+        self.logger.log(
+            logging.ERROR if dropped or self._requeue is None else logging.WARNING,
             "Giving up on a batch of %d record title(s) after %d attempt(s): %s; "
             "putting %d back on the topic, dropping %d",
-            len(batch), attempts, reason, len(again), len(batch) - len(again),
+            len(batch), attempts, reason, len(again), len(dropped),
         )
         if again and self._requeue is not None:
             unsent = await self._put_back(again, counted=True)
             if unsent:
                 self.logger.error("Could not put %d record title event(s) back on the topic; dropped", len(unsent))
+                dropped += unsent
+        if dropped:
+            await self._ask_for_repair(dropped)
+        if again and self._requeue is not None:
+            # An outage of a minute or two would otherwise use up every requeue within seconds. After the batch is back on
+            # the topic, so that a process that dies meanwhile loses nothing; the lock held here keeps the next flush waiting.
+            await self._pause(min(_REQUEUE_WAIT_MAX_S, self._requeue_wait_s * 2 ** max(e.attempt for e in again)))
         return False
+
+    async def _ask_for_repair(self, dropped: list[TitleEvent]) -> None:
+        """The names of dropped events are written by the next pass over their connectors."""
+        by_org: dict[str, list[str]] = {}
+        for event in dropped:
+            if not event.group and not event.delete:
+                by_org.setdefault(event.org_id, []).append(event.record_id)
+
+        async def mark(org_id: str, ids: list[str]) -> str:
+            with for_org(org_id, job="record_title"):
+                rows = await self._records(ids)
+                for connector_id in {r.get("connectorId") for r in rows.values() if _belongs_to(r, org_id)} - {None, ""}:
+                    await points_lost(self.graph, self.logger, connector_id=connector_id)
+            return ""
+
+        for org_id, ids in by_org.items():
+            try:
+                await self._on_worker(lambda org_id=org_id, ids=ids: mark(org_id, ids))
+            except Exception as e:
+                log_failure(self.logger, "record_title.repair_mark_failed", e, include_error_text=False)
 
     async def _on_worker(self, make: Callable[[], Coroutine[Any, Any, str]]) -> str:
         """Run on the loop the graph and vector clients are bound to."""
@@ -321,7 +387,7 @@ class RecordTitleWriter:
         deletes: list[str] = []
         for event in events:
             row = rows.get(event.record_id)
-            if row is not None and row.get("orgId") != org_id:
+            if row is not None and not _belongs_to(row, org_id):
                 self.logger.warning(
                     "Dropping a record title event whose org differs from the record's | record=%s", event.record_id,
                 )
@@ -354,8 +420,13 @@ class RecordTitleWriter:
         if store is None:
             raise RuntimeError("no entity store")
         if entities:
+            # Asked first: a write that starts now would sit out the pause, and a shutdown would wait for it.
+            if (wait := store.provider_pause_s()) > 0:
+                raise _Throttled(wait)
             outcome = await store.upsert_entities_batch(entities, merge_membership=False)
             if outcome.failed:
+                if outcome.retry_after is not None:
+                    raise _Throttled(outcome.retry_after)
                 return f"{outcome.failed} of {len(entities)} not written"
         if deletes:
             await store.delete_entities(org_id, EntityType.RECORD.value, deletes)

@@ -47,6 +47,7 @@ from app.modules.indexing.copy_checksum import (
 from app.modules.indexing.derived_data import text_of
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
 from app.modules.indexing.entity_facets import has_item_type, item_types_of
+from app.modules.indexing.entity_index_repair import points_lost
 from app.modules.indexing.parse_now_marker import (
     ParseNowStatus,
     current_run,
@@ -882,14 +883,18 @@ class SinkOrchestrator(Transformer):
                     self.logger.warning(
                         "Entity points for record %s not written (%d of %d)", record.id, outcome.failed, len(entities),
                     )
+                    await points_lost(self.graph_provider, self.logger, connector_id=record.connector_id)
             except PrecisionFlip:
                 raise
             except Exception as exc:
                 self.logger.warning("Record entity sync failed for record %s (non-fatal): %s", record.id, error_text(exc))
-        await self._sync_record_linked_entities(
+                await points_lost(self.graph_provider, self.logger, connector_id=record.connector_id)
+        unwritten = await self._sync_record_linked_entities(
             record.id, record.org_id, record.connector_id, record.record_group_id, record.record_type,
             people=reads.people if reads is not None else None,
         )
+        if unwritten:
+            await points_lost(self.graph_provider, self.logger, org_id=record.org_id)
 
     async def _non_members_without_a_name(self, nodes: list[dict] | None, org_id: str) -> set[str]:
         """The ids of the people of ``nodes`` who are not members and have no name but an e-mail address: they get no
@@ -1563,7 +1568,9 @@ class SinkOrchestrator(Transformer):
         if self.entity_vector_store and touched_entities:
             try:
                 with stage("entities.upsert", detail=f"{len(touched_entities)} entities"):
-                    await self.entity_vector_store.upsert_entities_batch(touched_entities)
+                    outcome = await self.entity_vector_store.upsert_entities_batch(touched_entities)
+                if outcome.failed:
+                    await points_lost(self.graph_provider, self.logger, org_id=ctx.record.org_id)
             except PrecisionFlip:
                 raise
             except Exception as exc:
@@ -1573,6 +1580,7 @@ class SinkOrchestrator(Transformer):
                     ctx.record.id,
                     error_text(exc),
                 )
+                await points_lost(self.graph_provider, self.logger, org_id=ctx.record.org_id)
 
     async def extract_named_entities(self, ctx: TransformContext, *, client=None, reextract: bool = False):
         """Bounded extraction. A failure returns FAILED and does not raise.
