@@ -271,23 +271,26 @@ async def test_jira_custom_field_values_filter_with_text(org: Org, monkeypatch: 
     keys = [p["key"] for p in await sim.call("GET", "/rest/api/3/project")]
     candidates = [f for k in wanted for f in by_kind[k]]
     every = await issues(f"project in ({', '.join(keys)}) order by id", [f["id"] for f in candidates])
-    # For each kind, the field and project with the most issues holding a value, and that value's holders there.
+    # The select's field and project with the most issues holding one value; then, in that same project, the version
+    # and user picker field and value with the most holders, so every filter asked has issues to find.
     chosen: dict[str, tuple[dict[str, Any], str, str]] = {}
+    project: str | None = None
     for kind in wanted:
         best: tuple[int, dict[str, Any], str, str] | None = None
         for f in by_kind[kind]:
             counts: dict[tuple[str, str], int] = {}
             for i in every:
+                pk = i["fields"]["project"]["key"]
                 v = value_of(kind, i["fields"].get(f["id"]))
-                if v and (kind != "userpicker" or v in email_of):
-                    pk = (i["fields"]["project"]["key"], v)
-                    counts[pk] = counts.get(pk, 0) + 1
+                if v and (project is None or pk == project) and (kind != "userpicker" or v in email_of):
+                    counts[(pk, v)] = counts.get((pk, v), 0) + 1
             for (pk, v), n in counts.items():
                 if best is None or n > best[0]:
                     best = (n, f, pk, v)
-        assert best is not None and best[0] >= 2, (kind, best and best[0])
+        assert best is not None and best[0] >= (2 if kind == "select" else 1), (kind, best and best[0])
         chosen[kind] = (best[1], best[2], best[3])
-    project = chosen["select"][1]
+        project = project or best[2]
+    assert project is not None
     fields = [c[0]["id"] for c in chosen.values()]
     served = await issues(f"project = {project} order by id", fields)
     select_field, _, select_value = chosen["select"]
@@ -324,6 +327,7 @@ async def test_jira_custom_field_values_filter_with_text(org: Org, monkeypatch: 
     for kind in ("select", "version"):
         f, _, v = chosen[kind]
         want = {ids[str(i["id"])] for i in served if value_of(kind, i["fields"].get(f["id"])) == v}
+        assert want, kind
         result = await ask([{"field": key(f["id"]), "in": [v]}])
         assert (result.total, exact(result)) == (len(want), True), (kind, result.total, result.unknown, result.not_exact)
         assert set(result.matched_ids) == want, kind
@@ -339,6 +343,7 @@ async def test_jira_custom_field_values_filter_with_text(org: Org, monkeypatch: 
     person_field, _, account = chosen["userpicker"]
     named = [i for i in served if value_of("userpicker", i["fields"].get(person_field["id"])) == account]
     others = [i for i in served if (v := value_of("userpicker", i["fields"].get(person_field["id"]))) and v != account]
+    assert named
     result = await ask([{"field": key(person_field["id"]), "in": [email_of[account]]}])
     assert set(result.matched_ids) == {ids[str(i["id"])] for i in named}, (len(result.matched_ids), len(named))
     assert result.total == len(named)

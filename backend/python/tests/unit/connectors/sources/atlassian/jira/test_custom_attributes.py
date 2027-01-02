@@ -219,3 +219,18 @@ def test_pickers_are_typed_by_their_built_in_type_key_not_by_schema_type() -> No
     defs = {d.field_id: d for d in ca.catalog_definitions(site, connector_id="jira-1", connector_name="JIRA")[0]}
     assert defs["customfield_50"].type is AttributeType.PERSON and defs["customfield_50"].cardinality is Cardinality.MANY
     assert "customfield_51" not in defs
+
+
+def test_a_connect_app_s_field_under_an_atlassian_namespace_is_restricted() -> None:
+    """A Connect app's field type is keyed under a ``com.atlassian.`` plugin namespace; only Jira's built-in types,
+    Jira Software's and the Team field are open to every issue reader."""
+    site = [_field("customfield_60", "Risk", "number", "com.atlassian.plugins.atlassian-connect-plugin:acme__risk"),
+            _field("customfield_61", "Tier", "string", "com.atlassian.plugins.atlassian-connect-plugin:acme__tier"),
+            _field("customfield_62", "Code", "string", _CT + "textfield"),
+            _field("customfield_63", "Story points", "number", "com.pyxis.greenhopper.jira:jsw-story-points"),
+            _field("customfield_64", "Team", "any", "com.atlassian.teams:rm-teams-custom-field-team")]
+    defs = {d.field_id: d for d in ca.catalog_definitions(site, connector_id="jira-1", connector_name="JIRA")[0]}
+    assert defs["customfield_60"].visibility is Visibility.RESTRICTED
+    assert defs["customfield_61"].visibility is Visibility.RESTRICTED
+    for fid in ("customfield_62", "customfield_63", "customfield_64"):
+        assert defs[fid].visibility is Visibility.RECORD, fid
