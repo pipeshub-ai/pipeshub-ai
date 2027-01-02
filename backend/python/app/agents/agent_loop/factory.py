@@ -81,6 +81,7 @@ from app.agent_loop_lib.transport.opik_tracing import (
 )
 from app.agent_loop_lib.transport.prompt_cache import CacheScope, PromptCacheSettings
 from app.agent_loop_lib.transport.registry import TransportRegistry
+from app.agents.actions.dashboards.tools import register_dashboard_tools
 from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
 from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
 from app.agents.agent_loop import parked_turn
@@ -224,6 +225,7 @@ from app.agents.agent_loop.sandbox_bridge import (
     sandbox_network_enabled,
 )
 from app.agents.agent_loop.schedule_tool import register_schedule_tool
+from app.agents.agent_loop.server_lists import open_server_lists, with_server_lists
 from app.agents.agent_loop.skills.labelled_manager import RequestSkillManager
 from app.agents.agent_loop.skills.provenance import RequestSkillProvenance
 from app.agents.agent_loop.skills_wiring import (
@@ -649,17 +651,26 @@ class PipesHubAgentFactory:
         )
         # And each call's prompt is observed for the answer's label.
         label_ledger = current_ledger()
+        # The long lists the server writes into this run's answer. Not in a Private mode, which keeps only citations of
+        # what the model was shown, and not where the answer is a tool call's argument.
+        from app.agent_loop_lib.tools.builtin.planning.final_answer import (
+            final_answer_enabled,
+        )
+
+        server_lists = (
+            open_server_lists(context.tool_state) if not chat_profile.private and not final_answer_enabled() else None
+        )
         transport_registry = TransportRegistry()
         # Outside usage reporting: a call an interceptor answers reaches no provider, and is reported to the usage sink
         # as its own row (the interceptor's label, the usage its response carries). With none installed
         # `with_model_call_interceptor` returns the factory it is given.
         transport_registry.register(
             "langchain",
-            with_ledger(with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
+            with_server_lists(with_ledger(with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
                 lambda: _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)),
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink, model_calls=model_calls), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
+            ), usage_sink, model_calls=model_calls), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger), server_lists, context.cancellation_token),
         )
         # Same model as "langchain" above, reached through the provider's own
         # SDK instead. LangChain builds an AIMessageChunk per streamed token and
@@ -701,11 +712,11 @@ class PipesHubAgentFactory:
 
         transport_registry.register(
             DIRECT_TRANSPORT,
-            with_ledger(with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
+            with_server_lists(with_ledger(with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
                 _direct_or_langchain,
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink, model_calls=model_calls), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
+            ), usage_sink, model_calls=model_calls), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink), label_ledger), server_lists, context.cancellation_token),
         )
 
         # Gate on the SAME resolution the legacy LangGraph path uses
@@ -842,6 +853,7 @@ class PipesHubAgentFactory:
         )
         tool_registry.register_tool(RetrieveArtifactContentTool(store=artifact_store))
         _ = await register_schedule_tool(tool_registry, context)
+        await register_dashboard_tools(tool_registry, context)
         _register_final_answer_if_enabled(tool_registry)
         if skill_manager is not None:
             register_skill_preloading(hooks, skill_manager)

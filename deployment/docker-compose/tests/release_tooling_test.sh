@@ -97,7 +97,7 @@ check "refuses an installer with a fixed health timeout" "$out" "HEALTH_WAIT_SEC
 
 make_stub_installer "$TMP_ROOT/guard/install.sh"
 # Strip --upgrade so the last guard is the one that fires.
-sed -i 's/ --upgrade / --nope /' "$TMP_ROOT/guard/install.sh"
+sed -i.bak 's/ --upgrade / --nope /' "$TMP_ROOT/guard/install.sh"
 out="$(PIPESHUB_BASE_VERSION=1 PIPESHUB_TARGET_VERSION=2 bash "$GUARD_DIR/upgrade_smoke.sh" 2>&1)"
 check "refuses an installer with no --upgrade flag" "$out" "no --upgrade flag"
 
@@ -278,10 +278,10 @@ check "and still says how to keep code execution" "$out" "./install.sh --yes --u
 if [[ "$before" == "$(cat "$RB/.env")" ]]; then pass "the warning leaves .env untouched"; else fail "the warning leaves .env untouched"; fi
 # At a terminal it asks first; no is no rollback and no change. (script(1) gives the run a terminal.)
 if command -v script >/dev/null 2>&1; then
-  out="$(printf 'n\n' | LOCAL_PLANE=1 PATH="$PATH" script -qec "bash '$RB/rollback.sh' 0.6.0" /dev/null 2>&1)"
+  out="$(printf 'n\n' | LOCAL_PLANE=1 PATH="$PATH" python3 "$SCRIPT_DIR/in_terminal.py" bash "$RB/rollback.sh" 0.6.0 2>&1)"
   check "asks at a terminal and stops on no" "$out" "not rolled back. To keep code execution"
   if [[ "$before" == "$(cat "$RB/.env")" ]]; then pass "a no leaves .env untouched"; else fail "a no leaves .env untouched"; fi
-  out="$(printf 'y\n' | LOCAL_PLANE=1 PATH="$PATH" script -qec "bash '$RB/rollback.sh' 0.6.0" /dev/null 2>&1)"
+  out="$(printf 'y\n' | LOCAL_PLANE=1 PATH="$PATH" python3 "$SCRIPT_DIR/in_terminal.py" bash "$RB/rollback.sh" 0.6.0 2>&1)"
   check "rolls back on yes" "$out" "rolled back to 0.6.0"
   printf 'IMAGE_TAG=0.7.0\nAPP_PORT=3000\nDATA_STORE=neo4j\n' >"$RB/.env"
   printf '2026-01-01T00:00:00Z 0.6.0\n2026-02-01T00:00:00Z 0.7.0\n' >"$RB/.pipeshub-image-history"

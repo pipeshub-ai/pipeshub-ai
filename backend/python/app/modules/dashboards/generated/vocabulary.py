@@ -35,10 +35,10 @@ class KeyCondition(RootModel[Literal['person', 'container', 'parent']]):
 
 
 class NotOffered(
-    RootModel[Literal['organization', 'linked_to', 'entity', 'mentions', 'inside', 'text', 'amount', 'content_state', 'extension', 'size_bytes', 'mime_type', 'subject']]
+    RootModel[Literal['organization', 'linked_to', 'entity', 'mentions', 'inside', 'text', 'amount', 'content_state', 'extension', 'size_bytes', 'mime_type', 'subject', 'sender_address', 'sender_domain', 'recipient_address', 'recipient_domain', 'has_attachment', 'thread', 'channel_type', 'shared_channel', 'in_thread', 'has_file', 'has_link', 'edited']]
 ):
     root: Annotated[
-        Literal['organization', 'linked_to', 'entity', 'mentions', 'inside', 'text', 'amount', 'content_state', 'extension', 'size_bytes', 'mime_type', 'subject'],
+        Literal['organization', 'linked_to', 'entity', 'mentions', 'inside', 'text', 'amount', 'content_state', 'extension', 'size_bytes', 'mime_type', 'subject', 'sender_address', 'sender_domain', 'recipient_address', 'recipient_domain', 'has_attachment', 'thread', 'channel_type', 'shared_channel', 'in_thread', 'has_file', 'has_link', 'edited'],
         Field(
             description='Conditions and fields the record query has and a definition does not: refused by name.'
         ),

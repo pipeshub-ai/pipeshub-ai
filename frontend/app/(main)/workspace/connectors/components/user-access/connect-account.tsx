@@ -12,6 +12,7 @@ import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { CONNECTOR_OAUTH_POST_MESSAGE } from '@/app/(main)/connectors/oauth/connector-oauth-window-messages';
 import { ConnectorsApi } from '../../api';
 import type { UserAccessConnector } from '../../types';
+import { workspaceHint } from './workspace-hint';
 import { webUrlOrThrow } from '@/lib/utils/web-url';
 
 // shortcut: Notion is the only per-user connector type; add a link per type when another one arrives.
@@ -67,6 +68,14 @@ function TokenDialog({
   };
 
   const helpUrl = connector ? TOKEN_HELP_URL[connector.type] : undefined;
+  const which = connector
+    ? workspaceHint(t, {
+        workspaceName: connector.workspaceName,
+        source: connector.type,
+        name: connector.name,
+        pasteToken: true,
+      })
+    : null;
   return (
     <Dialog.Root open={connector !== null} onOpenChange={(open) => !open && !busy && onClose()}>
       <Dialog.Content style={{ maxWidth: '30rem' }} {...{ [CONNECT_DIALOG_ATTR]: '' }}>
@@ -76,6 +85,11 @@ function TokenDialog({
         <Dialog.Description size="2" style={{ color: 'var(--slate-11)' }}>
           {t('workspace.connectors.userAccess.connectDialog.description', { source: connector?.type ?? '' })}
         </Dialog.Description>
+        {which ? (
+          <Text as="p" size="2" weight="medium" mt="2" style={{ overflowWrap: 'anywhere' }}>
+            {which}
+          </Text>
+        ) : null}
         {helpUrl ? (
           <Box mt="2">
             <Link href={helpUrl} target="_blank" rel="noopener noreferrer" size="2">
@@ -253,6 +267,12 @@ export function ConnectAccountAction({
 
   const source = connector.type;
   const { name } = connector;
+  const which = workspaceHint(t, {
+    workspaceName: connector.workspaceName,
+    source,
+    name,
+    pasteToken: !connector.signInAvailable,
+  });
 
   const disconnect = async () => {
     setDisconnecting(true);
@@ -335,7 +355,7 @@ export function ConnectAccountAction({
           loading={signingIn}
           loadingLabel={t('workspace.connectors.userAccess.connectDialog.signingIn', { source })}
           onClick={() => void start()}
-          aria-describedby={connector.signInAvailable ? hintId : undefined}
+          aria-describedby={which || connector.signInAvailable ? hintId : undefined}
         >
           {connector.connection
             ? t('workspace.connectors.userAccess.reconnect')
@@ -343,10 +363,19 @@ export function ConnectAccountAction({
         </LoadingButton>
         {disconnectControl}
       </Flex>
-      {connector.signInAvailable ? (
-        <Text id={hintId} size="1" color="gray">
-          {t('workspace.connectors.userAccess.connectDialog.signInHintInApp', { source })}
-        </Text>
+      {which || connector.signInAvailable ? (
+        <Flex id={hintId} direction="column" gap="1">
+          {which ? (
+            <Text size="1" weight="medium" style={{ overflowWrap: 'anywhere' }}>
+              {which}
+            </Text>
+          ) : null}
+          {connector.signInAvailable ? (
+            <Text size="1" color="gray">
+              {t('workspace.connectors.userAccess.connectDialog.signInHintInApp', { source })}
+            </Text>
+          ) : null}
+        </Flex>
       ) : null}
       {error ? (
         <Text size="1" color="red" role="alert">

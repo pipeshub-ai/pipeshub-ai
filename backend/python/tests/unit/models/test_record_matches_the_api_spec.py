@@ -153,3 +153,27 @@ def test_the_spec_knows_every_field_of_a_mail_and_a_ticket(field: str, schema: d
     detail = record["properties"][field]
     assert detail.get("additionalProperties") is False
     assert sorted(set(schema["rule"]["properties"]) - set(detail["properties"])) == []
+
+
+_CONSTRAINTS = ("minLength", "maxLength", "maxItems", "uniqueItems", "enum")
+
+
+def _constraints(schema: dict) -> dict:
+    """The bounds a value must meet, on the property and on its items; a ``minLength`` of 0 bounds nothing."""
+    own = {k: schema[k] for k in _CONSTRAINTS if k in schema and not (k == "minLength" and schema[k] == 0)}
+    items = schema.get("items")
+    if isinstance(items, dict) and (inner := _constraints(items)):
+        own["items"] = inner
+    return own
+
+
+def test_the_spec_states_the_bounds_the_mail_rule_enforces() -> None:
+    """A value the store refuses must not be one the spec allows: each bound is copied by hand, so it is compared."""
+    record = openapi_spec()["components"]["schemas"]["GetRecordByIdResponseSchema"]["properties"]["record"]
+    documented = record["properties"]["mailRecord"]["properties"]
+    differ = {
+        name: (_constraints(rule), _constraints(documented[name]))
+        for name, rule in mail_record_schema["rule"]["properties"].items()
+        if name in documented and _constraints(rule) != _constraints(documented[name])
+    }
+    assert differ == {}, "mailRecord bounds differ from the mails rule (rule, spec): " + repr(differ)

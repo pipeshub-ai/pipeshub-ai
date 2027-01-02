@@ -258,17 +258,351 @@ async def test_a_removal_that_waits_for_its_repository_leaves_the_users_lock_fre
     assert await asyncio.wait_for(removal, 20) is True and not repo.dir.exists()
 
 
-async def test_a_removal_gives_up_on_a_repository_that_stays_busy(repo, monkeypatch):
+@pytest.mark.parametrize("kind", ["thread", "file"])
+async def test_a_removal_gives_up_on_a_repository_that_stays_busy(repo, monkeypatch, kind):
     repo.save_meta(name="x", connectorId="c1")
     monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 0.2)
-    with _held(repo.dir / ".repo.lock"), pytest.raises(store.StoreError) as failed:
+    with _writing(repo, kind), pytest.raises(store.StoreError) as failed:
         await asyncio.wait_for(store.remove_under_registration_lock(repo, repo.destroy, "c1"), 20)
     assert failed.value.reason == "repository_busy" and repo.exists() and _free(_lock_file(repo))
 
 
+async def test_a_removal_is_not_starved_by_writers_that_hand_the_repository_to_each_other(repo, monkeypatch):
+    """It waits for the repository as a writer does, so a writer that lets go and comes back cannot keep it out. The lock is not first-come: a
+    writer already waiting may take it before the removal does, and writers with no gap at all can keep it out until its wait ends. Here each
+    writer lets go only once the removal is waiting, and takes it again only after the removal has had it."""
+    repo.save_meta(name="x", connectorId="c1")
+    waiting, taken, second = threading.Event(), threading.Event(), threading.Event()
+    writers: list[threading.Thread] = []
+    real = repo._lock.thread
+
+    class Watched:
+        """The repository's thread lock, telling who waits for it and when somebody other than a writer gets it."""
+
+        def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+            writer = threading.current_thread() in writers
+            if blocking and not writer:
+                waiting.set()
+            elif blocking and holders:
+                second.set()
+            got = real.acquire(blocking, timeout)
+            if got and writer:
+                holders.append(threading.current_thread())
+            elif got and blocking:
+                taken.set()
+            return got
+
+        def release(self) -> None:
+            real.release()
+
+    holders: list[threading.Thread] = []
+    monkeypatch.setattr(repo._lock, "thread", Watched())
+
+    def write() -> None:
+        with repo._lock:
+            waiting.wait(30)
+        taken.wait(30)  # not again before the removal has had it
+        with repo._lock:
+            pass
+
+    writers.extend(threading.Thread(target=write) for _ in range(2))
+    removal = None
+    try:
+        writers[0].start()
+        assert await until(lambda: holders)
+        writers[1].start()
+        assert await until(second.is_set)  # one holds it, the other waits for it
+        removal = asyncio.create_task(store.remove_under_registration_lock(repo, repo.destroy, "c1"))
+        assert await until(waiting.is_set), "the removal did not wait for the repository"
+        assert await asyncio.wait_for(removal, 20) is True
+        assert not repo.dir.exists()
+    finally:
+        waiting.set()
+        taken.set()
+        if removal is not None:
+            removal.cancel()
+            with contextlib.suppress(asyncio.CancelledError, store.StoreError):
+                await removal
+        for writer in writers:
+            if writer.ident is not None:
+                await asyncio.to_thread(writer.join, 20)
+
+
+@contextlib.contextmanager
+def _writing(repo, kind: str, step=None):
+    """The repository lock held by another thread (``thread``) or another process (``file``) until the yielded event is set, which also runs
+    ``step`` under it."""
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with repo._lock if kind == "thread" else _held(repo.dir / ".repo.lock"):
+            held.set()
+            release.wait(20)
+            if step:
+                step()
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert held.wait(10)
+        yield release
+    finally:
+        release.set()
+        holder.join(20)
+
+
+def _watch_queued(monkeypatch) -> list[bool]:
+    """Gains an item each time a removal goes to wait for its repository as a writer does."""
+    queued, real = [], store._remove_as_a_writer
+
+    async def remove(*args):
+        queued.append(True)
+        return await real(*args)
+
+    monkeypatch.setattr(store, "_remove_as_a_writer", remove)
+    return queued
+
+
+async def _removal_threads_ended() -> bool:
+    return await until(lambda: not any(t.name == "local-repo-removal" for t in threading.enumerate()))
+
+
+@pytest.mark.parametrize("kind", ["thread", "file"])
+async def test_a_removal_that_has_gone_to_wait_for_the_repository_holds_no_user_lock(repo, monkeypatch, kind):
+    repo.save_meta(name="x", connectorId="c1")
+    queued = _watch_queued(monkeypatch)
+    with _writing(repo, kind):
+        removal = asyncio.create_task(store.remove_under_registration_lock(repo, repo.destroy, "c1"))
+        assert await until(lambda: queued)
+        async with store.registration_lock(repo.dir.parent, 5):  # the user's other registrations take their turn
+            assert repo.exists() and not removal.done()
+    assert await asyncio.wait_for(removal, 20) is True and not repo.dir.exists()
+
+
+async def test_a_queued_removal_that_finds_a_registration_under_way_lets_the_repository_go(repo, monkeypatch):
+    """The queued removal holds the repository lock and only tries the user's: the registration that holds that one may be waiting for this one."""
+    repo.save_meta(name="x", connectorId="c1")
+
+    def take() -> bool:
+        with repo.lock_if_free() as free:
+            return free
+
+    queued = _watch_queued(monkeypatch)
+    with _writing(repo, "thread") as release:
+        removal = asyncio.create_task(store.remove_under_registration_lock(repo, repo.destroy, "c1", wait=20))
+        assert await until(lambda: queued)
+        with _held(_lock_file(repo)):
+            release.set()
+            assert await _removal_threads_ended()
+            assert await asyncio.to_thread(take) and repo.exists() and not removal.done()
+    assert await asyncio.wait_for(removal, 20) is True and not repo.dir.exists()
+
+
+@pytest.mark.parametrize("case", ["destroy", "remove_unclaimed", "made_again"])
+async def test_a_repository_registered_again_while_its_removal_queued_is_left(repo, monkeypatch, case):
+    repo.save_meta(name="x", connectorId=None if case == "remove_unclaimed" else "c1")
+
+    def register_again() -> None:
+        if case == "made_again":
+            repo.destroy("c1")
+            repo.save_meta(name="y", connectorId="c2")
+        else:
+            repo.update_meta(connectorId="c2")
+
+    fn, args = (repo.remove_unclaimed, ()) if case == "remove_unclaimed" else (repo.destroy, ("c1",))
+    queued = _watch_queued(monkeypatch)
+    with _writing(repo, "thread", register_again):
+        removal = asyncio.create_task(store.remove_under_registration_lock(repo, fn, *args))
+        assert await until(lambda: queued)
+    assert await asyncio.wait_for(removal, 20) is False
+    assert repo.exists() and repo.meta()["connectorId"] == "c2"
+
+
+@pytest.mark.parametrize("kind", ["thread", "file"])
+async def test_a_removal_cancelled_while_it_waits_returns_at_once_and_removes_nothing_later(repo, monkeypatch, kind):
+    repo.save_meta(name="x", connectorId="c1")
+    queued = _watch_queued(monkeypatch)
+    with _writing(repo, kind):
+        removal = asyncio.create_task(store.remove_under_registration_lock(repo, repo.destroy, "c1"))
+        assert await until(lambda: queued)
+        removal.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(removal, 5)
+    assert await _removal_threads_ended()
+    assert repo.exists() and _free(_lock_file(repo)) and _free(repo.dir / ".repo.lock")
+
+
+async def test_a_removal_cancelled_after_it_started_is_raised_only_once_it_has_ended(repo, monkeypatch):
+    repo.save_meta(name="x", connectorId="c1")
+    started, go = threading.Event(), threading.Event()
+
+    def remove() -> bool:
+        started.set()
+        assert go.wait(10)
+        return repo.destroy("c1")
+
+    queued = _watch_queued(monkeypatch)
+    with _writing(repo, "thread") as release:
+        removal = asyncio.create_task(store.remove_under_registration_lock(repo, remove))
+        assert await until(lambda: queued)
+        release.set()
+        assert await until(started.is_set)
+        for _ in range(3):  # cancelled again and again: it still does not return early
+            removal.cancel()
+            await asyncio.sleep(0)
+        assert not removal.done()
+        go.set()
+        with pytest.raises(asyncio.CancelledError):
+            await removal
+    assert not repo.dir.exists(), "the caller was told while the removal was still running"
+
+
+async def test_a_removal_cancelled_as_it_gets_the_repository_does_not_run(repo, monkeypatch):
+    """The waiting thread has the repository's lock and has not started the removal: the cancellation wins, and nothing is removed afterwards."""
+    repo.save_meta(name="x", connectorId="c1")
+    handing_over, cancelled, ran = threading.Event(), threading.Event(), []
+    real, loop_thread = store._try_lock_file, threading.current_thread()
+
+    def try_lock_file(path, **kwargs):
+        if threading.current_thread() is not loop_thread:
+            handing_over.set()
+            assert cancelled.wait(10)
+        return real(path, **kwargs)
+
+    queued = _watch_queued(monkeypatch)
+    with _writing(repo, "thread") as release:
+        removal = asyncio.create_task(store.remove_under_registration_lock(repo, lambda: ran.append(True) or repo.destroy("c1")))
+        assert await until(lambda: queued)
+        monkeypatch.setattr(store, "_try_lock_file", try_lock_file)
+        release.set()
+        assert await until(handing_over.is_set)
+        removal.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(removal, 5)
+        cancelled.set()
+    assert await _removal_threads_ended()
+    with repo._lock:  # an executor thread, had one been used, has let it go by now
+        pass
+    assert not ran and repo.exists()
+
+
+async def test_removals_waiting_for_a_busy_repository_leave_the_default_executor_free(repo, monkeypatch):
+    repo.save_meta(name="x", connectorId="c1")
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 30)
+    workers = 4
+    queued = _watch_queued(monkeypatch)
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        asyncio.get_running_loop().set_default_executor(pool)
+        with _writing(repo, "thread"):
+            removals = [asyncio.create_task(store.remove_under_registration_lock(repo, repo.destroy, "c1")) for _ in range(workers)]
+            assert await until(lambda: len(queued) == workers)
+            for removal in removals:
+                removal.cancel()
+            await asyncio.gather(*removals, return_exceptions=True)
+            assert await asyncio.wait_for(asyncio.to_thread(lambda: True), 5)
+        assert await _removal_threads_ended()
+
+
+def _removal_threads() -> int:
+    return sum(t.name == "local-repo-removal" for t in threading.enumerate())
+
+
+async def _refused_busy(repo) -> None:
+    with pytest.raises(store.StoreError) as refused:
+        await asyncio.wait_for(store.remove_under_registration_lock(repo, repo.destroy, "c1"), 10)
+    assert refused.value.reason == "repository_busy"
+
+
+async def test_only_so_many_removals_wait_at_once_and_a_cancelled_one_counts_until_it_has_ended(repo, monkeypatch):
+    repo.save_meta(name="x", connectorId="c1")
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 30)
+    waiters = 8  # store.REMOVAL_WAITERS
+    assert await _removal_threads_ended()
+    with _writing(repo, "thread"):
+        removals = [asyncio.create_task(store.remove_under_registration_lock(repo, repo.destroy, "c1")) for _ in range(waiters + 1)]
+        refused, waiting = await asyncio.wait(removals, timeout=10, return_when=asyncio.FIRST_COMPLETED)
+        try:
+            assert [r.exception().reason for r in refused] == ["repository_busy"]
+            assert _removal_threads() == waiters == len(waiting)
+        finally:
+            for removal in removals:
+                removal.cancel()
+            await asyncio.gather(*removals, return_exceptions=True)
+        assert _removal_threads() == waiters  # their callers are gone, the threads are not
+        await _refused_busy(repo)
+        assert _removal_threads() == waiters
+    assert await _removal_threads_ended()
+    assert await store.remove_under_registration_lock(repo, repo.destroy, "c1") is True
+
+
+async def test_a_removal_whose_thread_cannot_be_started_is_busy(repo, monkeypatch):
+    repo.save_meta(name="x", connectorId="c1")
+    real = threading.Thread.start
+
+    def start(thread):
+        if thread.name == "local-repo-removal":
+            raise RuntimeError("can't start new thread")
+        real(thread)
+
+    with _writing(repo, "thread"):
+        monkeypatch.setattr(threading.Thread, "start", start)
+        await _refused_busy(repo)
+    assert repo.exists()
+
+
+@pytest.mark.parametrize("ending", ["done", "busy", "failed", "cancelled", "not_started"])
+async def test_a_removals_place_among_the_waiters_is_free_again_however_it_ended(repo, monkeypatch, ending):
+    repo.save_meta(name="x", connectorId="c1")
+    monkeypatch.setattr(store, "_removal_slots", threading.BoundedSemaphore(1), raising=False)
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 3 if ending == "busy" else 30)
+    queued, real = _watch_queued(monkeypatch), threading.Thread.start
+
+    def remove() -> bool:
+        if ending == "failed":
+            raise OSError("disk")
+        return False
+
+    def start(thread):
+        if thread.name == "local-repo-removal":
+            raise RuntimeError("can't start new thread")
+        real(thread)
+
+    with _writing(repo, "thread") as release:
+        if ending == "not_started":
+            monkeypatch.setattr(threading.Thread, "start", start)
+        first = asyncio.create_task(store.remove_under_registration_lock(repo, remove))
+        assert await until(lambda: queued)
+        monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 30)  # the first one's deadline is set
+        if ending != "not_started":
+            await _refused_busy(repo)  # the one place is the first one's
+        if ending == "cancelled":
+            first.cancel()
+        if ending in ("done", "failed"):
+            release.set()
+        with contextlib.suppress(asyncio.CancelledError, store.StoreError, OSError):
+            await asyncio.wait_for(first, 20)
+    monkeypatch.setattr(threading.Thread, "start", real)
+    assert await _removal_threads_ended()
+    queued.clear()
+    with _writing(repo, "thread"):
+        second = asyncio.create_task(store.remove_under_registration_lock(repo, repo.destroy, "c1"))
+        assert await until(lambda: queued)
+    assert await asyncio.wait_for(second, 20) is True
+
+
+async def test_a_wait_longer_than_a_thread_lock_allows_is_still_waited(repo, monkeypatch):
+    repo.save_meta(name="x", connectorId="c1")
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 1e300)
+    queued = _watch_queued(monkeypatch)
+    with _writing(repo, "thread"):
+        removal = asyncio.create_task(store.remove_under_registration_lock(repo, repo.destroy, "c1"))
+        assert await until(lambda: queued)
+    assert await asyncio.wait_for(removal, 20) is True and not repo.dir.exists()
+
+
 async def test_a_removal_waits_for_the_users_lock_only_as_long_as_its_repositorys_wait_has_left(repo, monkeypatch):
     repo.save_meta(name="x", connectorId="c1")
-    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 0.5)
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 3)
     real, waits = store.registration_lock, []
 
     def lock(user_dir, wait, **kwargs):
@@ -276,9 +610,69 @@ async def test_a_removal_waits_for_the_users_lock_only_as_long_as_its_repository
         return real(user_dir, wait, **kwargs)
 
     monkeypatch.setattr(store, "registration_lock", lock)
-    with _held(repo.dir / ".repo.lock"), pytest.raises(store.StoreError):
-        await asyncio.wait_for(store.remove_under_registration_lock(repo, repo.destroy, "c1", wait=30), 20)
-    assert waits[0] == 30 and len(waits) > 1 and max(waits[1:]) <= 0.5
+    queued = _watch_queued(monkeypatch)
+    with _writing(repo, "thread") as release:
+        removal = asyncio.create_task(store.remove_under_registration_lock(repo, repo.destroy, "c1", wait=30))
+        assert await until(lambda: queued)
+        with _held(_lock_file(repo)):
+            release.set()  # the queued removal gets the repository, finds the user's lock held, and waits for that one with what is left
+            with pytest.raises(store.StoreError):
+                await asyncio.wait_for(removal, 20)
+    assert waits[0] == 30 and len(waits) > 1 and max(waits[1:]) <= 3
+
+
+async def test_the_polls_of_a_held_users_lock_are_uneven(repo, monkeypatch):
+    """Polls at a fixed interval can fall in step with a holder that lets go at that interval, and never find the lock free. The clock is the
+    test's own: it moves by what each poll asks to sleep. (That the wait ends is the test of a held lock above.)"""
+    waits, clock, real = [], [0.0], asyncio.sleep
+
+    async def sleep(seconds, *args):
+        waits.append(seconds)
+        clock[0] += seconds
+        await real(0)
+
+    with _held(_lock_file(repo)):
+        monkeypatch.setattr(store, "_monotonic", lambda: clock[0])
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+        with pytest.raises(store.StoreError):
+            async with store.registration_lock(repo.dir.parent, 0.5):
+                pass
+    assert len(set(waits)) > 3 and 0 < min(waits) and max(waits) <= 0.03
+
+
+@pytest.mark.parametrize("after_waiting", [False, True], ids=["at_once", "after_waiting"])
+async def test_a_removal_cancelled_after_it_started_still_accounts_the_bytes_it_removed(repo, monkeypatch, tmp_path, after_waiting):
+    """``destroy`` finds the store's lock busy and leaves the count to its caller, which is cancelled: the count is corrected all the same."""
+    repo.save_meta(name="x", connectorId="c1")
+    name = str(repo.dir.relative_to(tmp_path))
+    store.budget.write_summary(tmp_path, {name: 5})
+    started, go, destroyed = threading.Event(), threading.Event(), threading.Event()
+
+    def remove() -> bool:
+        started.set()
+        assert go.wait(10)
+        out = repo.destroy("c1")
+        destroyed.set()
+        return out
+
+    queued = _watch_queued(monkeypatch)
+    with _held(tmp_path / store.budget.STORE_LOCK):
+        with _writing(repo, "thread") if after_waiting else contextlib.nullcontext() as release:
+            removal = asyncio.create_task(store.remove_under_registration_lock(repo, remove))
+            if after_waiting:
+                assert await until(lambda: queued)
+                release.set()
+            assert await until(started.is_set)
+            assert bool(queued) is after_waiting
+            removal.cancel()
+            await asyncio.sleep(0)
+            go.set()
+            assert await until(destroyed.is_set)
+        assert await until(lambda: _free(_lock_file(repo)))  # what is left waits for the store's lock with the user's free
+        assert not removal.done()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(removal, 20)
+    assert name not in store.budget.read_summary(tmp_path, lambda _p: 0)
 
 
 async def test_a_removal_waits_for_the_stores_lock_with_the_users_lock_free(repo, tmp_path):
@@ -412,6 +806,18 @@ def test_a_removed_repository_drops_the_builds_kept_for_it(repo):
         store._orphans[str(repo.dir)] = []
     assert repo.destroy("c1") is True
     assert str(repo.dir) not in store._orphans
+
+
+def test_a_stored_count_that_is_not_a_number_does_not_fail_the_accounting_of_a_removal(repo):
+    repo.save_meta(name="x", connectorId="c1")
+    name, base = str(repo.dir.relative_to(repo.dir.parents[2])), repo.dir.parents[2]
+    store.budget.write_summary(base, {name: 5})
+    db = store.ManifestDB(repo.dir / "manifest.db")
+    db.create = True
+    with db.tx() as conn:
+        store.ManifestDB.set_meta(conn, "physical_bytes", "not-a-number")
+    repo.forget_removed()
+    assert store.budget.read_summary(base, lambda _db: 0) == {name: 5}  # a count that cannot be read changes nothing
 
 
 @pytest.mark.parametrize("raw", ["abc", "nan", "inf", "-inf", "-1"])

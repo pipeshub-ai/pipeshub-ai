@@ -48,6 +48,7 @@ from app.connectors.core.base.connector.source_user_listing import (
     SourceUserListing,
 )
 from app.connectors.core.base.content_cache.types import StoredRow
+from app.connectors.core.base.data_processor.chat_author_backfill import start_chat_author_backfill
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
     COMMENTERS_BACKFILL_VERSION,
@@ -69,6 +70,7 @@ from app.connectors.core.base.data_processor.link_phase2 import (
     collecting_link_work,
     current_link_work,
 )
+from app.connectors.core.base.data_processor.partial_marks import PARTIAL_MARK_OF
 from app.connectors.core.base.data_processor.permission_sync_gate import (
     AccessLimitOwed,
     note_limited,
@@ -251,6 +253,7 @@ from app.services.messaging.record_titles import (
     clean_record_title,
 )
 from app.services.messaging.utils import MessagingUtils
+from app.services.permissions.access_status import stored_warnings
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import (
     ScopeGenerationConflict,
@@ -307,6 +310,8 @@ _PENDING_RECORD_CHANGES: contextvars.ContextVar[list[tuple[Record, RecordOutcome
     "pending_record_changes", default=None
 )
 _REPORTED_OUTCOMES = (RecordOutcome.NEW, RecordOutcome.UPDATED)
+# The collections a commenter edge ends in: a member, or a person node of the org.
+_PERSON_COLLECTIONS = frozenset({CollectionNames.USERS.value, CollectionNames.PEOPLE.value})
 
 
 def _collect_record_change(record: Record, outcome: RecordOutcome | None) -> None:
@@ -679,9 +684,10 @@ class _BatchLookups:
 
     async def replace_record_entity_relations(
         self, record_id: str, to_collections: list[str], origin: str, edges: list[dict], *, keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> frozenset[str] | None:
         """Held back where the store fails the whole transaction on a failed write (``defers_writes``), and
-        sent with the slice's others by ``flush``; sent now everywhere else."""
+        sent with the slice's others by ``flush``; sent now everywhere else. The people the record is saved without
+        (``IGraphDBProvider.replace_record_entity_relations``); None while held: ``flush`` returns them."""
         if not self._hold:
             return await self._store.replace_record_entity_relations(record_id, to_collections, origin, edges, keep_edge_types=keep_edge_types)
         if not record_id or not to_collections or not origin:
@@ -719,16 +725,19 @@ class _BatchLookups:
             await self.flush()
         self._held_edges.setdefault(collection, []).append(edge)
 
-    async def flush(self) -> None:
+    async def flush(self) -> dict[str, frozenset[str]]:
         """Send the held writes: the entity-relations replaces in one call, the edges in one call per collection.
-        Before the slice commits, and before any call that may see them."""
+        Before the slice commits, and before any call that may see them. By record, the people a held replace saved
+        it without."""
+        gone: dict[str, frozenset[str]] = {}
         if self._held:
             held, (collections, origin, keep) = self._held, self._held_shape
             self._held, self._held_shape = {}, None
-            await self._store.replace_records_entity_relations(held, list(collections), origin, keep_edge_types=keep)
+            gone = await self._store.replace_records_entity_relations(held, list(collections), origin, keep_edge_types=keep) or {}
         while self._held_edges:
             collection, edges = self._held_edges.popitem()
             await self._store.batch_create_edges(edges, collection=collection)
+        return gone
 
     async def get_record_by_external_id(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         connector_id = kwargs.get("connector_id", args[0] if args else None)
@@ -2462,6 +2471,14 @@ class DataSourceEntitiesProcessor:
         # An exempt connector never reads the licence, so it keeps writing while the licence cannot be read.
         return apps[connector_id] and not await permission_sync_licensed(self.config_service)
 
+    async def stored_permission_warnings(self, connector_id: str) -> list[dict[str, object]]:
+        """What the connector's last sync told its admin about access (``last_permission_warnings``), for a sync that did
+        not read everything it judges them by. Raises when they cannot be read: "none" would take them off."""
+        app = await self.data_store_provider.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, raise_on_error=True,
+        )
+        return stored_warnings((app or {}).get(ConnectorStateKeys.PERMISSION_WARNINGS))
+
     async def skips_permission_writes(self, connector_id: str | None) -> bool:
         """Whether a write of this connector's access is skipped: while it is unlicensed (``_unlicensed``), every
         grant, source group and role, membership, user-app link, and withdrawal of one, leaves what is stored as it
@@ -4028,6 +4045,11 @@ class DataSourceEntitiesProcessor:
             self._log_failure(f"Failed to update permissions for record {record.id}: {e}", e, exc_info=True)
             raise
 
+    def start_chat_author_backfill(self, connector_id: str) -> None:
+        """Starts, beside the sync, the copy of the authors of the connector's older chat records (``chat_author_backfill``):
+        detached, once per connector in this process, and nothing on a store that is not a graph."""
+        start_chat_author_backfill(getattr(self.data_store_provider, "graph_provider", None), self.org_id, connector_id, self.logger)
+
     async def link_record_commenters(self, record: Record, commenters: list[Commenter], *, unlinked: int = 0) -> None:
         """Write ``record``'s commenters and ``commenterCount`` from comments read outside its sync (the indexing
         stream, a commenter backfill). Its other person edges stay as the sync wrote them. Nothing is written for a
@@ -4053,6 +4075,51 @@ class DataSourceEntitiesProcessor:
             str(doc.get("_key") or doc.get("id")) for doc in docs
             if isinstance(doc.get(COMMENTER_COUNT_FIELD), int) and not isinstance(doc.get(COMMENTER_COUNT_FIELD), bool)
         }
+
+    async def settle_commenters_partial(self, record_ids: list[str]) -> None:
+        """Set ``commentersPartial`` on those of ``record_ids`` that store a ``commenterCount``, from what is stored: a
+        count that differs from the record's commenter edges leaves a commenter without an edge. No source is read. It
+        may also count another org's member, which reads as partial here: a lower bound said too often, never too
+        rarely. A commenters write can land between the reads and the write, so a record marked settled is read again
+        after it, and one whose count or edges changed is marked partial: the safe side, until the next write settles
+        it. The marks and that second read are one transaction: a second read that fails rolls a settled mark back, so
+        it never outlives the check that had to confirm it. A failed read or write raises."""
+        if not record_ids:
+            return
+        field = PARTIAL_MARK_OF[EntityRelations.COMMENTED_BY.value]
+        async with self._sync_transaction(explicit=True) as tx_store:
+            read = await _commenter_state(tx_store, record_ids)
+            if not read:
+                return
+            ensure_written(
+                await tx_store.batch_update_nodes(
+                    [{"id": key, field: count != linked} for key, (count, linked) in read.items()],
+                    CollectionNames.RECORDS.value,
+                ),
+                "the commenter marks of a backfill page",
+            )
+            settled = [key for key, (count, linked) in read.items() if count == linked]
+            if not settled:
+                return
+            after = await _commenter_state(tx_store, settled)
+            changed = [key for key in settled if after.get(key) != read[key]]
+            if changed:
+                ensure_written(
+                    await tx_store.batch_update_nodes([{"id": key, field: True} for key in changed],
+                                                      CollectionNames.RECORDS.value),
+                    "the commenter marks of a backfill page",
+                )
+
+    async def mark_partial(self, record_ids: list[str], role: EntityRelations) -> None:
+        """Mark ``record_ids``' ``role`` edges a lower bound (``PARTIAL_MARK_OF``) before a backfill reads them: one it
+        cannot read, or that the source has changed since, stays marked until a write settles it. A failed write raises."""
+        if record_ids:
+            ensure_written(
+                await self.data_store_provider.graph_provider.batch_update_nodes(
+                    [{"id": i, PARTIAL_MARK_OF[role.value]: True} for i in record_ids], CollectionNames.RECORDS.value,
+                ),
+                "the partial marks of a backfill page",
+            )
 
     async def commenters_backfilled(self, connector_id: str) -> bool:
         """Whether the connector's commenter backfill has passed every record it had stored. A failed read raises."""
@@ -10543,6 +10610,21 @@ class DataSourceEntitiesProcessor:
                 raise_on_error=raise_on_error,
             )
 
+    async def get_nodes_by_field_in(
+        self,
+        collection: str,
+        field: str,
+        values: list,
+        return_fields: list[str] | None = None,
+        *,
+        raise_on_error: bool = False,
+    ) -> list[dict]:
+        """``raise_on_error`` raises a failed read instead of answering []."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_nodes_by_field_in(
+                collection, field, values, return_fields, raise_on_error=raise_on_error,
+            )
+
     @retry_on_deadlock()
     async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool | None:
         # _sync_transaction: a reindex's path rewrite (Dropbox's moved folders) is checked against its stamp too.
@@ -10825,3 +10907,24 @@ class DataSourceEntitiesProcessor:
     #             exc_info=True
     #         )
     #         return False
+
+
+async def _commenter_state(graph: TransactionStore, record_ids: list[str]) -> dict[str, tuple[int, int]]:
+    """For each of ``record_ids`` that stores a ``commenterCount``: that count and how many of its commenter edges reach
+    a person. A failed read raises."""
+    docs = await graph.get_nodes_by_field_in(
+        CollectionNames.RECORDS.value, "_key", record_ids, return_fields=["_key", COMMENTER_COUNT_FIELD],
+        raise_on_error=True,
+    )
+    state: dict[str, tuple[int, int]] = {}
+    for doc in docs:
+        count = doc.get(COMMENTER_COUNT_FIELD)
+        if not isinstance(count, int) or isinstance(count, bool):
+            continue
+        key = str(doc.get("_key") or doc.get("id"))
+        edges = await graph.get_edges_from_node(
+            f"{CollectionNames.RECORDS.value}/{key}", CollectionNames.ENTITY_RELATIONS.value, raise_on_error=True,
+        )
+        state[key] = (count, sum(1 for e in edges or [] if e.get("edgeType") == EntityRelations.COMMENTED_BY.value
+                                 and str(e.get("_to") or "").split("/", 1)[0] in _PERSON_COLLECTIONS))
+    return state

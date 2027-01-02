@@ -72,7 +72,7 @@ describe('a platform tool\'s call that ended without an answer', () => {
 
   it('a code graph\'s failed call closes it; one that reads nothing, or is accounted for by other means, does not', () => {
     const failed = (toolName: string) => mayLack({ type: 'tool_call', toolCallId: 'c1', toolName, status: 'failed' });
-    for (const tool of ['codegraph__read_code', 'knowledgegraph__find_records', 'database_sandbox__execute_postgresql', 'skill_manage']) expect(failed(tool), tool).to.equal(true);
+    for (const tool of ['codegraph__read_code', 'knowledgegraph__find_co_mentioned_entities', 'database_sandbox__execute_postgresql', 'skill_manage']) expect(failed(tool), tool).to.equal(true);
     for (const tool of [...ACCOUNTED_TOOLS, 'coding_agent', 'calculator__evaluate_expression', 'web_search', 'remember', 'load_skill']) expect(failed(tool), tool).to.equal(false);
   });
 

@@ -165,6 +165,11 @@ on:
       - 'backend/python/app/agents/actions/knowledge_graph/ops/search.py'
       - 'backend/python/app/modules/retrieval/title_hits.py'
       - 'backend/python/app/utils/pattern_match.py'
+      # postgres/test_search_under_filters.py also runs a turn's real set-up, with a file attached and without, and its searches
+      - 'backend/python/app/agents/chat_modes/setup.py'
+      - 'backend/python/app/harness/assembly/chat.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/scope.py'
+      - 'backend/python/tests/integration/graph_db/attached_file_support.py'
       # postgres/test_restricted_page_search.py: a restricted page never crowds a readable one out of the search
       - 'backend/python/tests/integration/graph_db/restricted_page_support.py'
       - 'backend/python/tests/integration/graph_db/provenance_property_support.py'
@@ -208,6 +213,8 @@ on:
       - 'backend/python/app/connectors/services/trash_purge.py'
       - 'backend/python/app/connectors/services/ungranted_records.py'
       - 'backend/python/app/connectors/core/sync/full_sync_delete.py'
+      # The check of the person roles after a sync graph_db/test_role_checks_real_backends.py runs on the stores
+      - 'backend/python/app/connectors/core/sync/role_checks.py'
       - 'backend/python/app/services/janitor/**'
       - 'backend/python/app/services/principal_lifecycle/**'
       - 'backend/python/tests/integration/graph_db/test_code_graph_real_backends.py'
@@ -223,8 +230,12 @@ on:
       - 'backend/python/app/modules/retrieval/record_query/**'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/record_query.py'
       - 'backend/python/app/agents/agent_loop/knowledge_graph_policy.py'
+      # The tiles of dashboards, which the record query answers (graph_db/test_dashboard_tiles_real_backends.py, shard 8 too).
+      - 'backend/python/app/modules/dashboards/**'
       - 'backend/python/tests/unit/modules/retrieval/record_query_reference/**'
       - 'backend/python/tests/unit/modules/dashboards/**'
+      # What graph_db/test_dashboards_e2e_seed_real_backends.py writes to the store and counts there.
+      - 'deployment/e2e/seed_dashboards.py'
       - 'backend/python/app/modules/attributes/**'
       # postgres/test_drive_simulated_sync_pg.py, postgres/test_drive_returned_files_pg.py and postgres/test_drive_unconfirmed_folder_pg.py run cases of these files against the simulated Google Drive.
       - 'backend/python/tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py'
@@ -553,6 +564,8 @@ jobs:
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_shared)"
           mapfile -t files < <(python3 "$GITHUB_WORKSPACE/scripts/pg_shared_graph_files.py")
+          # Fresh generated worlds each night, as in backend-matrix.yml: 20 reports of dashboards instead of 5 (test_report_access_real_backends.py).
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export DASHBOARD_WORLDS=200 DASHBOARD_SEED="$GITHUB_RUN_ID"; fi
           sel=("${files[@]}" -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/shared.collected" "${sel[@]}"
           python -m pytest "${sel[@]}" --timeout=600 -rs --durations=20 --junitxml="$RUNNER_TEMP/shared-junit.xml"
@@ -582,7 +595,7 @@ jobs:
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_record_query)"
-          sel=(tests/integration/graph_db/test_record_query_real_backends.py tests/integration/graph_db/test_record_query_attributes_real_backends.py tests/integration/graph_db/test_record_query_queryable_real_backends.py tests/integration/graph_db/test_find_records_tracker_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          sel=(tests/integration/graph_db/test_record_query_real_backends.py tests/integration/graph_db/test_record_query_attributes_real_backends.py tests/integration/graph_db/test_record_query_queryable_real_backends.py tests/integration/graph_db/test_find_records_tracker_real_backends.py tests/integration/graph_db/test_dashboard_tiles_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/record-query.collected" "${sel[@]}"
           python -m pytest "${sel[@]}" --timeout=600 -rs --durations=20 --junitxml="$RUNNER_TEMP/record-query-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/record-query-junit.xml" --collected "$RUNNER_TEMP/record-query.collected"

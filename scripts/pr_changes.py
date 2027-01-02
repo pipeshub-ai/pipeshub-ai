@@ -88,6 +88,11 @@ PYTHON_APP = (
     "backend/nodejs/apps/src/modules/mcp/entity.tools.ts",
     "backend/nodejs/apps/src/modules/enterprise_search/validators/es_validators.ts",
     "backend/nodejs/apps/tests/contract/people-filter-cases.json",
+    # The names Node keeps a suggested dashboard private by: the Python test compares them with the tools'
+    # (tests/unit/harness/test_dashboards_tools.py).
+    "backend/nodejs/apps/src/modules/agent-harness/domain/dashboard-proposals.ts",
+    "backend/nodejs/apps/src/modules/agent-harness/domain/node-capabilities.ts",
+    "backend/nodejs/apps/src/modules/agent-harness/projection/frames.ts",
     # Where local storage keeps a mount's files: the Python storage search must resolve the same folder
     # (test_storage_search_mount_root.py reads both tables).
     "backend/nodejs/apps/tests/modules/storage/providers/local-mount-path.cases.json",
@@ -169,6 +174,23 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "backend/python/requirements/tools.lock",
         "backend/python/requirements/build.lock",
         "deployment/process_monitor.sh",
+        ".github/workflows/main.yml",
+    ),
+    # The installer on macOS (bash 3.2, BSD tools). What its suites read, without the rest of deployment/: few macOS
+    # runners run at a time.
+    "installer_macos": (
+        "install.sh",
+        f"{COMPOSE}/*.sh",
+        f"{COMPOSE}/scripts/*.sh",
+        f"{COMPOSE}/*.yml",
+        f"{COMPOSE}/env.template",
+        f"{COMPOSE}/ADVANCED_DEPLOYMENT.md",
+        f"{COMPOSE}/tests/installer_test.sh",
+        f"{COMPOSE}/tests/installer_day2_test.sh",
+        f"{COMPOSE}/tests/engines_installer_test.sh",
+        f"{COMPOSE}/tests/offline_bundle_test.sh",
+        f"{COMPOSE}/tests/in_terminal.py",
+        f"{COMPOSE}/tests/roomy_mac.sh",
         ".github/workflows/main.yml",
     ),
     "frontend": ("frontend/**", ".github/workflows/main.yml"),
@@ -254,10 +276,15 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/modules/pipeline/fakes.py",
     # The people filter oracle: the graph suites write its worlds through each store.
     f"{PYTHON}/tests/unit/modules/retrieval/people_*.py",
+    # The dashboard worlds and their reference: test_dashboard_tiles_real_backends.py writes them to each store.
+    f"{PYTHON}/tests/unit/modules/dashboards/*.py",
+    f"{PYTHON}/tests/unit/modules/retrieval/record_query_reference/*.py",
     # The record-query catalog doubles the Redis confirm suite drives (tests/integration/kv/test_catalog_confirm_redis_it.py).
     f"{PYTHON}/tests/unit/modules/retrieval/test_record_query_attributes.py",
     f"{PYTHON}/tests/unit/modules/retrieval/record_query_reference/**",  # the reference worlds a graph store is asked about
     f"{PYTHON}/tests/unit/modules/dashboards/**",
+    # The tickets of the dashboards journeys, which graph_db/test_dashboards_e2e_seed_real_backends.py writes to the stores.
+    "deployment/e2e/seed_dashboards.py",
     # Imported as ``from tests.<package> import <module>``, a form the rule test did not follow.
     f"{PYTHON}/tests/permissions/test_explain.py",
     f"{PYTHON}/tests/permissions/test_record_index_parity.py",

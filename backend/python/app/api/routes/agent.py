@@ -29,6 +29,7 @@ from app.agents.agent_gates import (
 )
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
+from app.agents.agent_loop.node_features import chat_features
 from app.agents.agent_loop.prompt_cache.principal import cache_principal
 from app.agents.agent_loop.protocol import resolve_protocol
 from app.agents.agent_loop.protocol.stream_collector import (
@@ -4285,6 +4286,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "toolApproval": chat_query.toolApproval,
                     "aclVersion": chat_query.aclVersion,
                     "scheduleFiring": scheduled_turn(request.headers),
+                    "nodeFeatures": chat_features(request.headers),
                     "nodeAuthorization": request.headers.get("authorization"),
                     "canWriteSkills": not token_lacks_scope(
                         getattr(request.state, "user", None), OAuthScopes.SKILL_WRITE,

@@ -13,19 +13,22 @@ import { serverReason } from '../../utils/failure-messages';
 import type { ConnectorInstance, PermissionFilter, PermissionFilterMode, PermissionStatus } from '../../types';
 
 const MAX_WARNINGS = 5;
+const MAX_NAMES = 10;
 const REFRESH_MS = 30_000;
+/** Not shown: the background sweep clears it, and search meanwhile checks access directly. Attempts that keep failing add `sweep_failing`, and a day without finishing adds `not_finishing`; both are shown. */
+const REBUILDING = 'needs_full_pass';
 const FILTER_MODES: PermissionFilterMode[] = ['inherit', 'legacy', 'scopes'];
 
 /** The server sends codes; each is worded by one of these keys under `attention.`, and anything else by `other`. */
 const ATTENTION_KEY: Record<string, string> = {
   pending_unreadable: 'unreadable',
-  needs_full_pass: 'rebuild',
   open_write_expired: 'unfinished',
   open_write_unleased: 'unfinished',
   open_writes_unreadable: 'unfinished',
   writes_unreadable: 'unfinished',
   stale_points: 'stale',
   sweep_failing: 'sweep',
+  not_finishing: 'late',
 };
 
 /** The icon font renders its name as text, so it is hidden from screen readers: the sentence beside it carries the meaning. */
@@ -46,6 +49,45 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
+type Warning = PermissionStatus['warnings'][number];
+
+/** One warning of the connector, worded by its code; a code this build does not know is worded as hidden items. */
+function WarningText({ warning }: { warning: Warning }) {
+  const { t } = useTranslation();
+  const [allNames, setAllNames] = useState(false);
+  const k = (key: string, o?: Record<string, unknown>) => t(`workspace.connectors.access.attention.${key}`, o);
+
+  if (warning.code === 'github_people_unread') return <Text size="2">{k('peopleUnread')}</Text>;
+  if (warning.code === 'github_people_not_linked') {
+    const people = warning.people ?? [];
+    const count = warning.items ?? people.length;
+    const shown = allNames ? people : people.slice(0, MAX_NAMES);
+    const names = shown.join(', ');
+    return (
+      <Flex direction="column" gap="1">
+        <Text size="2">{k('people', { count })}</Text>
+        {shown.length > 0 && (
+          <Text size="2" style={{ overflowWrap: 'anywhere' }}>
+            {shown.length < count ? k('peopleNamesFirst', { shown: shown.length, names }) : k('peopleNames', { names })}
+          </Text>
+        )}
+        {shown.length < people.length && (
+          <Button size="1" variant="ghost" style={{ alignSelf: 'start', minHeight: 44 }} onClick={() => setAllNames(true)}>
+            {k('showAll', { count: people.length - shown.length })}
+          </Button>
+        )}
+        <Text size="2">{k('peopleFix')}</Text>
+      </Flex>
+    );
+  }
+  return (
+    <Text size="2">
+      {warning.container && warning.items ? k('warning', { items: warning.items, container: warning.container }) : k('warningNoContainer')}
+      {warning.fix?.permission && warning.fix?.vendor && ` ${k('fix', { permission: warning.fix.permission, vendor: warning.fix.vendor })}`}
+    </Text>
+  );
+}
+
 /** The admin-only permission status of a team connector; Overview and Settings share it through SWR's cache. */
 function usePermissionStatus(instance: ConnectorInstance) {
   const isAdmin = useUserStore(selectIsAdmin) === true;
@@ -60,8 +102,8 @@ function usePermissionStatus(instance: ConnectorInstance) {
 
 /**
  * Admin-only notice on a connector's Overview, shown only when permissions need someone: folders hidden while an
- * update finishes, items hidden because the sync account cannot read their permissions, or a last refresh that failed
- * (access removed in the source may still be open here). When all is current it renders nothing; the last sync and its
+ * update finishes, items hidden because the sync account cannot read their permissions, people the sync could not link,
+ * or a last refresh that failed (access removed in the source may still be open here). A rebuild that finishes on its own is not shown. When all is current it renders nothing; the last sync and its
  * time are on the connector card, and "Sync now" is in Records status.
  */
 export function PermissionFreshness({ instance }: { instance: ConnectorInstance }) {
@@ -72,9 +114,10 @@ export function PermissionFreshness({ instance }: { instance: ConnectorInstance 
   // shortcut: a failed status read stays quiet, since it is nothing an admin can act on here; surface it if reads start failing for real
   if (!id || !data) return null;
   const k = (key: string, o?: Record<string, unknown>) => t(`workspace.connectors.access.${key}`, o);
-  const { pending, warnings, attention, state, lastPermissionSync } = data;
+  const { pending, warnings, state, lastPermissionSync } = data;
+  const attention = data.attention.filter((code) => code !== REBUILDING);
   const problems = attention.length + warnings.length;
-  const pendingFine = !pending.unreadable && state !== 'overflow' && pending.roots === 0;
+  const pendingFine = !pending.unreadable && (state !== 'overflow' || !attention.includes('sweep_failing')) && pending.roots === 0;
   // While a new sync runs the server's outcome is "running", so the notice goes away as soon as someone tries again.
   const refreshFailed = lastPermissionSync.outcome === 'failed';
   if (pendingFine && problems === 0 && !refreshFailed) return null;
@@ -107,10 +150,7 @@ export function PermissionFreshness({ instance }: { instance: ConnectorInstance 
                 ))}
                 {shown.map((w, i) => (
                   <li key={`${w.code}-${i}`}>
-                    <Text size="2">
-                      {w.container && w.items ? k('attention.warning', { items: w.items, container: w.container }) : k('attention.warningNoContainer')}
-                      {w.fix?.permission && w.fix?.vendor && ` ${k('attention.fix', { permission: w.fix.permission, vendor: w.fix.vendor })}`}
-                    </Text>
+                    <WarningText warning={w} />
                   </li>
                 ))}
               </ul>

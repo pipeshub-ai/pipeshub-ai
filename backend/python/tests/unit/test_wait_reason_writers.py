@@ -126,6 +126,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/web/connector.py', 'keyword', 'failed_page_reason(site_status)'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason or failed_page_reason(status_code)'): 1,
+    ('connectors/sources/zendesk/connector.py', 'keyword', 'reason'): 1,  # a log field: which step of the account time zone read failed; never a record's
     ('events/events.py', 'dict', 'None'): 2,
     ('events/events.py', 'dict', 'RETRY_SCHEDULED'): 1,
     ('events/events.py', 'dict', "record.get('reason')"): 1,
@@ -162,6 +163,16 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/citation_verifier/verifier.py', 'dict', 'reason'): 2,  # a log field (why a citation is malformed), never a record's; not shown
     ('modules/code_graph/edge_build_runner.py', 'dict', 'type(exc).__name__'): 1,  # a log field (the exception class of a build that is waiting for memory or disk), never a record's; not shown
     ('modules/code_graph/edge_build_runner.py', 'keyword', 'str(exc)'): 1,
+    # Why a dashboard's tile shows no number, a word of its answer (evaluate, and a description); never a record's.
+    ('modules/dashboards/evaluator.py', 'dict', 'result.reason'): 1,
+    ('modules/dashboards/evaluator.py', 'dict', 'why'): 1,
+    # The same word kept in a report of a dashboard, and why a report is its maker's alone; never a record's.
+    ('modules/dashboards/report.py', 'dict', "answered['reason']"): 1,
+    ('modules/dashboards/report.py', 'dict', "tile['reason']"): 1,
+    ('modules/dashboards/report.py', 'dict', "'zero'"): 1,
+    ('modules/dashboards/report.py', 'dict', "'parents_not_named'"): 1,
+    ('modules/dashboards/report.py', 'dict', "'no_records'"): 1,
+    ('modules/dashboards/report.py', 'dict', "'too_many_records'"): 1,
     ('modules/indexing/connector_off_events.py', 'dict', 'CONNECTOR_OFF'): 1,
     ('modules/indexing/connector_off_events.py', 'dict', "written_fields['reason']"): 1,
     ('modules/indexing/deleted_org.py', 'dict', 'ORG_DELETED_REASON'): 1,

@@ -48,6 +48,7 @@ from app.modules.retrieval.person_roles import (
     OFFERED_ROLE_NAMES,
     roles_with_hints,
 )
+from app.modules.retrieval.record_fields import LAZY_FIELDS_POINTER
 from app.modules.retrieval.selection_scope import (
     connection_sources_of,
     resolve_user_key,
@@ -1693,7 +1694,8 @@ class KnowledgeGraph:
             + _added_conditions_text()
             + _MENTIONS_CONDITION_TEXT
             + "or {\"any_of\": [...]}, {\"all_of\": [...]}, {\"not\": {...}}.\n"
-            f"Fields: {_record_field_guide()}.\n{_record_work_guide()}\nRoles: {_record_roles_guide()}.\n"
+            f"Fields: {_record_field_guide()}. {LAZY_FIELDS_POINTER}\n{_record_work_guide()}\n"
+            f"Roles: {_record_roles_guide()}.\n"
             "Values are not listed here: pass describe=[field] to get a field's values among the matches; "
             "describe also takes the name of a field not listed (a custom field such as \"story points\"): "
             "it finds the attributes of that name you can see, each with its key and values. Use the key as "
@@ -1739,7 +1741,8 @@ class KnowledgeGraph:
             ToolParameter(
                 name="describe", type=ParameterType.ARRAY, required=False, items={"type": "string"},
                 description=(
-                    "Value fields whose values among the matches to list, with counts (top 20); "
+                    "Value fields whose values among the matches to list, with counts (top 20), "
+                    "or a record type (MAIL), to list its own fields; "
                     "any other name looks up the attributes of that name."
                 ),
             ),

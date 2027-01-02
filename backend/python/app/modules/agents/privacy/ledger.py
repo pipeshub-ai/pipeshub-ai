@@ -359,6 +359,18 @@ def remember_counted(state: dict[str, Any] | None, ids: Iterable[str]) -> None:
         state[COUNTED_STATE_KEY] = {*(state.get(COUNTED_STATE_KEY) or ()), *(i for i in ids if i)}
 
 
+#: The request state's ids the figures of a record query rest on (``remember_tallied``).
+TALLIED_STATE_KEY = "tallied_record_ids"
+
+
+def remember_tallied(state: dict[str, Any] | None, ids: Iterable[str]) -> None:
+    """``remember_counted`` for what the figures of a record query rest on, matched or left out: anyone else who reads the
+    answer must be able to open all of them. The person who asked keeps their answer whatever becomes of them, as they
+    keep a number they were told."""
+    if state is not None:
+        state[TALLIED_STATE_KEY] = {*(state.get(TALLIED_STATE_KEY) or ()), *(i for i in ids if i)}
+
+
 #: The request state's mark that a tool showed something no id can name (``note_unnamed``).
 UNNAMED_STATE_KEY = "sources_read_unnamed"
 

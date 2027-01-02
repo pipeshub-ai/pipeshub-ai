@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.models.entities import ArtifactType
 from app.modules.authz.chat_content_access import (
     ChatContentAccess,
     get_chat_content_access,
@@ -46,11 +47,13 @@ __all__ = [
     "ArtifactUnfinishedError",
     "ArtifactNotFoundError",
     "ArtifactNotVisibleError",
+    "ArtifactStaysAsItIsError",
     "is_direct_share",
     "finishing",
     "looking_up",
     "of_actors_org",
     "reader_edge",
+    "refuse_as_it_is",
 ]
 
 # A user's READER edge on an artifact can come from a shared conversation, from
@@ -156,6 +159,16 @@ def finishing() -> Iterator[None]:
 def of_actors_org(actor: Actor, record: Mapping[str, Any]) -> bool:
     """Whether `record` is of `actor`'s organization; one that names no organization is of nobody's."""
     return bool(actor.org_id) and record.get("orgId") == actor.org_id
+
+
+class ArtifactStaysAsItIsError(AccessDeniedError):
+    """A dashboard's report is one version of what its maker saw: nobody, its maker included, copies it or writes over it."""
+
+
+def refuse_as_it_is(artifact_doc: Mapping[str, Any] | None) -> None:
+    """Raises for an artifact that takes no second version and no copy."""
+    if (artifact_doc or {}).get("artifactType") == ArtifactType.DASHBOARD_SNAPSHOT.value:
+        raise ArtifactStaysAsItIsError("A report of a dashboard can't be changed or copied")
 
 
 class AccessPolicy:

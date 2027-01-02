@@ -1,6 +1,7 @@
 import { NextFunction, Request, RequestHandler, Response } from 'express';
 import {
   getRequestContext,
+  loggedDuration,
   runWithRequestContext,
 } from '../context/request-context';
 import { emitPlatformEvent } from '../platform-events';
@@ -138,7 +139,7 @@ function logAccess(req: Request, res: Response, started: bigint): void {
     method: req.method,
     route: routeTemplate(req),
     status,
-    duration_ms: Math.round(Number(process.hrtime.bigint() - started) / 1e6),
+    ...loggedDuration(Number(process.hrtime.bigint() - started) / 1e6),
     client_ip: req.ip,
     error_class: errorClass,
     outcome: errorClass === undefined ? 'success' : 'failure',

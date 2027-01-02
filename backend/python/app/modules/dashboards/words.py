@@ -35,7 +35,7 @@ from app.modules.retrieval.record_query.relative_time import TimeAnchor
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-# As many groups as the record query gives for one question; a chart says when there were more.
+# As many groups, or months, as the record query gives for one question; a chart says when there were more.
 GROUPS: Final = 20
 
 _FIRST_WEEKDAY: Final[Mapping[str, int]] = {"monday": 0, "sunday": 6, "saturday": 5}
@@ -78,14 +78,19 @@ def date_bound(bound: str, anchor: TimeAnchor, week_starts_on: str) -> str:
 
 @dataclass(frozen=True)
 class Word:
-    """A piece of a sentence. ``plain`` is ours, ``value`` the author's, anything else the key of such a thing or, from
-    ``named``, its name."""
+    """A piece of a sentence. ``plain`` is ours, ``value`` the author's, ``maker`` whoever a report was counted for, anything
+    else the key of such a thing or, from ``named``, its name."""
 
     text: str
-    kind: Literal["plain", "value"] | KeyCondition = "plain"
+    kind: Literal["plain", "value", "maker"] | KeyCondition = "plain"
 
 
 Words = tuple[Word, ...]
+
+# Whom a sentence counts for, as it says it to themselves. One that somebody else will read names them.
+YOU: Final = Word("you")
+# Somebody whose name the reader is not shown.
+A_PERSON: Final = Word("a person")
 
 
 NameOf = Callable[[QueryKey], str | None]
@@ -96,7 +101,7 @@ def named(words: Iterable[Word], name_of: NameOf) -> Words:
     the thing: then our own words say so, and the key is not shown. They also say when a name would show nothing."""
 
     def shown(word: Word) -> Word:
-        if word.kind in ("plain", "value"):
+        if word.kind in ("plain", "value", "maker"):
             return word
         name = name_of(QueryKey(word.kind, word.text))
         if name is None:
@@ -118,21 +123,21 @@ def render(words: Iterable[Word], name_of: NameOf) -> str:
     )
 
 
-def query_words(query: Mapping[str, Any], week_starts_on: str) -> Words:
-    """Which records a query is about."""
+def query_words(query: Mapping[str, Any], week_starts_on: str, asker: Word = YOU) -> Words:
+    """Which records a query is about, counted for ``asker``."""
     if not query["where"]:
-        return (Word("every record you can open"),)
-    return (Word("records where "), *_joined((_condition(c, week_starts_on) for c in query["where"]), " and "))
+        return _about("every record ", asker, " can open")
+    return (Word("records where "), *_joined((_condition(c, week_starts_on, asker) for c in query["where"]), " and "))
 
 
-def tile_words(definition: Definition, ref: TileRef) -> Words:
-    """What one tile shows; a text tile asks for nothing and has none. Raises TileNotRunnable for a tile that has no
-    answer."""
+def tile_words(definition: Definition, ref: TileRef, asker: Word = YOU) -> Words:
+    """What one tile shows ``asker``; a text tile asks for nothing and has none. Raises TileNotRunnable for a tile that has
+    no answer."""
     tile = definition.tile(ref)
     if tile["type"] == "text":
         return ()
     before, after = _view(tile)
-    records = query_words(definition.data["queries"][tile["query"]], definition.data["weekStartsOn"])
+    records = query_words(definition.data["queries"][tile["query"]], definition.data["weekStartsOn"], asker)
     return (Word(before), *records, *((Word(after),) if after else ()))
 
 
@@ -145,10 +150,11 @@ def _view(tile: Mapping[str, Any]) -> tuple[str, str]:
     if "group_by" not in tile:
         return "The number of ", ""
     ((kind, name),) = tile["group_by"].items()
-    each = f"month of {_label(name)} (UTC)" if kind == "month" else _label(name)
-    several = kind == "person_role" or (kind == "field" and FIELDS[name].multi)
+    if kind == "month":
+        return "The number of ", f", for each month of {_label(name)} (UTC); at most {GROUPS} months in a row, the latest"
+    several = kind == "person_role" or FIELDS[name].multi
     return "The number of ", (
-        f", for each {each}; at most the {GROUPS} with the most records"
+        f", for each {_label(name)}; at most the {GROUPS} with the most records"
         + ("; a record with several is counted under each" if several else "")
     )
 
@@ -179,33 +185,39 @@ def _listed(kind: Literal["plain", "value"] | KeyCondition, texts: list[str]) ->
     return (*several, *_joined(((Word(text, kind),) for text in texts), ", "))
 
 
-def _condition(condition: Mapping[str, Any], week: str) -> Words:
+def _about(before: str, asker: Word, after: str = "") -> Words:
+    if asker.kind == "plain":
+        return (Word(f"{before}{asker.text}{after}"),)
+    return (Word(before), asker, *((Word(after),) if after else ()))
+
+
+def _condition(condition: Mapping[str, Any], week: str, asker: Word) -> Words:
     if "field" in condition:
         return _field_condition(condition, week)
     if "person" in condition:
-        return _person(condition["person"])
+        return _person(condition["person"], asker)
     if "container" in condition:
         return (Word("it is inside "), *_listed("container", condition["container"]["ids"]))
     if "parent" in condition:
         parent = condition["parent"]
         if "missing" in parent:
-            return (Word("it has no parent you can open" if parent["missing"] else "it has a parent you can open"),)
+            return _about("it has no parent " if parent["missing"] else "it has a parent ", asker, " can open")
         return (Word("it is directly under "), *_listed("parent", parent["ids"]))
     if "not" in condition:
-        return (Word("not ("), *_condition(condition["not"], week), Word(")"))
+        return (Word("not ("), *_condition(condition["not"], week, asker), Word(")"))
     ((kind, group),) = condition.items()
     by = " and " if kind == "all_of" else " or "
     # One condition alone has no "and" or "or" to say which kind of group it is.
     opening = "(" if len(group) > 1 else f"({_label(kind)}: "
-    return (Word(opening), *_joined((_condition(c, week) for c in group), by), Word(")"))
+    return (Word(opening), *_joined((_condition(c, week, asker) for c in group), by), Word(")"))
 
 
-def _person(person: Mapping[str, Any]) -> Words:
+def _person(person: Mapping[str, Any], asker: Word) -> Words:
     role = _label(person["role"])
     if "missing" in person:
         return (Word(f"{'nobody' if person['missing'] else 'somebody'} is {role}"),)
     if "is" in person:
-        return (Word(f"{role} is you"),)
+        return _about(f"{role} is ", asker)
     return (Word(f"{role} is "), *_listed("person", person["ids"]))
 
 
@@ -244,8 +256,10 @@ def _day(bound: str, field: str, week: str) -> str:
 
 
 __all__ = [
+    "A_PERSON",
     "CALENDAR_WORDS",
     "GROUPS",
+    "YOU",
     "UnknownTimeZone",
     "Word",
     "Words",
