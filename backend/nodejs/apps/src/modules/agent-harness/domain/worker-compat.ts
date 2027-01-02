@@ -26,6 +26,7 @@ import {
 } from './turn-filters';
 import {
   guardedInputFeatures,
+  CARD_ANSWERS_FEATURE,
   KEYWORD_SEARCH_BUDGET_FEATURE,
 } from './worker-input';
 import {
@@ -204,8 +205,8 @@ export const sightedFeatures = (
  * person's own plan (SIGNIN came long after), and requiring it would strand
  * the run on every server without the sign-in add-on. Not `mcp_first_use`: no such run granted a server whole. Not `mcp_carried_pins`: no such child carried a pin.
  * Not `answers_only_history` or `pinned_history`: no such run pinned how its earlier turns are given. Not
- * `inherited_unnamed_reads`: no such child's label says it. Not `resolved_notes` (a worker fact). Not
- * `memory_unavailable`: no such run pinned memory as unavailable.
+ * `card_answers`: no such run carried a card reply's option ids. Not `inherited_unnamed_reads`: no such child's label
+ * says it. Not `resolved_notes` (a worker fact). Not `memory_unavailable`: no such run pinned memory as unavailable.
  */
 export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
   KNOWN_WORKER_FEATURES.filter(
@@ -215,6 +216,7 @@ export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
       feature !== MCP_FIRST_USE_FEATURE &&
       feature !== MCP_CARRIED_PINS_FEATURE &&
       feature !== ANSWERS_ONLY_HISTORY_FEATURE &&
+      feature !== CARD_ANSWERS_FEATURE &&
       feature !== PINNED_HISTORY_FEATURE &&
       feature !== INHERITED_UNNAMED_READS_FEATURE &&
       feature !== MEMORY_UNAVAILABLE_FEATURE &&
@@ -244,6 +246,8 @@ export const GUARDED_WORKER_FEATURES: readonly WorkerFeature[] = [
   OUTPUT_LOCALE_FEATURE,
   // Without it each knowledge search waits for all its keyword matches, as before R33JGAPS-FU-1.
   KEYWORD_SEARCH_BUDGET_FEATURE,
+  // Without it a card reply is read from its text alone, as before its option ids reached workers.
+  CARD_ANSWERS_FEATURE,
   // Without it a run whose memory could not be checked runs with memory fully off (no pin), its notice saying so.
   MEMORY_UNAVAILABLE_FEATURE,
 ];

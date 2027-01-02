@@ -549,6 +549,79 @@ describe('loadHistoricalMessages', () => {
     });
   });
 
+  it('reloads the option picked by its saved id, though another option has the same label', () => {
+    const payload = {
+      name: 'ask_user_question',
+      questions: [{
+        uuid: 'q-file',
+        question: 'Which file?',
+        multiSelect: false,
+        options: [
+          { id: 'a', label: 'Report', isUserInput: false },
+          { id: 'b', label: 'Report', isUserInput: false },
+        ],
+      }],
+    };
+    const rows = [
+      message({ _id: 'q', messageType: 'user_query', content: 'open the report' }),
+      message({ _id: 't', messageType: 'tool_call', tools: [{ toolName: 'ask_user_question', toolResult: payload }] } as Partial<ConversationMessage>),
+      message({ _id: 'a1', messageType: 'bot_response', content: '' }),
+      message({
+        _id: 'sel',
+        messageType: 'user_query',
+        content: 'User selections:\n1. "Which file?" → Report',
+        answers: [{ questionUuid: 'q-file', optionIds: ['b'] }],
+      } as Partial<ConversationMessage>),
+      message({ _id: 'a2', messageType: 'bot_response', content: 'Opened it.' }),
+    ];
+    const card = loadHistoricalMessages(rows).messages.find((m) =>
+      (m.metadata?.custom as Record<string, unknown> | undefined)?.persistedAskUserQuestionAnswers !== undefined);
+    const answers = (card?.metadata?.custom as Record<string, { selectedOptionIds: string[] }>)
+      .persistedAskUserQuestionAnswers as unknown as Record<string, { selectedOptionIds: string[] }>;
+    expect(answers['q-file'].selectedOptionIds).toEqual(['b']);
+  });
+
+  it('shows a card stamped on its answer once, as it shows the card saved beside it', () => {
+    const payload = {
+      name: 'ask_user_question',
+      questions: [{
+        uuid: 'q-region',
+        question: 'Which region?',
+        multiSelect: false,
+        options: [
+          { id: 'eu', label: 'EU', isUserInput: false },
+          { id: 'us', label: 'US', isUserInput: false },
+        ],
+      }],
+      expiresAt: '2030-01-01T00:00:00.000Z',
+    };
+    const turn = (stamped: boolean, answered: boolean) => [
+      message({ _id: 'q', messageType: 'user_query', content: 'ask me one question' }),
+      message({
+        _id: 't',
+        messageType: 'tool_call',
+        tools: [{ toolName: 'ask_user_question', toolResult: payload }],
+      } as Partial<ConversationMessage>),
+      message({
+        _id: 'a1',
+        messageType: 'bot_response',
+        content: '',
+        ...(stamped ? { tools: [{ toolName: 'ask_user_question', toolResult: payload }] } : {}),
+      } as Partial<ConversationMessage>),
+      ...(answered
+        ? [
+            message({ _id: 'sel', messageType: 'user_query', content: 'User selections:\n1. "Which region?" → EU' }),
+            message({ _id: 'a2', messageType: 'bot_response', content: 'EU it is.' }),
+          ]
+        : []),
+    ];
+    for (const answered of [false, true]) {
+      expect(loadHistoricalMessages(turn(true, answered)), `answered: ${answered}`)
+        .toEqual(loadHistoricalMessages(turn(false, answered)));
+    }
+    expect(loadHistoricalMessages(turn(true, false)).unansweredAskUserQuestion).toMatchObject({ assistantMessageId: 'a1' });
+  });
+
   it('hides the error row of a failed resume and keeps the card pending', () => {
     const payload = {
       name: 'ask_user_question',

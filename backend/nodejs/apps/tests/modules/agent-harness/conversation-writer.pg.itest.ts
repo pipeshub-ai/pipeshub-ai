@@ -31,6 +31,7 @@ import {
   buildUserQueryMessage,
   markConversationFailed,
   saveCompleteConversation,
+  saveCompletedTurn,
 } from '../../../src/modules/enterprise_search/utils/utils';
 import { sealedHistoryTurns } from '../../../src/modules/enterprise_search/utils/utils';
 import {
@@ -187,12 +188,17 @@ class LegacyWriter {
       );
       if (questions.length > 0)
         await appendMessages(run.sessionId, run.orgId, questions, tx);
-      await saveCompleteConversation(
+      await saveCompletedTurn(
         conversation,
         transcript.completion as unknown as IAIResponse,
         run.orgId,
-        tx,
-        run.input?.model as IAIModel | undefined,
+        {
+          session: tx,
+          modelInfo: run.input?.model as IAIModel | undefined,
+          assignModelInfo: true,
+          // The legacy stream stamps the turn's card on its answer too.
+          card: transcript.questions[transcript.questions.length - 1]?.toolData,
+        },
       );
       // LC2FIX: the answer this transaction wrote, an error answer included, names its run, sender and label.
       const [newest] = (

@@ -208,6 +208,23 @@ const assignToolApprovalToPayload = (
   }
 };
 
+/**
+ * The option ids a card reply picked (`answers`), on every path: the assistant's and an agent's chats both show
+ * cards. Python checks them against the card it saved before it uses them.
+ */
+export const assignCardAnswersToPayload = (
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+): void => {
+  if (Array.isArray(body.answers) && body.answers.length > 0) {
+    payload.answers = body.answers;
+  }
+  // Whether text typed after a card answers it, as the server decided when it stored the message (`keptCardReply`).
+  if (typeof body.openCardReply === 'boolean') {
+    payload.openCardReply = body.openCardReply;
+  }
+};
+
 export const buildAiChatRequest = (
   target: ChatTarget,
   body: Record<string, unknown>,
@@ -239,6 +256,7 @@ export const buildAiChatRequest = (
   assignKeywordSearchBudgetToPayload(payload, body);
   assignTurnDatesToPayload(payload, body);
   assignCodeVectorScopeToPayload(payload, body);
+  assignCardAnswersToPayload(payload, body);
 
   let path: string;
   if (target.kind === 'agent') {

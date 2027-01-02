@@ -113,6 +113,16 @@ export interface AdmitRunCommand {
    */
   modelFallback?: boolean;
   /**
+   * A live worker reads a card reply's option ids (`card_answers`): a regenerate asks its question again with the ids
+   * it was saved with. Absent: they stay off its run's input, which then reads the reply's text.
+   */
+  cardAnswersRead?: boolean;
+  /**
+   * A card reply's option ids as sent, while no live worker reads them (`cardAnswersRead` absent): kept off the run's
+   * input, and still checked against the cards so the saved message keeps the pick and its text says it.
+   */
+  withheldCardAnswers?: RunInputSnapshot['cardAnswers'];
+  /**
    * Only join the session's active run (T2): with none, RUN_NOT_ACTIVE and
    * nothing written, so a client that meant to steer never starts a run.
    */

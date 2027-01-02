@@ -40,7 +40,10 @@ import {
   sharedMcpNames,
 } from '../../domain/run-spec';
 import { OUTPUT_LOCALE_FEATURE } from '../../domain/output-locale';
-import { KEYWORD_SEARCH_BUDGET_FEATURE } from '../../domain/worker-input';
+import {
+  CARD_ANSWERS_FEATURE,
+  KEYWORD_SEARCH_BUDGET_FEATURE,
+} from '../../domain/worker-input';
 import { OWNER_ONLY_EXECUTORS, SessionRole } from '../../domain/session-roles';
 import {
   AGENT_CODE_FEATURE,
@@ -1302,6 +1305,38 @@ export class KeywordSearchBudgetStep implements PolicyStep {
 }
 
 /**
+ * A card reply's option ids (`cardAnswers`) stay in the run's input while a live worker reads them (`card_answers`);
+ * otherwise the run is admitted without them and the worker reads the reply's text, as before. With no availability
+ * wired they are off. A regenerate is decided too: the store asks its question again with the ids it was saved with
+ * (`turnAskedAgain`), which the browser never sends.
+ */
+export class CardAnswersStep implements PolicyStep {
+  readonly name = 'card_answers';
+
+  constructor(
+    private readonly workerFeatures?: Pick<
+      WorkerFeatureAvailability,
+      'live' | 'metrics'
+    >,
+  ) {}
+
+  async run(context: PolicyContext): Promise<void> {
+    if (
+      this.workerFeatures === undefined ||
+      (context.request.input.cardAnswers === undefined &&
+        context.request.regenerate === undefined)
+    ) {
+      return;
+    }
+    if (await servedOrUnknown(this.workerFeatures, CARD_ANSWERS_FEATURE)) {
+      context.cardAnswers = true;
+    } else {
+      this.workerFeatures.metrics.withheld(CARD_ANSWERS_FEATURE);
+    }
+  }
+}
+
+/**
  * G-48: a loop run of an agent that grants more than one model pins its others as alternates while a live worker
  * moves a run whose provider is down (`model_fallback`, P4.7); otherwise one route, as before. With no availability
  * wired it is off.
@@ -1604,6 +1639,7 @@ export function policyPipeline(
     new ModelFallbackStep(options.workerFeatures),
     new OutputLocaleStep(options.workerFeatures),
     new KeywordSearchBudgetStep(options.workerFeatures),
+    new CardAnswersStep(options.workerFeatures),
     concurrently('participants', [
       new OwnerOnlyStep(options.roles),
       new MemoryStep(options.memory, options.logger),

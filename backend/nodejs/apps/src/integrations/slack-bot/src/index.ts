@@ -28,7 +28,11 @@ import {
 import { ConfigService } from "../../../modules/tokens_manager/services/cm.service";
 import { slackJwtGenerator } from "../../../libs/utils/createJwt";
 import { markdownToSlackMrkdwn } from "./utils/md_to_mrkdwn";
-import { createSlackAGUIEventHandler, type SlackHandOff } from "./utils/agui-stream";
+import {
+  createSlackAGUIEventHandler,
+  type SlackAGUICallbacks,
+  type SlackHandOff,
+} from './utils/agui-stream';
 import { handOffText } from "./utils/hand-off";
 import {
   THREAD_LINES_OPEN,
@@ -42,7 +46,19 @@ import {
 import {
   formatAskUserQuestionMrkdwn,
   type AskUserQuestionEvent,
+  isDirectMessageChannel,
 } from "./utils/ask-user-format";
+import {
+  closeOpenCard,
+  openCardKey,
+  readOpenCard,
+  reopenCardAfterFailedReply,
+  cardReplyRequestFields,
+  saveOpenCard,
+  showThenSaveCard,
+  type CardAnswer,
+} from './utils/ask-user-reply';
+import { createCardTurn } from './utils/ask-user-card-source';
 import { parseArtifactMarkers } from "./utils/parse-artifact-markers";
 import { finishedAnswer, newestBotResponse } from "./utils/finished-answer";
 import {
@@ -572,11 +588,45 @@ async function processSlackMessage(
       attachmentRefs = attachmentRefs.concat(threadRefs);
     }
 
+    // A reply to a question card this bot posted in the thread: the options are looked up in the saved card, so the
+    // request names them by id and carries the same `User selections:` text the web app sends.
+    const cardKey = openCardKey({
+      orgId: caller.orgId,
+      botId: currentBotId,
+      threadId,
+      slackUserId: caller.slackUserId,
+    });
+    let cardFields: { query: string; answers?: CardAnswer[] } = { query };
+    const openCard =
+      conversation && isDirectMessageChannel(typedMessage.channel)
+        ? readOpenCard(cardKey)
+        : null;
+    if (openCard) {
+      closeOpenCard(cardKey);
+      const withoutBotMention = typedContext.botUserId
+        ? (typedMessage.text ?? '')
+            .split(`<@${typedContext.botUserId}>`)
+            .join('')
+        : (typedMessage.text ?? '');
+      const replyLines = withoutBotMention.split(/\r?\n/);
+      const resolvedLines = await Promise.all(
+        replyLines.map((line) => resolveMentionsInText(line, typedClient)),
+      );
+      cardFields = cardReplyRequestFields(
+        openCard,
+        resolvedLines.join('\n'),
+        query,
+      );
+      console.log(
+        `Slack card reply read: questions=${openCard.questions.length} answers=${cardFields.answers?.length ?? 0}`,
+      );
+    }
+
     const url = buildChatStreamUrl(conversation, currentAgentId);
-    const response = await axios.post(
+    const request = axios.post(
       url,
       {
-        query,
+        ...cardFields,
         clientMessageId: slackClientMessageId(typedMessage),
         chatMode: currentAgentId? "quick" : "agent",
         // The default assistant's Agent mode asks for the agent harness as the web app's does (ASSIST1); the server
@@ -602,6 +652,11 @@ async function processSlackMessage(
         timeout: BACKEND_STREAM_TIMEOUT_MS,
       },
     );
+    // A reply that did not reach the backend leaves its card open for the next message.
+    request.catch((error: unknown) => {
+      if (openCard) reopenCardAfterFailedReply(cardKey, openCard, error);
+    });
+    const response = await request;
 
     const responseStream = response.data as NodeJS.ReadableStream;
     let sseBuffer = "";
@@ -628,16 +683,17 @@ async function processSlackMessage(
     let activityFlushTimer: ReturnType<typeof setTimeout> | null = null;
     const postedArtifactKeys = new Set<string>();
 
+    // True once Slack took the update; false when it was skipped or refused.
     const updateActivityMessage = async (
       text: string,
       options?: { allowAfterAskUser?: boolean },
-    ): Promise<void> => {
+    ): Promise<boolean> => {
       if (!waitingMessageTs || !text) {
-        return;
+        return false;
       }
       // Drop stale activity flushes once ask-user questions own this message.
       if (askUserShown && !options?.allowAfterAskUser) {
-        return;
+        return false;
       }
       try {
         await typedClient.chat.update({
@@ -646,8 +702,10 @@ async function processSlackMessage(
           text: truncateForSlack(text),
           ...NO_UNFURL_OPTIONS,
         });
+        return true;
       } catch (error) {
         console.error("Error updating Slack activity message:", error);
+        return false;
       }
     };
 
@@ -660,7 +718,9 @@ async function processSlackMessage(
       // Format at write time so a later setStatus("") isn't overwritten by a
       // stale snapshot captured when the flush was queued.
       queuedActivityUpdate = queuedActivityUpdate
-        .then(async () => updateActivityMessage(activityBuilder.format()))
+        .then(async () => {
+          await updateActivityMessage(activityBuilder.format());
+        })
         .catch((error) => {
           console.error("Error flushing Slack activity update:", error);
         });
@@ -820,51 +880,119 @@ async function processSlackMessage(
       enqueueAnswerDelta(nextChunk);
     };
 
-    const handleAskUserQuestion = (payload: AskUserQuestionEvent): void => {
-      // TOOL_CALL_ARGS + CUSTOM + TOOL_CALL_RESULT may all try to surface this.
-      if (askUserShown) {
-        return;
+    // Numbered options go only to a direct message, and a card posted elsewhere is never read for ids.
+    const askUserText = (card: AskUserQuestionEvent): string | null =>
+      formatAskUserQuestionMrkdwn(card, {
+        options: isDirectMessageChannel(typedMessage.channel),
+      });
+
+    const postAskUserCard = (
+      questionText: string,
+      savedCard: AskUserQuestionEvent['toolData'],
+    ): void => {
+      // Replace the Thinking/activity placeholder with the questions so
+      // "_Thinking..._" is not left sitting above the clarification. The card is saved for a numbered reply only once
+      // Slack showed it.
+      queuedStreamAppend = queuedStreamAppend
+        .then(async () => {
+          await deleteStreamMessages();
+          await queuedActivityUpdate.catch(() => undefined);
+          await showThenSaveCard(
+            questionText,
+            waitingMessageTs
+              ? async (text) => updateActivityMessage(text, { allowAfterAskUser: true })
+              : undefined,
+            async (text) => {
+              await typedClient.chat.postMessage({
+                channel: typedMessage.channel!,
+                thread_ts: threadId,
+                text: truncateForSlack(text),
+                ...NO_UNFURL_OPTIONS,
+              });
+            },
+            () => {
+              if (savedCard && isDirectMessageChannel(typedMessage.channel)) {
+                saveOpenCard(
+                  openCardKey({
+                    orgId: caller.orgId,
+                    botId: currentBotId,
+                    threadId,
+                    slackUserId: caller.slackUserId,
+                  }),
+                  savedCard,
+                );
+              }
+            },
+          );
+        })
+        .catch((error) => {
+          console.error("Error posting Slack ask-user question:", error);
+        });
+    };
+
+    // A card of records waits for the conversation the turn ends with, where it is named for this reader.
+    const askUserCards = createCardTurn(
+      postAskUserCard,
+      isDirectMessageChannel(typedMessage.channel),
+    );
+    // Keep tools/thinking timeline above the answer; remove a bare Thinking placeholder.
+    const settleActivityMessage = async (): Promise<void> => {
+      if (activityBuilder.hasTimeline()) {
+        activityBuilder.setStatus('');
+        await updateActivityMessage(activityBuilder.format(), {
+          allowAfterAskUser: true,
+        });
+      } else if (waitingMessageTs) {
+        try {
+          await typedClient.apiCall('chat.delete', {
+            channel: typedMessage.channel!,
+            ts: waitingMessageTs,
+          });
+        } catch (error) {
+          const code = (error as { data?: { error?: string } }).data?.error;
+          if (code !== 'message_not_found') {
+            console.error('Error deleting Slack activity placeholder:', error);
+            undeletedStreamTs.add(waitingMessageTs);
+          }
+        } finally {
+          waitingMessageTs = null;
+        }
       }
-      const questionText = formatAskUserQuestionMrkdwn(payload);
+    };
+    // A card this reader may not see ends the turn as one with no card ends: no placeholder left behind.
+    const showHeldRecordCard = async (): Promise<void> => {
+      if (askUserCards.end() === 'withheld') await settleActivityMessage();
+      await queuedStreamAppend;
+    };
+
+    const handleAskUserQuestion = (
+      payload: AskUserQuestionEvent,
+      fromToolCall: boolean,
+    ): void => {
+      const questionText = askUserText(payload);
       if (!questionText) {
         console.error(
-          "Slack ask-user payload had no questions:",
+          'Slack ask-user payload had no questions:',
           JSON.stringify(payload).slice(0, 500),
         );
+        return;
+      }
+      // TOOL_CALL_ARGS, TOOL_CALL_RESULT and CUSTOM all carry the card; the card turn posts one, from the server's card.
+      askUserCards.frame(payload, fromToolCall);
+      if (askUserShown) {
         return;
       }
 
       ignoreAnswerChunks = true;
       askUserShown = true;
       clearAnswerFlushTimer();
-      pendingAppendText = "";
+      pendingAppendText = '';
       streamedAnswerLength = 0;
       pendingActivityUpdate = false;
       if (activityFlushTimer) {
         clearTimeout(activityFlushTimer);
         activityFlushTimer = null;
       }
-
-      // Replace the Thinking/activity placeholder with the questions so
-      // "_Thinking..._" is not left sitting above the clarification.
-      queuedStreamAppend = queuedStreamAppend
-        .then(async () => {
-          await deleteStreamMessages();
-          await queuedActivityUpdate.catch(() => undefined);
-          if (waitingMessageTs) {
-            await updateActivityMessage(questionText, { allowAfterAskUser: true });
-          } else {
-            await typedClient.chat.postMessage({
-              channel: typedMessage.channel!,
-              thread_ts: threadId,
-              text: truncateForSlack(questionText),
-              ...NO_UNFURL_OPTIONS,
-            });
-          }
-        })
-        .catch((error) => {
-          console.error("Error posting Slack ask-user question:", error);
-        });
     };
 
     const handleArtifact = (artifact: {
@@ -931,7 +1059,9 @@ async function processSlackMessage(
         resetAnswerStream();
         // With no stream open yet, the hint replaced the activity message.
         queuedStreamAppend = queuedStreamAppend
-          .then(async () => updateActivityMessage(activityBuilder.format()))
+          .then(async () => {
+          await updateActivityMessage(activityBuilder.format());
+        })
           .catch((error: unknown) => {
             console.error(
               'Error restoring Slack activity after a discard:',
@@ -944,7 +1074,7 @@ async function processSlackMessage(
       tablePauseHintSent = false;
     };
 
-    const aguiHandler = createSlackAGUIEventHandler({
+    const streamCallbacks: SlackAGUICallbacks = {
       ...slackActivityCallbacks(activityBuilder, scheduleActivityUpdate),
       onModelCallDiscarded: () => {
         activityBuilder.dropTrailingReasoning();
@@ -970,7 +1100,10 @@ async function processSlackMessage(
       onError: (message) => {
         streamErrorMessage = resolveSlackErrorMessage(message);
       },
-    });
+    };
+    const aguiHandler = createSlackAGUIEventHandler(
+      askUserCards.wrap(streamCallbacks),
+    );
 
     const pushTextToSlackStream = async (text: string): Promise<void> => {
       // Bail out early if the stream is already stopped or an error was recorded —
@@ -1218,6 +1351,10 @@ async function processSlackMessage(
       responseStream.on("data", onData);
       responseStream.on("end", onEnd);
       responseStream.on("error", onError);
+    }).catch(async (error: unknown) => {
+      // A stream that failed before the turn's conversation came still shows its question (neutral names).
+      await showHeldRecordCard();
+      throw error;
     });
 
     clearAnswerFlushTimer();
@@ -1233,6 +1370,7 @@ async function processSlackMessage(
       pendingActivityUpdate = false;
     }
     await Promise.all([queuedStreamAppend, queuedActivityUpdate]);
+    await showHeldRecordCard();
 
     if (streamErrorMessage) {
       if (streamTs) {
@@ -1315,26 +1453,7 @@ async function processSlackMessage(
     // Closed only as the run ended: nothing said so before.
     if (botResponse.answerHidden != null) activityBuilder.clear();
 
-    // Keep tools/thinking timeline above the answer; remove a bare Thinking placeholder.
-    if (activityBuilder.hasTimeline()) {
-      activityBuilder.setStatus("");
-      await updateActivityMessage(activityBuilder.format());
-    } else if (waitingMessageTs) {
-      try {
-        await typedClient.apiCall("chat.delete", {
-          channel: typedMessage.channel!,
-          ts: waitingMessageTs,
-        });
-      } catch (error) {
-        const code = (error as { data?: { error?: string } }).data?.error;
-        if (code !== "message_not_found") {
-          console.error("Error deleting Slack activity placeholder:", error);
-          undeletedStreamTs.add(waitingMessageTs);
-        }
-      } finally {
-        waitingMessageTs = null;
-      }
-    }
+    await settleActivityMessage();
 
     if (
       !streamTs &&

@@ -9,7 +9,10 @@ import type { RunInputSnapshot } from './execution';
  * one that was not, or a question other than the one made ready, is refused.
  */
 export function turnAskedAgain(
-  command: Pick<AdmitRunCommand, 'actorId' | 'input' | 'regenerate'>,
+  command: Pick<
+    AdmitRunCommand,
+    'actorId' | 'input' | 'regenerate' | 'cardAnswersRead'
+  >,
   { questionId, askedBy, ...stored }: RetractedQuestion,
   ownerId: string,
 ): { turn: UserTurn; input: RunInputSnapshot } {
@@ -36,10 +39,16 @@ export function turnAskedAgain(
           ...(keptFiles?.length ? { filesPutBy: keptFiles } : {}),
         };
   const expanded = command.regenerate?.query;
+  // A card reply's ids are the stored ones too: checked again against the cards as stored now. Only while a live
+  // worker reads them (`cardAnswersRead`, decided as for a new reply): else the run would need a feature none serves.
+  const { cardAnswers: _browserAnswers, ...asSent } = command.input;
   return {
     turn: { ...question, chatMode: command.input.model.chatMode },
     input: {
-      ...command.input,
+      ...asSent,
+      ...(question.answers !== undefined && command.cardAnswersRead === true
+        ? { cardAnswers: question.answers }
+        : {}),
       // A `/review` message keeps only what was typed: the route expanded it again (LC2FIX), from the stored words.
       query:
         keepsTypedOnly(question.command) &&

@@ -11,6 +11,16 @@ import {
 } from '../../../../modules/agent-harness/domain/answered-run';
 import mongoose, { ClientSession, Types } from 'mongoose';
 import {
+  idsMayAnswerACard,
+  storedHistoryCardReply,
+} from '../../../utils/card-options-access';
+import {
+  admittedOpenCardReply,
+  runHistoryTurns,
+  storedHistoryTurns,
+  withCheckedCardAnswers,
+} from './history-turns';
+import {
   DURABLE_TRANSACTION_OPTIONS,
   durableCommits,
 } from '../durable-transaction/mongo';
@@ -84,16 +94,12 @@ import {
 import type { TurnRole } from '../../../../modules/agent-harness/domain/session-roles';
 import {
   MAX_OWN_RUNS,
-  projectHistoryTurns,
   writtenByOthers,
   withoutSandboxCommands,
   RunAudience,
   runAudience,
 } from '../../../../modules/agent-harness/domain/session-audience';
-import {
-  answersOnlyTurns,
-  givesEarlierResults,
-} from '../../../../modules/enterprise_search/utils/earlier-turns';
+import { givesEarlierResults } from '../../../../modules/enterprise_search/utils/earlier-turns';
 import {
   LabelledTurn,
   MAX_VISIBLE_RUNS,
@@ -115,6 +121,7 @@ import {
 } from '../../../../modules/agent-harness/domain/run-spec';
 import {
   ConversationWriter,
+  RetractedQuestion,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
@@ -331,6 +338,8 @@ export class MongoRunAdmissionStore
           throw notLastAnswer();
         }
         let previousConversations: Array<Record<string, unknown>> = [];
+        // The turns as stored, before the sender's history stubbed others' (decides text typed after their card).
+        let storedTurns: Array<Record<string, unknown>> = [];
         let sourcesGiven = command.sourcesGiven;
         let imported: ImportPlan | null = null;
         let binding: SessionBinding | null = null;
@@ -474,6 +483,8 @@ export class MongoRunAdmissionStore
             : {}),
         };
         let added: AddedMessage[] = [];
+        // The question a regenerate asks again, as stored: its open-card decision is kept, not made again.
+        let askedAgain: RetractedQuestion | undefined;
         if (command.regenerate !== undefined && replaced !== null) {
           await refuseRepeatedAction<Tx>(
             {
@@ -491,6 +502,7 @@ export class MongoRunAdmissionStore
           );
           if (retracted === null) throw notLastAnswer();
           const { added: messages, ...asked } = retracted;
+          askedAgain = asked;
           added = messages;
           ({ turn, input } = turnAskedAgain(
             command,
@@ -517,9 +529,6 @@ export class MongoRunAdmissionStore
             accounted,
           );
           sourcesGiven = sourcesGivenAsRead(command, history.messages);
-          previousConversations = withoutSandboxCommands(
-            history.messages.flatMap((m) => m.turns),
-          );
           audience = await this.audienceOf(
             command,
             role,
@@ -532,20 +541,20 @@ export class MongoRunAdmissionStore
             ),
             mongoSession,
           );
-          if (audience !== null && command.pinnedHistory === undefined) {
-            previousConversations = projectHistoryTurns(
-              previousConversations,
-              principalRefFor(command.actorId),
-              audience.ownerRef,
-            );
-          }
-          // In a chat others read, the earlier answers' text only; the worker gives the journal's turns the same way.
-          if (
-            (binding as SessionBinding).readByOthers &&
-            command.pinnedHistory === undefined
-          ) {
-            previousConversations = answersOnlyTurns(previousConversations);
-          }
+          const sender =
+            audience === null
+              ? null
+              : {
+                  senderRef: principalRefFor(command.actorId),
+                  ownerRef: audience.ownerRef,
+                };
+          const { readByOthers } = binding as SessionBinding;
+          storedTurns = storedHistoryTurns(history);
+          previousConversations = runHistoryTurns(
+            history,
+            sender,
+            readByOthers,
+          );
           // A v1 run has no journal to import into (v1 is failed on claim).
           if (command.harnessMajor === 2) {
             // Whether a run was ever admitted here, not whether the stream has
@@ -560,6 +569,46 @@ export class MongoRunAdmissionStore
             };
           }
         }
+
+        // A card reply's option ids count only as far as they check against the cards this person's history showed:
+        // the run gets those, the user's message keeps them, and ids the client made up reach neither.
+        ({ input, turn } = withCheckedCardAnswers(
+          input,
+          turn,
+          previousConversations,
+          idsMayAnswerACard(
+            input.query,
+            admittedOpenCardReply(
+              previousConversations,
+              input.query,
+              now,
+              askedAgain,
+              storedTurns,
+            ),
+          ),
+          askedAgain === undefined ? command.withheldCardAnswers : undefined,
+        ));
+        // After a card of records the reply is stored, and read by the run, as the ids its turn keeps say it, read by the
+        // worker or not: never a client's text.
+        const replyText = storedHistoryCardReply(
+          previousConversations,
+          input.query,
+          turn.answers,
+        );
+        if (replyText !== input.query) {
+          input = { ...input, query: replyText };
+          turn = { ...turn, query: replyText };
+        }
+        // Text typed after a card is the card's answer or a request of its own as of now, the run's admission: kept with
+        // the message, so every later read agrees with the run (which decides it as of the same time).
+        const open = admittedOpenCardReply(
+          previousConversations,
+          input.query,
+          now,
+          askedAgain,
+          storedTurns,
+        );
+        if (open !== undefined) turn = { ...turn, openCardReply: open };
 
         // The host chose the earlier turns this run's model is given: exactly those, as it shaped them, in a new
         // conversation too. An existing session's history is still read above, so its journal imports what it holds.

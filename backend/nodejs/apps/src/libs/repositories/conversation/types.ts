@@ -207,6 +207,8 @@ export interface MessageDto {
   command?: IMessage['command'];
   earlierResults?: IMessage['earlierResults'];
   sourcesRead?: IMessage['sourcesRead'];
+  answers?: IMessage['answers'];
+  openCardReply?: IMessage['openCardReply'];
   sourcesGiven?: IMessage['sourcesGiven'];
   carriedThread?: IMessage['carriedThread'];
   label?: IMessage['label'];
@@ -444,6 +446,10 @@ export interface MessageLabelRow {
   removedAt?: Date;
   /** A question that answers a card: the card it was bound to when it was sent. A store that binds none leaves it out. */
   answersCard?: string;
+  /** A card reply's option ids (`IMessage.answers`): it answers a card. */
+  answers?: unknown[];
+  /** Whether text typed after a card answered it (`IMessage.openCardReply`). */
+  openCardReply?: boolean;
   /** The agents the row is kept to the users of (`IMessage.agentUsersOnly`). A store that keeps none leaves it out. */
   agentUsersOnly?: string[];
 }
@@ -609,6 +615,15 @@ export interface QuestionWriter {
    * the writer's. Null: not known, so it names nobody; omitted: as it was, or as its new writer's row says.
    */
   saidBy?: string | null;
+}
+
+/**
+ * New words for a question are a new message: the option ids and the open-card decision the old words were stored
+ * with go. `openCardReply` is the new words' own decision (`openCardReply` in `card-options-access`), stored with them;
+ * omitted, none is stored. Read only when the words change.
+ */
+export interface QuestionCardReply {
+  openCardReply?: boolean;
 }
 
 export interface CitationDto {
@@ -1699,6 +1714,7 @@ export interface ConversationRepository {
     files?: QuestionFiles,
     tx?: Tx,
     writer?: QuestionWriter,
+    cardReply?: QuestionCardReply,
   ): Promise<MessageDto | null>;
   /** Who put each file on a live question there; none for an id that is no live question of that session. */
   whoPutQuestionFiles(

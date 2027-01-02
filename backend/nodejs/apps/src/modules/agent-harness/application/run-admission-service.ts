@@ -123,6 +123,7 @@ import type { GroupAccess } from '../ports/group-access';
 import { GroupAccessRouting } from './group-access';
 import { withOutputLocale } from '../domain/output-locale';
 import {
+  CARD_ANSWERS_FEATURE,
   KEYWORD_SEARCH_BUDGET_FEATURE,
   withoutGuardedFields,
 } from '../domain/worker-input';
@@ -229,11 +230,25 @@ function recordDecisions(
     'notices',
     decided.notices?.length ? decided.notices : undefined,
   );
+  setOrClear(
+    command,
+    'cardAnswersRead',
+    decided.cardAnswers === true ? true : undefined,
+  );
+  // Taken before the input loses them, and kept when the command is decided again with an input that already has.
+  setOrClear(
+    command,
+    'withheldCardAnswers',
+    decided.cardAnswers === true
+      ? undefined
+      : (command.input.cardAnswers ?? command.withheldCardAnswers),
+  );
   command.input = withoutGuardedFields(
     withOutputLocale(command.input, decided.outputLocale),
     (feature) =>
-      feature !== KEYWORD_SEARCH_BUDGET_FEATURE ||
-      decided.keywordSearchBudget === true,
+      (feature !== KEYWORD_SEARCH_BUDGET_FEATURE ||
+        decided.keywordSearchBudget === true) &&
+      (feature !== CARD_ANSWERS_FEATURE || decided.cardAnswers === true),
   );
 }
 

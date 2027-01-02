@@ -132,7 +132,11 @@ export interface SlackAGUICallbacks {
   onModelCallDiscarded?: () => void;
   /** A source of the answer was closed: drop all that is shown of it, its steps included. */
   onAnswerTakenBack?: () => void;
-  onAskUserQuestion?: (payload: AskUserQuestionEvent) => void;
+  /** `fromToolCall`: read from the model's call (arguments or result preview), not the server's card with its ids. */
+  onAskUserQuestion?: (
+    payload: AskUserQuestionEvent,
+    fromToolCall: boolean,
+  ) => void;
   onArtifact?: (artifact: SlackArtifactPayload) => void;
   onConversationCreated?: (conversationId: string) => void;
   onComplete?: (conversation: SlackConversationComplete) => void;
@@ -313,7 +317,7 @@ export function createSlackAGUIEventHandler(
     if (toolCallId) {
       askUserEmittedForCall.add(toolCallId);
     }
-    callbacks.onAskUserQuestion?.(askEvent);
+    callbacks.onAskUserQuestion?.(askEvent, toolCallId !== undefined);
   };
 
   return (event: SlackStreamEvent): void => {

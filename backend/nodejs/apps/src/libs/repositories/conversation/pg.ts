@@ -114,6 +114,7 @@ import type {
   NewCitation,
   NewMessage,
   QuestionFiles,
+  QuestionCardReply,
   QuestionWriter,
   NewSession,
   ContentMatches,
@@ -253,6 +254,7 @@ const MESSAGE_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.co
  * is hashed over, who asked, the run that wrote it with what that read and was given, and its share with whom it covers. Never returned to a client.
  */
 const LABEL_COLS = `m.id, m.session_id, m.seq, m.message_type, m.content, m.parts, m.label_ver, m.provenance, m.label_history,
+  m.harness->'answers' AS answers, m.harness->'openCardReply' AS open_card_reply,
   m.created_at, m.removed_at, m.requested_by, m.author_user_id, m.harness->>'runId' AS run_id, m.harness->'sourcesRead' AS sources_read,
   m.harness->'sourcesGiven' AS sources_given, COALESCE(m.harness->>'copied' = 'true', false) AS copied, m.consent, m.consent_to, m.sender_id,
   ${HANDED_CHAT}, ${TURN_WRITER} AS turn_writer`;
@@ -289,6 +291,8 @@ interface LabelSqlRow {
   copied: boolean;
   consent: unknown;
   consent_to: unknown[];
+  answers: unknown;
+  open_card_reply: unknown;
   sender_id: string | null;
   handed: HandedChat | null;
   turn_writer: string | null;
@@ -315,6 +319,11 @@ const storedLabelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow => ({
   ...(r.copied && { copied: true }),
   ...(r.consent !== null && { consent: r.consent }),
   ...(r.consent_to.length > 0 && { consentTo: r.consent_to }),
+  ...(Array.isArray(r.answers) &&
+    r.answers.length > 0 && { answers: r.answers }),
+  ...(typeof r.open_card_reply === 'boolean' && {
+    openCardReply: r.open_card_reply,
+  }),
 });
 const labelRow = (r: LabelSqlRow, orgId: string): MessageLabelRow =>
   asOfItsOwner(
@@ -3475,6 +3484,7 @@ export class PgConversationRepository
     files?: QuestionFiles,
     tx?: Tx,
     writer?: QuestionWriter,
+    cardReply?: QuestionCardReply,
   ): Promise<MessageDto | null> {
     const mid = oidOf(messageId);
     const sid = oidOf(sessionId);
@@ -3552,7 +3562,12 @@ export class PgConversationRepository
       >(
         SQL(`/* pipeshub:conversation.update_user_query */ UPDATE conversation.chat_messages m SET content = COALESCE($4::text, m.content),
             attachments = COALESCE($5::jsonb, m.attachments), updated_at = $6, change_rev = $7,
-            harness = CASE WHEN $8::jsonb IS NULL THEN m.harness ELSE COALESCE(m.harness, '{}'::jsonb) || $8::jsonb END,
+            harness = CASE WHEN m.content IS NOT DISTINCT FROM COALESCE($4::text, m.content)
+                THEN (CASE WHEN $8::jsonb IS NULL THEN m.harness ELSE COALESCE(m.harness, '{}'::jsonb) || $8::jsonb END)
+              WHEN $15::boolean IS NULL
+                THEN (CASE WHEN $8::jsonb IS NULL THEN m.harness ELSE COALESCE(m.harness, '{}'::jsonb) || $8::jsonb END) - ARRAY['answers', 'openCardReply']
+              ELSE ((COALESCE(m.harness, '{}'::jsonb) || COALESCE($8::jsonb, '{}'::jsonb)) - ARRAY['answers', 'openCardReply'])
+                || jsonb_build_object('openCardReply', $15::boolean) END,
             content_rev = CASE WHEN m.content IS DISTINCT FROM COALESCE($4::text, m.content) THEN COALESCE(m.content_rev, 0) + 1 ELSE m.content_rev END,
             author_user_id = COALESCE($9::text, m.author_user_id),
             requested_by = CASE WHEN $9::text IS NULL THEN m.requested_by END,
@@ -3591,6 +3606,7 @@ export class PgConversationRepository
           PART_AUTHOR_FIELD,
           writer?.saidBy !== undefined,
           writer?.saidBy ?? null,
+          cardReply?.openCardReply ?? null,
         ],
       );
       if (!rows[0]) return null;

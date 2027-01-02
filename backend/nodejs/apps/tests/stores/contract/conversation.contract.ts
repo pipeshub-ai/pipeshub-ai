@@ -1501,6 +1501,34 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.deleteMessages([b!._id], org, undefined, s1._id)).to.equal(0);
     });
 
+    it('updateUserQueryContent drops a reply\'s option ids with its old words, and keeps them while the words stay', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const ids = [{ questionUuid: 'q-1', optionIds: ['opt-a'] }];
+      const [q] = await repo.appendMessages(s._id, org, [{ ...userMsg('User selections:\n1. "Which?" → A'), answers: ids } as never, botMsg('answer')]);
+      const stored = async () => (await repo.findMessage(s._id, org, q!._id)) as { answers?: unknown } | null;
+      expect((await stored())!.answers).to.deep.equal(ids);
+      await repo.updateUserQueryContent(q!._id, org, s._id, null, { attachments: [{ recordId: 'rec-1', recordName: 'a.pdf' }], putBy: user });
+      expect((await stored())!.answers, 'files only').to.deep.equal(ids);
+      await repo.updateUserQueryContent(q!._id, org, s._id, 'User selections:\n1. "Which?" → A');
+      expect((await stored())!.answers, 'the same words').to.deep.equal(ids);
+      await repo.updateUserQueryContent(q!._id, org, s._id, 'User selections:\n1. "Which?" → B');
+      expect((await stored())!.answers, 'new words').to.equal(undefined);
+    });
+
+    it('updateUserQueryContent stores new words with their own open-card decision, and drops the old one', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const [q] = await repo.appendMessages(s._id, org, [{ ...userMsg('the European one'), openCardReply: true } as never, botMsg('answer')]);
+      const decision = async () => ((await repo.findMessage(s._id, org, q!._id)) as { openCardReply?: unknown } | null)!.openCardReply;
+      await repo.updateUserQueryContent(q!._id, org, s._id, 'the European one', undefined, undefined, undefined, { openCardReply: false });
+      expect(await decision(), 'the same words').to.equal(true);
+      await repo.updateUserQueryContent(q!._id, org, s._id, 'the Asian one', undefined, undefined, undefined, { openCardReply: false });
+      expect(await decision(), 'decided now').to.equal(false);
+      await repo.updateUserQueryContent(q!._id, org, s._id, 'the African one');
+      expect(await decision(), 'nothing to decide').to.equal(undefined);
+    });
+
     it('updateUserQueryContent rewrites a question’s text, and its files only when given', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);
@@ -1967,6 +1995,24 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(row).to.not.have.any.keys('citations', 'referenceData', 'followUpQuestions', 'reasoning', 'tools', 'attachments', 'feedback', 'modelInfo');
       expect(row).to.not.have.property('copied');
       expect(await repo.listMessageLabels(fx.newId(), [a._id])).to.have.property('size', 0);
+    });
+
+    it('listMessageLabels reads a card reply\'s option ids and whether it was typed while its card was open, and a plain question has neither', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const answers = [{ questionUuid: 'q-1', optionIds: ['o-2'] }];
+      const [picked, typed, plain] = written(
+        await repo.appendMessages(s._id, org, [
+          { messageType: 'user_query', content: 'Option 2', answers } as NewMessage,
+          { messageType: 'user_query', content: 'Europe', openCardReply: true } as NewMessage,
+          { messageType: 'user_query', content: 'And the budget?' } as NewMessage,
+        ]),
+        3,
+      ) as [MessageDto, MessageDto, MessageDto];
+      const rows = await repo.listMessageLabels(org, [picked._id, typed._id, plain._id]);
+      expect(rows.get(picked._id)!.answers).to.deep.equal(answers);
+      expect(rows.get(typed._id)!.openCardReply).to.equal(true);
+      expect(rows.get(plain._id)).to.not.have.any.keys('answers', 'openCardReply');
     });
 
     it('listMessageLabels says of a row that it is a copy, and what its run read and was given', async () => {

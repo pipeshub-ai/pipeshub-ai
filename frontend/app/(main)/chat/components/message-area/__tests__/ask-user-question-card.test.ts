@@ -154,6 +154,22 @@ describe('parseAnswerMessage', () => {
     );
     expect(answers.q1.selectedOptionIds).toEqual(['eu']);
   });
+
+  it('gives a question worded like another only the answer its ids name', () => {
+    const payload = {
+      name: 'ask_user_question' as const,
+      questions: [
+        { uuid: 'q1', question: 'Which region?', options: [{ id: 'eu', label: 'EU' }, { id: 'us', label: 'US' }] },
+        { uuid: 'q2', question: 'Which region?', options: [{ id: 'eu2', label: 'EU' }, { id: 'us2', label: 'US' }] },
+      ],
+    } as AskUserQuestionPayload;
+
+    const answers = parseAnswerMessage('User selections:\n1. "Which region?" → US', payload, [
+      { questionUuid: 'q2', optionIds: ['us2'] },
+    ]);
+    expect(answers.q2.selectedOptionIds).toEqual(['us2']);
+    expect(answers.q1).toBeUndefined();
+  });
 });
 
 describe('mergeAskUserQuestionPayloads', () => {
@@ -737,5 +753,83 @@ describe('stoppedOnCardAnswer', () => {
     expect(stoppedOnCardAnswer({ ...row, parts: [step(answers), step({})] })).toBe(false);
     expect(stoppedOnCardAnswer({ ...row, answers: {} })).toBe(false);
     expect(stoppedOnCardAnswer({ ...row, pending: { status: 'pending', answers: {} as never } as never })).toBe(false);
+  });
+});
+
+describe('the reply to a card whose options are records', () => {
+  const TITLE = 'Withdrawn planning memo';
+  const card = (): AskUserQuestionPayload =>
+    ({
+      name: 'ask_user_question',
+      questions: [{
+        uuid: 'q-1',
+        question: `Which copy of ${TITLE}?`,
+        header: TITLE,
+        multiSelect: true,
+        options: [
+          { id: 'rec-a', label: TITLE, isUserInput: false, recordId: 'rec-a' },
+          { id: 'rec-b', label: 'Public plan', isUserInput: false, recordId: 'rec-b' },
+        ],
+      }],
+    }) as AskUserQuestionPayload;
+
+  it('names the picked options by number and the question by the template, never by their text', () => {
+    const message = buildAnswerMessage(card(), { 'q-1': { selectedOptionIds: ['rec-a', 'rec-b'] } });
+    expect(message).toBe('User selections:\n1. "Several documents match. Which one should I use?" → Option 1, Option 2');
+    expect(message).not.toContain(TITLE);
+    expect(buildResumeMessage(card(), { 'q-1': { selectedOptionIds: ['rec-b'] } })).not.toContain('Public plan');
+  });
+
+  it('is read back from history as the records picked, by their place on the card', () => {
+    const answers = { 'q-1': { selectedOptionIds: ['rec-a', 'rec-b'] } };
+    expect(parseAnswerMessage(buildAnswerMessage(card(), answers), card())).toEqual({
+      'q-1': { questionUuid: 'q-1', selectedOptionIds: ['rec-a', 'rec-b'], userInputs: {} },
+    });
+  });
+
+  it('a partial reply to the card of records is read back as that question, not the first one', () => {
+    const payload = {
+      ...card(),
+      questions: [
+        { uuid: 'q-0', question: 'Which format?', multiSelect: false, options: [{ id: 'f-1', label: 'Table', isUserInput: false }] },
+        { ...card().questions[0], multiSelect: false },
+      ],
+    } as AskUserQuestionPayload;
+    const sent = { 'q-0': { selectedOptionIds: ['f-1'] }, 'q-1': { selectedOptionIds: ['rec-a'] } };
+    const text = buildResumeMessage(payload, { ...sent, 'q-1': { selectedOptionIds: ['rec-b'] } }, sent);
+    expect(text).toBe('User selections:\n1. "Several documents match. Which one should I use?" → Option 2');
+    expect(parseAnswerMessage(text, payload)).toEqual({
+      'q-1': { questionUuid: 'q-1', selectedOptionIds: ['rec-b'], userInputs: {} },
+    });
+  });
+
+  it('keeps each option\'s record id through normalizing, so the reply can tell a record option apart', () => {
+    const normalized = normalizeAskUserQuestionPayload(card());
+    expect(normalized.questions[0].options.map((o) => o.recordId)).toEqual(['rec-a', 'rec-b']);
+  });
+});
+
+describe('parseAnswerMessage with the ids the reply was saved with', () => {
+  const payload: AskUserQuestionPayload = {
+    questions: [{
+      uuid: 'q-1',
+      question: 'Which file?',
+      multiSelect: false,
+      options: [
+        { id: 'a', label: 'Report', isUserInput: false },
+        { id: 'b', label: 'Report', isUserInput: false },
+      ],
+    }],
+  } as AskUserQuestionPayload;
+  const text = 'User selections:\n1. "Which file?" → Report';
+
+  it('reads the option picked by its id, though its label reads like another', () => {
+    expect(parseAnswerMessage(text, payload)['q-1'].selectedOptionIds).toEqual(['a']);
+    expect(parseAnswerMessage(text, payload, [{ questionUuid: 'q-1', optionIds: ['b'] }])['q-1'].selectedOptionIds).toEqual(['b']);
+  });
+
+  it('reads the text when the saved ids are not the card\'s', () => {
+    expect(parseAnswerMessage(text, payload, [{ questionUuid: 'q-1', optionIds: ['forged'] }])['q-1'].selectedOptionIds).toEqual(['a']);
+    expect(parseAnswerMessage(text, payload, [{ questionUuid: 'q-other', optionIds: ['b'] }])['q-1'].selectedOptionIds).toEqual(['a']);
   });
 });

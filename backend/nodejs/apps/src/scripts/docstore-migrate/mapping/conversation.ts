@@ -93,6 +93,8 @@ export const MESSAGE_HARNESS_FIELDS = [
   'command',
   'earlierResults',
   'sourcesRead',
+  'answers',
+  'openCardReply',
   'sourcesGiven',
   'carriedThread',
   'filesPutBy',

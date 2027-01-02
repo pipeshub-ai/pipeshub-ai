@@ -77,6 +77,8 @@ function editFlow(options: {
   answers?: string
   /** The row asked again is an earlier failure, which a run that is ended writes over. */
   failed?: boolean
+  /** A card (its saved result) on the answer just before the last question, which then may be typed as its reply. */
+  cardBefore?: unknown
 }): Flow {
   return {
     name: 'regenerateAnswers (edited question)',
@@ -110,6 +112,14 @@ function editFlow(options: {
         } as never)
         store.addMessage(session, { messageType: 'user_query', content: CARD_ANSWERS })
         store.addMessage(session, { messageType: 'bot_response', content: 'An earlier answer.' })
+      }
+      if (options.cardBefore !== undefined) {
+        store.addMessage(session, { messageType: 'user_query', content: 'Which region?' })
+        store.addMessage(session, {
+          messageType: 'bot_response',
+          content: 'Which region do you mean?',
+          tools: [{ toolName: 'ask_user_question', toolCallId: 'ask_0', toolResult: options.cardBefore }],
+        } as never)
       }
       const turn = options.turn ?? 'plain'
       if (turn !== 'card-without-question') {
@@ -437,6 +447,101 @@ describe('es_controller editing the last question', () => {
     expect(lastQuestion(run)).to.equal(FIRST_QUESTION)
     expect(run.conversation().title).to.equal(FIRST_QUESTION)
     expect(writtenTitles()).to.deep.equal([])
+  })
+
+  it('asks a card reply again with the decision and ids it was stored with, not the clock\'s', async () => {
+    // The card it answered expired long ago: without the stored decision the AI service reads the text as a new request.
+    const ids = [{ questionUuid: 'q-1', optionIds: ['opt_eu'] }]
+    const run = await startStream(
+      editFlow({ question: 'the European one', questionFields: { openCardReply: true, answers: ids } }),
+      controllerModule, undefined, { wait: false },
+    )
+    await settle()
+    run.ai.send('RUN_FINISHED', finalAnswer('Here is the European report.'))
+    run.ai.finish()
+    await run.res.ended
+    await run.done
+    await settle()
+    const body = run.ai.streamCalls[0]?.body as { query: string; openCardReply?: unknown; answers?: unknown }
+    expect(body.query).to.equal('the European one')
+    expect(body.openCardReply).to.equal(true)
+    expect(body.answers).to.deep.equal(ids)
+  })
+
+  it('new files alone keep the stored decision and ids: the words are the ones stored', async () => {
+    const ids = [{ questionUuid: 'q-1', optionIds: ['opt_eu'] }]
+    const run = await startStream(
+      editFlow({ question: 'the European one', questionFields: { openCardReply: true, answers: ids }, files: [FILE_A] }),
+      controllerModule, undefined, { wait: false },
+    )
+    await settle()
+    run.ai.send('RUN_FINISHED', finalAnswer('Here is the European report.'))
+    run.ai.finish()
+    await run.res.ended
+    await run.done
+    await settle()
+    const body = run.ai.streamCalls[0]?.body as { openCardReply?: unknown; answers?: unknown }
+    expect(sentFiles(run)).to.deep.equal(['rec-a'])
+    expect(body.openCardReply).to.equal(true)
+    expect(body.answers).to.deep.equal(ids)
+  })
+
+  it('words that differ from the stored ones only by U+0000 keep the stored decision and ids, as both stores do', async () => {
+    // Both stores compare the text without U+0000 and so keep the old decision: the AI service must be told the same.
+    const ids = [{ questionUuid: 'q-1', optionIds: ['opt_eu'] }]
+    const card = { name: 'ask_user_question', questions: [{ uuid: 'q-1', question: 'Which region?', options: [] }], expiresAt: '2001-01-01T00:00:00.000Z' }
+    const run = await startStream(
+      editFlow({ edit: 'the Euro\u0000pean one', question: 'the European one', questionFields: { openCardReply: true, answers: ids }, cardBefore: card }),
+      controllerModule, undefined, { wait: false },
+    )
+    await settle()
+    run.ai.send('RUN_FINISHED', finalAnswer('Here is the European report.'))
+    run.ai.finish()
+    await run.res.ended
+    await run.done
+    await settle()
+    const body = run.ai.streamCalls[0]?.body as { openCardReply?: unknown; answers?: unknown }
+    expect(body.openCardReply).to.equal(true)
+    expect(body.answers).to.deep.equal(ids)
+  })
+
+  for (const [when, expiresAt, open] of [
+    ['has expired', '2001-01-01T00:00:00.000Z', false],
+    ['is still open', '2099-01-01T00:00:00.000Z', true],
+  ] as const) {
+    it(`new words typed after a card that ${when} are decided now, sent and stored so`, async () => {
+      const card = { name: 'ask_user_question', questions: [{ uuid: 'q-1', question: 'Which region?', options: [] }], expiresAt }
+      const run = await startStream(
+        editFlow({ edit: 'the Asian one', question: 'the European one', questionFields: { openCardReply: !open }, cardBefore: card }),
+        controllerModule, undefined, { wait: false },
+      )
+      await settle()
+      run.ai.send('RUN_FINISHED', finalAnswer('Here is the Asian report.'))
+      run.ai.finish()
+      await run.res.ended
+      await run.done
+      await settle()
+      expect((run.ai.streamCalls[0]?.body as { openCardReply?: unknown }).openCardReply).to.equal(open)
+      const stored = run.messages().filter((m) => m.messageType === 'user_query').at(-1) as { content?: unknown; openCardReply?: unknown }
+      expect(stored.content).to.equal('the Asian one')
+      expect(stored.openCardReply).to.equal(open)
+    })
+  }
+
+  it('an edited question is asked with neither: its words are new', async () => {
+    const run = await startStream(
+      editFlow({ edit: 'What changed in v2?', question: 'the European one', questionFields: { openCardReply: true, answers: [{ questionUuid: 'q-1', optionIds: ['opt_eu'] }] } }),
+      controllerModule, undefined, { wait: false },
+    )
+    await settle()
+    run.ai.send('RUN_FINISHED', finalAnswer('v2 changed the export.'))
+    run.ai.finish()
+    await run.res.ended
+    await run.done
+    await settle()
+    const body = run.ai.streamCalls[0]?.body as Record<string, unknown>
+    expect(body).to.not.have.property('openCardReply')
+    expect(body).to.not.have.property('answers')
   })
 
   describe('a turn that went through a question card', () => {

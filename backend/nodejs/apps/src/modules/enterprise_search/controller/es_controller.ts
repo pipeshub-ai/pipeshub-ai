@@ -7,6 +7,10 @@ import {
 } from '../../agent-harness/domain/sources-given';
 import { joinLabels } from '../../agent-harness/domain/turn-labels';
 import { carriesThreadText } from '../../../libs/utils/thread-text';
+import {
+  openCardReply,
+  rowsBefore,
+} from '../../../libs/utils/card-options-access';
 import { outsideUnit } from '../../../libs/db/uow';
 import {
   checkOnView,
@@ -48,6 +52,7 @@ import {
 } from '../../../libs/utils/image.utils';
 import { Response, NextFunction } from 'express';
 import { refuseIfDraining } from '../../../libs/repositories/drain';
+import { textAsStored } from '../../../libs/repositories/strip-nul';
 import { createScheduleStore } from '../../../libs/repositories/agent-harness/schedules';
 import { detachAgentFromSlackBots } from '../../configuration_manager/controller/cm_controller';
 import {
@@ -317,6 +322,7 @@ import { ProjectService } from '../../projects/services/project.service';
 import {
   assignAgentCapabilitiesToPayload,
   assignToolsToPayload,
+  assignCardAnswersToPayload,
   assignTurnDatesToPayload,
   parseChatMode,
   searchedScopeOf,
@@ -837,7 +843,14 @@ const turnEdgesOf = async <M extends ViewerMessage>(
     })) as M[];
   let lead: M[] = [];
   let leadUnknown = false;
-  if (skip > 0 && messages.length > 0 && !startsTurn(messages[0] as M)) {
+  // A page that starts with a question still reads the turn before it: that turn says whether the question replies
+  // to a card.
+  if (
+    skip > 0 &&
+    messages.length > 0 &&
+    (!startsTurn(messages[0] as M) ||
+      (messages[0] as M).messageType === 'user_query')
+  ) {
     let first = placeOf(stored[0]);
     for (let steps = 0; ; steps += 1) {
       const rows = await read({ maxSeq: first - 1, sort: -1 });
@@ -3323,6 +3336,17 @@ async function regenerateAnswersInternal(
       askedQuestion.seq,
       { orgId: String(existingConversation.orgId), withLabels: true },
     );
+    // Compared as the stores compare it: words they keep as the same keep their stored decision here too.
+    const newWords =
+      editedQuery !== null &&
+      textAsStored(editedQuery) !== textAsStored(storedQuestion.content);
+    const newWordsOpenCardReply = newWords
+      ? openCardReply(
+          rowsBefore(regenHistory, regenHistory.length).rows,
+          editedQuery,
+          Date.now(),
+        )
+      : undefined;
     // Only the history that goes to the model is checked, not the turn being redone: a hidden answer is never repeated.
     const accessMemo = newReadable();
     const ofAgent = {
@@ -3502,6 +3526,7 @@ async function regenerateAnswersInternal(
           tx,
           files && { attachments: files, putBy: String(userId) },
           asksNow,
+          { openCardReply: newWordsOpenCardReply },
         );
         if (!edited) {
           throw new InternalServerError('Failed to save the edited question');
@@ -3694,6 +3719,18 @@ async function regenerateAnswersInternal(
       ...(isAGUI(protocol) ? { protocol: AGUI_PROTOCOL } : {}),
     };
     assignTurnDatesToPayload(aiPayload, req.body as Record<string, unknown>);
+    // A question asked again in its stored words (new files alone change none) keeps what was decided when it was
+    // stored: the ids it picked and whether its text answered an open card. The clock now would call a reply to a
+    // since-expired card a new request. New words are decided now, as a message sent now is, and stored so.
+    if (replacementAnswers === undefined) {
+      if (!newWords)
+        assignCardAnswersToPayload(
+          aiPayload,
+          storedQuestion as unknown as Record<string, unknown>,
+        );
+      else if (newWordsOpenCardReply !== undefined)
+        aiPayload.openCardReply = newWordsOpenCardReply;
+    }
     if (regenGuest !== undefined || agentKey) {
       // As the turn it answers again (`buildAiChatRequest`), read off its stored question.
       const brought = broughtWithQuestion({

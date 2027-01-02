@@ -1215,6 +1215,7 @@ export const ChatApi = {
         ...(request.repository ? { repository: request.repository } : {}),
         ...(request.gates ? { gates: request.gates } : {}),
         ...(request.toolApproval ? { toolApproval: request.toolApproval } : {}),
+        ...(request.answers?.length ? { answers: request.answers } : {}),
         ...chatExtension.agentStreamBodyFields(request),
         ...requestExtrasFor(request),
       };

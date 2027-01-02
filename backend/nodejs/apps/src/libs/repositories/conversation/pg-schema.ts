@@ -112,6 +112,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'sourceRemoved',
     'earlierResults',
     'sourcesRead',
+    'openCardReply',
     'sourcesGiven',
     'carriedThread',
     'memoryServable',
@@ -123,6 +124,10 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     );
   if (isObj(v.errorStop))
     out.errorStop = pick(v.errorStop, ['scope', 'reason']);
+  if (Array.isArray(v.answers) && v.answers.length > 0)
+    out.answers = v.answers.map((a) =>
+      pick(a, ['questionUuid', 'optionIds', 'text']),
+    );
   if (isObj(v.command)) {
     const command = pick(v.command, [
       'name',

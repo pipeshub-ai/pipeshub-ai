@@ -79,11 +79,15 @@ def hand_off_request(run: RunContext) -> str:
 def answers_job_question(run: RunContext) -> bool:
     """Whether this run answers the card a job's question was asked with (ADR-RUN-03 D2): the reply answers a
     question the last reply asked under ``JOB_ASK_INTENT``. Its hand-off then goes ahead with the answer."""
+    from app.agents.agent_loop.card_answers import asked_uuids
     from harness_core.gateway.asking import question_key
 
     if not answers_card(run.query):
         return False
-    answered = set(card_answers(run.query))
+    # The reply's ids, once they checked against a saved card, name the question by its uuid, so two questions with the
+    # same wording are told apart; a reply without them is matched by wording, as before.
+    answered_uuids = {str(item["questionUuid"]) for item in getattr(run, "card_answers", ())}
+    answered = set() if answered_uuids else set(card_answers(run.query))
     for turn in reversed(run.previous_conversations):
         if turn.get("role") != "bot_response":
             continue
@@ -91,6 +95,10 @@ def answers_job_question(run: RunContext) -> bool:
         for row in rows if isinstance(rows, list) else []:
             args = row.get("args") if isinstance(row, dict) else None
             if not isinstance(args, dict) or args.get("user_intent") != JOB_ASK_INTENT:
+                continue
+            if answered_uuids:
+                if asked_uuids(row.get("result")) & answered_uuids:
+                    return True
                 continue
             questions = args.get("questions")
             asked = {
@@ -198,7 +206,10 @@ class GroundingGate:
         turn that stays a chat reply pays nothing); ``probe``: search for the subject when the chat ran no search
         (default: when ``delegating``; the goal step also probes a request with a deep-work signal, which the model
         may well hand off). ``None`` when there is nothing to journal."""
-        answer = grounding_answer(self._run.query) if answers_card(self._run.query) else None
+        # Imported here: the idle worker loads no agent-loop stack (its import graph is pinned).
+        from app.harness.assembly.card_reply import card_reply_text
+
+        answer = grounding_answer(card_reply_text(self._run)) if answers_card(self._run.query) else None
         if answer is not None:
             subject = answer.subject if answer.choice == "use_found" else answer.value
             grounding = await self._ground(subject, prefetched, probe=True)

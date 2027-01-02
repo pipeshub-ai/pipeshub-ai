@@ -340,6 +340,13 @@ export interface IUnavailableTool {
   needed?: boolean;
 }
 
+/** One answer of a card reply by id (`answers` on the add-message request): the question's `uuid` and the options picked. */
+export interface ICardAnswer {
+  questionUuid: string;
+  optionIds: string[];
+  text?: string;
+}
+
 export interface IMessage {
   messageType:
     | 'user_query'
@@ -367,6 +374,13 @@ export interface IMessage {
   attachments?: IChatAttachmentRef[];
   /** `user_query`: the /command `content` was expanded from (SLASH1); `content` is what was sent, or what was typed (`storedQuestion`). */
   command?: RunCommand;
+  /** `user_query` replying to a question card: the options it picked, by id, beside the `User selections:` text. */
+  answers?: ICardAnswer[];
+  /**
+   * Text typed after a card: whether it answered the card (true) or was a request of its own once the card had expired
+   * (false), decided when it was stored (`openCardReply`). Absent on any other message, and on one stored before.
+   */
+  openCardReply?: boolean;
   // Reference data for follow-up queries (IDs from tool responses)
   referenceData?: IReferenceDataItem[];
   // Tool call data for tool_call messageType
