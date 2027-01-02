@@ -639,7 +639,7 @@ class TestProjectToRecords:
         async def readers(**fields) -> set:
             project = _make_project_data(**fields)
             project["teams"] = _teams(("team-1", True), ("team-2", False))
-                connector = self._connector(project)
+            connector = self._connector(project)
             self._grants(connector, **{"team-1": "private", "team-2": "public"})
             records = await connector._project_to_records("proj-1", {"team-1", "team-2"})
             return {(r.external_record_id, r.external_record_group_id, r.inherit_permissions,
