@@ -287,6 +287,9 @@ for (const theme of ['light', 'dark'] as const) {
           const box = (await control.boundingBox())!;
           expect(box.x + box.width).toBeLessThanOrEqual(window);
         }
+        const heading = (await page.getByRole('heading').filter({ hasText: LONG }).boundingBox())!;
+        const back = (await page.getByRole('button', { name: 'Custom sources' }).boundingBox())!;
+        expect(heading.x, 'the name stands beside its icon').toBeGreaterThan(back.x + 20);
         await shot(page, '11c-long-name-page');
       });
 

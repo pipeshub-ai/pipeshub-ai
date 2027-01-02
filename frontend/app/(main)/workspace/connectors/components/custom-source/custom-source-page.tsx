@@ -232,8 +232,11 @@ function SourceDetail({
   return (
     <>
       <Flex justify="between" align="start" wrap="wrap" gap="3">
-        <Flex align="center" wrap="wrap" gap="2" style={{ minWidth: 0 }}>
-          <ConnectorIcon type={source.type} size={24} />
+        {/* No wrapping here: a long name takes more lines beside its icon, not under it. */}
+        <Flex align="center" gap="2" style={{ minWidth: 0 }}>
+          <Flex flexShrink="0">
+            <ConnectorIcon type={source.type} size={24} />
+          </Flex>
           <Heading size="5" weight="medium" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
             <InlineEditableName
               connectorId={sourceId}
