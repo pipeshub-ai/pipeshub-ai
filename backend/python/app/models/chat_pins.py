@@ -96,9 +96,9 @@ def pinned_value(message: Mapping[str, Any] | None, channel: Mapping[str, Any] |
     in_thread = message.get("inThread")
     if read_at is None or not isinstance(pins, list) or start is None or end is None or not isinstance(in_thread, bool):
         return None
+    # A thread's record has its threadId. A channel burst made only of broadcast replies is saved inThread with none,
+    # and is matched as the channel record it is: each broadcast pin is also stored under its plain ts.
     thread = _stamp(message.get("threadId")) if in_thread else None
-    if in_thread and thread is None:
-        return None
     if any(_holds(entry, start, end, thread) for entry in _entries(pins)):
         return "TRUE"
     # A message posted after the read may have been pinned since.
