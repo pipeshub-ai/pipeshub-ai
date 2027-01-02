@@ -67,15 +67,34 @@ async def test_the_warm_up_plans_the_text_a_listing_runs(monkeypatch: pytest.Mon
     client.release.set()
     with for_org("org-1", job="test"):
         await p.kh_warm_flat_reads("u1", "app-1")
-        _, planned = p._kh_plans()
-        assert len(planned) == 2 and len(p._kh_statements()) == 2  # planned, and known to the plan refresh
+        warmed = [c["query"] for c in client.calls]
+        client.calls.clear()
         await p._kh_v3_connector_grant_scopes("u2", "app-2", None)  # a listing from the App
         await p.get_knowledge_hub_connector_grants("u2", "org-1", "app-2")  # one from a folder or record group
-    assert len(planned) == 2 and len(p._kh_statements()) == 2  # another user's listing finds those plans
-    app_plan, app_warmed, below_plan, below_warmed, app_listed, below_listed = [c["query"] for c in client.calls]
+    app_listed, below_listed = [c["query"] for c in client.calls]  # another user's listing finds those plans
+    app_plan, app_warmed, below_plan, below_warmed = warmed[:4]
     assert " EXPLAIN " in app_plan and app_warmed == app_listed
     assert " EXPLAIN " in below_plan and below_warmed == below_listed
     assert app_listed != below_listed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("every_app", [False, True], ids=["one-page", "every-page"])
+async def test_the_warm_up_plans_the_reads_of_the_other_connectors_for_a_user_of_one(
+    monkeypatch: pytest.MonkeyPatch, every_app: bool,
+) -> None:
+    # The sample user may enter one connector only, whose browse never asks for the grants in others.
+    p, client = provider(monkeypatch, {**ROW, "granted": [], "user": "u1", "app": "app-1", "ids": []})
+    client.release.set()
+    with for_org("org-1", job="test"):
+        await p.kh_warm_flat_reads("u1", "app-1")
+        assert len(p._kh_plans()[1]) == 5 and len(p._kh_statements()) == 5  # planned, and known to the plan refresh
+        warmed = {c["query"] for c in client.calls}
+        client.calls.clear()
+        await p._kh_v3_cross("u2", "org-1", ["app-1", "app-2", "app-3"], "app-1", None, every_app=every_app)
+    asked = [c["query"] for c in client.calls]
+    assert len(asked) == 2 and not [q for q in asked if " EXPLAIN " in q]  # the holders and their grants: only the reads
+    assert set(asked) <= warmed
 
 
 @pytest.mark.asyncio

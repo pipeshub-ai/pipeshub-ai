@@ -103,7 +103,9 @@ async def test_an_unknown_label_stops_the_copy_and_a_store_private_one_is_left_o
     r = _reader()
     found = {"label": ["Record", "SchemaMigration", "RecordWaiting"], "t": ["PERMISSION", "ALIAS_OF"]}
 
-    async def read(query: str, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+    async def read(query: str, **params: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        if "IN $labels" in query:               # every label found has nodes
+            return [{"label": x} for x in params["labels"]]
         key = "label" if "db.labels" in query else "t"
         return [{key: v} for v in found[key]]
     monkeypatch.setattr(r, "_read", read)
@@ -111,6 +113,40 @@ async def test_an_unknown_label_stops_the_copy_and_a_store_private_one_is_left_o
     found["label"].append("Mystery")
     with pytest.raises(UnknownShape, match="Mystery"):
         await r.streams()
+
+
+async def test_a_label_only_an_index_names_is_left_out_and_one_with_nodes_stops_the_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    r, held = _reader(), {"n": 0}
+
+    async def read(query: str, **params: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        if "db.labels" in query:
+            return [{"label": "Record"}, {"label": "Linkrefs"}]
+        if "IN $labels" in query:
+            assert params["labels"] == ["Linkrefs"] and "Linkrefs" not in query     # a name from the store is a parameter, never query text
+            return [{"label": "Linkrefs"}] if held["n"] else []
+        return []
+    monkeypatch.setattr(r, "_read", read)
+    assert await r.streams() == [Stream(NODE, "records")]
+    held["n"] = 1
+    with pytest.raises(UnknownShape, match="Linkrefs"):
+        await r.streams()
+
+
+async def test_a_label_without_a_unique_id_is_a_problem_only_when_it_holds_nodes(monkeypatch: pytest.MonkeyPatch) -> None:
+    r, held = _reader(), {"n": 0}
+
+    async def read(query: str, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        if "db.labels" in query:
+            return [{"label": "Record"}]
+        if "db.relationshipTypes" in query or "SHOW CONSTRAINTS" in query:
+            return []
+        if "AS bad_id" in query:
+            return [{"bad_id": 0, "foreign": 0}]
+        return [{"n": held["n"] if "`Record`" in query or query.startswith("MATCH (n) ") else 0}]
+    monkeypatch.setattr(r, "_read", read)
+    assert await r.preflight("org") == []
+    held["n"] = 1
+    assert [p.code for p in await r.preflight("org")] == ["no_unique_id"]
 
 
 async def test_an_empty_deletion_log_is_left_out_and_one_with_rows_stops_the_copy(monkeypatch: pytest.MonkeyPatch) -> None:
