@@ -191,3 +191,26 @@ async def test_push_vs_trash_free_running(env, seed, run) -> None:
     else:
         assert push_r.http_status == 200 and doc != old["externalRecordId"]
     assert env.live_docs() == {doc}, (env.live_docs(), doc)
+
+
+# ---- a push holds one connection ----------------------------------------------------------------------
+
+POOL = 4
+
+
+@pytest.fixture
+def small_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before ``env`` connects: Neo4j takes its pool's size from the environment. An ArangoDB transaction holds no
+    connection between calls, so its pool stays as it is."""
+    monkeypatch.setenv("NEO4J_MAX_CONNECTION_POOL_SIZE", str(POOL))
+
+
+async def test_pushes_at_once_need_one_connection_each(small_pool: None, env: IT.Env) -> None:
+    """A push that held a connection and waited for a second would, with as many pushes as connections, leave all of
+    them waiting until the pool gave up."""
+    async def push(ext: str) -> None:
+        result = await env.push(env.body(ext=ext, name=ext, text=ext))
+        assert result.http_status == 201, result
+
+    await push("first")
+    await asyncio.wait_for(asyncio.gather(*(push(f"rec-{n}") for n in range(2 * POOL))), timeout=20)
