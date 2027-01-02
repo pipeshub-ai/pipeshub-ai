@@ -29,44 +29,32 @@ from app.connectors.sources.microsoft.common.msgraph_client import (
 
 
 class TestMapMsgraphRolesToPermissionType:
+    """Graph documents read, write and owner (learn.microsoft.com/graph/api/resources/permission); nothing else grants."""
+
     def test_the_strongest_role_wins_whatever_its_position(self) -> None:
         assert map_msgraph_roles_to_permission_type(["read", "write"]) == PermissionType.WRITE
         assert map_msgraph_roles_to_permission_type(["write", "owner", "read"]) == PermissionType.OWNER
 
-    def test_an_edit_link_is_write(self) -> None:
-        assert map_msgraph_roles_to_permission_type(["edit"]) == PermissionType.WRITE
+    def test_an_undocumented_role_grants_nothing(self) -> None:
+        assert map_msgraph_roles_to_permission_type(["edit"]) is None
 
-    def test_no_roles_reads_as_read(self) -> None:
-        assert map_msgraph_roles_to_permission_type(None) == PermissionType.READ
-        assert map_msgraph_roles_to_permission_type([]) == PermissionType.READ
+    def test_no_roles_grant_nothing(self) -> None:
+        assert map_msgraph_roles_to_permission_type(None) is None
+        assert map_msgraph_roles_to_permission_type([]) is None
 
 
 class TestMapMsgraphRoleToPermissionType:
-    """Tests for the role-to-permission-type mapping function."""
-
     def test_owner_role(self):
         assert map_msgraph_role_to_permission_type("owner") == PermissionType.OWNER
-
-    def test_fullcontrol_role(self):
-        assert map_msgraph_role_to_permission_type("fullcontrol") == PermissionType.OWNER
 
     def test_write_role(self):
         assert map_msgraph_role_to_permission_type("write") == PermissionType.WRITE
 
-    def test_editor_role(self):
-        assert map_msgraph_role_to_permission_type("editor") == PermissionType.WRITE
-
-    def test_contributor_role(self):
-        assert map_msgraph_role_to_permission_type("contributor") == PermissionType.WRITE
-
     def test_read_role(self):
         assert map_msgraph_role_to_permission_type("read") == PermissionType.READ
 
-    def test_reader_role(self):
-        assert map_msgraph_role_to_permission_type("reader") == PermissionType.READ
-
-    def test_unknown_role_defaults_to_read(self):
-        assert map_msgraph_role_to_permission_type("some_custom_role") == PermissionType.READ
+    def test_unknown_role_grants_nothing(self):
+        assert map_msgraph_role_to_permission_type("some_custom_role") is None
 
     def test_case_insensitive_owner(self):
         assert map_msgraph_role_to_permission_type("OWNER") == PermissionType.OWNER

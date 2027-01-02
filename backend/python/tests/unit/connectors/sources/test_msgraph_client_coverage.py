@@ -17,9 +17,7 @@ from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
     PermissionChange,
     RecordUpdate,
-    map_msgraph_role_to_permission_type,
 )
-from app.models.permission import PermissionType
 
 
 # ---------------------------------------------------------------------------
@@ -59,55 +57,6 @@ def _paged_result(values, next_link=None):
     result.value = values
     result.odata_next_link = next_link
     return result
-
-
-# ===========================================================================
-# map_msgraph_role_to_permission_type
-# ===========================================================================
-
-
-class TestMapMsgraphRoleToPermissionType:
-    def test_owner(self):
-        assert map_msgraph_role_to_permission_type("owner") == PermissionType.OWNER
-
-    def test_fullcontrol(self):
-        assert map_msgraph_role_to_permission_type("fullcontrol") == PermissionType.OWNER
-
-    def test_owner_uppercase(self):
-        assert map_msgraph_role_to_permission_type("OWNER") == PermissionType.OWNER
-
-    def test_fullcontrol_mixed(self):
-        assert map_msgraph_role_to_permission_type("FullControl") == PermissionType.OWNER
-
-    def test_write(self):
-        assert map_msgraph_role_to_permission_type("write") == PermissionType.WRITE
-
-    def test_editor(self):
-        assert map_msgraph_role_to_permission_type("editor") == PermissionType.WRITE
-
-    def test_contributor(self):
-        assert map_msgraph_role_to_permission_type("contributor") == PermissionType.WRITE
-
-    def test_writeaccess(self):
-        assert map_msgraph_role_to_permission_type("writeaccess") == PermissionType.WRITE
-
-    def test_writeaccess_upper(self):
-        assert map_msgraph_role_to_permission_type("WRITEACCESS") == PermissionType.WRITE
-
-    def test_read(self):
-        assert map_msgraph_role_to_permission_type("read") == PermissionType.READ
-
-    def test_reader(self):
-        assert map_msgraph_role_to_permission_type("reader") == PermissionType.READ
-
-    def test_readaccess(self):
-        assert map_msgraph_role_to_permission_type("readaccess") == PermissionType.READ
-
-    def test_unknown_defaults_to_read(self):
-        assert map_msgraph_role_to_permission_type("custom_role") == PermissionType.READ
-
-    def test_empty_string_defaults_to_read(self):
-        assert map_msgraph_role_to_permission_type("") == PermissionType.READ
 
 
 # ===========================================================================

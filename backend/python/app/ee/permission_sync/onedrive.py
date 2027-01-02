@@ -34,7 +34,8 @@ from app.connectors.sources.microsoft.common.expired_group_delta import (
 )
 from app.connectors.sources.microsoft.common.msgraph_client import (
     EmptyGraphAnswer,
-    map_msgraph_roles_to_permission_type,
+    UnmappedGraphRoles,
+    graph_permission_role,
 )
 from app.connectors.sources.microsoft.common.outlook_constants import (
     is_expired_delta_link_error,
@@ -48,7 +49,7 @@ from app.connectors.sources.microsoft.common.sharepoint_permission_scope import 
 )
 from app.ee.permission_sync.m365_owners import M365OwnersGrantMixin
 from app.models.entities import AppUser, AppUserGroup, Record
-from app.models.permission import EntityType, Permission
+from app.models.permission import EntityType, Permission, PermissionType
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -232,6 +233,9 @@ class OneDrivePermissionsMixin(M365OwnersGrantMixin):
 
         for perm in msgraph_permissions:
             try:
+                role = graph_permission_role(perm, unmapped=self.unmapped_graph_roles())
+                if role is None:
+                    continue
                 # Handle user permissions
                 if hasattr(perm, 'granted_to_v2') and perm.granted_to_v2:
                     if hasattr(perm.granted_to_v2, 'user') and perm.granted_to_v2.user and self._names_current_account(perm.granted_to_v2.user):
@@ -239,12 +243,12 @@ class OneDrivePermissionsMixin(M365OwnersGrantMixin):
                         permissions.append(Permission(
                             external_id=user.id,
                             email=user.additional_data.get("email", None) if hasattr(user, 'additional_data') else None,
-                            type=map_msgraph_roles_to_permission_type(perm.roles),
+                            type=role,
                             entity_type=EntityType.USER
                         ))
                     if hasattr(perm.granted_to_v2, 'group') and perm.granted_to_v2.group:
                         permissions.extend(await self._group_grant(
-                            perm.granted_to_v2.group, getattr(perm.granted_to_v2, 'site_user', None), perm.roles
+                            perm.granted_to_v2.group, getattr(perm.granted_to_v2, 'site_user', None), role
                         ))
 
 
@@ -253,14 +257,14 @@ class OneDrivePermissionsMixin(M365OwnersGrantMixin):
                     for identity in perm.granted_to_identities_v2:
                         if hasattr(identity, 'group') and identity.group:
                             permissions.extend(await self._group_grant(
-                                identity.group, getattr(identity, 'site_user', None), perm.roles
+                                identity.group, getattr(identity, 'site_user', None), role
                             ))
                         elif hasattr(identity, 'user') and identity.user and self._names_current_account(identity.user):
                             user = identity.user
                             permissions.append(Permission(
                                 external_id=user.id,
                                 email=user.additional_data.get("email", None) if hasattr(user, 'additional_data') else None,
-                                type=map_msgraph_roles_to_permission_type(perm.roles),
+                                type=role,
                                 entity_type=EntityType.USER
                             ))
 
@@ -278,9 +282,14 @@ class OneDrivePermissionsMixin(M365OwnersGrantMixin):
 
         return permissions
 
-    async def _group_grant(self, group: Any, site_user: object, roles: list[str]) -> list[Permission]:  # noqa: ANN401
+    def unmapped_graph_roles(self) -> UnmappedGraphRoles:
+        """This run's count of permission roles Graph does not document (reset by ``run_sync``)."""
+        if getattr(self, "_unmapped_graph_roles", None) is None:
+            self._unmapped_graph_roles = UnmappedGraphRoles(self.logger)
+        return self._unmapped_graph_roles
+
+    async def _group_grant(self, group: Any, site_user: object, role: PermissionType) -> list[Permission]:  # noqa: ANN401
         """A group's grant, narrowed to the owners when it is a Microsoft 365 group's owners it was given to."""
-        role = map_msgraph_roles_to_permission_type(roles)
         if not await self._is_m365_owners_grant(group, site_user):
             return [Permission(
                 external_id=group.id,

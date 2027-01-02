@@ -960,6 +960,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         here: one made elsewhere is shared with a reindex (_beside_sync)."""
         # None marks a lookup that failed, so it is not retried for every item.
         self._library_scopes: dict[str, ListPermissionScope | None] = {}
+        self._unmapped_graph_roles = None
         self._unique_lists: dict[str, bool] = {}  # whether a list has permissions of its own, by its SharePoint REST address
         self._site_pages_scopes: dict[str, ListPermissionScope | None] = {}
         # What a page library, a folder in it or a page grants, by its SharePoint REST address.
@@ -5078,6 +5079,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             unpublished = sum(self._unpublished.values())
             if unpublished:
                 log_event(self.logger, "sharepoint.unpublished_left_out", count=unpublished, places=len(self._unpublished))
+            self.unmapped_graph_roles().report("sharepoint.permission_roles_unmapped")
             self.last_sync_summary = {
                 **self.stats,
                 _UNPUBLISHED: unpublished,

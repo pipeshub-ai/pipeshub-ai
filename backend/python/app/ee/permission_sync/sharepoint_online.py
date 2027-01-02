@@ -45,7 +45,8 @@ from app.connectors.sources.microsoft.common.expired_group_delta import (
 from app.connectors.sources.microsoft.common.msgraph_client import (
     EmptyGraphAnswer,
     RecordUpdate,
-    map_msgraph_roles_to_permission_type,
+    UnmappedGraphRoles,
+    graph_permission_role,
 )
 from app.connectors.sources.microsoft.common.outlook_constants import (
     is_expired_delta_link_error,
@@ -339,10 +340,12 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
 
         for perm in msgraph_permissions:
             try:
+                role = graph_permission_role(perm, unmapped=self.unmapped_graph_roles())
+                if role is None:
+                    continue
                 # Handle user permissions
                 if hasattr(perm, 'granted_to_v2') and perm.granted_to_v2:
                     granted_to = perm.granted_to_v2
-                    role = map_msgraph_roles_to_permission_type(perm.roles)
                     if hasattr(granted_to, 'user') and granted_to.user and not self._is_inactive_identity(granted_to.user):
                         user = granted_to.user
                         permissions.append(Permission(
@@ -368,7 +371,7 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
                             link_groups = await self._graph_group_grant(
                                 identity.group,
                                 getattr(identity, 'site_user', None),
-                                map_msgraph_roles_to_permission_type(perm.roles),
+                                role,
                             )
                             for grant in link_groups:
                                 grant.link_grant = True
@@ -378,7 +381,7 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
                             permissions.append(Permission(
                                 external_id=user.id,
                                 email=user.additional_data.get("email", None) if hasattr(user, 'additional_data') else None,
-                                type=map_msgraph_roles_to_permission_type(perm.roles),
+                                type=role,
                                 entity_type=EntityType.USER,
                                 link_grant=True,
                             ))
@@ -394,6 +397,12 @@ class SharePointPermissionsMixin(M365OwnersGrantMixin):
                 continue
 
         return permissions
+
+    def unmapped_graph_roles(self) -> UnmappedGraphRoles:
+        """This run's count of permission roles Graph does not document (reset with the run's permission caches)."""
+        if getattr(self, "_unmapped_graph_roles", None) is None:
+            self._unmapped_graph_roles = UnmappedGraphRoles(self.logger)
+        return self._unmapped_graph_roles
 
     def _user_may_be_granted(self, email: str, object_id: str | None = None) -> bool:
         """Whether a grant naming this user is written. Never for an account the tenant has disabled or deleted,

@@ -2545,6 +2545,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             self._changes_passed_over = 0
             self._records_passed_over = set()
             self._reset_permission_scopes()
+            self._unmapped_graph_roles = None
 
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "onedrive", self.connector_id, self.logger
@@ -2566,6 +2567,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             self._drive_owners_in_scope = None
             await self._process_users_in_batches(users)
             await self._remove_deleted_drives()
+            self.unmapped_graph_roles().report("onedrive.permission_roles_unmapped")
 
             log_sync_finished(self.logger, "OneDrive connector")
             if unread := unread_parts():
