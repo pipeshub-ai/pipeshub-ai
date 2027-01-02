@@ -384,8 +384,10 @@ def type_table(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfi
             if owner:   # `Checker.semantic`, for a chain the builder follows through the field
                 table.setdefault(f"{owner}.{_text(name, src)}", declared)
     for name, types in seen.items():
-        if len({t.rpartition("::")[2] for t in types}) == 1:   # `T` and `a::T` are one type, the path placed
-            table.setdefault(name, max(types, key=len))
+        # `T` and `a::T` are one type, the path placed; `a::T` and `b::T` are two, and the name gets none.
+        longest = max(types, key=lambda t: (len(t), t))   # ties by text: a set's order changes with the hash seed
+        if all(t == longest or longest.endswith("::" + t) for t in types):
+            table.setdefault(name, longest)
     # What a function returns, keyed `Owner.method()` / `function()` as the builder's chains read it.
     for node in _nodes_of_types(root, cfg, ("function_item", "function_signature_item")):
         name, owner = node.child_by_field_name("name"), _owner_name(node, src)
