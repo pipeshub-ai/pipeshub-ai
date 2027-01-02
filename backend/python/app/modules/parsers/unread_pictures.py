@@ -1,7 +1,7 @@
-"""The note for a file with pictures that could not be read.
+"""The note for a Word file with pictures Docling found but could not read.
 
 Docling keeps such a picture (an unsupported or damaged image) without its image, and a picture block without an image is
-left out of the index. Of these only Word files are noted: a deck's charts reach the blocks too, and their text is indexed
+left out of the index. Only Word files are noted: a deck's charts reach the blocks the same way, and their text is indexed
 beside them (``pptx/chart_smartart.py``). A Word file's native chart is a picture without an image as well, and is not
 damaged, so it is not noted.
 """
