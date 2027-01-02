@@ -1742,6 +1742,9 @@ class GoogleDriveWorkspacePermissionsMixin:
             if reader_email.startswith(OWED_GRANT):
                 failed, owed_to = reader_email[1:].split(OWED_GRANT, 1)
                 runs, reader_email = int(failed), ""
+                if not owed_to and f"{file_id}::moved" in items:
+                    answered.add(entry)  # that check asks the same people; side by side, each would keep the other going
+                    continue
             changed_drive = kind == "moved"
             # A list read in this run and not stored names people Drive cannot be asked about: they stay, and so does the entry.
             not_stored = changed_drive and file_id in self._notes.sharing_not_stored
@@ -1773,6 +1776,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                     answered.add(entry)
                     if runs + 1 < MAX_HELD_RUNS:
                         again.add(f"{file_id}:{OWED_GRANT}{runs + 1}{OWED_GRANT}{owed_to or ''}:moved")
+        answered -= again  # what is owed anew in this run may be named as an entry it took off
         if answered:
             await self._change_owed_checks(owed=again, answered=answered)
 

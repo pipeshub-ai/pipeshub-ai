@@ -1503,6 +1503,36 @@ async def test_a_check_owed_while_the_others_are_asked_again_is_kept(drives: Wor
     assert owed == ["new::moved", "not-answered::moved"]
 
 
+@pytest.mark.parametrize("answer", ["never comes", "comes in the third run"])
+@pytest.mark.parametrize("waited", [1, 2])
+@pytest.mark.parametrize("first", ["", ALICE])
+async def test_an_answer_that_may_never_come_is_waited_for_as_long_when_the_item_is_listed_twice(
+    drives: Workspace, first: str, waited: int, answer: str,
+) -> None:
+    """Dave opens the file, and Drive refuses to say so. It is on the list as just moved and as waited for before."""
+    ws = drives  # noqa: F811
+    ws.world.add_user(DAVE)
+    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    ws.world.add_group(TEAM, [CAROL, DAVE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
+    await ws.sync()
+    _to(ws, "f", "sd-2", "sd-2", perms=[reader(DAVE)])
+    for change in ws.world.log:
+        change.affected.discard(DAVE)
+    ws.http.fail("GET", "/drive/v3/files/f", 403, "domainPolicy", when=lambda r: r.identity == DAVE)
+    await ws.connector._park_holder_recheck("f", first, changed_drive=True, groups=[TEAM])
+    await ws.connector._park_holder_recheck("f", f"={waited}=", changed_drive=True)
+    assert set(_owed(ws)) == {f"f:{first}:moved", f"f:={waited}=:moved"}
+    runs = 0
+    while _owed(ws) and runs <= 2 * MAX_HELD_RUNS:
+        runs += 1
+        if runs == 3 and answer != "never comes":
+            ws.http.clear_faults()
+        await ws.sync()
+    assert runs == (MAX_HELD_RUNS if answer == "never comes" else 3)
+    assert (DAVE in _people(ws, "f")) == (answer != "never comes") and CAROL not in _people(ws, "f")
+
+
 async def _moved_with_a_check_owed(ws: Workspace, perms: list) -> None:  # noqa: F811
     """f is in sd-2, where Alice can read its sharing from the next run on; Carol's check has no answer yet."""
     ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
