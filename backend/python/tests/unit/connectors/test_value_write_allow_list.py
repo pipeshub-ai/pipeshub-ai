@@ -8,6 +8,7 @@ stored values read as current ones.
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -34,6 +35,16 @@ from app.services.graph_db import attr_rev
 FAMILIES = (Connectors.JIRA, Connectors.LINEAR, Connectors.ZENDESK, Connectors.NOTION, Connectors.GITHUB,
             Connectors.SALESFORCE)
 APP = Path(entities.__file__).resolve().parents[1]
+#: The field id of a key each connector could have, and what a row holds to be inside that key's scope
+#: (``attribute_key_scope``): its type, and for some its data source or its repository.
+FIELDS: dict[Connectors, tuple[str, dict[str, str]]] = {
+    Connectors.JIRA: ("f1", {"recordType": "TICKET"}),
+    Connectors.LINEAR: ("f1", {"recordType": "TICKET"}),
+    Connectors.ZENDESK: ("f1", {"recordType": "TICKET"}),
+    Connectors.NOTION: ("ds1:f1", {"recordType": "WEBPAGE", "externalParentId": "ds1"}),
+    Connectors.GITHUB: ("labels:42", {"recordType": "TICKET", "externalGroupId": "42-work-items"}),
+    Connectors.SALESFORCE: ("Case.f1", {"recordType": "CASE"}),
+}
 
 
 def _only(monkeypatch: pytest.MonkeyPatch, *connectors: Connectors) -> None:
@@ -50,8 +61,14 @@ def _ticket(connector: Connectors) -> TicketRecord:
 
 def _definition(connector: Connectors) -> AttributeDefinition:
     scope = f"conn-{connector.name.lower()}"
-    return AttributeDefinition(key=f"{scope}/f1", label=f"{connector.name} field", type=AttributeType.KEYWORD,
+    return AttributeDefinition(key=f"{scope}/{FIELDS[connector][0]}", label=f"{connector.name} field", type=AttributeType.KEYWORD,
                                connector_name=connector.value, connector_id=scope)
+
+
+def _stored_row(connector: Connectors) -> dict[str, Any]:
+    """A record inside the scope of the connector's key, with a value stored for it."""
+    d = _definition(connector)
+    return {"connectorId": d.connector_id, "sourceAttributes": json.dumps({d.key: "x"}), **FIELDS[connector][1]}
 
 
 # ---------------------------------------------------------------- the list and its guard
@@ -172,9 +189,9 @@ async def test_with_the_list_empty_no_key_answers_though_its_coverage_says_index
     reads: list[str] = []
     binding = await _catalog(definitions, reads).covered(attr.AttributeBinding({d.key: d for d in definitions}))
     assert binding.indexed == frozenset() and reads == []
-    for d in definitions:
+    for connector, d in zip(FAMILIES, definitions, strict=True):
         assert not binding.answers(d.key)
-        row = attr.resolve_row({"connectorId": d.connector_id, "sourceAttributes": f'{{"{d.key}": "x"}}'}, binding)
+        row = attr.resolve_row(_stored_row(connector), binding)
         assert row[attr.UNKNOWN] == [d.key] and row[attr.ABSENT] == [] and row[attr.VALUES] == {}
 
 
@@ -187,7 +204,7 @@ async def test_one_connector_on_the_list_answers_its_keys_and_leaves_the_others_
     binding = await _catalog(definitions, reads).covered(attr.AttributeBinding({d.key: d for d in definitions}))
     mine = _definition(connector)
     assert binding.indexed == frozenset({mine.key}) and reads == [mine.connector_id]
-    row = attr.resolve_row({"connectorId": mine.connector_id, "sourceAttributes": f'{{"{mine.key}": "x"}}'}, binding)
+    row = attr.resolve_row(_stored_row(connector), binding)
     assert row[attr.VALUES] == {mine.key: "x"}
     for d in definitions:
         if d.key != mine.key:
