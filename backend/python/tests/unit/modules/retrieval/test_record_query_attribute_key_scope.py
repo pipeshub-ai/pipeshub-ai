@@ -299,6 +299,15 @@ def test_a_github_label_key_applies_only_to_the_issues_of_its_repository() -> No
     assert not in_key_scope("GITHUB", web, {"recordType": "TICKET", GROUP_ROW_KEY: "1010-work-items"})
 
 
+@pytest.mark.parametrize("connector", [Connectors.GITHUB.value, Connectors.GITHUB_TEAMS.value])
+def test_both_github_connectors_scope_a_label_key_to_its_repositorys_issues(connector: str) -> None:
+    key = "conn-1/labels:101"
+    assert in_key_scope(connector, key, {"recordType": "TICKET", GROUP_ROW_KEY: "101-work-items"})
+    assert not in_key_scope(connector, key, {"recordType": "TICKET", GROUP_ROW_KEY: "202-work-items"})
+    # A pull request's labels are its own field, never a value of the key.
+    assert not in_key_scope(connector, key, {"recordType": "PULL_REQUEST", GROUP_ROW_KEY: "101-pull-requests"})
+
+
 def test_the_repository_groups_are_the_ones_github_files_records_in() -> None:
     from app.connectors.sources.github_teams.repo_scope import REPO_CHILD_GROUP_SUFFIXES
     from app.modules.retrieval import attribute_key_scope
@@ -350,7 +359,8 @@ def test_every_scoped_connector_is_a_connector(name: str) -> None:
 SOURCE_ATTRIBUTE_WRITERS: dict[str, set[str]] = {
     "atlassian/jira_cloud": {Connectors.JIRA.value, Connectors.JIRA_PERSONAL.value, Connectors.JIRA_CLOUD_PERSONAL.value},
     "custom_source": {Connectors.CUSTOM_SOURCE.value},
-    "github": {Connectors.GITHUB.value},
+    # The label writer is the personal connector's folder; GitHub Teams runs the same code.
+    "github": {Connectors.GITHUB.value, Connectors.GITHUB_TEAMS.value},
     "linear": {Connectors.LINEAR.value},
     "notion": {Connectors.NOTION.value, Connectors.NOTION_PERSONAL.value},
     "salesforce": {Connectors.SALESFORCE.value},

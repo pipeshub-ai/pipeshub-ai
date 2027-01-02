@@ -33,7 +33,7 @@ from app.services.graph_db import attr_rev
 
 #: Every connector that writes source attribute values.
 FAMILIES = (Connectors.JIRA, Connectors.LINEAR, Connectors.ZENDESK, Connectors.NOTION, Connectors.GITHUB,
-            Connectors.SALESFORCE)
+            Connectors.GITHUB_TEAMS, Connectors.SALESFORCE)
 APP = Path(entities.__file__).resolve().parents[1]
 #: The field id of a key each connector could have, and what a row holds to be inside that key's scope
 #: (``attribute_key_scope``): its type, and for some its data source or its repository.
@@ -43,6 +43,7 @@ FIELDS: dict[Connectors, tuple[str, dict[str, str]]] = {
     Connectors.ZENDESK: ("f1", {"recordType": "TICKET"}),
     Connectors.NOTION: ("ds1:f1", {"recordType": "WEBPAGE", "externalParentId": "ds1"}),
     Connectors.GITHUB: ("labels:42", {"recordType": "TICKET", "externalGroupId": "42-work-items"}),
+    Connectors.GITHUB_TEAMS: ("labels:42", {"recordType": "TICKET", "externalGroupId": "42-work-items"}),
     Connectors.SALESFORCE: ("Case.f1", {"recordType": "CASE"}),
 }
 
@@ -75,10 +76,9 @@ def _stored_row(connector: Connectors) -> dict[str, Any]:
 
 def test_the_list_holds_the_connectors_that_joined_it() -> None:
     """Each connector joins in its own reviewed change. The personal GitHub connector (issue labels) is the first;
-    GitHub Teams, a separate connector, is not on it."""
-    assert entities.SOURCE_ATTRIBUTE_WRITERS == frozenset({Connectors.GITHUB})
-    assert [c for c in Connectors if entities.writes_values(c)] == [Connectors.GITHUB]
-    assert not entities.writes_values(Connectors.GITHUB_TEAMS)
+    GitHub Teams, which shares its label writer, the second."""
+    assert entities.SOURCE_ATTRIBUTE_WRITERS == frozenset({Connectors.GITHUB, Connectors.GITHUB_TEAMS})
+    assert {c for c in Connectors if entities.writes_values(c)} == {Connectors.GITHUB, Connectors.GITHUB_TEAMS}
 
 
 def test_the_list_is_read_only_through_writes_values_and_the_old_global_switch_is_gone() -> None:

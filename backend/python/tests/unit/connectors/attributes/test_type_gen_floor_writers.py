@@ -36,6 +36,8 @@ SCOPE_SAVERS: dict[Connectors, str] = {
     Connectors.NOTION_PERSONAL: "connectors/sources/notion/connector.py",
     Connectors.ZENDESK: "connectors/sources/zendesk/connector.py",
     Connectors.GITHUB: "connectors/sources/github/label_attributes.py",
+    # Both GitHub connectors save their label scope through the same writer.
+    Connectors.GITHUB_TEAMS: "connectors/sources/github/label_attributes.py",
 }
 _KIT_SAVES = frozenset({"register", "restrict_stored"})
 
