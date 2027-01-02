@@ -145,3 +145,55 @@ def test_a_label_key_applies_to_every_file_of_its_connector_and_nothing_else(con
     key = _key(world.CONTRACT, "f1")
     assert in_key_scope(connector, key, {"recordType": "FILE"})
     assert not in_key_scope(connector, key, {"recordType": "COMMENT"})
+
+
+@pytest.mark.parametrize("label_info", [{"labels": "nope"}, {"labels": None}, "nope", None])
+def test_a_label_info_that_is_not_a_list_of_labels_leaves_every_readable_field_unknown(label_info: object) -> None:
+    f = copy.deepcopy(world.FILES[0])
+    if label_info is None:
+        del f["labelInfo"]
+    else:
+        f["labelInfo"] = label_info
+    values = KIT.values(f, FOUND.fetched)
+    assert set(values) == {f"{CONN}/{r}" for r in world.ATTRIBUTE_IDS}
+    assert all(is_unreadable(v) for v in values.values())
+
+
+def test_a_label_whose_fields_are_not_a_map_leaves_its_own_fields_unknown() -> None:
+    f = copy.deepcopy(world.FILES[0])
+    review = next(lbl for lbl in f["labelInfo"]["labels"] if lbl["id"] == world.REVIEW)
+    review["fields"] = ["not", "a", "map"]
+    values = KIT.values(f, FOUND.fetched)
+    assert values[_key(world.CONTRACT, "f1")] == "c-signed"
+    assert is_unreadable(values[_key(world.REVIEW, "f1")]) and is_unreadable(values[_key(world.REVIEW, "f2")])
+
+
+def test_a_label_without_an_id_leaves_every_field_no_other_label_gave_unknown() -> None:
+    f = copy.deepcopy(world.FILES[1])
+    f["labelInfo"]["labels"].append({"kind": "drive#label", "fields": {"f1": {"valueType": "integer", "integer": ["1"]}}})
+    values = KIT.values(f, FOUND.fetched)
+    assert values[_key(world.CONTRACT, "f1")] == "c-removed"
+    # Contract's unlisted fields and every Review field may be on the label whose id was not read.
+    assert is_unreadable(values[_key(world.CONTRACT, "f3")])
+    assert is_unreadable(values[_key(world.REVIEW, "f1")])
+
+
+def _without_lifecycle(index: int | None) -> list[dict]:
+    labels = copy.deepcopy(world.LABELS)
+    if index is None:
+        del labels[0]["lifecycle"]
+    else:
+        del labels[0]["fields"][index]["lifecycle"]
+    return labels
+
+
+@pytest.mark.parametrize("field_index", [None, 0])
+def test_a_label_or_field_whose_state_was_not_read_refuses_the_pass(field_index: int | None) -> None:
+    with pytest.raises(dla.MalformedLabels):
+        dla.label_definitions(_without_lifecycle(field_index))
+
+
+def test_a_field_item_without_a_state_is_no_attribute() -> None:
+    item = {k: v for k, v in world.DEFINITIONS[0].items() if k != "lifecycle"}
+    assert dla.SOURCE.field_spec(item) is None
+    assert dla.SOURCE.field_spec({**world.DEFINITIONS[0], "label_state": ""}) is None
