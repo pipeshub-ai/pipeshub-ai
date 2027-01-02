@@ -20,11 +20,15 @@ Box field type              Value kind       Why
 ``float``, ``integer``      NUMBER           ``integer`` is deprecated but still answered
 ``date``                    DATE             a date picker: a value at midnight UTC is kept as its calendar date
 ``string``                  KEYWORD          one line, matched as written
-``taxonomy``                KEYWORD          the selected nodes' ids (an instance holds node ids); many when the
-                                             field's ``optionsRules.multiSelect`` is true
+``taxonomy``                KEYWORD, many    an instance holds a list of the selected nodes' ids, a single-select
+                                             field's too
 ==========================  ===============  ===================================================================
 
-Field types from https://developer.box.com/guides/metadata/fields/ and the instance value forms (a list of node ids for
+Every field, type and enum here is in Box's OpenAPI spec (https://github.com/box/box-openapi, ``openapi.json``, read
+2027-01-02): ``MetadataTemplate`` and its ``fields[].type`` enum (``string``, ``float``, ``date``, ``enum``,
+``multiSelect``, ``taxonomy``, ``integer``), ``File--Full.tags`` (at most 100), ``.classification.name`` (nullable),
+``.shared_link.access`` (``open``, ``company``, ``collaborators``) and ``.metadata``. Field types also from
+https://developer.box.com/guides/metadata/fields/ and the instance value forms (a list of node ids for
 a taxonomy, a list for a multi-select) from https://developer.box.com/reference/post-files-id-metadata-id-id/, both
 read 2027-01-02.
 
@@ -79,8 +83,9 @@ _ITEM_ORDER = {name: place for place, (name, *_rest) in enumerate(_ITEM_FIELDS)}
 #: The most templates one listing asks for (see the module docstring).
 MAX_LISTED_TEMPLATES = 2
 TEMPLATES_PAGE = 1000
-# Box's classification template keys start so; the item's own ``classification`` field carries it.
-_CLASSIFICATION_TEMPLATE = "securityClassification"
+# The classification template's key, always this one (OpenAPI ``ClassificationTemplate.templateKey``); the item's own
+# ``classification`` field carries it.
+_CLASSIFICATION_TEMPLATE = "securityClassification-6VMVochwUWo"
 
 # In a definitions item: which of the two kinds it is, and for a template field its template.
 ITEM_FIELD_KEY = "_item_field"
@@ -93,7 +98,8 @@ _TYPES: dict[str, tuple[AttributeType, Cardinality]] = {
     "integer": (AttributeType.NUMBER, Cardinality.ONE),
     "date": (AttributeType.DATE, Cardinality.ONE),
     "string": (AttributeType.KEYWORD, Cardinality.ONE),
-    "taxonomy": (AttributeType.KEYWORD, Cardinality.ONE),
+    # An instance holds a list of node ids, one for a single-select taxonomy too.
+    "taxonomy": (AttributeType.KEYWORD, Cardinality.MANY),
 }
 _MIDNIGHT = re.compile(r"(\d{4}-\d{2}-\d{2})T00:00:00(?:\.0+)?(?:Z|[+-]00:00)", re.ASCII)
 
@@ -106,7 +112,7 @@ def template_kind(template: Mapping[str, Any]) -> str:
 def listed_template(template: Mapping[str, Any]) -> bool:
     """Whether a template's fields are attributes: an enterprise template that is not a classification."""
     scope, key = str(template.get("scope") or ""), str(template.get("templateKey") or "")
-    return bool(scope and key) and scope != "global" and not key.startswith(_CLASSIFICATION_TEMPLATE)
+    return bool(scope and key) and scope != "global" and key != _CLASSIFICATION_TEMPLATE
 
 
 def item_definitions() -> list[dict[str, Any]]:
@@ -172,9 +178,6 @@ class BoxAttributeSource(AttributeSource):
         if kind is None or not field_id or not key or not label:
             return None
         attr_type, cardinality = kind
-        rules = raw.get("optionsRules")
-        if raw.get("type") == "taxonomy" and isinstance(rules, dict) and rules.get("multiSelect") is True:
-            cardinality = Cardinality.MANY
         return FieldSpec(
             field_id=field_id, label=label, type=attr_type, cardinality=cardinality, kind=template_kind(template),
             aliases=(key,) if key != label else (),
@@ -191,10 +194,7 @@ class BoxAttributeSource(AttributeSource):
         if isinstance(raw, str):
             midnight = _MIDNIGHT.fullmatch(raw)
             return midnight.group(1) if midnight else raw
-        if isinstance(raw, dict):
-            # A taxonomy node read back as an object names itself by its id.
-            node = raw.get("id")
-            return node if isinstance(node, str) and node else Unreadable.READ_FAILED
+        # No other value form is documented: anything else is not read.
         return Unreadable.READ_FAILED
 
     def field_order(self, field_id: str) -> tuple[Any, ...]:

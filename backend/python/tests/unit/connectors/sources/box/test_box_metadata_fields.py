@@ -158,7 +158,7 @@ def test_an_unreadable_link_is_stored_as_unreadable_never_as_none() -> None:
 def test_an_instance_s_values_are_stored_by_field_id() -> None:
     entry = {"tags": [], "metadata": {SCOPE: {"contract": {
         "$id": "i1", "$template": "contract", "stage": "Signed", "regions": ["EMEA", "APAC"], "amount": 1250.5,
-        "signedOn": "2026-11-03T00:00:00.000Z", "party": "Example Works", "topic": ["node-1", {"id": "node-2"}],
+        "signedOn": "2026-11-03T00:00:00.000Z", "party": "Example Works", "topic": ["node-1", "node-2"],
     }}}}
     assert _values(entry, CONTRACT) == {
         f"{CONN}/{SCOPE}.contract:f-stage": "Signed",
