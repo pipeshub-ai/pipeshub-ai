@@ -821,6 +821,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # Requests the owed block comments may still cost this run (None: not planned yet), and every
         # block-listing and comments request the connector made, which that budget is spent from.
         self._owed_budget: int | None = None
+        # The re-check's last run time as this run first read it, boxed: (None,) when it never ran.
+        self._recheck_read_at: tuple[int | None] | None = None
         self._requests = 0
         self._recheck: _CommentRecheck | None = None
         self._recheck_tries: Counter[str] = Counter()
@@ -2627,6 +2629,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._block_comments_deferred = set()
         self._comments_forbidden = set()
         self._owed_budget = None
+        self._recheck_read_at = None
         self._requests = 0
         self._recheck = None
         self._recheck_tries = Counter()
@@ -2689,12 +2692,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             i for i in sorted(owed, key=lambda i: (owed[i], i), reverse=True)
             if i in live and self._recheck_tries[i] < self._COMMENT_RECHECK_TRIES_PER_RUN
         ]
-        # Planned at the run's first pass, with or without pages to read: each pass's re-check writes when it ran, and
-        # a budget planned after that would be planned from this run's own time, nothing.
-        if self._owed_budget is None:
-            self._owed_budget = await self._owed_request_budget()
         if not todo:
             return
+        if self._owed_budget is None:
+            self._owed_budget = await self._owed_request_budget()
         # A person's token may lack "Read comments": it would read every block as having none.
         if active_connection() is not None and not await self._token_reads_comments(todo[0]):
             return
@@ -2723,10 +2724,17 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         log_event(self.logger, "notion.block_comments.owed_pass", connector_id=self.connector_id,
                   pages=read, owed=len(owed), budget_left=max(self._owed_budget, 0))
 
+    async def _last_recheck_at(self) -> int | None:
+        """When the comment re-check ran before this run, as this run first read it. Each person's pass writes the
+        time it ran: read after that, a later pass's owed budget would be planned from this run's own time, nothing."""
+        if self._recheck_read_at is None:
+            saved = (await self.pages_sync_point.read_sync_point(self._recheck_sync_point_key())) or {}
+            self._recheck_read_at = (saved.get("at"),)
+        return self._recheck_read_at[0]
+
     async def _owed_request_budget(self) -> int:
         """Half the requests Notion allows in the time since the comment re-check last ran, within one cycle."""
-        saved = (await self.pages_sync_point.read_sync_point(self._recheck_sync_point_key())) or {}
-        at = saved.get("at")
+        at = await self._last_recheck_at()
         now = get_epoch_timestamp_in_ms()
         elapsed = self._COMMENT_RECHECK_UNTIMED_MS if at is None else min(max(now - at, 0), self._COMMENT_RECHECK_CYCLE_MS)
         return int(elapsed / 1000 * self._REQUESTS_PER_S * self._OWED_SHARE_OF_INTERVAL)
@@ -2738,6 +2746,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         saved = (await self.pages_sync_point.read_sync_point(self._recheck_sync_point_key())) or {}
         after = saved.get("after") or ""
         now = get_epoch_timestamp_in_ms()
+        self._recheck_read_at = self._recheck_read_at or (saved.get("at"),)
         at = saved.get("at")
         elapsed = self._COMMENT_RECHECK_UNTIMED_MS if at is None else min(max(now - at, 0), self._COMMENT_RECHECK_CYCLE_MS)
         size = min(
