@@ -1670,22 +1670,18 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     async def _link_members_without_an_account(self, connected_accounts: Collection[str]) -> set[str]:
         """Store the workspace members nobody can sign in to PipesHub as, as workspace mode does, with no grant. A member
         with a PipesHub account in use is left out: the link is the connector's gate, and theirs only once they connect.
-        Returns the addresses whose link stays; none when it is not known who can sign in."""
-        try:
-            # The last list read whole, so one cut short unlinks nobody.
-            members, _ = await get_members(self.config_service, self.connector_id)
-            if not members:
-                return set()
-            can_sign_in = {
-                u.email.lower() for u in await self.data_entities_processor.get_all_active_users(raise_on_error=True) if u.email
-            }
-            others = [
-                m for m in members
-                if m["email"].lower() not in can_sign_in and m["sourceUserId"] not in connected_accounts
-            ]
-        except Exception as e:
-            self.logger.warning("Notion per-user sync: could not read which members have no account: %s", e)
+        Returns the addresses whose link stays. A failed read raises: taken for "no members", it would unlink them all."""
+        # The last list read whole, so one cut short unlinks nobody.
+        members, _ = await get_members(self.config_service, self.connector_id)
+        if not members:
             return set()
+        can_sign_in = {
+            u.email.lower() for u in await self.data_entities_processor.get_all_active_users(raise_on_error=True) if u.email
+        }
+        others = [
+            m for m in members
+            if m["email"].lower() not in can_sign_in and m["sourceUserId"] not in connected_accounts
+        ]
         try:
             if others:
                 await self.data_entities_processor.on_new_app_users([

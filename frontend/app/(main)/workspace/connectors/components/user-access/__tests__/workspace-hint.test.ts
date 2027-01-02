@@ -15,6 +15,7 @@ describe('workspaceHint in German', () => {
     });
 
     expect(line).toContain('Notion-Konnektor');
+    expect(line?.match(/Konnektor/g)).toHaveLength(1);
     expect(line).not.toContain('Connector');
   });
 });

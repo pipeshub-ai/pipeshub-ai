@@ -160,7 +160,15 @@ function TokenDialog({
               {t('workspace.connectors.userAccess.connectDialog.cannotCreate', { source })}{' '}
               {t('workspace.connectors.userAccess.connectDialog.signInHintInApp', { source })}
             </Text>
-            <Button type="button" size="1" variant="outline" color="gray" disabled={busy} onClick={onSignIn}>
+            <Button
+              type="button"
+              size="1"
+              variant="outline"
+              color="gray"
+              className="touch-size"
+              disabled={busy}
+              onClick={onSignIn}
+            >
               {t('workspace.connectors.userAccess.connectDialog.signInInstead', { source })}
             </Button>
           </Flex>
@@ -393,6 +401,7 @@ export function ConnectAccountAction({
               size="1"
               variant="outline"
               color="gray"
+              className="touch-size"
               loading={signingIn}
               loadingLabel={t('workspace.connectors.userAccess.connectDialog.signingIn', { source })}
               onClick={askForToken}

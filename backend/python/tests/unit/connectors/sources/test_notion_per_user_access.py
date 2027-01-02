@@ -880,15 +880,13 @@ class TestPerUserRun:
         assert [u.email for u in linked] == ["ann@acme.com"]
         connector.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with("notion-1", [member], drop_grants=True)
 
-    async def _run_with_members(self, *, active: list[str] | Exception, linked: list[tuple[str, str]], store_fails: bool = False):  # noqa: ANN202
+    async def _run_with_members(self, *, active: list[str], linked: list[tuple[str, str]], store_fails: bool = False):  # noqa: ANN202
         """Ann is connected, under another Notion address. Returns the members stored and the links taken away."""
         users = {"u1": SimpleNamespace(id="n1", email="ann@acme.com", full_name="Ann"),
                  "u2": SimpleNamespace(id="n2", email="off@acme.com", full_name="Off", is_active=False)}
         connector, p1, p2, p3 = _run_setup([_connection("u1"), _connection("u2", email="off@acme.com")], users, {"u1": True})
         dep = connector.data_entities_processor
-        dep.get_all_active_users = AsyncMock(
-            **({"side_effect": active} if isinstance(active, Exception)
-               else {"return_value": [SimpleNamespace(email=e) for e in active]}))
+        dep.get_all_active_users = AsyncMock(return_value=[SimpleNamespace(email=e) for e in active])
         dep.get_all_app_users.return_value = [SimpleNamespace(id=i, email=e) for i, e in linked]
         if store_fails:
             dep.on_new_app_users.side_effect = [RuntimeError("graph"), None]
@@ -914,10 +912,18 @@ class TestPerUserRun:
         # Bo was stored before they joined PipesHub; n9 left the workspace.
         assert dropped == ["n3", "n9"]
 
-    async def test_nobody_but_the_connected_passes_when_it_is_not_known_who_can_sign_in(self) -> None:
-        stored, dropped = await self._run_with_members(
-            active=ConnectionError("graph"), linked=[("n1", "ann@acme.com"), ("n4", "new@acme.com")])
-        assert stored == [] and dropped == ["n4"]
+    @pytest.mark.parametrize("failing", ["members", "active_users"])
+    async def test_a_failed_read_of_the_members_or_the_users_unlinks_nobody(self, failing: str) -> None:
+        connector, p1, p2, p3 = _run_setup([], {}, {})
+        dep = connector.data_entities_processor
+        dep.get_all_app_users.return_value = [SimpleNamespace(id="n4", email="new@acme.com")]
+        down = ConnectionError("store")
+        dep.get_all_active_users = AsyncMock(side_effect=down if failing == "active_users" else None, return_value=[])
+        members = AsyncMock(side_effect=down if failing == "members" else None,
+                            return_value=([{"sourceUserId": "n-4", "name": None, "email": "new@acme.com"}], 1))
+        with p1, p2, p3, patch(f"{_MOD}.get_members", new=members), pytest.raises(ConnectionError):
+            await connector._run_per_user_sync()
+        dep.withdraw_app_user_access.assert_not_awaited()
 
     async def test_members_that_cannot_be_stored_do_not_stop_the_connected_ones(self) -> None:
         _, dropped = await self._run_with_members(active=["ann@acme.com"], linked=[("n3", "bo@acme.com")], store_fails=True)
