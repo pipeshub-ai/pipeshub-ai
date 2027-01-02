@@ -14,6 +14,7 @@ import {
   getModelDefaultReasoningEffort,
 } from '@/chat/store';
 import type { ModelOverride } from '@/chat/types';
+import { selectReasoningEffortChoiceEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { PanelCard, PanelHeader, PanelRow } from './panel-section';
 
 export function ChatDefaultsCard() {
@@ -28,7 +29,9 @@ export function ChatDefaultsCard() {
     : t('chat.aiModelsTooltip', { defaultValue: 'AI model' });
 
   const supportsReasoning = isModelReasoningCapable(ASSISTANT_CTX, displayModel);
-  const reasoningEffortOverride = settings.reasoningEffort[ASSISTANT_CTX] ?? null;
+  // Off in Labs: a pick made earlier no longer applies, so the row shows the effort the model uses.
+  const reasoningChoiceEnabled = useFeatureFlagsStore(selectReasoningEffortChoiceEnabled);
+  const reasoningEffortOverride = reasoningChoiceEnabled ? (settings.reasoningEffort[ASSISTANT_CTX] ?? null) : null;
   const reasoningEffortLabel = supportsReasoning
     ? getAppliedReasoningEffortLabel(t, {
         picked: reasoningEffortOverride,
