@@ -4,7 +4,7 @@ A label change moves no page version, so the connector reads every stored page's
 (``ConfluenceConnector._rotate_page_labels``). Over OAuth each request spends points of the app's hourly quota, shared by
 every install of the app: ``OAuthPacer`` keeps the pass to half of it per UTC hour through the shared
 ``PointsLedger``. An API token has no points quota, only burst limits: ``ApiTokenPacer`` reads until Atlassian answers
-429.
+429 or ``PAGE_LABELS_API_TOKEN_BUDGET_S`` of the sync has gone, and the pass goes on at the next sync.
 """
 
 from __future__ import annotations
