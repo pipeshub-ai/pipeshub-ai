@@ -158,12 +158,16 @@ class _Text(HTMLParser):
             self.out.append(data)
 
 
-def _without_cut_word(text: str) -> str:
-    """The text of a cut page without a word that may go on past the cut: half of a secret would pass the redaction that
-    follows. Done on the text, not the markup: a word can run across inline tags."""
-    if text and not text[-1].isspace():
-        text = text[:-len(text.rsplit(None, 1)[-1])]
-    return text
+def _without_cut_line(text: str) -> str:
+    """The text of a cut page without a line that may go on past the cut, and without the lines a backslash joins to it:
+    the redaction that follows knows a quoted value of several words by its closing quote, so a part of one would pass.
+    Done on the text, not the markup: a line can run across inline tags."""
+    lines = text.splitlines(keepends=True)
+    if lines and lines[-1].splitlines()[0] == lines[-1]:
+        lines.pop()
+    while lines and (not lines[-1].strip() or lines[-1].rstrip().endswith("\\")):
+        lines.pop()
+    return "".join(lines)
 
 
 def _without_open_key_block(text: str) -> str:
@@ -190,7 +194,7 @@ def html_text(html: str) -> str:
         parser.close()  # not on a cut page: it would turn markup the cut went through into text
     text = "".join(parser.out)
     if cut:
-        text = _without_cut_word(text)
+        text = _without_cut_line(text)
     lines = (" ".join(line.split()) for line in text.splitlines())
     text = "\n".join(line for line in lines if line)
     # Looked for in the text the redaction gets: a marker's spaces may be other characters before this.

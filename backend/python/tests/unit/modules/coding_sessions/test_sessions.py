@@ -310,9 +310,9 @@ def test_many_different_names_are_read_in_linear_time() -> None:
     assert cpu.seconds < 10
 
 
-def test_a_page_too_long_to_parse_is_cut_between_words() -> None:
-    filler = "<i></i>" * (transcript.MAX_MARKUP // 7 - 2)
-    page = f"<p>Start</p>{filler} {GITHUB} end"
+def test_a_page_too_long_to_parse_is_cut_between_lines() -> None:
+    filler = "<i></i>" * (transcript.MAX_MARKUP // 7 - 3)
+    page = f"<p>Start</p><p>{filler} {GITHUB} end"
     assert len(page) > transcript.MAX_MARKUP > page.index(GITHUB)
     assert transcript.html_text(page) == "Start"
 
@@ -333,7 +333,7 @@ def test_a_private_key_the_cut_goes_through_is_left_out(label: str, before_body:
 
 def test_a_key_block_that_ends_before_the_cut_does_not_take_the_text_after_it_away() -> None:
     block = "-----BEGIN PRIVATE KEY-----\nq7Zk\n-----END PRIVATE KEY-----"
-    page = f"<pre>{block}\nAfter </pre>" + " " * transcript.MAX_MARKUP
+    page = f"<pre>{block}\nAfter\n</pre>" + " " * transcript.MAX_MARKUP
     assert transcript.html_text(page) == f"{block}\nAfter"
 
 
@@ -341,13 +341,26 @@ def test_a_key_block_that_ends_before_the_cut_does_not_take_the_text_after_it_aw
 def test_a_secret_split_across_inline_tags_at_the_cut_never_reaches_a_record(after_cut: int) -> None:
     """The cut falls right after the first half, inside the tag, inside its attribute, or in the second half."""
     first, second = GITHUB[:24], GITHUB[24:]
-    start = "<p>Start</p>"
+    start = "<p>Start</p><p>"
     filler = " " * (transcript.MAX_MARKUP - len(start) - len(first) - after_cut)
     page = f'{start}{filler}{first}<span title="a > b">{second}</span> end'
     assert page.index(first) + len(first) + after_cut == transcript.MAX_MARKUP < len(page)
     assert transcript.html_text(page) == "Start"
     stored = json.dumps(documents(Log().user("Publish"), ("/w/shop/report.html", page)))
     assert "Start" in stored and first not in stored
+
+
+@pytest.mark.parametrize("line", [
+    '{"password": "correct horse battery staple"}',
+    "curl https://x.example \\\n -u 'ana:correct horse battery staple'",
+])
+def test_a_quoted_secret_of_several_words_at_the_cut_never_reaches_a_record(line: str) -> None:
+    start, kept = "<pre>Start\n", line.index("battery") + 3
+    page = start + " " * (transcript.MAX_MARKUP - len(start) - kept) + line + "</pre>"
+    assert page[:transcript.MAX_MARKUP].endswith("correct horse bat")
+    assert transcript.html_text(page) == "Start"
+    stored = json.dumps(documents(Log().user("Publish"), ("/w/shop/report.html", page)))
+    assert "Start" in stored and "correct" not in stored
 
 
 def test_a_plan_changed_and_changed_back_is_the_last_one_written() -> None:

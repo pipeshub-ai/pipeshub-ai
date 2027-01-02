@@ -391,6 +391,10 @@ def test_an_upload_that_took_too_long_to_read_is_a_503_and_frees_the_person(clie
 # ---- the worker process that reads an upload ----------------------------------------------------------
 
 
+#: These start the real worker, which reads its memory from /proc (Linux only).
+needs_proc = pytest.mark.skipif(not os.path.exists("/proc/self/status"), reason="not applicable on this platform: no /proc")
+
+
 def reading(tmp_path, worker: W.PushWorker) -> KbPushService:
     return KbPushService(
         graph_provider=MagicMock(), kb_service=MagicMock(), processor_for_kb=AsyncMock(), schema_registry=MagicMock(), storage=MagicMock(),
@@ -402,6 +406,7 @@ def left_in(spool: Spool) -> list[str]:
     return [name for name in os.listdir(spool.dir) if name.endswith(".in")]
 
 
+@needs_proc
 async def test_an_upload_is_read_in_the_push_worker(tmp_path) -> None:
     worker = W.PushWorker()
     push = reading(tmp_path, worker)
@@ -417,6 +422,7 @@ async def test_an_upload_is_read_in_the_push_worker(tmp_path) -> None:
         push.spool.close()
 
 
+@needs_proc
 async def test_an_upload_over_the_time_limit_is_stopped_and_held_against_its_sender_only(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(W.cpu, "read", lambda _pid, proc_root="/proc": None)  # an overrun, whatever the host's load
     worker = W.PushWorker(kill_after_s=0.0)
