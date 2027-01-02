@@ -13,6 +13,7 @@ its fields must not enter those.
 from __future__ import annotations
 
 from enum import Enum
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import Connectors
@@ -82,6 +83,22 @@ CARRIED_FIELDS: dict[str, Mapping[str, Carries]] = {t.value: carried for t, carr
 # is not known, never empty.
 PULL_REQUEST_MILESTONE_CONNECTORS: frozenset[str] = frozenset({Connectors.GITHUB.value, Connectors.GITHUB_TEAMS.value})
 
+# A core field, by name, to the connectors that store it for every record of the field's types, so that a record of
+# theirs holding none has none. A record of any other connector that holds none may have one: it is not known, never
+# empty. A field not named here is judged by the field alone. A connector joins a set in its own reviewed change, and only
+# once every record it stored before is known to be written again with the field: a ticket an older build stored holds
+# none whatever its source says.
+CORE_FIELD_WRITERS: Mapping[str, frozenset[str]] = MappingProxyType({
+    # Each one stores the source's due date on every ticket it writes, or none where the source has none. Zendesk's
+    # tickets stored before it did are not known to be written again; Salesforce stores none on a case; a custom source
+    # item's fields are what its pusher sent, and one left out says nothing. JIRA PERSONAL is the name Jira Cloud personal
+    # tickets synced before its rename still carry.
+    "due": frozenset(c.value for c in (
+        Connectors.JIRA, Connectors.JIRA_PERSONAL, Connectors.JIRA_CLOUD_PERSONAL, Connectors.JIRA_DATA_CENTER, Connectors.JIRA_DATA_CENTER_PERSONAL,
+        Connectors.GITLAB, Connectors.GITLAB_PERSONAL, Connectors.LINEAR,
+    )),
+})
+
 _PULL_REQUEST_HOLDS = frozenset(n for n, said in CARRIED_FIELDS[RecordType.PULL_REQUEST.value].items() if said is _YES)
 
 # A field held beside another one, by the name the table knows.
@@ -101,4 +118,18 @@ def carries(name: str, row: Mapping[str, Any]) -> Carries | None:
     return CARRIED_FIELDS.get(str(row.get("recordType")), _NOTHING_SAID)[name]
 
 
-__all__ = ["CARRIED_FIELDS", "PULL_REQUEST_MILESTONE_CONNECTORS", "Carries", "carries"]
+def unwritten_by_connector(name: str, connector_name: object) -> bool:
+    """Whether a record of ``connector_name`` that holds no value for the core field ``name`` may have one because its
+    connector is not known to store the field (``CORE_FIELD_WRITERS``). False for a field the table does not name."""
+    writers = CORE_FIELD_WRITERS.get(name)
+    return writers is not None and str(connector_name or "") not in writers
+
+
+__all__ = [
+    "CARRIED_FIELDS",
+    "CORE_FIELD_WRITERS",
+    "PULL_REQUEST_MILESTONE_CONNECTORS",
+    "Carries",
+    "carries",
+    "unwritten_by_connector",
+]

@@ -39,6 +39,7 @@ from app.modules.retrieval.carried_fields import (
     PULL_REQUEST_MILESTONE_CONNECTORS,
     Carries,
     carries,
+    unwritten_by_connector,
 )
 from app.modules.retrieval.person_identity import (
     Viewer,
@@ -55,6 +56,7 @@ from app.modules.retrieval.record_fields import (
     MAIL_EXACT_FIELDS,
     MAIL_RECIPIENT_PROPERTIES,
     MAIL_TYPES,
+    OLDER_NO_VALUE_FORMS,
     POSTING_APP_NAMES_ROW_KEY,
     ROLE_EDGES,
     ROLE_OF_EDGE,
@@ -64,6 +66,7 @@ from app.modules.retrieval.record_fields import (
     Store,
     answers_mail_fields,
     holds_one_person_in_role,
+    older_no_value_form,
     recipients_may_be_missing,
     subject_or_none,
     thread_key,
@@ -257,7 +260,7 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
         # One form per value, so a group never splits pdf, PDF and .pdf.
         value = value.strip().lower()
         value = value.removeprefix(".") if name == "extension" else value
-    if _told_unknown(spec, value):
+    if _told_unknown(spec, value) or _older_form(spec, row):
         return None
     if spec.multi:
         return None if value is None else [str(v) for v in value if v not in (None, "")]
@@ -324,6 +327,12 @@ _LOWER_CASED = frozenset({"extension", "mime_type"})
 def _told_unknown(spec: RecordField, value: object) -> bool:
     """Whether ``value`` is a placeholder a writer stores for "the source did not tell"."""
     return bool(spec.unknown_values) and isinstance(value, str) and value.strip().lower() in _lowered(spec.unknown_values)
+
+
+def _older_form(spec: RecordField, row: Row) -> bool:
+    """Whether ``row`` holds, for ``spec``, a form an older build of its connector stored for no value: not known."""
+    return spec.name in OLDER_NO_VALUE_FORMS and _of_types(spec, row) and older_no_value_form(
+        spec.name, stored_value(row, FIELDS["source"]), stored_value(row, spec))
 
 
 def _lowered(values: tuple[str, ...]) -> frozenset[str]:
@@ -532,9 +541,9 @@ def _may_be_unknown(spec: RecordField) -> bool:
 def _value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: ANN401 - the field's value, already read
     """Whether ``row`` holds no value for the field ``name`` that is known to be none, as ``missing`` and a grouping
     by the field both judge it: a field that can be not known (``missing_is_unknown``, ``unknown_values``, a mail field)
-    whose value is not known, a mail's content state with no draft flag read, or a pull request that may hold one and has
-    not written it (``_pull_request_may_hold``). A ticket without its node still has none: its fields have no such
-    marker."""
+    whose value is not known, a mail's content state with no draft flag read, a core field its record's connector is not
+    known to store (``_connector_unwritten``), or a pull request that may hold one and has not written it
+    (``_pull_request_may_hold``). A ticket without its node still has none: its fields have no such marker."""
     if value is None:
         value = field_value(row, name)
     if value is not None:
@@ -544,7 +553,11 @@ def _value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: A
         # Every mail is a draft or not at its source; with no draft flag read (``_mail_content_state``) it is not known.
         return True
     spec = field_spec(name)
+    if _connector_unwritten(spec, row):
+        return True
     if _may_be_unknown(spec) and _of_types(spec, row) and _not_written(spec, row):
+        return True
+    if _older_form(spec, row):
         return True
     return _pull_request_may_hold(row, spec)
 
@@ -555,12 +568,17 @@ def _not_written(spec: RecordField, row: Row) -> bool:
     (most sources do not state it, so its absence says nothing of archived), a field every record of its types has at
     its source (a file's size and media type; a folder has no size), a field of the type node the record does not have
     yet, a mail field of a record whose connector answers none (``answers_mail_fields``), or one a pull request may hold
-    and has not written (``_pull_request_unwritten``)."""
+    and has not written (``_pull_request_unwritten``). Also a core field of a record whose connector is not known to store
+    it (``_connector_unwritten``)."""
+    if _connector_unwritten(spec, row):
+        return True
     if spec.name == CONTENT_STATE or (spec.missing_is_unknown and _of_types(spec, row) and not _folder(row)):
         return True
     if spec.store is Store.MAIL and _of_types(spec, row) and not answers_mail_fields(stored_value(row, FIELDS["source"])):
         return True
     if spec.unknown_values and _of_types(spec, row) and _told_unknown(spec, stored_value(row, spec)):
+        return True
+    if _older_form(spec, row):
         return True
     if (carried := carries(spec.name, row)) is not None:
         return carried is not Carries.NEVER
@@ -572,6 +590,12 @@ def _not_written(spec: RecordField, row: Row) -> bool:
     if node is None:
         return False
     return not any(row.get(n) for n in node)
+
+
+def _connector_unwritten(spec: RecordField, row: Row) -> bool:
+    """Whether a record of the field's types may hold a value its row lacks because its connector is not among those
+    that store the field (``carried_fields.CORE_FIELD_WRITERS``). Callers ask it of a row that holds no value."""
+    return _of_types(spec, row) and unwritten_by_connector(spec.name, stored_value(row, FIELDS["source"]))
 
 
 def _of_types(spec: RecordField, row: Row) -> bool:

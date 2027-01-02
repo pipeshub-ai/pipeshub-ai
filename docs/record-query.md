@@ -42,7 +42,7 @@ graph providers, or the `find_records` agent tool.
 | `source_status` | text | ticket | `Ticket.sourceStatus` |
 | `priority` | value (`Priority`) | ticket | `Ticket.priority` |
 | `resolved` | date | ticket, pull request | `Ticket.resolvedAtTimestamp`; a pull request's `closedAtTimestamp`, else its `mergedAtTimestamp`, once it is done or cancelled (none while open; unknown when closed without either date) |
-| `due` | date | ticket | `Ticket.dueDateTimestamp` |
+| `due` | date | ticket | `Ticket.dueDateTimestamp`; a ticket with none is unknown, never "no due date", unless its connector is in `CORE_FIELD_WRITERS["due"]` (`carried_fields.py`; Core fields a connector writes, below) |
 | `amount` | number | deal | `Deal.amount` |
 | `close_date` | date | deal | `Deal.closeDate` |
 | `deal_outcome` | value: WON, LOST, OPEN | deal | derived from `Deal.isClosed`, `Deal.isWon` |
@@ -232,6 +232,31 @@ is unknown too, a grouping puts them under `unknown (<field> not stored)`, not
 under `(no <field>)`, and a `min`, `max` or `avg` of `resolved` counts them as not
 known. An open pull request has no resolved date.
 
+**Core fields a connector writes.** `CORE_FIELD_WRITERS` in `carried_fields.py`
+maps a core field to the connectors that store it for every record of the
+field's types, so that a record of theirs holding none has none. A record of
+the field's types that holds no value and whose `connectorName` is not in the
+field's set may have one at its source: it is unknown for a value, a range,
+`missing: true` and `missing: false` alike, and a grouping by the field puts it
+under `unknown (<field> not stored)`, not under `(no <field>)`, so a total over a
+scope that holds such a connector tells those records as not counted. A stored
+value always decides, whatever the connector. A record of a listed connector,
+and every field the table does not name, is judged by the field alone. No
+store prunes on such a field or on a core field's `missing` before the
+evaluator (`Pushdown` has no key for either), so every store returns these
+records. The first entry is `due`: Jira (Cloud and Data Center, team and
+personal, and `JIRA PERSONAL`, the name Jira Cloud personal tickets synced
+before its rename still carry), GitLab (team and personal) and Linear store the source's due date on
+every ticket they write. Zendesk is not in it: its tickets stored before it
+wrote due dates are not known to be written again, so a Zendesk ticket with no
+due date is unknown until a pass that read every stored ticket says otherwise.
+Salesforce is not in it: it stores none on a case. Nor is the custom source:
+a pushed item's fields are what its pusher sent, and one left out says
+nothing. A test keeps every connector whose code passes a due date to a record
+either in the set or in a named not-yet set. A connector joins a set in
+its own change, once every record it stored before is known to hold the field.
+The record query names no connector; it reads the table.
+
 A record with both a ticket and a pull request node reads the ticket's values, and
 the candidate scan prunes on the ticket's labels too: a pull request's labels are
 read only where the record has no ticket.
@@ -286,6 +311,16 @@ match in the states left out (`policy.OPEN_LEFT_OUT`): a second count by the
 engine, through the same access check, on the first page of such a question
 only. It holds archived records when the question's own count does. One that
 names `not_started` or `in_progress` alone means just that.
+
+**"Issues" are not the type `ISSUE`.** People call every ticket of a tracker
+an issue; the stored type `ISSUE` holds only the tickets whose source gives them
+no other type, so a Linear sub-issue, bug or feature is not among them. When a
+question names `ISSUE`, alone or with `SUB_ISSUE`, one line after the total says
+how many more tickets its other conditions match, by type, and to ask for issues
+by `record_type` `TICKET` without `item_type` (`policy.ISSUES_LEFT_OUT`). They
+are counted as the states left out are; a count that stops early is not said, and
+one that is not exact says why, and how many tickets could not be judged. A
+question that names another type too means just those.
 
 A top-level `state_category` or list-field `in` is pushed into the scan as a
 prune of known misses (`state_categories`, `lists`): a record whose type
@@ -455,13 +490,16 @@ one for an id that exists nowhere, and the records linking to it cannot tell it
 exists.
 
 **No value is a miss; not written yet is unknown.** A field the sync writes
-(a ticket's due date, priority or status, a deal's amount) that holds no
-value means the record has none: a miss for any value or range, counted in
-`lacking` and named ("N lack due"), and a match for `missing` and under
-`not`. So a ticket with no due date is never a possible match for "past
-due", and a negated condition that admits it says so ("3 with no due"),
-counted in `included_without_value`. A record is unknown for the field only
-while its value cannot be known yet: its type node (ticket, deal, project,
+(a ticket's priority or status, a deal's amount, and a ticket's due date where
+its connector is in `CORE_FIELD_WRITERS["due"]`) that holds no value means
+the record has none: a miss for any value or range, counted in `lacking` and
+named ("N lack due"), and a match for `missing` and under `not`. So a Jira
+ticket with no due date is never a possible match for "past due", and a
+negated condition that admits it says so ("3 with no due"), counted in
+`included_without_value`. A record is unknown for the field only while its
+value cannot be known yet: its connector is not known to store the field
+(Core fields a connector writes, above; a Zendesk ticket with no due date is
+a possible match for "past due"), its type node (ticket, deal, project,
 mail) is not in the row, a derived field's input node is not written
 (`resolution_days` reads the ticket, `deal_outcome` the deal;
 `DERIVED_INPUT_NODE`), a list field was stored before the property existed,
@@ -478,9 +516,25 @@ holds where the source leaves the priority empty. It does not yet hold where
 "no priority" is a value the source sends and the connector passes it through
 the shared priority mapper (`app/connectors/utils/value_mapper.py`), which
 maps `none`, `no priority`, `0` and `p0` to `UNKNOWN`: a GitHub issue whose
-Priority field is set to a "No priority" option, and a Zendesk ticket without
-one, store `UNKNOWN`. So for those sources a ticket with no priority may be
-under `in [UNKNOWN]` rather than `missing: true`.
+Priority field is set to a "No priority" option stores `UNKNOWN`. So for that
+source a ticket with no priority may be under `in [UNKNOWN]` rather than
+`missing: true`.
+
+**A Zendesk ticket without a priority holds no value.** Zendesk's priority is
+optional (urgent, high, normal or low, null when unset), and the connector now
+stores null as no value. It stored `UNKNOWN` for it before, and a ticket keeps
+what was stored until the connector reads it again: when the ticket changes,
+or when every ticket is re-read (the re-read that starts with the ticket
+values). Until then a Zendesk ticket holding `UNKNOWN` is unknown for
+`priority`: `missing` either way, `in` any values, and a grouping by priority
+(`unknown (priority not stored)`), never `UNKNOWN` and never "no priority".
+A `find_records` row (and so its citation) shows no priority for it, not
+`UNKNOWN` and not its project's.
+The connector wrote `UNKNOWN` only for a null priority (the mapper keeps any
+other unmapped word as written), so every `UNKNOWN` on a Zendesk ticket is that
+older form. The table of such forms, by field and connector, is
+`record_fields.OLDER_NO_VALUE_FORMS`; on any other connector `UNKNOWN` stays a
+value.
 
 **Linear's "No priority" (priority 0) holds no value.** The Linear connector
 maps Linear's numbers itself, not through the shared mapper: 0 is no value,
@@ -1549,7 +1603,7 @@ record never read (no `commenterCount`).
 
 - **Writers.** Only a connector in `COMMENTER_WRITERS`
   (`connectors/core/base/data_processor/commenters.py`) writes the edges and
-  the count: Jira Cloud and Confluence Cloud. They joined in the release
+  the count: Jira Cloud, Confluence Cloud and Linear. They joined in the release
   after the one whose stores first keep the edges, so no process of an
   earlier release meets an edge it would drop; below that release a sync
   drops commenter edges, so it is the floor a rollback may go to. Each connector has one function
@@ -1573,6 +1627,24 @@ record never read (no `commenterCount`).
   indexes the text again with the commenters it wrote. An issue stored with
   `updated` alone keeps that revision until `updated` moves, so turning the
   writer on indexes no unchanged issue again.
+- **Linear** reads an issue's commenters at sync, from the comments the sync
+  already reads (the issue listing carries the first 10 with their author,
+  `issueComments` pages the rest), taken through `comments_the_text_shows`
+  (`connectors/sources/linear/commenters.py`), the list the issue's text is
+  built from; an answer with no comment list leaves them as stored. Every
+  comment on an issue is seen by everyone who can open the issue, so each
+  one counts. The author is the comment's `user`, linked by its Linear id and
+  email; a `user` with `app` set is an installed application, nobody. A
+  comment with no `user` is an app's, nobody and never counted, only when
+  `botActor` is set and neither `externalUser` nor `botActor.userDisplayName`
+  names a person: Linear sets `botActor` on a comment an integration relayed
+  for someone too. Any other comment with no `user` (an integration's
+  external user, a relayed author, a deleted account) is counted and never
+  linked, so the record is marked. The
+  issue's revision already carries which comments its text was made from, so a
+  comment deleted in Linear is read again with the commenters. A project's
+  text shows comments too, but its commenters are not written: a project has
+  no count, and a commenter question on one is unknown.
 - **Confluence Cloud** reads them where comments are already read: when a
   page or blog post is streamed for indexing, and only when "Index page/blog
   post comments" is on (off, nothing is read and the count stays absent).
@@ -1594,8 +1666,11 @@ record never read (no `commenterCount`).
   5 minutes per run, resuming from a cursor in the connector's sync point. The
   time is checked before each read chunk and the cursor saved after it, so a
   run can pass 5 minutes by one chunk and always keeps what it finished: Jira
-  reads a page's owed issues in one bulk fetch (one chunk per page), Confluence
-  one page or blog post per chunk.
+  reads a page's owed issues in one bulk fetch (one chunk per page), Linear
+  50 issues a chunk (one issue listing by id, which stays under Linear's
+  10,000-point query cap), Confluence one page or blog post per chunk. Linear
+  leaves an issue whose `updatedAt` moved, or that its answer leaves out, to
+  the sync.
   It writes edges, the count and the mark only; no record is indexed again.
   `COMMENTERS_BACKFILL_VERSION` is 2: the pass also settles every record's
   mark, so a connector stamped at 1 is passed again. A record that stores a

@@ -118,7 +118,8 @@ class _Blob:
         self.content[(r.org_id, r.virtual_record_id)] = r.model_dump(mode="json", exclude_none=True)
         v = r.virtual_record_id
         if await self.graph.get_document(v, MAPPING) is None:
-            await self.graph.create_node_if_absent(v, MAPPING, {"id": v, "orgId": r.org_id, "virtualRecordId": v, "documentId": f"d-{v}"})
+            await self.graph.create_node_if_absent(v, MAPPING, {
+                "id": v, "orgId": r.org_id, "virtualRecordId": v, "documentId": f"d-{v}", "updatedAt": 1})
         ctx.settings["storage_path"] = "p"
         return ctx
 
@@ -867,6 +868,58 @@ async def test_a_file_that_joins_after_the_holders_were_counted(make_world) -> N
     await world.assert_serves("b", "firstversion")
     assert await world.vrid("a") == alone
     assert await world.vrid("b") != alone
+
+
+@pytest.mark.parametrize("how", ["on_new_records", "on_record_content_update"])
+async def test_an_edit_saved_while_the_file_is_being_indexed_is_indexed_after_it(make_world, how: str) -> None:
+    """The edit's event waits for the run it came into, and then finds the record marked COMPLETED by that run."""
+    world = make_world()
+    await world.add("a", b"shared words of the file\n\nthe text before both edits")
+    world.change("a", OLD)
+    await world.save("a")
+    run, world.queue = world.queue, []
+
+    async def edit() -> None:
+        world.change("a")
+        await asyncio.create_task(world.save("a", how))
+
+    world.before_write = edit
+    for event in run:
+        await world.deliver(event)
+    assert world.before_write is None, "the edit came while the run was writing"
+    overtaken = await world.node("a")
+    assert overtaken["indexingStatus"] == ProgressStatus.COMPLETED.value
+    assert overtaken["indexedRevisionId"] != overtaken["externalRevisionId"] == world.rev["a"]
+
+    edits = list(world.queue)
+    assert len(edits) == 1
+    await world.drain()
+    await world.assert_serves("a", "secondversion")
+    assert (await world.node("a"))["indexedRevisionId"] == world.rev["a"]
+
+    async def again() -> None:
+        pytest.fail("the same event, sent again, indexes nothing")
+
+    world.before_write = again
+    world.publish(edits[0]["type"], edits[0]["payload"])
+    await world.drain()
+    await world.assert_serves("a", "secondversion")
+
+
+@pytest.mark.parametrize("how", ["on_new_records", "on_record_content_update"])
+async def test_an_edit_that_makes_the_file_equal_to_another_names_its_revision(make_world, how: str) -> None:
+    """It takes the other file's copy. Without its own revision on it, each later event of that revision would run again."""
+    world = make_world()
+    await world.add("a", OLD)
+    await world.add("b", NEW)
+    world.change("a", NEW)
+    await world.save("a", how)
+    await world.drain()
+    assert await world.vrid("a") == await world.vrid("b")
+    await world.assert_serves("a", "secondversion")
+    node = await world.node("a")
+    assert node["indexingStatus"] == ProgressStatus.COMPLETED.value
+    assert node["indexedRevisionId"] == node["externalRevisionId"] == world.rev["a"]
 
 
 async def test_an_attach_that_read_its_twin_first_is_counted(make_world, monkeypatch: pytest.MonkeyPatch) -> None:
