@@ -266,8 +266,8 @@ def type_table(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfi
             table.pop(name, None)
     returns: dict[str, set[str | None]] = {}
     for method in _nodes_of_types(root, cfg, ("method_declaration",)):
-        owner = _nearest(method, _TYPES)
-        owner_name = owner.child_by_field_name("name") if owner is not None else None
+        owner = _nearest(method, _TYPES | {"object_creation_expression"})   # an anonymous class's method: skipped
+        owner_name = owner.child_by_field_name("name") if owner is not None and owner.type in _TYPES else None
         name = method.child_by_field_name("name")
         if owner_name is None or name is None:
             continue

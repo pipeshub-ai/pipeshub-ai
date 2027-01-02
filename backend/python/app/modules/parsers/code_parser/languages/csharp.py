@@ -270,12 +270,15 @@ def _bindings(member: Node, src: bytes) -> dict:
                 node.child_by_field_name("type"))
         elif kind in ("from_clause", "let_clause", "join_clause"):
             query = _nearest(node, frozenset({"query_expression"}))
-            add(node.child_by_field_name("name"), query, query.start_byte if query is not None else 0, None)
+            # `from r in r.All()`: the collection reads the outer r; the query variable binds after it
+            at = node.end_byte if kind == "from_clause" else query.start_byte if query is not None else 0
+            add(node.child_by_field_name("name"), query, at, None)
     return out
 
 
-def _fields(body: Node, src: bytes) -> dict[str, str | None]:
-    """A type body's fields, events and properties, and its primary-constructor parameters."""
+def _fields(body: Node, src: bytes, *, params: bool = True) -> dict[str, str | None]:
+    """A type body's fields, events and properties, and its primary-constructor parameters (with *params*; a
+    record's are always in, they are its properties)."""
     out: dict[str, str | None] = {}
     for member in body.named_children:
         if member.type in ("field_declaration", "event_field_declaration"):
@@ -287,8 +290,10 @@ def _fields(body: Node, src: bytes) -> dict[str, str | None]:
         elif member.type == "property_declaration" and (name := member.child_by_field_name("name")) is not None:
             out[_text(name, src)] = _ctype(member.child_by_field_name("type"), src)
     owner = body.parent
-    params = next((c for c in owner.named_children if c.type == "parameter_list"), None) if owner is not None else None
-    for param in params.named_children if params is not None else ():
+    if owner is None or not (params or owner.type in ("record_declaration", "record_struct_declaration")):
+        return out
+    parameters = next((c for c in owner.named_children if c.type == "parameter_list"), None)
+    for param in parameters.named_children if parameters is not None else ():
         name = param.child_by_field_name("name")
         if name is not None:
             out.setdefault(_text(name, src), _ctype(param.child_by_field_name("type"), src))
@@ -309,9 +314,9 @@ def _lookup(node: Node, name: str, at: int, src: bytes, scopes: dict, *, fields_
             if found:
                 return True, _resolved(typ, src, scopes, depth)
         if parent.type in _BODIES and parent.parent is not None and parent.parent.type in _TYPES:
-            key = ("csharp", "f", parent.start_byte, parent.end_byte)
-            if key not in scopes:
-                scopes[key] = _fields(parent, src)
+            key = ("csharp", "f", parent.start_byte, parent.end_byte, fields_only)
+            if key not in scopes:   # `this.r` is never a class's primary-constructor parameter
+                scopes[key] = _fields(parent, src, params=not fields_only)
             if name in scopes[key]:
                 return True, scopes[key][name]
             if fields_only:

@@ -204,13 +204,13 @@ def _bindings(scope: Node, src: bytes) -> dict:
             inner = node.child_by_field_name("body")
             for write in (n for n in _walk(inner, _STOP) if n.type in _ASSIGNMENTS) if inner else ():
                 assign(write, by_ref)
-        elif kind == "foreach_statement":
+        elif kind == "foreach_statement":   # written after the collection: `foreach ($r->all() as $r)` reads the old $r
             for child in node.named_children[1:]:
                 if child.type == "variable_name":
-                    add(child, node.start_byte, None)
+                    add(child, child.end_byte, None)
                 elif child.type in ("pair", "by_ref", "list_literal"):   # `$k => [$a, 'x' => [$b]]`: each untyped
                     for var in _walk(child, frozenset()):
-                        add(var, node.start_byte, None)
+                        add(var, child.end_byte, None)
         elif kind == "catch_clause":
             caught = node.child_by_field_name("type")
             types = caught.named_children if caught is not None else []

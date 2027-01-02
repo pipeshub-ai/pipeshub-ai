@@ -315,3 +315,29 @@ def test_php_reassigned_chain_is_linear() -> None:
     src = b"<?php function f(Query $q) {\n" + b"    $q = $q->where('a', 1);\n    $q->get();\n" * 300 + b"}\n"
     calls = [f for f in parse_code(src, "php").pending if f.relation == CALLS and f.to_name == "where"]
     assert len(calls) == 300 and calls[0].receiver_type == "Query"
+
+
+# CodeRabbit round 3: each case typed the receiver wrongly before its fix.
+@pytest.mark.parametrize(("lang", "src", "call", "want"), [
+    pytest.param("csharp", b"class A { Request r; void G() { var q = from r in r.All() select r.Get(); } }", "All",
+                 ["Request"], id="cs-query-collection-reads-the-field"),
+    pytest.param("csharp", b"class A { Request r; void G() { var q = from r in r.All() select r.Get(); } }", "Get",
+                 [None], id="cs-query-body-reads-the-query-variable"),
+    pytest.param("csharp", b"class B { protected Request r; } class A(Router r) : B { void G() { this.r.Go(); "
+                 b"r.Get(); } }", "Go", [None], id="cs-this-x-is-not-a-primary-constructor-parameter"),
+    pytest.param("csharp", b"class B { protected Request r; } class A(Router r) : B { void G() { this.r.Go(); "
+                 b"r.Get(); } }", "Get", ["Router"], id="cs-bare-name-reads-the-primary-constructor-parameter"),
+    pytest.param("csharp", b"record A(Router R) { void G() { this.R.Go(); } }", "Go", ["Router"],
+                 id="cs-record-positional-parameter-is-a-property"),
+    pytest.param("php", b"<?php function g(Request $r) { foreach ($r->all() as $r) { $r->get(); } }", "all",
+                 ["Request"], id="php-foreach-collection-reads-the-earlier-binding"),
+    pytest.param("php", b"<?php function g(Request $r) { foreach ($r->all() as $k => [$r]) { $r->get(); } }", "get",
+                 [None], id="php-foreach-body-reads-the-loop-variable"),
+])
+def test_coderabbit_round_3(lang: str, src: bytes, call: str, want: list) -> None:
+    assert _t(src, lang, call) == want
+
+
+def test_java_anonymous_class_return_is_not_the_enclosing_class() -> None:
+    src = b"class A { Request make() { return null; } void g() { new Object() { Router make() { return null; } }; } }"
+    assert parse_code(src, "java").type_table["A.make()"] == "Request"
