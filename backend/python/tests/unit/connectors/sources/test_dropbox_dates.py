@@ -33,25 +33,25 @@ def _folder() -> FolderMetadata:
 
 
 def test_a_files_created_time_is_not_given_and_its_change_is_the_server_time() -> None:
-    times = item_times(_file(), True, None)
+    times = item_times(_file(), None, is_file=True)
     assert times.source_created_at is None and times.source_updated_at == SERVER_MS
     assert times.not_given == {CREATED}
 
 
 def test_a_server_time_the_sdk_hands_back_without_a_zone_is_utc() -> None:
     # files.stone DropboxTimestamp is UTC ("%Y-%m-%dT%H:%M:%SZ").
-    assert item_times(_file(SERVER.replace(tzinfo=None)), True, None).source_updated_at == SERVER_MS
+    assert item_times(_file(SERVER.replace(tzinfo=None)), None, is_file=True).source_updated_at == SERVER_MS
 
 
 def test_a_folder_has_no_source_time() -> None:
-    times = item_times(_folder(), False, None)
+    times = item_times(_folder(), None, is_file=False)
     assert times.source_created_at is None and times.source_updated_at is None
     assert times.not_given == {CREATED, UPDATED}
 
 
 def test_a_stored_folder_keeps_when_pipeshub_stored_it() -> None:
     stored = SimpleNamespace(created_at=111, updated_at=222, source_created_at=333, source_updated_at=444)
-    times = item_times(_folder(), False, stored)
+    times = item_times(_folder(), stored, is_file=False)
     assert (times.created_at, times.updated_at) == (111, 222)
     # Not the source times an older build stored: those were a sync's time.
     assert times.source_created_at is None and times.source_updated_at is None

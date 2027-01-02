@@ -114,6 +114,15 @@ CORE_FIELD_WRITERS: Mapping[str, frozenset[str]] = MappingProxyType({
     )),
 })
 
+# A source time, by field name, to the connectors whose source gives none for some of their records, which they store
+# empty (``Record.source_times_not_given``). A record of theirs that holds none is not known, never "no date".
+SOURCE_UNDATED: Mapping[str, frozenset[str]] = MappingProxyType({
+    # Dropbox gives no creation time for an item and no time at all for a folder (files.stone FileMetadata,
+    # FolderMetadata; client_modified is a client's unverified clock, for display only).
+    "created": frozenset({Connectors.DROPBOX.value, Connectors.DROPBOX_PERSONAL.value}),
+    "updated": frozenset({Connectors.DROPBOX.value, Connectors.DROPBOX_PERSONAL.value}),
+})
+
 _PULL_REQUEST_HOLDS = frozenset(n for n, said in CARRIED_FIELDS[RecordType.PULL_REQUEST.value].items() if said is _YES)
 
 # A field held beside another one, by the name the table knows.
@@ -135,9 +144,13 @@ def carries(name: str, row: Mapping[str, Any]) -> Carries | None:
 
 def unwritten_by_connector(name: str, connector_name: object) -> bool:
     """Whether a record of ``connector_name`` that holds no value for the core field ``name`` may have one because its
-    connector is not known to store the field (``CORE_FIELD_WRITERS``). False for a field the table does not name."""
+    connector is not known to store the field (``CORE_FIELD_WRITERS``), or because its source gives none for some records
+    (``SOURCE_UNDATED``). False for a field neither table names."""
+    connector = str(connector_name or "")
+    if connector in SOURCE_UNDATED.get(name, frozenset()):
+        return True
     writers = CORE_FIELD_WRITERS.get(name)
-    return writers is not None and str(connector_name or "") not in writers
+    return writers is not None and connector not in writers
 
 
 __all__ = [
@@ -146,6 +159,7 @@ __all__ = [
     "PAGE_LABEL_CONNECTORS",
     "PAGE_LABEL_TYPES",
     "PULL_REQUEST_MILESTONE_CONNECTORS",
+    "SOURCE_UNDATED",
     "Carries",
     "carries",
     "reads_page_labels",

@@ -4724,10 +4724,9 @@ class DataSourceEntitiesProcessor:
             # backfill them later out-of-band. The Neo4j upsert is `SET n +=`,
             # where a null-valued key DELETES the stored property — without this
             # carry-forward every re-sync silently erased the backfilled dates.
-            if record.source_created_at is None:
-                record.take_from_stored("source_created_at", existing_record.source_created_at)
-            if record.source_updated_at is None:
-                record.take_from_stored("source_updated_at", existing_record.source_updated_at)
+            for name in ("source_created_at", "source_updated_at"):
+                if getattr(record, name) is None and name not in record.source_times_not_given:
+                    record.take_from_stored(name, getattr(existing_record, name))
             # A version time stays only with the revision it was read for.
             carry_version_time(record, existing_record)
             # The code edge build re-resolves every file stamped since its last
@@ -5908,10 +5907,9 @@ class DataSourceEntitiesProcessor:
 
                     # Keep stored Git/source timestamps when the connector did not
                     # supply real ones (e.g. rename path with null timestamps).
-                    if new_record.source_created_at is None:
-                        new_record.source_created_at = old_record.source_created_at
-                    if new_record.source_updated_at is None:
-                        new_record.source_updated_at = old_record.source_updated_at
+                    for name in ("source_created_at", "source_updated_at"):
+                        if getattr(new_record, name) is None and name not in new_record.source_times_not_given:
+                            setattr(new_record, name, getattr(old_record, name))
                     carry_version_time(new_record, old_record)
 
                     # Same contract as _process_record: connectors that leave version

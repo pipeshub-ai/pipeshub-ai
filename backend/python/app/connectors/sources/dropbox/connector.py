@@ -87,6 +87,7 @@ from app.connectors.core.registry.filters import (
 # App-specific Dropbox client imports
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.dropbox.common.apps import DropboxApp
+from app.connectors.sources.dropbox.dates import item_times
 from app.connectors.sources.dropbox.deletes import (
     DeleteOutcome,
     apply_deleted_entry,
@@ -520,15 +521,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                     get_parent_path_from_path(entry.path_lower), user_id, team_folder_id
                 )
 
-            if is_file:
-                timestamp_ms = int(entry.server_modified.timestamp() * 1000)
-                created_ms = int((getattr(entry, "client_modified", None) or entry.server_modified).timestamp() * 1000)
-            elif existing_record is not None:
-                # Folders carry no dates; keep the stored ones instead of moving them on every sync.
-                timestamp_ms = existing_record.source_updated_at or existing_record.updated_at
-                created_ms = existing_record.source_created_at or existing_record.created_at
-            else:
-                timestamp_ms = created_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+            times = item_times(entry, existing_record, is_file=is_file)
 
             weburl = await self._links().link_for(
                 entry, stored=existing_record.weburl if existing_record else None,
@@ -548,10 +541,11 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 origin=OriginTypes.CONNECTOR.value,
                 connector_name=self.connector_name,
                 connector_id=self.connector_id,
-                created_at=created_ms,
-                updated_at=timestamp_ms,
-                source_created_at=created_ms,
-                source_updated_at=timestamp_ms,
+                created_at=times.created_at,
+                updated_at=times.updated_at,
+                source_created_at=times.source_created_at,
+                source_updated_at=times.source_updated_at,
+                source_times_not_given=times.not_given,
                 weburl=weburl,
                 parent_external_record_id=parent_external_record_id,
                 # Lets the processor stand in a placeholder for a parent listed after its child.

@@ -72,6 +72,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.dropbox.dates import item_times
 from app.connectors.sources.dropbox.deletes import (
     DeleteOutcome,
     apply_deleted_entry,
@@ -485,15 +486,7 @@ class DropboxIndividualConnector(BaseConnector):
                 if old_path and old_path != entry.path_lower:
                     self._moved_folders.append((entry.id, old_path, entry.path_lower))
 
-            if is_file:
-                timestamp_ms = int(entry.server_modified.timestamp() * 1000)
-                created_ms = int((getattr(entry, "client_modified", None) or entry.server_modified).timestamp() * 1000)
-            elif existing_record is not None:
-                # Folders carry no dates; keep the stored ones instead of moving them on every sync.
-                timestamp_ms = existing_record.source_updated_at or existing_record.updated_at
-                created_ms = existing_record.source_created_at or existing_record.created_at
-            else:
-                timestamp_ms = created_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+            times = item_times(entry, existing_record, is_file=is_file)
 
             if parents is not None:
                 parent_external_record_id = await parents.parent_id(entry.path_lower)
@@ -515,10 +508,11 @@ class DropboxIndividualConnector(BaseConnector):
                 origin=OriginTypes.CONNECTOR.value,
                 connector_name=self.connector_name,
                 connector_id=self.connector_id,
-                created_at=created_ms,
-                updated_at=timestamp_ms,
-                source_created_at=created_ms,
-                source_updated_at=timestamp_ms,
+                created_at=times.created_at,
+                updated_at=times.updated_at,
+                source_created_at=times.source_created_at,
+                source_updated_at=times.source_updated_at,
+                source_times_not_given=times.not_given,
                 weburl=weburl,
                 parent_external_record_id=parent_external_record_id,
                 parent_record_type=RecordType.FILE if parent_external_record_id else None,

@@ -36,8 +36,8 @@ graph providers, or the `find_records` agent tool.
 | `source` | value | all | `Record.connectorName` |
 | `record_type` | value | all | `Record.recordType` |
 | `container` | id | all | `Record.recordGroupId` (descendants included), or a whole source (below) |
-| `created` | date | all | `Record.sourceCreatedAtTimestamp` (ms) |
-| `updated` | date | all | `Record.sourceLastModifiedTimestamp` (ms) |
+| `created` | date | all | `Record.sourceCreatedAtTimestamp` (ms); a record with none is unknown, never outside a window, when its connector is in `SOURCE_UNDATED["created"]` (`carried_fields.py`): both Dropbox connectors, whose source gives no creation time |
+| `updated` | date | all | `Record.sourceLastModifiedTimestamp` (ms); the same rule with `SOURCE_UNDATED["updated"]` (both Dropbox connectors: a folder has no time) |
 | `status` | value (`Status`) | ticket | `Ticket.status`; not read on a pull request, whose state is `state_category` (GitLab stores its own words in its status) |
 | `source_status` | text | ticket | `Ticket.sourceStatus` |
 | `priority` | value (`Priority`) | ticket | `Ticket.priority` |

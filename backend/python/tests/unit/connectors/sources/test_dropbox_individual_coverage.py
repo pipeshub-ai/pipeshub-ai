@@ -529,7 +529,7 @@ class TestDropboxPassExtensionFilter:
 # ===========================================================================
 class TestProcessDropboxEntry:
     @pytest.mark.asyncio
-    async def test_a_files_created_time_is_not_made_up_from_the_client_clock(self):
+    async def test_a_files_created_time_is_not_made_up_from_the_client_clock(self) -> None:
         # files.stone: client_modified is unverified, for display only; Dropbox gives no creation time.
         c, _, _ = _make_connector()
         _mock_temp_link(c)
@@ -542,7 +542,7 @@ class TestProcessDropboxEntry:
         assert result.record.source_times_not_given == {"source_created_at"}
 
     @pytest.mark.asyncio
-    async def test_a_folder_gets_no_source_time(self):
+    async def test_a_folder_gets_no_source_time(self) -> None:
         c, _, _ = _make_connector()
         _mock_sharing_success(c)
         result = await c._process_dropbox_entry(_make_folder_entry(), "uid", "u@test.com", "uid")
