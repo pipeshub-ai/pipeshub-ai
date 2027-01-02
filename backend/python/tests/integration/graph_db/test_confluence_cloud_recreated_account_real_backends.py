@@ -317,7 +317,8 @@ async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any
     # As on main: nothing is taken away, and linking the new account moves "new dave" (its pseudo-group) to the
     # user the lookup returns for the address.
     after = await _readers(world, pages)
-    assert all(as_main[name] <= after[name] for name in as_main), "a user lost a page"
+    lost = {name: as_main[name] - after[name] for name in as_main if as_main[name] - after[name]}
+    assert not lost, f"a user lost a page: {lost}"
     assert {name: after[name] - as_main[name] for name in after if after[name] != as_main[name]} in (
         {"dave": {"new dave"}}, {"twin": {"new dave"}})
 
