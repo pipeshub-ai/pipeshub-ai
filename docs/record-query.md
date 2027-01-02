@@ -1083,10 +1083,13 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   scan from reading such records, says they are not counted (below); an
   aggregate of the key neither sums it nor counts it as missing, and grouped
   by the key it is `(<key> does not apply)`, never `(no <key>)`
-  (`evaluate._outside_attribute`). Inside an `any_of`, a branch
-  on a key the record is outside of is no match while another branch applies
-  to it, so `not(any_of(...))` over two data sources' keys judges each row by
-  its own data source's branch; a record outside every branch stays out.
+  (`evaluate._outside_attribute`). Inside an `any_of`, a branch on a key the
+  record is outside of is no branch of the record's while another branch
+  applies to it, so `not(any_of(...))` over two data sources' keys judges each
+  row by its own data source's branch alone (what it lacks, and what it
+  matches on a missing value); a record outside every branch stays out. Inside
+  an `all_of` such a part keeps the record out, as a condition that must hold
+  does and as the store's prune reads it.
   Inside that floor a definition
   may narrow further with stored applicability contexts
   (`AttributeDefinition.applicability`), judged against the row alone
