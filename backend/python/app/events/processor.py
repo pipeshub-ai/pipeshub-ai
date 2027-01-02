@@ -130,7 +130,10 @@ from app.modules.parsers.text.source_text import (
 )
 from app.modules.parsers.text_decoding import decode_text
 from app.modules.parsers.unaddressed_images import unaddressed_images_note
-from app.modules.parsers.unread_pictures import note_for_unread_pictures
+from app.modules.parsers.unread_pictures import (
+    damaged_pictures_note,
+    note_for_unread_pictures,
+)
 from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows, indexing_mode
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.record_metadata.projection import (
@@ -562,6 +565,7 @@ class Processor:
 
             # Decoding a picture or drawing an SVG is CPU work: off the event loop.
             block_containers = await asyncio.to_thread(parser.parse_image, content, extension)
+            await self._note_damaged_pictures(record_id, block_containers)
             record = self._convert_record(record)
             record.block_containers = block_containers
             record.virtual_record_id = virtual_record_id
@@ -1199,6 +1203,7 @@ class Processor:
             assert_images_inline(block_containers)
         if unsupported_note:
             await self._note_unreadable_pages(recordId, [], note=unsupported_note)
+        await self._note_damaged_pictures(recordId, block_containers)
 
         # Signal parsing complete after blocks are processed
         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2199,6 +2204,7 @@ class Processor:
 
             if images_note:
                 await self._note_unreadable_pages(recordId, [], note=images_note)
+            await self._note_damaged_pictures(recordId, block_containers)
 
             # Signal parsing complete
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2466,6 +2472,7 @@ class Processor:
             del md_content, markdown, modified_markdown, images, caption_map, base64_urls
             if images_note:
                 await self._note_unreadable_pages(recordId, [], note=images_note)
+            await self._note_damaged_pictures(recordId, block_containers)
 
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
@@ -3080,6 +3087,14 @@ class Processor:
                 "parse.note_write_failed",
                 extra={"record_id": recordId, "error_type": type(exc).__name__},
             )
+
+    async def _note_damaged_pictures(self, recordId: str, container: BlocksContainer | None) -> None:
+        """Say on the record that a picture in it does not decode, unless this run already wrote another note on it."""
+        if recordId in self.__dict__.get("fallback_noted", ()):
+            return
+        note = await damaged_pictures_note(container)
+        if note:
+            await self._note_unreadable_pages(recordId, [], note=note)
 
     async def _read_as_text(
         self, recordName: str, recordId: str, text: str, virtual_record_id: str, extension: str,

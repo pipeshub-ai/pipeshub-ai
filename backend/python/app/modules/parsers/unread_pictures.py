@@ -7,9 +7,11 @@ damaged, so it is not noted.
 """
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from app.models.blocks import BlockType
+from app.utils.image_utils import is_damaged_image
 from app.utils.user_errors import unread_pictures_note
 
 if TYPE_CHECKING:
@@ -26,6 +28,25 @@ def note_for_unread_pictures(container: BlocksContainer, doc: DoclingDocument) -
         if (block.type == BlockType.IMAGE and block.source_id not in charts
                 and not (isinstance(block.data, dict) and block.data.get("uri"))):
             return unread_pictures_note()
+    return None
+
+
+async def damaged_pictures_note(container: BlocksContainer | None) -> str | None:
+    """The note to put on the record, or None when every inline picture of *container* decodes.
+
+    For the readers that hand over a picture's data as it came (HTML, Markdown, a connector's blocks, a picture file): a
+    damaged one is found only by decoding it.
+    """
+    if container is None:
+        return None
+    uris = [
+        block.data["uri"] for block in container.blocks
+        if block.type == BlockType.IMAGE and isinstance(block.data, dict)
+        and isinstance(block.data.get("uri"), str) and block.data["uri"].startswith("data:")
+    ]
+    # One thread for all of them, one picture decoded at a time; the first damaged one settles it.
+    if uris and await asyncio.to_thread(lambda: any(is_damaged_image(uri) for uri in uris)):
+        return unread_pictures_note()
     return None
 
 

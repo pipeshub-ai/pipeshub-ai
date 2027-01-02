@@ -172,6 +172,7 @@ from app.modules.parsers.text.source_text import (
     reads_as_source_text,
 )
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.parsers.unread_pictures import damaged_pictures_note
 from app.modules.parsers.worker_verdict import worker_gave_up_on
 from app.modules.pipeline import parser_identity
 from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
@@ -1797,7 +1798,8 @@ class EventProcessor:
         # The count the page limit decided on (the parser's, else pdfium's), so the record carries it for the growth check.
         await self._persist_parsing_completed(
             record_doc, parsed_pages, content_rev,
-            (parse_result.metadata or {}).get(INDEXING_NOTE_KEY) or row_cap_note(block_container.block_groups),
+            (parse_result.metadata or {}).get(INDEXING_NOTE_KEY) or row_cap_note(block_container.block_groups)
+            or await damaged_pictures_note(block_container),
         )
 
         yield PipelineEvent(
