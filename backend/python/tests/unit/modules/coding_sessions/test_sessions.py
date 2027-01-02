@@ -245,6 +245,25 @@ def test_a_secret_in_a_path_or_a_branch_never_reaches_a_record() -> None:
     assert "Files changed" in stored[0] and "/a.py" in stored[0] and "Branch: fix/«REDACTED" in stored[0]
 
 
+@pytest.mark.parametrize("secret", ["ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8", "client_secret: " + "q7Rk2mXv9Tz4" + "Lp8Wn3Yc6Bd1"])
+def test_no_text_the_client_sends_is_stored_with_its_secret(secret: str) -> None:
+    """Every text of every record that ends up in a document, whatever the field is called."""
+    log = Log().user(secret).say(secret).tool("Bash", {"command": secret, "description": secret}, secret)
+    log.tool("Agent", {"description": secret, "prompt": secret}).tool("WebSearch", {"query": secret}).tool("ExitPlanMode", {"plan": secret})
+    log.tool("Artifact", {"file_path": secret, "title": secret, "content": secret}, f"https://claude.ai/artifact/{secret}")
+    log.tool("Edit", {"file_path": secret, "old_string": secret, "new_string": secret})
+    lines = []
+    for line in log.lines:
+        record = json.loads(line) | {"gitBranch": secret}
+        record["message"]["model"] = secret
+        lines.append(json.dumps(record))
+    lines += [json.dumps({"type": kind, field: secret}) for kind, field in (("ai-title", "aiTitle"), ("custom-title", "customTitle"))]
+    session = read_session(lines)
+    attach_file(session, secret, secret)
+    stored = json.dumps([d.envelope for d in render(session, ORIGIN)], ensure_ascii=False)
+    assert secret.split()[-1] not in stored and "Models: " in stored and "«REDACTED:" in stored
+
+
 @pytest.mark.parametrize("tool,name", [("Write", "file_path"), ("Edit", "file_path"), ("NotebookEdit", "notebook_path")])
 def test_an_assigned_secret_in_a_path_never_reaches_a_record(tool: str, name: str) -> None:
     value = "q7Rk2mXv9Tz4" + "Lp8Wn3Yc6Bd1"

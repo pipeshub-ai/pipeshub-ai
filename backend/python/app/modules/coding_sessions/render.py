@@ -154,7 +154,7 @@ def _conversation(s: Session, origin: Origin, number: int, turns: list[Turn]) ->
 def _summary(s: Session, origin: Origin) -> Document:
     blocks = _Blocks()
     blocks.add(s.title, "heading")
-    blocks.add(_context(s, origin) + (f"\nModels: {', '.join(s.models)}" if s.models else ""))
+    blocks.add(_context(s, origin) + (f"\nModels: {', '.join(map(redact_text, s.models))}" if s.models else ""))
     prompts = [t.prompt for t in s.turns if t.prompt]
     if prompts:
         blocks.add("What was asked:\n" + "\n".join(f"- {' '.join(p.split())[:300]}" for p in prompts[:MAX_LISTED]))
@@ -178,7 +178,7 @@ def _artifact(s: Session, origin: Origin, a: Artifact) -> Document:
     blocks = _Blocks()
     kind = _KIND_NAMES[a.kind]
     blocks.add(a.title, "heading")
-    link = f"\nLink: {a.url}" if a.url else ""
+    link = f"\nLink: {redact_text(a.url)}" if a.url else ""
     path = f"\nFile: {redact_text(a.path)}" if a.path else ""
     blocks.add(f"{kind} made in a Claude Code session\n{_context(s, origin)}{link}{path}")
     blocks.add(a.text)
