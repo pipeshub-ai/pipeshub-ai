@@ -92,6 +92,10 @@ would be a working directory of the organisation and a map of its
 administrators. The real cause is in the delegation log, which only an
 administrator can read.
 
+If PipesHub itself fails during the exchange, for example because its database
+does not answer, the response is `503` with `temporarily_unavailable`. That is
+not a refusal: keep the service token and try again.
+
 ## The limits that make it safe
 
 | | |
