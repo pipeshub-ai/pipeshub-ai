@@ -64,6 +64,15 @@ async def test_deletion_log_rows_are_left_out_while_the_record_index_projector_i
         await arango.ArangoReader(client).streams()
 
 
+async def test_resolved_values_are_counted_without_the_tombstones_a_delete_leaves() -> None:
+    """A delete's tombstone holds no values and expires by itself: only rows without ``goneAt`` stop the copy."""
+    client = AsyncMock()
+    client.execute_aql.side_effect = [["records", "recordValues"], [0]]
+    assert await arango.ArangoReader(client).streams() == [Stream(NODE, "records")]
+    query, bind = client.execute_aql.await_args_list[1].args[:2]
+    assert "FILTER v.@gone == null" in query and bind == {"@c": "recordValues", "gone": "goneAt"}
+
+
 async def test_the_notes_of_a_connector_delete_are_not_copied_and_refuse_a_copy_while_there_are_any() -> None:
     client = AsyncMock()
     client.execute_aql.return_value = ["records", DELETE_NOTES]

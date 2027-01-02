@@ -25,6 +25,7 @@ from connectors.notion.constants import (
     NOTION_API_VERSION,
     NOTION_CONNECTOR_TYPE,
     NOTION_SCOPE,
+    NOTION_WORKSPACE_SYNC,
     SYNC_TIMEOUT,
 )
 from helper.authenticated_identity import assert_authenticated_identity_link
@@ -79,7 +80,7 @@ async def approved_notion_connector(pipeshub_client, graph_provider) -> AsyncGen
             "authType": "OAUTH",
             "clientId": os.environ[_CLIENT_ID].strip(),
             "clientSecret": os.environ[_CLIENT_SECRET].strip(),
-        }},
+        }, "sync": NOTION_WORKSPACE_SYNC},
         auth_type="OAUTH",
     )
     connector_id = instance.connector_id

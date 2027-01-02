@@ -303,7 +303,7 @@ async def test_a_stamped_connector_reads_nothing() -> None:
 @pytest.mark.parametrize("method", ["run", "stamp_if_nothing_stored"])
 async def test_a_connector_that_does_not_write_commenters_has_no_backfill(method: str) -> None:
     processor, read = _processor(pages=[[_rec("a")]]), AsyncMock()
-    await getattr(_backfill(processor, read, _Cursor(), connector=Connectors.LINEAR), method)()
+    await getattr(_backfill(processor, read, _Cursor(), connector=Connectors.ZENDESK), method)()
     processor.commenters_backfilled.assert_not_awaited()
     processor.mark_commenters_backfilled.assert_not_awaited()
 
@@ -321,7 +321,7 @@ async def test_the_processor_writes_commenters_only_for_a_commenter_writer() -> 
     transaction.__aexit__ = AsyncMock(return_value=None)
     fake._sync_transaction = MagicMock(return_value=transaction)
 
-    await DataSourceEntitiesProcessor.link_record_commenters(fake, _ticket(Connectors.LINEAR), [Commenter(source_id="p")])
+    await DataSourceEntitiesProcessor.link_record_commenters(fake, _ticket(Connectors.ZENDESK), [Commenter(source_id="p")])
     fake._sync_transaction.assert_not_called()
 
     await DataSourceEntitiesProcessor.link_record_commenters(fake, _ticket(Connectors.JIRA), [Commenter(source_id="p")])
