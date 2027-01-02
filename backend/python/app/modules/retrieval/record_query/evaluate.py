@@ -710,10 +710,20 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         inner = evaluate(cond.not_, row, recall=recall)
         return Verdict(None if inner.value is None else not inner.value, inner.unknown_fields, included=inner.absent)
     parts = [evaluate(c, row, recall=recall) for c in (cond.all_of if isinstance(cond, AllOf) else cond.any_of)]
-    if not isinstance(cond, AllOf):
+    return _combined(parts, all_of=isinstance(cond, AllOf), top=False)
+
+
+def _combined(parts: list[Verdict], *, all_of: bool, top: bool) -> Verdict:
+    """An ``all_of``'s or ``any_of``'s verdict from its parts'. ``top``: the query's own conditions, which must all hold;
+    a nested ``all_of`` with a part on a key the record is outside of is outside itself, whatever its other parts say,
+    so no ``not`` above it turns a false sibling into a match. At the top a failed condition stays a plain miss and
+    ``settle`` reads the outside part."""
+    if not all_of:
         parts = _without_branches_outside_their_keys(parts)
+    elif not top and (outside := [p for p in parts if _outside_mark(p)]):
+        return Verdict(None, frozenset().union(*(p.unknown_fields for p in outside)))
     unknown = frozenset().union(*(p.unknown_fields for p in parts if p.value is None))
-    decisive = False if isinstance(cond, AllOf) else True
+    decisive = not all_of
     if any(p.value is decisive for p in parts):
         misses = [p for p in parts if p.value is False]
         # Named as lacking only when nothing but missing values ruled the record out.
@@ -724,8 +734,8 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         return Verdict(decisive, absent=absent, included=included)
     outside = [p for p in parts if _outside_mark(p)]
     if not decisive and outside:
-        # A part on a key the record is outside of cannot hold, so neither can the all_of: it is outside too, not
-        # unknown for its other parts, and an any_of above it drops it as it drops any outside branch.
+        # The query's own conditions with none failed: a part on a key the record is outside of cannot hold, so the
+        # record is outside, not unknown for the other parts (``settle``).
         return Verdict(None, frozenset().union(*(p.unknown_fields for p in outside)))
     if unknown:
         return Verdict(None, unknown)
@@ -886,7 +896,9 @@ def _role_held(row: Row, edges: set[str], role: str, *, missing: bool) -> Verdic
 
 
 def evaluate_all(conditions: list[Condition], row: Row, *, recall: bool = False) -> Verdict:
-    return evaluate(AllOf(all_of=conditions), row, recall=recall) if conditions else Verdict(True)
+    if not conditions:
+        return Verdict(True)
+    return _combined([evaluate(c, row, recall=recall) for c in conditions], all_of=True, top=True)
 
 
 def _joined(conditions: Iterable[Condition]) -> Iterator[Condition]:

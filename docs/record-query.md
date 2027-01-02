@@ -1139,9 +1139,10 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   row by its own data source's branch alone (what it lacks, and what it
   matches on a missing value); a record outside every branch stays out. Inside
   an `all_of` such a part keeps the record out, as a condition that must hold
-  does and as the store's prune reads it: the `all_of` is outside the key too,
-  so an `any_of` above it drops it rather than reading it as unknown for its
-  other parts.
+  does and as the store's prune reads it: a nested `all_of` with such a part
+  is outside the key too, whatever its other parts say, so a `not` above it
+  never turns a false sibling into a match and an `any_of` above it drops it;
+  among the query's own conditions a failed one stays a plain miss.
   Inside that floor a definition
   may narrow further with stored applicability contexts
   (`AttributeDefinition.applicability`), judged against the row alone
