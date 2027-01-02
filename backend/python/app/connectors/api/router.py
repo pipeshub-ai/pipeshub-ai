@@ -453,7 +453,7 @@ from app.utils.request_context import current_request_id
 from app.utils.request_deadline import PersonWaiting, person_waits
 from app.utils.retry import retry_async
 from app.utils.spool import SpoolFull, SpoolHandle
-from app.utils.store_deadline import limit_statements_from_here
+from app.utils.store_deadline import limit_statements_from_here, store_deadline
 from app.utils.streaming import create_stream_record_response, start_streaming_response
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -6939,6 +6939,14 @@ async def unbind_push_credential(
     ))
 
 
+# Bounds the connector's two graph reads (its document and its app->org edge) so a hung store answers 503 + Retry-After
+# before Node's sync-toggle pre-read (CONNECTOR_TOGGLE_READ_TIMEOUT_MS, 15 s) gives up with its 504. On PostgreSQL the
+# cancelled unit waits ABORT_TIMEOUT_S (5 s) for its rollback, so a hung store answers at about 13 s: 2 s margin.
+# shortcut: a second copy of code_graph's deadline guard with no env knob; fold it into a shared deadline helper with an
+# env knob once one exists.
+_VIEW_READ_S = 8.0
+
+
 @router.get("/api/v1/connectors/{connector_id}", dependencies=[Depends(require_scopes(
     OAuthScopes.CONNECTOR_READ,
     OAuthScopes.KB_WRITE,
@@ -6980,12 +6988,25 @@ async def get_connector_instance(
                 detail="User not authenticated"
             )
 
-        connector = await connector_registry.get_connector_instance_for_view(
-            connector_id=connector_id,
-            user_id=user_id,
-            org_id=org_id,
-            is_admin=is_admin
-        )
+        guard = asyncio.timeout(_VIEW_READ_S)
+        try:
+            # The store's own limit ends a second after the guard: a store-side timeout is a plain error the registry reads as
+            # "no connector", which would answer 404 for an outage.
+            with store_deadline(time.monotonic() + _VIEW_READ_S + 1.0):
+                async with guard:
+                    connector = await connector_registry.get_connector_instance_for_view(
+                        connector_id=connector_id,
+                        user_id=user_id,
+                        org_id=org_id,
+                        is_admin=is_admin
+                    )
+        except TimeoutError as exc:
+            if not guard.expired():
+                raise  # a step's own timeout, not this bound
+            log_failure(logger, "connector.graph_deadline_exceeded", exc, include_error_text=False,
+                        level=logging.WARNING, deadline_s=_VIEW_READ_S)
+            raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=DATABASE_UNREACHABLE,
+                                headers={"Retry-After": "5"}) from None
 
         if not connector:
             logger.info(f"Connector instance {connector_id} not found or access denied")

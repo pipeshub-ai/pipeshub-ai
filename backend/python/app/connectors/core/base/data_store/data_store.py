@@ -691,6 +691,11 @@ class BaseDataStore(ABC):
 class TransactionStore(BaseDataStore):
     """Abstract transaction-aware data store that operates within a transaction context"""
 
+    async def get_code_file_role(self, record_id: str) -> str | None:
+        """The stored ``fileRole`` of a code file record (None: no codeFiles row). A store that cannot answer raises: it is never
+        read as "no role"."""
+        raise NotImplementedError
+
     @abstractmethod
     async def lock_stored_records(
         self, records: list[Record], org_id: str, *, also: Collection[tuple[str, str]] = (),

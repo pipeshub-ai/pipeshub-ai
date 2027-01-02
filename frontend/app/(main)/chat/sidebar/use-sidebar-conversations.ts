@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react';
 import { ChatApi, type FetchConversationsOptions } from '@/chat/api';
-import { useChatStore } from '@/chat/store';
+import { useChatStore, withLiveConversations } from '@/chat/store';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
 import { startListRead, withHeldTitles } from '@/chat/utils/held-titles';
 import { chatSlots, useAuthStore } from '@/config';
@@ -138,6 +138,19 @@ async function readRailList(source: SidebarList, options: Omit<FetchConversation
   return { conversations, pagination, asked };
 }
 
+/**
+ * A page of Your chats plus the rows of chats still being answered here that it does not hold: a list read before the
+ * chat was saved, or landing late, must not take its row away. A chat listed in Shared chats stays there only.
+ */
+function withRunningChats(
+  page: Conversation[],
+  shared: readonly Conversation[],
+  { conversations, slots }: ReturnType<typeof useChatStore.getState>,
+): Conversation[] {
+  const sharedIds = new Set(shared.map((c) => c.id));
+  return withLiveConversations(page, conversations.filter((c) => !sharedIds.has(c.id)), slots);
+}
+
 async function loadListsOnce(): Promise<void> {
   watchSidebarSession();
   const store = useChatStore.getState();
@@ -170,14 +183,14 @@ async function loadListsOnce(): Promise<void> {
     askedAt.owned = owned.asked;
     askedAt.shared = shared.asked;
     ownedReadWithProjects = projectsEnabled;
-    useChatStore.setState({
-      conversations: withHeldTitles(owned.conversations, read),
+    useChatStore.setState((state) => ({
+      conversations: withRunningChats(withHeldTitles(owned.conversations, read), shared.conversations, state),
       sharedConversations: withHeldTitles(shared.conversations, read),
       pagination: owned.pagination,
       sharedPagination: shared.pagination,
       conversationsError: null,
       conversationsLoadedAt: Date.now(),
-    });
+    }));
   } catch (error) {
     // A refresh that fails keeps the rows on screen; only a rail with nothing to show says it failed.
     if (first && current() && useServicesHealthStore.getState().apiServerReachable) {
@@ -242,7 +255,7 @@ async function loadOneList(list: SidebarList): Promise<void> {
     useChatStore.setState((state) =>
       list === 'owned'
         ? {
-            conversations: rows,
+            conversations: withRunningChats(rows, state.sharedConversations, state),
             pagination: result.pagination,
             sharedConversations: state.sharedConversations.filter((c) => !ids.has(c.id)),
           }

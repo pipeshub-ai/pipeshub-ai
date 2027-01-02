@@ -65,11 +65,13 @@ def _read(retention: dict[str, Any], path: tuple[str, ...]) -> Any:  # noqa: ANN
 
 
 def _save_with(client: PipeshubClient, now: dict[str, Any], values: dict[tuple[str, ...], Any]) -> Any:  # noqa: ANN401
-    """Saves ``now`` with the setting at each path replaced; ``None`` leaves it out, which is its default."""
+    """Saves ``now`` with the setting at each path replaced; ``None`` puts it on its default."""
     body = {**without_tasks(now), "tasks": dict(now.get("tasks") or {})}
     for path, value in values.items():
         parent, key = (body, path[0]) if len(path) == 1 else (body[path[0]], path[1])
-        if value is None:
+        if value is None and path[0] == "tasks":
+            parent[key] = {}  # a save merges tasks by name: one left out would keep its stored switches
+        elif value is None:
             parent.pop(key, None)
         else:
             parent[key] = value

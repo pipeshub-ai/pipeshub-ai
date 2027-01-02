@@ -7,9 +7,10 @@ the model never had a reason to reach for it.
 """
 import pytest
 
+from app.agents.actions.code_graph import code_graph as cg
 from app.agents.actions.code_graph.neighbours import get_neighbour_impl
 
-from .conftest import BLOCKS, CODE_FILES
+from .conftest import BLOCKS, CODE_FILES, QueryGraphProvider
 from .conftest import FakeGraphProvider as _BaseFake
 
 ORG = "org-1"
@@ -561,3 +562,23 @@ class TestNameOnlyAnchor:
         assert result["symbol"]["qualified_name"] == "method:run", (
             "with the denied namesake gone the name is unambiguous"
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kw,scans", [
+    ({"direction": "inbound", "depth": 1}, True),
+    ({"direction": "any", "depth": 1}, True),
+    ({"direction": "inbound", "depth": 2}, False),
+    ({"direction": "outbound", "depth": 1}, False),
+])
+async def test_the_call_text_scan_runs_only_for_an_inbound_or_any_walk_at_depth_1(monkeypatch, kw, scans) -> None:
+    """Where the description says the server searched the call text, and nowhere else."""
+    called = []
+
+    async def sites(self, result, *_a, **_k) -> dict:
+        called.append(1)
+        return result
+    monkeypatch.setattr(cg.CodeGraph, "_with_unlinked_sites", sites)
+    tool = cg.CodeGraph({"org_id": ORG, "user_id": USER, "graph_provider": QueryGraphProvider(), "blob_store": object()})
+    await tool.get_neighbour(CONN, file_path="src/b.py", qualified_name="function:target", **kw)
+    assert bool(called) is scans

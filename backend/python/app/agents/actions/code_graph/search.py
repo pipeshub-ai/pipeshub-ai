@@ -38,6 +38,7 @@ from .ops import (
     RecordAccess,
     SymbolRef,
     _readable_only,
+    _readable_pages,
     _repo_matches,
     _text_records_for_path,
     _unwrap,
@@ -56,6 +57,8 @@ from .semantic import _repo_groups
 from .text_lines import text_lines_of
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.utils.exact_text_index import LexicalSearcher
@@ -169,7 +172,7 @@ async def _search_code(
         return text
     if mode == "external":
         return await _by_external(graph_provider, org_id, connector_id, pattern, (name or "").strip() or None,
-                                  path, repo, limit, include_tests=include_tests, access=access)
+                                  path, repo, limit, include_tests=include_tests, access=access, user_id=user_id)
     if len(pattern) > _MAX_PATTERN:
         return public_error(f"pattern is longer than {_MAX_PATTERN} characters")
     if mode == "regex":
@@ -197,22 +200,25 @@ async def _by_identifier(
     """Every definition named ``name`` (case-insensitive), exactly, from the index."""
     bare = _identifier_name(name)
     folded = {"orgId": org_id, "connectorId": connector_id, "nameFolded": bare.lower()}
+
+    def reader(filters: dict[str, Any]) -> Callable[[str | None, int], Awaitable[list[dict[str, Any]]]]:
+        async def read(after: str | None, n: int) -> list[dict[str, Any]]:
+            return await graph_provider.get_documents_paginated(
+                collection=_BLOCKS, limit=n, filters=filters, sort_field="_key", after_key=after, raise_on_error=True,
+            ) or []
+        return read
+
+    def in_org(row: dict[str, Any]) -> bool:
+        return row.get("orgId") == org_id
+
     # The name as typed is read on its own first: the case-insensitive read stops at _IDENTIFIER_ROWS, and
     # ``Disposable`` must not be lost past hundreds of ``disposable`` fields. Same index, one more filter.
-    exact = await graph_provider.get_documents_paginated(
-        collection=_BLOCKS, limit=_IDENTIFIER_ROWS, filters={**folded, "name": bare}, sort_field="_key",
-        raise_on_error=True,
-    )
-    rows = await graph_provider.get_documents_paginated(
-        collection=_BLOCKS,
-        limit=_IDENTIFIER_ROWS,
-        filters=folded,
-        sort_field="_key",
-        raise_on_error=True,
-    )
-    seen = {r.get("_key") for r in exact or []}
-    blocks = [r for r in [*(exact or []), *(r for r in rows or [] if r.get("_key") not in seen)]
-              if r.get("orgId") == org_id]
+    # Both keep only rows the caller can read before the cap, so unreadable rows take no slot and set no flag.
+    exact, _, _ = await _readable_pages(reader({**folded, "name": bare}), access, _IDENTIFIER_ROWS, in_org)
+    # The exact rows are a subset of these, so these alone say whether the answer was cut.
+    rows, over, incomplete = await _readable_pages(reader(folded), access, _IDENTIFIER_ROWS, in_org)
+    seen = {r.get("_key") for r in exact}
+    blocks = [*exact, *(r for r in rows if r.get("_key") not in seen)]
     if repo:
         names = await repo_names(graph_provider, org_id, (b.get("recordGroupId") for b in blocks))
         blocks = [b for b in blocks if _repo_matches(repo, b.get("recordGroupId"), names)]
@@ -226,7 +232,7 @@ async def _by_identifier(
         "connector_id": connector_id,
         "matches": [SymbolRef.from_block(b) for b in blocks[:limit]],
         "total": len(blocks),
-        "truncated": len(blocks) > limit or len(rows or []) >= _IDENTIFIER_ROWS,
+        "truncated": len(blocks) > limit or over or incomplete,
     }
     if hidden:
         out["hidden_tests"] = hidden
@@ -292,23 +298,27 @@ def _external_ref_matches(ref: str, module: str, name: str | None) -> bool:
 
 async def _by_external(
     graph_provider: IGraphDBProvider, org_id: str, connector_id: str, module: str, name: str | None,
-    path: str | None, repo: str | None, limit: int, *, include_tests: bool, access: RecordAccess,
+    path: str | None, repo: str | None, limit: int, *, include_tests: bool, access: RecordAccess, user_id: str,
 ) -> dict[str, Any]:
     """Blocks calling into an external *module* (or its *name*), from the refs the edge build wrote."""
     groups = None
     if repo:
         # In the query, so other repos' callers cannot use up the row cap.
-        groups = await _repo_groups(graph_provider, org_id, connector_id, repo)
+        groups = await _repo_groups(graph_provider, org_id, user_id, connector_id, repo)
         if not groups:
             return {"error": repo_not_found_message(repo)}
-    # One row past the cap tells "exactly the cap" from "more than the cap".
-    rows = await graph_provider.find_blocks_by_external_ref_prefix(
-        org_id=org_id, connector_id=connector_id, limit=_EXTERNAL_ROWS + 1, raise_on_error=True,
-        prefixes=[module + s for s in (":", *_SUBMODULE_SEPARATORS)], record_group_ids=groups,
-    ) or []
-    capped = len(rows) > _EXTERNAL_ROWS
+    prefixes = [module + s for s in (":", *_SUBMODULE_SEPARATORS)]
+
+    async def read(after: str | None, n: int) -> list[dict[str, Any]]:
+        return await graph_provider.find_blocks_by_external_ref_prefix(
+            org_id=org_id, connector_id=connector_id, limit=n, raise_on_error=True,
+            prefixes=prefixes, record_group_ids=groups, after_key=after,
+        ) or []
+
+    # Filtered before the cap: rows the caller cannot read take no slot and set neither `truncated` nor the hint.
+    rows, capped, incomplete = await _readable_pages(read, access, _EXTERNAL_ROWS)
     blocks = []
-    for row in rows[:_EXTERNAL_ROWS]:
+    for row in rows:
         refs = [r for r in row.get("externalRefs") or () if _external_ref_matches(r, module, name)]
         if refs:
             blocks.append({**row, "externalRefs": refs})
@@ -322,21 +332,24 @@ async def _by_external(
         **({"name": name} if name else {}),
         "matches": [{**SymbolRef.from_block(b), "external_refs": b["externalRefs"]} for b in blocks[:limit]],
         "total": len(blocks),
-        "truncated": len(blocks) > limit or capped,
+        "truncated": len(blocks) > limit or capped or incomplete,
     }
     if hidden:
         out["hidden_tests"] = hidden
     if not blocks:
-        out["hint"] = _no_external_callers_hint(name, capped=capped, hidden=bool(hidden))
+        out["hint"] = _no_external_callers_hint(name, capped=capped, incomplete=incomplete, hidden=bool(hidden))
     return out
 
 
-def _no_external_callers_hint(name: str | None, *, capped: bool, hidden: bool) -> str:
+def _no_external_callers_hint(name: str | None, *, capped: bool, incomplete: bool, hidden: bool) -> str:
     """Why an external search found nothing, so an empty answer is not read as "the library is unused"."""
     target = f"`{name}` of that module" if name else "that module"
-    reasons = [f"No block you can read calls {target} through an import"
-               + (f" among the first {_EXTERNAL_ROWS} blocks calling into the module; narrow `repo` or `path`"
-                  if capped else "") + "."]
+    first = f"No block you can read calls {target} through an import"
+    if capped:
+        first += f" among the first {_EXTERNAL_ROWS} blocks you can read that call into the module; narrow `repo` or `path`"
+    elif incomplete:
+        first += "; the search stopped before reading every block that calls into the module; narrow `repo` or `path`"
+    reasons = [first + "."]
     if hidden:
         reasons.append("Test files were left out; set include_tests to search them.")
     reasons.append("Library calls are recorded per block at edge build from the file's imports; a call on an "
@@ -383,7 +396,7 @@ async def _by_index(
     word, whole = lookup
     groups = None
     if repo:
-        groups = set(await _repo_groups(graph_provider, org_id, connector_id, repo))
+        groups = set(await _repo_groups(graph_provider, org_id, user_id, connector_id, repo))
         if not groups:
             return {"error": repo_not_found_message(repo)}
     try:

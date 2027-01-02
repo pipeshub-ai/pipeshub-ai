@@ -1107,6 +1107,8 @@ class ReposSync:
         except UnicodeDecodeError:
             self.logger.info("Project %s: a changed name is not valid UTF-8; listing the whole tree", project_id)
             return False
+        if within is None and ".gitattributes" in {*deletes_in, *adds_in, *modifies_in}:
+            await self._walk_next_run(project_id)
 
         policy = self._policy
         deletes: dict[str, str] = {
@@ -1452,6 +1454,10 @@ class ReposSync:
         ``stamp``: the code ids are known to be raw at this commit (see ``CODE_ID_SCHEME``)."""
         # Every write carries a fresh nonce. The keep-point's scheme stamp (which says the stored ids are raw, so git may list) is
         # written after it and only when earned: a write that does not earn it leaves a nonce the stamp has never seen.
+        if not self._rules_known:
+            # Unread root rules left roles as stored and gave new files none: the next run walks under readable rules. Cleared before
+            # the checkpoint advances (a failed write raises and the run is retried), as ``_walk_next_run`` does.
+            await write_code_scheme(self.c.record_sync_point, project_id, **{FIELD_WALKED_RULES: ""})
         nonce = new_nonce()
         data: dict[str, Any] = {
             GitlabLiterals.LAST_COMMIT_SHA.value: commit_sha, "project_path": project_path, "branch": branch,
@@ -1466,7 +1472,7 @@ class ReposSync:
                 self.c.record_sync_point, project_id, stampV=STAMP_VERSION, stampNonce=nonce, stampSha=commit_sha,
                 stampPath=project_path,
             )
-        if project_id in self._rules_stale:
+        if project_id in self._rules_stale and self._rules_known:
             # A run that found the stamp stale walked in full before any checkpoint write (a walk that does not complete writes none).
             stamp: dict[str, str] = {FIELD_WALKED_RULES: rules_key(self._policy)}
             if project_id in self._nested_now:
@@ -1672,6 +1678,13 @@ class ReposSync:
             self.logger.warning("Could not read the walk rules of project %s; walking it: %s", project_id, e)
             return False
         return stored.get(FIELD_WALKED_RULES) == rules_key(self._policy)
+
+    async def _walk_next_run(self, project_id: int) -> None:
+        """The diff names the root ``.gitattributes``: its rules may re-role files the commit did not touch, so the next run walks
+        (``walkedRules`` cleared before the checkpoint advances; the walk stamps it again). A failed write raises: the run falls back
+        to a walk."""
+        self.logger.info("Root .gitattributes of project %s changed; the next run walks the whole tree", project_id)
+        await write_code_scheme(self.c.record_sync_point, project_id, **{FIELD_WALKED_RULES: ""})
 
     async def _walked_nested_current(self, project_id: int, digest: str) -> bool:
         """Whether the project's last complete walk read these nested rules (``walkedNested``; missing reads as none). A failed
@@ -2452,6 +2465,9 @@ class ReposSync:
             self.logger.warning("Too many diffs (%s) for project %s; falling back to full sync", len(diffs), project_id)
             return False
 
+        touched = {d.get(k) if isinstance(d, dict) else getattr(d, k, None) for d in diffs for k in ("old_path", "new_path")}
+        if ".gitattributes" in touched:
+            await self._walk_next_run(project_id)
         deletes, adds, modifies, renames = _classify_compare_diffs(diffs, self._policy)
         self.logger.debug(
             "Incremental code sync for project %s: %s deletes, %s adds, %s modifies, %s renames (before SHA reconcile)",
@@ -2929,7 +2945,8 @@ class ReposSync:
             weburl = weburl.replace("/-/blob/HEAD/", f"/-/blob/{commit_sha}/", 1)
         record = CodeFileRecord(
             language=detect_language(file_name),
-            file_role=file_role.value,
+            # Unread root rules would store a marked file as source and hide a later mark removal: keep the stored role.
+            file_role=file_role.value if self._rules_known else None,
             id=str(uuid.uuid4()),
             org_id=c.data_entities_processor.org_id,
             record_name=file_name,
@@ -2955,6 +2972,8 @@ class ReposSync:
             source_updated_at=source_updated_at,
             commit_sha=commit_sha,
         )
+        # The save re-indexes a file whose generated outcome changed; under unread root rules the rule says nothing.
+        record._generated_ok = self._policy.generated_ok if self._rules_known else None  # pyright: ignore[reportPrivateUsage]
 
         if not code_files_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value

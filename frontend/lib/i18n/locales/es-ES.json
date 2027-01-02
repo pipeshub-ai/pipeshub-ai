@@ -2638,6 +2638,17 @@
         "description": "PipesHub se restauró desde una copia de seguridad. Este origen permanece cerrado para los lectores hasta que tu programa haya enviado todo de nuevo. Después, pide a la persona que administra tu servidor de PipesHub que vuelva a abrirlo.",
         "closedTitle": "Origen cerrado",
         "closedDescription": "Este origen permanece cerrado para los lectores hasta que tu programa haya enviado todo de nuevo. Después, pide a la persona que administra tu servidor de PipesHub que vuelva a abrirlo."
+      },
+      "details": {
+        "title": "Detalles",
+        "type": "Tipo",
+        "typeValue": "Su programa envía el contenido"
+      },
+      "card": {
+        "noCredential": "No hay credencial. Cree una para que su programa pueda enviar contenido.",
+        "failed": "Registros que no se pudieron indexar: {{count}}",
+        "open": "Administrar {{name}}",
+        "records": "{{total}} en total, {{indexed}} indexados, {{waiting}} en espera, {{failed}} con error"
       }
     },
     "users": {

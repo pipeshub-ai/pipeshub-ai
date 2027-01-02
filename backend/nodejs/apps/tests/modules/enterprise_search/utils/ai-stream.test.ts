@@ -11,7 +11,8 @@ import {
   startAIStream,
   useAdminRefusals,
 } from '../../../../src/modules/enterprise_search/utils/ai-stream'
-import { CHAT_ERROR_MESSAGES } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
+import { CHAT_ERROR_MESSAGES, userFacingChatError } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
+import { STREAM_HEADERS_TIMEOUT_MS } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import {
   NOT_ALLOWED,
   NOT_ALLOWED_FALLBACK,
@@ -125,6 +126,21 @@ describe('enterprise_search/utils/ai-stream', () => {
       expect(error).to.not.be.instanceOf(AIRequestRefusedError)
       expect(error).to.be.instanceOf(PaymentRequiredError)
       expect(error).to.include({ statusCode: 402, message: NOT_ALLOWED_TEXT })
+    })
+
+    it('words a stream that gets no headers by the deadline as a 504 that took too long', async () => {
+      const clock = sinon.useFakeTimers()
+      sinon.stub(global, 'fetch').callsFake((_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason as Error), { once: true })
+        }))
+
+      const opened = openStream()
+      await clock.tickAsync(STREAM_HEADERS_TIMEOUT_MS)
+      const error = (await opened) as { statusCode?: number }
+
+      expect(error.statusCode).to.equal(504)
+      expect(userFacingChatError(error)).to.equal(CHAT_ERROR_MESSAGES.timedOut)
     })
   })
 })

@@ -22,6 +22,8 @@ from app.modules.code_graph.block_projection import (
 )
 from app.modules.code_graph.version import PARSER_VERSION
 from app.modules.parsers.json.json_parser import JSONParser, _loads_allowing_comments
+from app.modules.transformers.blob_storage import StorageDocumentNotFoundError
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from app.modules.transformers.blob_storage import BlobStorage
@@ -59,6 +61,8 @@ class RecordFacts:
     # A non-code file stored as its own lines (a repository connector's data file): its text, rebuilt from them,
     # for the caller that needs a parse of it (`structured_fields_from_source`). None otherwise.
     source_text: str | None = None
+    # The blob exists but its read raised (store outage, decode error): its facts are unknown, not absent.
+    read_failed: bool = False
 
     def data_fields(self) -> dict[str, str]:
         """``structured_fields``, else those of ``source_text`` read as JSON; empty when neither gives any."""
@@ -69,8 +73,8 @@ class RecordFacts:
 
 class CodeFactsSource(Protocol):
     async def load(self, org_id: str, record_ids: set[str]) -> dict[str, RecordFacts]:
-        """Facts for every record that could be read; a record absent from the
-        result has no readable blob."""
+        """Facts for every record with a blob; a record absent from the result has none. One whose read
+        failed is in it with ``read_failed`` (and ``recognised`` False): unknown, never absent."""
 
 
 def facts_from_blob_record(record_id: str, record: dict[str, Any]) -> RecordFacts:
@@ -195,13 +199,17 @@ class BlobCodeFactsSource:
         ids = sorted(record_ids)
         if not ids:
             return {}
-        virtual_ids = await self._graph_provider.get_virtual_record_ids_for_record_ids(ids)
-        # One mapping query for the batch; the per-record lookup inside
-        # read_record would otherwise cost a graph round trip each.
         reader = record_artifact_reader(self._blob_storage)
-        lookups = await reader.lookup_many(
-            sorted(set(virtual_ids.values()))
-        )
+        try:
+            virtual_ids = await self._graph_provider.get_virtual_record_ids_for_record_ids(ids, raise_on_error=True)
+            # One mapping query for the batch; the per-record lookup inside read_record would otherwise cost a graph
+            # round trip each. Asked directly (every reader's lookup_many is this call) so an outage raises, not reads as unmapped.
+            lookups = await self._blob_storage.get_document_ids_by_virtual_record_ids(
+                sorted(set(virtual_ids.values())), raise_on_error=True)
+        except Exception as e:
+            # An outage is not an absence: the batch is unknown, so each consumer keeps what it has.
+            log_failure(self._log, "code_facts.mapping_read_failed", e, include_error_text=False, records=len(ids))
+            return {record_id: RecordFacts(recognised=False, read_failed=True) for record_id in ids}
         semaphore = asyncio.Semaphore(self._concurrency)
 
         async def one(record_id: str) -> tuple[str, RecordFacts | None]:
@@ -213,9 +221,11 @@ class BlobCodeFactsSource:
                     record = await reader.read_record(
                         virtual_id, org_id, lookup=lookups.get(virtual_id)
                     )
-                except Exception:
-                    self._log.exception("Failed to read stored facts for record %s", record_id)
+                except StorageDocumentNotFoundError:
                     return record_id, None
+                except Exception as e:
+                    log_failure(self._log, "code_facts.read_failed", e, include_error_text=False, record_id=record_id)
+                    return record_id, RecordFacts(recognised=False, read_failed=True)
             if not record:
                 return record_id, None
             return record_id, facts_from_blob_record(record_id, record)

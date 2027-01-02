@@ -2591,6 +2591,17 @@
         "description": "PipesHub 已从备份还原。在您的程序重新发送全部内容之前，此来源对读者保持关闭。之后请让运行您的 PipesHub 服务器的人员重新开放它。",
         "closedTitle": "来源已关闭",
         "closedDescription": "在您的程序重新发送全部内容之前，此来源对读者保持关闭。之后请让运行您的 PipesHub 服务器的人员重新开放它。"
+      },
+      "details": {
+        "title": "详细信息",
+        "type": "类型",
+        "typeValue": "内容由您的程序发送"
+      },
+      "card": {
+        "noCredential": "没有凭据。请创建一个，以便您的程序发送内容。",
+        "failed": "无法编入索引的记录：{{count}}",
+        "open": "管理 {{name}}",
+        "records": "共 {{total}}，已索引 {{indexed}}，等待中 {{waiting}}，失败 {{failed}}"
       }
     },
     "users": {

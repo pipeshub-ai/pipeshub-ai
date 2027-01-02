@@ -2590,6 +2590,17 @@
         "description": "PipesHub wurde aus einem Backup wiederhergestellt. Diese Quelle bleibt für Leser geschlossen, bis Ihr Programm alles erneut gesendet hat. Bitten Sie dann die Person, die Ihren PipesHub-Server betreibt, sie wieder zu öffnen.",
         "closedTitle": "Quelle geschlossen",
         "closedDescription": "Diese Quelle bleibt für Leser geschlossen, bis Ihr Programm alles erneut gesendet hat. Bitten Sie dann die Person, die Ihren PipesHub-Server betreibt, sie wieder zu öffnen."
+      },
+      "details": {
+        "title": "Details",
+        "type": "Typ",
+        "typeValue": "Ihr Programm sendet den Inhalt"
+      },
+      "card": {
+        "noCredential": "Keine Zugangsdaten. Erstellen Sie welche, damit Ihr Programm Inhalte senden kann.",
+        "failed": "Nicht indexierbare Datensätze: {{count}}",
+        "open": "{{name}} verwalten",
+        "records": "{{total}} insgesamt, {{indexed}} indexiert, {{waiting}} wartend, {{failed}} fehlgeschlagen"
       }
     },
     "users": {

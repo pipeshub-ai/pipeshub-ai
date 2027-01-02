@@ -2221,6 +2221,34 @@ async def test_inside_a_folder_ann_cannot_open_counts_nothing_on_every_backend(s
         assert (ids, result.total, result.notes) == (set(), 0, [])
 
 
+@pytest.mark.usefixtures("default_extensions")
+async def test_files_in_a_folder_leave_its_subfolders_out_with_is_folder_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_drive(g)
+    # Da as Drive stores a file whose size it was not told: 0 on the record and on the file node.
+    da = _drive_record(g, "Da", "file")
+    da.size_in_bytes = 0
+    await g.graph.batch_upsert_records([da])
+    files = {"field": "is_folder", "in": ["FALSE"]}
+    typed = {"field": "record_type", "in": ["FILE"]}
+    direct, result = await _inside(g, "D", typed, depth=1)
+    assert direct == {"Da", "Dsub"}, "record type alone counts the subfolder as a file"
+    direct, result = await _inside(g, "D", typed, files, depth=1)
+    assert (direct, result.total, dict(result.unknown)) == ({"Da"}, 1, {})
+    sized, _ = await _inside(g, "D", typed, {"field": "size_bytes", "missing": False}, depth=1)
+    assert sized == set(), "the size workaround drops the file stored with size 0"
+    deep, _ = await _inside(g, "D", files)
+    assert deep == {"Da", "Dsub-b", "Dsub-deep-c"}
+    folders, _ = await _inside(g, "D", {"field": "is_folder", "in": ["TRUE"]})
+    assert folders == {"Dsub", "Dsub-deep"}
+    # Negated, the pages inside (not FILE records) do not carry the field, so they are kept.
+    not_folders, _ = await _inside(g, "D", {"not": {"field": "is_folder", "in": ["TRUE"]}})
+    assert not_folders == {"Da", "Dsub-b", "Dsub-deep-c", "Dpage", "Dpage-child"}
+    query = RecordQuery.model_validate({"where": [{"inside": {"id": _drive_id(g, "D")}}], "group_by": {"field": "is_folder"}})
+    grouped = await run_record_query(g.graph, _drive_context(g), query, window=4)
+    assert sorted((grp.label, grp.count) for grp in grouped.groups) == [("FALSE", 3), ("TRUE", 2)]
+
+
 # A page in the same drive (PAGE_TREE: name -> (carrier, relations, kind, readable)): two attachments, one of
 # them written under both containment relations, an attachment ann cannot open, and a sub-page with an
 # attachment of its own.

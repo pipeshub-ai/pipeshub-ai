@@ -44,12 +44,12 @@ def test_every_field_is_in_the_list_of_its_kind() -> None:
     mail = {"subject", "sender_address", "sender_domain", "recipient_address", "recipient_domain", "has_attachment", "thread"}
     # A file's facts and a chat record's own fields are not offered to a definition yet.
     assert set(enums.FREE_FIELDS) | set(enums.FIXED_FIELDS) == _named(FieldKind.VALUE, FieldKind.TEXT) - {
-        "content_state", "extension", "mime_type", *mail, *CHAT_FIELDS}
+        "content_state", "extension", "mime_type", "is_folder", *mail, *CHAT_FIELDS}
     assert not set(enums.FREE_FIELDS) & set(enums.FIXED_FIELDS)
     # What is left names something by key, or is refused by name.
     left = set(FIELDS) - {*enums.DATE_FIELDS, *enums.NUMBER_FIELDS, *enums.FREE_FIELDS, *enums.FIXED_FIELDS}
     assert left == {"person", "container", "parent", "organization", "linked_to", "amount", "content_state", "extension",
-                    "size_bytes", "mime_type", *mail, *CHAT_FIELDS}
+                    "size_bytes", "mime_type", "is_folder", *mail, *CHAT_FIELDS}
     assert left <= {*enums.KEY_CONDITIONS, *enums.NOT_OFFERED}
 
 

@@ -277,6 +277,9 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
         return None
     if name == SIZE_BYTES:
         return _file_size(row, spec)
+    if name == IS_FOLDER:
+        # Only a FILE record's own file node says it: a file part another record's row carries is not its own.
+        return _is_folder(row) if _of_types(spec, row) else None
     if name == "extension" and _folder(row):
         # OneDrive stores an extension for a folder whose name has a dot (``Plans.pdf``); a folder has none.
         return None
@@ -354,6 +357,7 @@ def _mail_in(cond: FieldCondition, value: Any) -> bool:  # noqa: ANN401 - a valu
 
 
 SIZE_BYTES = "size_bytes"
+IS_FOLDER = "is_folder"
 _LOWER_CASED = frozenset({"extension", "mime_type"})
 
 
@@ -374,6 +378,14 @@ def _lowered(values: tuple[str, ...]) -> frozenset[str]:
 
 def _folder(row: Row) -> bool:
     return (row.get(ROW_SECTIONS[Store.FILE]) or {}).get("isFile") is False
+
+
+def _is_folder(row: Row) -> str | None:
+    """TRUE for a folder, FALSE for a file, from the file node's isFile; anything but a boolean stored is not known."""
+    stored = (row.get(ROW_SECTIONS[Store.FILE]) or {}).get("isFile")
+    if not isinstance(stored, bool):
+        return None
+    return "FALSE" if stored else "TRUE"
 
 
 def _file_size(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - a number as the provider returned it

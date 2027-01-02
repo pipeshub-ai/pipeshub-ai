@@ -26,6 +26,8 @@ interface InlineEditableNameProps {
   locked?: boolean;
   /** Renaming is off for a reason other than permission (the connector is being removed): no edit icon, and the reason is announced. */
   disabledReason?: string;
+  /** After a saved rename, for a caller that reads the name from somewhere other than the connectors store. */
+  onRenamed?: (name: string) => void;
 }
 
 export function InlineEditableName({
@@ -39,6 +41,7 @@ export function InlineEditableName({
   style,
   locked = false,
   disabledReason,
+  onRenamed,
 }: InlineEditableNameProps) {
   const { t } = useTranslation();
   const {
@@ -47,6 +50,7 @@ export function InlineEditableName({
     isBusy,
     renameError,
     inputRef,
+    nameRef,
     measureRef,
     inputWidth,
     startEditing,
@@ -54,7 +58,7 @@ export function InlineEditableName({
     handleKeyDown,
     handleChange,
     cancelEditing,
-  } = useInlineRename({ connectorId, currentName: name });
+  } = useInlineRename({ connectorId, currentName: name, onRenamed });
   const errorId = useId();
 
   // A rename open when the connector starts being removed is dropped, not saved: the server refuses it now.
@@ -114,13 +118,23 @@ export function InlineEditableName({
         </Flex>
       ) : (
         <Flex
+          ref={nameRef}
           align="center"
           gap="2"
           onClick={(e) => {
             e.stopPropagation();
             if (!locked && !disabledReason) startEditing();
           }}
-          title={disabledReason}
+          {...(locked || disabledReason ? {} : {
+            role: 'button',
+            tabIndex: 0,
+            onKeyDown: (e: React.KeyboardEvent) => {
+              if (e.key !== 'Enter' && e.key !== ' ') return;
+              e.preventDefault();
+              startEditing();
+            },
+          })}
+          title={disabledReason ?? (locked ? undefined : t('menu.rename'))}
           aria-disabled={disabledReason ? true : undefined}
           style={{
             cursor: locked || disabledReason ? 'default' : 'pointer',

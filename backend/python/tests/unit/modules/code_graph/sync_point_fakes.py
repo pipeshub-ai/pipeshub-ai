@@ -1,5 +1,27 @@
 """In-memory sync points for build-state tests."""
+import json
+
 from app.config.constants.arangodb import CollectionNames
+
+
+def stored_sample(entries: list) -> list[str]:
+    """A gap sample as the build state stores it: one JSON string per entry."""
+    return [json.dumps(e) for e in entries]
+
+
+def read_sample(point: dict) -> list[dict]:
+    return [json.loads(e) for e in point.get("edgeBuildGapSample") or []]
+
+
+class CypherTypeError(Exception):
+    """Like ``neo4j.exceptions.CypherTypeError``: not a builtin ``TypeError`` (its bases are Neo4jError, Exception)."""
+
+
+def reject_maps(data: dict) -> None:
+    """What Neo4j does with a map property, or a list holding one (``CypherTypeError``): every store must take what it takes."""
+    for field, value in data.items():
+        if isinstance(value, dict) or (isinstance(value, (list, tuple)) and any(isinstance(v, dict) for v in value)):
+            raise CypherTypeError(f"Property values can only be of primitive types or arrays thereof ({field})")
 
 
 class FakeSyncPoints:
@@ -26,6 +48,11 @@ class FakeSyncPoints:
         assert collection == CollectionNames.RECORDS.value
         return self.unfinished
 
+    async def count_nodes_by_filters(self, collection, filters=None, in_filters=None, transaction=None) -> int:
+        """The unfinished count is 1 while ``unfinished``; no record is FAILED."""
+        assert collection == CollectionNames.RECORDS.value
+        return int(self.unfinished and "QUEUED" in (in_filters or {}).get("indexingStatus", []))
+
     async def get_document(self, document_key, collection, transaction=None, *, raise_on_error=False) -> dict | None:
         if collection == CollectionNames.RECORD_GROUPS.value:
             return self.record_groups.get(document_key)
@@ -47,6 +74,7 @@ class FakeSyncPoints:
 
     async def upsert_sync_point(self, sync_point_key, sync_point_data, collection,
                                 transaction=None) -> bool:
+        reject_maps(sync_point_data)
         self.points.setdefault(sync_point_key, {"syncPointKey": sync_point_key}).update(
             sync_point_data
         )
@@ -73,6 +101,7 @@ class FakeSyncPoints:
         if self.before_cas is not None:
             hook, self.before_cas = self.before_cas, None
             await hook()
+        reject_maps(sync_point_data)
         point = self.points.get(sync_point_key)
         if point is None or any(point.get(f) != v for f, v in expected.items()):
             return False

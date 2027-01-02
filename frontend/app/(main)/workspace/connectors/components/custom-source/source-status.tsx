@@ -1,19 +1,21 @@
 'use client';
 
 import React from 'react';
-import useSWR from 'swr';
+import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Callout, Flex, Grid, Text } from '@radix-ui/themes';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { SWR_NS } from '@/lib/api/swr-cache';
 import { formatDateTime } from '@/lib/utils/formatters';
-import { ConnectorsApi } from '../../api';
 import type { IndexingProgress } from '../../utils/connector-progress';
 import { CustomSourceApi } from './api';
+import { BEING_INDEXED, NOT_INDEXED, recordsHref } from '../../utils/records-link';
+import type { IndexingStatus } from '@/app/(main)/knowledge-base/types';
+import { Stat } from '../instance-panel/connector-overview';
 import { ReadFailed } from './shared';
+import { useSourceProgress } from './source-info';
 import { usePaged } from './use-paged';
 
 export const STATUS_POLL_MS = 15_000;
@@ -29,24 +31,21 @@ export function isFallingBehind(indexing: IndexingProgress | undefined): boolean
 
 export function SourceStatus({ sourceId }: { sourceId: string }) {
   const { t } = useTranslation();
+  const router = useRouter();
   // By connector id, so a record under no container is counted too; the stats answer walks containers only.
-  const progress = useSWR(
-    [SWR_NS.customSources, 'progress', sourceId],
-    () => ConnectorsApi.getConnectorProgress(sourceId, 'summary', { suppressErrorToast: true }),
-    { refreshInterval: STATUS_POLL_MS },
-  );
+  const progress = useSourceProgress(sourceId, STATUS_POLL_MS);
   const counts = progress.data?.recordCounts;
   const figures = counts
     ? [
         ['items', counts.total],
-        ['indexed', counts.indexed],
-        ['waiting', counts.indexing],
-        ['failed', counts.failed],
-      ] as [string, number][]
+        ['indexed', counts.indexed, ['COMPLETED']],
+        ['waiting', counts.indexing, BEING_INDEXED],
+        ['failed', counts.failed, ['FAILED']],
+      ] as [string, number, IndexingStatus[]?][]
     : null;
   // Skipped, unsupported, empty, password-protected and switched-off records are in no figure above.
   const rest = figures ? figures[0][1] - figures.slice(1).reduce((sum, [, n]) => sum + n, 0) : 0;
-  if (figures && rest > 0) figures.push(['notIndexed', rest]);
+  if (figures && rest > 0) figures.push(['notIndexed', rest, NOT_INDEXED]);
   const indexing = progress.data?.indexing;
   const backlog = indexing ? indexing.waiting + indexing.inProgress : 0;
 
@@ -59,14 +58,14 @@ export function SourceStatus({ sourceId }: { sourceId: string }) {
       ) : !figures ? null : (
         <Flex direction="column" gap="4">
           <Grid columns={{ initial: '2', sm: '4' }} gap="3">
-            {figures.map(([name, value]) => (
+            {figures.map(([name, value, statuses]) => (
               <Box key={name} data-testid={`custom-source-count-${name}`}>
-                <Text as="div" size="1" style={{ color: 'var(--gray-11)' }}>
-                  {t(`workspace.customSources.status.${name}`)}
-                </Text>
-                <Text as="div" size="5" weight="medium">
-                  {value.toLocaleString()}
-                </Text>
+                <Stat
+                  label={t(`workspace.customSources.status.${name}`)}
+                  value={value}
+                  valueColor={name === 'failed' && value > 0 ? 'var(--red-11)' : undefined}
+                  onClick={() => router.push(recordsHref(sourceId, statuses, value))}
+                />
               </Box>
             ))}
           </Grid>

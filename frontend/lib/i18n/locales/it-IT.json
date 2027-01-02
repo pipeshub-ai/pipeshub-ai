@@ -2660,6 +2660,17 @@
         "description": "PipesHub è stato ripristinato da un backup. Questa origine resta chiusa ai lettori finché il programma non ha inviato di nuovo tutto. Poi chiedi a chi gestisce il server PipesHub di riaprirla.",
         "closedTitle": "Origine chiusa",
         "closedDescription": "Questa origine resta chiusa ai lettori finché il programma non ha inviato di nuovo tutto. Poi chiedi a chi gestisce il server PipesHub di riaprirla."
+      },
+      "details": {
+        "title": "Dettagli",
+        "type": "Tipo",
+        "typeValue": "Il contenuto viene inviato dal tuo programma"
+      },
+      "card": {
+        "noCredential": "Nessuna credenziale. Creane una perché il tuo programma possa inviare contenuti.",
+        "failed": "Record non indicizzabili: {{count}}",
+        "open": "Gestisci {{name}}",
+        "records": "{{total}} in totale, {{indexed}} indicizzati, {{waiting}} in attesa, {{failed}} non riusciti"
       }
     },
     "users": {

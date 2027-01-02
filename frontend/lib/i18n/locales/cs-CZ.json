@@ -2708,6 +2708,17 @@
         "description": "PipesHub byl obnoven ze zálohy. Tento zdroj zůstane pro čtenáře zavřený, dokud váš program vše nepošle znovu. Potom požádejte správce vašeho serveru PipesHub, aby ho znovu otevřel.",
         "closedTitle": "Zdroj je uzavřen",
         "closedDescription": "Tento zdroj zůstane pro čtenáře zavřený, dokud váš program vše nepošle znovu. Potom požádejte správce vašeho serveru PipesHub, aby ho znovu otevřel."
+      },
+      "details": {
+        "title": "Podrobnosti",
+        "type": "Typ",
+        "typeValue": "Obsah posílá váš program"
+      },
+      "card": {
+        "noCredential": "Chybí přihlašovací údaj. Vytvořte ho, aby váš program mohl posílat obsah.",
+        "failed": "Záznamy, které se nepodařilo indexovat: {{count}}",
+        "open": "Spravovat {{name}}",
+        "records": "celkem {{total}}, indexováno {{indexed}}, čeká {{waiting}}, selhalo {{failed}}"
       }
     },
     "users": {

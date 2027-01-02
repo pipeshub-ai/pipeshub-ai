@@ -2590,6 +2590,17 @@
         "description": "PipesHub was restored from a backup. This source stays closed to readers until your program has sent everything again. Then ask the person who runs your PipesHub server to reopen it.",
         "closedTitle": "Source closed",
         "closedDescription": "This source stays closed to readers until your program has sent everything again. Then ask the person who runs your PipesHub server to reopen it."
+      },
+      "details": {
+        "title": "Details",
+        "type": "Type",
+        "typeValue": "Content is sent by your program"
+      },
+      "card": {
+        "noCredential": "No credential. Create one so your program can send content.",
+        "failed": "Records that couldn't be indexed: {{count}}",
+        "open": "Manage {{name}}",
+        "records": "{{total}} total, {{indexed}} indexed, {{waiting}} waiting, {{failed}} failed"
       }
     },
     "users": {
