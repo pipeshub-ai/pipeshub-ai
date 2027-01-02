@@ -114,7 +114,12 @@ export class MongoSessionStoreEraser implements SessionStoreEraser {
     runIds: readonly string[],
   ): Promise<{ payloads: number }> {
     const owned = await AgentJournalPayloadModel.deleteMany(
-      { orgId, 'owner.sessionId': sessionId },
+      // `owner` exists: `org_owner_session`'s partial filter, without which MongoDB does not use the index.
+      {
+        orgId,
+        owner: idOperator({ $exists: true }),
+        'owner.sessionId': sessionId,
+      },
       MAJORITY_WRITE,
     );
     // Payloads stored before owners existed are found through the events that

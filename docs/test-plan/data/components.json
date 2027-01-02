@@ -1101,6 +1101,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/internal-*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/dispatch-envelope.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/stranded-runs-index.mongo.itest.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/partial-index-queries.mongo.itest.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/store-readers.mongo.itest.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/harness-migrations.mongo.itest.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/index-migrations.test.ts",
