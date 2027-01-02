@@ -325,9 +325,9 @@ def _from_first(checkpoint: dict[str, Any]) -> bool:
 async def test_an_install_that_synced_before_values_were_written_lists_its_repositories_whole_paced() -> None:
     """A repository swept from a watermark and never listed whole would keep its key from ever reading ``indexed``
     without a full sync. A run that read the labels starts listing such repositories from their first issue, until
-    about ``PACED_REREAD_PAGES`` issue pages are started; the rest keep their watermark for a later run."""
+    ``PACED_REREAD_PAGES`` issue pages are started; the rest keep their watermark for a later run."""
     c = _connector()
-    big = {**LISTED, "issue_total": (la.PACED_REREAD_PAGES - 1) * 100}
+    big = {**LISTED, "issue_total": la.PACED_REREAD_PAGES * la.ISSUE_PAGE_SIZE}
     labels, store = await _loaded(c, {API: big, WEB: LISTED})
 
     api = await labels.sweep_checkpoint("901-work-items", await store.read_sync_point(API))
@@ -338,6 +338,17 @@ async def test_an_install_that_synced_before_values_were_written_lists_its_repos
 
     labels.reset()
     await labels.load(_repos(), complete=True)
+    assert _from_first(await labels.sweep_checkpoint("902-work-items", await store.read_sync_point(WEB)))
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_repository_that_fills_the_run_s_pages_exactly_still_starts() -> None:
+    """The budget is inclusive: after a repository of one page fewer than ``PACED_REREAD_PAGES``, a one-page
+    repository brings the run to exactly its pages and starts too."""
+    c = _connector()
+    labels, store = await _loaded(c, {API: {**LISTED, "issue_total": (la.PACED_REREAD_PAGES - 1) * la.ISSUE_PAGE_SIZE},
+                                      WEB: LISTED})
+    assert _from_first(await labels.sweep_checkpoint("901-work-items", await store.read_sync_point(API)))
     assert _from_first(await labels.sweep_checkpoint("902-work-items", await store.read_sync_point(WEB)))
 
 
