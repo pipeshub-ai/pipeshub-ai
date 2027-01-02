@@ -1149,8 +1149,8 @@ class TestCaseStateCategory:
         from app.connectors.sources.salesforce.steps import CASE_SOQL
 
         # The sync's query and the reindex freshness check's.
-        assert CASE_SOQL.endswith("SystemModstamp, IsClosed FROM Case")
-        assert inspect.getsource(SalesforceConnector).count("SystemModstamp, IsClosed FROM Case") == 1
+        assert CASE_SOQL.endswith("SystemModstamp, IsClosed, ClosedDate, LastModifiedById FROM Case")
+        assert inspect.getsource(SalesforceConnector).count("SystemModstamp, IsClosed, ClosedDate, ") == 1
 
 
 # ===========================================================================
