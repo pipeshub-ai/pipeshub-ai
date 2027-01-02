@@ -228,6 +228,16 @@ class TestPassOutlook:
         # This pass takes 40 days (10 of 40 pages in 10), the last took 20: its last page is read at 20 + 20 days old.
         assert round(outlook.projected_days) == 40
 
+    def test_a_unit_waits_for_the_passes_of_the_units_ahead_of_it(self) -> None:
+        """Units run one after another, the one whose last pass began longest ago first: lists 18 days old behind a
+        20-day pass are about 38 days old when their turn comes."""
+        now = 100 * DAY_MS
+        outlook = pass_outlook([
+            {"lastPassStartedAt": now - 18 * DAY_MS, "lastPassEndedAt": now - 1 * DAY_MS, "lastPassPages": 20},
+            {"lastPassStartedAt": now - 20 * DAY_MS, "lastPassEndedAt": now, "lastPassPages": 20},
+        ], now)
+        assert round(outlook.projected_days) == 38
+
     def test_a_unit_with_no_progress_yet_was_never_read(self) -> None:
         now = 100 * DAY_MS
         outlook = pass_outlook([{"lastPassStartedAt": now - DAY_MS, "lastPassEndedAt": now, "lastPassPages": 5}, {}], now)
