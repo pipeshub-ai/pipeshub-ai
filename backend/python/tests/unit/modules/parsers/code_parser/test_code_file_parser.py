@@ -5,7 +5,11 @@ import time
 import pytest
 
 from app.modules.parsers.code_parser import CodeFileParser, code_file_parser, engine
-from app.modules.parsers.code_parser.engine import MAX_FILE_SIZE_BYTES, decode_source, parse_code
+from app.modules.parsers.code_parser.engine import (
+    MAX_FILE_SIZE_BYTES,
+    decode_source,
+    parse_code,
+)
 from app.modules.parsers.code_parser.languages import cython
 from app.modules.parsers.text_decoding import decode_text
 from tests.support.cpu_budget import thread_cpu

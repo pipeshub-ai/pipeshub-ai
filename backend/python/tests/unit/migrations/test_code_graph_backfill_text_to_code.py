@@ -5,6 +5,7 @@ files a source file it has no parser for as FILE, in the folder's own group. The
 connector builds them, so a field-name or typing drift fails here.
 """
 import json
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -31,6 +32,7 @@ from app.modules.parsers.code_parser.lang_config import (
     detect_language,
 )
 from tests.support.config_double import bridge_cas
+from tests.support.log_capture import logged_line
 
 pytestmark = pytest.mark.asyncio
 
@@ -301,20 +303,19 @@ async def test_the_switch_decides_whether_text_repos_are_reindexed(new_languages
     assert store.queries == []
 
 
-async def test_the_log_line_says_why_a_repo_is_reindexed(new_languages) -> None:
+async def test_the_log_line_says_why_a_repo_is_reindexed(new_languages, caplog: pytest.LogCaptureFixture) -> None:
     """A repo picked for its text files has every block current, so "N of N blocks" read as nothing stale."""
     stale_block = {"orgId": "org", "recordGroupId": "aged", "language": "python", "parserVersion": "2000.01.01"}
     store = _Store([*_walked(LocalRepoConnector, ["main.py", "schema.sql"]), _repo_file("app/main.py", "aged", "GITHUB")],
                    [*_blocks("folder:c-local", "python"), stale_block, *_blocks("aged", "python")])
     store.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
     kafka, config = _run_doubles()
-    logger = MagicMock()
-    assert await run_code_graph_backfill(config, store, kafka, logger, pause_seconds=0) == 2
+    logger = logging.getLogger("test.code_graph_backfill")
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        assert await run_code_graph_backfill(config, store, kafka, logger, pause_seconds=0) == 2
     target = code_graph_backfill.backfill_version()
-    assert sorted(c.args[0] % c.args[1:] for c in logger.info.call_args_list if "re-indexing" in c.args[0]) == [
-        f"Code graph backfill: re-indexing aged (1 of 3 blocks stale, at {target})",
-        f"Code graph backfill: re-indexing folder:c-local (a sql file was read as text, at {target})",
-    ]
+    logged_line(caplog.records, logging.INFO, f"re-indexing aged (1 of 3 blocks stale, at {target})")
+    logged_line(caplog.records, logging.INFO, f"re-indexing folder:c-local (a sql file was read as text, at {target})")
 
 
 async def test_a_partly_converted_repo_stays_selected_until_every_file_is_converted(new_languages) -> None:
