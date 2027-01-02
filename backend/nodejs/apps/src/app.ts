@@ -63,7 +63,10 @@ import {
   createDataExplorerRouter,
   dataExplorerEnabled,
 } from './modules/data_explorer/routes/data-explorer.routes';
-import { ErrorMiddleware } from './libs/middlewares/error.middleware';
+import {
+  ErrorMiddleware,
+  isMalformedPathError,
+} from './libs/middlewares/error.middleware';
 import { OAuthTokenService } from './modules/oauth_provider/services/oauth_token.service';
 import {
   registerOAuthTokenService,
@@ -939,11 +942,14 @@ export class Application {
         if (isApiRequest(req)) answerUnknownApiPath(req, res);
         else next();
       });
-      const answerApiError = ErrorMiddleware.handleError();
+      const answerError = ErrorMiddleware.handleError();
       this.app.use(
         (error: Error, req: Request, res: Response, next: NextFunction) => {
-          if (isApiRequest(req)) answerApiError(error, req, res, next);
-          else next(error);
+          // A page path that cannot be decoded is the caller's mistake too: Express's own final handler would print
+          // the raw path and a stack to stderr, which reads as a server error.
+          if (isApiRequest(req) || isMalformedPathError(error)) {
+            answerError(error, req, res, next);
+          } else next(error);
         },
       );
 

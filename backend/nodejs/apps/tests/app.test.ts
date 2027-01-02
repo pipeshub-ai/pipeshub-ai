@@ -29,6 +29,7 @@ import express from 'express';
 import http from 'http';
 import net, { AddressInfo } from 'net';
 import { once } from 'events';
+import { inspect } from 'util';
 import { Container } from 'inversify';
 import { Application } from '../src/app';
 import {
@@ -61,6 +62,8 @@ import * as messageBrokerModule from '../src/libs/services/message-broker.factor
 import * as kvMigrationModule from '../src/libs/keyValueStore/migration/kvStoreMigration.service';
 import * as oauthProviderModule from '../src/libs/services/oauth-token-service.provider';
 import * as rateLimitModule from '../src/libs/middlewares/rate-limit.middleware';
+import { ErrorMiddleware } from '../src/libs/middlewares/error.middleware';
+import { INVALID_PATH_SEGMENT_MESSAGE } from '../src/libs/middlewares/safe-path-params.middleware';
 import * as apiProcessesModule from '../src/libs/services/api-processes';
 import {
   entityUserWriteJwtGenerator,
@@ -1468,6 +1471,43 @@ describe('Application', () => {
           server.close();
         }
       });
+
+      for (const [method, path] of [
+        ['GET', '/..%c0%af..%c0%af.env'],
+        ['GET', '/record/%ZZ'],
+        ['POST', '/%ZZ'],
+      ] as const) {
+        it(`answers 400 and logs one warning without the path for ${method} ${path}, a page path that cannot be decoded`, async () => {
+          const errorLogger = createMockLogger();
+          sandbox.stub(ErrorMiddleware as any, 'logger').value(errorLogger);
+          const printed = sandbox.stub(console, 'error');
+          const server = expressApp.listen(0, '127.0.0.1');
+          try {
+            await new Promise((resolve) => server.once('listening', resolve));
+            const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, { method });
+            const body = await res.text();
+
+            expect(res.status).to.equal(400);
+            expect(res.headers.get('content-type')).to.match(/application\/json/);
+            expect(JSON.parse(body).error).to.include({
+              code: 'HTTP_BAD_REQUEST',
+              message: INVALID_PATH_SEGMENT_MESSAGE,
+            });
+            expect(body).to.not.include(path);
+
+            const warnings = (errorLogger.warn as sinon.SinonStub).getCalls();
+            expect(warnings).to.have.length(1);
+            expect(warnings[0]!.args[0]).to.equal('http.request.error');
+            expect(warnings[0]!.args[1]).to.include({ status: 400, error_class: 'bad_request' });
+            expect(inspect(warnings[0]!.args, { depth: 5 })).to.not.include(path);
+            expect((errorLogger.error as sinon.SinonStub).called).to.equal(false);
+            // Express's final handler prints the error itself.
+            expect(inspect(printed.args)).to.not.include('Failed to decode param');
+          } finally {
+            server.close();
+          }
+        });
+      }
 
       it("sends a browser that opens a page's data address to the page", async () => {
         const server = expressApp.listen(0, '127.0.0.1');
