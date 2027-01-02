@@ -4519,7 +4519,8 @@ class TestPageLabels:
         with clock.use_clock(now):
             await connector._rotate_page_labels(["ENG"])
         (problem,) = [p for p in connector._sync_problems if p.startswith("Page labels")]
-        assert "about 160 days" in problem and utc_day(now - 90 * day) in problem and "0% of pages" in problem
+        # Its pages not reached yet were read 90 days ago, and 30 of 40 pages at 10 a 40 days take 120 days more.
+        assert "about 210 days" in problem and utc_day(now - 90 * day) in problem and "0% of pages" in problem
 
     @pytest.mark.usefixtures("writing")
     async def test_a_rotation_page_not_read_keeps_the_cursor(self, api, db, checkpoints, search) -> None:
