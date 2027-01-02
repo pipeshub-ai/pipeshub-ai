@@ -236,7 +236,7 @@ describe('RedisDistributedKeyValueStore', () => {
 
       const keys = await store.getAllKeys();
       expect(keys).to.deep.equal(['k1', 'k2']);
-      expect(fakeProvider.scanKeys.calledOnceWith('test:kv:*')).to.be.true;
+      expect(fakeProvider.scanKeys.calledOnceWith('test:kv:*', 5000)).to.be.true;
     });
 
     it('should enumerate through the provider, never a single client SCAN', async () => {

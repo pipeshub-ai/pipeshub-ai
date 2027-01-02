@@ -60,6 +60,8 @@ _CREATE_ATTEMPTS = 3
 # enough that a collection created by another service becomes visible to this
 # one well inside a human's "did my model change get rejected?" loop.
 _MANIFEST_TTL_SECONDS = 30
+# How long ``known_names`` may go on without listing the keys again.
+_NAMES_TTL_SECONDS = 60
 
 
 class ManifestConflictError(Exception):
@@ -151,6 +153,9 @@ class CollectionManifestStore:
         # The collections' own keys as the last read found them (raw), and what it could not use, for the next write
         # to drop: a malformed entry's own value as read (None when only the whole-map value holds it); see _repair.
         self._own_raw: dict[str, object] = {}
+        # The names with a key of their own as the last listing found them, and when that listing began.
+        self._names: frozenset[str] | None = None
+        self._names_at: float = 0.0
         self._legacy_unusable = False
         self._malformed: dict[str, object] = {}
         self._kept: dict[str, ManagedCollection] = {}
@@ -162,7 +167,7 @@ class CollectionManifestStore:
         return self._config_service
 
     async def list(
-        self, *, fresh: bool = False, strict: bool = False, raise_if_unreadable: bool = False
+        self, *, fresh: bool = False, strict: bool = False, raise_if_unreadable: bool = False, known_names: bool = False
     ) -> list[ManagedCollection]:
         """Every managed collection.
 
@@ -172,8 +177,15 @@ class CollectionManifestStore:
         ``strict=True`` raises when the KV store cannot be read, instead of
         answering as if the manifest were empty. A delete path needs it.
         ``raise_if_unreadable=True`` raises only on a failed read (``_read``).
+
+        ``known_names=True`` (with ``fresh``) is for a frequent poll: it reads every entry from the store, but finds
+        the entries by listing only once in ``_NAMES_TTL_SECONDS``, because a listing walks every key of a Redis. A
+        changed or forgotten entry is seen at once; one another process added may be missing for that long. Never use
+        it on a path that drops, recreates or deletes.
         """
-        entries = await self._read(fresh=fresh, strict=strict, raise_if_unreadable=raise_if_unreadable)
+        entries = await self._read(
+            fresh=fresh, strict=strict, raise_if_unreadable=raise_if_unreadable, known_names=known_names,
+        )
         return list(entries.values())
 
     async def get(
@@ -338,6 +350,8 @@ class CollectionManifestStore:
 
     def _remember(self, name: str, entry: ManagedCollection | None) -> None:
         self._kept.pop(name, None)
+        if entry is not None and self._names is not None:
+            self._names |= {name}
         if self._cache is None:
             return
         if entry is None:
@@ -347,18 +361,31 @@ class CollectionManifestStore:
 
     # ------------------------------------------------------------------
 
-    async def _load(self, only: str | None = None) -> tuple[object, dict[str, object]]:
+    async def _own_names(self, *, known: bool) -> frozenset[str]:
+        """The collections that have a key of their own; with ``known``, as a recent listing found them."""
+        started = time.monotonic()
+        if known and self._names is not None and started - self._names_at < _NAMES_TTL_SECONDS:
+            return self._names
+        keys = await self._config_service.list_keys_in_directory(MANIFEST_ENTRY_PREFIX) or []
+        names = frozenset(
+            key[len(MANIFEST_ENTRY_PREFIX):]
+            for key in keys
+            if key.startswith(MANIFEST_ENTRY_PREFIX) and "/" not in key[len(MANIFEST_ENTRY_PREFIX):]
+        )
+        if self._names is None or started >= self._names_at:
+            self._names, self._names_at = names, started
+        return names
+
+    async def _load(self, only: str | None = None, *, known_names: bool = False) -> tuple[object, dict[str, object]]:
         """The whole-map value and the collections' own keys, as stored; with ``only``, that collection's key alone,
         read without listing (None when it has none)."""
         raw = await self._config_service.get_config(MANIFEST_CONFIG_KEY, default={}, raise_on_error=True)
         if only is not None:
             key = MANIFEST_ENTRY_PREFIX + only
             return raw, {only: await self._config_service.get_config(key, use_cache=False, raise_on_error=True)}
-        keys = await self._config_service.list_keys_in_directory(MANIFEST_ENTRY_PREFIX) or []
         own = {
-            key[len(MANIFEST_ENTRY_PREFIX):]: await self._config_service.get_config(key, use_cache=False, raise_on_error=True)
-            for key in sorted(keys)
-            if key.startswith(MANIFEST_ENTRY_PREFIX) and "/" not in key[len(MANIFEST_ENTRY_PREFIX):]
+            name: await self._config_service.get_config(MANIFEST_ENTRY_PREFIX + name, use_cache=False, raise_on_error=True)
+            for name in sorted(await self._own_names(known=known_names))
         }
         return raw, own
 
@@ -377,7 +404,8 @@ class CollectionManifestStore:
         return await asyncio.shield(self._loading)
 
     async def _read(
-        self, *, fresh: bool, strict: bool = False, raise_if_unreadable: bool = False, only: str | None = None
+        self, *, fresh: bool, strict: bool = False, raise_if_unreadable: bool = False, only: str | None = None,
+        known_names: bool = False,
     ) -> dict[str, ManagedCollection]:
         """The manifest as stored.
 
@@ -398,7 +426,7 @@ class CollectionManifestStore:
                 return dict(self._cache)
 
         try:
-            raw, own = await (self._load(only) if fresh else self._shared_load())
+            raw, own = await (self._load(only, known_names=known_names) if fresh else self._shared_load())
         except Exception:
             if strict or raise_if_unreadable:
                 raise
@@ -474,9 +502,12 @@ class CollectionManifestStore:
             self._remember(only, entries.get(only))
             self._kept.update(kept)
             return entries
+        if known_names and self._names is not None and not self._names.issubset(own):
+            return entries  # a newer listing found more: what it left remembered is the better view
         self._legacy_names, self._legacy_unusable, self._malformed = legacy_names, legacy_unusable, malformed
         self._kept = kept
         self._own_raw = own
         self._cache = entries
-        self._cached_at = time.monotonic()
+        # Only as recent as the names in it, so the readers of the cached view wait no longer for a new collection.
+        self._cached_at = self._names_at if known_names else time.monotonic()
         return dict(entries)

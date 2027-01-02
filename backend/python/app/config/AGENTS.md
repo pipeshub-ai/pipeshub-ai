@@ -64,6 +64,9 @@ The `etcd3` library refuses an endpoint for 300 s after one unanswered call, and
 **Every backend keeps the same contract.**
 `delete_key` returns `True` if it deleted the key and `False` if the key was absent, and raises when the store is unavailable. `create_key(..., overwrite=False)` returns `False` for an existing key and raises on failure, so "already exists" never stands for an outage. `get_key(..., raise_on_error=True)` raises instead of answering `None`. A backend with cross-process notification overrides `subscribe_changes`, `publish_change` and `unsubscribe_changes`, so `ConfigurationService` never branches on store type. Pinned by `test_key_value_store_contract.py` and `test_etcd3_store.py` (`test_delete_key_absent_returns_false`, `test_delete_key_failure_raises`).
 
+**Never list keys on a short timer, or once per record or batch.**
+On Redis, `list_keys_in_directory` and `get_all_keys` walk every key in the database (`SCAN` only filters what it returns), so a listing costs what the database holds, not what it finds. A check that runs every few seconds in every process reads the keys it knows by name and lists rarely: the weight-precision poll keeps the collection names for a minute (`CollectionManifestStore.list(known_names=True)`) and asks for epoch keys only when their answer is used. A path that drops or deletes still lists. Pinned by `TestKnownNames` in `tests/unit/services/vector_db/test_collection_manifest.py` and `test_the_poll_lists_no_keys_for_an_index_without_tagged_points` in `test_precision_scope.py`.
+
 **Stores raise; the caller that handles the error logs it once.**
 A backend and `EncryptedKeyValueStore` raise without logging. `ConfigurationService._log_store_failure` writes the one line through `log_failure`. No log line carries a stored value, because values hold credentials. Pinned by `tests/unit/config/test_kv_store_log_hygiene.py`, which runs every store at DEBUG with a secret in the value.
 

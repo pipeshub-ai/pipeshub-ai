@@ -198,9 +198,11 @@ class PrecisionGuard:
 
     async def _derive(self, collection: str, org: str | None) -> Standing:
         counts = await self.tag_counts(collection, org)
-        dead = await self._pins.epochs.dead(collection, org)
         live = dict(counts)
-        if dead and (counts[INT8] or counts[FP32]):
+        # Asked only when a tagged point exists: the epoch keys are found by a listing, which on Redis walks the whole
+        # database, and every indexing process derives each unpinned index every few seconds.
+        dead = await self._pins.epochs.dead(collection, org) if counts[INT8] or counts[FP32] else []
+        if dead:
             gone = await self._dead_counts(collection, org, [d.token for d in dead])
             live[INT8] = max(0, counts[INT8] - gone[INT8])
             live[FP32] = max(0, counts[FP32] - gone[FP32])
