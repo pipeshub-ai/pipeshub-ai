@@ -18,12 +18,22 @@ const valuesAt = (row: unknown, path: string[]): unknown[] => {
   return valuesAt((row as Record<string, unknown>)[path[0]!], path.slice(1));
 };
 
+/** The operators the adapters write; any other filter value is matched as it is. */
+const accepts = (wanted: unknown): ((value: unknown) => boolean) => {
+  if (typeof wanted !== 'object' || wanted === null || !('$in' in wanted || '$eq' in wanted)) {
+    return (value) => value === wanted;
+  }
+  const { $in, $eq, $type } = wanted as { $in?: unknown[]; $eq?: unknown; $type?: 'string' };
+  return (value) =>
+    ($in === undefined || $in.includes(value)) &&
+    ($eq === undefined || value === $eq) &&
+    ($type === undefined || typeof value === $type);
+};
+
 const matches = (row: Row, filter: Filter): boolean =>
   Object.entries(filter).every(([path, wanted]) => {
     const found = valuesAt(row, path.split('.'));
-    const allowed =
-      typeof wanted === 'object' && wanted !== null && '$in' in wanted ? (wanted as { $in: unknown[] }).$in : [wanted];
-    return found.some((value) => allowed.includes(value));
+    return found.some(accepts(wanted));
   });
 
 class Query<T> implements PromiseLike<T> {

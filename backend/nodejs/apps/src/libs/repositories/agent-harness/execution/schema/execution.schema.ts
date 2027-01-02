@@ -1,3 +1,4 @@
+import { idOperator } from '../../../id-filter-guard/mongo';
 import { Model, Schema } from 'mongoose';
 import {
   EXECUTION_STATUSES,
@@ -245,6 +246,7 @@ const runSchema = new Schema<RunDocument>(
   },
 );
 runSchema.index({ orgId: 1, runId: 1 }, { unique: true });
+// A query uses it only when its filter states the partial filter too: `activeSessionFilter`.
 runSchema.index(
   { activeSessionKey: 1 },
   {
@@ -523,6 +525,12 @@ nextRunSchema.index(
 
 const model = <T>(name: string, schema: Schema<T>): Model<T> =>
   harnessModel(name, schema);
+
+/** The run holding a session, by its key, stated so that `activeSessionKey_1` serves the lookup. */
+export const activeSessionFilter = (
+  key: string,
+): { $eq: string; $type: 'string' } =>
+  idOperator({ $eq: key, $type: 'string' as const });
 
 export const AgentRunModel = model('AgentRun', runSchema);
 export const AgentEventModel = model('AgentEvent', eventSchema);

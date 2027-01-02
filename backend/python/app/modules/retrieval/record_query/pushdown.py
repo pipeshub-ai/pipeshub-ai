@@ -528,4 +528,12 @@ def is_selective(pushed: Pushdown) -> bool:
                                         "records", "entities", "walk"))
 
 
-__all__ = ["PushedAttribute", "PushedFacts", "PushedLinks", "PushedList", "PushedMail", "PushedPeople", "PushedWalk", "Pushdown", "is_selective", "pushdown"]
+def pruned_keys(pushed: Pushdown) -> list[str]:
+    """The attribute keys whose condition lets a store drop every record whose stored claims lack the key: no such
+    record is read, so the evaluator can tell of none of them (neither a miss nor one the key does not apply to)."""
+    needles = [a["needle"] for a in pushed.get("attributes", [])]
+    needles += [a["needle"] for branch in pushed.get("any_attributes", []) for a in branch]
+    return sorted({n[1:-2] for n in needles if n.startswith('"') and n.endswith('":')})
+
+
+__all__ = ["pruned_keys", "PushedAttribute", "PushedFacts", "PushedLinks", "PushedList", "PushedMail", "PushedPeople", "PushedWalk", "Pushdown", "is_selective", "pushdown"]

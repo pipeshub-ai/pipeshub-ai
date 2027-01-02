@@ -69,7 +69,8 @@ if TYPE_CHECKING:
     from app.modules.retrieval.record_query.model import RecordQuery
 
 # What a row holds only when the engine read a parent, a role's carriers or an attribute, which no folded query asks for.
-_SET_BY_THE_ENGINE = frozenset({"parentIds", "parent", "entities", "organizations", "links", ROLE_CARRIERS, ROLES_HELD, attr.NAMED, attr.EXTRACTED})
+_SET_BY_THE_ENGINE = frozenset({"parentIds", "parent", "entities", "organizations", "links", ROLE_CARRIERS, ROLES_HELD, attr.NAMED, attr.EXTRACTED,
+                                attr.UNDECIDED})
 # Of a person, to tell whether they hold a role, and to say who they are.
 _IN_A_ROLE = ("role", "id")
 _BY_NAME = (*_IN_A_ROLE, "collection", "name", "email")

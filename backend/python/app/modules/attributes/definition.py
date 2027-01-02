@@ -134,6 +134,10 @@ class Applies(str, Enum):
     UNKNOWN = "unknown"
 
 
+#: Contexts one definition may hold. Judging a key reads its definition's contexts for every record, so the cost of a
+#: question stays bounded by its bound keys; a writer with more contexts than this stores none and leaves the key
+#: unanswered.
+MAX_APPLICABILITY_CONTEXTS = 256
 #: The stored row form of each dimension (``ApplicabilityContext.to_row``).
 _ROW_KEYS = {"connector": "connector", "record_group": "recordGroup", "record_type": "recordType", "form": "form",
              "object_type": "objectType"}
@@ -282,6 +286,8 @@ class AttributeDefinition:
             raise InvalidAttribute(f"{self.key!r}: a correction applies only to an extracted key")
         if self.values_chunk < 0:
             raise InvalidAttribute(f"{self.key!r}: values_chunk is not negative")
+        if len(self.applicability) > MAX_APPLICABILITY_CONTEXTS:
+            raise InvalidAttribute(f"{self.key!r}: more than {MAX_APPLICABILITY_CONTEXTS} applicability contexts")
 
     @property
     def field_id(self) -> str:

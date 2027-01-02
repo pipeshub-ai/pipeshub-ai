@@ -56,7 +56,7 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres import record_query as postgres
 from app.utils import clock
 from app.utils.logger import log_record_fields
-from tests.support.log_capture import assert_not_logged, logged_line
+from tests.support.log_capture import assert_event_absent, assert_not_logged, logged_line
 from tests.unit.modules.retrieval.record_query_reference import world as w
 from tests.unit.modules.retrieval.record_query_reference.memory_store import (
     GrantsProvider,
@@ -587,10 +587,6 @@ def forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(engine, "row_fields", without)
 
 
-def one_by_one(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-    return [r for r in caplog.records if r.getMessage() == "record_query.counted_one_by_one"]
-
-
 @pytest.mark.usefixtures("forgotten")
 async def test_a_question_that_meets_a_value_not_asked_for_is_read_record_by_record(caplog: pytest.LogCaptureFixture) -> None:
     store = Many(1300)
@@ -598,8 +594,7 @@ async def test_a_question_that_meets_a_value_not_asked_for_is_read_record_by_rec
     assert (result.total, [(g.key, g.count) for g in result.groups], result.checked_all) == (1300, [("HIGH", 650), ("LOW", 650)], True)
     assert len(result.matched_ids) == 1300  # and says that these are known
     assert result.not_asked is None
-    line, = one_by_one(caplog)
-    assert line.levelno == logging.WARNING
+    line = logged_line(caplog.records, logging.WARNING, "record_query.counted_one_by_one")
     said = log_record_fields(line)
     assert said["field"] == "priority"
     assert_not_logged(caplog.records, "HIGH", "LOW", "r0")
@@ -609,13 +604,13 @@ async def test_a_question_that_meets_a_value_not_asked_for_is_read_record_by_rec
 async def test_where_no_line_may_tell_how_much_was_read_the_caller_is_told_what_was_not_asked_for(caplog: pytest.LogCaptureFixture) -> None:
     result = await counted(Many(3), closing_line=False)
     assert (result.total, result.not_asked) == (3, "priority")
-    assert not one_by_one(caplog)
+    assert_event_absent(caplog.records, "record_query.counted_one_by_one")
 
 
 async def test_a_question_that_asked_for_all_it_needs_is_counted_once(caplog: pytest.LogCaptureFixture) -> None:
     result = await counted(Many(3), closing_line=False)
     assert (result.matched_ids, result.not_asked) == (None, None)
-    assert not one_by_one(caplog)
+    assert_event_absent(caplog.records, "record_query.counted_one_by_one")
 
 
 async def test_the_second_reading_has_the_time_that_is_left(monkeypatch: pytest.MonkeyPatch) -> None:

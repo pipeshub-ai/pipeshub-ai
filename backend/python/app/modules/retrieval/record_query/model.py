@@ -948,6 +948,10 @@ class RecordQueryResult(BaseModel):
     # Records ruled out, with or without a negation, because we keep no such field for records of their type, whatever
     # the source has, by field: labels of a file (``carried_fields``). Not in ``unknown`` and not in ``lacking``.
     never_carried: dict[str, int] = Field(default_factory=dict)
+    # Attribute keys whose condition let the store skip every record whose stored claims lack the key
+    # (``pushdown.pruned_keys``): records the key does not apply to are not counted for them, so ``never_carried``
+    # says nothing whole of them.
+    not_applicable_uncounted: list[str] = Field(default_factory=list)
     # Matches counted only because a negated condition met a record with no value for the field, by field.
     included_without_value: dict[str, int] = Field(default_factory=dict)
     # The record types behind a count, by what was counted: ("total", ""), ("lacking", field), ("included", field) and
