@@ -179,6 +179,7 @@ class KnowledgeSource:
             self._access_context = await get_entity_access_context(
                 self._graph, org_id=self._org_id, user_id=self._user_id,
             )
+            self._listing_cut = self._listing_cut or self._access_context.leaves_out
         return self._access_context
 
     async def _memberships(self, key: str, teams: list[dict]) -> dict[tuple[str, str], str]:
@@ -480,7 +481,9 @@ class KnowledgeSource:
             props = props or None
             nodes.append(GraphNode(id=_nid(kind, row.id), kind=kind, label=row.name, properties=props).model_dump(exclude_none=True))
         unique = {n["id"]: n for n in nodes}  # a team or record found twice is one hit
-        return {"nodes": list(unique.values())}  # the service cuts to the limit after the policy
+        left_out = self._access_context is not None and self._access_context.leaves_out
+        # The service cuts to the limit after the policy.
+        return {"nodes": list(unique.values()), **({"incomplete": True} if left_out else {})}
 
     _is_admin: bool = False
 

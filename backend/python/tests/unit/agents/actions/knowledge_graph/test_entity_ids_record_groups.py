@@ -127,7 +127,7 @@ class TestTimeline:
         corpus = _Corpus(_THREE_MONTHS)
         page = MagicMock(records=[], next_offset=None, capped=False)
         listing = AsyncMock(return_value=page)
-        with patch.object(entity_records, "load_entity_access_context", AsyncMock(return_value=MagicMock())), \
+        with patch.object(entity_records, "load_entity_access_context", AsyncMock(return_value=MagicMock(leaves_out=False))), \
                 patch.object(entity_records, "list_accessible_entity_records", listing):
             result = json.loads(await _run(
                 corpus, _selected(corpus, "grp-a", "grp-unreadable"), entity_ids=["grp-unreadable"], **_SPAN,
@@ -175,7 +175,7 @@ class TestSearch:
     async def test_one_of_several_selected_groups_scopes_through_the_resolver(self) -> None:
         retrieval = AsyncMock()
         retrieval.search_with_filters.return_value = _found()
-        resolver = AsyncMock(return_value=MagicMock(virtual_ids=["vr1"], truncated=False, entities_skipped=0))
+        resolver = AsyncMock(return_value=MagicMock(virtual_ids=["vr1"], truncated=False, entities_skipped=0, left_out=False))
         await _search(_search_selected(retrieval, "grp-a", "grp-b"), resolver, entity_ids=["grp-b"])
 
         assert resolver.await_args.args[1] == [("grp-b", "record_group")]
@@ -209,7 +209,7 @@ class TestEntityToolsOff:
     async def test_one_of_several_selected_groups_scopes_the_timeline(self) -> None:
         corpus = _Corpus(_THREE_MONTHS)
         listing = self._listing("apr")
-        with patch.object(entity_records, "load_entity_access_context", AsyncMock(return_value=MagicMock())), \
+        with patch.object(entity_records, "load_entity_access_context", AsyncMock(return_value=MagicMock(leaves_out=False))), \
                 patch.object(entity_records, "list_accessible_entity_records", listing):
             text = await _run(corpus, self._off(_selected(corpus, "grp-a", "grp-b")), entity_ids=["grp-a"], **_SPAN)
 
@@ -222,7 +222,7 @@ class TestEntityToolsOff:
         retrieval = AsyncMock()
         retrieval.search_with_filters.return_value = _found()
         listing = self._listing("vr1")
-        with patch.object(entity_records, "load_entity_access_context", AsyncMock(return_value=MagicMock())), \
+        with patch.object(entity_records, "load_entity_access_context", AsyncMock(return_value=MagicMock(leaves_out=False))), \
                 patch.object(entity_records, "list_accessible_entity_records", listing):
             await _search(self._off(_search_selected(retrieval, "grp-a", "grp-b")), entity_ids=["grp-b"])
 
@@ -232,7 +232,7 @@ class TestEntityToolsOff:
     async def test_no_other_entity_type_scopes_a_search(self) -> None:
         state = self._off({"graph_provider": AsyncMock()})
         listing = self._listing("vr1")
-        with patch.object(entity_records, "load_entity_access_context", AsyncMock(return_value=MagicMock())), \
+        with patch.object(entity_records, "load_entity_access_context", AsyncMock(return_value=MagicMock(leaves_out=False))), \
                 patch.object(entity_records, "list_accessible_entity_records", listing):
             scope = await entity_records.resolve_entity_virtual_ids(state, [("t1", "topic"), ("p1", "person")])
 

@@ -39,13 +39,18 @@ PAGE_LABELS_NOT_KNOWN = "{count} pages: label list older than 30 days or never r
 # Said, with the same words, whenever a person condition that commenters can answer meets a source whose commenters
 # are not all read yet: it names no record and no person, so it tells nothing about what the asker cannot open.
 COMMENTERS_NOT_ALL_READ = "at least: not every commenter of a source in scope is linked to its records"
+# A source of records the asker may be able to open was not read (``EntityAccessContext.by_record_app_ids``, ``left_out``). It
+# names none: which one it is may be news to them.
+SOURCES_LEFT_OUT = "at least: not every source you can open records of could be read for this"
+# The same beside a line that says the total is no lower bound (``NO_LOWER_BOUND``).
+SOURCES_LEFT_OUT_NO_BOUND = "not exact: not every source you can open records of could be read for this"
 # Said, with the same words, whenever a question about authors meets a chat source whose records may not all name their
 # authors (``chat_authors``): older records not backfilled, or one the asker can open marked ``authorsPartial``. It names no
 # record and no person, so it tells nothing about what the asker cannot open.
 CHAT_AUTHORS_NOT_ALL_READ = "at least: some chat records of a source in scope may not name every author"
 APP_MESSAGES_NOT_INDEXED = "messages posted only by apps are not indexed for this source"
 # Qualifiers that say what the source holds, not how far the count got: a count that stopped early still says them.
-SHOWN_WHEN_STOPPED: frozenset[str] = frozenset({APP_MESSAGES_NOT_INDEXED})
+SHOWN_WHEN_STOPPED: frozenset[str] = frozenset({APP_MESSAGES_NOT_INDEXED, SOURCES_LEFT_OUT, SOURCES_LEFT_OUT_NO_BOUND})
 # The same, when a condition that an unlinked author makes true (nobody wrote it, not written by someone) is asked: the copy of
 # such an author can take a record out, so the total is no lower bound either.
 CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND = "not exact: some chat records of a source in scope may not name every author"
@@ -231,6 +236,8 @@ __all__ = [
     "ROLE_NOT_CHECKED",
     "ROLE_NOT_WRITTEN",
     "SOURCES_AMONG_CONTAINERS",
+    "SOURCES_LEFT_OUT",
+    "SOURCES_LEFT_OUT_NO_BOUND",
     "SOURCE_NOT_A_RECORD",
     "STALE_MEMBERSHIP",
     "STOPPED_BEFORE_ANY_MSG",

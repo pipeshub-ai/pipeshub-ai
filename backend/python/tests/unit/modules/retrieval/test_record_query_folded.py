@@ -501,6 +501,45 @@ async def test_a_named_person_is_at_least_in_the_same_cases_folded_and_not(
     assert ordered(said[0].model_dump(mode="json")) == ordered(said[1].model_dump(mode="json"))
 
 
+class Chats(Many):
+    """Their source has not said yet that every author is known."""
+
+    async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        return dict.fromkeys(app_ids)
+
+    async def get_record_query_rows(self, org_id: str, **asked: Any) -> list[Row]:  # noqa: ANN401
+        return [{**r, "indexingStatus": "COMPLETED"} for r in await super().get_record_query_rows(org_id, **asked)]
+
+
+_BY_U1 = {"person": {"role": "author", "ids": ["u1"]}}
+
+
+@pytest.mark.parametrize("unread", ["said by the store", "an app to be read one by one, which is not read", "the same app, read", "nothing"])
+@pytest.mark.parametrize(("asked", "authors"), [
+    ({}, None), ({"group_by": {"field": "priority"}}, None), ({"where": [_BY_U1]}, policy.CHAT_AUTHORS_NOT_ALL_READ),
+    ({"group_by": {"person_role": "author"}}, policy.CHAT_AUTHORS_NOT_ALL_READ), ({"where": [{"not": _BY_U1}]}, policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND),
+], ids=["all", "by priority", "written by", "by author", "not written by"])
+async def test_a_source_left_out_is_said_in_the_same_words_folded_and_not(asked: dict[str, Any], authors: str | None, unread: str) -> None:
+    """And where the number may be too high already, neither way calls it a least number because of a source that is missing."""
+    asker = context(w.ADMIN)
+    asker = replace(asker, app_types=dict.fromkeys(asker.app_ids, Connectors.SLACK_WORKSPACE.value))
+    if unread == "said by the store":
+        asker = replace(asker, left_out=True)
+    elif unread != "nothing":
+        asker = replace(asker, by_record_app_ids=frozenset({"apart"}))
+        asker = asker.reading_by_record() if unread == "the same app, read" else asker
+    query = RecordQuery.model_validate({**asked, "limit": 0})
+    said = [await run_record_query(Chats(3), asker, query, folded=folded) for folded in (True, False)]
+    assert [r.matched_ids is None for r in said] == [True, False]
+    assert ordered(said[0].model_dump(mode="json")) == ordered(said[1].model_dump(mode="json"))
+    missing = unread not in ("the same app, read", "nothing")
+    line = policy.SOURCES_LEFT_OUT_NO_BOUND if authors in policy.NO_LOWER_BOUND else policy.SOURCES_LEFT_OUT
+    for r in said:
+        assert r.not_exact == [*([authors] if authors else []), *([line] if missing else [])]
+        assert (r.sources_left_out, r.checked_all, r.rest_checked) == (missing, not missing, missing)
+        assert not missing or r.other_groups_at_least is ("group_by" in asked)
+
+
 class Assigned(Many):
     """Each ticket has somebody, who holds it."""
 

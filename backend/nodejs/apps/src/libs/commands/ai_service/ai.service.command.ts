@@ -50,6 +50,9 @@ export const STREAM_HEADERS_TIMEOUT_MS = 75_000;
  */
 export const AI_RESOLVED_TURN_HEADER = 'x-pipeshub-resolved';
 
+/** Set by a list that did not read every source the caller may open records in (Python `entity_tools.py`). */
+export const SOURCES_LEFT_OUT_HEADER = 'x-pipeshub-sources-left-out';
+
 /** What this Node shows of a chat's stream (Python `node_features.py`): said by this command alone, never by a client. */
 const CHAT_FEATURES_HEADER = 'x-pipeshub-chat-features';
 
@@ -120,8 +123,17 @@ export class AIServiceCommand<T> extends BaseCommand<AIServiceResponse<T>> {
       statusCode: response.status,
       data: await this.readBody<T>(response),
       msg: response.statusText,
-      ...this.retryAfterHeaders(response),
+      ...this.passedOnHeaders(response),
     };
+  }
+
+  private passedOnHeaders(response: Response): {
+    headers?: Record<string, string>;
+  } {
+    const passed = this.retryAfterHeaders(response);
+    return response.headers.get(SOURCES_LEFT_OUT_HEADER) === 'true'
+      ? { headers: { ...passed.headers, [SOURCES_LEFT_OUT_HEADER]: 'true' } }
+      : passed;
   }
 
   private parseErrorPayload(rawPayload: string): unknown {

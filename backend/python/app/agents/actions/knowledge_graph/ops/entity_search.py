@@ -24,9 +24,9 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
-    dates_note,
     limited_scope_note,
     load_entity_access_context,
+    reach_notes,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
 from app.agents.actions.knowledge_graph.ops.search import execute_search
@@ -165,7 +165,7 @@ async def execute_search_by_entities(
         logger.exception("search_by_entities: lookup failed")
         return False, LOOKUP_FAILED_MSG
 
-    if note := dates_note(context):
+    if note := reach_notes(context):
         # The counts above are the dated records' only.
         notes.append(note)
     shortener = get_record_id_shortener_if_enabled(state)

@@ -100,7 +100,7 @@ class _Rendering:
         enter(patch("app.modules.retrieval.context.builder.get_flattened_results", side_effect=_flatten))
         enter(patch(f"{mod}.BlobStorage"))
         enter(patch(f"{mod}.get_record_id_shortener_if_enabled", return_value=None))
-        enter(patch(f"{mod}.load_entity_access_context", AsyncMock(return_value=MagicMock())))
+        enter(patch(f"{mod}.load_entity_access_context", AsyncMock(return_value=MagicMock(leaves_out=False))))
         if isinstance(self.titles, Exception):
             self.lookup.side_effect = self.titles
         else:
@@ -343,7 +343,7 @@ async def test_a_failed_title_lookup_is_one_text_free_line(caplog, error, error_
     """The content answer stands without the title matches; the line has the class, never the provider's text."""
     caplog.set_level(logging.DEBUG)
     state = {"entity_vector_store": MagicMock(), "graph_provider": MagicMock()}
-    with patch.object(search_mod, "load_entity_access_context", AsyncMock(return_value=MagicMock())), patch.object(
+    with patch.object(search_mod, "load_entity_access_context", AsyncMock(return_value=MagicMock(leaves_out=False))), patch.object(
         search_mod, "find_title_matches", AsyncMock(side_effect=error()),
     ):
         found = await search_mod._unindexed_title_matches(

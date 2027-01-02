@@ -5,8 +5,9 @@ import { Container } from 'inversify'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import yaml from 'js-yaml'
-import { AIServiceCommand } from '../../../src/libs/commands/ai_service/ai.service.command'
+import { AIServiceCommand, SOURCES_LEFT_OUT_HEADER } from '../../../src/libs/commands/ai_service/ai.service.command'
 import { ValidationMiddleware } from '../../../src/libs/middlewares/validation.middleware'
+import { registerUpstreams } from '../../../src/libs/http/upstream-call'
 import { HttpMethod } from '../../../src/libs/enums/http-methods.enum'
 import { searchPeople } from '../../../src/modules/enterprise_search/controller/exact_search.controller'
 import { enterpriseSearchPeopleSchema } from '../../../src/modules/enterprise_search/validators/es_validators'
@@ -22,7 +23,10 @@ const validate = async (query: Record<string, unknown>) => {
 }
 
 describe('GET /search/people', () => {
-  afterEach(() => sinon.restore())
+  afterEach(() => {
+    sinon.restore()
+    registerUpstreams({})
+  })
 
   it('forwards and validates q, limit, agentKey, connectorIds, members', async () => {
     const sent: Array<{ uri: string; method: string; query: unknown; body: unknown }> = []
@@ -55,6 +59,26 @@ describe('GET /search/people', () => {
     await searchPeople(appConfig)(req, res, () => undefined)
     expect(res.payload).to.deep.equal([])
   })
+
+  // Through the real command, as the AI service answers it.
+  for (const said of ['true', undefined, 'false']) {
+    it(`${said === 'true' ? 'passes on' : 'adds no'} word that a source was left out of the list (${said})`, async () => {
+      registerUpstreams({ query: [appConfig.aiBackend] })
+      sinon.stub(globalThis, 'fetch').resolves(new Response('[]', {
+        status: 200,
+        headers: { 'content-type': 'application/json', ...(said ? { 'X-Pipeshub-Sources-Left-Out': said } : {}) },
+      }))
+      const set: Record<string, string> = {}
+      const res: any = { setHeader: (name: string, value: string) => { set[name] = value } }
+      res.status = () => res
+      res.json = (d: unknown) => { res.payload = d; return res }
+      let failed: unknown
+      await searchPeople(appConfig)({ query: { q: 'pri' }, headers: {} } as any, res, (e: unknown) => { failed = e })
+      expect(failed).to.equal(undefined)
+      expect(res.payload).to.deep.equal([])
+      expect(set).to.deep.equal(said === 'true' ? { [SOURCES_LEFT_OUT_HEADER]: 'true' } : {})
+    })
+  }
 
   for (const [what, query] of [
     ['one character', { q: 'p' }],
@@ -125,6 +149,7 @@ describe('GET /search/people', () => {
     expect(params.connectorIds.schema.maxLength).to.equal(8000)
     expect(params.members.schema.type).to.equal('boolean')
     expect(op.security).to.deep.include({ oauth2: ['semantic:read'] })
+    expect(Object.keys(op.responses['200'].headers).map((name) => name.toLowerCase())).to.deep.equal([SOURCES_LEFT_OUT_HEADER])
     expect(op.responses['200'].content['application/json'].schema.items.$ref).to.equal('#/components/schemas/PersonOption')
     expect(Object.keys(spec.components.schemas.PersonOption.properties).sort()).to.deep.equal(['id', 'isCurrentUser', 'linked', 'name'])
   })

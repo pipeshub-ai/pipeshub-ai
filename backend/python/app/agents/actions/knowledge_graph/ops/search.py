@@ -23,6 +23,7 @@ from app.agents.actions.knowledge_graph.ops import INVALID_CALL
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     ENTITY_ID_FILTER_KEY_CACHE_KEY,
     RECORD_SCOPED_ENTITY_CACHE_KEY,
+    SOURCES_LEFT_OUT_NOTE,
     load_entity_access_context,
     merge_filter_groups,
     remember_trail_groups,
@@ -500,6 +501,7 @@ def _entity_notes(
     scope_truncated: bool,
     entities_skipped: int = 0,
     selection_named: bool = False,
+    scope_left_out: bool = False,
 ) -> str:
     notes: list[str] = [SELECTION_IS_THE_SCOPE_NOTE] if selection_named else []
     if unknown_entity_ids:
@@ -528,6 +530,8 @@ def _entity_notes(
             "Note: the requested record group/subcategory/person/organization has more records than one "
             "search can cover, so only part of its accessible records were searched."
         )
+    if scope_left_out:
+        notes.append(f"Note: {SOURCES_LEFT_OUT_NOTE}")
     if entities_skipped:
         notes.append(
             f"Note: only the first {SEARCH_SCOPE_MAX_ENTITIES} record group/subcategory/person/organization "
@@ -544,6 +548,11 @@ TITLE_LOOKUP_GAP_NOTE = (
     "found by name and says nothing about access: do not tell the user a source or "
     "collection is unavailable, or ask them to restore access, because of it."
 )
+# The content search reads its own access; only this lookup of names goes through the context that can leave a source out.
+TITLE_SOURCES_LEFT_OUT_NOTE = (
+    "Note: records whose content is not indexed yet were not looked up by name in every source you can open "
+    "records in, so one may exist even though it is not listed here."
+)
 # The entity search keeps its own 4 s deadline, plus a wait for the user's grants of at most
 # ACCESS_RESOLVE_CAP_SECONDS outside it; this only stops a lookup that hangs past both.
 _TITLE_LOOKUP_TIMEOUT_SECONDS = SEARCH_DEADLINE_SECONDS + ACCESS_RESOLVE_CAP_SECONDS + 2.0
@@ -551,13 +560,16 @@ _TITLE_LOOKUP_TIMEOUT_SECONDS = SEARCH_DEADLINE_SECONDS + ACCESS_RESOLVE_CAP_SEC
 
 async def _unindexed_title_matches(
     state: "ChatState", query: str, source_ids: list[str] | None, scope: TitleScope, log: logging.Logger,
+    gaps: list[str] | None = None,
 ) -> list[UnindexedMatch] | None:
     """Records matching ``query`` by name whose content is not indexed yet, found
     with the access context and scope the entity tools use, and held to a
     delegated caller's access. None when the lookup failed or timed out: the
-    content answer stands without it."""
+    content answer stands without it. ``gaps`` gets the note to show when the lookup did not read every source."""
     try:
         context = await load_entity_access_context(state, source_ids)
+        if gaps is not None and context.leaves_out:
+            gaps.append(TITLE_SOURCES_LEFT_OUT_NOTE)
         return await asyncio.wait_for(
             find_title_matches(state["entity_vector_store"], state["graph_provider"], context, query, scope),
             timeout=_TITLE_LOOKUP_TIMEOUT_SECONDS,
@@ -569,12 +581,14 @@ async def _unindexed_title_matches(
 
 
 def _search_gap_notes(
-    *, failed_sources: int, search_incomplete: str | None, titles_failed: bool = False,
+    *, failed_sources: int, search_incomplete: str | None, titles_failed: bool = False, title_gaps: list[str] | None = None,
 ) -> str:
     """Notes for a search that returned results but did not cover everything."""
     notes: list[str] = []
     if titles_failed:
         notes.append(TITLE_LOOKUP_GAP_NOTE)
+    else:
+        notes.extend(title_gaps or ())
     if failed_sources:
         notes.append(
             f"Note: {failed_sources} of the sources you named could not be searched; "
@@ -903,6 +917,7 @@ async def _execute_search(
         virtual_record_ids_from_tool: list[str] | None = None
         entity_scope_truncated = False
         entities_skipped = 0
+        entity_scope_left_out = False
         if record_scoped_entities:
             try:
                 entity_scope = await resolve_entity_virtual_ids(
@@ -919,6 +934,7 @@ async def _execute_search(
             virtual_record_ids_from_tool = entity_scope.virtual_ids
             entity_scope_truncated = entity_scope.truncated
             entities_skipped = entity_scope.entities_skipped
+            entity_scope_left_out = entity_scope.left_out
             if not virtual_record_ids_from_tool:
                 # Every requested entity resolved to zero accessible
                 # records — report that plainly rather than silently
@@ -930,7 +946,7 @@ async def _execute_search(
                 )
                 skipped_note = _entity_notes(
                     unknown_entity_ids=[], filter_dropped=False, record_scope_applied=False,
-                    scope_truncated=False, entities_skipped=entities_skipped,
+                    scope_truncated=False, entities_skipped=entities_skipped, scope_left_out=entity_scope_left_out,
                 ).strip()
                 return json.dumps({
                     "status": "success",
@@ -957,6 +973,7 @@ async def _execute_search(
         outside_dates: list[OutsideDatesRecord] = []
         unindexed: list[UnindexedMatch] = []
         title_lookup_failed = False
+        title_gaps: list[str] = []
         choice: HitChoice | None = None
 
         def _outside_dates_text() -> str:
@@ -1000,9 +1017,9 @@ async def _execute_search(
                 record_scope_applied=bool(virtual_record_ids_from_tool),
                 scope_truncated=entity_scope_truncated,
                 entities_skipped=entities_skipped,
+                scope_left_out=entity_scope_left_out,
             )
-            if title_lookup_failed:
-                notes += f"{TITLE_LOOKUP_GAP_NOTE}\n\n"
+            notes += "".join(f"{gap}\n\n" for gap in ([TITLE_LOOKUP_GAP_NOTE] if title_lookup_failed else title_gaps))
             if notes:
                 message = f"{message}\n\n{notes.strip()}"
             coverage_note = render_pattern_match_coverage_note(grep_coverage, say_how_many=say_how_many)
@@ -1031,7 +1048,8 @@ async def _execute_search(
                 ).max_chars
                 head = (
                     preamble
-                    + _search_gap_notes(failed_sources=failed_sources, search_incomplete=search_incomplete)
+                    + _search_gap_notes(
+                        failed_sources=failed_sources, search_incomplete=search_incomplete, title_gaps=title_gaps)
                     + "No content blocks matched, but "
                     + (f"{len(unindexed)} records match" if len(unindexed) != 1 else "1 record matches")
                     + " by name.\n\n"
@@ -1101,7 +1119,7 @@ async def _execute_search(
                 state, query,
                 [*narrowed_scope.app_ids, *narrowed_scope.kb_ids] if narrowed_scope is not None else None,
                 TitleScope(reader_user_id=user_id, caller_user_id=caller_user_id_of(state.get("user_info"))),
-                logger_instance,
+                logger_instance, title_gaps,
             ))
 
         is_service_account = bool(state.get("is_service_account", False))
@@ -1540,7 +1558,7 @@ async def _execute_search(
         pending = await pending_records(state, targeted_records(agent_filters))
         entity_notes = _search_gap_notes(
             failed_sources=failed_sources, search_incomplete=search_incomplete,
-            titles_failed=title_lookup_failed,
+            titles_failed=title_lookup_failed, title_gaps=title_gaps,
         ) + _entity_notes(
             unknown_entity_ids=unknown_entity_ids,
             selection_named=selection_named,
@@ -1549,6 +1567,7 @@ async def _execute_search(
             record_scope_applied=bool(virtual_record_ids_from_tool),
             scope_truncated=entity_scope_truncated,
             entities_skipped=entities_skipped,
+            scope_left_out=entity_scope_left_out,
         )
         # Closes the result; a line at the top points there.
         outside_dates_text = _outside_dates_text()

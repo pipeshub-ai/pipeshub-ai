@@ -94,6 +94,7 @@ function usePeopleOptions(role: PersonRole, connectorIds: string[] | undefined) 
   const [seen, setSeen] = useState<Record<string, { row: KnowledgeHubPerson; scope: string }>>({});
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | undefined>(undefined);
+  const [leftOut, setLeftOut] = useState(false);
   const latest = useRef<AbortController | null>(null);
   const scopeKey = (connectorIds ?? []).join(',');
 
@@ -104,6 +105,7 @@ function usePeopleOptions(role: PersonRole, connectorIds: string[] | undefined) 
       if (q.length > 0 && q.length < MIN_AUTHOR_QUERY) {
         latest.current = null;
         setPeople([]);
+        setLeftOut(false);
         setLoading(false);
         setMessage(t('filter.authorsMinChars'));
         return;
@@ -116,12 +118,15 @@ function usePeopleOptions(role: PersonRole, connectorIds: string[] | undefined) 
         .then((rows) => {
           if (latest.current !== controller) return;
           setPeople(rows);
+          setLeftOut(rows.leftOut === true);
           setSeen((known) => ({ ...known, ...Object.fromEntries(rows.map((row) => [row.id, { row, scope: scopeKey }])) }));
-          setMessage(rows.length === 0 ? t(q.length === MIN_AUTHOR_QUERY ? 'chat.composerFilters.peopleTypeMore' : noneKey) : undefined);
+          const none = t(q.length === MIN_AUTHOR_QUERY ? 'chat.composerFilters.peopleTypeMore' : noneKey);
+          setMessage(rows.length > 0 ? undefined : rows.leftOut ? `${none} ${t('filter.sourcesLeftOut')}` : none);
         })
         .catch(() => {
           if (latest.current !== controller || controller.signal.aborted) return;
           setPeople([]);
+          setLeftOut(false);
           setMessage(t('filter.authorsError'));
         })
         .finally(() => {
@@ -139,7 +144,13 @@ function usePeopleOptions(role: PersonRole, connectorIds: string[] | undefined) 
     [seen, scopeKey],
   );
 
-  return { people, named, loading, message, search };
+  // Under the names: that there may be more of them, and that someone may be missing.
+  const note = [
+    people.length >= PEOPLE_LOOKUP_LIMIT ? t('filter.authorsMore', { count: PEOPLE_LOOKUP_LIMIT }) : '',
+    leftOut ? t('filter.sourcesLeftOut') : '',
+  ].filter(Boolean).join(' ') || undefined;
+
+  return { people, named, loading, message, note, search };
 }
 
 export function FilterBar({ pageViewMode }: KBFilterBarProps) {
@@ -589,7 +600,7 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
           }}
           isLoadingOptions={authorLookup.loading}
           emptyMessage={authorLookup.message}
-          listNote={authorPeople.length >= PEOPLE_LOOKUP_LIMIT ? t('filter.authorsMore', { count: PEOPLE_LOOKUP_LIMIT }) : undefined}
+          listNote={authorLookup.note}
           pluralLabel={t('filter.authors')}
         />
       )}
@@ -609,7 +620,7 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
           }}
           isLoadingOptions={modifierLookup.loading}
           emptyMessage={modifierLookup.message}
-          listNote={modifierPeople.length >= PEOPLE_LOOKUP_LIMIT ? t('filter.authorsMore', { count: PEOPLE_LOOKUP_LIMIT }) : undefined}
+          listNote={modifierLookup.note}
           pluralLabel={t('filter.modifiers')}
         />
       )}

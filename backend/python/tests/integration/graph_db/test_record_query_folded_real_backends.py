@@ -396,6 +396,12 @@ async def test_a_question_about_authors_says_the_same_folded_before_and_after_th
         assert each[1].matched_ids is not None
         folded, whole = (ordered(r.model_dump(exclude={"not_classified"})) for r in each)
         assert folded == whole
+        # With a source left out both say so, and call the number a least one only where it is that without it too.
+        line = policy.SOURCES_LEFT_OUT if policy.NO_LOWER_BOUND.isdisjoint(each[0].not_exact) else policy.SOURCES_LEFT_OUT_NO_BOUND
+        for way in (True, False):
+            left = await run_record_query(g.graph, replace(context, left_out=True), query, people_and_companies=True, folded=way, window=2)
+            assert (left.matched_ids is None, left.total, left.sources_left_out, left.not_exact) == (way, each[0].total, True, [*each[0].not_exact, line])
+            assert left.other_groups_at_least is (query.group_by is not None)
         return each[0].total, each[0].not_exact, each[0].other_groups_at_least
 
     async def marked(**marks: bool) -> None:

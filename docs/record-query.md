@@ -786,7 +786,34 @@ there are.
   awaiting a re-sync, a source whose role carriers are not known yet while a
   record the asker can open waits for them: "nobody assigned" as the first
   question to a new source; not for the commenter role, which role carriers
-  never decide and which has its own line, see "Commenters").
+  never decide and which has its own line, see "Commenters"). Also when a
+  source was left out (`policy.SOURCES_LEFT_OUT`, `sources_left_out`, and
+  `checked_all` is then false): the access context can name apps whose
+  records are to be read one by one (`by_record_app_ids`), and say that
+  something was left out (`left_out`). A caller reads such apps by asking for
+  them (`EntityAccessContext.reading_by_record`, as a dashboard does): the
+  access check decides each record, as it does everywhere, and a container
+  the query names must be one the check opens, or those apps are left out. To
+  a caller that does not ask, the line says that they are missing, unless
+  the query keeps to other apps. Both are optional parts of
+  `get_entity_access_context`, whose description says what a store that
+  returns them answers for; no store returns them yet.
+  Beside a line that says the total is no lower bound
+  (`policy.NO_LOWER_BOUND`) it starts "not exact" in place of "at least"
+  (`policy.SOURCES_LEFT_OUT_NO_BOUND`), and a dashboard tile then shows no
+  number. A count that stopped early says either as well. The knowledge
+  tools that list instead of count (by person, entity, value and name,
+  `text` alone, a search inside an entity) and the people picker read only
+  the apps that are listed too. Each of their answers then says that it may
+  be missing some, whether it found any or not, and none calls itself all
+  there is (`EntityAccessContext.leaves_out`, `reach_notes` in
+  `knowledge_graph/ops/entity_filters.py`). The line depends on the context
+  alone, never on what was asked, so it tells nothing about a name or an id.
+  A holder check of an attribute key ends where the sources that were read
+  end (`RecordQueryResult.read_to_end`); a key no record of them holds answers
+  as one that does not exist, and both answers say that a source was not read.
+  The records an attribute does not apply to are counted among the records
+  that were read, beside the same "at least".
 - `kinds`: the record types behind the total, `lacking`,
   `included_without_value` and the matches without the value grouped by
   (grouped by commenter, those whose commenters were not read apart). The

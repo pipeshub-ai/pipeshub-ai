@@ -166,7 +166,7 @@ def _retrieval() -> AsyncMock:
 
 
 def _resolver() -> AsyncMock:
-    return AsyncMock(return_value=MagicMock(virtual_ids=["vr1"], truncated=False, entities_skipped=0))
+    return AsyncMock(return_value=MagicMock(virtual_ids=["vr1"], truncated=False, entities_skipped=0, left_out=False))
 
 
 class TestSearch:
@@ -233,7 +233,7 @@ class TestTimeline:
         corpus = _Corpus(_THREE_MONTHS)
         state = _state(corpus)
         await _timeline(corpus, state, ["rg-trail"], **_SPAN)
-        resolver = AsyncMock(return_value=MagicMock(virtual_ids=["may"], truncated=False, entities_skipped=0))
+        resolver = AsyncMock(return_value=MagicMock(virtual_ids=["may"], truncated=False, entities_skipped=0, left_out=False))
         with patch.object(timeline, "resolve_entity_virtual_ids", resolver):
             await _timeline(corpus, state, [], entity_ids=["rg-trail"], **_SPAN)
 

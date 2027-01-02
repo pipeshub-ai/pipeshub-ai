@@ -59,6 +59,7 @@ from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
 )
 from app.agents.actions.knowledge_graph.ops import INVALID_CALL
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    SOURCES_LEFT_OUT_NOTE,
     merge_filter_groups,
     remember_trail_groups,
 )
@@ -108,12 +109,15 @@ from app.models.source_dates import (
     is_kb_upload,
     upload_times_undated,
 )
-from app.modules.retrieval.context.hit_choice import choice_note
 from app.modules.agents.qna.chat_state import (
     remember_record_ids,
     remember_shown_results,
 )
-from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_FLAG, STORAGE_INCOMPLETE_MESSAGE
+from app.modules.retrieval.context.hit_choice import choice_note
+from app.modules.retrieval.degraded_notice import (
+    STORAGE_INCOMPLETE_FLAG,
+    STORAGE_INCOMPLETE_MESSAGE,
+)
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.narrowing_chunks import lost_to_storage, storage_outage
 from app.modules.retrieval.provenance import note_retrieved_by
@@ -403,17 +407,17 @@ async def _resolve_scope(
             return _json("error", "Could not scope the timeline to the requested entities — try again.")
         if not entity_scope.virtual_ids:
             incomplete = entity_scope.truncated or entity_scope.entities_skipped
-            return _json(
-                "success",
-                ENTITY_SCOPE_INCOMPLETE_MESSAGE if incomplete
-                else "No accessible records found for the requested entities.",
-            )
+            message = (ENTITY_SCOPE_INCOMPLETE_MESSAGE if incomplete
+                       else "No accessible records found for the requested entities.")
+            return _json("success", f"{message} {SOURCES_LEFT_OUT_NOTE}" if entity_scope.left_out else message)
         virtual_record_ids = entity_scope.virtual_ids
         if entity_scope.truncated or entity_scope.entities_skipped:
             notes.append(
                 "Note: the requested record group has more records than one search can "
                 "cover, so only part of it was searched."
             )
+        if entity_scope.left_out:
+            notes.append(f"Note: {SOURCES_LEFT_OUT_NOTE}")
     return _Scope(
         filter_groups=scope.to_filter_groups(),
         entity_filter_groups=resolve_entity_filter_groups(state, entity_ids),

@@ -112,7 +112,7 @@ async def with_people(viewer: Viewer, seen: Names, deadline: float, *, or_say_so
 
 async def _containers(viewer: Viewer, context: EntityAccessContext, ids: list[str]) -> dict[str, str]:
     # A collection, or any other source as a whole, is an app: which of them they can open is known already.
-    apps = {i: context.app_names.get(i, "") for i in ids if i in context.app_ids}
+    apps = {i: context.app_names.get(i, "") for i in ids if i in context.app_ids and not context.never_named(i)}
     ids = [i for i in ids if i not in apps]
     if not ids:
         return apps

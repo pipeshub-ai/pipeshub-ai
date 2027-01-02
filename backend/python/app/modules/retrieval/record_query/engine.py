@@ -270,6 +270,47 @@ def _without_apps(query: RecordQuery, context: EntityAccessContext) -> tuple[Rec
     return (query if apps is None else query.model_copy(update={"where": kept})), apps
 
 
+async def _with_named_containers(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery,
+) -> EntityAccessContext:
+    """``context`` for ``query`` when it reads apps record by record: with the containers the query names among those the
+    asker reaches, or without these apps when one it names is not theirs to open: a count of the records "in X" would
+    otherwise tell that X is there and holds them. No answer shows the container of a record."""
+    if not context.reads_by_record:
+        return context
+    named = {i for c in walk_conditions(query.where) for i in _containers_named(c)}
+    places = {i for i in named if i not in context.app_ids or context.never_named(i)}
+    if any(context.never_named(i) for i in places):
+        return context.without_by_record()
+    readable = await admitted_node_ids(graph_provider, context, places)
+    if not places <= readable:
+        return context.without_by_record()
+    return replace(context, record_group_ids=context.record_group_ids | readable)
+
+
+def _containers_named(cond: Condition) -> Iterable[str]:
+    if isinstance(cond, FieldCondition) and cond.field == "container":
+        return cond.in_ or ()
+    return (cond.entity.id,) if isinstance(cond, EntityCondition) and cond.entity.type == RECORD_GROUP_ENTITY_TYPE else ()
+
+
+def _leaves_out(context: EntityAccessContext, *narrowed_to: Iterable[str] | None) -> bool:
+    """Whether a source of records the asker may be able to open is not read, of those each of ``narrowed_to`` has (None:
+    it narrows nothing)."""
+    unread = set() if context.reads_by_record else set(context.by_record_app_ids)
+    for apps in narrowed_to:
+        if apps is not None:
+            unread &= set(apps)
+    return context.left_out or bool(unread)
+
+
+def _saying_left_out(result: RecordQueryResult) -> RecordQueryResult:
+    result.sources_left_out, result.rest_checked, result.checked_all = True, result.checked_all, False
+    bound = policy.NO_LOWER_BOUND.isdisjoint(result.not_exact)
+    result.not_exact.append(policy.SOURCES_LEFT_OUT if bound else policy.SOURCES_LEFT_OUT_NO_BOUND)
+    return result
+
+
 def _not_applicable_uncounted(query: RecordQuery, pushed: Pushdown, binding: attr.AttributeBinding | None) -> list[str]:
     """The bound keys a condition names whose records left out as not applicable cannot all be counted: after any
     attribute prune (``pushdown.pruned_keys``) the store skipped records without the pruned key, and a record outside
@@ -433,6 +474,7 @@ async def _run_record_query(
     qid = correlation_id or uuid.uuid4().hex[:12]
     of_rows = _tells_of_rows_alone(query)
     query.anchor_time(anchor or TimeAnchor.current())
+    context = await _with_named_containers(graph_provider, context, query)
     query, apps_read = _without_apps(query, context)
     connector_ids = _connector_ids(context, query)
     if apps is not None:
@@ -441,22 +483,26 @@ async def _run_record_query(
         connector_ids = [c for c in connector_ids if c in apps_read]
     if (holding := _attribute_connectors(query, attributes)) is not None:
         connector_ids = [c for c in connector_ids if c in holding]
+    left_out = _leaves_out(context, apps_read, holding)
     if attributes is not None and attributes.definitions:
         path, reason = attr.route(attributes)
         log_event(logger, "record_query.attributes.route", level=logging.DEBUG, query_id=qid, route=path.value,
                   reason=reason.value, keys=len(attributes.definitions))
     if not connector_ids:
         logger.debug("record query %s: no connector in scope", qid)
-        return RecordQueryResult(total=0, resolved_query=query, checked_all=True,
-                                 told_ids=frozenset() if of_rows else None)
+        nothing = RecordQueryResult(total=0, resolved_query=query, checked_all=True,
+                                    told_ids=frozenset() if of_rows else None)
+        return _saying_left_out(nothing) if left_out else nothing
     query, outsiders = await resolve_people_and_outsiders(graph_provider, context, query, query_id=qid)
     query = await resolve_links(graph_provider, context, query)
     query = await resolve_mentions(
         graph_provider, context, query, connector_ids, scan_cap=scan_cap, query_id=qid, user_id=user_id,
     )
     if _names_no_readable_link(query):
-        # As a link to a record that does not exist: one the user cannot read matches nothing.
-        return RecordQueryResult(total=0, resolved_query=query, connector_ids=connector_ids, checked_all=True)
+        # As a link to a record that does not exist: one the user cannot read matches nothing. A source read one by one and not
+        # read here changes nothing of it, since the check decided each link there too; what no list reaches may.
+        nothing = RecordQueryResult(total=0, resolved_query=query, connector_ids=context.listed_by_name(connector_ids), checked_all=True)
+        return _saying_left_out(nothing) if context.left_out else nothing
     started = clock.monotonic()
     deadline = started + deadline_seconds
     query = _parents_as_walks(query)
@@ -645,7 +691,10 @@ async def _run_record_query(
     result.checked_all = not (over or stopped_early or found.capped or undecided
                               or (walk is not None and walk.approximate))
     result.stopped_before_any = not result.checked_all and not seen_any
-    result.connector_ids, result.resolved_query = connector_ids, query
+    if left_out:
+        _saying_left_out(result)
+        result.other_groups_at_least = query.group_by is not None
+    result.connector_ids, result.resolved_query = context.listed_by_name(connector_ids), query
     _count_where(query, admitted_rows, result.matched_ids)
     result.notes = [*_notes(query, walk, approximate=result.approximate), *refs.notes]
     if read_since := page_labels_read_note(query, admitted_rows, pushed):
@@ -658,11 +707,12 @@ async def _run_record_query(
         result.archived_not_counted = len(archived_matched)
         result.notes.append(policy.archived_not_counted(
             [str(r.get("recordType") or "") for r in archived_matched],
-            None if result.approximate else len(archived_matched),
+            None if result.approximate or left_out else len(archived_matched),
         ))
     if parents is not None:
         await parents.name_groups(result, query, deadline=deadline)
-    if pointers and not result.total and not result.approximate:
+    # A pointer says that there are none of one thing and some of another, which is not known of what was not read.
+    if pointers and not result.total and not result.approximate and not left_out:
         said = len(result.notes)
         result.notes += [policy.PERSON_NOT_MEMBER_ZERO.format(person_id=i) for i in outsiders[:policy.MAX_ZERO_GUARD_ROOTS]]
         result.notes += await _zero_guards(graph_provider, context, query, walk, connector_ids,

@@ -20,8 +20,8 @@ from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     ENTITY_INDEX_CACHE_KEY,
-    dates_note,
     load_entity_access_context,
+    reach_notes,
     remember_entities,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import (
@@ -176,7 +176,7 @@ async def execute_find_co_mentioned_entities(
         if not readable.records:
             # The same reply for an unknown id, one the user cannot reach, one with no
             # readable records and one whose scan ran out first: none may be told apart.
-            return True, " ".join(filter(None, (NO_RECORDS_MSG, dates_note(context))))
+            return True, " ".join(filter(None, (NO_RECORDS_MSG, reach_notes(context))))
         rows = await asyncio.wait_for(
             graph.get_named_entity_mentions_from_records(org_id, [r["_key"] for r in readable.records]),
             max(deadline - time.monotonic(), 1.0),
@@ -199,7 +199,7 @@ async def execute_find_co_mentioned_entities(
         state, context, ids, readable, rows or [], wanted_kinds, kind_notes, limit, shortener,
         [names[i] for i in ids if i in names],
     )
-    return True, "\n".join(filter(None, (text, dates_note(context))))
+    return True, "\n".join(filter(None, (text, reach_notes(context))))
 
 
 async def _organization_names(
@@ -287,10 +287,11 @@ async def _render(
     subject = f'"{subject_name}"' if subject_name else "that entity"
     # The cap is shared across ids, so with several the sample is not the newest overall.
     newest = " (the newest)" if len(ids) == 1 else ""
-    scope = (
-        f"all {len(readable.records)} readable records"
-        if readable.complete else f"a sample of {len(readable.records)} readable records{newest}"
-    )
+    if not readable.complete:
+        scope = f"a sample of {len(readable.records)} readable records{newest}"
+    else:
+        # "all" only when every source was read.
+        scope = f"{'' if context.leaves_out else 'all '}{len(readable.records)} readable records"
     verb = "mention or are linked to" if linked_subject else "mention"
     notes = " ".join(kind_notes)
     if not ranked:

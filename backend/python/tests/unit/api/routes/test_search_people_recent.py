@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import Response
 
 import app.edition_config  # noqa: F401  (the route modules load cleanly only after this)
 from app.api.routes import entity_tools as et
@@ -505,7 +506,7 @@ class _Route:
         request.state.user = {"orgId": ORG, "userId": USER, "email": "ada@acme.test"}
         request.app.container.logger.return_value = MagicMock()
         args = {"q": "", "agentKey": None, "role": "author", "limit": 20, "connectorIds": None, "members": True, **params}
-        return await et.search_people(request, graph_provider=self.graph, **args)
+        return await et.search_people(request, Response(), graph_provider=self.graph, **args)
 
 
 def _world() -> World:

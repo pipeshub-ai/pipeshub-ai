@@ -4,6 +4,7 @@ import cors from 'cors';
 import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { SOURCES_LEFT_OUT_HEADER } from '../../../src/libs/commands/ai_service/ai.service.command';
 import { corsOptions } from '../../../src/libs/middlewares/cors.options';
 
 describe('CPD11-04 CORS for control-plane revisions', () => {
@@ -37,6 +38,10 @@ describe('CPD11-04 CORS for control-plane revisions', () => {
     expect(allowed).to.include.members(['if-match', 'if-none-match', 'idempotency-key']);
     const put = await fetch(`${base}/x`, { method: 'PUT', headers: { origin } });
     expect((put.headers.get('access-control-expose-headers') ?? '').toLowerCase()).to.contain('etag');
+  });
+
+  it('lets a page on another origin read that a list of people left a source out', () => {
+    expect(corsOptions({}).exposedHeaders).to.include(SOURCES_LEFT_OUT_HEADER);
   });
 
   it('keeps the origin list from ALLOWED_ORIGINS', () => {

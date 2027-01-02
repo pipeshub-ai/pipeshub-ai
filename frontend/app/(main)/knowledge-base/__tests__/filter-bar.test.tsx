@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
-import '@/lib/__tests__/test-i18n';
+import { en } from '@/lib/__tests__/test-i18n';
 import { KnowledgeHubApi } from '../api';
 import { FilterBar } from '../components/filter-bar';
 import { useKnowledgeBaseStore } from '../store';
@@ -277,6 +277,28 @@ describe('FilterBar', () => {
     renderInTheme(<FilterBar pageViewMode="collections" />);
     expect(screen.queryByText('Author')).toBeNull();
     expect(useToastStore.getState().toasts.filter((x) => x.variant === 'info')).toEqual([]);
+  });
+
+  it('Author says that someone may be missing when a source was left out, with names and without', async () => {
+    const NOTE = en.filter.sourcesLeftOut;
+    expect(NOTE).toBeTruthy();
+    const answers = vi.spyOn(KnowledgeHubApi, 'searchAuthors');
+    answers.mockResolvedValue(Object.assign([...ME_AND_PRIYA], { leftOut: true as const }));
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    await openAuthor();
+    expect(screen.getByText('Priya Shah')).toBeTruthy();
+    expect(screen.getByText(NOTE)).toBeTruthy();
+    cleanup();
+    answers.mockResolvedValue(Object.assign([], { leftOut: true as const }));
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    await openAuthor();
+    expect(screen.getByText((text) => text.length > NOTE.length && text.endsWith(NOTE))).toBeTruthy();
+    cleanup();
+    answers.mockResolvedValue(ME_AND_PRIYA);
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    await openAuthor();
+    expect(screen.getByText('Priya Shah')).toBeTruthy();
+    expect(screen.queryByText(NOTE)).toBeNull();
   });
 
   it('says the lookup failed instead of showing no one', async () => {

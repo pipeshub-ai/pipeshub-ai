@@ -195,6 +195,16 @@ describe('ChatApi.searchPeople', () => {
     expect(await ChatApi.searchPeople({ q: 'bo' })).toEqual([{ id: 'u1', name: 'Bo', isCurrentUser: false, linked: false }]);
   });
 
+  it('marks the list when the server says that a source was left out, and only then', async () => {
+    const data = [{ id: 'p1', name: 'A' }];
+    for (const [headers, marked] of [[{ 'x-pipeshub-sources-left-out': 'true' }, true], [{}, undefined], [undefined, undefined]] as const) {
+      vi.mocked(apiClient.get).mockResolvedValueOnce({ data, headers });
+      const out = await ChatApi.searchPeople({ q: 'ar' });
+      expect(out.leftOut).toBe(marked);
+      expect([...out]).toEqual([{ id: 'p1', name: 'A', isCurrentUser: false, linked: true }]);
+    }
+  });
+
   it('lets an error reach the picker, which shows it', async () => {
     vi.mocked(apiClient.get).mockRejectedValueOnce(new Error('boom'));
     await expect(ChatApi.searchPeople({ q: 'ar' })).rejects.toThrow('boom');

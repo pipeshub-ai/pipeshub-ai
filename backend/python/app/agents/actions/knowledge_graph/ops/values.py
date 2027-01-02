@@ -19,10 +19,11 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    SOURCES_LEFT_OUT_NOTE,
     dated_cursor,
-    dates_note,
     limited_scope_note,
     load_entity_access_context,
+    reach_notes,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import (
     LOOKUP_FAILED_MSG,
@@ -243,7 +244,7 @@ async def execute_find_records_by_value(
                 # A name that links to nothing inside the dates may link outside them; a slow or failed lookup, or a
                 # name that could not be read, says nothing of the dates.
                 unresolved = failure.startswith(_UNLINKED_PREFIX)
-                return False, " ".join(filter(None, (failure, dates_note(context) if unresolved else "")))
+                return False, " ".join(filter(None, (failure, reach_notes(context) if unresolved else "")))
             ids.extend(linked)
             # Later pages list the same entities without linking the name again.
             given["entity_ids"] = list(dict.fromkeys([*asked_ids, *linked]))
@@ -261,12 +262,15 @@ async def execute_find_records_by_value(
         if not match.error and not match.constrained:
             return False, NOTHING_TO_MATCH_MSG
         sources = context.app_ids & set(wanted_sources) if wanted_sources else context.app_ids
+        # As a value nobody mentions answers below.
+        no_source = NO_SOURCE_MSG if wanted_sources else NO_MATCH_MSG
+        if context.leaves_out:
+            no_source = f"{no_source} {SOURCES_LEFT_OUT_NOTE}"
         if match.error == TOO_BROAD_MESSAGE:
             # Too broad across the org says nothing yet about what this user may
             # read. List more matches; each page checks only its own window.
             if not sources:
-                # As a value nobody mentions answers below.
-                return True, NO_SOURCE_MSG if wanted_sources else NO_MATCH_MSG
+                return True, no_source
             match = await resolver.match(org_id, raw, limit=_SCAN_LIMIT, time_range=window)
             if match.error == TOO_BROAD_MESSAGE:
                 # Too many matches to list: count within the user's readable records,
@@ -283,7 +287,7 @@ async def execute_find_records_by_value(
         # Every page matches the filter again: the cursor is a place in the
         # ordering, not a stored result set, so nothing is held between calls.
         if not sources:
-            return True, NO_SOURCE_MSG if wanted_sources else NO_MATCH_MSG
+            return True, no_source
         dates = entity_query_from(raw) if "mentionedDate" in raw else None
         hits = await _ranked(graph, org_id, match.hits, sources, wanted_types, dates)
         if isinstance(resume, _ReadableAfter):
@@ -334,15 +338,15 @@ async def execute_find_records_by_value(
             # rest is still to be walked.
             return True, " ".join(filter(None, (
                 f"{NONE_LISTABLE_YET_MSG} {_continue_call(given, bounded_limit, dated_cursor(next_cursor, context))}",
-                unconverted, dates_note(context),
+                unconverted, reach_notes(context),
             )))
         # One reply whatever else stopped the walk: any other would say the value is
         # mentioned in records this user cannot read.
         if cursor:
-            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, unconverted, dates_note(context))))
+            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, unconverted, reach_notes(context))))
         return True, " ".join(filter(None, (
             NO_MATCH_MSG, unconverted, _percent_hint(percent_min, percent_max), limited_scope_note(context),
-            dates_note(context),
+            reach_notes(context),
         )))
 
     choice = get_chat_extension().hit_choice(state)
@@ -382,9 +386,9 @@ async def execute_find_records_by_value(
         lines.append(f"{more}: {_continue_call(given, bounded_limit, dated_cursor(next_cursor, context))}")
     elif cursor:
         lines.append("That was the last page.")
-    elif choice is None:
+    elif choice is None and not context.leaves_out:
         lines.append(f"That is all {len(records)}.")
-    if note := dates_note(context):
+    if note := reach_notes(context):
         lines.append(note)
     if record_ids:
         lines.append(

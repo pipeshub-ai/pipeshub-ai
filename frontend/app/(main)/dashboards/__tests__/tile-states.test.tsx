@@ -161,6 +161,21 @@ describe('a tile says what state it is in', () => {
     expect(screen.getByText('Could not be judged: 40')).toBeTruthy();
   });
 
+  it('at least, since a source could not be read: that is said, and not to narrow the filter', () => {
+    show({ status: 'partial', reason: 'at_least', value: 8, total: 8, leftOut: true });
+    expect(figure()).toBe('At least 8');
+    expect(screen.getByText('Not every source you can open records in could be read.')).toBeTruthy();
+    expect(screen.queryByText(/Narrow/)).toBeNull();
+  });
+
+  it('nothing to show, since a source could not be read: that is said, with what was found so far', () => {
+    show({ status: 'partial', reason: 'unfinished', value: null, total: undefined, lowerBound: 8, leftOut: true });
+    expect(screen.getByText('Not every source you can open records in could be read.')).toBeTruthy();
+    expect(screen.getByText('Found so far: 8')).toBeTruthy();
+    expect(screen.queryByText(/Narrow/)).toBeNull();
+    expect(figure()).toBeNull();
+  });
+
   it('a source being read again: the number with its warning', () => {
     show({ status: 'partial', reason: 'source_unsettled', value: 6, total: 6 });
     expect(figure()).toBe('6');

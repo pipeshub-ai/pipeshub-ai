@@ -28,6 +28,7 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     ENTITY_INDEX_CACHE_KEY,
     RECORD_SCOPED_ENTITY_CACHE_KEY,
+    SOURCES_LEFT_OUT_NOTE,
     limited_scope_note,
     load_entity_access_context,
 )
@@ -39,6 +40,7 @@ from app.agents.actions.knowledge_graph.ops.record_attributes import (
     LOOKUP_UNAVAILABLE,
     CatalogUnreadable,
     CoverageUnavailable,
+    NotFoundInScope,
     bind_held,
     check_visible,
     describe_lines,
@@ -206,6 +208,8 @@ NO_MATCHES_MSG = "No records you can open match these conditions."
 # An empty listing by the caller reads like a lookup that missed them: these say it did not.
 CALLER_HOLDS_OTHER_MSG = "You hold a role on {n} records you can open; none of them meets these conditions."
 CALLER_HOLDS_AT_LEAST_MSG = "You hold a role on at least {n} records you can open; none of them meets these conditions."
+# Beside a source that was not read, which may hold a record that meets them.
+CALLER_HOLDS_READ_MSG = "You hold a role on at least {n} records you can open; none of those that were read meets these conditions."
 CALLER_HOLDS_NONE_MSG = "You hold no role on any record you can open, so no listing by you can find records."
 PEOPLE_NOT_ALLOWED_MSG = (
     "People and organisation conditions are not available in this workspace; filter by the other fields."
@@ -296,6 +300,7 @@ _PHRASE_WHY = {
     "no_lexical_index": "there is no keyword index to look it up in",
     "timeout": "the lookups timed out",
     "partial_matches": "the count of matches stopped, so only part of them were tested",
+    "sources_left_out": "not every source you can open records in was read",
     "no_filter": "with no filter, a lookup cannot be checked to the end; each text is counted once",
     "turn_filters": "a lookup over every record cannot keep to this conversation's people or dates; add a condition "
                     "(a source, project or date) to count it",
@@ -524,8 +529,10 @@ async def _find_records(
         reply.unnamed = True
         refused, people = await resolve_person_names(state, context, query)
         if refused:
-            return True, refused
-        apps = [s for s in sources or () if s in context.app_ids]
+            return True, _not_run(context, refused)
+        # One read record by record is not read here: kept, so that the answer says it is missing.
+        apart = {a for a in context.by_record_app_ids if not context.never_named(a)}
+        apps = [s for s in sources or () if s in context.app_ids | apart]
         if sources and not apps:
             query.where.append(FieldCondition.model_validate({"field": "container", "in": list(sources)}))
         # The question, its holder checks included, answers within one deadline.
@@ -546,7 +553,7 @@ async def _find_records(
                 binding = await bind_held(state, context, catalog, query, apps=apps or None, anchor=anchor,
                                           correlation_id=qid, deadline=deadline)
             except attr.AttributeQueryError as exc:
-                return False, str(exc)
+                return False, _not_usable(context, exc)
             # A people attribute names people as a person condition does: the same policy applies to it, in a
             # condition, a grouping and a summary alike.
             if binding is not None and not policy.people_and_companies and any(
@@ -565,7 +572,7 @@ async def _find_records(
                 return await _once_held(state, context, catalog, query, (False, str(exc)),
                                         apps=apps or None, anchor=anchor, qid=qid, deadline=deadline)
             if refused:
-                return await _once_held(state, context, catalog, query, (True, refused),
+                return await _once_held(state, context, catalog, query, (True, _not_run(context, refused)),
                                         apps=apps or None, anchor=anchor, qid=qid, deadline=deadline)
             people = {**people, **named_people}
         passages: dict[str, list[str]] = {}
@@ -604,7 +611,7 @@ async def _find_records(
         return False, str(exc)
     except attr.AttributeQueryError as exc:
         # Raised before any figure is shown: a key no record the asker reads holds answers as one that does not exist.
-        return False, str(exc)
+        return False, _not_usable(context, exc)
     except CoverageUnavailable as exc:
         # Read as "nothing indexed", every key of the connector would answer unknown and a total would look complete.
         log_event(logger, "record_query.coverage_unreadable", level=logging.WARNING, query_id=qid,
@@ -773,7 +780,9 @@ async def _unread_answer(
     try:
         await require_held(state, context, catalog, query.attribute_keys, apps=apps, anchor=anchor,
                            correlation_id=qid, deadline=deadline, narrowing=narrowing_of(query))
-    except (attr.AttributeQueryError, QueryNotRunnable) as exc:
+    except attr.AttributeQueryError as exc:
+        return _not_usable(context, exc)
+    except QueryNotRunnable as exc:
         return str(exc)
     except EntityAccessError:
         logger.warning("find_records failed", exc_info=True)
@@ -963,7 +972,8 @@ async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
         state, state["graph_provider"], context.org_id, {r["record_id"]: row_facts(r) for r in rows if r.get("record_id")},
     )
     return True, render_text_only(query, result, shortener=get_record_id_shortener_if_enabled(state), cite_refs=cite_refs,
-                                  scope_note=limited_scope_note(context))
+                                  scope_note="\n".join(filter(None, (
+                                      limited_scope_note(context), SOURCES_LEFT_OUT_NOTE if context.leaves_out else ""))))
 
 
 async def _records_by_id(state: ChatState, context: EntityAccessContext, ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -1004,7 +1014,8 @@ async def _caller_note(
     apps: list[str] | None, correlation_id: str, people_and_companies: bool,
 ) -> str:
     """For an empty listing by the caller, whether they hold any role on a
-    readable record at all: counted by the engine, so through the same access check."""
+    readable record at all: counted by the engine, so through the same access check. Nothing where that is not known: a
+    source was not read, or the count stopped."""
     if result.total or result.approximate or not _asks_for_caller(query):
         return ""
     anyone = RecordQuery.model_validate({"where": [{"person": {"ids": [SELF_ID]}}]})
@@ -1012,7 +1023,7 @@ async def _caller_note(
     if not query.turn_window and [c.model_dump(exclude_none=True) for c in query.where] == [
         c.model_dump(exclude_none=True) for c in anyone.where
     ]:
-        return CALLER_HOLDS_NONE_MSG
+        return "" if result.sources_left_out else CALLER_HOLDS_NONE_MSG
     try:
         held = await run_record_query(state["graph_provider"], context, anyone, apps=apps,
                                       correlation_id=correlation_id, user_id=knowledge_user_id_of(state),
@@ -1020,9 +1031,11 @@ async def _caller_note(
     except EntityAccessError:  # the note is advisory: it never turns a completed listing into a failed lookup
         logger.warning("record query %s caller note: did not run", correlation_id)
         return ""
+    more = held.approximate or held.sources_left_out
     if not held.total:
-        return CALLER_HOLDS_NONE_MSG
-    return (CALLER_HOLDS_AT_LEAST_MSG if held.approximate else CALLER_HOLDS_OTHER_MSG).format(n=held.total)
+        return "" if more else CALLER_HOLDS_NONE_MSG
+    holds = CALLER_HOLDS_AT_LEAST_MSG if more else CALLER_HOLDS_OTHER_MSG
+    return (CALLER_HOLDS_READ_MSG if result.sources_left_out else holds).format(n=held.total)
 
 
 def _states_left_out(cond: Condition) -> list[str]:
@@ -1073,7 +1086,8 @@ async def _open_left_out(
                               **run)
     if found is None or not found.groups:
         return "", frozenset()
-    counts = [f"{count_text(g.count, complete=not found.approximate)} {g.key}" for g in found.groups]
+    least = found.approximate or (found.sources_left_out and not _unbounded(found))
+    counts = [f"{count_text(g.count, complete=not least)} {g.key}" for g in found.groups]
     return OPEN_LEFT_OUT.format(counts=", ".join(counts)), None if found.told_ids is None else found.matched_ids
 
 
@@ -1417,8 +1431,21 @@ async def _once_held(
         await require_held(state, context, catalog, query.attribute_keys, apps=apps, anchor=anchor,
                            correlation_id=qid, deadline=deadline, narrowing=narrowing_of(query))
     except attr.AttributeQueryError as exc:
-        return False, str(exc)
+        return False, _not_usable(context, exc)
     return reply
+
+
+def _not_run(context: EntityAccessContext, reply: str) -> str:
+    """``reply``, given without running the query: its own line for a source that was not read (``SOURCES_LEFT_OUT``) is
+    then not there, so the reply says it."""
+    return f"{reply}\n{SOURCES_LEFT_OUT_NOTE}" if context.leaves_out else reply
+
+
+def _not_usable(context: EntityAccessContext, exc: attr.AttributeQueryError) -> str:
+    """Why an attribute key cannot be used as asked. That no record holds it is known only of the sources that were read,
+    and is said alike of a key that does not exist."""
+    unheld = isinstance(exc, (attr.UnknownAttribute, NotFoundInScope))
+    return _not_run(context, str(exc)) if unheld else str(exc)
 
 
 async def resolve_attribute_words(
@@ -1926,9 +1953,14 @@ def _text_lines(
     scope = ("records you can open" if not query.where
              else f"among the {searchable} matches searchable by text" if unsearchable else "matches")
     for found in result.contains:
+        # A count over every match that was read, where more may match in a source that was not.
+        reason = found.reason if not found.complete else "sources_left_out" if result.sources_left_out else None
+        complete = found.complete and reason is None
         # "At least 0" reads as a finding; a lookup that found nothing before it stopped counted nothing.
-        count = f"{found.count}" if found.complete else f"at least {found.count}" if found.count else "not counted"
-        why = "" if found.complete else f"; {_PHRASE_WHY.get(found.reason or '', 'not every passage was checked')}"
+        count = f"{found.count}" if complete else "not counted" if not found.count else (
+            # Matches that may be too many give no lower bound of those that hold the phrase either.
+            f"{found.count}" if found.complete and _unbounded(result) else f"at least {found.count}")
+        why = "" if complete else f"; {_PHRASE_WHY.get(reason or '', 'not every passage was checked')}"
         lines.append(f'Contains "{found.phrase}" ({number_label(NumberClass.CONTAINS)}): {count} {scope}{why}')
     return lines
 

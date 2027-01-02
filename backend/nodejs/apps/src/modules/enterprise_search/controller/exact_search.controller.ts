@@ -13,7 +13,10 @@ import {
   NotImplementedError,
 } from '../../../libs/errors/http.errors';
 import { handleBackendError } from '../../../libs/errors/backend-error';
-import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.command';
+import {
+  AIServiceCommand,
+  SOURCES_LEFT_OUT_HEADER,
+} from '../../../libs/commands/ai_service/ai.service.command';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { AppConfig } from '../../tokens_manager/config/config';
@@ -157,6 +160,9 @@ const forward =
       }
       if (!aiResponse.data) {
         throw new InternalServerError('Failed to get response from AI service');
+      }
+      if (aiResponse.headers?.[SOURCES_LEFT_OUT_HEADER]) {
+        res.setHeader(SOURCES_LEFT_OUT_HEADER, 'true');
       }
       res.status(200).json(aiResponse.data);
     } catch (error) {

@@ -8,11 +8,13 @@ for ``_entity_state`` and the agent route helpers.
 from __future__ import annotations
 
 import random
+import uuid
+from dataclasses import replace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 
 import app.edition_config  # noqa: F401  (the route modules load cleanly only after this)
 from app.api.routes import entity_tools as et
@@ -494,7 +496,8 @@ class _Route:
 
     async def call(self, **params: object) -> list:
         args = {"q": "", "agentKey": None, "role": "author", "limit": 20, "connectorIds": None, "members": True, **params}
-        return await et.search_people(_request(), graph_provider=self.graph, **args)
+        self.response = Response()
+        return await et.search_people(_request(), self.response, graph_provider=self.graph, **args)
 
 
 def _priya_world() -> World:
@@ -521,6 +524,29 @@ async def test_short_q_400_empty_q_self_only_limit_capped() -> None:
     api = next(r for r in et.router.routes if getattr(r, "path", "") == "/search/people")
     limit = next(p for p in api.dependant.query_params if p.name == "limit")
     assert {type(m).__name__: getattr(m, "le", getattr(m, "ge", None)) for m in limit.field_info.metadata}["Le"] == 20
+
+
+@pytest.mark.parametrize("q", ["", "priya", "nobody"])
+async def test_the_answer_says_beside_the_list_when_a_source_was_left_out(monkeypatch: pytest.MonkeyPatch, q: str) -> None:
+    """It is a bare list, so a header says it: whether someone was found or not, and only inside ``connectorIds``."""
+    far, unnamed = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
+
+    async def said(reach: dict[str, object], **params: object) -> tuple[list[str], str | None]:
+        monkeypatch.setattr(et, "load_entity_access_context", AsyncMock(return_value=replace(context(_priya_world()), **reach)))
+        with _Route(_priya_world()) as route:
+            people = [p.id for p in await route.call(q=q, **params)]
+            return people, route.response.headers.get(et.SOURCES_LEFT_OUT_HEADER)
+
+    whole, header = await said({})
+    assert header is None
+    apart = {"by_record_app_ids": frozenset({far, unnamed}), "app_names": {far: "Far Archive"}}
+    assert await said(apart) == await said({"left_out": True}) == (whole, "true")
+    # Narrowed to a source that was read, nothing is missing; to one that was not, it is.
+    assert await said(apart, connectorIds=APP) == (whole, None)
+    assert (await said(apart, connectorIds=far))[1] == "true"
+    # An id the store gives no name for answers as one that names nothing does.
+    assert await said(apart, connectorIds=unnamed) == await said(apart, connectorIds=str(uuid.UUID(int=3)))
+    assert (await said({"left_out": True}, connectorIds=APP))[1] == "true"
 
 
 async def test_route_lists_readable_people_only() -> None:

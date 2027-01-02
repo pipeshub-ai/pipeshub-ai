@@ -22,6 +22,7 @@ from app.modules.retrieval.record_query.policy import (
     CHAT_AUTHORS_NOT_ALL_READ,
     CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND,
     COMMENTERS_NOT_ALL_READ,
+    NO_LOWER_BOUND,
     ROLES_STILL_CHECKED,
     STALE_MEMBERSHIP,
     UNDECLARED_ZERO,
@@ -65,6 +66,10 @@ class Seen:
     holds_number: bool = True
     # More groups were met than can be held.
     capped: bool = False
+    # A source they may open records in was not read.
+    left_out: bool = False
+    # A record that was found may turn out not to match, so what was found is no least number.
+    no_bound: bool = False
 
     @property
     def nothing(self) -> bool:
@@ -72,7 +77,7 @@ class Seen:
 
     @property
     def unread(self) -> bool:
-        return self.left or self.reach_cut
+        return self.left or self.reach_cut or self.left_out
 
     @property
     def not_judged(self) -> bool:
@@ -97,7 +102,7 @@ VALUE, NO_VALUES, LOWER_BOUND, NOTHING = "value", "no values", "lower bound", "n
 ROWS = (
     Row("1 cannot be done", lambda s: s.refused is not None, "unsupported", lambda s: s.refused, _always(NOTHING)),
     Row("2 access unread", lambda s: s.access_unread, "failed", _always("unavailable"), _always(NOTHING)),
-    Row("3 what they may open was not read to its end", lambda s: s.keys == "others" and s.nothing and s.reach_cut,
+    Row("3 what they may open was not all read", lambda s: s.keys == "others" and s.nothing and (s.reach_cut or s.left_out),
         "partial", _always("unfinished"), _always(NOTHING)),
     Row("3 names what they were not shown", lambda s: s.keys == "others" and s.nothing,
         "partial", _always("nothing_visible"), _always(NOTHING)),
@@ -111,6 +116,8 @@ ROWS = (
         "partial", _always("unfinished"), _always(NOTHING)),
     Row("8 zero", lambda s: not s.total, "ok", _always(None),
         lambda s: NO_VALUES if s.tile in ("avg", "min", "max") else VALUE),
+    Row("8a no least number, not all known", lambda s: s.no_bound and (s.unread or s.not_judged), "partial",
+        lambda s: "undecided" if s.tile in MEASURES and not s.unread else "unfinished", _always(NOTHING)),
     Row("9a line, not all known", lambda s: s.tile == "line" and (s.unread or s.not_judged),
         "partial", _always("unfinished"), _always(LOWER_BOUND)),
     Row("9b line, months not all held", lambda s: s.tile == "line" and s.capped,
@@ -149,10 +156,20 @@ def every_combination() -> list[Seen]:
     capped = [Seen(tile, reach_cut=cut, left=left, unjudged=unjudged, settled=how != "unsettled", may_be_more=how == "may be more", capped=True)
               for tile, cut, left, unjudged, how in itertools.product(
                   ("bar", "line"), (False, True), (False, True), (0, 2), ("settled", "unsettled", "may be more"))]
-    return before + ended + finished + capped
+    left_out = [replace(s, left_out=True) for s in ended + finished + capped if not (s.left or s.reach_cut)]
+    no_bound = [Seen(tile, left=left, reach_cut=cut, left_out=out, unjudged=unjudged, settled=False, holds_number=number, no_bound=True)
+                for tile, left, cut, out, unjudged, number in itertools.product(
+                    TILES, (False, True), (False, True), (False, True), (0, 2), (True, False))]
+    return before + ended + finished + capped + left_out + no_bound
 
 
 ALL = every_combination()
+
+
+def _lines(s: Seen) -> list[str]:
+    if s.no_bound:
+        return [CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND]
+    return [COMMENTERS_NOT_ALL_READ] if s.may_be_more else [] if s.settled else ["being read again"]
 
 
 def engine_result(s: Seen) -> RecordQueryResult:
@@ -162,8 +179,8 @@ def engine_result(s: Seen) -> RecordQueryResult:
     groups = [Group(key="2026-05", label="2026-05", count=s.total)] if s.total and s.tile in ("bar", "line") else []
     return RecordQueryResult(
         total=s.total, value=value, value_missing=s.total if measure and not s.holds_number else 0, groups=groups,
-        unknown={"why": s.unjudged} if s.unjudged else {}, unjudged=s.unjudged, checked_all=not s.left,
-        not_exact=[COMMENTERS_NOT_ALL_READ] if s.may_be_more else [] if s.settled else ["being read again"], approximate=s.left and bool(s.total),
+        unknown={"why": s.unjudged} if s.unjudged else {}, unjudged=s.unjudged,
+        checked_all=not (s.left or s.left_out), sources_left_out=s.left_out, not_exact=_lines(s), approximate=s.left and bool(s.total),
         rows=[{"record_id": f"r{n}"} for n in range(s.total)] if s.tile == "table" else [],
         next_cursor="next" if s.tile == "table" and s.total else None, groups_capped=s.capped,
     )
@@ -184,7 +201,8 @@ def test_a_count_beside_a_sum_of_the_same_run_is_the_count(tile: str, value: flo
 def shown(s: Seen) -> Any:  # noqa: ANN401 - a TileResult
     outcome = RunOutcome(s.ended, engine_result(s) if s.ended == "finished" else None, reach_cut=s.reach_cut)
     return tile_result(outcome, TILES[s.tile], ViewerFacts(
-        keys=s.keys, needs_me=s.needs_me, caller_holds_role=s.role, unsupported=s.refused, access_unread=s.access_unread))
+        keys=s.keys, needs_me=s.needs_me, caller_holds_role=s.role, unsupported=s.refused, access_unread=s.access_unread,
+        left_out=s.left_out))
 
 
 def _row_of(s: Seen) -> Row:
@@ -213,12 +231,13 @@ def test_no_row_of_the_table_is_idle() -> None:
 
 
 def test_the_rules_are_those_of_the_reference() -> None:
-    """The reference knows no reach that was cut and holds every group, so those combinations are left out."""
+    """The reference reads every source to its end, holds every group and knows no line about a least number, so those
+    combinations are left out."""
     carried = {reference.VALUE: VALUE, reference.NO_VALUES: NO_VALUES, reference.LOWER_BOUND: LOWER_BOUND,
                reference.NOTHING: NOTHING}
     compared = 0
     for s in ALL:
-        if s.reach_cut or s.capped:
+        if s.reach_cut or s.capped or s.left_out or s.no_bound:
             continue
         said = reference.verdict(reference.Facts(
             total=0 if s.ended != "finished" else s.total, counts=s.tile not in MEASURES, unsupported=s.refused is not None,
@@ -296,6 +315,23 @@ def test_where_a_source_does_not_tell_everybody_the_count_is_at_least_that(line:
     # Beside a source that is read again the number may turn out too high as well.
     both = tile_result(_finished(**{**said, "not_exact": [line, STALE_MEMBERSHIP]}), TILES["count"], PLAIN)
     assert (both.reason, both.value) == ("source_unsettled", 9)
+
+
+@pytest.mark.parametrize("line", sorted(NO_LOWER_BOUND))
+@pytest.mark.parametrize("not_all", [
+    {"checked_all": False, "approximate": True}, {"checked_all": False, "sources_left_out": True}, {"unknown": {"why": 1}, "unjudged": 1},
+], ids=["the count stopped", "a source was left out", "a record was not judged"])
+def test_what_may_be_too_high_is_never_called_a_least_number(line: str, not_all: dict[str, Any]) -> None:
+    """Alone the line leaves the number and says that it may change. With something not counted either, the number is neither
+    the count nor a least one, and none is shown, whatever other lines are beside it."""
+    for lines in ([line], [line, COMMENTERS_NOT_ALL_READ], [COMMENTERS_NOT_ALL_READ, line]):
+        said = {"total": 9, "value": 9.0, "rows": [{"record_id": "a"}], "groups": _groups(m2026_02=9), "not_exact": lines}
+        for name, tile in TILES.items():
+            alone = tile_result(_finished(**said), tile, PLAIN)
+            assert (alone.reason, alone.value, alone.lower_bound) == ("source_unsettled", 9, None), name
+            got = tile_result(_finished(**said, **not_all), tile, PLAIN)
+            assert (got.status, got.value, got.total, got.lower_bound, got.rows, got.groups) == ("partial", None, None, None, (), ()), name
+            assert got.reason == ("undecided" if name in MEASURES and "unknown" in not_all else "unfinished"), name
 
 
 def test_where_an_author_still_to_be_read_can_take_a_record_out_the_count_is_not_at_least_that() -> None:

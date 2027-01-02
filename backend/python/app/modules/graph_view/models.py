@@ -112,7 +112,8 @@ class GraphEdge(BaseModel):
 class Anchor(BaseModel):
     id: NodeId
     total: int
-    # Set on a counted read: true when the count stopped at COUNT_CAP or the scan budget, so `total` is a floor.
+    # Set on a counted read: true when the count stopped at COUNT_CAP or the scan budget, or a source was left out, so
+    # `total` is a floor.
     atLeast: bool | None = None
 
 
@@ -151,7 +152,8 @@ class Candidates:
     ``edges`` are in the source's walk order, every one read (at most
     ``offset + limit`` of them when ``truncated``). ``truncated`` means the
     source stopped at its row limit with more readable rows behind it;
-    ``incomplete`` means it ran out of raw scan budget first.
+    ``incomplete`` means it ran out of raw scan budget first, or that a source
+    the user can open records in was left out.
     """
 
     nodes: list[GraphNode] = field(default_factory=list)

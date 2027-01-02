@@ -162,6 +162,29 @@ describe('Home view', () => {
     expect(document.activeElement).toBe(search());
   });
 
+  it('says that someone may be missing when a source was left out, in both views and with nobody found', async () => {
+    const NOTE = enUS.filter.sourcesLeftOut;
+    expect(NOTE).toBeTruthy();
+    const said = () => screen.queryByTestId('composer-filter-people-left-out')?.textContent;
+    searchPeople.mockResolvedValue(Object.assign([ME], { leftOut: true }));
+    wrap(<ComposerFiltersPanel />);
+    openKind('Author');
+    await screen.findByText('Alex Kim (you)');
+    expect(said()).toBe(NOTE);
+    searchPeople.mockResolvedValue(Object.assign([], { leftOut: true }));
+    fireEvent.change(search(), { target: { value: 'zoe' } });
+    await waitFor(() => expect(searchPeople).toHaveBeenCalledWith(expect.objectContaining({ q: 'zoe' }), expect.anything()));
+    await waitFor(() => expect(said()).toBe(NOTE));
+    searchPeople.mockResolvedValue([]);
+    fireEvent.change(search(), { target: { value: 'zoey' } });
+    await waitFor(() => expect(searchPeople).toHaveBeenCalledWith(expect.objectContaining({ q: 'zoey' }), expect.anything()));
+    await waitFor(() => expect(said()).toBeUndefined());
+    searchPeople.mockResolvedValue(Object.assign([ME], { leftOut: true }));
+    fireEvent.click(backButton());
+    fireEvent.change(search(), { target: { value: 'alex' } });
+    await waitFor(() => expect(said()).toBe(NOTE));
+  });
+
   it('the popover is one height whatever view is showing', async () => {
     searchPeople.mockResolvedValue([ME]);
     wrapPopover();

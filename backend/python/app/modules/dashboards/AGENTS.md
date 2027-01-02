@@ -41,13 +41,14 @@ A request carries the definition. It says what to count and nothing about who co
 | --- | --- | --- |
 | switched off, a key was taken out of the query (`needs_repair`), people not allowed, the store cannot answer, a limit to folders, a whole source and a container in one condition, an unknown part | unsupported | none |
 | what the person may open could not be read | failed, `unavailable` | none |
-| the query names another person, or no container or parent it names is shown to the viewer, and nothing was found, whatever the run did | partial, `nothing_visible`; `unfinished` where the list of what they may open was itself cut | none |
+| the query names another person, or no container or parent it names is shown to the viewer, and nothing was found, whatever the run did | partial, `nothing_visible`; `unfinished` where the list of what they may open was itself cut, or a source was left out of it | none |
 | the run gave no result | failed, `too_slow`, `unavailable`, `too_broad` | none |
-| zero, and candidates were left | partial, `unfinished` | none |
+| zero, and candidates were left, or a source they may open records in was not read | partial, `unfinished` | none |
 | zero, and records could not be judged, a source does not tell everybody who holds the role, or the zero is not settled | partial, `undecided` | none |
 | zero of "mine", and the person holds no role anywhere; or that is not known | partial, `no_account_matched`; `unfinished` | none |
 | zero | ok | 0 for a count or a sum, else none ("no values") |
-| found some, not all decided or judged, or a source does not tell everybody who holds the role: a line | partial, `unfinished` | none, a lower bound |
+| found some, not all decided or judged or not every source read, and a record that was found may turn out not to match (`NO_LOWER_BOUND`) | partial, `unfinished`; `undecided` for a sum, average, smallest or largest of which only records could not be judged | none, and no lower bound |
+| found some, not all decided or judged, not every source read, or a source does not tell everybody who holds the role: a line | partial, `unfinished` | none, a lower bound |
 | the same: a count, bars, rows | partial, `at_least` | what was found |
 | the same: a sum, average, smallest, largest | partial, `unfinished` or `undecided` | none, a lower bound |
 | a line that met more months than can be held, so the latest may be missing | partial, `unfinished` | none, a lower bound; not even that while the source is read again |
@@ -65,6 +66,8 @@ A request carries the definition. It says what to count and nothing about who co
 **A place in the limits is kept until the answer was sent.** `Answer.sent` gives it back, as the response's background task, so that a request beside it is treated alike whatever the run did. Taking it is a part of the answer's time (`evaluator._taken`), and a claim that fails or is given up gives back all it took, also what the store took without answering (`Limits._hold` notes a claim before it asks).
 
 **A collection is an app, not a container.** So is any other source as a whole. An id of one that the viewer can open (`EntityAccessContext.app_ids`, `app_names`) counts what lies in it: `source.py` hands it to the record query as its limit to apps (`plan.named_apps`). An app they cannot open goes the way of every id that names nothing. A condition that names an app and a container, both shown to this viewer, is two questions: the tile says `collection_and_folder`, and a draft is refused (`misplaced`). Both depend on who looks, so the contract cannot say it.
+
+**A source that was left out is said, never named.** A store may say that the person could reach more than it read (`EntityAccessContext.leaves_out`). The result then has `left_out`, which changes only the sentence: it is about what the person may open, never about the key a query names, so it may stand where `nothing_visible` would.
 
 **An outage is not a zero, and not "nothing you can open" for the viewer's own access.** `Viewer.context` is None, `RunOutcome("failed")` or `NamesUnread`: none of them reads as absence. With `NamesUnread` nothing is run, since which places take part is not known. Where another person is named, an outage of that one run does read as nothing, on purpose.
 

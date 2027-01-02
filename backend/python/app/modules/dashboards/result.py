@@ -65,13 +65,15 @@ class RunOutcome:
 class ViewerFacts:
     """What the result depends on beside the run. ``keys`` is ``others`` when the query names another person, or no
     container or parent it names is one the viewer is shown; ``needs_me`` when every match must be the
-    viewer's own; ``caller_holds_role`` whether they hold any role on a record they can open."""
+    viewer's own; ``caller_holds_role`` whether they hold any role on a record they can open; ``left_out`` when the list of
+    what they can open is known to miss something."""
 
     keys: Keys = "none"
     needs_me: bool = False
     caller_holds_role: HoldsRole = "not_asked"
     unsupported: Unsupported | None = None
     access_unread: bool = False
+    left_out: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,6 +111,8 @@ class TileResult:
     lacking: Mapping[str, int] = field(default_factory=lambda: _NOTHING)
     never_carried: Mapping[str, int] = field(default_factory=lambda: _NOTHING)
     archived: int = 0
+    # What is missing is a source that was not read, which a narrower question does not change.
+    left_out: bool = False
 
 
 def tile_result(outcome: RunOutcome, tile: Mapping[str, Any], facts: ViewerFacts) -> TileResult:
@@ -120,12 +124,13 @@ def tile_result(outcome: RunOutcome, tile: Mapping[str, Any], facts: ViewerFacts
     if facts.keys == "others" and (result is None or not result.total):
         # Whatever the run did, and nothing beside it: a key the viewer was not shown gets one answer. How far the list of
         # what they may open was read is about them, not about the key.
-        return TileResult("partial", "unfinished" if outcome.reach_cut else "nothing_visible")
+        left_out = facts.left_out or (result is not None and result.sources_left_out)
+        return TileResult("partial", "unfinished" if outcome.reach_cut or left_out else "nothing_visible", left_out=left_out)
     if result is None:
         return TileResult("failed", _NO_RESULT[outcome.ended])
     said = TileResult(
         "ok", undecided=result.unjudged, lacking=dict(result.lacking), never_carried=dict(result.never_carried),
-        archived=result.archived_not_counted)
+        archived=result.archived_not_counted, left_out=result.sources_left_out)
     unread = outcome.reach_cut or not result.checked_all
     counts = "measure" not in tile
     open_ones = bool(result.unjudged or result.unknown)
@@ -135,10 +140,12 @@ def tile_result(outcome: RunOutcome, tile: Mapping[str, Any], facts: ViewerFacts
     if not result.total:
         return _zero(result, tile, facts, said, unread=unread, unjudged=unjudged)
     if unread or unjudged:
-        if counts and tile["type"] != "line":
+        # A record that is counted now may be one that does not match: what was found is then no lower bound of anything.
+        bound = policy.NO_LOWER_BOUND.isdisjoint(result.not_exact)
+        if counts and tile["type"] != "line" and bound:
             return replace(_valued(result, tile, said, whole=not (unread or open_ones)), status="partial", reason="at_least")
         why: Reason = "unfinished" if unread or counts else "undecided"
-        return replace(said, status="partial", reason=why, lower_bound=result.total)
+        return replace(said, status="partial", reason=why, lower_bound=result.total if bound else None)
     if tile["type"] == "line" and result.groups_capped:
         # The months shown are the latest of those that were held: one that was not may be later than all of them.
         # What was found is a least number only while no source is read again: then it can also be too high.

@@ -8,6 +8,7 @@ import { asArray } from '@/lib/utils/safe';
 import { PEOPLE_LOOKUP_LIMIT } from '@/app/(main)/chat/types';
 import { apiClient, type ProcessedError } from '@/lib/api';
 import { onSessionEnd } from '@/lib/api/session-cache';
+import { listedWith, type Listed } from '@/lib/api/sources-left-out';
 import { streamSSEUpload, type SSEEvent } from '@/lib/api/streaming';
 import type {
   KnowledgeHubApiResponse,
@@ -285,8 +286,8 @@ export const KnowledgeHubApi = {
   async searchAuthors(
     params: { q: string; connectorIds?: string[]; role?: 'author' | 'editor' },
     signal?: AbortSignal,
-  ): Promise<KnowledgeHubPerson[]> {
-    const { data } = await apiClient.get<unknown>('/api/v1/search/people', {
+  ): Promise<Listed<KnowledgeHubPerson>> {
+    const { data, headers } = await apiClient.get<unknown>('/api/v1/search/people', {
       params: {
         q: params.q,
         ...(params.connectorIds?.length ? { connectorIds: params.connectorIds.join(',') } : {}),
@@ -297,10 +298,10 @@ export const KnowledgeHubApi = {
       signal,
       suppressErrorToast: true,
     });
-    return asArray(Array.isArray(data) ? (data as Array<Partial<KnowledgeHubPerson> | null>) : null).flatMap((row) => {
+    return listedWith(asArray(Array.isArray(data) ? (data as Array<Partial<KnowledgeHubPerson> | null>) : null).flatMap((row) => {
       if (!row || typeof row.id !== 'string' || !row.id || typeof row.name !== 'string') return [];
       return [{ id: row.id, name: row.name, isCurrentUser: row.isCurrentUser === true, linked: row.linked !== false }];
-    });
+    }), headers);
   },
 
   async searchAllRecords(params: KnowledgeHubQueryParams, options?: { suppressErrorToast?: boolean }) {

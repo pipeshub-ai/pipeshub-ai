@@ -253,8 +253,10 @@ async def load_catalog(state: ChatState, context: EntityAccessContext) -> Catalo
 @dataclass
 class Holders:
     summary: attr.AttributeSummary
-    #: The scan decided every candidate: a zero is "none", not "none among those read".
+    #: The scan decided every candidate: a zero is "none", not "none among those read". Of the sources that were read, when
+    #: one was left out (``EntityAccessContext.leaves_out``): whoever says "none" then says that too.
     complete: bool
+    #: More may hold a value than were counted.
     approximate: bool
     #: Readable records whose stored claims name the key with a value (``RecordQueryResult.named``).
     named: int = 0
@@ -313,7 +315,8 @@ async def holders(
     # Counted for the summary's "not known yet" (the query's ``missing: false`` leaves them out of the matches); never
     # the evidence that a readable record holds the key (``Holders.held``).
     summary.unknown += result.unknown.get(key, 0)
-    return Holders(summary, complete=result.checked_all, approximate=result.approximate, named=result.named.get(key, 0),
+    more = result.approximate or (result.sources_left_out and query_policy.NO_LOWER_BOUND.isdisjoint(result.not_exact))
+    return Holders(summary, complete=result.read_to_end, approximate=more, named=result.named.get(key, 0),
                    counted_apart=query_policy.PEOPLE_COUNTED_APART in result.not_exact)
 
 
@@ -491,7 +494,7 @@ async def describe_lines(
     names = query.attribute_lookups
     keys = [n for n in query.describe if n in catalog.definitions]
     lines: list[str] = unread_lines(catalog.unread, context.app_names) if names else []
-    where = "in the sources that could be read" if catalog.unread else "on records you can open"
+    where = "in the sources that could be read" if catalog.unread or context.leaves_out else "on records you can open"
     found = await _confirmed_by_name(state, context, catalog, names, apps=apps, anchor=anchor,
                                      correlation_id=correlation_id, deadline=deadline)
     wanted = list(dict.fromkeys([*keys, *(k for hits, _ in found.values() for k in hits)]))
@@ -628,7 +631,7 @@ async def held_keys(
         found |= {k for k in left if result.named.get(k, 0)}
         held |= found
         left = [k for k in left if k not in found]
-        if result.checked_all:
+        if result.read_to_end:
             finished = True
             break
         # Every record admitted held none of the keys left (a needle in text the values do not bear out): read further.

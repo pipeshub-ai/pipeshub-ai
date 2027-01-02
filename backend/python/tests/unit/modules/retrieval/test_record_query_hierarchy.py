@@ -492,6 +492,36 @@ async def test_linked_to_a_record_with_no_links_but_with_sub_items_points_to_ins
     assert policy.LINKED_ZERO_GUARD.format(record_id="S1", n="2") in result.notes
 
 
+@pytest.mark.parametrize("missing", [{"left_out": True}, {"by_record_app_ids": frozenset({"not-read"})}])
+@pytest.mark.parametrize(("where", "pointer"), [
+    ({"linked_to": {"ids": ["S1"]}}, policy.LINKED_ZERO_GUARD.format(record_id="S1", n="2")),
+    ({"inside": {"id": "T1"}}, policy.INSIDE_ZERO_GUARD.format(record_id="T1", n="1")),
+])
+async def test_no_pointer_says_none_when_a_source_was_left_out(missing: dict[str, Any], where: dict[str, Any], pointer: str) -> None:
+    """A pointer reads "has no links you can open": what was not read may hold one."""
+    g = tracker()
+    g.links.append(("T1", "P", "LINKED_TO"))
+    query = RecordQuery.model_validate({"where": [where], "limit": 50})
+    whole = await run_record_query(g, context("tracker"), query)
+    result = await run_record_query(g, replace(context("tracker"), **missing), query)
+    assert (whole.total, pointer in whole.notes, policy.SOURCES_LEFT_OUT in whole.not_exact) == (0, True, False)
+    assert (result.total, result.notes, policy.SOURCES_LEFT_OUT in result.not_exact, result.checked_all) == (
+        0, [n for n in whole.notes if n != pointer], True, False)
+
+
+async def test_a_link_to_a_record_they_cannot_open_is_no_plain_zero_when_something_was_left_out() -> None:
+    """Whether the record is one that no list reaches is not known. A source that is only not read changes nothing: the check
+    decided the link there too."""
+    g = tracker()
+    g.add(Node("closed", "not theirs"), readable=False)
+    for name in ("closed", "nowhere"):
+        query = RecordQuery.model_validate({"where": [{"linked_to": {"ids": [name]}}], "limit": 50})
+        said = [await run_record_query(g, replace(context("tracker"), **missing), query)
+                for missing in ({}, {"left_out": True}, {"by_record_app_ids": frozenset({"not-read"})})]
+        assert [(r.total, r.not_exact, r.checked_all) for r in said] == [
+            (0, [], True), (0, [policy.SOURCES_LEFT_OUT], False), (0, [], True)]
+
+
 async def test_a_left_out_record_with_sub_items_in_an_app_that_is_read_points_to_nothing() -> None:
     g = _two_apps()
     g.add(Node("X", "Child of another app", item_type="STORY"), "O")

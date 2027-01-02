@@ -166,7 +166,8 @@ class GraphViewService:
         found = await find(req.query, req.limit)
         shown = await policy.visible([n["id"] for n in found.get("nodes") or []])
         # The limit counts what the caller may see, not what was found.
-        return {"nodes": [n for n in found.get("nodes") or [] if n["id"] in shown][:req.limit]}
+        nodes = [n for n in found.get("nodes") or [] if n["id"] in shown][:req.limit]
+        return {"nodes": nodes, **({"incomplete": True} if found.get("incomplete") else {})}
 
     async def revalidate(self, req: RevalidateRequest, *, policy: VisibilityPolicy) -> dict:
         ids = list(dict.fromkeys(req.nodeIds))
@@ -179,14 +180,14 @@ def _shape(c: Candidates, q: ExpandQuery) -> ExpandResponse:
 
     There is more when an edge follows the page. A read that stopped at the most rows a read takes can also
     say so, but never on an empty page. ``total`` counts the anchor's edges in the read, at most up to the
-    first edge after the page, so it is exact only when there is no more and is otherwise a lower bound that
-    does not depend on how many rows the read took to get there.
+    first edge after the page, so it is exact only when there is no more and nothing was left unread, and is otherwise
+    a lower bound that does not depend on how many rows the read took to get there.
     """
     page = c.edges[q.offset:q.offset + q.limit]
     more = len(c.edges) > q.offset + q.limit or (c.truncated and bool(page))
     counted = c.edges if q.count else c.edges[:q.offset + q.limit + 1] if more else c.edges
     totals = {a: sum(1 for e in counted if a in (e.from_, e.to)) for a in c.anchors}
-    # A counted read is exact unless it stopped at its row limit or the scan budget.
+    # A counted read is exact unless it stopped at its row limit or the scan budget, or a source was left out.
     floor = c.truncated or c.incomplete
     # Only a counted read is capped; an uncounted one keeps its page-bounded total, however large.
     anchors = [Anchor(id=a, total=min(t, COUNT_CAP), atLeast=floor or t > COUNT_CAP) if q.count else Anchor(id=a, total=t)
