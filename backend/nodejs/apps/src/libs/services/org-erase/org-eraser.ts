@@ -22,6 +22,13 @@ const HOUR_MS = 3_600_000;
 const SWEEP_ATTEMPTS = 3;
 /** How long before a session-end sweep that failed every try is tried again. */
 export const SWEEP_RETRY_MS = 60_000;
+
+/**
+ * Where the query service records which connection each person last used, `<prefix><orgId>/...`
+ * (`connection_guard.USED_DIRECTORY`). The connectors service may not delete under it, so the erase here does.
+ */
+export const CONNECTIONS_USED_PREFIX = '/services/agents/connections-used/';
+
 /** The answer is missing after this long: the event was lost or is stuck. */
 export const RESULT_WAIT_MS = 2 * HOUR_MS;
 const MAX_QUICK_ATTEMPTS = 10;
@@ -330,7 +337,12 @@ export class OrgEraser {
     for (let attempt = 0; attempt < SWEEP_ATTEMPTS; attempt++) {
       try {
         // And the citation checks' parked records of the org (record ids, times): nothing of it is checked again.
-        for (const prefix of [SESSION_ENDED_PREFIX, CITATION_PARKED_PREFIX]) {
+        for (const prefix of [
+          SESSION_ENDED_PREFIX,
+          CITATION_PARKED_PREFIX,
+          // Which connection each person last used.
+          CONNECTIONS_USED_PREFIX,
+        ]) {
           for (const key of await this.deps.kv.listKeysInDirectory(
             `${prefix}${orgId}/`,
           )) {
@@ -393,6 +405,14 @@ export class OrgEraser {
       (
         await this.deps.kv.listKeysInDirectory(
           `${SESSION_ENDED_PREFIX}${orgId}/`,
+        )
+      ).length,
+    );
+    note(
+      'kv:connectionsUsed',
+      (
+        await this.deps.kv.listKeysInDirectory(
+          `${CONNECTIONS_USED_PREFIX}${orgId}/`,
         )
       ).length,
     );

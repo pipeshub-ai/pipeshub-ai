@@ -13,11 +13,14 @@ from app.agents.agent_loop.instance_creator import one_toolset_per_app
 from app.agents.run_definition import build_run_definition, signed_in_first
 from app.harness.assembly.two_connections import two_connections_refusal
 from harness_core.driver.refusal import RunRefused
+from harness_core.effects.types import default_lifted, refresh_policy
+from harness_core.kernel.core.messages import ToolCall
 from harness_core.kernel.durable.capability import TWO_CONNECTIONS
 from tests.support.config_service import FakeConfigurationService
 
 from . import world as w
 from .test_instance_tool_ids import (
+    A_CREATE,
     A_SEARCH,
     B_SEARCH,
     SECOND,
@@ -89,6 +92,45 @@ async def test_a_connection_named_like_its_app_adds_nothing_to_the_tools() -> No
     runtime = await _build(_services([_jira(w.JIRA, "Jira")]), [A_SEARCH])
     schema = next(s for s in runtime.tools.schemas() or [] if s.name == ONE_NAMED)  # type: ignore[union-attr]
     assert not schema.description.startswith("[")
+
+
+def _listed(services: w.Services, *instances: str) -> w.Services:
+    services.config.put("/services/toolset-instances", [{"_id": i, "orgId": w.ORG, "toolsetType": "jira"} for i in instances])
+    return services
+
+
+async def _write_rule(*instances: str) -> tuple[str, bool, bool]:
+    services = _listed(_services([TWO[0]]), *instances)
+    runtime = await w.first_use(await _build(services, [A_SEARCH, A_CREATE]))
+    await refresh_policy(runtime.approval)
+    call = ToolCall(id="c", name="jira__create_issue", arguments={"title": "t"})
+    effect = runtime.tools.describe("jira__create_issue")  # type: ignore[union-attr]
+    assert effect is not None
+    policy = runtime.approval
+    return policy(call, effect), policy.grant_answers(call, effect), default_lifted(policy, call, effect)  # type: ignore[attr-defined]
+
+
+async def test_a_durable_write_runs_unasked_on_the_only_connection() -> None:
+    assert (await _write_rule(w.JIRA))[0] == "allow"
+
+
+async def test_a_durable_write_asks_beside_another_signed_in_connection() -> None:
+    decision, granted, lifted = await _write_rule(w.JIRA, SECOND)
+    # Neither "allow for this conversation" nor an Allow saved for the tool answers which connection.
+    assert (decision, granted, lifted) == ("ask", False, False)
+
+
+async def test_a_durable_card_names_the_connection_the_write_goes_to() -> None:
+    services = _listed(_services([TWO[0]]), w.JIRA, SECOND)
+    runtime = await w.first_use(await _build(services, [A_CREATE]))
+    await refresh_policy(runtime.approval)
+    call = ToolCall(id="c", name="jira__create_issue", arguments={"title": "t"})
+    effect = runtime.tools.describe("jira__create_issue")  # type: ignore[union-attr]
+    assert effect is not None
+    reason = runtime.approval.ask_reason(call, effect)  # type: ignore[attr-defined]
+    assert reason is not None
+    assert "Acme Jira" in reason["destination"]["label"]  # type: ignore[index]
+    assert reason["conversationGrant"] is False
 
 
 def test_a_saved_agents_github_connection_beside_the_repositorys_says_what_to_change() -> None:

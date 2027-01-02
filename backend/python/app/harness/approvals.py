@@ -257,6 +257,7 @@ def engine_guarded(
     run_id: str,
     log: HarnessLog,
     addresses: VouchesAddress | None = None,
+    destination: Callable[[ToolCall, ToolEffect], AskDestination | None] = pipeshub_destination,
 ) -> ApprovalPolicy:
     """An engine run's approvals (UX2): the org's and agent's rules (``governance``) under the flow ``rules``, and
     the engine's safety default (``ENGINE_APPROVALS`` with its profile's). A person may answer the flow rule and
@@ -267,7 +268,7 @@ def engine_guarded(
         ledger=ledger,
         run_id=run_id,
         log=log,
-        destination=pipeshub_destination,
+        destination=destination,
         grants=ledger.grants,
         addresses=addresses,
     )
@@ -277,7 +278,7 @@ def engine_guarded(
         ENGINE_WRITES_RULE,
         ledger,
         run_id,
-        destination=pipeshub_destination,
+        destination=destination,
         grants=ledger.grants,
         log=log,
     )

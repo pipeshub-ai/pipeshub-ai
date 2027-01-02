@@ -958,23 +958,26 @@ class PipesHubEngineAssembler:
             sessions.bind_label_fields(classification_port().label_fields(classification, conversation))
         engine_default, org_policy = approvals
         from app.harness.flow_destination import pipeshub_destination
-        from app.harness.tool_rules import ToolRulesPolicy
+        from app.harness.tool_rules import ToolRulesPolicy, connection_destination
         from app.harness.web_addresses import run_addresses
 
         # Main's per-tool rules hold an engine's gateway calls as they hold a loop run's (SYNC3 open item): an admin's
         # Block refuses, an Ask is asked through the run's approval hold rather than refused as unattended.
+        named_destination = connection_destination(env.context, registry, pipeshub_destination)
         guarded = classification_guarded(
             engine_guarded(
                 engine_default,
                 ToolRulesPolicy(
                     layer_ask_answers(org_policy, context=env.context, grants=ledger.grants, log=log),
-                    env.context, registry, grants=ledger.grants, destination=pipeshub_destination,
+                    env.context, registry, grants=ledger.grants,
+                    destination=named_destination,
                 ),
                 rules=flow_rules,
                 ledger=ledger,
                 run_id=claim.run_id,
                 log=log,
                 addresses=run_addresses(env.context.tool_state, run, sessions),
+                destination=named_destination,
             ),
             classification,
             ledger=ledger,

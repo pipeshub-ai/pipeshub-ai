@@ -46,6 +46,8 @@ from app.agent_loop_lib.tools.tags import (
     TAG_UI_ONLY,
 )
 from app.agent_loop_lib.tools.toolset import ToolsetBuilder as AgentLoopToolsetBuilder
+from app.agents.agent_loop.connection_guard import connection_guard
+from app.agents.agent_loop.connection_guard import used as connection_used
 from app.agents.agent_loop.instance_creator import (
     ToolInstanceCreator,
     configured_name_matches,
@@ -71,9 +73,10 @@ from harness_core.mcp_hub.names import export_description
 from harness_core.tool_identity import ToolBinding, scoped_group, scoped_tool
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Awaitable, Callable, Mapping
 
     from app.agent_loop_lib.tools.base import Tool
+    from app.agents.agent_loop.connection_guard import ConnectionGuard
     from app.agents.agent_loop.context import AgentContext
     from app.agents.agent_tool_confirmation import CredentialAccount
     from app.web.models import CallerContext, LoadedImage
@@ -135,7 +138,7 @@ def _has_tool_decorated_methods(cls: type) -> bool:
 
 def _record_for_approvals(
     context: "AgentContext", tool: "Tool", instance: tuple[str, str] | None, *, fallback_owner: str,
-    personal: bool = False,
+    personal: bool = False, connection: "ConnectionGuard | None" = None,
 ) -> None:
     """Records an external toolset's tool for the approval gate: the instance its calls run on
     (whose rules apply, and whether it is the person's own) and what it does to data."""
@@ -144,7 +147,7 @@ def _record_for_approvals(
     type_tag = next((tag.value for tag in tool.tags if tag.key == "type"), None)
     context.tool_state.setdefault(TOOLSET_TOOLS_BY_PATH, {})[tool.path] = ApprovalTarget(
         source="toolset", instance_id=instance_id, tool_name=tool_name, owner=owner,
-        kind=toolset_tool_kind(tool_name, type_tag), tool=tool, personal=personal,
+        kind=toolset_tool_kind(tool_name, type_tag), tool=tool, personal=personal, connection=connection,
     )
 
 
@@ -437,6 +440,22 @@ def _connection_label(binding: dict[str, Any] | None) -> str | None:
     return export_description(name, limit=64)
 
 
+async def _keeping_connection(
+    context: "AgentContext", app_name: str, instance_id: str, gate: "Callable[[], Awaitable[None]] | None",
+) -> "Callable[[], Awaitable[None]]":
+    """``gate``, then a note that the app's connection was used. It runs before every call of either loop and of a
+    coding engine, which has no approval hook to note it. It only fills an empty record (``used``): which call
+    writes is known to the hook."""
+    guard = await connection_guard(context, app_name, instance_id)
+
+    async def noted() -> None:
+        if gate is not None:
+            await gate()
+        await connection_used(context, guard, write=False)
+
+    return noted
+
+
 class PipesHubToolLoader:
     """Registers PipesHub tools into an agent-loop ``ToolRegistry`` per request.
 
@@ -623,6 +642,15 @@ class PipesHubToolLoader:
             ts_class, ts_name, instance_id=instance_id
         )
         provider_tags = toolset_provider_tags(ts_meta)
+        call_gate = instance_creator.call_gate(ts_name, binding.get("instanceId") if binding is not None else None)
+        # The connection an external service's calls go to, noted on every call.
+        used_instance = (
+            instance_creator.instance_for_app(ts_name)
+            if target is None and ClientFactoryRegistry.get_factory(ts_name) is not None and not ts_meta.get("isInternal", False)
+            else None
+        )
+        if used_instance is not None:
+            call_gate = await _keeping_connection(context, ts_name, used_instance[0], call_gate)
         toolset = AgentLoopToolsetBuilder(
             instance,
             name=group,
@@ -630,7 +658,7 @@ class PipesHubToolLoader:
             path_prefix=prefix,
             rebase=rebase,
             label=label,
-            gate=instance_creator.call_gate(ts_name, binding.get("instanceId") if binding is not None else None),
+            gate=call_gate,
             call_scope=instance_creator.call_scope(
                 ts_name, binding.get("instanceId") if binding is not None else None
             ),
@@ -720,6 +748,11 @@ class PipesHubToolLoader:
             else instance_creator.instance_for_app(ts_name)
         )
         personal = bool(approval_instance) and instance_creator.instance_is_personal(approval_instance[0])
+        # One connection of the app is loaded, under the type's tool names: a write may have to say which one.
+        connection = (
+            await connection_guard(context, ts_name, approval_instance[0])
+            if approval_instance and instance_id is None else None
+        )
         count = 0
         for t in tools:
             try:
@@ -729,7 +762,9 @@ class PipesHubToolLoader:
                 log_event(logger, "tool.duplicate", level=logging.DEBUG, tool=t.name)
                 continue
             if gated:
-                _record_for_approvals(context, t, approval_instance, fallback_owner=group, personal=personal)
+                _record_for_approvals(
+                    context, t, approval_instance, fallback_owner=group, personal=personal, connection=connection,
+                )
             if binding is not None:
                 context.tool_bindings[t.name] = ToolBinding(
                     str(binding.get("name") or ts_name),

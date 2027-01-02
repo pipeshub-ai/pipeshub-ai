@@ -23,7 +23,12 @@ from app.agents.agent_loop.tool_approvals import (
     unresolved_mcp_call,
     unresolved_message,
 )
-from harness_core.effects.flow import destination_wire, grant_answerable
+from harness_core.effects.flow import (
+    AskDestination,
+    destination_key,
+    destination_wire,
+    grant_answerable,
+)
 from harness_core.effects.policy import stricter
 from harness_core.effects.redaction import redaction_of
 from harness_core.effects.types import (
@@ -39,7 +44,7 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
     from app.agents.agent_loop.context import AgentContext
-    from harness_core.effects.flow import AskDestination, ConversationGrants
+    from harness_core.effects.flow import ConversationGrants
     from harness_core.effects.redaction import Redaction
     from harness_core.effects.types import ApprovalDecision, ApprovalPolicy, ToolEffect
     from harness_core.kernel.core.messages import ToolCall
@@ -61,6 +66,8 @@ class ToolRulesPolicy:
     destination: Callable[[ToolCall, ToolEffect], AskDestination | None] | None = None
     # Paths whose rule is a person's, an instance's or an extra layer's setting, not the tool kind's default.
     _explicit: set[str] = field(default_factory=set)
+    # Paths that ask so that the person sees which connection the write goes to: no grant and no Allow answers them.
+    _connections: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         self.context.tool_state[KERNEL_ASKS] = True
@@ -83,6 +90,7 @@ class ToolRulesPolicy:
             if path in asks or (target is not None and (target.source, target.instance_id) in reread):
                 del self._rules[path]
                 self._explicit.discard(path)
+                self._connections.discard(path)
         for name in self.registry.names():
             path = self.registry.path_for_name(name)
             target = _target(self.context, path) if path else None
@@ -101,7 +109,11 @@ class ToolRulesPolicy:
             own = rules.rules.tools.get(target.tool_name)
             held = rules.layer.tools.get(target.tool_name)
             verdict = decide(own=own, layer=held, kind=target.kind, source=target.source, watched=True)
-            self._rules[path] = (verdict.rule, _blocked_message(verdict.reason, target) if verdict.rule == "block" else "")
+            rule = verdict.rule
+            if rule != "block" and target.names_its_connection(target.kind):
+                rule = "ask"
+                self._connections.add(path)
+            self._rules[path] = (rule, _blocked_message(verdict.reason, target) if rule == "block" else "")
             if own is not None or held is not None:
                 self._explicit.add(path)
 
@@ -116,7 +128,7 @@ class ToolRulesPolicy:
 
     def _default_ask(self, call: ToolCall) -> bool:
         path = self.registry.path_for_name(call.name)
-        return self._rule(call)[0] == "ask" and bool(path) and path not in self._explicit
+        return self._rule(call)[0] == "ask" and bool(path) and path not in self._explicit and path not in self._connections
 
     def _where(self, call: ToolCall, effect: ToolEffect) -> AskDestination | None:
         return self.destination(call, effect) if self.destination is not None else None
@@ -139,6 +151,8 @@ class ToolRulesPolicy:
         return bool(path) and path in self._explicit and self._rule(call)[0] == "allow"
 
     def grant_answers(self, call: ToolCall, effect: ToolEffect) -> bool:
+        if self.registry.path_for_name(call.name) in self._connections:
+            return False
         own = self._own(call, effect)
         return (own == "allow" or self._default_ask(call)) and grant_answerable(self.base, call, effect)
 
@@ -152,6 +166,16 @@ class ToolRulesPolicy:
         return self.base.denial(call, effect) if isinstance(self.base, ExplainsDenial) else POLICY_DENIAL
 
     def ask_reason(self, call: ToolCall, effect: ToolEffect) -> Mapping[str, JsonValue] | None:
+        path = self.registry.path_for_name(call.name)
+        reason = self._ask_reason(call, effect)
+        if path not in self._connections:
+            return reason
+        # Whatever rule asked, the card says which connection, and no saved answer is offered for that.
+        kept = {key: value for key, value in (reason or {}).items() if key != "ruleGrant"}
+        where = self._where(call, effect)
+        return {**kept, "conversationGrant": False, **({"destination": destination_wire(where)} if where else {})}
+
+    def _ask_reason(self, call: ToolCall, effect: ToolEffect) -> Mapping[str, JsonValue] | None:
         """Why the card asks (SYNC3 open item): the run's own policy when it asks, else main's rule, named as a
         tool rule a person or an instance set, or the default that a write asks first. Only the default may be
         allowed for the conversation, and only where the call's destination can be named."""
@@ -160,6 +184,8 @@ class ToolRulesPolicy:
         path = self.registry.path_for_name(call.name)
         if self._rule(call)[0] != "ask" or not path:
             return self.base.ask_reason(call, effect) if isinstance(self.base, ExplainsAsk) else None
+        if path in self._connections:
+            return {"rule": "tool", "layer": "deployment", "toolId": effect.tool_id}
         # An instance's own rule is the organization's; the kind's starting rule is the product's default.
         explicit = path in self._explicit
         where = None if explicit or self.grants is None or not self.grants.enabled else self._where(call, effect)
@@ -176,4 +202,23 @@ class ToolRulesPolicy:
         return reason
 
 
-__all__ = ["TOOL_RULES_DENIAL", "ToolRulesPolicy"]
+def connection_destination(
+    context: AgentContext, registry: ToolRegistry, destination: Callable[[ToolCall, ToolEffect], AskDestination | None],
+) -> Callable[[ToolCall, ToolEffect], AskDestination | None]:
+    """``destination``, naming the app's connection where a write has to say which one it goes to: the card
+    shows it whichever rule asks."""
+
+    def where(call: ToolCall, effect: ToolEffect) -> AskDestination | None:
+        found = destination(call, effect)
+        path = registry.path_for_name(call.name)
+        target = _target(context, path) if path else None
+        if target is None or not target.names_its_connection(target.kind):
+            return found
+        if found is None:
+            return AskDestination(target.owner, destination_key(effect.tool_id, target.instance_id))
+        return AskDestination(f"{found.label} ({target.owner})", found.key)
+
+    return where
+
+
+__all__ = ["TOOL_RULES_DENIAL", "ToolRulesPolicy", "connection_destination"]

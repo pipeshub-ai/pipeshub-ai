@@ -671,6 +671,34 @@ async def test_the_session_end_records_are_left_to_node_and_a_store_refusing_the
     assert sorted(config.keys) == sorted(keys)
 
 
+@pytest.mark.asyncio
+async def test_which_connection_was_last_used_is_left_to_node(tmp_path) -> None:
+    # The query service writes it; a connectors login that may not delete it must not stop the pass.
+    from app.agents.agent_loop.connection_guard import USED_DIRECTORY, _used_path
+
+    keys = {_used_path("o1abc", "user:u1", "jira"): {"instanceId": "i", "at": 1}}
+    touched: list[str] = []
+
+    class Refusing(Config):
+        async def list_keys_in_directory(self, directory) -> list[str]:
+            if directory.startswith(USED_DIRECTORY):
+                touched.append(directory)
+            return await super().list_keys_in_directory(directory)
+
+        async def delete_config(self, k) -> bool:
+            if k.startswith(USED_DIRECTORY):
+                touched.append(k)
+                return False
+            return await super().delete_config(k)
+
+    config = Refusing(keys)
+    deps, _ = _deps(Graph(org={"_key": "o1abc", "isActive": False}), tmp_path, config)
+    result = await purge_org(deps, "o1abc", dry_run=False)
+    assert result["state"] == "done"
+    assert touched == []
+    assert sorted(config.keys) == sorted(keys)
+
+
 # Keys named by an org that something other than ``delete_org_global_keys`` removes, with what.
 _ORG_KEYS_REMOVED_ELSEWHERE = {
     "/services/mcp/user-instances/": "remove_org_kv (MCP lifecycle)",
@@ -684,6 +712,8 @@ _ORG_KEYS_REMOVED_ELSEWHERE = {
     "/services/storageRelease/unconfirmed/": "purge_org (_clear_intents)",
     # Read here only: Node writes the session ends and its org erase removes them.
     "/services/platform/sessionEnded/": "Node's org erase",
+    # Written here by the query service, which the connectors login may not delete.
+    "/services/agents/connections-used/": "Node's org erase",
     # Read here only: Node writes the bindings and erases them.
     "/services/controlPlane/bindings/": "Node",
     "/services/controlPlane/credentials/": "Node",

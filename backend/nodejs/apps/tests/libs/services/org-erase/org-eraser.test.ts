@@ -1,4 +1,7 @@
 import { expect } from 'chai';
+import * as fs from 'fs';
+import * as path from 'path';
+import { CONNECTIONS_USED_PREFIX } from '../../../../src/libs/services/org-erase/org-eraser';
 import sinon from 'sinon';
 import {
   isPaidCacheTombstone,
@@ -220,6 +223,31 @@ describe('OrgEraser', () => {
     answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
     expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('residual');
     expect(repo.markChecked.lastCall.args[2]).to.deep.equal({ at: NOW, ok: false, residual: { 'kv:sessionEnded': 2 } });
+  });
+
+  it('removes which connection each person of the org last used, and no other org’s', async () => {
+    const mine = [`${CONNECTIONS_USED_PREFIX}${ORG}/user:u1/jira`, `${CONNECTIONS_USED_PREFIX}${ORG}/chat:c1/jira`];
+    const other = `${CONNECTIONS_USED_PREFIX}64b000000000000000000099/user:u1/jira`;
+    for (const key of [...mine, other]) kv.set(key, '{"instanceId":"i","at":1}');
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    expect([...mine, other].map((key) => kv.has(key))).to.deep.equal([false, false, true]);
+  });
+
+  it('is not complete while a record of a used connection is left', async () => {
+    kv.set(`${CONNECTIONS_USED_PREFIX}${ORG}/user:u1/jira`, '{"at":1}');
+    deps.kv.delete = async () => undefined;
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('residual');
+    expect(repo.markChecked.lastCall.args[2]).to.deep.equal({ at: NOW, ok: false, residual: { 'kv:connectionsUsed': 1 } });
+  });
+
+  it('names the directory the query service writes to', () => {
+    const python = fs.readFileSync(
+      path.resolve(__dirname, '../../../../../../python/app/agents/agent_loop/connection_guard.py'),
+      'utf8',
+    );
+    expect(/^USED_DIRECTORY = "([^"]+)"/m.exec(python)?.[1]).to.equal(CONNECTIONS_USED_PREFIX);
   });
 
   it('once erased, removes session-end records written for the org after the zero check', async () => {

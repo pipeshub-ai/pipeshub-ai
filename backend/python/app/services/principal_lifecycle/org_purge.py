@@ -307,7 +307,8 @@ async def _delete_kbs(deps: OrgPurgeDeps, org_id: str, kbs: list[dict[str, Any]]
 def org_keyed_directories() -> tuple[str, ...]:
     """Directories in which the key ``<directory><org>``, and every key under ``<directory><org>/``, belongs to that
     org alone. A test checks that every key this service writes named by an org is under one of them or is removed by
-    another step of the erase. Not the session ends: Node writes them and its org erase removes them."""
+    another step of the erase. Not the session ends (Node writes them) nor which connection each person last used
+    (``connection_guard.USED_DIRECTORY``, which this service may not delete): the Node API's org erase removes both."""
     # Deferred: these modules import widely.
     from app.agents.agent_tool_confirmation import CONFIRMATIONS_PREFIX
     from app.connectors.services.conversation_redaction_intents import (
