@@ -13,6 +13,7 @@ import pytest
 from app.connectors.core.attributes.kit import MAX_FETCHED_FIELDS
 from app.connectors.sources.linear import label_groups
 from app.connectors.sources.linear.connector import TEAM_ISSUES_CHECKPOINT_PREFIX
+from app.modules.attributes.canonical import canonical_epoch_ms
 from app.modules.attributes.claims import Unreadable, is_unreadable, unreadable_reason
 from app.modules.attributes.coverage import INDEXED
 from app.modules.attributes.definition import AttributeType, Visibility
@@ -134,9 +135,10 @@ async def test_a_sync_stores_each_issues_properties_beside_its_label_groups() ->
                              a=["s1"], b=[])
     connector, store = _world(linear)
     await _sync(connector)
-    assert store.properties("a") == {"state_type": "unstarted", "started_at": _ms(STARTED),
-                                     "triaged_at": _ms(TRIAGED), "sla_started_at": _ms(TRIAGED),
-                                     "sla_breaches_at": _ms(BREACHES)}
+    # As Linear sends them, as the other connectors store a date: the reader puts each in epoch ms.
+    assert store.properties("a") == {"state_type": "unstarted", "started_at": STARTED, "triaged_at": TRIAGED,
+                                     "sla_started_at": TRIAGED, "sla_breaches_at": BREACHES}
+    assert canonical_epoch_ms(store.properties("a")["sla_breaches_at"]) == _ms(BREACHES)
     assert store.properties("b")["state_type"] == "triage" and "sla_breaches_at" not in store.properties("b")
     assert store.values("a") == {f"{CONNECTOR_ID}/labelgroup:g-sev": ["s1"]}
     coverage = await _coverage(connector)
