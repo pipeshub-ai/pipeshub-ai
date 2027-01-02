@@ -780,7 +780,8 @@ One chat turn is reconstructable from these lines; each carries the bound `org_i
   call site writes it: `llm_call.failed`, `structured_llm.failed`, the parser, OCR, extraction and search lines alike. That is
   one alert per org and hour in each process (the gate is `log_once`'s, process-local; each service worker and replica keeps
   its own), which still catches a key of ours. A `misconfigured` failure that is not a model key (a refused service token)
-  keeps its ERROR every time.
+  keeps its ERROR every time. The query service's entity store warm-up, a plain message rather than a `log_failure` line, takes
+  the same level for a refused key (`error_class.key_refusal_level`) and is WARNING for any other failure.
 - A model failure the transport named without an HTTP status takes the class its status would have given
   (`llm_error_class`): a content filter, a context that does not fit, or a model that cannot take tools `bad_request`; a
   used-up balance (`insufficient_quota`) `rate_limited`; a model the endpoint does not have `not_found`. Each is WARNING:

@@ -7,12 +7,13 @@ Shared by the query service's routes and the durable worker's assembly (DUR3-B2)
 from __future__ import annotations
 
 import inspect
+import logging
 from typing import Any
 
 from app.services.model_identity.call_context import ModelCallContext, bind_call_context
 from app.services.model_identity.principal import service_principal
 from app.services.model_identity.workload import Workload
-from app.utils.error_class import error_text
+from app.utils.error_class import error_text, key_refusal_level
 
 
 async def load_entity_vector_store(
@@ -59,7 +60,9 @@ async def warm_up_entity_vector_store(container: Any, logger_: Any) -> None:  # 
             await store.embedding_fingerprint()
         logger_.info("Entity vector store warmup complete")
     except Exception as exc:
-        logger_.warning("Entity vector store warmup failed (a later search retries): %s", error_text(exc))
+        # A refused model key fails every retry too, so it follows the key's alert rule; anything else may pass by itself.
+        level = key_refusal_level(exc) or logging.WARNING
+        logger_.log(level, "Entity vector store warmup failed (a later search retries): %s", error_text(exc))
 
 
 async def _wait_for_the_bundled_embedder(container: Any, logger_: Any) -> None:  # noqa: ANN401
