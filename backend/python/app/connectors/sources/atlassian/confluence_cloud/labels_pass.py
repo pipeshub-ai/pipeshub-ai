@@ -38,8 +38,12 @@ PAGE_LABELS_IDLE_WINDOW_MS = 15 * 60 * 1000
 PAGE_LABELS_IDLE_FLOOR = 0.2
 # Points claimed from the shared ledger at a time, as a share of the hourly limit: a few ledger writes an hour.
 PAGE_LABELS_CLAIM_SHARE = 0.02
-# What one request may cost at most before its answer says: 1, plus 1 for each page and about 1 for each label.
-PAGE_LABELS_REQUEST_RESERVE = 1 + 2 * PAGE_LABELS_ROTATION_LIMIT
+# The labels of one item an expanded v1 listing returns when no limit is named (the connector's
+# ``V1_EXPANSION_DEFAULT_LIMIT``); more than that is a cut list, not stored.
+PAGE_LABELS_PER_ITEM_MAX = 25
+# The most one request can cost (``listing_points``): 1, plus 1 for each item and each label object. No request goes
+# until this much is held, so one answer never takes the pass past its share.
+PAGE_LABELS_REQUEST_RESERVE = 1 + PAGE_LABELS_ROTATION_LIMIT * (1 + PAGE_LABELS_PER_ITEM_MAX)
 DAY_MS = 24 * 60 * 60 * 1000
 
 

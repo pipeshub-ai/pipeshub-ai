@@ -9,6 +9,7 @@ from app.connectors.sources.atlassian.confluence_cloud.connector import (
 )
 from app.connectors.sources.atlassian.confluence_cloud.labels_pass import (
     DAY_MS,
+    PAGE_LABELS_PER_ITEM_MAX,
     PAGE_LABELS_REQUEST_RESERVE,
     PAGE_LABELS_ROTATION_LIMIT,
     ApiTokenPacer,
@@ -63,6 +64,7 @@ class TestOAuthPacer:
     async def test_a_listing_with_full_label_pages_never_takes_the_pass_past_its_share(self) -> None:
         full = [_page(V1_EXPANSION_DEFAULT_LIMIT)] * PAGE_LABELS_ROTATION_LIMIT
         assert listing_points(full) == PAGE_LABELS_REQUEST_RESERVE, "the reserve is the most one listing can cost"
+        assert PAGE_LABELS_PER_ITEM_MAX == V1_EXPANSION_DEFAULT_LIMIT
         config = InMemoryConfigService()
         with clock.use_clock(T0 + 60_000):
             pacer = OAuthPacer(config, "client-1", SITE)
