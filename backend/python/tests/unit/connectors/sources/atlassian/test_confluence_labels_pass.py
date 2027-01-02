@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from typing import Any
 
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
@@ -14,8 +15,10 @@ from app.connectors.sources.atlassian.confluence_cloud.labels_pass import (
     PAGE_LABELS_ROTATION_LIMIT,
     ApiTokenPacer,
     OAuthPacer,
+    RotationUnit,
     listing_points,
     pass_outlook,
+    rotation_order,
 )
 from app.connectors.sources.atlassian.core.points_ledger import (
     HOUR_MS,
@@ -189,61 +192,97 @@ class TestApiTokenPacer:
             assert pacer.stopped
 
 
-class TestPassOutlook:
-    def test_a_pass_projected_from_the_last_whole_pass_and_this_ones_pace(self) -> None:
-        now = 100 * DAY_MS
-        outlook = pass_outlook([
-            # Half way after 20 days: about 40.
-            {"passStartedAt": now - 20 * DAY_MS, "passPages": 500, "lastPassStartedAt": now - 60 * DAY_MS,
-             "lastPassEndedAt": now - 21 * DAY_MS, "lastPassPages": 1_000},
-            {"lastPassStartedAt": now - 3 * DAY_MS, "lastPassEndedAt": now - 2 * DAY_MS, "lastPassPages": 100},
-        ], now)
-        # Its last page was read 21 days ago, at the end of a 39-day pass; this one reaches it in 20 days, at 41 days old.
-        assert round(outlook.projected_days) == 41
-        assert outlook.oldest_read_at == now - 60 * DAY_MS and not outlook.never_read
-        assert outlook.pages == 1_100 and outlook.fresh_pages == 600
+def _units(*points: dict[str, Any]) -> list[RotationUnit]:
+    return [RotationUnit(space_key=f"S{i}", record_type="CONFLUENCE_PAGE", point=p) for i, p in enumerate(points)]
 
-    def test_a_short_pass_that_ended_long_ago_is_read_as_the_age_of_its_oldest_list(self) -> None:
-        """What a reader sees is how old a list is: a pass of an hour that began 40 days ago, with none since, leaves
-        lists 40 days old however short the pass was."""
+
+def _simulated_oldest_read(units: list[dict[str, Any]], now: int) -> int:
+    """The rotation step by step: the units in the pass's order, each page read in creation order at the pace of the
+    pass under way (else its unit's last pace), and the oldest a list is when it is read again."""
+    order = rotation_order([RotationUnit(u["space"], "CONFLUENCE_PAGE", u["point"]) for u in units])
+    by_space = {u["space"]: u for u in units}
+    pace = next((u["pace"] for u in units if "done" in u), None)
+    at, oldest = now, 0
+    for unit in order:
+        u = by_space[unit.space_key]
+        stamps = [u["last_start"] + i * u["q"] for i in range(u["n"])]
+        per_page = u["pace"] if "done" in u else (pace if pace is not None else u["q"])
+        for i in range(u.get("done", 0), u["n"]):
+            oldest = max(oldest, at - stamps[i])
+            at += per_page
+    return oldest
+
+
+class TestPassOutlook:
+    """``pass_outlook`` projects the oldest a label list will be when the pass reads it again."""
+
+    def test_a_unit_waits_for_the_passes_of_the_units_ahead_of_it(self) -> None:
+        """Lists 18 days old behind a 20-day pass are about 38 days old when their turn comes."""
         now = 100 * DAY_MS
-        outlook = pass_outlook([{"lastPassStartedAt": now - 40 * DAY_MS, "lastPassEndedAt": now - 40 * DAY_MS + HOUR_MS,
-                                 "lastPassPages": 20}], now)
-        assert round(outlook.projected_days) == 40
+        outlook = pass_outlook(_units(
+            {"lastPassStartedAt": now - 18 * DAY_MS, "lastPassEndedAt": now - 1 * DAY_MS, "lastPassPages": 20},
+            {"lastPassStartedAt": now - 20 * DAY_MS, "lastPassEndedAt": now, "lastPassPages": 20},
+        ), now)
+        assert round(outlook.projected_days) == 38
+
+    def test_a_unit_waits_for_the_rest_of_the_pass_under_way_ahead_of_it(self) -> None:
+        now = 100 * DAY_MS
+        outlook = pass_outlook(_units(
+            # 10 of 30 pages in 10 days: 20 days to go.
+            {"passStartedAt": now - 10 * DAY_MS, "passPages": 10, "lastPassStartedAt": now - 25 * DAY_MS,
+             "lastPassEndedAt": now - 15 * DAY_MS, "lastPassPages": 30},
+            {"lastPassStartedAt": now - 15 * DAY_MS, "lastPassEndedAt": now - 5 * DAY_MS, "lastPassPages": 10},
+        ), now)
+        assert round(outlook.projected_days) == 35
 
     def test_with_no_pass_under_way_each_list_is_read_again_at_the_age_of_the_oldest(self) -> None:
         """A pass reads by creation: the pages a 20-day pass read at its start, 25 days ago, are the first the next pass
-        reads, and those it read at its end are reached about 20 days in, at about the same age. Not 45."""
+        reads, and those it read at its end are reached about 20 days in, at about the same age."""
         now = 100 * DAY_MS
-        outlook = pass_outlook([{"lastPassStartedAt": now - 25 * DAY_MS, "lastPassEndedAt": now - 5 * DAY_MS,
-                                 "lastPassPages": 20}], now)
+        outlook = pass_outlook(_units({"lastPassStartedAt": now - 25 * DAY_MS, "lastPassEndedAt": now - 5 * DAY_MS,
+                                       "lastPassPages": 20}), now)
         assert round(outlook.projected_days) == 25
 
     def test_a_pass_slower_than_the_last_one_lets_its_unreached_lists_age_by_the_difference(self) -> None:
-        """Pages not reached yet hold the last pass's reads, taken in the same order: a page is read again the last
-        pass's length after it was read, plus however much slower this pass is."""
         now = 100 * DAY_MS
-        outlook = pass_outlook([{"passStartedAt": now - 10 * DAY_MS, "passPages": 10, "lastPassStartedAt": now - 30 * DAY_MS,
-                                 "lastPassEndedAt": now - 10 * DAY_MS, "lastPassPages": 40}], now)
-        # This pass takes 40 days (10 of 40 pages in 10), the last took 20: its last page is read at 20 + 20 days old.
+        outlook = pass_outlook(_units({"passStartedAt": now - 10 * DAY_MS, "passPages": 10,
+                                       "lastPassStartedAt": now - 30 * DAY_MS, "lastPassEndedAt": now - 10 * DAY_MS,
+                                       "lastPassPages": 40}), now)
+        # Pages read every day against every half day last time: the last page is read again at about 39.5 days old.
         assert round(outlook.projected_days) == 40
 
-    def test_a_unit_waits_for_the_passes_of_the_units_ahead_of_it(self) -> None:
-        """Units run one after another, the one whose last pass began longest ago first: lists 18 days old behind a
-        20-day pass are about 38 days old when their turn comes."""
+    def test_the_share_of_pages_read_in_30_days_and_the_oldest_read(self) -> None:
         now = 100 * DAY_MS
-        outlook = pass_outlook([
-            {"lastPassStartedAt": now - 18 * DAY_MS, "lastPassEndedAt": now - 1 * DAY_MS, "lastPassPages": 20},
-            {"lastPassStartedAt": now - 20 * DAY_MS, "lastPassEndedAt": now, "lastPassPages": 20},
-        ], now)
-        assert round(outlook.projected_days) == 38
+        outlook = pass_outlook(_units(
+            {"passStartedAt": now - 20 * DAY_MS, "passPages": 500, "lastPassStartedAt": now - 60 * DAY_MS,
+             "lastPassEndedAt": now - 21 * DAY_MS, "lastPassPages": 1_000},
+            {"lastPassStartedAt": now - 3 * DAY_MS, "lastPassEndedAt": now - 2 * DAY_MS, "lastPassPages": 100},
+        ), now)
+        assert outlook.oldest_read_at == now - 60 * DAY_MS and not outlook.never_read
+        assert outlook.pages == 1_100 and outlook.fresh_pages == 600
 
-    def test_a_unit_with_no_progress_yet_was_never_read(self) -> None:
+    def test_a_first_pass_is_as_long_as_it_has_run_and_a_unit_with_no_progress_was_never_read(self) -> None:
         now = 100 * DAY_MS
-        outlook = pass_outlook([{"lastPassStartedAt": now - DAY_MS, "lastPassEndedAt": now, "lastPassPages": 5}, {}], now)
-        assert outlook.never_read
-
-    def test_a_first_pass_is_as_long_as_it_has_run_and_some_lists_were_never_read(self) -> None:
-        now = 100 * DAY_MS
-        outlook = pass_outlook([{"passStartedAt": now - 35 * DAY_MS, "passPages": 10}], now)
+        outlook = pass_outlook(_units({"passStartedAt": now - 35 * DAY_MS, "passPages": 10}), now)
         assert round(outlook.projected_days) == 35 and outlook.never_read
+        assert pass_outlook(_units({"lastPassStartedAt": now - DAY_MS, "lastPassEndedAt": now, "lastPassPages": 5}, {}),
+                            now).never_read
+
+    def test_the_projection_is_the_rotation_played_out(self) -> None:
+        rng = random.Random(7)
+        now = 1_000 * DAY_MS
+        for _ in range(300):
+            units = []
+            for i in range(rng.randint(1, 6)):
+                n, q = rng.randint(1, 30), rng.randint(1, 5) * HOUR_MS
+                last_start = now - rng.randint(0, 60) * DAY_MS - n * q
+                units.append({"space": f"S{i}", "n": n, "q": q, "last_start": last_start, "point": {
+                    "lastPassStartedAt": last_start, "lastPassEndedAt": last_start + n * q, "lastPassPages": n}})
+            if rng.random() < 0.6:
+                u = min(units, key=lambda x: (x["last_start"], x["space"]))
+                if u["n"] > 1:
+                    u["done"], u["pace"] = rng.randint(1, u["n"] - 1), rng.randint(1, 8) * HOUR_MS
+                    u["point"].update(passStartedAt=now - u["done"] * u["pace"], passPages=u["done"])
+            projected = pass_outlook([RotationUnit(u["space"], "CONFLUENCE_PAGE", u["point"]) for u in units], now)
+            assert projected.projected_days is not None
+            assert abs(projected.projected_days * DAY_MS - _simulated_oldest_read(units, now)) < 1, units
