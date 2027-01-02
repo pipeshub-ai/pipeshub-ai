@@ -208,7 +208,7 @@ keep the graph path.
 Any record can carry its source's own fields: `Record.source_attributes`, stored on the record as `sourceAttributes` (JSON
 text every graph store holds, keyed by catalog key) and returned in record query rows. The record schema accepts the field
 from this release, and a connector's records are written with it from a later one, once the connector joins
-`entities.SOURCE_ATTRIBUTE_WRITERS` (read only through `entities.writes_values`; empty today, one connector joins at a
+`entities.SOURCE_ATTRIBUTE_WRITERS` (read only through `entities.writes_values`; Zendesk is on it, one connector joins at a
 time): a schema change is expand-then-contract, so a process of the previous release never meets a record field it would
 refuse. The list gates the read side too: a connector off it has its keys answer as unknown whatever its stored coverage
 says (`Catalog.covered`), so taking one off stops its writes and its answers together. A connector that adds an adapter for its
