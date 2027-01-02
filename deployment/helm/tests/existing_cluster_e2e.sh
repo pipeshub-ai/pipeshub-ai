@@ -23,7 +23,7 @@ export AWS_PAGER="" AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
 step() { printf '\n==> %s\n' "$*"; }
 
 up() {
-  local config account policy_arn lbc_version vpc_id
+  local config account policy_arn policy_file lbc_version lbc_sha256 vpc_id
   config="$(mktemp)"
   cat >"$config" <<EOF
 apiVersion: eksctl.io/v1alpha5
@@ -86,19 +86,26 @@ EOF
   policy_arn="arn:aws:iam::${account}:policy/PipesHub-${CLUSTER}-LBController"
   helm repo add eks https://aws.github.io/eks-charts >/dev/null 2>&1 || true
   helm repo update eks >/dev/null
-  lbc_version="$(helm show chart eks/aws-load-balancer-controller | sed -n 's/^appVersion: *//p' | tr -d '"')"
+  # The versions deploy.sh pins.
+  lbc_version="$(sed -n 's/^LBC_CHART_VERSION=.*:-\(.*\)}"$/\1/p' "${AWS_DIR}/deploy.sh")"
+  lbc_sha256="$(sed -n 's/^LBC_POLICY_SHA256=.*:-\(.*\)}"$/\1/p' "${AWS_DIR}/deploy.sh")"
+  [[ -n "$lbc_version" && -n "$lbc_sha256" ]] || { echo "could not read the controller pins from deploy.sh" >&2; exit 1; }
   if ! aws iam get-policy --policy-arn "$policy_arn" >/dev/null 2>&1; then
-    curl -fsSL -o "${TMPDIR:-/tmp}/lbc-iam-policy.json" \
-      "https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/${lbc_version}/docs/install/iam_policy.json"
+    policy_file="$(mktemp)"
+    curl -fsSL -o "$policy_file" \
+      "https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/v${lbc_version}/docs/install/iam_policy.json"
+    [[ "$({ sha256sum "$policy_file" 2>/dev/null || shasum -a 256 "$policy_file"; } | cut -d' ' -f1)" == "$lbc_sha256" ]] \
+      || { echo "the controller's IAM policy does not match its pinned SHA-256" >&2; exit 1; }
     aws iam create-policy --policy-name "PipesHub-${CLUSTER}-LBController" \
-      --policy-document "file://${TMPDIR:-/tmp}/lbc-iam-policy.json" >/dev/null
+      --policy-document "file://${policy_file}" >/dev/null
+    rm -f "$policy_file"
   fi
   eksctl create iamserviceaccount --cluster "$CLUSTER" --region "$REGION" \
     --namespace kube-system --name aws-load-balancer-controller \
     --role-name "PipesHub-${CLUSTER}-LBController" --attach-policy-arn "$policy_arn" \
     --override-existing-serviceaccounts --approve
   vpc_id="$(aws eks describe-cluster --name "$CLUSTER" --query cluster.resourcesVpcConfig.vpcId --output text)"
-  helm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-controller -n kube-system \
+  helm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-controller --version "$lbc_version" -n kube-system \
     --set clusterName="$CLUSTER" --set region="$REGION" --set vpcId="$vpc_id" \
     --set serviceAccount.create=false --set serviceAccount.name=aws-load-balancer-controller \
     --wait --timeout 10m >/dev/null

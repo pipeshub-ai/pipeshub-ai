@@ -41,6 +41,10 @@ DISCARD_KEY=false
 PIPESHUB_INBOUND_CIDRS="${PIPESHUB_INBOUND_CIDRS:-}"
 PIPESHUB_ALLOW_PUBLIC_ACCESS="${PIPESHUB_ALLOW_PUBLIC_ACCESS:-}"
 ACTION=deploy
+# The AWS Load Balancer Controller chart and the SHA-256 of the IAM policy published at the tag of the controller in
+# that chart (its appVersion). Move both together: a policy that does not match is refused.
+LBC_CHART_VERSION="${LBC_CHART_VERSION:-3.6.3}"
+LBC_POLICY_SHA256="${LBC_POLICY_SHA256:-16f232c9d9f79366fe949c4550ad517a202380058a9e48d45a4e215044a20a6a}"
 
 usage() {
   cat <<'EOF'
@@ -320,6 +324,8 @@ ensure_addons() { # cluster config
   done
   eksctl create addon --config-file "$1"
 }
+
+sha256_of() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1"; } | cut -d' ' -f1; }
 
 ensure_iam_policy() { # name, document file -> prints ARN
   local arn="arn:aws:iam::${ACCOUNT_ID}:policy/$1" old
@@ -1390,10 +1396,15 @@ else
   step "AWS Load Balancer Controller"
   helm repo add eks https://aws.github.io/eks-charts >/dev/null 2>&1 || true
   helm repo update eks >/dev/null
-  LBC_VERSION="$(helm show chart eks/aws-load-balancer-controller | sed -n 's/^appVersion: *//p' | tr -d '"')"
-  [[ -n "$LBC_VERSION" ]] || die "could not read the controller version from the eks chart repo"
+  # Charts before 3.0.0 number the controller differently: chart 1.14.0 installs v2.14.0.
+  LBC_VERSION="$(helm show chart eks/aws-load-balancer-controller --version "$LBC_CHART_VERSION" \
+    | sed -n 's/^appVersion: *//p' | tr -d "\"'")"
+  [[ "$LBC_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || die "could not read the controller version of the aws-load-balancer-controller chart ${LBC_CHART_VERSION}"
   curl -fsSL -o "${STATE_DIR}/lbc-iam-policy.json" \
     "https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/${LBC_VERSION}/docs/install/iam_policy.json"
+  [[ "$(sha256_of "${STATE_DIR}/lbc-iam-policy.json")" == "$LBC_POLICY_SHA256" ]] \
+    || die "the IAM policy of AWS Load Balancer Controller ${LBC_VERSION} does not match its pinned SHA-256 (LBC_POLICY_SHA256). The policy and the controller were not changed"
   LBC_POLICY_ARN="$(ensure_iam_policy "PipesHub-${CLUSTER}-LBController" "${STATE_DIR}/lbc-iam-policy.json")"
   eksctl create iamserviceaccount \
     --cluster "$CLUSTER" --region "$REGION" \
@@ -1403,6 +1414,7 @@ else
     --override-existing-serviceaccounts --approve
   VPC_ID="$(aws eks describe-cluster --name "$CLUSTER" --query cluster.resourcesVpcConfig.vpcId --output text)"
   helm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-controller \
+    --version "$LBC_CHART_VERSION" \
     -n kube-system \
     --set clusterName="$CLUSTER" \
     --set region="$REGION" \

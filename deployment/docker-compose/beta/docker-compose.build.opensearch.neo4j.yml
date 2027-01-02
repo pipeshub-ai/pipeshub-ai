@@ -174,7 +174,7 @@ services:
       # Redis config (used for KV store and message broker)
       - REDIS_HOST=redis
       - REDIS_PORT=6379
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?set REDIS_PASSWORD to a random value, e.g. openssl rand -hex 24}
       - REDIS_URL=redis://:${REDIS_PASSWORD:-}@redis:6379
       - REDIS_KV_PREFIX=${REDIS_KV_PREFIX:-pipeshub:kv:}
       - REDIS_TIMEOUT=${REDIS_TIMEOUT:-10000}
@@ -519,13 +519,15 @@ services:
         soft: 65536
         hard: 65536
     restart: always
+    # Redis always requires its password; REDISCLI_AUTH signs in the healthcheck and redis-cli.
     environment:
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?set REDIS_PASSWORD to a random value, e.g. openssl rand -hex 24}
+      - REDISCLI_AUTH=${REDIS_PASSWORD:-}
     command: >
-      redis-server
+      sh -c 'exec docker-entrypoint.sh redis-server
       --appendonly yes
       --appendfsync everysec
-      ${REDIS_PASSWORD:+--requirepass ${REDIS_PASSWORD}}
+      --requirepass "$$REDIS_PASSWORD"'
     volumes:
       - redis_data:/data
     healthcheck:

@@ -526,7 +526,14 @@ reads. They also publish the app on `127.0.0.1` unless `APP_BIND_ADDRESS` says o
 OpenSearch (9200) and OpenSearch Dashboards (5601) ports are published on `127.0.0.1` only; `APP_BIND_ADDRESS` does not
 open them.
 
+Both files also require `REDIS_PASSWORD`, and every Redis in them asks for it, the published vector Redis included.
+
 **A new stack:** set each password to its own `openssl rand -hex 24`.
+
+**An existing stack without `REDIS_PASSWORD`:** set it to a new `openssl rand -hex 24` in `.env` before you start the
+stack again. Redis keeps no copy of its password, so its data stays and nothing has to be changed in it. Start the whole
+stack, so that the app and Redis get the same value, and give the password to any tool of your own that connects to the
+published port. A stack that already sets `REDIS_PASSWORD` keeps its value.
 
 **An existing stack:** MongoDB and Neo4j keep the login their volume was created with, so a new value in `.env` alone
 locks the app out.

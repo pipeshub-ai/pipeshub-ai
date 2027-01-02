@@ -8,6 +8,7 @@ EKS_SCRIPTS_ROOT runs the same cases against another checkout.
 """
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -291,6 +292,8 @@ def kubectl():
     if args[:2] == ["get", "storageclass"]:
         finish("WaitForFirstConsumer" if any("volumeBindingMode" in a for a in args) else "gp3")
     if args[:2] == ["get", "nodes"]:
+        if opt("-l").startswith("pipeshub/role="):
+            finish("\n".join("node%d Ready <none> 1d v1.34" % n for n in range(4)))
         finish("\n".join("node%d Ready <none> 1d v1.34" % n for n in range(1, state.get("nodes", 1) + 1)))
     if args[:2] == ["get", "pods"]:
         finish("pod/app-0" if "-o" in args and "name" in args else "")
@@ -334,6 +337,12 @@ def helm():
         finish(code=1, err="Error: Kubernetes cluster unreachable: connection refused")
     if args[0] == "status":
         finish() if state["release"] else finish(code=1, err="Error: release: not found")
+    if args[:2] == ["show", "chart"]:
+        # As eks-charts: with no --version it is the newest release, and the 1.x charts carry a v2 controller.
+        version = opt("--version") or "9.9.9"
+        finish("appVersion: " + state.get("lbc_app_version", "v2" + version[1:] if version[0] == "1" else "v" + version))
+    if args[0] == "upgrade" and "aws-load-balancer-controller" in args:
+        finish()
     if args[0] == "upgrade":
         # A Secret the release made and the new render leaves out is deleted, unless it is annotated keep.
         notes = state.get("k8s_annotations", {})
@@ -365,6 +374,10 @@ elif tool == "eksctl":
         state["cluster"] = False
     finish("0.231.0" if args[:1] == ["version"] else "")
 elif tool == "curl":
+    if args[-1].endswith("/iam_policy.json"):
+        with open(opt("-o"), "w") as handle:
+            handle.write(state["lbc_policy"])
+        finish()
     finish("200")
 '''
 
@@ -384,6 +397,10 @@ class EksCase(unittest.TestCase):
             found = shutil.which(tool, path="/usr/bin:/bin")
             self.assertIsNotNone(found, tool)
             (self.bin / tool).symlink_to(found)
+        for tool in ("sha256sum", "shasum"):  # Linux has the first, macOS the second
+            found = shutil.which(tool, path="/usr/bin:/bin")
+            if found:
+                (self.bin / tool).symlink_to(found)
         (self.bin / "python3").symlink_to(sys.executable)
         stub = self.tmp / "stub.py"
         stub.write_text(STUB)
@@ -1090,6 +1107,62 @@ class PinnedCluster(EksCase):
         self.assert_ok(self.deploy("--destroy"))
         self.assertTrue(any(c[:2] == ["helm", "uninstall"] for c in self.calls))
         self.assertEqual(self.unpinned_calls(), [])
+
+
+class LoadBalancerController(EksCase):
+    """On its own cluster the script installs a pinned controller, with an IAM policy whose bytes it has checked."""
+
+    PUBLISHED = '{"Version": "2012-10-17", "Statement": []}'
+    POLICY = "PipesHub-pipeshub-LBController"
+    chart = None  # LBC_CHART_VERSION; None leaves the script's own
+
+    def env(self):
+        return dict(
+            super().env(), LBC_POLICY_SHA256=hashlib.sha256(self.PUBLISHED.encode()).hexdigest(),
+            KMS_KEY_ARN="arn:aws:kms:us-east-1:111111111111:key/own",
+            **({"LBC_CHART_VERSION": self.chart} if self.chart else {}))
+
+    def deploy_own(self, policy):
+        self.state["lbc_policy"] = policy
+        return self.deploy(
+            "--zones", "us-east-1a,us-east-1b,us-east-1c", "--inbound-cidrs", "203.0.113.0/24", existing=False)
+
+    def policy_urls(self):
+        return [c[-1] for c in self.calls if c[0] == "curl" and c[-1].endswith("/iam_policy.json")]
+
+    def controller_installs(self):
+        return [c for c in self.calls if c[:2] == ["helm", "upgrade"] and "aws-load-balancer-controller" in c]
+
+    def test_chart_and_policy_are_of_the_same_pinned_version(self):
+        self.assert_ok(self.deploy_own(self.PUBLISHED))
+        (install,) = self.controller_installs()
+        self.assertIn("--version", install)
+        version = install[install.index("--version") + 1]
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+        (url,) = self.policy_urls()
+        self.assertIn(f"/v{version}/", url)
+        self.assertEqual(self.state["policies"][self.POLICY], self.PUBLISHED)
+
+    def test_another_chart_gets_the_policy_of_the_controller_in_it(self):
+        self.chart = "1.14.0"
+        self.assert_ok(self.deploy_own(self.PUBLISHED))
+        (install,) = self.controller_installs()
+        self.assertEqual(install[install.index("--version") + 1], "1.14.0")
+        self.assertEqual(self.policy_urls()[0].split("/")[5], "v2.14.0")
+
+    def test_a_chart_whose_controller_version_cannot_be_read_is_refused(self):
+        self.state["lbc_app_version"] = "main/../../someone"
+        result = self.deploy_own(self.PUBLISHED)
+        self.assertNotEqual(result.returncode, 0, self.output)
+        self.assertIn("could not read the controller version", self.output)
+        self.assertEqual((self.policy_urls(), self.state["policies"], self.controller_installs()), ([], {}, []))
+
+    def test_a_policy_with_another_checksum_is_refused(self):
+        result = self.deploy_own(self.PUBLISHED.replace("[]", '[{"Effect": "Allow", "Action": "*", "Resource": "*"}]'))
+        self.assertNotEqual(result.returncode, 0, self.output)
+        self.assertIn("does not match its pinned SHA-256", self.output)
+        self.assertEqual(self.state["policies"], {})
+        self.assertEqual(self.controller_installs(), [])
 
 
 class Bucket(EksCase):

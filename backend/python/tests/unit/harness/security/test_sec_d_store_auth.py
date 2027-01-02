@@ -133,6 +133,49 @@ def test_a_beta_preset_requires_its_database_passwords_in_the_store_and_the_app(
 
 
 @pytest.mark.parametrize("path", BETA_FILES, ids=lambda p: p.name)
+def test_every_redis_of_a_beta_preset_always_requires_its_password(path: Path) -> None:
+    services = _services(path)
+    assert _env(services["pipeshub-ai"])["REDIS_PASSWORD"].startswith("${REDIS_PASSWORD:?")
+    stores = {name: svc for name, svc in services.items() if str(svc.get("image")).startswith("redis:")}
+    assert "redis" in stores
+    assert ("redis-vector" in stores) == ("REDIS_VECTOR_HOST" in _env(services["pipeshub-ai"]))
+    for name, redis in stores.items():
+        command = str(redis["command"])
+        assert '--requirepass "$$REDIS_PASSWORD"' in command, name
+        assert "${REDIS_PASSWORD" not in command, f"{name}: the password must come from the environment"
+        env = _env(redis)
+        assert env["REDIS_PASSWORD"].startswith("${REDIS_PASSWORD:?"), name
+        assert env["REDISCLI_AUTH"] == "${REDIS_PASSWORD:-}", f"{name}: the healthcheck signs in with it"
+
+
+def _has_docker_compose() -> bool:
+    if shutil.which("docker") is None:
+        return False
+    return subprocess.run(["docker", "compose", "version"], capture_output=True, timeout=60, check=False).returncode == 0
+
+
+@pytest.mark.parametrize("path", BETA_FILES, ids=lambda p: p.name)
+def test_compose_refuses_a_beta_preset_without_a_redis_password(path: Path) -> None:
+    """Rendering only: nothing is started, and no daemon is needed."""
+    if not _has_docker_compose():
+        pytest.skip("docker compose is not installed")
+    others = dict.fromkeys(("SECRET_KEY", "MONGO_PASSWORD", "NEO4J_PASSWORD", "DOCKER_PROXY_TOKEN"), "test")
+
+    def render(**env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["docker", "compose", "-f", str(path), "--env-file", os.devnull, "config", "--quiet"],
+            capture_output=True, text=True, timeout=60, check=False,
+            env={"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"), **others, **env},
+        )
+
+    complete = render(REDIS_PASSWORD="test")
+    assert complete.returncode == 0, complete.stderr
+    for refused in (render(), render(REDIS_PASSWORD="")):
+        assert refused.returncode != 0
+        assert "set REDIS_PASSWORD" in refused.stderr
+
+
+@pytest.mark.parametrize("path", BETA_FILES, ids=lambda p: p.name)
 def test_the_beta_guide_carries_over_the_whole_mongodb_login_of_a_preset(path: Path) -> None:
     guide = (COMPOSE_DIR / "ADVANCED_DEPLOYMENT.md").read_text(encoding="utf-8")
     section = guide.split("### Beta compose files: database passwords are required\n", 1)[1].split("\n---\n", 1)[0]
