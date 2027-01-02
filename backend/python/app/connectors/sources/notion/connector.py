@@ -336,9 +336,17 @@ def _row_read_version(edited_ms: int | None, read_ms: int) -> int | None:
     return max(edited_ms, minute + min(max(read_ms - minute, 0), _EDIT_MINUTE_MS - 1))
 
 
+def _revision_parts(revision: str | None) -> tuple[str, list[str]]:
+    """A page's revision read apart: the part last_edited_time sets, then the parts after it (the comment part, the
+    block-comments and unread marks, the row mark), in their stored order. Every reader of the format goes through
+    here."""
+    head, *parts = (revision or "").split("|")
+    return head, parts
+
+
 def _edit_part(revision: str | None) -> str | None:
     """A revision without the comment digest or row marker: the part last_edited_time sets."""
-    return revision.split("|", 1)[0] if revision else revision
+    return _revision_parts(revision)[0] if revision else revision
 
 
 _UNREAD_MARK = "unread"
@@ -364,14 +372,14 @@ def _as_unread(revision: str | None) -> str:
 
 
 def _is_unread(revision: str | None) -> bool:
-    return _UNREAD_MARK in (revision or "").split("|")[1:]
+    return _UNREAD_MARK in _revision_parts(revision)[1]
 
 
 def _comments_read_as_none(revision: str | None) -> bool:
     """True only for a revision a read of every comment it covers wrote when it found none. A revision without a
     comment part says nothing: a placeholder promoted, or a page saved before this part was written, had none read.
     With the page's block comments owed, that read covered its own comments, as its stream does."""
-    return _COMMENTS_NONE in (revision or "").split("|")[1:]
+    return _comment_part(revision) == _COMMENTS_NONE
 
 
 def _reads_own_comments_only(revision: str | None) -> bool:
@@ -388,7 +396,7 @@ def _without_comments_read(revision: str | None) -> str | None:
     if not revision:
         return revision
     own_only = _reads_own_comments_only(revision)
-    head, *parts = revision.split("|")
+    head, parts = _revision_parts(revision)
     return "|".join([head, *(p for p in parts if not (p == _COMMENTS_NONE or (own_only and _is_comments_read_part(p))))])
 
 
@@ -399,11 +407,16 @@ _BLOCK_COMMENTS_OWED = "bc:owed"
 
 
 def _owes_block_comments(revision: str | None) -> bool:
-    return _BLOCK_COMMENTS_OWED in (revision or "").split("|")[1:]
+    return _BLOCK_COMMENTS_OWED in _revision_parts(revision)[1]
 
 
 def _with_block_comments_owed(revision: str | None) -> str | None:
     return f"{revision}|{_BLOCK_COMMENTS_OWED}" if revision else revision
+
+
+def _comment_part(revision: str | None) -> str | None:
+    """The revision's comment part: a digest, ``comments:none``, ``comments:refused``, or None when it has none."""
+    return next((p for p in _revision_parts(revision)[1] if p.startswith(_COMMENT_DIGEST_PREFIX)), None)
 
 
 def _is_comments_read_part(part: str) -> bool:
@@ -414,18 +427,26 @@ def _is_comments_read_part(part: str) -> bool:
 def _comments_read(revision: str | None) -> bool:
     """True for a revision whose read saw every comment it covers (a digest, or none). Without one, a read was refused
     somewhere: a re-check of an owed page may have read some blocks' comments, so its stream asks for them all."""
-    return any(_is_comments_read_part(p) for p in (revision or "").split("|")[1:])
+    part = _comment_part(revision)
+    return part is not None and _is_comments_read_part(part)
 
 
 def _is_comment_attachment_id(external_id: str | None) -> bool:
     return (external_id or "").startswith(("ca_", "comment_attachment_"))
 
 
+# Parts that say what is still to read, not what was indexed. A read that found no comments and one refused them index
+# the same text, and so does a revision with no comment part (stored before this part was written, or by a refused
+# read before the refusal had a part of its own). A digest is indexed text: comments added, edited or removed.
+_NOT_INDEXED_PARTS = frozenset({_BLOCK_COMMENTS_OWED, _COMMENTS_NONE, _COMMENTS_REFUSED})
+
+
 def _as_indexed(revision: str | None) -> str | None:
     """``revision`` without the parts that say what is still to read, not what was indexed."""
     if not revision:
         return revision
-    return "|".join(p for p in revision.split("|") if p not in (_BLOCK_COMMENTS_OWED, _COMMENTS_NONE))
+    head, parts = _revision_parts(revision)
+    return "|".join([head, *(p for p in parts if p not in _NOT_INDEXED_PARTS)])
 
 
 def _read_in_full(records: list[tuple[Record, list[Permission]]] | None) -> bool:
@@ -4896,8 +4917,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # What was indexed is the whole page, and only the revision's comment state moves: a page stored before a
         # read wrote that it found none, or one whose owed block comments turned out to be none. Not on one in our
         # trash: that write would skip the save's own rules for it.
+        # A refused read keeps none of the comments it did read in the revision. It skips the save only over a page
+        # stored from a refused read too (no comments read), where saving adds nothing: a page stored from a complete
+        # read is saved, so its stream reads the comments this read could see.
         revision_only = (
-            recheck_comments and same_edit and is_live_record(existing) and not partly_read
+            recheck_comments and same_edit and is_live_record(existing)
+            and (not partly_read or not _comments_read(existing.external_revision_id))
             and existing.external_revision_id != record.external_revision_id
             and _as_indexed(existing.external_revision_id) == _as_indexed(record.external_revision_id)
         )
