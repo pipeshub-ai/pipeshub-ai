@@ -20,6 +20,7 @@ import pytest
 
 from app.agents.actions.storage_search import landlock_exec
 from app.agents.actions.storage_search import storage_search as ss
+from tests.support.settle import settle
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -410,6 +411,6 @@ async def test_after_a_start_the_sweep_looks_again_until_none_is_left(records: P
     monkeypatch.setattr(ss, "_resolve_mount_root", lambda _name: str(mount / "mount"))
     monkeypatch.setattr(ss, "_STALE_HARD_LINK_VIEW_SECS", 0.3)
     monkeypatch.setattr(ss, "_STARTUP_SWEEP_EVERY_SECS", 0.1)
-    await asyncio.wait_for(ss.sweep_orphan_views_at_startup(MagicMock(get_config=AsyncMock(return_value={})), graph), 1.5)
+    await settle(ss.sweep_orphan_views_at_startup(MagicMock(get_config=AsyncMock(return_value={})), graph))
     assert not fresh.exists()
     assert stored(conn, 0).stat().st_nlink == 1
