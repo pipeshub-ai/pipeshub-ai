@@ -532,14 +532,21 @@ async def test_a_batch_sent_again_after_it_could_not_be_noted_makes_the_counts_m
     assert (done["state"], done["removed"]) == ("done", 0), done
 
 
+async def after(seconds: float, call: object) -> object:
+    await asyncio.sleep(seconds)
+    return await call
+
+
+# At once, the end comes before every push that names the session; later ones let some or all of them be saved.
+@pytest.mark.parametrize("later", [0, 0.04, 0.08, 0.12, 0.2])
 @pytest.mark.parametrize("end", ["abort", "complete"])
-async def test_pushes_crossing_the_end_of_a_full_sync_keep_what_they_send(s: Source, end: str) -> None:
+async def test_pushes_crossing_the_end_of_a_full_sync_keep_what_they_send(s: Source, end: str, later: float) -> None:
     session = await opened(s)
     await s.writer.apply(s.ctx, named(session, box("box", "ann")))
     ending = sweep.abort(s.writer, s.ctx, session) if end == "abort" \
         else sweep.complete(s.writer, s.ctx, session, {"items": 1, "containers": 1, "groups": 0})
     plain, _, *sent = await asyncio.gather(
-        s.writer.apply(s.ctx, [doc("gone", "bob")]), ending,
+        s.writer.apply(s.ctx, [doc("gone", "bob")]), after(later, ending),
         *(s.writer.apply(s.ctx, named(session, doc("gone", "bob"))) for _ in range(4)), return_exceptions=True,
     )
     assert [o.error for o in plain] == [None]
@@ -549,7 +556,7 @@ async def test_pushes_crossing_the_end_of_a_full_sync_keep_what_they_send(s: Sou
     view = sweep.view(await sweep.read_session(s.writer, s.ctx, session))
     if view["state"] == "held":  # complete came before every push that named the session
         view = await approved(s, session, view)
-    left = ("aborted", "live") if end == "abort" else ("done", "deleted")
+    left = ("aborted", "live") if end == "abort" else ("done", "swept")
     assert (view["state"], (await s.row("item", "kept")).state) == left, view
     assert (await s.row("item", "gone")).state == "live"
 
