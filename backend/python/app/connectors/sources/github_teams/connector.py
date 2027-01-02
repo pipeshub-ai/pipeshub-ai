@@ -54,6 +54,7 @@ from app.connectors.core.constants import (
     CONNECTOR_EMAIL_IDENTITY_INFO,
     IconPaths,
 )
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -87,6 +88,7 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.registry.strict_filter_rows import explained
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.github.declaration import GITHUB_DECLARATION
 from app.connectors.sources.github_teams.common.apps import GitHubTeamsApp
 from app.connectors.sources.github_teams.common.utils import (
     sync_window_start,
@@ -592,6 +594,10 @@ class GitHubTeamsConnector(BaseConnector):
     # ------------------------------------------------------------------
     # Reindex
     # ------------------------------------------------------------------
+
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        # The personal connector builds its issues and pull requests with this same code, so one declaration holds both.
+        return GITHUB_DECLARATION
 
     async def reindex_records(self, records: list[Record]) -> None:
         """Reindex a list of records: refresh changed work items, re-queue others."""

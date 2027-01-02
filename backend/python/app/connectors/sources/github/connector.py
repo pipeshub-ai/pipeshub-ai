@@ -87,7 +87,6 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.registry.strict_filter_rows import explained
 from app.connectors.sources.github.common.apps import GithubApp
-from app.connectors.sources.github.declaration import GITHUB_DECLARATION
 from app.connectors.sources.github.label_attributes import LabelAttributes
 from app.connectors.sources.github_teams.common.utils import (
     listing_payload,
@@ -111,9 +110,6 @@ from app.utils import error_class
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    from app.connectors.core.interfaces.connector.declaration import (
-        ConnectorDeclaration,
-    )
     from app.connectors.sources.github_teams.constants import ReindexSkip
     from app.connectors.sources.github_teams.models import RecordUpdate
     from app.models.entities import Record
@@ -477,9 +473,6 @@ class GithubConnector(GitHubTeamsConnector):
         operation, not an N-record fan-out.
         """
         return self._connector_group_permission
-
-    def connector_declaration(self) -> ConnectorDeclaration | None:
-        return GITHUB_DECLARATION
 
     @reports_failed_sync("GitHub")
     async def run_sync(self) -> None:
