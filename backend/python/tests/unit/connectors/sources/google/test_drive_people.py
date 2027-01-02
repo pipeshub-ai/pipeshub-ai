@@ -22,36 +22,27 @@ BOB = {
 }
 
 
-def test_my_drive_file_maps_owner_author_and_last_modifier() -> None:
+def test_my_drive_file_maps_owner_and_last_modifier() -> None:
     people = drive_file_people({"id": "f1", "owners": [ALICE], "lastModifyingUser": BOB})
 
     alice = SourcePerson(source_id="04577261180293727771", email="alice@example.com", display_name="Alice Smith")
     bob = SourcePerson(source_id="11223344556677889900", email="bob@example.com", display_name="Bob Jones")
     assert people.owners == [alice]
-    assert people.authored_by == alice
     assert people.last_modified_by == bob
 
 
-def test_shared_drive_file_has_no_author() -> None:
+def test_shared_drive_file_has_no_owner() -> None:
     people = drive_file_people({"id": "f1", "driveId": "sd-1", "owners": [], "lastModifyingUser": BOB})
 
-    assert people.authored_by is None
     assert people.owners == []
     assert people.last_modified_by is not None
     assert people.last_modified_by.email == "bob@example.com"
-
-
-def test_shared_drive_file_with_stray_owner_still_has_no_author() -> None:
-    people = drive_file_people({"id": "f1", "driveId": "sd-1", "owners": [ALICE]})
-
-    assert people.authored_by is None
 
 
 def test_missing_people_fields_give_empty_values() -> None:
     people = drive_file_people({"id": "f1"})
 
     assert people.owners == []
-    assert people.authored_by is None
     assert people.last_modified_by is None
 
 
@@ -60,14 +51,13 @@ def test_user_without_email_or_permission_id_is_dropped() -> None:
 
     assert people.last_modified_by is None
     assert people.owners == []
-    assert people.authored_by is None
 
 
 def test_service_account_is_marked() -> None:
     robot = {"displayName": "sync bot", "emailAddress": "bot@proj.iam.gserviceaccount.com", "permissionId": "999"}
     people = drive_file_people({"id": "f1", "owners": [robot], "lastModifyingUser": robot})
 
-    assert people.authored_by is not None and people.authored_by.is_service_account
+    assert people.owners[0].is_service_account
     assert people.last_modified_by is not None and people.last_modified_by.is_service_account
 
 
@@ -110,7 +100,6 @@ def test_owner_email_is_filled_from_the_permission_with_the_same_id() -> None:
 
     assert people.owners[0].email == "test@ext.test"
     assert people.owners[0].source_id == "01448"
-    assert people.authored_by is not None and people.authored_by.email == "test@ext.test"
 
 
 def test_last_modifier_email_is_filled_the_same_way() -> None:
@@ -250,7 +239,7 @@ def test_a_person_drive_gave_no_address_for_is_not_linked_by_id_and_their_role_k
     set_drive_people(record, drive_file_people({"id": "f1", "owners": [hidden], "lastModifyingUser": hidden}))
 
     assert record.owners == [] and record.authored_by is None and record.last_modified_by is None
-    assert sorted(record.people_unknown) == ["AUTHORED_BY", "LAST_MODIFIED_BY", "OWNED_BY"]
+    assert sorted(record.people_unknown) == ["LAST_MODIFIED_BY", "OWNED_BY"]
 
 
 def test_people_with_addresses_are_set_and_no_role_is_unknown() -> None:
@@ -261,3 +250,16 @@ def test_people_with_addresses_are_set_and_no_role_is_unknown() -> None:
     assert [o.email for o in record.owners] == ["alice@example.com"]
     assert record.last_modified_by is not None and record.last_modified_by.email == "alice@example.com"
     assert record.people_unknown == []
+
+
+def test_a_my_drive_files_single_owner_is_not_written_as_its_author() -> None:
+    """Drive's File resource has no creator field, and ownership can be transferred (``permissions.create`` with
+    ``transferOwnership``): the owner is who holds the file now, not who wrote it."""
+    record = _record()
+
+    set_drive_people(record, drive_file_people({"id": "f1", "owners": [ALICE], "lastModifyingUser": BOB}))
+
+    assert record.authored_by is None
+    assert [o.email for o in record.owners] == ["alice@example.com"]
+    # Not left as unknown either, so a re-sync clears the author edge an older build wrote.
+    assert "AUTHORED_BY" not in record.people_unknown

@@ -929,7 +929,7 @@ class TestTeamInit:
 
 
 class TestTeamDriveItemPeople:
-    async def test_my_drive_file_carries_owner_author_and_last_modifier(self, connector) -> None:
+    async def test_my_drive_file_carries_owner_and_last_modifier_and_no_author(self, connector) -> None:
         connector.drive_data_source.permissions_list = AsyncMock(return_value={"permissions": []})
         metadata = _make_file_metadata(
             owners=[{"displayName": "Alice", "emailAddress": "alice@example.com", "permissionId": "p-alice"}],
@@ -943,8 +943,8 @@ class TestTeamDriveItemPeople:
 
         record = result.record
         assert [o.email for o in record.owners] == ["alice@example.com"]
-        assert record.authored_by is not None
-        assert record.authored_by.source_id == "p-alice"
+        # Drive has no creator field and ownership can move: the owner is not the author.
+        assert record.authored_by is None
         assert record.last_modified_by is not None
         assert record.last_modified_by.email == "bob@example.com"
 
@@ -1150,7 +1150,7 @@ class TestTeamDriveItemSharedWith:
         record = result.record
         assert [p.email for p in record.shared_with] == ["bob@example.com"]
         assert record.owners == [] and record.last_modified_by is None and record.authored_by is None
-        assert sorted(record.people_unknown) == ["AUTHORED_BY", "LAST_MODIFIED_BY", "OWNED_BY"]
+        assert sorted(record.people_unknown) == ["LAST_MODIFIED_BY", "OWNED_BY"]
 
     async def test_a_later_sync_whose_read_hides_an_address_keeps_the_stored_shares(self, connector) -> None:
         """A new sync knows no address yet: the share stays on the person stored by email."""
@@ -1354,7 +1354,6 @@ class TestTeamDriveItemSharedWith:
         )
 
         assert result.record.owners[0].email == "test@ext.test"
-        assert result.record.authored_by is not None and result.record.authored_by.email == "test@ext.test"
 
 
 async def test_a_reindex_reads_folder_sharing_afresh(connector) -> None:

@@ -791,7 +791,7 @@ class TestBatchProcessing:
 
 
 class TestDriveItemPeople:
-    async def test_my_drive_file_carries_owner_author_and_last_modifier(self, connector) -> None:
+    async def test_my_drive_file_carries_owner_and_last_modifier_and_no_author(self, connector) -> None:
         metadata = _make_file_metadata()
         metadata["owners"] = [{"displayName": "Alice", "emailAddress": "alice@example.com", "permissionId": "p-alice", "me": True}]
         metadata["lastModifyingUser"] = {"displayName": "Bob", "emailAddress": "bob@example.com", "permissionId": "p-bob"}
@@ -802,8 +802,8 @@ class TestDriveItemPeople:
 
         record = result.record
         assert [o.source_id for o in record.owners] == ["p-alice"]
-        assert record.authored_by is not None
-        assert record.authored_by.email == "alice@example.com"
+        # Drive has no creator field and ownership can move: the owner is not the author.
+        assert record.authored_by is None
         assert record.last_modified_by is not None
         assert record.last_modified_by.source_id == "p-bob"
         assert record.created_by is None

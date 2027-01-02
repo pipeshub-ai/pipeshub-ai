@@ -97,7 +97,6 @@ def _row_of(record: FileRecord, connector: Connectors) -> dict[str, Any]:
 @pytest.mark.parametrize("connector", [Connectors.GOOGLE_DRIVE, Connectors.GOOGLE_DRIVE_WORKSPACE])
 @pytest.mark.parametrize(("role", "metadata"), [
     ("editor", {"id": "f1", "lastModifyingUser": NO_ADDRESS}),
-    ("author", {"id": "f1", "owners": [NO_ADDRESS]}),
     ("owner", {"id": "f1", "owners": [NO_ADDRESS]}),
 ])
 def test_a_drive_file_whose_person_came_without_an_address_is_not_held_by_nobody(
@@ -116,6 +115,60 @@ def test_a_drive_file_whose_shares_were_not_told_is_not_shared_with_nobody(conne
     record.shared_with = drive_shared_with([], owner_ids=set(), parent_grants=None, has_details=False)
     assert record.shared_with is None
     assert _verdict(_nobody("shared_with"), _row_of(record, connector)) is None
+
+
+# --- Google Drive tells no author ------------------------------------------------------------------------------------
+# Drive's File has no creator field and ownership can be transferred, so the owner is not the author. An older build wrote
+# the owner as AUTHORED_BY; a file not re-synced since keeps that edge, and the role carriers still list FILE:AUTHORED_BY.
+
+_DRIVES = [Connectors.GOOGLE_DRIVE, Connectors.GOOGLE_DRIVE_WORKSPACE]
+AUTHOR = EntityRelations.AUTHORED_BY
+
+
+@pytest.mark.parametrize("connector", _DRIVES)
+def test_drive_declares_a_files_author_as_never_told(connector: Connectors) -> None:
+    assert (connector.value, RecordType.FILE.value, AUTHOR) not in record_people.PARTIAL_ROLE_WRITERS
+    assert (connector.value, RecordType.FILE.value, AUTHOR) in record_people.UNTOLD_ROLES
+
+
+def test_drives_line_no_longer_names_the_author() -> None:
+    for connector in _DRIVES:
+        assert "author" not in record_people.PARTIAL_ROLE_NOTES[connector.value]
+
+
+@pytest.mark.parametrize("connector", _DRIVES)
+def test_whether_anyone_wrote_a_drive_file_is_not_known(connector: Connectors) -> None:
+    row = _file(connector.value)
+    assert _verdict(_nobody("author"), row) is None
+    assert _verdict(_someone("author"), row) is None
+
+
+@pytest.mark.parametrize("connector", _DRIVES)
+def test_a_drive_file_is_never_a_possible_match_for_a_named_author(connector: Connectors) -> None:
+    """The recall check offers a hit with no edge back as possible only where the record type carries the role."""
+    query = RecordQuery.model_validate({"where": [{"person": {"role": "author", "ids": ["u1"]}}]})
+    assert evaluate_all(query.where, _file(connector.value), recall=True).value is False
+
+
+def test_another_sources_file_still_carries_its_author() -> None:
+    query = RecordQuery.model_validate({"where": [{"person": {"role": "author", "ids": ["u1"]}}]})
+    assert evaluate_all(query.where, _file(Connectors.BOX.value), recall=True).value is None
+    assert _verdict(_nobody("author"), _file(Connectors.BOX.value)) is True
+
+
+@pytest.mark.parametrize("connector", _DRIVES)
+def test_an_author_edge_an_older_build_left_on_a_drive_file_is_not_read(connector: Connectors) -> None:
+    from app.services.graph_db.common.record_query_rows import drop_untold_people
+
+    rows = drop_untold_people([_file(connector.value, AUTHOR.value, EntityRelations.OWNED_BY.value)])
+    assert [p["role"] for p in rows[0]["people"]] == [EntityRelations.OWNED_BY.value]
+
+
+def test_an_author_edge_of_another_source_is_read() -> None:
+    from app.services.graph_db.common.record_query_rows import drop_untold_people
+
+    rows = drop_untold_people([_file(Connectors.BOX.value, AUTHOR.value)])
+    assert [p["role"] for p in rows[0]["people"]] == [AUTHOR.value]
 
 
 def test_a_box_file_whose_collaborations_were_not_read_is_not_shared_with_nobody() -> None:
