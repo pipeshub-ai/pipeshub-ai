@@ -1567,6 +1567,10 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         decides otherwise. A page the home pass wrote this run is compared with what it
         was written with then, which may be short of spaces listed after its own.
         """
+        if not self._open_space_unlisted(listing):
+            # A private space whose page list was refused never settles by its own pass. This pass decides every page of
+            # it stored ``OPEN``, so none is left that reads through the page above it.
+            listing.settled |= listing.refused
         before = listing.shares_before
         now: dict[str, dict[str, Any]] = {}
         rewritten: list[str] = []
@@ -1586,12 +1590,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                         listing.stored_shared.add(page_id)
                     else:
                         listing.stored_shared.discard(page_id)
-                if self._space_unknown(home) or (
-                    home in listing.refused and home not in listing.settled and page_id in listing.shared
-                ):
+                if self._space_unknown(home):
                     # Its space's pass did not run: the listing may have left it out as a row
-                    # without an id. Or the wiki refused its private space's list after a full sync cleared
-                    # the memory, while a space read this run still shows it. Left as it is.
+                    # without an id. Left as it is.
                     if had:
                         now[str(page_id)] = had
                     continue
@@ -1738,6 +1739,10 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         it was granted for can be neither confirmed nor ruled out, so its stored grants stay."""
         if page_id not in listing.stored_shared or (listing.shares_before.get(str(page_id)) or {}).get("grants"):
             return False
+        return self._open_space_unlisted(listing, home)
+
+    def _open_space_unlisted(self, listing: PageListing, home: int | None = None) -> bool:
+        """Whether an open space other than ``home`` may share pages that this run has not seen."""
         return not self._space_listing_complete or any(
             status in OPEN_SPACE_ACCESS_STATUSES and space != home and space not in listing.home
             for space, status in self._space_status.items()

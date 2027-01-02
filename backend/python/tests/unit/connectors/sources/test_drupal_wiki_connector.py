@@ -3552,23 +3552,36 @@ class TestSharedPages:
         assert (kept.external_record_id, kept.access_rule.value, kept.inherit_permissions) == ("page:1", "OPEN", False)
         assert [f for f in connector._failures if "page 1" in f]
 
-    @pytest.mark.parametrize(("still_shared", "expected"), [(True, []), (False, [("page:1", "STRICT", True, [])])])
+    @pytest.mark.parametrize(("open_space", "protected_space", "expected"), [
+        ([], [PAGE], ("OPEN", False, ["alice@example.com", "7"])),  # the org-wide grant of the ended share goes
+        ([PAGE], [PAGE], ("OPEN", False, [None])),
+        ([], [], ("STRICT", True, [])),
+        (response(status=500), [PAGE], None),  # it may still share the page: kept as stored, and reported
+    ], ids=["protected", "open", "nowhere", "open space unread"])
     @pytest.mark.asyncio
-    async def test_a_full_sync_refused_a_private_spaces_list_keeps_the_grants_of_pages_still_shared(
-        self, connector: DrupalWikiConnector, processor: MagicMock, still_shared: bool, expected: list
+    async def test_a_full_sync_refused_a_private_spaces_list_decides_its_shared_pages_by_the_other_lists(
+        self, connector: DrupalWikiConnector, processor: MagicMock, open_space: object, protected_space: list,
+        expected: tuple | None,
     ) -> None:
-        # Page 1 lives in a desktop whose list the wiki refuses, and the full sync cleared the share memory. The
-        # protected space 14 still shows it, so its readers keep it. Once no space shows it, it is plain again.
+        # Page 1 lives in a desktop whose list the wiki refuses. It is stored with grants of its own, and the full sync
+        # cleared the memory of which share they came from.
+        alice = Permission(external_id=None, email="alice@example.com", type=PermissionType.READ, entity_type=EntityType.USER)
+        group7 = Permission(external_id="7", email=None, type=PermissionType.READ, entity_type=EntityType.GROUP)
         self.wiki(
-            connector, processor, {12: response(status=403), 13: [], 14: [self.PAGE] if still_shared else [], 15: []},
+            connector, processor, {12: response(status=403), 13: open_space, 14: protected_space, 15: []},
             settled=(), stored_open=True,
         )
+        connector._space_grants = {12: [alice], 13: [ORG_GRANT], 14: [group7], 15: []}
         connector._token_reads_the_wiki = AsyncMock(return_value=True)
 
         await connector._sync_pages({**self.SPACES, 12: {"id": 12, "type": "DESKTOP"}})
 
-        assert self.rewrites(processor) == expected
-        assert connector._failures == []
+        written = [
+            (c.args[0].access_rule.value, c.args[0].inherit_permissions, [g.email or g.external_id for g in c.args[1]])
+            for c in processor.on_updated_record_permissions.await_args_list
+        ]
+        assert written == ([expected] if expected else [])
+        assert bool([f for f in connector._failures if "page 1" in f]) is (expected is None)
 
     @pytest.mark.asyncio
     async def test_a_kept_page_keeps_the_inherit_edge_it_is_stored_with(
