@@ -213,8 +213,9 @@ class CodeFileParser:
         cython_source = (cfg.get("extension") or "").lower().lstrip(".") in ("pyx", "pxd")
         container = await self.parse_to_blocks_off_loop(content, record_name, file_path, language, cython_source=cython_source)
         skipped = container is None
-        if (skipped or not language) and len(content) <= MAX_FILE_SIZE_BYTES:
-            # No language (an extensionless shell script the service sent here by its mime): kept as text, as the txt reader did.
+        if not language or (skipped and len(content) <= MAX_FILE_SIZE_BYTES):
+            # No language (an extensionless shell script the service sent here by its mime): kept as text at any size, as the
+            # txt reader did.
             # As the in-process route does: still searchable, as its own lines.
             container = await asyncio.to_thread(plain_text_to_blocks, decode_text(content), DataFormat.CODE)
         return ParseResult(
