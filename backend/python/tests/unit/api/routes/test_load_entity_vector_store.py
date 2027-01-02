@@ -1,6 +1,7 @@
 """``load_entity_vector_store``: the one loader both chat routes use for the
 optional store behind the knowledge-graph entity tools."""
 
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -9,6 +10,8 @@ from app.api.routes.chatbot import load_entity_vector_store, warm_up_entity_vect
 from app.services.model_identity.call_context import ModelCallContext, peek_call_context
 from app.services.model_identity.principal import PrincipalKind
 from app.services.model_identity.workload import Workload
+from tests.support.log_capture import logged_line, warnings_of
+from tests.support.provider_errors import openai_error
 
 
 def _store(*, collection: bool = True) -> MagicMock:
@@ -115,7 +118,25 @@ class TestWarmUpEntityVectorStore:
         store.embedding_fingerprint.side_effect = RuntimeError("embedding API down")
         logger = MagicMock()
         await warm_up_entity_vector_store(MagicMock(entity_vector_store=AsyncMock(return_value=store)), logger)
-        logger.warning.assert_called_once()
+        assert len(warnings_of(logger)) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_refused_model_key_alerts_once_and_other_failures_warn(self, caplog: pytest.LogCaptureFixture) -> None:
+        """No retry repairs a refused key: ERROR the first time within the hour, WARNING after, same message."""
+        logger = logging.getLogger("test.entity_store_warm_up")
+        caplog.set_level(logging.WARNING, logger=logger.name)
+        store = _store()
+        container = MagicMock(entity_vector_store=AsyncMock(return_value=store))
+
+        # The outage comes first: it must not use up the refused key's alert.
+        for failure in (openai_error(500), openai_error(401), openai_error(401)):
+            store.embedding_fingerprint.side_effect = failure
+            await warm_up_entity_vector_store(container, logger)
+
+        lines = [r for r in caplog.records if r.name == logger.name]
+        assert [r.levelno for r in lines] == [logging.WARNING, logging.ERROR, logging.WARNING]
+        for line in lines:  # one record per warm-up, each checked by itself: two share a level
+            logged_line([line], line.levelno, "Entity vector store warmup failed (a later search retries): ")
 
 
 class TestTheWarmUpWaitsForTheBundledEmbedder:
@@ -151,7 +172,7 @@ class TestTheWarmUpWaitsForTheBundledEmbedder:
         await warm_up_entity_vector_store(self._container(store, {}), logger)
 
         assert order == ["refused", "refused", "refused", "listening", "warmed"]
-        logger.warning.assert_not_called()
+        assert warnings_of(logger) == []
         waits = [c for c in logger.info.call_args_list if "embedding_server" in str(c)]
         assert len(waits) == 2  # once when it started waiting, once when the server answered
 
