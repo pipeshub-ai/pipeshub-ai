@@ -53,7 +53,7 @@ KEYS_SCOPED_BY_OBJECT: Mapping[str, Mapping[str, str]] = MappingProxyType({
 GROUP_ROW_KEY = "externalGroupId"
 #: Connectors whose keys' first field-id part is the id of the repository every record holding the key is filed in: a
 #: record's group at the source is ``<repository id><suffix>`` for one of the repository's groups.
-KEYS_SCOPED_BY_REPOSITORY: frozenset[str] = frozenset({Connectors.GITHUB.value})
+KEYS_SCOPED_BY_REPOSITORY: frozenset[str] = frozenset({Connectors.GITHUB.value, Connectors.GITHUB_TEAMS.value})
 _REPOSITORY_GROUP_SUFFIXES = ("-work-items", "-pull-requests", "-code-repository")
 # The key's kind part before the repository id: ``<connector id>/labels:<repository id>``.
 _REPOSITORY_KEY_KIND = "labels"
@@ -78,7 +78,7 @@ KEY_RECORD_TYPES: Mapping[str, frozenset[RecordType]] = MappingProxyType({
     Connectors.ZENDESK.value: frozenset({RecordType.TICKET}),
     Connectors.LINEAR.value: frozenset({RecordType.TICKET}),
     # Issues only: a pull request's labels are its own field, never an attribute value.
-    Connectors.GITHUB.value: frozenset({RecordType.TICKET}),
+    **dict.fromkeys((Connectors.GITHUB.value, Connectors.GITHUB_TEAMS.value), frozenset({RecordType.TICKET})),
 })
 #: Connectors whose keys apply to every one of their records: a custom source item holds the fields its sender gave it,
 #: whatever its type.

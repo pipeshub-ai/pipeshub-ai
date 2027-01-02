@@ -87,6 +87,11 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.registry.strict_filter_rows import explained
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.github.label_attributes import (
+    LabelAttributes,
+    LabelValuesIssuesSync,
+    LabelValuesUnwrittenError,
+)
 from app.connectors.sources.github_teams.common.apps import GitHubTeamsApp
 from app.connectors.sources.github_teams.common.utils import (
     sync_window_start,
@@ -102,7 +107,6 @@ from .comments import CommentsHelper
 from .constants import HTTP_TOO_MANY_REQUESTS, HTTP_UNAUTHORIZED
 from .filters import FiltersHelper
 from .issue_reconciler import IssueReconciler
-from .issues import IssuesSync
 from .milestones import MilestonesSync
 from .projects import ProjectsSync
 from .pull_requests import PullRequestsSync
@@ -294,7 +298,8 @@ class GitHubTeamsConnector(BaseConnector):
         self.users = UsersSync(self)
         self.projects = ProjectsSync(self)
         self.repos = ReposSync(self)
-        self.issues = IssuesSync(self)
+        self.issues = LabelValuesIssuesSync(self)
+        self.label_attributes = LabelAttributes(self)
         self.milestones = MilestonesSync(self)
         self.pull_requests = PullRequestsSync(self)
         self.comments = CommentsHelper(self)
@@ -594,8 +599,14 @@ class GitHubTeamsConnector(BaseConnector):
     # ------------------------------------------------------------------
 
     async def reindex_records(self, records: list[Record]) -> None:
-        """Reindex a list of records: refresh changed work items, re-queue others."""
-        await self.streaming.reindex_records(records)
+        """Reindex a list of records: refresh changed work items, re-queue others. The label values of the changed
+        issues it stored are written after them."""
+        try:
+            await self.streaming.reindex_records(records)
+        finally:
+            changed = self.label_attributes.take_reindexed(records)
+        if not await self.label_attributes.write_claims(changed):
+            raise LabelValuesUnwrittenError
 
     # ------------------------------------------------------------------
     # Signed URL / webhooks (not implemented)

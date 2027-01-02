@@ -1,4 +1,4 @@
-"""One sync's label attributes for the personal GitHub connector: the definitions pass and the values of each issue.
+"""One sync's label attributes for the GitHub connectors (personal and teams): the definitions pass and the values of each issue.
 
 The pass reads every label of every repository in scope and saves them as the connector's catalog scope, once per run
 and before the first issue page is built. Saving is all or nothing: a repository whose labels could not be read, or a
@@ -35,6 +35,7 @@ issue total. The rest keep their watermark until a later run.
 from __future__ import annotations
 
 import logging
+from logging import Logger
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import Connectors
@@ -42,7 +43,11 @@ from app.connectors.core.attributes.kit import DefinitionsPass, DefinitionsUnrea
 from app.connectors.core.attributes.type_gen_floor import type_gen_floor
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.sources.github import issue_labels
-from app.connectors.sources.github_teams.common.utils import resume_fields_to_clear, sync_window_start
+from app.connectors.sources.github_teams.common.utils import (
+    listing_payload,
+    resume_fields_to_clear,
+    sync_window_start,
+)
 from app.connectors.sources.github_teams.constants import ISSUE_PAGE_SIZE
 from app.connectors.sources.github_teams.issues import IssuesSync
 from app.connectors.sources.github_teams.models import GitHubLiterals
@@ -57,6 +62,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from app.connectors.core.attributes.kit import AttributeKit
+    from app.connectors.sources.github_teams.constants import ReindexSkip
+    from app.connectors.sources.github_teams.models import RecordUpdate
     from app.models.entities import Record
     from app.sources.external.github.github_async import GhObject
 
@@ -335,7 +342,7 @@ class LabelAttributes:
         return written
 
     def await_reindex(self, ticket: Record) -> None:
-        """A changed issue a reindex is about to store: its claims follow the upsert (``GithubConnector.reindex_records``)."""
+        """A changed issue a reindex is about to store: its claims follow the upsert (``GitHubTeamsConnector.reindex_records``)."""
         if isinstance(ticket, TicketRecord) and entities.writes_claims(ticket.connector_name):
             self._reindexed[ticket.external_record_id] = ticket
 
@@ -354,3 +361,126 @@ class LabelAttributes:
             self.c.config_service, self.c.data_entities_processor.org_id, self.found.definitions,
             self.found.fetched.values(), complete=complete, log=self.c.logger,
         )
+
+
+class LabelValuesUnwrittenError(Exception):
+    """A reindex stored changed issues and could not write their label values, which then read as unknown."""
+
+    def __init__(self) -> None:
+        super().__init__("The label values of reindexed issues could not be written; the next sync writes them")
+
+
+async def load_labels_once(c: Any, logger: Logger) -> None:  # noqa: ANN401
+    """This run's label pass over the scope it resolved, unless it already ran. Only a sign-in the source refused
+    stops the run; any other failure leaves the stored catalog and the issues go on."""
+    labels = c.label_attributes
+    if labels.attempted:
+        return
+    if not entities.writes_values(c.connector_name):
+        labels.attempted = True  # nothing reads the pass yet: it spends no call of the account
+        return
+    repos, complete = getattr(c.projects, "last_scope", None) or ([], False)
+    try:
+        if complete and not await labels.affordable(repos):
+            labels.attempted = True
+            return
+        await labels.load(repos, complete=complete)
+    except ReconnectRequiredError:
+        raise
+    except Exception as e:
+        error_class.log_failure(logger, "github.labels.load_failed", e, include_error_text=False,
+                                connector_id=c.connector_id)
+
+
+class LabelValuesIssuesSync(IssuesSync):
+    """``IssuesSync`` that also keeps each issue's labels as catalog attribute values, on both GitHub connectors."""
+
+    def __init__(self, connector: Any) -> None:  # noqa: ANN401
+        super().__init__(connector)
+        self._checkpoints: dict[str, dict[str, Any]] = {}  # by group: the checkpoint its sweep started from
+        self._sweeps_owed: set[str] = set()  # groups whose running sweep passed an issue the next one must list again
+
+    async def fetch_issues_batched(self, repo: GhObject) -> bool:
+        # Every repository's labels before the first issue page, so the catalog is saved once per run.
+        await load_labels_once(self.c, self.logger)
+        labels = self.c.label_attributes
+        group_id = f"{repo.id}-work-items"
+        self._checkpoints.pop(group_id, None)
+        self._sweeps_owed.discard(group_id)
+        failures_before = labels.claim_write_failures
+        ok = await super().fetch_issues_batched(repo)
+        checkpoint = self._checkpoints.get(group_id)
+        if ok and checkpoint is not None:
+            from_first = self._listed_from_the_first_issue(group_id)
+            if from_first and sync_window_start(self.c.sync_filters) is not None:
+                # The listing starts at the window: issues stored before it moved there (or before it was narrowed)
+                # are not read again, so a value they hold may be one never written, or one read under an old number
+                # or before a label was deleted. The repository stays out of coverage rather than claim them.
+                from_first = False
+                log_event(self.logger, "github.labels.reread_windowed", level=logging.WARNING,
+                          connector_id=self.c.connector_id, repo_id=str(repo.id))
+            await labels.sweep_done(repo, checkpoint, from_first=from_first,
+                                    claims_written=labels.claim_write_failures == failures_before)
+        return ok
+
+    def _listed_from_the_first_issue(self, group_id: str) -> bool:
+        """Whether the sweep that just ran listed every issue: the checkpoint it read held no watermark. A place saved
+        with none is one a run with labels left (``LabelAttributes.sweep_checkpoint``), so reading on from it lists
+        every issue too; one changed in between moves past the watermark this sweep writes, and the next one lists it."""
+        checkpoint = self._checkpoints.get(group_id)
+        return checkpoint is not None and checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is None
+
+    async def _read_checkpoint(self, external_record_group_id: str) -> dict[str, Any]:
+        checkpoint = await self.c.label_attributes.sweep_checkpoint(
+            external_record_group_id, await super()._read_checkpoint(external_record_group_id))
+        self._checkpoints[external_record_group_id] = dict(checkpoint)
+        return checkpoint
+
+    async def _write_checkpoint(self, external_record_group_id: str, data: dict[str, Any]) -> None:
+        # A place saved past an owed issue leaves the watermark behind. The listing is newest first, so the sweep that
+        # reads on from there ends with the time of an older issue, and the one after lists the owed issue again.
+        if external_record_group_id in self._sweeps_owed and data.get(GitHubLiterals.RESUME_PAGE.value) is not None:
+            data = {**data, GitHubLiterals.RESUME_WATERMARK.value: None}
+        await super()._write_checkpoint(external_record_group_id, data)
+
+    async def _build_issue_records(self, repo: GhObject, issue_batch: list[Any]) -> tuple[list[RecordUpdate], bool]:
+        # Values owed count as unread: the sweep then keeps its watermark and reports itself incomplete, so the next
+        # sync lists these issues again.
+        updates, unread = await super()._build_issue_records(repo, issue_batch)
+        labels = self.c.label_attributes
+        owed = sum(1 for issue in issue_batch if "/pull/" not in (getattr(issue, "html_url", "") or "")
+                   and labels.values_owed(repo, listing_payload(issue)))
+        if owed:
+            log_event(self.logger, "github.labels.values_owed", level=logging.WARNING,
+                      connector_id=self.c.connector_id, repo_id=repo.id, issues=owed)
+        if unread or owed:
+            self._sweeps_owed.add(f"{repo.id}-work-items")
+        return updates, unread or bool(owed)
+
+    async def _process_issue_to_ticket(self, repo: GhObject, issue: object) -> RecordUpdate | None:
+        update = await super()._process_issue_to_ticket(repo, issue)
+        if update is not None and isinstance(update.record, TicketRecord):
+            self.c.label_attributes.set_values(repo, listing_payload(issue), update.record)
+        return update
+
+    async def check_and_fetch_updated_ticket_for_reindex(
+        self, record: Record,
+    ) -> tuple[Record, list[Any]] | ReindexSkip | None:
+        fresh = await super().check_and_fetch_updated_ticket_for_reindex(record)
+        if isinstance(fresh, tuple):
+            self.c.label_attributes.await_reindex(fresh[0])
+        return fresh
+
+    async def process_new_records(
+        self, batch_records: list[RecordUpdate], watermarks: dict[str, int] | None = None,
+    ) -> bool:
+        # The batch's times reach the caller's watermarks only once its claims are written too: a batch whose claims
+        # failed is read again from its page.
+        held: dict[str, int] | None = {} if watermarks is not None else None
+        if not await super().process_new_records(batch_records, held):
+            return False
+        if not await self.c.label_attributes.write_claims([ru.record for ru in batch_records]):
+            return False
+        for group_id, at in (held or {}).items():
+            watermarks[group_id] = max(watermarks.get(group_id, 0), at)  # type: ignore[index]
+        return True

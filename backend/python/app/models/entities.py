@@ -608,7 +608,7 @@ class Commenter(SourcePerson):
 #: against a schema without the field, never meets one it would reject. A connector joins in a later release. Taking one
 #: off stops its writes and its answers together (``writes_values`` is read by both sides), so a stored value that is no
 #: longer refreshed reads as unknown, never as a current one. Read only through ``writes_values``.
-SOURCE_ATTRIBUTE_WRITERS: frozenset[Connectors] = frozenset({Connectors.GITHUB})
+SOURCE_ATTRIBUTE_WRITERS: frozenset[Connectors] = frozenset({Connectors.GITHUB, Connectors.GITHUB_TEAMS})
 
 
 def writes_values(connector: object) -> bool:
@@ -633,7 +633,7 @@ def stores_values(connector: object) -> bool:
 #: keeps writing the map itself, so turning the switch on loses none of its values.
 CLAIM_WRITING_CONNECTORS = frozenset({
     Connectors.JIRA, Connectors.LINEAR, Connectors.NOTION, Connectors.NOTION_PERSONAL, Connectors.ZENDESK,
-    Connectors.GITHUB,
+    Connectors.GITHUB, Connectors.GITHUB_TEAMS,
 })
 
 
