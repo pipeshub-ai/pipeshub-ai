@@ -5439,7 +5439,15 @@
           "byType": "按类型",
           "showDetails": "显示详情",
           "hideDetails": "隐藏详情",
-          "onHold": "等待中：索引已暂停"
+          "onHold": "等待中：索引已暂停",
+          "inProgress": {
+            "title": "正在索引",
+            "row": "当前正在索引"
+          },
+          "queued": {
+            "title": "排队中",
+            "row": "正在排队等待索引"
+          }
         },
         "actions": {
           "syncNow": "立即同步",
@@ -5461,7 +5469,8 @@
           "EMPTY": "空",
           "SKIPPED": "已跳过",
           "PAUSED": "已暂停",
-          "PASSWORD_PROTECTED": "受密码保护"
+          "PASSWORD_PROTECTED": "受密码保护",
+          "NOT_STARTED": "未开始"
         },
         "history": {
           "title": "最近同步",

@@ -5479,7 +5479,15 @@
           "byType": "By type",
           "showDetails": "Show details",
           "hideDetails": "Hide details",
-          "onHold": "Waiting: indexing is paused"
+          "onHold": "Waiting: indexing is paused",
+          "inProgress": {
+            "title": "Indexing now",
+            "row": "Being indexed right now"
+          },
+          "queued": {
+            "title": "Queued",
+            "row": "Waiting their turn to be indexed"
+          }
         },
         "actions": {
           "syncNow": "Sync now",
@@ -5501,7 +5509,8 @@
           "EMPTY": "Empty",
           "SKIPPED": "Skipped",
           "PAUSED": "Paused",
-          "PASSWORD_PROTECTED": "Password-protected"
+          "PASSWORD_PROTECTED": "Password-protected",
+          "NOT_STARTED": "Not started"
         },
         "history": {
           "title": "Recent syncs",

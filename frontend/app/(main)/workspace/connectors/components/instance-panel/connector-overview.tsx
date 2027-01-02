@@ -38,9 +38,9 @@ const K = 'workspace.connectors.progress';
 const NEEDS_ATTENTION = new Set(['FAILED', 'ENABLE_MULTIMODAL_MODELS']);
 // The four Records cells split every status between them, so they add up to the total and each click
 // opens exactly the records its number counts.
-const BEING_INDEXED: IndexingStatus[] = ['NOT_STARTED', 'QUEUED', 'PAUSED', 'IN_PROGRESS'];
+const BEING_INDEXED: IndexingStatus[] = ['QUEUED', 'IN_PROGRESS'];
 const NOT_INDEXED: IndexingStatus[] = [
-  'EMPTY', 'FILE_TYPE_NOT_SUPPORTED', 'PASSWORD_PROTECTED', 'AUTO_INDEX_OFF', 'SKIPPED', 'ENABLE_MULTIMODAL_MODELS',
+  'NOT_STARTED', 'PAUSED', 'EMPTY', 'FILE_TYPE_NOT_SUPPORTED', 'PASSWORD_PROTECTED', 'AUTO_INDEX_OFF', 'SKIPPED', 'ENABLE_MULTIMODAL_MODELS',
 ];
 // Long lists start short: the biggest few, the rest on request.
 const ROWS_SHOWN = 3;
@@ -279,6 +279,10 @@ export function ConnectorOverview({
     attentionGroups = [{ indexingStatus: 'FAILED', reason: null, count: records.failed }];
   }
   const notIndexedGroups = byReason.filter((g) => NOT_INDEXED.includes(g.indexingStatus as IndexingStatus));
+  const stages = [
+    { status: 'IN_PROGRESS' as const, count: inProgress, title: t(`${K}.records.inProgress.title`), text: t(`${K}.records.inProgress.row`) },
+    { status: 'QUEUED' as const, count: byStatus.QUEUED ?? 0, title: t(`${K}.records.queued.title`), text: t(`${K}.records.queued.row`) },
+  ].filter((s) => s.count > 0);
 
   const failure = !view || view.run ? null
     : view.lastRun?.outcome === 'failed' ? (view.lastRun.error ?? view.lastError ?? { code: 'unknown' })
@@ -319,7 +323,7 @@ export function ConnectorOverview({
   })).sort((a, b) => b.count - a.count);
   const shownProblems = allProblems ? problems : problems.slice(0, ROWS_SHOWN);
   const hasAttention = problems.length > 0;
-  const hasDetails = records?.total !== 0 && (notIndexedGroups.length > 0 || Boolean(classification) || Boolean(!loading && stats?.byRecordType?.length));
+  const hasDetails = records?.total !== 0 && (stages.length > 0 || notIndexedGroups.length > 0 || Boolean(classification) || Boolean(!loading && stats?.byRecordType?.length));
 
   return (
     <Flex direction="column" gap="6">
@@ -517,6 +521,13 @@ export function ConnectorOverview({
         ) : null}
         {details ? (
           <>
+            {stages.map((s) => (
+              <Flex key={s.status} direction="column" gap="1">
+                <SubLabel>{s.title}</SubLabel>
+                <ListRow text={s.text} count={s.count} action={viewButton([s.status], s.count)} />
+              </Flex>
+            ))}
+
             {notIndexedGroups.length ? (
               <Flex direction="column" gap="1">
                 <SubLabel>{t(`${K}.notIndexed.title`)}</SubLabel>

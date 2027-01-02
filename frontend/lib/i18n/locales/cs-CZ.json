@@ -5619,7 +5619,15 @@
           "byType": "Podle typu",
           "showDetails": "Zobrazit podrobnosti",
           "hideDetails": "Skrýt podrobnosti",
-          "onHold": "Čeká: indexování pozastaveno"
+          "onHold": "Čeká: indexování pozastaveno",
+          "inProgress": {
+            "title": "Právě se indexuje",
+            "row": "Právě probíhá indexování"
+          },
+          "queued": {
+            "title": "Ve frontě",
+            "row": "Čekají, až na ně přijde řada"
+          }
         },
         "actions": {
           "syncNow": "Synchronizovat nyní",
@@ -5641,7 +5649,8 @@
           "EMPTY": "Prázdné",
           "SKIPPED": "Přeskočeno",
           "PAUSED": "Pozastaveno",
-          "PASSWORD_PROTECTED": "Chráněno heslem"
+          "PASSWORD_PROTECTED": "Chráněno heslem",
+          "NOT_STARTED": "Nezahájeno"
         },
         "history": {
           "title": "Nedávné synchronizace",

@@ -5439,7 +5439,15 @@
           "byType": "유형별",
           "showDetails": "자세히 보기",
           "hideDetails": "자세히 숨기기",
-          "onHold": "대기 중: 인덱싱 일시 중지"
+          "onHold": "대기 중: 인덱싱 일시 중지",
+          "inProgress": {
+            "title": "지금 인덱싱 중",
+            "row": "지금 인덱싱되고 있음"
+          },
+          "queued": {
+            "title": "대기열",
+            "row": "인덱싱 차례를 기다리는 중"
+          }
         },
         "actions": {
           "syncNow": "지금 동기화",
@@ -5461,7 +5469,8 @@
           "EMPTY": "비어 있음",
           "SKIPPED": "건너뜀",
           "PAUSED": "일시 중지됨",
-          "PASSWORD_PROTECTED": "암호로 보호됨"
+          "PASSWORD_PROTECTED": "암호로 보호됨",
+          "NOT_STARTED": "시작 안 됨"
         },
         "history": {
           "title": "최근 동기화",

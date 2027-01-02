@@ -144,7 +144,7 @@ describe('OverviewTab: record status', () => {
     renderInTheme(
       <OverviewTab
         instance={instance}
-        stats={stats({ COMPLETED: 10, NOT_STARTED: 1, QUEUED: 2, PAUSED: 4, IN_PROGRESS: 8, FAILED: 16, SKIPPED: 32, EMPTY: 64 }, 137)}
+        stats={stats({ COMPLETED: 128, NOT_STARTED: 1, QUEUED: 2, PAUSED: 4, IN_PROGRESS: 8, FAILED: 16, SKIPPED: 32, EMPTY: 64 }, 255)}
       />
     );
     const records = section('Records');
@@ -154,10 +154,41 @@ describe('OverviewTab: record status', () => {
       return new URLSearchParams(String(routerPush.mock.calls[0][0]).split('?')[1]).get('indexingStatus');
     };
 
-    expect(records.getByText('15')).toBeTruthy();
-    expect(records.getByText('96')).toBeTruthy();
-    expect(open('Being indexed')).toBe('NOT_STARTED,QUEUED,PAUSED,IN_PROGRESS');
-    expect(open('Not indexed')).toBe('EMPTY,FILE_TYPE_NOT_SUPPORTED,PASSWORD_PROTECTED,AUTO_INDEX_OFF,SKIPPED,ENABLE_MULTIMODAL_MODELS');
+    expect(records.getByText('10')).toBeTruthy();
+    expect(records.getByText('101')).toBeTruthy();
+    expect(open('Being indexed')).toBe('QUEUED,IN_PROGRESS');
+    expect(open('Not indexed')).toBe(
+      'NOT_STARTED,PAUSED,EMPTY,FILE_TYPE_NOT_SUPPORTED,PASSWORD_PROTECTED,AUTO_INDEX_OFF,SKIPPED,ENABLE_MULTIMODAL_MODELS',
+    );
+  });
+
+  it('splits what is being indexed into indexing now and queued under the details, each opening its own records', () => {
+    const data = stats({ COMPLETED: 5, IN_PROGRESS: 3, QUEUED: 7, NOT_STARTED: 2 });
+    data.byReason = [{ indexingStatus: 'NOT_STARTED', reason: null, count: 2 }];
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
+    const records = section('Records');
+    expect(records.queryByText('Indexing now')).toBeNull();
+    expect(records.queryByText('Queued')).toBeNull();
+
+    showDetails();
+    const stage = (title: string) => within(records.getByText(title).parentElement!);
+    const open = (title: string) => {
+      routerPush.mockClear();
+      fireEvent.click(stage(title).getByRole('button', { name: 'View records' }));
+      return String(routerPush.mock.calls[0][0]);
+    };
+    expect(stage('Indexing now').getByText('3')).toBeTruthy();
+    expect(stage('Queued').getByText('7')).toBeTruthy();
+    expect(open('Indexing now')).toContain('indexingStatus=IN_PROGRESS&expected=3');
+    expect(open('Queued')).toContain('indexingStatus=QUEUED&expected=7');
+    expect(records.getByText('Not started')).toBeTruthy();
+  });
+
+  it('leaves out an empty stage, and offers the details for a backlog alone', () => {
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ QUEUED: 4 })} />);
+    showDetails();
+    expect(section('Records').getByText('Queued')).toBeTruthy();
+    expect(section('Records').queryByText('Indexing now')).toBeNull();
   });
 
   it('keeps the four counts on the stats once the progress answer counts differently', async () => {

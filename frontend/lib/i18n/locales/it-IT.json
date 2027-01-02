@@ -5552,7 +5552,15 @@
           "byType": "Per tipo",
           "showDetails": "Mostra dettagli",
           "hideDetails": "Nascondi dettagli",
-          "onHold": "In attesa: indicizzazione in pausa"
+          "onHold": "In attesa: indicizzazione in pausa",
+          "inProgress": {
+            "title": "In indicizzazione ora",
+            "row": "In indicizzazione in questo momento"
+          },
+          "queued": {
+            "title": "In coda",
+            "row": "In attesa del proprio turno per l'indicizzazione"
+          }
         },
         "actions": {
           "syncNow": "Sincronizza ora",
@@ -5574,7 +5582,8 @@
           "EMPTY": "Vuoto",
           "SKIPPED": "Saltato",
           "PAUSED": "In pausa",
-          "PASSWORD_PROTECTED": "Protetto da password"
+          "PASSWORD_PROTECTED": "Protetto da password",
+          "NOT_STARTED": "Non avviato"
         },
         "history": {
           "title": "Sincronizzazioni recenti",
