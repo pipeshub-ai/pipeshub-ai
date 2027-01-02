@@ -196,7 +196,7 @@ class TestEveryoneGroups:
     def test_a_claim_names_its_group(self, login_name: str, group: str | None) -> None:
         assert everyone_group_for_claim(login_name) == group
 
-    def test_guests_are_in_everyone_only_and_disabled_accounts_in_neither(self) -> None:
+    def test_guests_and_disabled_accounts_are_in_neither_group(self) -> None:
         def user(email: str, *, guest: bool = False, active: bool = True) -> AppUser:
             return AppUser(app_name="SHAREPOINT ONLINE", connector_id="c1", source_user_id=email, email=email,
                            full_name=email, is_active=active, is_guest=guest)
@@ -207,7 +207,7 @@ class TestEveryoneGroups:
         )}
 
         assert groups == {
-            EVERYONE: ["ana@contoso.com", "gus@partner.example"],
+            EVERYONE: ["ana@contoso.com"],
             EVERYONE_EXCEPT_EXTERNAL: ["ana@contoso.com"],
         }
 
