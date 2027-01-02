@@ -186,7 +186,7 @@ async def _code_files_under(
         files = await scan({"orgId": org_id}, scan_limit)
         capped = len(files) >= scan_limit
     else:
-        # One budget of scan_limit rows per call, as the org-wide scan had: each scope reads what is left of it.
+        # The scopes share one budget of scan_limit rows, as the org-wide scan had: each reads what is left of it.
         files = []
         for group in await _repo_groups(graph_provider, org_id, repo, connector_id) if repo else [None]:
             if len(files) >= scan_limit:
@@ -196,14 +196,14 @@ async def _code_files_under(
         capped = len(files) >= scan_limit
         if not capped:
             # A row an older build wrote after the backfill settled has no connectorId, and no index can seek its absence on Neo4j:
-            # the rest of the budget reads the org's rows under the prefix, as the org-wide scan did, and keeps those without the scope.
+            # a full scan_limit window reads the org's rows under the prefix, exactly as the org-wide scan did (a window of only what the
+            # scopes left would refill with the scoped rows already read), and keeps those without the scope.
             # A full window that kept an unscoped row says such rows exist here and more may lie past it: cut short. One that kept none
-            # is not (it would mark every scan of a big org); shortcut: an unscoped row past such a window is missed, until the OQ-1
-            # follow-up (a bumped settled marker scopes what older replicas wrote) drops the window.
-            left = scan_limit - len(files)
-            window = await scan({"orgId": org_id}, left)
+            # is not (it would mark every scan of a big org); shortcut: an unscoped row past such a window is missed, as on the org-wide
+            # scan, until the OQ-1 follow-up (a bumped settled marker scopes what older replicas wrote) drops the window.
+            window = await scan({"orgId": org_id}, scan_limit)
             unscoped = [row for row in window if not row.get("connectorId")]
-            capped = bool(unscoped) and len(window) >= left
+            capped = bool(unscoped) and len(window) >= scan_limit
             files += unscoped
     return files, capped
 
@@ -284,7 +284,7 @@ async def _visible_record_ids(
     )
     rows = [_unwrap(raw) for raw in rows or []]
     # The REST/MCP route holds a connected app to its repositories by this pin: a listing honours it like every read.
-    names = await repo_names(graph_provider, org_id, (row.get("recordGroupId") for row in rows)) if repo else {}
+    names = await repo_names(graph_provider, org_id, {repo, *(row.get("recordGroupId") for row in rows)}) if repo else {}
     visible: set[str] = set()
     for row in rows:
         if row.get("orgId") != org_id or row.get("connectorId") != connector_id:
@@ -451,7 +451,7 @@ async def query_code_graph_impl(
     if wanted_kinds:
         matched = [m for m in matched if (m.get("kind") or "").lower() in wanted_kinds]
     if repo:
-        names = await repo_names(graph_provider, org_id, (m.get("recordGroupId") for m in matched))
+        names = await repo_names(graph_provider, org_id, {repo, *(m.get("recordGroupId") for m in matched)})
         matched = [m for m in matched if _repo_matches(repo, m.get("recordGroupId"), names)]
 
     # Readable first: the hidden-test count must not reveal unreadable files.
@@ -630,7 +630,8 @@ async def _scan_connector(
         allowed = await access.readable(_key_of(r) for r in rows)
         hidden += [_key_of(r) for r in rows if _key_of(r) not in allowed]
         if repo:
-            fresh = {g for r in rows if (g := r.get("recordGroupId")) and g not in seen_groups}
+            # `repo` itself too: a parent group id matches its child groups only through its own name (`_repo_matches`).
+            fresh = {g for r in rows if (g := r.get("recordGroupId")) and g not in seen_groups} | ({repo} - seen_groups)
             if fresh:  # the repo's name per record group, read once per group (a connector has far fewer groups than records)
                 names.update(await repo_names(graph_provider, org_id, fresh))
                 seen_groups |= fresh

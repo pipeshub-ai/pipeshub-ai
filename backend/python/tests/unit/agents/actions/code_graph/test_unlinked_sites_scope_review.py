@@ -102,7 +102,8 @@ async def test_a_missing_path_names_this_repos_directories() -> None:
 
 
 async def test_one_budget_bounds_every_scan_of_a_call() -> None:
-    """The scopes and the read for unscoped rows share the org-wide scan's one budget: a call never reads more rows than it did."""
+    """The scopes share the org-wide scan's one budget, and the read for unscoped rows is that scan's own window: a call reads at most
+    the connector's rows more than it did."""
     read: list[int] = []
 
     class Counting(Scoped):
@@ -116,7 +117,7 @@ async def test_one_budget_bounds_every_scan_of_a_call() -> None:
     assert len(read) == 1           # the connector filled the budget: nothing is left to read the org's rows with
     read.clear()
     await query.files_by_pattern(Counting(FOREIGN), ORG, "", scan_limit=6, connector_id=CONN)
-    assert sum(read) <= 6
+    assert read[0] == 4 and read[-1] <= 6 and len(read) == 2   # the connector's 4, then one window of at most the budget
 
 
 async def test_the_groups_of_a_repo_share_the_budget(monkeypatch) -> None:
@@ -151,3 +152,27 @@ async def test_a_repo_scoped_scan_still_reads_the_unscoped_rows(monkeypatch) -> 
     graph = Scoped([("rec-s", "src/s.py", CONN, "repo-2")], unscoped=("rec-a",))
     paths, capped, _ = await query.files_by_pattern(graph, ORG, "src/", scan_limit=50, connector_id=CONN, repo="acme/shop")
     assert set(paths) == {"rec-a", "rec-b"} and capped is False
+
+
+async def test_a_listing_sees_unscoped_rows_past_the_scoped_ones(monkeypatch) -> None:
+    """The window for rows without the scope reads the whole budget: one of only what the scopes left would refill with the scoped rows
+    that sort first (`aaa/`), and the listing would drop the unscoped `web/` files while reporting nothing cut short."""
+    monkeypatch.setattr(query, "_LIST_SCAN_LIMIT", 11)   # the connector's 8 scoped rows leave 3: all `aaa/`
+    graph = Scoped([(f"rec-x{i}", f"aaa/{i}.py", CONN, "repo-1") for i in range(6)], unscoped=("rec-c", "rec-d"))
+    listing = await query._list_children(graph, ORG, USER, "", CONN, 50, include_tests=True)
+    assert {d["path"] for d in listing["directories"]} == {"aaa", "src", "web"} and listing["truncated"] is False, listing
+
+
+async def test_a_parent_group_id_as_repo_lists_its_code_groups_files(monkeypatch) -> None:
+    """A code host files code in a "Code repository" child of the repo's group: the parent's id names the repo like its name does."""
+    async def groups(*_a, **_k) -> list[str]:
+        return ["parent-1", "repo-1"]   # the repo's group and its child, as `_repo_groups` expands either name
+    monkeypatch.setattr(query, "_repo_groups", groups)
+    graph = Scoped()
+    graph.record_groups = {
+        "parent-1": {"_key": "parent-1", "orgId": ORG, "connectorId": CONN, "groupName": "acme/shop", "externalGroupId": "ext-p"},
+        "repo-1": {"_key": "repo-1", "orgId": ORG, "connectorId": CONN, "groupName": "Code repository", "parentExternalGroupId": "ext-p"},
+    }
+    for repo in ("acme/shop", "repo-1", "parent-1"):
+        listing = await query._list_children(graph, ORG, USER, "", CONN, 50, include_tests=True, repo=repo)
+        assert [d["path"] for d in listing["directories"]] == ["src", "web"], (repo, listing)
