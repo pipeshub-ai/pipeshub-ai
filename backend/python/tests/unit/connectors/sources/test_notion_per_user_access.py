@@ -186,7 +186,7 @@ class TestCheckTokenWorkspace:
 
 class TestVerifyToken:
     async def _verify(  # noqa: ANN202
-        self, me: dict, member: AsyncMock | None = None, token: str = "tok", logger: object = None,
+        self, me: dict, member: AsyncMock | None = None, token: str = "tok", logger: object = None, search_status: int = 200,
     ):
         def answer(body: dict) -> SimpleNamespace:
             return SimpleNamespace(status_code=200, success=True, error=None,
@@ -195,7 +195,8 @@ class TestVerifyToken:
         user_client, admin_client = MagicMock(), MagicMock()
         user_client.get_client.return_value.close = admin_client.get_client.return_value.close = AsyncMock()
         sources = {
-            user_client: MagicMock(retrieve_bot_user=AsyncMock(return_value=answer(me))),
+            user_client: MagicMock(retrieve_bot_user=AsyncMock(return_value=answer(me)),
+                                   search=AsyncMock(return_value=SimpleNamespace(status_code=search_status))),
             admin_client: MagicMock(retrieve_bot_user=AsyncMock(return_value=answer(_bot("ws-1"))),
                                     retrieve_user=member or AsyncMock(return_value=answer({"id": "p1"}))),
         }
@@ -206,6 +207,12 @@ class TestVerifyToken:
             return await verify_token(
                 token, connector_id="notion-1", config_service=AsyncMock(), logger=logger or MagicMock(),
             )
+
+    async def test_a_token_made_without_the_notion_api_capability_is_refused(self) -> None:
+        with pytest.raises(NotionAccessError, match="Notion API capability"):
+            await self._verify(_bot("ws-1"), search_status=403)
+        # Any other answer says nothing about the token.
+        assert (await self._verify(_bot("ws-1"), search_status=500)).workspace_id == "ws-1"
 
     async def test_only_a_token_of_the_connectors_workspace_connects(self) -> None:
         assert (await self._verify(_bot("ws-1"))).workspace_id == "ws-1"
@@ -872,6 +879,49 @@ class TestPerUserRun:
         linked = connector.data_entities_processor.on_new_app_users.await_args.args[0]
         assert [u.email for u in linked] == ["ann@acme.com"]
         connector.data_entities_processor.withdraw_app_user_access.assert_awaited_once_with("notion-1", [member], drop_grants=True)
+
+    async def _run_with_members(self, *, active: list[str] | Exception, linked: list[tuple[str, str]], store_fails: bool = False):  # noqa: ANN202
+        """Ann is connected, under another Notion address. Returns the members stored and the links taken away."""
+        users = {"u1": SimpleNamespace(id="n1", email="ann@acme.com", full_name="Ann"),
+                 "u2": SimpleNamespace(id="n2", email="off@acme.com", full_name="Off", is_active=False)}
+        connector, p1, p2, p3 = _run_setup([_connection("u1"), _connection("u2", email="off@acme.com")], users, {"u1": True})
+        dep = connector.data_entities_processor
+        dep.get_all_active_users = AsyncMock(
+            **({"side_effect": active} if isinstance(active, Exception)
+               else {"return_value": [SimpleNamespace(email=e) for e in active]}))
+        dep.get_all_app_users.return_value = [SimpleNamespace(id=i, email=e) for i, e in linked]
+        if store_fails:
+            dep.on_new_app_users.side_effect = [RuntimeError("graph"), None]
+        members = [
+            {"sourceUserId": "n-u1", "name": "Ann", "email": "ann@home.com"},
+            {"sourceUserId": "n-u2", "name": "Off", "email": "off@acme.com"},
+            {"sourceUserId": "n-3", "name": "Bo", "email": "Bo@acme.com"},
+            {"sourceUserId": "n-4", "name": None, "email": "new@acme.com"},
+        ]
+        with p1, p2, p3, patch(f"{_MOD}.get_members", new=AsyncMock(return_value=(members, 1))):
+            await connector._run_per_user_sync()
+        connector._run_user_pass.assert_awaited_once()
+        calls = [c.args[0] for c in dep.on_new_app_users.await_args_list]
+        assert [u.email for u in calls[-1]] == ["ann@acme.com"]
+        dropped = [u.id for c in dep.withdraw_app_user_access.await_args_list for u in c.args[1]]
+        return [(u.source_user_id, u.email, u.full_name, u.is_active) for call in calls[:-1] for u in call], dropped
+
+    async def test_members_without_an_account_are_stored_and_members_who_can_sign_in_stay_outside_the_gate(self) -> None:
+        linked = [("n1", "ann@acme.com"), ("n3", "bo@acme.com"), ("n4", "new@acme.com"), ("n9", "left@acme.com")]
+        stored, dropped = await self._run_with_members(active=["ann@acme.com", "bo@acme.com"], linked=linked)
+        # Not Ann (connected), not Off (deactivated, with a connection of their own), not Bo (has an account, not connected).
+        assert stored == [("n-4", "new@acme.com", "new@acme.com", False)]
+        # Bo was stored before they joined PipesHub; n9 left the workspace.
+        assert dropped == ["n3", "n9"]
+
+    async def test_nobody_but_the_connected_passes_when_it_is_not_known_who_can_sign_in(self) -> None:
+        stored, dropped = await self._run_with_members(
+            active=ConnectionError("graph"), linked=[("n1", "ann@acme.com"), ("n4", "new@acme.com")])
+        assert stored == [] and dropped == ["n4"]
+
+    async def test_members_that_cannot_be_stored_do_not_stop_the_connected_ones(self) -> None:
+        _, dropped = await self._run_with_members(active=["ann@acme.com"], linked=[("n3", "bo@acme.com")], store_fails=True)
+        assert dropped == []
 
     async def test_a_user_who_disconnected_during_their_pass_loses_what_it_granted(self) -> None:
         users = {"u1": SimpleNamespace(id="n1", email="ann@acme.com", full_name="Ann")}

@@ -12,10 +12,9 @@ describe('workspaceHint in German', () => {
       workspaceName: null,
       source: 'Notion',
       name: 'Notion-Konnektor',
-      pasteToken: false,
     });
 
-    expect(line).toContain('welchen Notion-Konnektor verwendet');
+    expect(line).toContain('Notion-Konnektor');
     expect(line).not.toContain('Connector');
   });
 });

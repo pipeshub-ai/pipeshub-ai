@@ -1463,7 +1463,7 @@ components:
           type: boolean
         signInAvailable:
           type: boolean
-          description: True when users can sign in with the source (the connector uses an OAuth app); otherwise they paste a token.
+          description: True when users can sign in with the source (the connector uses an OAuth app). Pasting a personal access token works either way.
         connection:
           allOf:
             - $ref: '#/components/schemas/ConnectorUserConnection'
