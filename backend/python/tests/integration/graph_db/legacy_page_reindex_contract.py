@@ -58,6 +58,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.attr_rev import STORE_SET_FIELDS
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.real_graph import connect_arango, connect_neo4j
 from tests.support.in_memory_config import InMemoryConfigService
@@ -90,7 +91,7 @@ class World:
         #: Runs once, while the re-index asks Confluence about a page: what happens in the meantime.
         self.while_asked: Callable[[], Awaitable[None]] | None = None
 
-        async def get_page(page_id: str, body_format: str) -> MagicMock:
+        async def get_page(page_id: str, body_format: str, status: list[str]) -> MagicMock:
             meanwhile, self.while_asked = self.while_asked, None
             if meanwhile:
                 await meanwhile()
@@ -556,8 +557,8 @@ async def the_conversion_writes_only_the_type_within_the_organization(graph: Any
 
         assert await w.processor.mark_records_as_blocks(pages) == {rid}
         after = await w.stored(rid)
-        # _rev is ArangoDB's own revision of the document; status and updatedAtTimestamp count like any other field.
-        changed = {k for k in before.keys() | after.keys() if k != "_rev" and before.get(k) != after.get(k)}
+        # _rev is ArangoDB's own revision of the document, and the store moves its clock with every write; status and updatedAtTimestamp count like any other field.
+        changed = {k for k in before.keys() | after.keys() if k not in ("_rev", *STORE_SET_FIELDS) and before.get(k) != after.get(k)}
         assert changed == {"mimeType", "previewRenderable"}
 
 

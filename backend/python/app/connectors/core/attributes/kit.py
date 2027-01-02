@@ -309,6 +309,7 @@ class AttributeKit:
                        | None = None, *, floor: TypeGenFloor | None = None,
                        before_retype: Callable[[frozenset[str]], Awaitable[None]] | None = None,
                        options_lost: Callable[[frozenset[str]], Awaitable[None]] | None = None,
+                       before_join: Callable[[frozenset[str]], Awaitable[None]] | None = None,
                        **bounds: int) -> DefinitionsPass:
         """The definitions pass, saved as the connector's catalog scope; each key keeps the chunk the stored scope gave
         it, and a key this pass places in a later chunk loses any ``indexed`` before the placement is saved; when that
@@ -327,7 +328,10 @@ class AttributeKit:
         the save and with their demotion; when it raises nothing is saved, so the next pass sees the change again.
         ``options_lost``: for a source that drops a removed option from its records without marking them changed, so a
         listing from a watermark never reaches them: called, as ``before_retype`` is, with the enum keys that lost an
-        option the stored scope listed, which are demoted with the rest until the caller has read their records again."""
+        option the stored scope listed, which are demoted with the rest until the caller has read their records again.
+        ``before_join``: the same for the keys new to a stored scope (not retyped), for a source whose sync reads only
+        records that changed: a field added to the source leaves every record it did not touch unknown for the new key
+        until something reads that record again."""
         store = GenerationalCatalogStore(config)
         stored: tuple[AttributeDefinition, ...] = ()
         if self.source.deprecates_removed:
@@ -375,6 +379,8 @@ class AttributeKit:
             await before_retype(retyped)
         if lost and options_lost is not None:
             await options_lost(lost)
+        if (new := joined - retyped) and before_join is not None:
+            await before_join(new)
         if demoted:
             # Before the scope is saved: once saved, the next pass reads a placed key as carried and would keep an
             # ``indexed`` it earned in another chunk, and a removed key keeps an ``indexed`` the records read while it
@@ -491,7 +497,8 @@ class AttributeKit:
 
     async def record_coverage(self, config: ConfigurationService, org_id: str,
                               definitions: Iterable[AttributeDefinition], fetched: Iterable[AttributeDefinition], *,
-                              complete: bool, log: logging.Logger, carried: Iterable[str] = ()) -> bool:
+                              complete: bool, log: logging.Logger, carried: Iterable[str] = (),
+                              stale: bool = False) -> bool:
         """The coverage of every defined key, not only the fetched ones, so a filter on any of them is never answered
         as a missing attribute. A key reads ``indexed`` only while every pass since it became indexed read it: chunk 1
         (the ``fetched`` keys) is ``indexed`` once one pass read every record with its values and wrote every claim,
@@ -501,8 +508,10 @@ class AttributeKit:
         of a later chunk keeps ``indexed`` its values pass gave it, when its chunk is ``carried`` from the stored scope
         (``DefinitionsPass.carried``): this pass stamped chunk 1 only, so its chunk's stamps still say which records
         hold current values. A key placed by this pass may have been ``indexed`` in another chunk, so it is
-        ``building``. A write that fails is logged and answers False: ``indexed`` then
-        waits for the next call that says ``complete``."""
+        ``building``. ``stale``: this pass's reads cannot show the values current (a listing that starts at a sync
+        window never reaches the records last changed before it), so a chunk 1 key that was ``indexed`` goes back to
+        ``building`` instead of keeping it through an incomplete pass. A write that fails is logged and answers False:
+        ``indexed`` then waits for the next call that says ``complete``."""
         ordered = list(definitions)
         read = {d.key for d in fetched}
         done = {FIRST_CHUNK} if complete else set()
@@ -516,7 +525,7 @@ class AttributeKit:
                     out[key] = INDEXED if key in kept and current.get(key) == INDEXED else BUILDING
                 elif key not in read:
                     out[key] = BUILDING if planned == INDEXED else planned
-                elif planned == BUILDING and current.get(key) == INDEXED:
+                elif planned == BUILDING and current.get(key) == INDEXED and not stale:
                     out[key] = INDEXED
                 else:
                     out[key] = planned

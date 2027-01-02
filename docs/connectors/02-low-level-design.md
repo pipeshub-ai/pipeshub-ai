@@ -236,6 +236,15 @@ one enum per repository) work this way. Read each container by its stable id, no
 sweep that stores a record without the values it owes must also keep its watermark behind that record when it saves a
 place to resume from, or the resumed sweep moves the watermark past it.
 
+Two `register` callbacks let an adapter owe a re-read, and both run before the scope is saved: `before_retype` gets the
+keys the save will retype, and `options_lost` the enum keys that lost an option the stored scope listed. Pass
+`options_lost` when the source drops a removed option from its records without marking them changed (GitHub removes a
+deleted label from every issue and does not say that the issue's `updated_at` moves), so a listing from a watermark never
+reaches those records. Both sets of keys lose `indexed`. When either callback raises, nothing is saved and the next pass
+sees the change again. `record_coverage(stale=True)` is for a pass whose reads cannot show the values are current, for
+example a listing that starts at a sync window and never reaches records last changed before it. Without it, an
+unfinished pass (`complete=False`) keeps `indexed` on a key it read. With it, that key goes back to `building`.
+
 A field the source retires keeps its key. `FieldSpec.deprecated` marks one the source still lists as inactive (its
 values are still read), and an adapter that sets `deprecates_removed` keeps every field its definitions answer no longer
 lists as a deprecated, RESTRICTED definition placed after the live ones and never fetched. The catalog keeps its

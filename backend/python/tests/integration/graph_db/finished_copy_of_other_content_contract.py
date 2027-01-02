@@ -56,6 +56,7 @@ from app.modules.transformers.blob_storage import BlobStorage
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
 from app.modules.transformers.transformer import STORE_ONLY
 from app.modules.transformers.vectorstore import VectorStore, VirtualRecordBusy
+from app.services.graph_db.attr_rev import STORE_SET_FIELDS
 from app.services.graph_db.common.record_visibility import HAS_INDEXED_COPY
 from app.services.graph_db.conditions import EQ, Cond
 from app.services.messaging.config import StreamMessage
@@ -102,7 +103,7 @@ NOWHERE: dict[str, list[str]] = {"search": [], "full text": [], "grep": []}
 OFF_STATUS = ProgressStatus.AUTO_INDEX_OFF.value
 #: What the start of a run writes on its record. The run writes these before it asks whether another record holds the copy, so
 #: they change on a delivery that is handed back too. They are left out of the comparison; every other field must stay as it was.
-STARTED = ("indexingStatus", "parsingStatus", "processingStartedAt", "contentRev", "updatedAtTimestamp")
+STARTED = ("indexingStatus", "parsingStatus", "processingStartedAt", "contentRev", "updatedAtTimestamp", *STORE_SET_FIELDS)
 #: What the start of a run (its count, when it first stood in line) and the hand-back (why, since when it waits again) write besides.
 WAITS_AGAIN = ("firstQueuedAt", "indexingAttempts", "queuedAtTimestamp", "reason")
 

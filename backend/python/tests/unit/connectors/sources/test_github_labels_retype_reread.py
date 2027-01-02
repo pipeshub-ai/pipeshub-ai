@@ -18,6 +18,7 @@ from app.modules.attributes import coverage as cov
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from tests.unit.connectors.sources.test_github_issue_labels import (
     CONNECTOR,
+    KIND,
     _connector,
     _label,
     _labels_by_repo,
@@ -227,17 +228,25 @@ async def test_a_repository_listed_whole_in_an_earlier_run_counts_toward_coverag
 
 
 @pytest.mark.usefixtures("claims_on")
-async def test_a_repository_listed_whole_before_a_window_was_set_leaves_coverage_until_listed_whole_again(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("checkpoint", [
+    # An ordinary run after a full-history sync: it reads on from the watermark, past the window.
+    {"last_sync_time": 1_700_000_000_000, la.LISTED_WHOLE: True},
+    # A full sync deleted the checkpoint: the listing starts at the window.
+    {},
+], ids=["watermark_listed_whole", "full_sync"])
+async def test_a_window_set_after_the_keys_were_indexed_takes_indexed_away_until_listed_whole_again(
+    monkeypatch: pytest.MonkeyPatch, checkpoint: dict,
 ) -> None:
-    """A full-history sync marked it listed whole; a window set since means issues updated before it are never read
-    again, so a sweep from the watermark counts for nothing and drops the mark."""
+    """Issues last updated before a window (set, narrowed, or relative and moved on) are never read again, so a sweep
+    under it counts for nothing, drops the listed-whole mark, and a key already ``indexed`` goes back to ``building``."""
     from datetime import datetime, timezone
 
     window = datetime(2024, 1, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(la, "sync_window_start", lambda _filters: window)
     c = _connector()
-    repo, sync, store = _owing_sweep(c, {"last_sync_time": 1_700_000_000_000, la.LISTED_WHOLE: True})
+    key = f"{CONNECTOR}/{KIND}:901"
+    await cov.CoverageStore(c.config_service).update(ORG, CONNECTOR, lambda _current: {key: cov.INDEXED})
+    repo, sync, store = _owing_sweep(c, checkpoint)
 
     assert await sync.fetch_issues_batched(repo) is True
 
@@ -245,8 +254,7 @@ async def test_a_repository_listed_whole_before_a_window_was_set_leaves_coverage
     assert "901" not in labels.covered and "901" not in labels.listed_whole
     assert not store.data[API].get(la.LISTED_WHOLE)
     await labels.record_coverage()
-    stored = await cov.CoverageStore(c.config_service).load(ORG, CONNECTOR)
-    assert cov.INDEXED not in set(stored.values())
+    assert (await cov.CoverageStore(c.config_service).load(ORG, CONNECTOR))[key] == cov.BUILDING
 
 
 @pytest.mark.usefixtures("claims_on")
@@ -398,3 +406,66 @@ async def test_no_paced_reread_where_it_is_not_owed_or_would_never_finish(
     got = await labels.sweep_checkpoint("901-work-items", await store.read_sync_point(API))
     assert got == checkpoint, why
     assert "901-work-items" not in labels.owe_met
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_repository_s_pull_requests_count_toward_the_run_s_paced_pages() -> None:
+    """The listing a re-read pages through holds pull requests too, and the stored total counts issues only: a
+    repository of few issues and many pull requests spends the run's pages by its highest number."""
+    c = _connector()
+    busy = {**LISTED, "issue_total": 1, "issue_top_number": la.PACED_REREAD_PAGES * la.ISSUE_PAGE_SIZE}
+    labels, store = await _loaded(c, {API: busy, WEB: LISTED})
+
+    assert _from_first(await labels.sweep_checkpoint("901-work-items", await store.read_sync_point(API)))
+    assert await labels.sweep_checkpoint("902-work-items", await store.read_sync_point(WEB)) == LISTED
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_windowed_sweep_drops_the_listed_whole_mark_before_it_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Dropped before the sweep: one that fails never reaches ``sweep_done``, and a mark it left would count the
+    repository as listed whole once the window is lifted."""
+    c = _connector()
+    labels, store = await _loaded(c, {API: {**LISTED, la.LISTED_WHOLE: True}})
+    c.sync_filters = MagicMock()
+    monkeypatch.setattr(la, "sync_window_start", lambda filters: filters)
+
+    got = await labels.sweep_checkpoint("901-work-items", await store.read_sync_point(API))
+
+    assert not got.get(la.LISTED_WHOLE) and not store.data[API].get(la.LISTED_WHOLE)
+    assert store.data[API]["last_sync_time"] == LISTED["last_sync_time"]
+
+
+@pytest.mark.usefixtures("claims_on")
+@pytest.mark.parametrize("windowed", [True, False])
+async def test_a_run_with_no_definitions_under_a_window_takes_indexed_away(
+    monkeypatch: pytest.MonkeyPatch, windowed: bool,
+) -> None:
+    """The pass waited, failed or saw an incomplete scope: there is nothing to record coverage against, but under a
+    window a key already ``indexed`` must not keep it."""
+    c = _connector()
+    c.sync_filters = MagicMock() if windowed else None
+    monkeypatch.setattr(la, "sync_window_start", lambda filters: filters)
+    key = f"{CONNECTOR}/{KIND}:901"
+    await cov.CoverageStore(c.config_service).update(ORG, CONNECTOR, lambda _current: {key: cov.INDEXED})
+    labels = LabelAttributes(c)
+    assert labels.found is None
+
+    await labels.record_coverage()
+
+    want = cov.BUILDING if windowed else cov.INDEXED
+    assert (await cov.CoverageStore(c.config_service).load(ORG, CONNECTOR))[key] == want
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_sweep_that_stored_issues_without_their_values_drops_the_listed_whole_mark() -> None:
+    """The pass waited for budget, so the changed issues were stored without values and read as unknown. The mark goes
+    (the watermark stays), so a later run's paced re-read lists the repository whole and writes them."""
+    c = _connector()
+    repo, sync, store = _owing_sweep(c, {"last_sync_time": 1_700_000_000_000, la.LISTED_WHOLE: True})
+    _wait_for_budget(c)
+
+    assert await sync.fetch_issues_batched(repo) is True
+
+    assert c.label_attributes.found is None and c.label_attributes.unvalued_stored == 1
+    assert not store.data[API].get(la.LISTED_WHOLE)
+    assert store.data[API]["last_sync_time"] is not None

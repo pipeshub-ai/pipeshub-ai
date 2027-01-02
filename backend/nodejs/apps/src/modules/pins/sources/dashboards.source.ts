@@ -1,5 +1,6 @@
 import { getDashboardRepository } from '../../../libs/repositories/dashboard';
 import { isValidId } from '../../../libs/repositories/ids';
+import { principalsOf } from '../../dashboards/principals';
 import { sourceFailed } from './failed';
 import type { PinnedItemSource } from './source';
 
@@ -12,7 +13,7 @@ export const dashboardsSource: PinnedItemSource = {
   async look(_req, person, ids) {
     try {
       const open = await getDashboardRepository().findOpenableSummaries(
-        person,
+        { ...person, principals: await principalsOf(person) },
         ids,
       );
       return new Map(open.map(({ _id, title }) => [_id, { title }]));

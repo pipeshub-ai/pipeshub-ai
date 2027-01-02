@@ -7,9 +7,8 @@ import * as settings from '../../../src/modules/configuration_manager/utils/util
 import { DASHBOARDS_AVAILABLE } from '../../../src/modules/dashboards/availability';
 import { setDashboardsSettingsSource, type DashboardsSettingsSource } from '../../../src/modules/dashboards/feature';
 import { setDashboardRepository } from '../../../src/libs/repositories/dashboard';
-import { getUserRepository } from '../../../src/libs/repositories/user';
 import { DashboardsHttp, OPERATIONS } from './support/dashboards-http';
-import { ADA, as, DASHBOARD, oneDashboard, ORG, twoTiles } from './support/fake-dashboards';
+import { ADA, as, DASHBOARD, oneDashboard, ORG, twoTiles, stubPeople } from './support/fake-dashboards';
 
 const OTHER = '64f0c0ffee0000000000000f';
 const token = (orgId: string): Record<string, string> => ({ authorization: `Bearer ${jwt.sign({ orgId, userId: ADA }, 'any')}` });
@@ -20,7 +19,7 @@ const flags = (value: unknown): { get: never; flag: unknown } => ({ get: null as
 describe('dashboards API: switched off', () => {
   let api: DashboardsHttp;
   beforeEach(() => {
-    sinon.stub(getUserRepository(), 'getAuthSnapshot').resolves({ role: 'member' } as never);
+    stubPeople();
     sinon.stub(settings, 'getPlatformSettingsFromStore').callsFake(async (store) =>
       'flag' in store ? ({ featureFlags: { ENABLE_DASHBOARDS: store.flag } } as never) : read(store),
     );

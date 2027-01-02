@@ -684,10 +684,12 @@ class GitHubAsyncDataSource:
         return await self._listing(f"/repos/{owner}/{repo}/milestones", {"state": state}, None, None)
 
     async def list_labels(
-        self, repo_id: int, per_page: int | None = None, page: int | None = None,
+        self, owner: str, repo: str, per_page: int | None = None, page: int | None = None,
     ) -> GitHubResponse:
-        """One page of a repository's labels, by its numeric id: a name can be given to another repository meanwhile."""
-        return await self._listing(f"/repositories/{repo_id}/labels", None, per_page, page)
+        """One page of a repository's labels: "List labels for a repository", ``GET /repos/{owner}/{repo}/labels``
+        (docs.github.com/en/rest/issues/labels). The route by numeric id is not in GitHub's REST description; a renamed
+        repository's old name answers with a redirect, which the client follows."""
+        return await self._listing(f"/repos/{owner}/{repo}/labels", None, per_page, page)
 
     async def get_issue(self, owner: str, repo: str, number: int) -> GitHubResponse:
         return await self._get_wrapped(f"/repos/{owner}/{repo}/issues/{number}")

@@ -1,3 +1,5 @@
+import sinon from 'sinon';
+import { getUserRepository } from '../../../../src/libs/repositories/user';
 import type { DashboardDto, DashboardRepository } from '../../../../src/libs/repositories/dashboard';
 import { readStored } from '../../../../src/modules/dashboards/contract/reader';
 import { definition, tile } from '../../../stores/contract/dashboard.contract';
@@ -25,6 +27,8 @@ export const dashboard = (own: Partial<DashboardDto> = {}): DashboardDto => ({
   shareRevision: 0,
   definition: readStored(twoTiles()),
   shares: [],
+  sharingStopped: null,
+  ownedSince: null,
   savedBy: ADA,
   savedAt: new Date('2026-05-01T10:00:00.000Z'),
   createdAt: new Date('2026-04-01T10:00:00.000Z'),
@@ -35,12 +39,24 @@ export const dashboard = (own: Partial<DashboardDto> = {}): DashboardDto => ({
 export const oneDashboard = (d: DashboardDto = dashboard()): DashboardRepository => {
   const theirs = (who: { orgId: string; userId: string }, id: string): boolean => who.orgId === d.orgId && who.userId === d.ownerUserId && id === d._id;
   return {
-    list: async () => ({ rows: [{ _id: d._id, title: WORDS.title, version: d.version, readers: 0, savedAt: d.savedAt, createdAt: d.createdAt }], total: 1 }),
-    findOpenable: async (who: never, id: string) => (theirs(who, id) ? d : null),
+    list: async () => ({ rows: [{ _id: d._id, ownerUserId: d.ownerUserId, title: WORDS.title, version: d.version, readers: 0, savedAt: d.savedAt, createdAt: d.createdAt }], total: 1 }),
+    findOpenable: async (who: never, id: string) => (theirs(who, id) ? { relation: 'owner', dashboard: d } : null),
     create: async () => d,
     saveVersion: async (who: never, id: string, expected: { version: number }) => (theirs(who, id) ? (expected.version === d.version ? { ...d, version: d.version + 1 } : 'conflict') : null),
     remove: async (who: never, id: string) => theirs(who, id),
+    setShares: async (who: never, id: string) => (theirs(who, id) ? d : null),
+    unshareAll: async () => null,
+    listShared: async () => ({ rows: [], total: 0 }),
   } as unknown as DashboardRepository;
+};
+
+/** The accounts, without a store: whoever asks is a live person of this role, and so is everybody they name. */
+export const stubPeople = (role: 'member' | 'admin' = 'member'): void => {
+  const users = getUserRepository();
+  sinon.stub(users, 'getAuthSnapshot').resolves({ role } as never);
+  sinon.stub(users, 'getRoleSnapshot').resolves({ role } as never);
+  sinon.stub(users, 'holdLivePeople').callsFake(async (_org, ids) => ids);
+  sinon.stub(users, 'listNamesByIds').resolves([]);
 };
 
 /** The header that signs in as somebody (`authenticateAsSaid`). */

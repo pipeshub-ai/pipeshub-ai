@@ -1480,8 +1480,8 @@ class IGraphDBProvider(ABC):
     async def lock_nodes(self, collection: str, node_ids: Collection[str], transaction: str) -> None:
         """Hold these nodes until *transaction* ends, and have what it reads after this call include whatever an earlier
         holder committed. Where a store cannot show it that, the call raises a write conflict
-        (``is_write_conflict``) and the caller runs its whole transaction again. Nothing about a node changes, and one
-        that is missing is left out.
+        (``is_write_conflict``) and the caller runs its whole transaction again. Nothing about a node changes but a
+        record's ``attrRev`` and ``changedAt`` (the lock is a write), and one that is missing is left out.
 
         Here: a write of the nodes as they are. It waits for the holder, and the next statement reads what is committed
         by then: Neo4j reads committed data, and a write transaction of PostgreSQL is READ COMMITTED, with a snapshot

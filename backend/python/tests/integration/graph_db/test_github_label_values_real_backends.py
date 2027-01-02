@@ -20,8 +20,10 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
@@ -55,7 +57,9 @@ from app.modules.attributes.values_pass import ChunkRead, chunk_is_current
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import attributes as attr
 from app.services.graph_db import attr_rev
+from app.sources.client.github.github import GitHubResponse
 from app.utils.clock import use_clock
+from app.utils.logger import log_record_fields
 from tests.integration.graph_db.test_record_query_attributes_real_backends import (
     _cleanup,
     _edge,
@@ -67,8 +71,8 @@ from tests.integration.real_graph import (
     connect_postgres,
 )
 from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.log_capture import assert_not_logged
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
-from tests.unit.connectors.sources.test_github_teams.conftest import ok_response
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -284,17 +288,50 @@ def _use(use: dict[str, Any], key: str) -> dict[str, Any]:
     return json.loads(json.dumps(use).replace('"<k>"', json.dumps(key)))
 
 
-def _lines(caplog: pytest.LogCaptureFixture, *, replace: dict[str, str]) -> list[tuple[str, int, str]]:
-    """The product's own log lines: a store driver's debug lines follow its connection pool, not the question."""
+#: Fields that measure the run rather than the question: they differ between two asks of the same question.
+_TIMING_SUFFIXES = ("_ms", "_s", "_seconds")
+#: What differs between two asks of the same question inside a line: its query id and a duration.
+_PER_ASK = ((re.compile(r"\b[0-9a-f]{12}\b"), "<query>"), (re.compile(r"\bms=\d+"), "ms=<n>"))
+
+
+def _lines(caplog: pytest.LogCaptureFixture, *, replace: dict[str, str]) -> list[tuple[str, int, str, str]]:
+    """The product's own log lines, rendered with their arguments and fields (a count passed as an argument or a field
+    is part of what the line says); a store driver's debug lines follow its connection pool, not the question."""
     out = []
     for r in caplog.records:
         if not r.name.startswith("app."):
             continue
-        text = str(r.msg)
+        fields = ",".join(f"{k}={v}" for k, v in sorted(log_record_fields(r).items())
+                          if not k.endswith(_TIMING_SUFFIXES))
+        text = r.getMessage()
+        for pattern, stand_in in _PER_ASK:
+            text, fields = pattern.sub(stand_in, text), pattern.sub(stand_in, fields)
         for old, new in replace.items():
-            text = text.replace(old, new)
-        out.append((r.name, r.levelno, text))
+            text, fields = text.replace(old, new), fields.replace(old, new)
+        out.append((r.name, r.levelno, text, fields))
     return out
+
+
+#: The engine's scan lines (DEBUG ``candidates=``, INFO ``scanned=``) count what the store found before the access check
+#: (``record_query/engine.py``), so a key a hidden record holds counts one more than a key nobody holds. Those lines go
+#: to operators only and name no record or value; below WARNING the two keys are compared with the counts stood in for.
+_PRE_ACCESS_COUNT = re.compile(r"\b(candidates|scanned)=\d+")
+
+
+def _below_warning_counts_masked(answer: tuple[Any, ...]) -> tuple[Any, ...]:
+    ok, text, lines = answer
+    return ok, text, [(n, lv, _PRE_ACCESS_COUNT.sub(r"\1=<n>", m) if lv < logging.WARNING else m, f)
+                      for n, lv, m, f in lines]
+
+
+def _first_difference(a: tuple[Any, ...], b: tuple[Any, ...]) -> str:
+    """Where two answers first differ, in full: pytest cuts a long list's diff to its first line."""
+    if a[:2] != b[:2]:
+        return f"reply {a[:2]!r} != {b[:2]!r}"
+    for i, (x, y) in enumerate(zip_longest(a[2], b[2])):
+        if x != y:
+            return f"log line {i}: {x!r} != {y!r}"
+    return "same"
 
 
 def _free_of_hidden(text: str) -> None:
@@ -313,16 +350,17 @@ async def test_a_key_ann_cannot_see_answers_the_same_whatever_the_reason(
         with caplog.at_level(logging.DEBUG):
             ok, text = await ask(**_use(use, key))
         _free_of_hidden(text)
-        assert all(SENTINEL_RESTRICTED not in str(r.__dict__) and SENTINEL_HIDDEN not in str(r.__dict__)
-                   for r in caplog.records)
+        assert_not_logged(caplog.records, SENTINEL_RESTRICTED, SENTINEL_HIDDEN)
         answers[reason] = (ok, text.replace(key, "<k>"), _lines(caplog, replace={key: "<k>"}))
     assert answers["restricted"][0] is False
     # The reply and every line at WARNING and above are the same for all three. A key only hidden records hold and one
-    # nobody holds also log the same lines at every level: both are checked for a holder. A restricted key is refused
+    # nobody holds also log the same lines at every level, but for the count of ``_PRE_ACCESS_COUNT``: both are checked
+    # for a holder. A restricted key is refused
     # before that check, so it logs fewer INFO and DEBUG lines, none of which names a record or a value.
     assert {r: (ok, text, [x for x in lines if x[1] >= logging.WARNING]) for r, (ok, text, lines) in answers.items()} == {
         r: (*answers["nobody"][:2], [x for x in answers["nobody"][2] if x[1] >= logging.WARNING]) for r in answers}
-    assert answers["only_hidden"] == answers["nobody"]
+    hidden, nobody = (_below_warning_counts_masked(answers[r]) for r in ("only_hidden", "nobody"))
+    assert hidden == nobody, _first_difference(hidden, nobody)
 
 
 async def test_describe_by_name_of_an_attribute_ann_cannot_see_answers_as_one_that_does_not_exist(
@@ -341,7 +379,8 @@ async def test_describe_by_name_of_an_attribute_ann_cannot_see_answers_as_one_th
                 ok, text = await ask(describe=[asked])
             _free_of_hidden(text)
             answers.append((ok, text.replace(asked, "<n>"), _lines(caplog, replace={asked: "<n>"})))
-        assert answers[0] == answers[1], pair
+        first, second = (_below_warning_counts_masked(a) for a in answers)
+        assert first == second, (pair, _first_difference(first, second))
 
 
 async def test_an_open_key_is_an_exact_total_over_the_issues_ann_can_open(world: World, ask: Any) -> None:  # noqa: ANN401
@@ -428,16 +467,18 @@ async def test_a_label_pass_and_a_sweep_from_the_first_issue_make_a_total_exact(
     c.connector_id, c.connector_name, c.config_service, c.logger = w.app, Connectors.GITHUB, config, logger
     c.repo_scope = SimpleNamespace(hides_by_grants=False)  # as the personal connector sets it
     c.repos = SimpleNamespace(git=None)
+    c.sync_filters = None  # no sync window: a window keeps every key from ``indexed``
     c.data_entities_processor.org_id = w.org
     c.data_entities_processor.data_store_provider = GraphDataStore(logger, w.graph)
     c.record_sync_point = SimpleNamespace(read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock())
 
-    async def ds_call(_method: object, repo_id: int, **kwargs: Any) -> Any:  # noqa: ANN401
+    async def ds_call(_method: object, owner: str, name: str, **kwargs: Any) -> Any:  # noqa: ANN401
+        (repo_id,) = [r for r, (full_name, _, _) in REPOS.items() if full_name == f"{owner}/{name}"]
         page = _labels(repo_id, [i for i, _ in REPOS[repo_id][2]]) if kwargs["page"] == 1 else []
-        return ok_response(page)
+        return GitHubResponse(success=True, data=page)
 
     c.runtime.ds_call = ds_call
-    repo = SimpleNamespace(id=101, full_name="acme/web", has_issues=True)
+    repo = SimpleNamespace(id=101, full_name="acme/web", name="web", owner=SimpleNamespace(login="acme"), has_issues=True)
     labels = LabelAttributes(c)
     await labels.load([repo], complete=True)
     assert labels.found is not None and labels.found.fetched
@@ -445,9 +486,20 @@ async def test_a_label_pass_and_a_sweep_from_the_first_issue_make_a_total_exact(
     tickets = []
     for name in ("a", "b", "c"):
         ticket = _ticket(w, name)
+        # A newer read than the claims the world seeded: those go stale with this upsert, so only a claim this pass
+        # writes can make the chunk current again.
+        ticket.source_version = ticket.source_updated_at = VERSION + 1
         labels.set_values(repo, {"labels": _labels(101, ISSUES[name][1])}, ticket)
         tickets.append(ticket)
+    await w.graph.batch_upsert_records(tickets)
+    for ticket in tickets:
+        stored = await w.graph.get_document(ticket.id, C.RECORDS.value)
+        assert stored is not None and not chunk_is_current(stored, 1), ticket.id
     assert await labels.write_claims(tickets)
+    for name, ticket in zip(("a", "b", "c"), tickets, strict=True):
+        stored = await w.graph.get_document(ticket.id, C.RECORDS.value)
+        assert stored is not None and chunk_is_current(stored, 1), name
+        assert decode_map(stored, SOURCE_ATTRIBUTES) == {key: sorted(str(i) for i in ISSUES[name][1])}, name
     run = _asker(w, monkeypatch, config)
 
     ok, text = await run(where=[{"field": key, "in": ["bug"]}], limit=0)

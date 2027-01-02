@@ -44,6 +44,10 @@ from app.services.chat_attachments.uploads import (
     attachment_documents,
     write_attachment_graph,
 )
+from app.services.graph_db.arango.arango_http_provider import RECORD_VALUES_GONE_AT
+from app.services.graph_db.attr_rev import RECORD_VALUES
+from app.services.graph_db.deletion_log import DELETION_LOG, DELETION_LOG_NEO4J_LABEL
+from app.services.graph_db.deletion_log import ROW_FIELDS as DELETION_LOG_FIELDS
 
 from .fakes import FakeBlobStore
 
@@ -132,21 +136,34 @@ async def _arango_collections(provider: Any) -> list[str]:  # noqa: ANN401 - Ara
     return [str(name) for name in names or []]
 
 
+#: What may outlive a deleted record: the deletion log's row, and on ArangoDB the tombstone of its resolved values.
+TOMBSTONE_FIELDS = {
+    DELETION_LOG: set(DELETION_LOG_FIELDS), DELETION_LOG_NEO4J_LABEL: set(DELETION_LOG_FIELDS),
+    RECORD_VALUES: {"orgId", "connectorId", RECORD_VALUES_GONE_AT},
+}
+
+
+def is_tombstone(where: str, row: dict[str, Any]) -> bool:
+    """A row that only says which node went, and when. One that holds anything more counts as a trace."""
+    return where in TOMBSTONE_FIELDS and {k for k in row if k not in ("_id", "_key", "_rev")} <= TOMBSTONE_FIELDS[where]
+
+
 async def graph_documents(provider: Any) -> list[tuple[str, str, str]]:  # noqa: ANN401 - IGraphDBProvider
-    """Every node and edge of the graph as (node or edge, label or collection, JSON); an edge with its endpoints."""
+    """Every node and edge of the graph as (node or edge, label or collection, JSON); an edge with its endpoints. Without the
+    tombstones of deleted records."""
     if hasattr(provider, "client") and hasattr(provider.client, "driver"):
         nodes = await provider.execute_query("MATCH (n) RETURN labels(n) AS labels, properties(n) AS props") or []
         edges = await provider.execute_query(
             "MATCH (a)-[r]->(b) RETURN type(r) AS type, properties(r) AS props, "
             "properties(a) AS source, properties(b) AS target"
         ) or []
-        return [("node", str(row["labels"]), json.dumps(row, default=str)) for row in nodes] + [
+        return [("node", str(row["labels"]), json.dumps(row, default=str)) for row in nodes if not is_tombstone(row["labels"][0], row["props"])] + [
             ("edge", str(row["type"]), json.dumps(row, default=str)) for row in edges
         ]
     found: list[tuple[str, str, str]] = []
     for name in await _arango_collections(provider):
         documents = await provider.execute_query("FOR d IN @@c RETURN d", bind_vars={"@c": name}) or []
-        found.extend(("edge" if "_from" in d else "node", name, json.dumps(d, default=str)) for d in documents)
+        found.extend(("edge" if "_from" in d else "node", name, json.dumps(d, default=str)) for d in documents if not is_tombstone(name, d))
     return found
 
 
