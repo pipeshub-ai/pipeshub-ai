@@ -476,6 +476,62 @@ async def test_notion_record_type_and_created_filter_with_text(org: Org, monkeyp
                          want={ids[e] for e in fresh}, marked=marked, label="pages made today")
 
 
+async def test_notion_people_and_relation_values_from_a_synced_row(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row's people and relation properties, synced from the simulator, are stored as the accounts and the pages
+    they name, under keys of the row's own data source."""
+    from app.connectors.sources.notion.connector import NotionConnector
+    from app.connectors.sources.notion.property_attributes import property_id
+    from app.models import entities
+    from app.modules.attributes import keys as attribute_keys
+    from app.modules.attributes.claims import SOURCE_ATTRIBUTES, decode_map
+    from app.services.graph_db import attr_rev
+
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.NOTION}))
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+    unpaced(monkeypatch, NotionConnector, "notion")
+    Router(monkeypatch, lambda h: (h or "").lower() == "api.notion.com").install()
+    sim = Sim({"Authorization": f"Bearer {NOTION_TOKEN}", "Notion-Version": NOTION_VERSION, "Host": "api.notion.com"})
+    await sim.call("DELETE", "/_sim/faults")
+    await sim.call("POST", "/_sim/reset")
+    users = (await sim.call("GET", "/v1/users?page_size=100"))["results"]
+    await org.setup([(u["person"]["email"], u.get("name") or "") for u in users
+                     if u.get("type") == "person" and (u.get("person") or {}).get("email")])
+    owner = next(u["id"] for u in users if u.get("type") == "person")
+    found = await sim.call("POST", "/v1/search", {"filter": {"property": "object", "value": "page"}, "page_size": 100})
+    parent = next(p for p in found["results"] if (p.get("parent") or {}).get("type") in ("workspace", "teamspace"))
+    db = await sim.call("POST", "/v1/databases", {
+        "parent": {"type": "page_id", "page_id": parent["id"]}, "title": [{"text": {"content": "Joint tasks"}}],
+        "initial_data_source": {"properties": {"Name": {"title": {}}, "Owner": {"people": {}}}}})
+    ds = db["data_sources"][0]["id"]
+    schema = await sim.call("PATCH", f"/v1/data_sources/{ds}", {
+        "properties": {"Related": {"relation": {"data_source_id": ds, "single_property": {}}}}})
+    ids = {name: prop["id"] for name, prop in schema["properties"].items()}
+
+    def row(name: str, **props: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"parent": {"type": "data_source_id", "data_source_id": ds},
+                "properties": {"Name": {"title": [{"text": {"content": name}}]}, **props}}
+
+    target = await sim.call("POST", "/v1/pages", row("Joint target"))
+    holder = await sim.call("POST", "/v1/pages", row("Joint holder", Owner={"people": [{"id": owner}]},
+                                                     Related={"relation": [{"id": target["id"]}]}))
+
+    connector = await org.add_connector(NotionConnector, Connectors.NOTION.value, "Notion",
+                                        auth={"authType": "API_TOKEN", "apiToken": NOTION_TOKEN})
+    await org.full_sync(connector)
+    docs = {str(d["externalRecordId"]): d for d in await org.records(connector.connector_id)}
+    assert holder["id"] in docs and target["id"] in docs
+    node = await org.p.get_document(docs[holder["id"]]["id"], "records")
+    values = decode_map(node, SOURCE_ATTRIBUTES)
+
+    def key(prop: str) -> str:
+        return attribute_keys.make_key(connector.connector_id, ds, property_id(ids[prop]))
+
+    assert values.get(key("Owner")) == [f"u:{owner}"], values
+    assert values.get(key("Related")) == [f"x:{target['id']}"], values
+    empty = decode_map(await org.p.get_document(docs[target["id"]]["id"], "records"), SOURCE_ATTRIBUTES)
+    assert key("Owner") not in empty and key("Related") not in empty, "an empty people or relation is no value"
+
+
 def _today() -> str:
     import datetime as dt
 
