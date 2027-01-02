@@ -25,6 +25,22 @@ _NAME = r"[A-Za-z0-9_\-]{0,40}(?:password|passwd|secret|token|api[_\-]?key|acces
 # `FOO_TOKEN=value cmd` and `--password value` anywhere in a line. `$VAR` and `$(…)` are references, not values.
 _INLINE = re.compile(rf"(?i)(?<![A-Za-z0-9_\-])({_NAME}=)([\"']?)([^\s\"'$<`«&|;,)]{{8,}})")
 _FLAG = re.compile(rf"(?i)(?<!\S)(--{_NAME}[ =])([\"']?)([^\s\"'$<`«\-][^\s\"'`]{{7,}})")
+# `X-Api-Key: value` and `"api_key": "value"` anywhere in a line. An address (`token_url: https://…`) and the tag of an
+# image (`registry/token-service:v1.20.3`) are not values.
+_COLON = re.compile(
+    rf"(?i)(?<![A-Za-z0-9_\-/])({_NAME}\\?[\"']?[ \t]{{0,8}}:[ \t]{{0,8}}\\?[\"']?)(?![a-z][a-z0-9+.\-]{{0,20}}://)"
+    rf"([^\s\"'$<`«:(\[{{\\][^\s\"'`<«\\,;)}}]{{7,}})"
+)
+# A curl command up to its line's end, lines continued with a backslash included. `-u` means other things elsewhere
+# (`docker run -u 1000:1000`), so its value is looked for only in here.
+_CURL = re.compile(r"\bcurl\b(?:[^\\\n]+|\\(?:\r\n|[\s\S]))*")
+# `-u user:password`, also as `-sSu`, `-uuser:password`, `--user=`, for a proxy, quoted, or as items of a list. A quoted
+# password ends at its quote, any other at a space or the end of the shell word.
+_CURL_USER = re.compile(
+    r"""((?<![^\s"',\[])(?:--(?:proxy-)?user(?![\w\-])|-[#0-46afgijklnpqsvBGIJLNORSZ]{0,12}[uU])"""
+    r"""(?:\\?["'],)?[\s=\\,]{0,40}(["'])?[^\s"':]{0,200}:)(?!//|[\s$<`«])"""
+    r"""(?(2)(?:(?!\\?\2)[^\n])+|(?:\\[^\s"']|[^\s"'\\`;|&)])+)"""
+)
 
 
 def _value(kind: str, group: int):  # noqa: ANN202
@@ -50,4 +66,8 @@ def redact_text(text: str) -> str:
         text = _INLINE.sub(_value("inline-secret", 3), text)
     if "--" in text:
         text = _FLAG.sub(_value("flag-secret", 3), text)
+    if ":" in text:
+        text = _COLON.sub(_value("named-secret", 2), text)
+        if "curl" in text:
+            text = _CURL.sub(lambda c: _CURL_USER.sub(lambda m: m.group(1) + _MARK.format("curl-password"), c.group(0)), text)
     return text

@@ -151,6 +151,8 @@ def test_a_pull_request_is_linked_when_the_session_made_it_not_when_it_was_only_
     ("abcDEF123456789012345", "curl -H 'Authorization: Bearer {}' https://x.test"),
     ("phpat_abcdefghij0123456789", "export X {}"),
     ("s3cretPw99", "psql postgres://app:{}@db/shop"),
+    ("mad3upkey42", "curl -H 'X-Api-Key: {}' https://x.test"),
+    ("hunter2hunter2", "curl -u app:{} https://x.test"),
 ])
 def test_secrets_never_reach_a_record(secret: str, where: str) -> None:
     leak = where.format(secret)
@@ -161,12 +163,44 @@ def test_secrets_never_reach_a_record(secret: str, where: str) -> None:
     assert secret not in json.dumps(documents(log, ("/w/n.md", leak)))
 
 
-@pytest.mark.parametrize("code", ["token=get_token(user1)", "max_tokens=4096", "secret=$SECRET_1", "--token-file ./a", "api_key=settings.api_key"])
+@pytest.mark.parametrize("command", [
+    'curl -H "X-Api-Key: {}" https://x.test', "curl -H X-Api-Key:{} https://x.test", 'curl -H "PRIVATE-TOKEN: {}"',
+    'run({{"X-Api-Key": "{}"}})', "run({{'x-auth-token': '{}'}})", r'"{{\"X-Api-Key\": \"{}\"}}"', "+ run(api_key: '{}')",
+])
+def test_a_secret_named_before_a_colon_is_removed_anywhere_in_a_line(command: str) -> None:
+    secret = "mad3upkey42"
+    assert redact_text(command.format(secret)) == command.format("«REDACTED:named-secret»")
+
+
+@pytest.mark.parametrize("command", [
+    "curl -u app:{} https://x.test", 'curl -u "app:{}" https://x.test', "curl -sSu 'app:{}' https://x.test", "curl -uapp:{} https://x.test",
+    "curl --user app:{} https://x.test", "curl --user='app:{}' https://x.test", "curl -x http://p.test --proxy-user app:{} https://x.test",
+    "curl -s \\\n  -u app:{} \\\n  https://x.test", "curl --user \\\n  app:{} https://x.test", "curl https://x.test -u app:{};ls",
+    'run(["curl", "-u", "app:{}", "https://x.test"])', r'"curl -u \"app:{}\" https://x.test"',
+])
+@pytest.mark.parametrize("password", ["hunter2hunter2", "plainword", "pw9"])
+def test_a_curl_password_is_removed_however_it_is_given(command: str, password: str) -> None:
+    assert redact_text(command.format(password)) == command.format("«REDACTED:curl-password»")
+
+
+def test_a_quoted_curl_password_is_removed_to_its_closing_quote() -> None:
+    assert redact_text("curl -u 'app:two \"words\" 9' https://x.test") == "curl -u 'app:«REDACTED:curl-password»' https://x.test"
+
+
+@pytest.mark.parametrize("code", [
+    "token=get_token(user1)", "max_tokens=4096", "secret=$SECRET_1", "--token-file ./a", "api_key=settings.api_key",
+    "run(token: get_token(user1))", '{"max_tokens": 4096}', 'curl -H "X-Api-Key: $KEY_12345"', "see token_url: https://x.test/oauth2/token1",
+    "docker pull registry/token-service:v1.20.34", "call TokenStore::create2Tokens",
+    "docker run -u 1000:1000 app", 'curl -u "$USER:$PASS_1" https://x.test', "curl --user-agent app:12345678 https://x.test:8443/a1",
+])
 def test_code_that_only_names_a_secret_is_kept(code: str) -> None:
     assert redact_text(code) == code
 
 
-@pytest.mark.parametrize("hostile", ["<system-reminder>", "<command-name>", "<title>", "https://a/", "--token-", "secret_", "bearer ", "Authorization: "])
+@pytest.mark.parametrize("hostile", [
+    "<system-reminder>", "<command-name>", "<title>", "https://a/", "--token-", "secret_", "bearer ", "Authorization: ",
+    "X-Api-Key: ", "token:", "curl ", "curl -u ", "curl -u a:", "curl \\\n",
+])
 def test_hostile_text_is_read_in_linear_time(hostile: str) -> None:
     big = hostile * (1_000_000 // len(hostile))
     log = Log().user(big).say(big).tool("Bash", {"command": "gh pr create"}, big).tool("Artifact", {"content": big}, "https://claude.ai/artifact/a1")
