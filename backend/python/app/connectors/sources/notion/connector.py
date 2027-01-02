@@ -370,8 +370,14 @@ def _comments_read_as_none(revision: str | None) -> bool:
     return _COMMENTS_NONE in (revision or "").split("|")[1:]
 
 
-def _without_comments_none(revision: str | None) -> str | None:
-    return "|".join(p for p in revision.split("|") if p != _COMMENTS_NONE) if revision else revision
+def _without_comments_read(revision: str | None) -> str | None:
+    """``revision`` without the comment part its stream would skip a read for: ``comments:none``, and on a page that
+    owes its block comments any comment part (it covers the page's own comments only). The owed mark stays."""
+    if not revision:
+        return revision
+    owed = _owes_block_comments(revision)
+    head, *parts = revision.split("|")
+    return "|".join([head, *(p for p in parts if not (p == _COMMENTS_NONE or (owed and _is_comments_read_part(p))))])
 
 
 # A page first saved with its own comments read, but not its blocks': Notion has no way to find which
@@ -388,10 +394,14 @@ def _with_block_comments_owed(revision: str | None) -> str | None:
     return f"{revision}|{_BLOCK_COMMENTS_OWED}" if revision else revision
 
 
+def _is_comments_read_part(part: str) -> bool:
+    return part.startswith(_COMMENT_DIGEST_PREFIX)
+
+
 def _comments_read(revision: str | None) -> bool:
     """True for a revision whose read saw every comment it covers (a digest, or none). Without one, a read was refused
     somewhere: a re-check of an owed page may have read some blocks' comments, so its stream asks for them all."""
-    return any(p.startswith(_COMMENT_DIGEST_PREFIX) for p in (revision or "").split("|")[1:])
+    return any(_is_comments_read_part(p) for p in (revision or "").split("|")[1:])
 
 
 def _is_comment_attachment_id(external_id: str | None) -> bool:
@@ -3678,15 +3688,16 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             raise
 
     async def _forget_comments_read_as_none(self, records: list[Record]) -> int:
-        """A reindex reads comments live: a page whose stored read found none is stored as unknown, so every stream
-        of it (the reindex's, a retry, one after a restart) reads them until a sync reads them all again. Its revision
+        """A reindex reads comments live: a page whose stored read found none, or that owes its block comments, is
+        stored as unknown, so every stream of it (the reindex's, a retry, one after a restart) reads them all until a
+        sync reads them all again. An owed page keeps its mark, so the owed pass still reads it. Its revision
         alone is written, and only while it is still the one read: a sync that stored a newer one meanwhile keeps it.
         Returns how many pages could not be written (the store failed); their streams show what the sync read."""
         pages = [r for r in records if r.record_type == RecordType.WEBPAGE and r.id
-                 and _comments_read_as_none(r.external_revision_id)]
+                 and _without_comments_read(r.external_revision_id) != r.external_revision_id]
         if not pages:
             return 0
-        rows = [(p.id, p.external_revision_id, _without_comments_none(p.external_revision_id)) for p in pages]
+        rows = [(p.id, p.external_revision_id, _without_comments_read(p.external_revision_id)) for p in pages]
         try:
             written = set(await self.data_store_provider.compare_and_set_record_revisions(rows))
         except ReindexSuperseded:
@@ -3697,7 +3708,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return len(pages)
         for page in pages:
             if page.id in written:
-                page.external_revision_id = _without_comments_none(page.external_revision_id)
+                page.external_revision_id = _without_comments_read(page.external_revision_id)
         return 0
 
     @staticmethod

@@ -247,6 +247,26 @@ async def test_a_reindex_makes_every_later_stream_read_the_comments(path: str) -
 
 
 @pytest.mark.asyncio
+async def test_a_reindex_of_an_owed_page_reads_its_block_comments() -> None:
+    """Its digest covers the page's own comments only: kept, every stream of it would skip the blocks' comments until
+    the owed pass reached it. The mark stays, so that pass still reads them."""
+    notion = _Notion(blocks=4, comments={_PAGE: ["on the page"]})
+    connector = _workspace(notion)
+    revision = await _sync(connector)
+    assert revision.startswith(f"{_EDITED}|comments:") and revision.endswith("|bc:owed")
+    notion.comments["b2"] = [_comment("c-b2", "b2", "inline since")]
+    stored = _known(revision)
+    store = _Store({"r-1": revision})
+    _reindexing(connector, stored, store)
+    await connector.reindex_records([stored])
+    assert store.revisions == {"r-1": f"{_EDITED}|bc:owed"}
+    connector._sync_comments.clear()
+    notion.requests.clear()
+    assert "inline since" in await _stream(connector, store.revisions["r-1"])
+    assert notion.requests["comments"] == 5
+
+
+@pytest.mark.asyncio
 async def test_a_reindex_keeps_a_revision_a_sync_stored_meanwhile() -> None:
     notion = _Notion(blocks=4)
     connector = _workspace(notion)
