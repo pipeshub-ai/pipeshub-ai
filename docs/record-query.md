@@ -1147,12 +1147,13 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   (`AttributeDefinition.applicability`), judged against the row alone
   (`attribute_key_scope.applicability_subject`: its connector and record
   group; no row carries the source's own type of a record, such as a Jira
-  issue type, yet): a stored value decides; a context that rules the record
-  out leaves it out as above; a dimension the row does not carry leaves a
-  record with no value undecided (`attributes.UNDECIDED`): it lacks the key or
-  the key does not apply to it (a record read in a chunk older than its
-  last change is unknown instead, as on any record, since it may hold one
-  now), and `evaluate.settle` judges the conditions
+  issue type, yet): a stored value decides, and the contexts judge only a
+  record known to hold none (one read in a chunk older than its last change,
+  or never read, is unknown, as on any record, since it may hold a value
+  now); a context that rules the record out leaves it out as above; a
+  dimension the row does not carry leaves a record with no value undecided
+  (`attributes.UNDECIDED`): it lacks the key or the key does not apply to it,
+  and `evaluate.settle` judges the conditions
   under both readings (past `_MAX_UNDECIDED_READINGS` such keys at once, each
   condition that must hold, or an `any_of` of them, under the readings of its
   own keys: every record a prune drops is still found a miss), so it is an exact miss where both leave it out (`in`, a

@@ -417,21 +417,19 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
             # read for the connector (its contexts among them): unknown, never absent.
             unknown.append(key)
             continue
-        # A stored value decides; without one, the key's contexts may only narrow where it applies.
-        verdict = Applies.IN if holds else _applicability(d, row)
-        if verdict is Applies.OUT:
-            outside.append(key)
-            continue
         resolution = resolve(
             d, connector_value=source.get(key), connector_stale=connector_stale(row, d),
             extracted=claims, content_rev=content_rev,
         )
+        # A stored value decides; without one, the key's contexts may only narrow where it applies, and only on a
+        # record known to hold none: a stale or unread chunk may hold one now, so it stays unknown, as on any record.
+        verdict = Applies.IN if holds or resolution.state is not ResolvedState.ABSENT else _applicability(d, row)
+        if verdict is Applies.OUT:
+            outside.append(key)
+            continue
         if verdict is Applies.UNKNOWN:
             unknown.append(key)
-            # Undecided only where the record is known to hold no value: a stale chunk may hold one now, so it stays
-            # unknown for every condition, as on any record.
-            if resolution.state is ResolvedState.ABSENT:
-                undecided.append(key)
+            undecided.append(key)
             continue
         if resolution.state is ResolvedState.VALUE:
             values[key] = _row_value(resolution.value)
