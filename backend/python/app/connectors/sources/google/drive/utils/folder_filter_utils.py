@@ -9,6 +9,7 @@ in which `fields` mask they request. Both are parameters here.
 
 import asyncio
 from collections.abc import Iterable
+from http.client import HTTPException as HttpClientError
 from logging import Logger
 from typing import (
     AsyncGenerator,
@@ -22,6 +23,7 @@ from typing import (
 )
 
 from googleapiclient.errors import HttpError
+from httplib2 import HttpLib2Error
 
 from app.config.constants.arangodb import MimeTypes
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -681,6 +683,10 @@ async def build_tracked_folder_ids(
     return FolderScopeExpansion(tracked=tracked, expanded=expanded, blocked=blocked)
 
 
+# How a folder's listing fails. A sign-in that fails is none of these: it ends the run.
+LISTING_ERRORS = (HttpError, GoogleDriveError, OSError, HttpLib2Error, HttpClientError)
+
+
 async def fetch_folder_children(
     folder_id: str,
     changes_ids: set,
@@ -690,6 +696,7 @@ async def fetch_folder_children(
     drive_scoped: bool = True,
     folder_drive_id: Optional[str] = None,
     walk: Optional[DrivePageWalk] = None,
+    unlisted: Optional[set[str]] = None,
 ) -> AsyncGenerator[List[dict], None]:
     """
     Recursively fetch all descendants (files and folders) of a folder that
@@ -711,6 +718,9 @@ async def fetch_folder_children(
     corpora=drive requires membership, while the user corpus still resolves children
     of a folder the caller holds an individual grant on. `folder_drive_id` names the
     folder's shared drive when the caller already knows it, so no lookup is made.
+
+    `unlisted` holds, at any moment, the folders not listed in full yet: what a
+    caller whose walk failed still has to list.
     """
     # Resolve driveId once so shared-drive subtrees use corpora=drive.
     root_drive_id: Optional[str] = folder_drive_id
@@ -739,6 +749,8 @@ async def fetch_folder_children(
     while queue:
         batch, queue, drive_id = _take_same_drive_batch(queue, drive_ids)
         query = f"trashed=false and ({_parents_clause(batch)})"
+        if unlisted is not None:
+            unlisted.update(batch)
 
         page_token = None
         while True:
@@ -764,6 +776,8 @@ async def fetch_folder_children(
                     continue
                 if child.get("mimeType") == folder_mime:
                     queue.append(child_id)
+                    if unlisted is not None:
+                        unlisted.add(child_id)
                     drive_ids[child_id] = drive_id
                 children_batch.append(child)
 
@@ -773,6 +787,8 @@ async def fetch_folder_children(
             page_token = response.get("nextPageToken")
             if not page_token:
                 break
+        if unlisted is not None:
+            unlisted.difference_update(batch)
 
 
 async def settle_ancestor_level(

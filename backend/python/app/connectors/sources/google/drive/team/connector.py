@@ -165,6 +165,7 @@ from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     ANCESTOR_FETCH_CONCURRENCY,
     HELD_FILTER_FOLDERS,
     HELD_REMOVED_CHANGES,
+    LISTING_ERRORS,
     MAX_UNRECOGNISED_403_RUNS,
     PLACEHOLDER_SWEEP_SAFETY_MAX,
     FolderFailureRuns,
@@ -207,6 +208,7 @@ from app.ee.permission_sync.google_drive_workspace import (
     _email_domain,
     _EmptyPermissionList,
     _failed_items,
+    _folders_left,
     _is_audience_group,
     _RemovalUndecided,
     _sole_domain_share,
@@ -694,6 +696,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._rebuilding_marks: set[str] = set()
         self._account_domains: set[str] | None = None
         self._refreshed_folders: set[str] = set()
+        # Per run: folders whose listing failed.
+        self._unlisted_folders: set[str] = set()
         # Per run: items of a folder that entered the selection which could not be read.
         self._unread_children: set[str] = set()
         # Per run: items kept to read again while they wait in our trash, and those a feed's list had already.
@@ -1043,6 +1047,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._reach_candidates = {}
         self._run_started_at = get_epoch_timestamp_in_ms()
         self._refreshed_folders = set()
+        self._unlisted_folders = set()
         self._unread_children = set()
         self._waiting_in_trash = set()
         self._read_again = set()
@@ -2284,9 +2289,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         read again."""
         key = self._feed_queue_key(user, drive_id)
         waiting = await self._read_id_queue(key)
-        ordered = [
-            i for i in dict.fromkeys([*([] if relisted else waiting), *sorted(failed)]) if i not in (answered or ())
-        ]
+        # One listing answers for all below it, so such folders come first, in half the room: the others get their turn.
+        first = sorted(failed & self._unlisted_folders)[: MAX_FAILED_ITEMS // 2]
+        ids: list[str] = [*first, *([] if relisted else waiting), *sorted(failed)]
+        ordered = [i for i in dict.fromkeys(ids) if i not in (answered or ())]
         if ordered:
             self.logger.warning(f"{len(ordered)} item(s) wait to be read again by id, {MAX_FAILED_ITEMS} a run, in turn")
         if not waiting and len(ordered) <= MAX_FAILED_ITEMS:
@@ -3203,6 +3209,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         changes_ids: set,
         drive_data_source: GoogleDriveDataSource,
         tracked_folder_ids: set | None,
+        *,
+        left: dict[str, Exception] | None = None,
+        owed: bool = False,
     ) -> list[dict]:
         """The items under a changed My Drive folder whose stored grants may now be stale.
 
@@ -3211,39 +3220,132 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         each of those items as changed is not documented; reading the subtree again is the only way to be
         sure. Not done for a rename, which changes nobody's access, nor for a folder first seen now. The
         owner's view is read once per run; anyone else's covers only what they can see, so it is read too.
+        Without selected folders one that has moved is always read, renamed or read before in this run as well.
+        One ``owed`` from an earlier run is listed whether or not it is stored by now, and does not count as read in this
+        run: the feed, read after it, may tell of a change made since.
+
+        Without selected folders a listing that fails must not keep the later changes from being read: what was listed
+        is returned, and the rest waits for the next run (`_owe_listing`). With selected folders it is raised, as the
+        place of a later change could depend on it. ``left`` takes the folders that failed (`_moved_folders`).
         """
         folder_id = file_metadata.get("id")
         if not folder_id or file_metadata.get("mimeType") != MimeTypes.GOOGLE_DRIVE_FOLDER.value:
             return []
-        existing = await self.data_entities_processor.get_record_by_external_id(
-            connector_id=self.connector_id, external_record_id=folder_id
-        )
-        if existing is None or existing.record_name != file_metadata.get("name"):
-            return []
-        owned = any(
+        moved = False
+        if not owed:
+            existing = await self.data_entities_processor.get_record_by_external_id(
+                connector_id=self.connector_id, external_record_id=folder_id
+            )
+            if existing is None:
+                return []
+            placed = existing.parent_external_record_id or existing.external_record_group_id
+            if placed and not existing.is_placeholder and not tracked_folder_ids:
+                moved = self._shown_elsewhere(existing, file_metadata)
+            if existing.record_name != file_metadata.get("name") and not moved:
+                return []
+        owned = not owed and any(
             (o.get("emailAddress") or "").lower() == user.email.lower() for o in file_metadata.get("owners") or []
         )
         if owned:
-            if folder_id in self._refreshed_folders:
+            if folder_id in self._refreshed_folders and not moved:
                 return []
             self._refreshed_folders.add(folder_id)
         items: list[dict] = []
-        async for batch in fetch_folder_children(
-            folder_id,
-            set(changes_ids),
-            static_data_source_provider(drive_data_source),
-            fields=DRIVE_WORKSPACE_SYNC_FILES_LIST_FIELDS,
-            drive_scoped=False,
-        ):
-            items.extend(listed_in_folder([
-                item for item in batch
-                if not item.get("driveId") and pass_folder_filter(item, tracked_folder_ids)
-            ]))
+        unlisted = {folder_id}
+        try:
+            async for batch in fetch_folder_children(
+                folder_id,
+                set(changes_ids),
+                static_data_source_provider(drive_data_source),
+                fields=DRIVE_WORKSPACE_SYNC_FILES_LIST_FIELDS,
+                drive_scoped=False,
+                unlisted=unlisted,
+            ):
+                items.extend(listed_in_folder([
+                    item for item in batch
+                    if not item.get("driveId") and pass_folder_filter(item, tracked_folder_ids)
+                ]))
+        except LISTING_ERRORS as e:
+            if tracked_folder_ids or (waiting := _failed_items.get()) is None:
+                raise
+            await self._owe_listing(unlisted, waiting, e, held_owed=folder_id if owed else None)
+            if left is not None:
+                left.update(dict.fromkeys(unlisted, e))
         if items:
             self.logger.debug(
                 f"📁 Folder {file_metadata.get('name')} changed; re-reading the {len(items)} item(s) under it"
             )
         return items
+
+    @staticmethod
+    def _shown_elsewhere(stored: Record, shown: dict) -> bool:
+        """One at the top of a drive is stored without a parent; a reader may not be shown any."""
+        parents = shown.get("parents")
+        return bool(parents) and (stored.parent_external_record_id or stored.external_record_group_id) not in parents
+
+    def _keeps_its_place(self, stored: Record | None, shown: dict) -> bool:
+        """For a file whose sharing is refused: stored in its new place, those who lost the old one would keep it."""
+        return (
+            bool(_folders_left.get()) and stored is not None and not shown.get("driveId")
+            and self._shown_elsewhere(stored, shown)
+        )
+
+    async def _moved_folders(self, shown: list[dict], left: dict[str, Exception]) -> set[str]:
+        """The folders ``shown`` in another place than the stored one. While any is ``left`` to list, none is stored there:
+        the removed changes of others must find what is below it, read or not, in the old one. One that is left itself
+        also counts when it isn't stored."""
+        moved: set[str] = set()
+        for item in shown:
+            if not item.get("id") or item.get("mimeType") != MimeTypes.GOOGLE_DRIVE_FOLDER.value:
+                continue
+            stored = await self.data_entities_processor.get_record_by_external_id(
+                connector_id=self.connector_id, external_record_id=item["id"]
+            )
+            if item["id"] in left:
+                waits = stored is None or stored.is_placeholder or self._shown_elsewhere(stored, item)
+            else:
+                waits = (
+                    stored is not None and (stored.parent_external_record_id or stored.external_record_group_id)
+                    and not (item.get("driveId") and item["driveId"] == stored.external_record_group_id)
+                    and self._shown_elsewhere(stored, item)
+                )
+            if waits:
+                moved.add(item["id"])
+        return moved
+
+    async def _folder_not_read(self, ids: Iterable[str], refused: FolderFailureRuns) -> dict[str, Exception]:
+        """One of the ids whose read by id failed that is a My Drive folder, or may be one: without a record
+        nothing says what it is. Refused for too long, it no longer counts."""
+        for external_id in ids:
+            stored = await self.data_entities_processor.get_record_by_external_id(
+                connector_id=self.connector_id, external_record_id=external_id
+            )
+            if refused.runs(external_id) < MAX_UNRECOGNISED_403_RUNS and (stored is None or (
+                stored.mime_type in FOLDER_MIME_TYPES and stored.external_record_group_id not in self._listed_shared_drive_ids
+            )):
+                return {external_id: GoogleDriveError("A folder could not be read again, nor what is below it")}
+        return {}
+
+    async def _owe_listing(
+        self, unlisted: set[str], waiting: set[str], error: Exception, *, held_owed: str | None
+    ) -> None:
+        """Keep the folders not listed yet for a later run of this feed, for as long as they fail. What we hold below them
+        is read by id then, as a listing may never say who opens it now; below ``held_owed`` that was asked for before.
+        The feed is held for MAX_HELD_RUNS at most, and the run counts as incomplete: what it did not see is not gone."""
+        self._unlisted_folders |= unlisted
+        pending: list[str] = [i for i in unlisted if i != held_owed]
+        held: set[str] = set()
+        while pending:
+            for record in await self.data_entities_processor.get_records_by_parent(self.connector_id, pending.pop()):
+                if record.external_record_id not in held:
+                    held.add(record.external_record_id)
+                    if record.mime_type in FOLDER_MIME_TYPES:
+                        pending.append(record.external_record_id)
+        waiting |= unlisted | held
+        self._sync_ledger.fail_item()
+        self.logger.warning(
+            f"{len(unlisted)} folder(s) under a changed folder could not be listed ({error_text(error)}); they are listed next run"
+        )
 
     async def _delete_on_scope_exit(
         self, file_id: str, file_name: Optional[str], tracked_folder_ids: Optional[set]
@@ -4811,6 +4913,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 self._sync_ledger.fail_item(file_id)
                 return None
 
+            if (left := _folders_left.get()) and not metadata.get("driveId") and await self._moved_folders([metadata], left):
+                raise _ItemReadFailed("it has moved while folders wait to be listed")
+
             told_its_folder = bool(metadata.get("parents"))
             if not metadata.get(NOT_SHOWN) and (
                 parents := await self._parents_as_drive_manager(metadata, user_email, existing_record)
@@ -5830,6 +5935,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             feed_retry = [str(i) for i in sync_point.get(FEED_FAILED_ITEMS) or []] or (
                 await self._read_id_queue(self._feed_queue_key(user)))[:MAX_FAILED_ITEMS]      # as a stopped sync left them
             failures_before_retry = self._sync_ledger.item_failures
+            left: dict[str, Exception] = {}
+            _folders_left.set(left)
             if feed_retry:
                 retried = [
                     m for m in await self._read_failed_again(
@@ -5837,6 +5944,25 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     )
                     if not (m.get("driveId") and m["driveId"] in member_drive_ids)
                 ]
+                if not tracked_folder_ids:      # a folder may be owed for what is below it
+                    not_read = set(feed_failed)
+                    folder_type = MimeTypes.GOOGLE_DRIVE_FOLDER.value
+                    found: set[str] = {m["id"] for m in retried}
+                    files_read: set[str] = {m["id"] for m in retried if m.get("mimeType") != folder_type}
+                    listed: set[str] = set()
+                    for folder in [m for m in retried if m.get("mimeType") == folder_type and not m.get("driveId")]:
+                        if folder["id"] in listed - self._unlisted_folders:
+                            continue      # in full, with an owed folder above it
+                        below = await self._my_drive_subtree_to_refresh(
+                            folder, user, files_read, user_drive_data_source, tracked_folder_ids,
+                            left=left, owed=True,
+                        )
+                        listed.update(m["id"] for m in below)
+                        retried.extend(m for m in below if m["id"] not in found)
+                        found.update(m["id"] for m in below)
+                    if not left:
+                        left.update(await self._folder_not_read(
+                            not_read - listed, FolderFailureRuns(sync_point.get(REFUSED_READS))))
                 batch_records, batch_count, total_changes = await self._process_drive_files_batch(
                     files=[m for m in retried if not m.get("driveId")],
                     user_id=user_permission_id,
@@ -5905,6 +6031,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 # Extract files from changes
                 files = []
                 shared_with_me_files = []
+                own = [c["file"] for c in changes if c.get("file") and not c.get("removed")]
+                if left and await self._moved_folders(own, left):
+                    raise next(iter(left.values()))
                 for change in changes:
                     # Shared drive metadata changes carry a `drive` object and no fileId.
                     if change.get("changeType", "file") != "file":
@@ -5946,9 +6075,17 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         )
                         target.extend(scoped)
                         if scoped and not item_drive_id:
-                            target.extend(await self._my_drive_subtree_to_refresh(
+                            failed_before = len(left)
+                            below = await self._my_drive_subtree_to_refresh(
                                 file_metadata, user, changes_ids, user_drive_data_source, tracked_folder_ids,
-                            ))
+                                left=left,
+                            )
+                            target.extend(below)
+                            # After a failure with all the page's own changes, which a listing skips. At once: a trashed
+                            # folder further down the page would take what has moved out of it along.
+                            shown = [*own, *files] if len(left) > failed_before else below
+                            if left and await self._moved_folders(shown, left):
+                                raise next(iter(left.values()))
 
                 # Process files using common helper method (only if there are files)
                 try:

@@ -186,6 +186,8 @@ OWED_PLACES_AT_A_TIME = 4  # as many as one person's reads run at a time
 
 # The ids of the items that failed in the listing this task is reading (each user's sync runs in its own task).
 _failed_items: ContextVar[set[str] | None] = ContextVar("drive_failed_items", default=None)
+# The folders the feed this task reads still has to list, with why (`_moved_folders`).
+_folders_left: ContextVar[dict[str, Exception] | None] = ContextVar("drive_folders_left", default=None)
 
 FILTER_CLEANUP_PAGE_SIZE = 500
 
@@ -3104,6 +3106,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                     )
 
             if is_fallback_permissions:
+                if self._keeps_its_place(existing_record, metadata):
+                    raise RuntimeError("Its sharing is refused, and it has moved while folders wait to be listed")
                 permissions_changed = False
 
                 async def holders_to_ask() -> tuple[bool, bool]:

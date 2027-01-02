@@ -1146,6 +1146,804 @@ async def test_an_item_below_a_folder_shared_with_fewer_people_follows_it_though
     assert guest not in ws.records.perm_emails("doc")
 
 
+@pytest.mark.parametrize("failure", [(403, "insufficientFilePermissions"), (429, "rateLimitExceeded"), (500, "backendError")])
+@pytest.mark.parametrize("failing_runs", [2, 7])
+async def test_a_folder_whose_contents_cannot_be_listed_keeps_no_other_change_waiting(
+    ws: Workspace, failing_runs: int, failure: tuple[int, str],
+) -> None:
+    """It is owed another listing on every run until one works, also once the feed has moved on. What we hold below it
+    is read by id on the next run."""
+    guest, new, root = "guest@partner.example", "new@partner.example", ws.world.users[ALICE].root_id
+    ws.world.folder("dir", "Team", parent=root, owner=ALICE, perms=[reader(guest)])
+    ws.world.add_item("doc", "plan.txt", parent="dir", owner=ALICE)
+    ws.world.add_item("elsewhere", "notes.txt", parent=root, owner=ALICE, perms=[reader(guest)])
+    await ws.sync()
+    checkpoint = ws.user_checkpoint(ALICE)
+
+    def of_the_folder(request: ApiRequest) -> bool:
+        return "'dir' in parents" in str(request.query.get("q"))
+
+    ws.http.fail("GET", "/drive/v3/files", *failure, when=of_the_folder)
+    ws.world.unshare("dir", guest)
+    ws.world.share("dir", reader(new))
+    now = {ALICE, new}
+    for run in range(failing_runs):
+        if run == 1:
+            ws.world.unshare("elsewhere", guest)
+        before = len([r for r in ws.http.requests if of_the_folder(r)])
+        await ws.sync()
+        assert len([r for r in ws.http.requests if of_the_folder(r)]) > before, "asked on every run"
+        assert ws.records.perm_emails("doc") == ({ALICE, guest} if run == 0 else now)
+        assert (guest in ws.records.perm_emails("elsewhere")) == (run == 0)
+        assert run < 4 or ws.user_checkpoint(ALICE) != checkpoint, "the feed is held for five runs at most"
+    ws.http.clear_faults()
+    await ws.sync()
+
+    assert ws.records.perm_emails("doc") == now
+    before = len([r for r in ws.http.requests if of_the_folder(r)])
+    await ws.sync()
+    assert len([r for r in ws.http.requests if of_the_folder(r)]) == before, "listed: no longer owed"
+
+
+async def test_a_folder_that_changes_after_its_owed_listing_is_listed_again(ws: Workspace) -> None:
+    guest = "guest@partner.example"
+    ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(guest)])
+    ws.world.add_item("doc", "plan.txt", parent="dir", owner=ALICE)
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'dir' in parents" in str(r.query.get("q")))
+    ws.world.share("dir", reader("new@partner.example"))
+    await ws.sync()
+    ws.http.clear_faults()
+    unshared: list[bool] = []
+
+    def once_the_owed_items_were_read(request: ApiRequest) -> bool:
+        if request.identity == ALICE and not unshared:
+            assert [r for r in ws.http.requests[start:] if "'dir' in parents" in str(r.query.get("q"))], "listed before"
+            unshared.append(True)
+            ws.world.unshare("dir", guest)
+        return False
+
+    start = len(ws.http.requests)
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=once_the_owed_items_were_read)
+    await ws.sync()
+    await ws.sync()
+
+    assert unshared
+    assert guest not in ws.records.perm_emails("dir") | ws.records.perm_emails("doc")
+
+
+async def test_a_folder_trashed_after_its_owed_listing_takes_its_items_along(ws: Workspace) -> None:
+    ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="dir", owner=ALICE)
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'dir' in parents" in str(r.query.get("q")))
+    ws.world.share("dir", reader("new@partner.example"))
+    await ws.sync()
+    ws.http.clear_faults()
+    ws.world.add_item("late", "late.txt", parent="dir", owner=ALICE)
+    trashed: list[bool] = []
+
+    def once_the_owed_items_were_read(request: ApiRequest) -> bool:
+        if request.identity == ALICE and not trashed:
+            trashed.append(True)
+            ws.world.trash("dir")
+        return False
+
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=once_the_owed_items_were_read)
+    await ws.sync()
+
+    assert trashed
+    assert not {"dir", "doc", "late"} & set(ws.records.records)
+
+
+async def test_a_folder_not_stored_yet_that_cannot_be_listed_is_read_again_with_the_change(ws: Workspace) -> None:
+    """Neither its listing nor its own reading works, and nothing holds it yet; what is stored below it follows later."""
+    guest = "guest@partner.example"
+    ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(guest)])
+    ws.world.folder("in", "Inside", parent="dir", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="in", owner=ALICE)
+    await ws.sync()
+    del ws.records.records["in"]
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'in' in parents" in str(r.query.get("q")))
+    ws.http.fail("GET", "/drive/v3/files/in(/permissions)?", 500, "backendError")
+    ws.world.unshare("dir", guest)
+    with contextlib.suppress(Exception):
+        await ws.sync()
+    assert "in" not in ws.records.records and guest in ws.records.perm_emails("doc")
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert "in" in ws.records.records
+    assert guest not in ws.records.perm_emails("doc")
+
+
+@pytest.mark.parametrize("failure", [(403, "insufficientFilePermissions"), (500, "backendError")])
+async def test_below_a_subfolder_that_can_never_be_listed_what_we_hold_follows_the_sharing(
+    ws: Workspace, failure: tuple[int, str],
+) -> None:
+    from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS
+
+    guest = "guest@partner.example"
+    ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(guest)])
+    ws.world.add_item("beside", "beside.txt", parent="dir", owner=ALICE)
+    ws.world.add_item("elsewhere", "notes.txt", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(guest)])
+    for sub in ("shut", "open", "wide"):
+        ws.world.folder(sub, sub, parent="dir", owner=ALICE)
+        ws.world.add_item(f"{sub}-top", f"{sub}-top.txt", parent=sub, owner=ALICE)
+        ws.world.folder(f"{sub}-in", f"{sub} inside", parent=sub, owner=ALICE)
+        ws.world.add_item(f"{sub}-doc", f"{sub}.txt", parent=f"{sub}-in", owner=ALICE)
+    await ws.sync()
+
+    def held_by_the_guest() -> set[str]:
+        return {i for i in ws.records.records if guest in ws.records.perm_emails(i)}
+
+    ws.http.fail("GET", "/drive/v3/files", *failure, when=lambda r: "'shut' in parents" in str(r.query.get("q")))
+    ws.world.unshare("dir", guest)
+    ws.world.unshare("elsewhere", guest)
+    await ws.sync()
+    assert ws.incomplete
+    assert not held_by_the_guest() & {"dir", "beside", "shut", "elsewhere"}, "read on the same run"
+    await ws.sync()
+    assert ws.incomplete and not held_by_the_guest(), "by id, and by the listing of a folder that can be listed"
+
+    for _ in range(MAX_HELD_RUNS):      # a held feed tells of the folder again, which is then listed again
+        await ws.sync()
+    before = len(ws.http.requests)
+    await ws.sync()
+    asked = [str(r.query.get("q")) for r in ws.http.requests[before:] if "in parents" in str(r.query.get("q"))]
+    assert ws.incomplete
+    assert asked and all("'shut' in parents" in q and "open" not in q and "wide" not in q for q in asked)
+    assert not [r for r in ws.http.requests[before:] if r.path.endswith(("/files/shut-top", "/files/shut-in"))], "once"
+
+    ws.http.clear_faults()
+    ws.world.share("dir", reader(BOB))
+    await ws.sync()
+    assert not ws.incomplete and {BOB} <= ws.records.perm_emails("shut-top") & ws.records.perm_emails("shut-doc")
+
+
+@pytest.mark.parametrize("inner", ["not listed either", "not read by id either"])
+async def test_below_two_folders_drive_does_not_answer_for_what_we_hold_follows_the_sharing(ws: Workspace, inner: str) -> None:
+    guest = "guest@partner.example"
+    ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(guest)])
+    ws.world.folder("shut", "Shut", parent="dir", owner=ALICE)
+    ws.world.folder("inner", "Inner", parent="shut", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="inner", owner=ALICE)
+    await ws.sync()
+    refused = (403, "insufficientFilePermissions")
+    ws.http.fail("GET", "/drive/v3/files", *refused, when=lambda r: "'shut' in parents" in str(r.query.get("q")))
+    if inner == "not listed either":
+        ws.http.fail("GET", "/drive/v3/files", *refused, when=lambda r: "'inner' in parents" in str(r.query.get("q")))
+    else:
+        ws.http.fail("GET", "/drive/v3/files/inner", *refused)
+    ws.world.unshare("dir", guest)
+
+    def asked_by_id(since: int) -> set[str]:
+        return {i for i in ("inner", "doc") for r in ws.http.requests[since:] if r.path.endswith(f"/files/{i}")}
+
+    before = len(ws.http.requests)
+    await ws.sync()
+    assert guest not in ws.records.perm_emails("shut") and guest in ws.records.perm_emails("doc")
+    assert {"shut", "inner", "doc"} <= set(await _waiting_in_the_feed(ws, ALICE)) and not asked_by_id(before)
+    before = len(ws.http.requests)
+    await ws.sync()
+    assert asked_by_id(before) == {"inner", "doc"}, "what we hold there is read by id, at the start of the next run"
+
+    assert ws.incomplete
+    assert guest not in ws.records.perm_emails("doc") | ws.records.perm_emails("shut")
+
+
+async def _waiting_in_the_feed(ws: Workspace, email: str) -> list[str]:
+    connector, user_id = await ws.connector_(), ws.world.users[email].user_id
+    points = [v for k, v in ws.sync_points.sync_points.items() if k.endswith(f"/users/{user_id}")]
+    return [*(i for v in points for i in v.get("feed_failed_items") or []),
+            *await connector._read_id_queue(connector._feed_queue_key(SimpleNamespace(source_user_id=user_id)))]
+
+
+@pytest.mark.parametrize("failing_runs", [1, 7])
+async def test_one_listing_brings_the_sharing_of_all_below_however_many_wait(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch, failing_runs: int,
+) -> None:
+    from app.connectors.sources.google.drive.team import connector
+
+    monkeypatch.setattr(connector, "MAX_FAILED_ITEMS", 4)
+    guest = "guest@partner.example"
+    items = [f"i{n:02}" for n in range(60)]
+    ws.world.folder("the-dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(guest)])
+    for item in items:
+        ws.world.add_item(item, f"{item}.txt", parent="the-dir", owner=ALICE)
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'the-dir' in parents" in str(r.query.get("q")))
+    ws.world.unshare("the-dir", guest)
+    for _ in range(failing_runs):
+        await ws.sync()
+        assert (await _waiting_in_the_feed(ws, ALICE))[0] == "the-dir"
+    assert guest in ws.records.perm_emails(items[-1])
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert not ws.incomplete and not [i for i in items if guest in ws.records.perm_emails(i)]
+    for _ in items[::4]:
+        await ws.sync()
+    assert not await _waiting_in_the_feed(ws, ALICE)
+
+
+async def test_folders_owed_below_an_owed_folder_are_listed_once_with_it(ws: Workspace) -> None:
+    guest, parent, chain = "guest@partner.example", ws.world.users[ALICE].root_id, ["a", "b", "c", "d"]
+    for folder in chain:
+        ws.world.folder(folder, folder, parent=parent, owner=ALICE, perms=[reader(guest)] if folder == "a" else [])
+        ws.world.add_item(f"{folder}-doc", f"{folder}.txt", parent=folder, owner=ALICE)
+        parent = folder
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'a' in parents" in str(r.query.get("q")))
+    ws.world.unshare("a", guest)
+    for _ in range(6):      # the feed has moved on: only what is owed is listed
+        await ws.sync()
+    ws.http.clear_faults()
+    before = len(ws.http.requests)
+    await ws.sync()
+
+    asked = [str(r.query.get("q")) for r in ws.http.requests[before:] if "in parents" in str(r.query.get("q"))]
+    assert [sum(f"'{folder}' in parents" in q for q in asked) for folder in chain] == [1, 1, 1, 1]
+    read = [r.path.rsplit("/", 1)[-1] for r in ws.http.requests[before:] if "/files/" in r.path and r.path[-1] != "s"]
+    assert not {i for i in read if i.endswith("-doc") and read.count(i) > 1}
+    assert not ws.incomplete and not [i for i in ws.records.records if guest in ws.records.perm_emails(i)]
+
+
+async def test_once_the_feed_has_moved_on_what_is_below_still_follows_the_sharing(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The listing never works, and more items wait than one run reads by id: each gets its turn."""
+    from app.connectors.sources.google.drive.team import connector
+
+    monkeypatch.setattr(connector, "MAX_FAILED_ITEMS", 4)
+    items = [f"i{n:02}" for n in range(18)]
+    ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(BOB)])
+    for item in items:
+        ws.world.add_item(item, f"{item}.txt", parent="dir", owner=ALICE)
+    await ws.sync()
+    checkpoint = ws.user_checkpoint(ALICE)
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'dir' in parents" in str(r.query.get("q")))
+    ws.world.share("dir", reader("new@partner.example"))
+    for _ in range(12):
+        await ws.sync()
+        assert ws.incomplete
+    assert ws.user_checkpoint(ALICE) != checkpoint
+    assert all("new@partner.example" in ws.records.perm_emails(i) for i in items)
+
+    ws.world.unshare("dir", BOB)
+    for _ in range(12):
+        await ws.sync()
+        assert ws.incomplete and "dir" in await _waiting_in_the_feed(ws, ALICE)
+    assert not [i for i in ("dir", *items) if BOB in ws.records.perm_emails(i)]
+
+
+async def test_a_sync_that_stops_before_what_is_owed_is_saved_loses_none_of_it(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    guest = "guest@partner.example"
+    ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(guest)])
+    ws.world.add_item("doc", "plan.txt", parent="dir", owner=ALICE)
+    await ws.sync()
+    checkpoint = ws.user_checkpoint(ALICE)
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'dir' in parents" in str(r.query.get("q")))
+    ws.world.unshare("dir", guest)
+    saved = ws.sync_points.update_sync_point
+
+    async def stopped(key: str, data: dict[str, Any]) -> None:
+        if guest not in ws.records.perm_emails("dir"):
+            raise ConnectionError("the process has ended")
+        await saved(key, data)
+
+    monkeypatch.setattr(ws.sync_points, "update_sync_point", stopped)
+    with contextlib.suppress(Exception):
+        await ws.sync()
+    monkeypatch.setattr(ws.sync_points, "update_sync_point", saved)
+    assert guest not in ws.records.perm_emails("dir") and guest in ws.records.perm_emails("doc")
+    assert ws.user_checkpoint(ALICE) == checkpoint and not await _waiting_in_the_feed(ws, ALICE)
+
+    await ws.sync()
+    await ws.sync()
+    assert guest not in ws.records.perm_emails("doc")
+
+
+@pytest.mark.parametrize("then", ["trash", "delete"])
+@pytest.mark.parametrize("answers", [True, False])
+async def test_an_owed_folder_that_is_gone_by_the_next_run_goes_with_what_is_below_it(
+    ws: Workspace, then: str, answers: bool,
+) -> None:
+    ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE)
+    ws.world.folder("sub", "Sub", parent="dir", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="sub", owner=ALICE)
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'dir' in parents" in str(r.query.get("q")))
+    ws.world.share("dir", reader(BOB))
+    await ws.sync()
+    getattr(ws.world, then)("dir")
+    for below in ("sub", "doc") if then == "delete" else ():      # files.delete takes the owner's items below along
+        ws.world.files[below].deleted = True
+    if answers:
+        ws.http.clear_faults()
+    await ws.sync()
+
+    assert not {"dir", "sub", "doc"} & set(ws.records.records)
+    await ws.sync()
+    assert not ws.incomplete and not await _waiting_in_the_feed(ws, ALICE)
+
+
+async def test_what_somebody_else_owns_below_a_deleted_owed_folder_stays_with_them_alone(ws: Workspace) -> None:
+    """files.delete on a folder takes only what its owner owns; the rest is then in its own owner's My Drive."""
+    guest = "guest@partner.example"
+    ws.world.folder("dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(BOB), reader(guest)])
+    ws.world.add_item("theirs", "bob.txt", parent="dir", owner=BOB)
+    await ws.sync()
+    assert {BOB, guest} <= ws.records.perm_emails("theirs")
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'dir' in parents" in str(r.query.get("q")))
+    ws.world.share("dir", reader("new@partner.example"))
+    await ws.sync()
+    assert "theirs" in await _waiting_in_the_feed(ws, BOB)
+    ws.world.delete("dir")
+    ws.world.files["theirs"].meta["parents"] = [ws.world.users[BOB].root_id]
+    await ws.sync()
+
+    assert "dir" not in ws.records.records and ws.records.perm_emails("theirs") == {BOB}
+
+
+@pytest.mark.parametrize("failure", [(403, "insufficientFilePermissions"), (500, "backendError")])
+@pytest.mark.parametrize("moved", ["the folder itself", "the folder above it", "one above it, both changed"])
+async def test_a_moved_folder_that_cannot_be_listed_is_not_stored_in_its_new_place_yet(
+    ws: Workspace, moved: str, failure: tuple[int, str],
+) -> None:
+    root = ws.world.users[ALICE].root_id
+    ws.world.folder("else", "Else", parent=root, owner=ALICE)
+    ws.world.folder("dir", "Team", parent=root, owner=ALICE, perms=[reader(BOB)])
+    ws.world.folder("outer", "Outer", parent="dir", owner=ALICE)
+    ws.world.folder("shut", "Shut", parent="outer", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="shut", owner=ALICE)
+    await ws.sync()
+    assert BOB in ws.records.perm_emails("doc")
+    ws.http.fail("GET", "/drive/v3/files", *failure, when=lambda r: "'shut' in parents" in str(r.query.get("q")))
+    ws.world.unshare("dir", BOB)
+    ws.world.move("shut" if moved == "the folder itself" else "outer", "else")
+    if moved == "one above it, both changed":
+        ws.world.share("shut", reader("new@partner.example"))
+    with contextlib.suppress(Exception):
+        await ws.sync()
+    assert BOB not in ws.records.perm_emails("doc"), "his own changes name the folder alone, and find what is below it"
+
+    ws.http.clear_faults()
+    await ws.sync()
+    place = ws.records.records["shut" if moved == "the folder itself" else "outer"].parent_external_record_id
+    assert place == "else" and BOB not in ws.records.perm_emails("doc")
+
+
+@pytest.mark.parametrize("by_id", ["answers", "is refused", "fails"])
+@pytest.mark.parametrize("room", [500, 2])
+@pytest.mark.parametrize("earlier_runs", [1, 7])
+async def test_an_owed_folder_that_moves_before_it_is_listed_is_not_stored_in_its_new_place_yet(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch, by_id: str, room: int, earlier_runs: int,
+) -> None:
+    from app.connectors.sources.google.drive.team import connector
+
+    monkeypatch.setattr(connector, "MAX_FAILED_ITEMS", room)
+    root, items = ws.world.users[ALICE].root_id, [f"i{n}" for n in range(8)]
+    ws.world.folder("else", "Else", parent=root, owner=ALICE)
+    ws.world.folder("dir", "Team", parent=root, owner=ALICE, perms=[reader(BOB)])
+    ws.world.folder("shut", "Shut", parent="dir", owner=ALICE)
+    for item in items:
+        ws.world.add_item(item, f"{item}.txt", parent="shut", owner=ALICE)
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'shut' in parents" in str(r.query.get("q")))
+    if by_id != "answers":
+        refused = (403, "insufficientFilePermissions") if by_id == "is refused" else (500, "backendError")
+        ws.http.fail("GET", "/drive/v3/files/i[0-9]", *refused, when=lambda r: r.identity == ALICE)
+    ws.world.share("shut", reader("new@partner.example"))
+    for _ in range(earlier_runs):
+        await ws.sync()
+    assert "shut" in await _waiting_in_the_feed(ws, ALICE)
+
+    ws.world.unshare("dir", BOB)
+    ws.world.move("shut", "else")
+    with contextlib.suppress(Exception):
+        await ws.sync()
+    assert not [i for i in items if BOB in ws.records.perm_emails(i)]
+    assert "shut" in await _waiting_in_the_feed(ws, ALICE), "nothing that waits is lost"
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ws.records.records["shut"].parent_external_record_id == "else"
+    assert all(ws.records.perm_emails(i) == {ALICE, "new@partner.example"} for i in items)
+
+
+@pytest.mark.parametrize("dir_owed", [True, False])
+async def test_a_folder_found_in_a_listing_that_fails_is_not_stored_in_its_new_place_yet(
+    ws: Workspace, dir_owed: bool,
+) -> None:
+    root = ws.world.users[ALICE].root_id
+    ws.world.folder("dir", "Team", parent=root, owner=ALICE)
+    ws.world.folder("from", "From", parent=root, owner=ALICE, perms=[reader(BOB)])
+    ws.world.folder("shut", "Shut", parent="from", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="shut", owner=ALICE)
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'dir' in parents" in str(r.query.get("q")))
+    ws.world.share("dir", reader("new@partner.example"))
+    if dir_owed:
+        await ws.sync()
+        assert "dir" in await _waiting_in_the_feed(ws, ALICE)
+    ws.http.clear_faults()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'shut' in parents" in str(r.query.get("q")))
+    ws.world.change_page_size = 1      # its own change comes on a later page
+    ws.world.unshare("from", BOB)
+    ws.world.move("shut", "dir")
+    with contextlib.suppress(Exception):
+        await ws.sync()
+    assert BOB not in ws.records.perm_emails("doc")
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ws.records.records["shut"].parent_external_record_id == "dir"
+    assert ws.records.perm_emails("doc") == {ALICE, "new@partner.example"}
+
+
+def _changes_of_his_own(ws: Workspace, email: str) -> None:
+    """Pages of other changes, so that what he lost is read once the other feeds have been."""
+    for n in range(12):
+        ws.world.add_item(f"own-{email}-{n}", f"own {n}.txt", parent=ws.world.users[email].root_id, owner=email)
+
+
+def _below(folder: str) -> Callable[[ApiRequest], bool]:
+    return lambda r: f"'{folder}' in parents" in str(r.query.get("q"))
+
+
+@pytest.mark.parametrize("gone", ["trash", "delete"])
+@pytest.mark.parametrize("failing_runs", [1, 2, 6])
+async def test_what_left_a_folder_before_it_was_deleted_is_kept_though_it_could_not_be_listed(
+    ws: Workspace, gone: str, failing_runs: int,
+) -> None:
+    """The page names the folder that moved out first, then the one it left, which takes its stored items along."""
+    root = ws.world.users[ALICE].root_id
+    ws.world.folder("old", "Old", parent=root, owner=ALICE)
+    ws.world.folder("new", "New", parent=root, owner=ALICE)
+    ws.world.folder("moving", "Moving", parent="old", owner=ALICE)
+    ws.world.folder("inner", "Inner", parent="moving", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="moving", owner=ALICE)
+    ws.world.add_item("deep", "deep.txt", parent="inner", owner=ALICE)
+    ws.world.change_page_size = 1000
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=_below("moving"))
+    ws.world.move("moving", "new")
+    getattr(ws.world, gone)("old")
+    for _ in range(failing_runs):
+        with contextlib.suppress(Exception):
+            await ws.sync()
+    ws.http.clear_faults()
+    await ws.sync()
+    await ws.sync()
+
+    assert {"moving", "inner", "doc", "deep"} <= set(ws.records.records)
+    assert "old" not in ws.records.records
+
+
+@pytest.mark.parametrize("by_id", ["answers", "refused"])
+@pytest.mark.parametrize("told", ["the target is owed from an earlier run", "on a later page than the target"])
+async def test_a_folder_a_listing_shows_in_a_new_place_is_not_stored_there_before_it_was_listed(
+    ws: Workspace, told: str, by_id: str,
+) -> None:
+    """Until then the removed change of a person who lost the old place must find what is below it there."""
+    root = ws.world.users[ALICE].root_id
+    ws.world.folder("old", "Old", parent=root, owner=ALICE, perms=[reader(BOB)])
+    ws.world.folder("new", "New", parent=root, owner=ALICE)
+    ws.world.folder("moving", "Moving", parent="old", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="moving", owner=ALICE)
+    for n in range(4):
+        ws.world.add_item(f"z{n}", f"z{n}.txt", parent=root, owner=ALICE)
+    await ws.sync()
+    assert opens(ws, BOB, "doc")
+    if told.startswith("the target"):
+        ws.world.change_page_size = 1000
+        ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=_below("new"))
+        ws.world.share("new", reader("new@partner.example"))
+        await ws.sync()
+        ws.http.clear_faults()
+    else:
+        ws.world.change_page_size = 2
+        ws.world.share("new", reader("new@partner.example"))
+        for n in range(4):
+            ws.world.edit(f"z{n}", b"new")
+    ws.http.fail("GET", "/drive/v3/files", 403, "insufficientFilePermissions", when=_below("moving"))
+    if by_id == "refused":
+        ws.http.fail("GET", "/drive/v3/files/doc", 403, "insufficientFilePermissions")
+    ws.world.unshare("old", BOB)      # first, so his changes name this folder alone
+    ws.world.move("moving", "new")
+    for _ in range(7):
+        with contextlib.suppress(Exception):
+            await ws.sync()
+        assert not opens(ws, BOB, "doc")
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ws.records.records["moving"].parent_external_record_id == "new"
+    assert not opens(ws, BOB, "doc")
+
+
+async def test_a_moved_folder_listed_without_one_that_the_page_names_itself_is_not_stored_yet(ws: Workspace) -> None:
+    """The listing that finds ``moved`` skips ``shut``, whose own change is on the page; that of ``moved`` comes later."""
+    root, new = ws.world.users[ALICE].root_id, reader("new@partner.example")
+    ws.world.folder("dir", "Team", parent=root, owner=ALICE)
+    ws.world.folder("from", "From", parent=root, owner=ALICE, perms=[reader(BOB)])
+    ws.world.folder("moved", "Moved", parent="from", owner=ALICE)
+    ws.world.folder("shut", "Shut", parent="moved", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="shut", owner=ALICE)
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'shut' in parents" in str(r.query.get("q")))
+    ws.world.change_page_size = 2
+    ws.world.share("shut", new)
+    ws.world.share("dir", new)
+    _changes_of_his_own(ws, BOB)
+    ws.world.unshare("from", BOB)      # first, so his changes name this folder alone
+    ws.world.move("moved", "dir")
+    with contextlib.suppress(Exception):
+        await ws.sync()
+    assert BOB not in ws.records.perm_emails("doc")
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ws.records.records["moved"].parent_external_record_id == "dir"
+    assert ws.records.perm_emails("doc") == {ALICE, "new@partner.example"}
+
+
+@pytest.mark.parametrize("by_id", ["answers", "is refused"])
+@pytest.mark.parametrize("told", ["on a later page", "a run later", "seven runs later"])
+async def test_a_folder_renamed_and_moved_is_not_stored_in_its_new_place_before_all_below_it_was_listed(
+    ws: Workspace, told: str, by_id: str,
+) -> None:
+    root = ws.world.users[ALICE].root_id
+    ws.world.folder("new", "New", parent=root, owner=ALICE)
+    ws.world.folder("old", "Old", parent=root, owner=ALICE, perms=[reader(BOB)])
+    ws.world.folder("moved", "Moved", parent="old", owner=ALICE)
+    ws.world.folder("shut", "Shut", parent="moved", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="shut", owner=ALICE)
+    await ws.sync()
+    assert opens(ws, BOB, "doc")
+    ws.world.change_page_size = 1
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=_below("shut"))
+    if by_id == "is refused":
+        ws.http.fail("GET", "/drive/v3/files/(shut|doc)", 403, "insufficientFilePermissions", when=lambda r: r.identity == ALICE)
+    ws.world.share("shut", reader("new@partner.example"))
+    for _ in range({"on a later page": 0, "a run later": 1, "seven runs later": 7}[told]):
+        await ws.sync()
+    _changes_of_his_own(ws, BOB)
+    ws.world.unshare("old", BOB)      # his changes name this folder alone, and find what is below it
+    ws.world.rename("moved", "Another name")
+    ws.world.move("moved", "new")
+    for _ in range(2):
+        with contextlib.suppress(Exception):
+            await ws.sync()
+        assert not opens(ws, BOB, "doc")
+
+    ws.http.clear_faults()
+    await ws.sync()
+    await ws.sync()
+    moved = ws.records.records["moved"]
+    assert (moved.record_name, moved.parent_external_record_id) == ("Another name", "new")
+    assert ws.records.perm_emails("doc") == {ALICE, "new@partner.example"} and not ws.incomplete
+
+
+async def test_a_folder_that_moves_again_while_the_feed_is_read_is_listed_again(ws: Workspace) -> None:
+    root = ws.world.users[ALICE].root_id
+    for place in ("first", "second", "third"):
+        ws.world.folder(place, place, parent=root, owner=ALICE, perms=[reader(BOB)] if place == "second" else [])
+    ws.world.folder("moved", "Moved", parent="first", owner=ALICE)
+    ws.world.folder("shut", "Shut", parent="moved", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="shut", owner=ALICE)
+    ws.world.add_item("other", "other.txt", parent=root, owner=ALICE)
+    await ws.sync()
+    ws.world.change_page_size = 1
+    _changes_of_his_own(ws, BOB)
+    ws.world.move("moved", "second")
+    ws.world.edit("other", b"new")
+    pages: list[str] = []
+
+    def moves_again(request: ApiRequest) -> bool:
+        if request.identity == ALICE:
+            pages.append(str(request.query.get("pageToken")))
+            if len(pages) == 2:
+                ws.world.unshare("second", BOB)
+                ws.world.move("moved", "third")
+                ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=_below("shut"))
+        return False
+
+    ws.http.fail("GET", "/drive/v3/changes", 500, "backendError", when=moves_again)
+    with contextlib.suppress(Exception):
+        await ws.sync()
+    assert len(pages) >= 2 and not opens(ws, BOB, "doc")
+
+    ws.http.clear_faults()
+    await ws.sync()
+    await ws.sync()
+    assert ws.records.records["moved"].parent_external_record_id == "third"
+    assert ws.records.perm_emails("doc") == {ALICE}
+
+
+async def _moves_out_beside_a_folder_that_cannot_be_listed(ws: Workspace, told: str, moves: str, unread: tuple[int, str]) -> None:
+    """``old`` is taken from Bob and ``moves`` leaves it, while the sharing of ``doc`` cannot be read."""
+    root, new = ws.world.users[ALICE].root_id, reader("new@partner.example")
+    ws.world.folder("new", "New", parent=root, owner=ALICE)
+    for shut in ("shut", "shut2"):
+        ws.world.folder(shut, shut, parent=root, owner=ALICE)
+    ws.world.folder("old", "Old", parent=root, owner=ALICE, perms=[reader(BOB)])
+    ws.world.folder("moved", "Moved", parent="old", owner=ALICE)
+    ws.world.add_item("doc", "plan.txt", parent="moved", owner=ALICE)
+    if told == "through a shortcut":
+        ws.world.add_shortcut("link", "Link", target_id=moves, parent=root, owner=ALICE)
+    ws.world.change_page_size = 1000
+    await ws.sync()
+    assert opens(ws, BOB, "doc")
+    for shut in ("shut", "shut2"):
+        ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=_below(shut))
+        ws.world.share(shut, new)
+    if told == "in the retry":
+        ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=_below("moved"), times=1)
+        ws.world.share("moved", new)
+    if told in ("a run later", "in the retry"):
+        await ws.sync()
+        assert "shut" in await _waiting_in_the_feed(ws, ALICE)
+    elif told != "on the same page":
+        ws.world.change_page_size = 1
+    ws.http.fail("GET", "/drive/v3/files/doc/permissions", *unread)
+    _changes_of_his_own(ws, BOB)
+    ws.world.unshare("old", BOB)
+    if told == "through a shortcut":
+        ws.world.rename("link", "Another name")
+    elif told == "found in a listing":
+        ws.world.share("new", new)
+    ws.world.move(moves, "new")
+    for _ in range(3):
+        with contextlib.suppress(Exception):
+            await ws.sync()
+        assert not opens(ws, BOB, "doc")
+        assert ws.records.records[moves].parent_external_record_id != "new"
+
+    ws.http.clear_faults()
+    await ws.sync()
+    await ws.sync()
+    assert ws.records.records[moves].parent_external_record_id == "new" and not opens(ws, BOB, "doc") and not ws.incomplete
+
+
+@pytest.mark.parametrize("unread", [(500, "backendError"), (403, "insufficientFilePermissions")])
+@pytest.mark.parametrize("told", [
+    "on the same page", "on a later page", "a run later", "in the retry", "found in a listing", "through a shortcut",
+])
+async def test_no_folder_is_stored_in_a_new_place_while_another_waits_to_be_listed(
+    ws: Workspace, told: str, unread: tuple[int, str],
+) -> None:
+    await _moves_out_beside_a_folder_that_cannot_be_listed(ws, told, "moved", unread)
+
+
+@pytest.mark.parametrize("told", ["on the same page", "a run later", "found in a listing", "through a shortcut"])
+async def test_a_moved_file_whose_sharing_is_refused_waits_while_a_folder_waits_to_be_listed(ws: Workspace, told: str) -> None:
+    await _moves_out_beside_a_folder_that_cannot_be_listed(ws, told, "doc", (403, "insufficientFilePermissions"))
+
+
+@pytest.mark.parametrize("waits", ["for a sharing list that comes back empty", "for the domains", "refused by id"])
+async def test_a_folder_that_waits_for_something_else_than_its_listing_holds_no_moved_folder(ws: Workspace, waits: str) -> None:
+    root = ws.world.users[ALICE].root_id
+    for name in ("new", "moved", "waiting"):
+        ws.world.folder(name, name, parent=root, owner=ALICE)
+    ws.world.add_item("own", "own.txt", parent=root, owner=ALICE)
+    await ws.sync()
+    if waits == "for the domains":
+        ws.http.fail("GET", "/admin/directory/v1/customer/[^/]+/domains", 500, "backendError")
+        ws.world.share("waiting", {"type": "domain", "role": "reader", "domain": "example.com", "allowFileDiscovery": True})
+    else:
+        ws.world.files["waiting"].perm_access = "empty"
+        ws.world.share("waiting", reader(BOB))
+    for _ in range(7):
+        await ws.sync()
+    assert "waiting" in await _waiting_in_the_feed(ws, ALICE)
+    if waits == "refused by id":
+        ws.http.fail("GET", "/drive/v3/files/waiting", 403, "insufficientFilePermissions", when=lambda r: r.identity == ALICE)
+        for _ in range(6):
+            await ws.sync()
+    ws.world.move("moved", "new")
+    ws.world.rename("own", "renamed.txt")
+    await ws.sync()
+    assert ws.records.records["moved"].parent_external_record_id == "new"
+    assert ws.records.records["own"].record_name == "renamed.txt"
+
+
+@pytest.mark.parametrize("place", ["at the top, as its owner", "its reader sees no parent", "moved before, and stored there"])
+async def test_a_folder_that_has_not_moved_keeps_no_later_change_waiting(ws: Workspace, place: str) -> None:
+    ws.world.hide_unreadable_parents = True
+    top, reporter = ws.world.users[ALICE].root_id, BOB if place == "its reader sees no parent" else ALICE
+    ws.world.folder("above", "Above", parent=top, owner=ALICE)
+    ws.world.folder("dir", "Team", parent=top, owner=ALICE, perms=[reader(BOB)])
+    ws.world.add_item("doc", "plan.txt", parent="dir", owner=ALICE)
+    ws.world.add_item("own", "own.txt", parent=ws.world.users[reporter].root_id, owner=reporter)
+    await ws.sync()
+    if place.startswith("moved before"):
+        ws.world.move("dir", "above")
+        await ws.sync()
+        assert ws.records.records["dir"].parent_external_record_id == "above"
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: (
+        "'dir' in parents" in str(r.query.get("q")) and r.identity == reporter))
+    ws.world.share("dir", reader("new@partner.example"))
+    for run in range(7):
+        ws.world.rename("own", f"own {run}.txt")
+        await ws.sync()
+        assert ws.incomplete and "dir" in await _waiting_in_the_feed(ws, reporter)
+        assert ws.records.records["own"].record_name == f"own {run}.txt"
+
+
+async def test_with_selected_folders_a_folder_that_cannot_be_listed_ends_the_run(ws: Workspace) -> None:
+    two_selected_folders(ws)
+    ws.world.share("pick-sub", reader("guest@partner.example"))
+    await ws.sync()
+    checkpoint = ws.user_checkpoint(ALICE)
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: (
+        "'pick-sub' in parents" in str(r.query.get("q")) and not str(r.query.get("q")).startswith("mimeType=")))
+    ws.world.unshare("pick-sub", "guest@partner.example")
+    with contextlib.suppress(Exception):
+        await ws.sync()
+    assert ws.user_checkpoint(ALICE) == checkpoint and not await _waiting_in_the_feed(ws, ALICE)
+    assert "guest@partner.example" in ws.records.perm_emails("pick-sub"), "the page is read again"
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert "guest@partner.example" not in ws.records.perm_emails("pick-sub") | ws.records.perm_emails("deep")
+
+
+async def test_a_folder_owed_a_listing_brings_nothing_from_outside_folders_selected_since(ws: Workspace) -> None:
+    root = ws.world.users[ALICE].root_id
+    two_selected_folders(ws)
+    narrow(ws)
+    ws.world.folder("outside", "Outside", parent=root, owner=ALICE)
+    ws.world.add_item("private", "private.txt", parent="outside", owner=ALICE)
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'outside' in parents" in str(r.query.get("q")))
+    ws.world.share("outside", reader(BOB))
+    await ws.sync()
+    assert "outside" in await _waiting_in_the_feed(ws, ALICE)
+
+    narrow(ws, folder_ids={"operator": "in", "type": "list", "value": ["pick"]})
+    ws.world.add_item("late", "late.txt", parent="outside", owner=ALICE)
+    for run in range(3):
+        with contextlib.suppress(Exception):
+            await ws.sync()
+        assert "late.txt" not in ws.names()
+        if run == 1:
+            ws.http.clear_faults()
+    assert "deep.txt" in ws.names() and not {"Outside", "private.txt"} & ws.names()
+
+
+async def test_a_waiting_item_a_listing_names_but_drive_refuses_by_id_goes_on_waiting(
+    ws: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.connectors.sources.google.drive.team import connector
+
+    monkeypatch.setattr(connector, "MAX_FAILED_ITEMS", 1)  # the item waits behind those a run asks for
+    guest = "guest@partner.example"
+    ws.world.folder("the-dir", "Team", parent=ws.world.users[ALICE].root_id, owner=ALICE, perms=[reader(guest)])
+    ws.world.folder("inner", "Inner", parent="the-dir", owner=ALICE)
+    ws.world.add_item("z", "z.txt", parent="inner", owner=ALICE)
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: "'the-dir' in parents" in str(r.query.get("q")))
+    ws.world.unshare("the-dir", guest)
+    await ws.sync()
+    assert "z" in await _waiting_in_the_feed(ws, ALICE)
+    ws.http.clear_faults()
+
+    # Listed in another folder than the stored one, with no change of its own; its owner is refused it by id for now.
+    ws.world.files["z"].meta["parents"] = ["the-dir"]
+    ws.http.fail("GET", "/drive/v3/files/z", 403, "insufficientFilePermissions",
+                 when=lambda r: r.query.get("fields") != "driveId,owners(emailAddress)")
+    await ws.sync()
+    assert "z" in await _waiting_in_the_feed(ws, ALICE) and guest in ws.records.perm_emails("z")
+
+    ws.http.clear_faults()
+    for _ in range(3):
+        await ws.sync()
+    assert guest not in ws.records.perm_emails("z") and not await _waiting_in_the_feed(ws, ALICE)
+
+
 async def test_unsharing_a_folder_whose_items_nobody_can_reread_removes_the_access_on_the_next_sync(ws: Workspace) -> None:
     _folder_of_a_suspended_owner(ws)
     await ws.sync()
