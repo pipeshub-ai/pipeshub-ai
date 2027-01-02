@@ -671,6 +671,8 @@ async def test_what_is_known_about_a_moved_item_is_stored_while_an_answer_about_
     assert bool(_owed(ws)) == waits
     if waits:
         ws.http.clear_faults()
+        await ws.sync()
+        assert DAVE in _people(ws, "f")
         unread.clear()  # the second group went while Dave was waited for, so its people are asked again too
         await ws.sync()
         assert DAVE in _people(ws, "f") and not _owed(ws)
@@ -969,6 +971,73 @@ async def test_the_people_of_a_group_that_goes_beside_one_whose_list_fails_are_a
     ws.http.clear_faults()
     await ws.sync()
     assert not _groups(ws, "f") and DAVE in _people(ws, "f") and not {CAROL, ZOE} & _people(ws, "f") and not _owed(ws)
+
+
+async def _own_grants_about_to_go(ws: Workspace, monkeypatch: pytest.MonkeyPatch, waits_for: str) -> None:  # noqa: F811
+    """`_second_group_about_to_go`, but Carol and Dave hold the file by grants of their own."""
+    await _second_group_about_to_go(ws, monkeypatch, waits_for)
+    ws.records.permissions["f"] = [p for p in ws.records.permissions["f"] if p.entity_type != EntityType.GROUP] + [
+        Permission(external_id=f"u-{e}", email=e, type=PermissionType.READ, entity_type=EntityType.USER) for e in (CAROL, DAVE)]
+
+
+@pytest.mark.parametrize("waits_for", WAITS_FOR)
+async def test_who_is_refused_while_a_lost_group_is_waited_for_is_asked_again_for_their_own_grant(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, waits_for: str,
+) -> None:
+    ws = drives  # noqa: F811
+    await _own_grants_about_to_go(ws, monkeypatch, waits_for)
+    await ws.sync()
+    assert not {CAROL, ZOE} & _people(ws, "f") and not any(CAROL in entry for entry in _owed(ws))
+    await ws.sync()  # he is still refused
+    ws.http.clear_faults()
+    await ws.sync()
+    assert DAVE in _people(ws, "f") and not {CAROL, ZOE} & _people(ws, "f")
+
+
+@pytest.mark.parametrize("waits_for", WAITS_FOR)
+async def test_who_is_refused_for_good_is_asked_about_their_own_grant_for_a_limited_time(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, waits_for: str,
+) -> None:
+    ws = drives  # noqa: F811
+    await _own_grants_about_to_go(ws, monkeypatch, waits_for)
+    for run in range(MAX_HELD_RUNS):
+        await ws.sync()
+        assert f"f:={run}={DAVE}:moved" in _owed(ws) and not {CAROL, DAVE, ZOE} & _people(ws, "f")
+    await ws.sync()
+    assert not any(DAVE in entry for entry in _owed(ws)) and not {CAROL, DAVE, ZOE} & _people(ws, "f")
+
+
+@pytest.mark.parametrize("given", [False, True])
+async def test_who_is_refused_while_the_list_of_a_group_stored_on_the_item_fails_is_asked_again_for_their_own_grant(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, given: bool,
+) -> None:
+    """Also where that grant was only given while the list failed."""
+    ws = drives  # noqa: F811
+    await _own_grants_about_to_go(ws, monkeypatch, "its list fails")
+    ws.records.permissions["f"].append(
+        Permission(external_id=TEAM, email=TEAM, type=PermissionType.READ, entity_type=EntityType.GROUP))
+    if given:
+        await ws.connector._park_holder_recheck("f", None, changed_drive=True, given=[DAVE])
+    for _ in range(2):
+        await ws.sync()
+        assert _groups(ws, "f") == [TEAM] and not {CAROL, DAVE, ZOE} & _people(ws, "f")
+    ws.http.clear_faults()
+    await ws.sync()
+    assert not _groups(ws, "f") and DAVE in _people(ws, "f") and not {CAROL, ZOE} & _people(ws, "f") and not _owed(ws)
+
+
+async def test_an_own_grant_stays_while_it_cannot_be_noted_that_its_holder_is_to_be_asked_again(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = drives  # noqa: F811
+    await _own_grants_about_to_go(ws, monkeypatch, "its list fails")
+    ws.connector._group_people.clear()
+    ws.connector._group_members_cache.clear()
+    with monkeypatch.context() as patched:
+        patched.setattr(ws.connector, "_change_owed_checks", AsyncMock(side_effect=RuntimeError("database unavailable")))
+        with pytest.raises(Exception):  # noqa: B017
+            await ws.connector._settle_moved_item(ws.records.records["f"], lost_groups=[TEAM])
+    assert DAVE in _people(ws, "f")
 
 
 @pytest.mark.parametrize("group", ["other@example.com", "domain-members:partner.org"])

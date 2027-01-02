@@ -15,7 +15,7 @@ import copy
 import hashlib
 import json
 import secrets
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from contextvars import ContextVar
 from enum import Enum
 from functools import partial
@@ -2037,6 +2037,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                         raise
                     held[group_id], people[group_id] = e, None
         named = {(h.email or "").lower() for h in holders} | set(person_roles)
+        own_grants = set(person_roles)
         if moved:
             # A grant given while a group's people were not known is decided anew: beside the group it would outlast it.
             listed = await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}
@@ -2086,6 +2087,10 @@ class GoogleDriveWorkspacePermissionsMixin:
 
         states: dict[str, str] = {}
 
+        def owed_grants(emails: Iterable[str]) -> set[str]:
+            """Their entries on the list; ``owed_to`` is listed already, with its failed runs."""
+            return {f"{record.external_record_id}:{OWED_GRANT}0{OWED_GRANT}{email}:moved" for email in emails if email != owed_to}
+
         async def note_given(given: Collection[str], staying: Collection[str]) -> None:
             # Listed before it is written, so a run that stops in between leaves no such grant unnoted.
             if given and before_losing and any(people[g] is None for g in staying):
@@ -2101,10 +2106,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             except ReindexSuperseded:
                 raise
             except Exception:
-                # One write for all of them. ``owed_to`` is listed already, with its failed runs.
-                if owed := {
-                    f"{record.external_record_id}:{OWED_GRANT}0{OWED_GRANT}{email}:moved" for email in keep if email != owed_to
-                }:
+                if owed := owed_grants(keep):  # one write for all of them
                     await self._change_owed_checks(owed=owed)
                 raise
 
@@ -2183,9 +2185,13 @@ class GoogleDriveWorkspacePermissionsMixin:
               for e in sorted(opened) if e in person_roles or e not in through_groups),
         ]
         await note_given(opened - person_roles.keys() - through_groups, kept_groups)
-        unanswered = unlisted or "unavailable" in {state for e, state in states.items() if e not in counted}
-        if before_losing and (held or lost_failure or unloaded or unanswered) and (going := group_roles.keys() - kept_groups):
-            await before_losing(going)  # this raises below, and the next try finds them stored no more
+        unanswered = unlisted or "unavailable" in {state for e, state in states.items() if e not in known_people}
+        if before_losing and (held or lost_failure or unloaded or unanswered):
+            # This raises below, and the next try finds what goes here stored no more.
+            if going := group_roles.keys() - kept_groups:
+                await before_losing(going)
+            if refused := owed_grants(e for e in own_grants if states.get(e) == "unavailable"):
+                await self._change_owed_checks(owed=refused)
         try:
             await processor.replace_record_grants(record, confirmed)
         except ReindexSuperseded:
