@@ -64,7 +64,7 @@ from app.connectors.sources.salesforce.connector import (
 from app.connectors.sources.salesforce.soql_fields import MAX_QUERY_BYTES, query_bytes
 from app.connectors.sources.salesforce.sync_notices import unreadable_list
 from app.exceptions.graph_db_exceptions import GraphQueryError
-from app.models.entities import FileRecord, Record, RecordGroupType, RecordType
+from app.models.entities import FileRecord, Priority, Record, RecordGroupType, RecordType, Status
 from app.models.work_state import StateCategory
 from app.sources.client.salesforce.salesforce import SalesforceResponse
 from tests.support.data_store import runs_in_its_transaction
@@ -1081,8 +1081,9 @@ class TestBuildCaseRecord:
         record = connector._build_case_record(case)
         assert record.external_record_id == "case-1"
         assert record.record_name == "Login Broken"
-        assert record.status == "Open"
-        assert record.priority == "High"
+        assert record.status == Status.OPEN
+        assert record.source_status == "Open"
+        assert record.priority == Priority.HIGH
         assert record.record_type == RecordType.CASE
         assert record.assignee == "Alice"
 
@@ -1143,7 +1144,7 @@ class TestCaseStateCategory:
         })
         record = _make_connector()._build_case_record(case)
         assert record.state_category == category
-        assert record.status == status
+        assert record.source_status == status
 
     def test_the_case_queries_select_is_closed(self) -> None:
         from app.connectors.sources.salesforce.steps import CASE_SOQL
@@ -1180,7 +1181,8 @@ class TestBuildTaskRecord:
         record = connector._build_task_record(task)
         assert record.external_record_id == "task-1"
         assert record.record_name == "Follow up call"
-        assert record.status == "Not Started"
+        assert record.status == Status.NEW
+        assert record.source_status == "Not Started"
         assert record.record_type == RecordType.TASK
         assert record.parent_external_record_id == "opp-1"
 

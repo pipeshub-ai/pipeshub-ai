@@ -29,7 +29,7 @@ _READ_OUT_BATCH = 100      # several statements a record, in one transaction
 
 # By object and selected field (``soql_fields.DROPPABLE``), the properties of the record's type document that hold it.
 _TICKET = {
-    "status": ("status", "stateCategory"), "isclosed": ("stateCategory",), "priority": ("priority",),
+    "status": ("status", "sourceStatus", "stateCategory"), "isclosed": ("stateCategory",), "priority": ("priority",),
     "type": ("type",), "tasksubtype": ("type",), "activitydate": ("dueDateTimestamp",),
     "owner.name": ("assignee",), "owner.email": ("assigneeEmail",),
     "contact.name": ("reporterName",), "contact.email": ("reporterEmail",),

@@ -62,7 +62,7 @@ CASE_SOQL = (
 TASK_SOQL = (
     "SELECT Id, Subject, Status, Priority, ActivityDate, Description, WhoId, WhatId, What.Name, "
     "What.Type, OwnerId, TaskSubtype, Owner.Name, Owner.Email, CreatedBy.Name, CreatedBy.Email, "
-    "CreatedDate, LastModifiedDate, SystemModstamp FROM Task"
+    "CreatedDate, LastModifiedDate, SystemModstamp, IsClosed FROM Task"
 )
 FILE_SOQL = (
     "SELECT Id, ContentDocumentId, Title, PathOnClient, ContentSize, "

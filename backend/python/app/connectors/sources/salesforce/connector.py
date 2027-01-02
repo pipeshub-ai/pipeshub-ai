@@ -235,11 +235,13 @@ from app.models.entities import (
     FileRecord,
     Org,
     Person,
+    Priority,
     ProductRecord,
     Record,
     RecordGroup,
     RecordGroupType,
     RecordType,
+    Status,
     TicketRecord,
 )
 from app.modules.indexing.parse_now_marker import PARSE_NOW_AT, PARSE_NOW_STATUS, ParseNowStatus
@@ -262,7 +264,7 @@ from app.modules.attributes.definition import Cardinality
 from app.models.work_state import StateCategory, state_category_of
 from app.services.graph_db.common.connector_delete import KEEPS_A_PERSON, removable_person
 from app.services.graph_db.common.record_visibility import HAS_INDEXED_COPY, in_connector_trash, is_searchable_record
-from app.connectors.utils.value_mapper import map_status
+from app.connectors.utils.value_mapper import map_priority, map_status
 from app.services.notification.types import (
     NotificationOutcome,
     NotificationRecipientRole,
@@ -498,6 +500,7 @@ class SalesforceTask(_CustomFieldsRow):
     Id: Optional[str] = None
     Subject: Optional[str] = None
     Status: Optional[str] = None
+    IsClosed: bool | None = None
     Priority: Optional[str] = None
     TaskSubtype: Optional[str] = None
     WhatId: Optional[str] = None
@@ -925,6 +928,40 @@ def _ts_in_bounds(
     if before_ms is not None and ts > before_ms:
         return False
     return True
+
+
+# The standard Case and Task status and priority values (Object Reference, Case and Task) that the shared value mapper
+# does not already name. An org's own values map to nothing: their status is kept only as ``source_status``.
+_STATUSES: dict[str, Status] = {
+    "not started": Status.NEW,
+    "waiting on someone else": Status.WAITING,
+}
+
+
+def _salesforce_status(label: str | None) -> Status | None:
+    """A case's or task's status label as a normalised status; None when it names none (it stays in ``source_status``)."""
+    status = map_status(label, _STATUSES)
+    return status if isinstance(status, Status) else None
+
+
+def _salesforce_priority(label: str | None) -> Priority | None:
+    """A case's or task's priority label as a normalised priority (a task's default ``Normal`` is MEDIUM); None when it
+    names none."""
+    priority = map_priority(label)
+    return priority if isinstance(priority, Priority) else None
+
+
+def _salesforce_state_category(is_closed: bool | None, label: str | None) -> StateCategory | None:
+    """``IsClosed`` is set from the org's own status definitions, so it decides done; an open record's status names only
+    how far it got. Unknown while ``IsClosed`` was not read."""
+    if is_closed is None:
+        return None
+    if is_closed:
+        return StateCategory.DONE
+    category = state_category_of(_salesforce_status(label))
+    if category in (None, StateCategory.DONE.value, StateCategory.CANCELLED.value):
+        return StateCategory.OPEN
+    return StateCategory(category)
 
 
 @ConnectorBuilder("Salesforce")\
@@ -5456,16 +5493,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
     @staticmethod
     def _case_state_category(case_row: SalesforceCase) -> StateCategory | None:
-        """IsClosed is set by the org's own case status definitions, so it decides
-        done; an open case's status names only how far it got."""
-        if case_row.IsClosed is None:
-            return None
-        if case_row.IsClosed:
-            return StateCategory.DONE
-        category = state_category_of(map_status(case_row.Status))
-        if category in (None, StateCategory.DONE.value, StateCategory.CANCELLED.value):
-            return StateCategory.OPEN
-        return StateCategory(category)
+        return _salesforce_state_category(case_row.IsClosed, case_row.Status)
 
     def _build_case_record(self, case_row: SalesforceCase) -> TicketRecord:
         """
@@ -5507,9 +5535,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             connector_name=self.connector_name,
             connector_id=self.connector_id,
             mime_type=MimeTypes.BLOCKS.value,
-            status=case_row.Status,
+            status=_salesforce_status(case_row.Status),
+            source_status=case_row.Status,
             state_category=self._case_state_category(case_row),
-            priority=case_row.Priority,
+            priority=_salesforce_priority(case_row.Priority),
             type=case_row.Type,
             assignee=owner.get("Name"),
             assignee_email=owner.get("Email"),
@@ -5600,8 +5629,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             connector_name=self.connector_name,
             connector_id=self.connector_id,
             mime_type=MimeTypes.BLOCKS.value,
-            status=task_row.Status,
-            priority=task_row.Priority,
+            status=_salesforce_status(task_row.Status),
+            source_status=task_row.Status,
+            state_category=_salesforce_state_category(task_row.IsClosed, task_row.Status),
+            priority=_salesforce_priority(task_row.Priority),
             type=task_row.TaskSubtype,
             assignee=owner.get("Name"),
             assignee_email=owner.get("Email"),
@@ -5727,7 +5758,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     "SELECT Id, Subject, Status, Priority, ActivityDate, Description, WhoId, "
                     "WhatId, What.Name, What.Type, OwnerId, TaskSubtype, "
                     "Owner.Name, Owner.Email, CreatedBy.Name, CreatedBy.Email, "
-                    f"CreatedDate, LastModifiedDate, SystemModstamp FROM Task "
+                    f"CreatedDate, LastModifiedDate, SystemModstamp, IsClosed FROM Task "
                     f"WHERE Id = '{safe_id}' AND LastModifiedDate >= {soql_datetime}"
                 )
                 soql = await self._readable_soql(api_version, "Task", soql)

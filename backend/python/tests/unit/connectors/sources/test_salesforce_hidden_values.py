@@ -685,7 +685,7 @@ class TestStoredValues:
         rows["Product2"][PRODUCT].update(Family="Pumps")
         rows["Opportunity"][DEAL].update(Type="New Business", IsWon=True, IsClosed=True)
         rows["Case"][CASE].update(Type="Problem", IsClosed=True, Status="Handed over")
-        rows["Task"][TASK].update(Priority="High", ActivityDate="2024-06-01", TaskSubtype="Email", Status="Completed")
+        rows["Task"][TASK].update(Priority="High", ActivityDate="2024-06-01", TaskSubtype="Email", Status="Completed", IsClosed=True)
         return world
 
     def held(self, world: _Indexed, sobject: str) -> dict[str, Any]:
