@@ -415,3 +415,54 @@ async def test_a_name_that_resolves_to_nobody_readable_answers_alike_whether_or_
     ok, text = await _find(world, where=[{"any_of": [{"field": OWNERS.key, "in": [name]},
                                                      {"field": "priority", "in": ["LOW"]}]}], limit=5)
     assert ok and NOT_RESOLVED.format(name=name) in text, text
+
+
+def _possible_matches(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def recall(_graph: object, _context: object, result: Any, _task: object, **_kw: Any) -> Any:  # noqa: ANN401
+        return RecallCheck(ran=True, possible=list(result.matched_rows))
+
+    async def no_ranking(*_a: Any) -> list[Any]:  # noqa: ANN401
+        return []
+
+    monkeypatch.setattr(op, "_run_text", no_ranking)
+    monkeypatch.setattr(op, "_no_recall", lambda _q: False)
+    monkeypatch.setattr(op, "start_search", lambda *_a, **_k: None)
+    monkeypatch.setattr(op, "finish_recall", recall)
+
+
+async def test_the_judge_reads_a_possible_match_with_its_people_named(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As the answer would show it: a judge that read the person as unknown could drop a row the answer names."""
+    read: list[Any] = []
+
+    async def judge(_model: object, _conditions: object, candidates: list[Any], **_kw: Any) -> Any:  # noqa: ANN401
+        read.extend(candidates)
+        return op.JudgeOutcome(error="stand-in")
+
+    _possible_matches(monkeypatch)
+    monkeypatch.setattr(op.judge_module, "JUDGE_ENABLED", True)
+    monkeypatch.setattr(op.judge_module, "judge", judge)
+    ok, text = await _find(world, where=[{"field": OWNERS.key, "in": ["alice"]}], text={"about": "launch"}, limit=5)
+    assert ok, text
+    assert read and "Alice Able" in json.dumps([c.known for c in read]), [c.known for c in read]
+    assert attr.UNNAMED_PERSON not in json.dumps([c.known for c in read])
+
+
+async def test_a_possible_match_that_cannot_be_named_leaves_the_exact_answer(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recall check is advisory: naming its rows failing says it did not run, and keeps the total and the page."""
+    calls: list[int] = []
+
+    async def fails(_graph: object, _context: object, _binding: object, views: list[Any]) -> list[Any]:
+        calls.append(len(views))
+        raise op.EntityAccessError("Record query failed")
+
+    _possible_matches(monkeypatch)
+    monkeypatch.setattr(op.judge_module, "JUDGE_ENABLED", False)
+    monkeypatch.setattr(attribute_refs, "name_views", fails)
+    ok, text = await _find(world, where=[{"field": OWNERS.key, "in": ["alice"]}], text={"about": "launch"}, limit=5)
+    assert ok and calls, text
+    assert "Total: 1 matching records you can open" in text and "Alice Able" in text, text
+    assert op.RECALL_DID_NOT_RUN in text and "Possible matches" not in text, text
