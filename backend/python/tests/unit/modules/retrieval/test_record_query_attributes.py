@@ -883,3 +883,27 @@ def test_a_negated_all_of_stays_unknown_for_an_undecided_key_a_false_sibling_hid
                   [{"not": {"field": _OTHER_KEY, "in": ["x"]}}]):
         found = tally(q(where=where), [ticket])
         assert ([r["_key"] for r in found.matched], dict(found.unknown)) == ([], {_OTHER_KEY: 1}), where
+
+
+_FIVE = [f"{JIRA}/customfield_1007{i}" for i in range(5)]
+
+
+@pytest.mark.parametrize("named", [4, 5])
+@pytest.mark.parametrize(("joined", "sibling", "matched"), [
+    ("any_of", {"field": "priority", "in": ["HIGH"]}, ["r001"]),  # a true sibling: a match under every reading
+    ("all_of", {"field": "priority", "in": ["LOW"]}, []),  # a false sibling: a miss under every reading
+])
+def test_a_sibling_that_decides_every_reading_decides_past_the_readings_cap(
+        named: int, joined: str, sibling: dict[str, Any], matched: list[str]) -> None:
+    """A HIGH ticket holding no value of keys whose issue-type contexts it cannot judge: a sibling that decides the
+    any_of or the all_of whatever those keys read decides it with five keys as with four, and nothing is unknown."""
+    bug_only = (ApplicabilityContext(connector=JIRA, record_type="10004"),)
+    keys = _FIVE[:named]
+    binding = attr.AttributeBinding(
+        {k: _definition(k, f"Field {i}", AttributeType.KEYWORD, applicability=bug_only) for i, k in enumerate(keys)},
+        frozenset(keys))
+    ticket = attr.resolve_row(_row(1, {POINTS: 3}, claims_mode=True), binding)
+    assert attr.undecided(ticket) == tuple(keys)
+    where = [{joined: [*({"field": k, "in": ["x"]} for k in keys), sibling]}]
+    found = tally(q(where=where), [ticket])
+    assert ([r["_key"] for r in found.matched], dict(found.unknown)) == (matched, {})
