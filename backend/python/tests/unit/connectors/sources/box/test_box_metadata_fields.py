@@ -182,8 +182,8 @@ def test_an_item_without_an_instance_holds_no_template_value() -> None:
 
 def test_an_instance_that_is_not_an_object_is_unreadable() -> None:
     values = _values({"tags": [], "metadata": {SCOPE: {"contract": "oops"}}}, CONTRACT)
-    assert set(values.values()) == {unreadable(Unreadable.READ_FAILED)}
     assert len(values) == len(CONTRACT["fields"])
+    assert all(v == unreadable(Unreadable.READ_FAILED) for v in values.values())
 
 
 def test_a_boolean_is_no_template_value() -> None:
@@ -310,7 +310,10 @@ def box_connector() -> BoxConnector:
     connector.sync_filters = FilterCollection()
     connector._cached_date_filters = (None, None, None, None)
     connector._get_permissions = AsyncMock(return_value=[])
-    connector.data_source = _Templates([[CONTRACT]])
+    # The rest of the data source is the connector's own business here; only the template list is read.
+    connector.data_source = MagicMock()
+    connector.data_source.metadata_templates_get_enterprise_templates = (
+        _Templates([[CONTRACT]]).metadata_templates_get_enterprise_templates)
     return connector
 
 
