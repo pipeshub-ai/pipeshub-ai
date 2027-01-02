@@ -1,6 +1,6 @@
 {
   "name": "pipeshub-sessions",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Search your past Claude Code sessions in PipesHub",
   "homepage": "https://github.com/pipeshub-ai/pipeshub-ai/tree/main/integrations/claude-code",
   "userConfig": {
