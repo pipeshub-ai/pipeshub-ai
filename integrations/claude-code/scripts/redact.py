@@ -49,13 +49,22 @@ _HOLDS_SECRET = re.compile(r"(?i)(?:password|passwd|secret|token|api[_\-]?key|ac
 
 # The user of a curl command. A plain `user:password` loses its password. Anything else with a colon behind it (quotes that
 # join, escapes, a command in the value, a string in a string) is not read at all: the rest of the command goes.
+_J = r"""(?:\\*["']|\\+|\$(?=["'])){0,9}"""  # what the shell drops inside a word: `-'u'`, `--us""er`, `-\u`
+
+
+def _option(names: str, letters: str) -> str:
+    long = "|".join(_J.join(name) for name in names.split())
+    return rf"""(?<![^\s"'`,;|&=(\[{{\\])(?:-{_J}-{_J}(?:{long})(?![\w\-])|-{_J}(?:[#0-46afgijklnpqsvBGIJLNORSZ]{_J}){{0,12}}{letters})"""
+
+
 _CURL_USER = re.compile(
-    r"""(?<![^\s"'`,;|&=(\[{\\])(?:--(?:proxy-)?user(?![\w\-])|-[#0-46afgijklnpqsvBGIJLNORSZ]{0,12}[uU])"""
+    _option("user proxy-user", "[uU]") +
     r"""(?=[ \t="'$\\]|`\w|(?:\\\s|\S){1,200}:)"""  # `-uuser:password`, and not `-unset` or the end of a quoted `-u`
     r"""(?:(\\*["'])\s*,\s*|\\*["'](?=\s))?(?:[ \t=]|\\+\r?\n)*(?![\s,;|&)\]}]|\+%|$)"""
 )
 _CURL_HEADER = re.compile(
-    rf"""(?<![\w\-])(?:--(?:proxy-)?header(?![\w\-])|-[#0-46afgijklnpqsvBGIJLNORSZ]{{0,12}}H)(?:(\\*["'])\s*,\s*|\\*["'](?=\s))?[ \t=]*(?=[^\w\s]{{0,9}}(?i:{_NAME}|cookie|x-auth|(?:proxy-)?authorization)[^\w\s:]{{0,9}}[ \t]*:)"""
+    _option("header proxy-header", "H") +
+    rf"""(?:(\\*["'])\s*,\s*|\\*["'](?=\s))?[ \t=]*(?=[^\w\s]{{0,9}}(?i:{_NAME}|cookie|x-auth|(?:proxy-)?authorization)[^\w\s:]{{0,9}}[ \t]*:)"""
 )
 _REFERENCE = r"(?:\$\w+|\$\{\w+\}|<[\w .\-]{1,60}>|«[^»\n]{0,40}»)"
 _END = r"(?=[\s;|&)]|$)"  # of a word
@@ -66,16 +75,25 @@ _HEADER = rf"""((\\*["'])?[\w\-]+:[ \t]*)(?:((?:\w+ )?{_REFERENCE})|(?(2)[^"'\\$
 _PLAIN = {(what, item): re.compile(value + end) for what, value in (("user", _USER), ("header", _HEADER)) for item, end in ((False, _END), (True, _ITEM_END))}
 _NO_SECRET = re.compile(rf"""(?:(\\*["'])?(?:[\w.@%+\-/~]+|{_REFERENCE})(?(1)\1)|(?:\\*"|)(?:[\w.@\-]+|{_REFERENCE})(?:\\*"|):(?:\\*"|){_REFERENCE}(?:\\*"|))(?:{_END}|{_ITEM_END})""")
 _COLON_SIGN = re.compile(r":|\\+(?:x3a|u003a|0?72)", re.IGNORECASE)
-_LINE = re.compile(r"(?:[^\\\n]+|\\(?:\r\n|[\s\S]?))*")  # lines continued with a backslash are one
+_LINE = re.compile(r"(?:[^\\\n]+|\\+(?:\r?\n|[^\n]?))*")  # lines continued with a backslash are one, in a string with more
 
-_QUOTED_LINE = re.compile(r"""(?:[^\\'"$\n]+|\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*'|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\$)*""")
-_MAX_MORE = 2000  # how far quotes are followed past the line
+# Up to a line break that is in no quotes. A quote that is never closed goes to the end of the text.
+_QUOTED_LINE = re.compile(r"""(?:[^\\'"$\n]+|(?:\\\\)+(?:\\?\r?\n)?|\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*(?:'|\Z)|'[^']*(?:'|\Z)|"(?:[^"\\]|\\[\s\S])*(?:"|\Z)|\$|\\\Z)*""")
+_QUOTE = re.compile(r'(?<!\\)"')
 
 
-def _rest_of_command(text: str, at: int, line: int) -> int:
+def _rest_of_command(text: str, at: int) -> int:
     """The end of the command: of its line, or of a later line when quotes hold the line breaks between."""
-    end = _QUOTED_LINE.match(text, at, min(len(text), line + _MAX_MORE)).end()
-    return max(line, _LINE.match(text, end).end()) if end > line else line
+    start = text.rfind("\n", 0, at) + 1
+    # In a string, as in `run("curl …")`, the next quote may close that, so the line is read from its start. Not behind a
+    # `$(` or a backtick, where quotes start anew.
+    in_string = len(_QUOTE.findall(text, start, at)) % 2 and text.find("$(", start, at) < 0 and text.find("`", start, at) < 0
+    end = max(_QUOTED_LINE.match(text, start if in_string else at).end(), _LINE.match(text, at).end())
+    inner = text.count('\\"', at, end)  # the quotes of a command in a string, as far as they can be told
+    while inner % 2 and (closing := text.find('\\"', end)) >= 0:
+        after = _LINE.match(text, closing).end()
+        inner, end = inner + text.count('\\"', closing, after), after
+    return end
 
 
 def _curl_secrets(text: str) -> str:
@@ -99,7 +117,7 @@ def _curl_secrets(text: str) -> str:
         if text[option.start() - 1:option.start()] in ("'", '"') and text[option.start():at].rstrip()[-1:] not in "\"',":
             plain = None
         out += text[done:at], plain.group(1) if plain else "", _MARK.format(f"curl-{'password' if what == 'user' else what}"), (plain and plain.group(2)) or ""
-        done = plain.end() if plain else _rest_of_command(text, at, line)
+        done = plain.end() if plain else _rest_of_command(text, at)
     return "".join([*out, text[done:]])
 
 

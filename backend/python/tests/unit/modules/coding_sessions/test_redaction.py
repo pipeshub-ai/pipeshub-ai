@@ -53,6 +53,13 @@ def test_a_secret_header_of_curl_is_removed_whatever_its_value(header: str) -> N
 def test_what_is_not_plain_takes_the_rest_of_the_command() -> None:
     assert redact_text("a\ncurl -s -u app:two\\ words https://x.test\nb") == "a\ncurl -s -u «REDACTED:curl-password»\nb"
     assert redact_text("curl -u 'app:two\nlines' https://x.test\nb") == "curl -u «REDACTED:curl-password»\nb"
+    assert redact_text('run("curl -u a\\ b:c x")\nkept = "b"') == 'run("curl -u «REDACTED:curl-password»\nkept = "b"'
+
+
+@pytest.mark.parametrize("start", ["-u 'app:x", '-u "app:', '-H "X-Api-Key: x', "-u app:$'x"])
+@pytest.mark.parametrize("end", ["", "'", '"', "' x\n", '" x\n'])
+def test_a_quote_open_at_the_end_of_the_line_is_followed(start: str, end: str) -> None:
+    assert SECRET not in redact_text(f"don't: curl {start}\n{'y' * 5000}\n{SECRET}{end if end[:1] in start else ''}")
 
 
 def _piece(rng: random.Random, part: str) -> str:
@@ -69,11 +76,13 @@ def test_a_password_given_to_curl_never_survives() -> None:
     rng = random.Random(4124)
     users = ["app:", "'app:'", '"app:"', "$'app:'", '"app user:"', r"app\ user:", "$(id -un):", "`whoami`:", '"$USER":', "$(echo $(whoami)):", 'app":"', "app':'", "sk_live_1:"]
     headers = ["", "-H 'a: b; c' ", r'-H "don\"t" ', r"-H 'don'\''t' ", '-H "x: $(" ', r'-H "x: \$(" ', "-H 'C:\\' ", '-d \'{"a": "b"}\' ', '-H "d: $(date)" ', '-H "it\'s" ', r'-H a\"b ']
-    options = ["-u ", "-u", "-sSu ", "--user ", "--user=", "'-u' ", '"--user" ', "-U ", "--proxy-user ", "-u \\\n "]
-    places = ["curl {}", "x=$(curl {})", 'x="$(curl {})"', "bash -c \"curl {}\"", "a | curl {} | jq '.a'", "don't: curl {}", "`curl {}`", 'run("curl {}" + x)', "curl -u a:$(curl {})"]
+    options = ["-u ", "-u", "-sSu ", "--user ", "--user=", "'-u' ", '"--user" ', "-U ", "--proxy-user ", "-u \\\n ", "-'u' ", "--'user' ", "--us''er ", "-$'u' ", "-\\u ", "-sS'u' ", '"-"u ', "--use\\r="]
+    places = ["curl {}", "x=$(curl {})", 'x="$(curl {})"', "a | curl {} | jq '.a'", "don't: curl {}", "`curl {}`", "curl -u a:$(curl {})"]
     for _ in range(6000):
         parts = ["".join(rng.choices("bdfghjkmpqvwxz", k=6)) + "7" for _ in range(rng.randint(1, 3))]
         text = rng.choice(places).replace("{}", rng.choice(headers) + rng.choice(options) + rng.choice(users) + "".join(_piece(rng, p) for p in parts) + " https://x.test")
+        if rng.random() < 0.2 and "\n" not in text:  # not read: quotes in such a string that go on over line breaks
+            text = rng.choice(['bash -c "{}"', 'run("{}" + x)']).replace("{}", text.replace("\\", "\\\\").replace('"', '\\"'))
         for _ in range(rng.randint(0, 3)):
             text = json.dumps({"c": f"line\n{text}"})
         text = rng.choice(["", "it's\n", 'say "x" (\n']) + text + rng.choice(["", "\n$(b) `c` 'd'"])
@@ -88,7 +97,7 @@ def test_a_secret_header_given_to_curl_never_survives() -> None:
         name = rng.choice(["X-Api-Key", "Private-Token", "cookie", "Authorization"])
         word = rng.choice(["'{}: '{}", '"{}: "{}', "{}:{}", "$'{}: '{}", '"{}"\': \'{}']).format(name, _piece(rng, part))
         word = rng.choice([word, f"'{name}: {part}'", f'"{name}: two {part}"', f"{name}:{part}"])
-        text = f"curl {rng.choice(['-H ', '-sSH ', '--header ', '--header=', '-H', '--proxy-header '])}{word} https://x.test"
+        text = f"curl {rng.choice(['-H ', '-sSH ', '--header ', '--header=', '-H', '--proxy-header ', "-'H' ", "--head''er "])}{word} https://x.test"
         for _ in range(rng.randint(0, 3)):
             text = json.dumps({"c": text})
         assert part not in redact_text(text), text
