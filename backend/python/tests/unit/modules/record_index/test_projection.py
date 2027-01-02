@@ -283,6 +283,7 @@ def test_a_mail_subject_is_projected_and_a_placeholder_for_none_is_not() -> None
         assert _subject_terms(placeholder) == [], placeholder
 
 
-def test_a_gmail_mail_projects_no_subject() -> None:
+def test_a_gmail_mail_projects_its_subject_and_no_placeholder() -> None:
     for connector in (Connectors.GOOGLE_MAIL.value, Connectors.GOOGLE_MAIL_WORKSPACE.value):
-        assert _subject_terms("Quarterly Budget Review", connector) == [], connector
+        assert _subject_terms("Quarterly Budget Review", connector) == [kw_term("subject", "quarterly budget review")]
+        assert _subject_terms("(No Subject)", connector) == [], connector

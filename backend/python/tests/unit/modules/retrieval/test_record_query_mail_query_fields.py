@@ -2,7 +2,7 @@
 ``thread``, a mail draft as ``content_state``, and the ``mail`` pushdown key.
 
 Every field reads a property of the Mail node a store returns in the row's ``mail`` part. Absent is unknown, never
-"none"; a Gmail record answers none of them; a recipient list at the writers' cut is unknown for an address it lacks.
+"none", also on a mail its connector stored before it wrote them; a recipient list at the writers' cut is unknown for an address it lacks.
 Pushdown prunes known misses only, so a pushed answer equals the evaluator's.
 """
 
@@ -162,11 +162,26 @@ def test_a_mail_whose_row_has_no_mail_part_is_unknown(name: str) -> None:
     assert verdict.value is None and verdict.unknown_fields == frozenset({name})
 
 
-@pytest.mark.parametrize("connector", sorted(MAIL_FIELDS_NOT_ANSWERED))
+GMAIL_CONNECTORS = (Connectors.GOOGLE_MAIL.value, Connectors.GOOGLE_MAIL_WORKSPACE.value)
+# What a Gmail mail stored before Gmail wrote the shared fields holds on its Mail node.
+OLDER_GMAIL_MAIL: dict[str, Any] = {"subject": "Plan", "threadId": "18c2f0a1b2", "from": "Ann <ann@acme.com>",
+                                    "to": ["bob@partner.example"]}
+
+
+@pytest.mark.parametrize("connector", GMAIL_CONNECTORS)
 @pytest.mark.parametrize("name", NEW_FIELDS)
-def test_a_gmail_record_answers_no_mail_field_whatever_it_stores(name: str, connector: str) -> None:
-    # The Gmail gate: until it is lifted in its own reviewed change, never a match, a miss, a zero or "none".
+def test_a_gmail_mail_answers_each_field_from_what_it_stores(name: str, connector: str) -> None:
     row = _row("g1", dict(FULL_MAIL), connector=connector)
+    assert _verdict({"field": name, "in": [ASKED[name]]}, row) is True
+    assert _verdict({"not": {"field": name, "in": [ASKED[name]]}}, row) is False
+    assert _verdict({"field": name, "missing": True}, row) is None
+
+
+@pytest.mark.parametrize("connector", GMAIL_CONNECTORS)
+@pytest.mark.parametrize("name", NEW_FIELDS)
+def test_a_gmail_mail_stored_before_gmail_wrote_the_fields_is_unknown_for_each(name: str, connector: str) -> None:
+    # Never a match, a miss, a zero or "none" until a sync writes the mail again.
+    row = _row("g0", dict(OLDER_GMAIL_MAIL), connector=connector)
     assert field_value(row, name) is None
     for cond in ({"field": name, "in": [ASKED[name]]}, {"not": {"field": name, "in": [ASKED[name]]}},
                  {"field": name, "missing": True}, {"field": name, "missing": False}):
@@ -174,8 +189,21 @@ def test_a_gmail_record_answers_no_mail_field_whatever_it_stores(name: str, conn
         assert verdict.value is None and verdict.unknown_fields == frozenset({name}), cond
 
 
-def test_the_gmail_gate_still_names_both_gmail_connectors() -> None:
-    assert {Connectors.GOOGLE_MAIL.value, Connectors.GOOGLE_MAIL_WORKSPACE.value} <= MAIL_FIELDS_NOT_ANSWERED
+def test_every_mail_connector_has_left_the_gate() -> None:
+    assert frozenset() == MAIL_FIELDS_NOT_ANSWERED
+
+
+@pytest.mark.parametrize("name", NEW_FIELDS)
+def test_a_record_of_a_connector_in_the_gate_answers_no_mail_field_whatever_it_stores(
+    name: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(record_fields, "MAIL_FIELDS_NOT_ANSWERED", frozenset({Connectors.GOOGLE_MAIL.value}))
+    row = _row("g1", dict(FULL_MAIL), connector=Connectors.GOOGLE_MAIL.value)
+    assert field_value(row, name) is None
+    for cond in ({"field": name, "in": [ASKED[name]]}, {"not": {"field": name, "in": [ASKED[name]]}},
+                 {"field": name, "missing": True}, {"field": name, "missing": False}):
+        verdict = evaluate_all(q(where=[cond]).where, row)
+        assert verdict.value is None and verdict.unknown_fields == frozenset({name}), cond
 
 
 def test_a_record_that_is_no_mail_never_matches_and_neither_lacks_nor_carries_a_mail_field() -> None:
@@ -414,18 +442,24 @@ def test_a_mail_draft_is_content_state_draft_and_a_sent_mail_is_current() -> Non
     assert _verdict({"field": "content_state", "in": ["draft"]}, _mail("s")) is False
 
 
-def test_a_mail_whose_draft_flag_is_not_stored_or_that_is_gmails_has_no_content_state_from_it() -> None:
+def test_a_mail_whose_draft_flag_is_not_stored_has_no_content_state_from_it() -> None:
     assert _verdict({"field": "content_state", "in": ["draft"]}, _without("u", "isDraft")) is None
+    older = _row("g", dict(OLDER_GMAIL_MAIL), connector=Connectors.GOOGLE_MAIL.value)
+    assert field_value(older, "content_state") is None
+    assert _verdict({"field": "content_state", "in": ["draft"]}, older) is None
+
+
+def test_a_gmail_draft_is_content_state_draft() -> None:
     gmail = _row("g", {**FULL_MAIL, "isDraft": True}, connector=Connectors.GOOGLE_MAIL.value)
-    assert field_value(gmail, "content_state") is None
-    assert _verdict({"field": "content_state", "in": ["draft"]}, gmail) is None
+    assert field_value(gmail, "content_state") == "draft"
+    assert _verdict({"field": "content_state", "in": ["draft"]}, gmail) is True
 
 
 @pytest.mark.parametrize("row", [
     _without("u", "isDraft"),
-    _row("g", {**FULL_MAIL, "isDraft": True}, connector=Connectors.GOOGLE_MAIL.value),
+    _row("g", dict(OLDER_GMAIL_MAIL), connector=Connectors.GOOGLE_MAIL.value),
     _row("n", None),
-], ids=["no-draft-flag", "gmail", "no-mail-part"])
+], ids=["no-draft-flag", "older-gmail", "no-mail-part"])
 def test_a_mail_whose_state_is_not_known_is_unknown_for_missing_either_way(row: dict[str, Any]) -> None:
     # Every mail is a draft or not at its source: no flag read is not "no state".
     assert _verdict({"field": "content_state", "missing": True}, row) is None
@@ -531,6 +565,7 @@ _ROWS = [
     _without("bare", *PUSHED_MAIL_PROPERTIES),
     _mail("cut", toAddresses=[f"p{i}@x.example" for i in range(MAIL_LIST_CUT_AT)]),
     _row("gmail", {**FULL_MAIL, "fromDomain": "else.example"}, connector=Connectors.GOOGLE_MAIL.value),
+    _row("older-gmail", dict(OLDER_GMAIL_MAIL), connector=Connectors.GOOGLE_MAIL_WORKSPACE.value),
     _row("no-part", None),
 ]
 
@@ -667,7 +702,8 @@ def test_describe_mail_lists_the_mail_fields_and_the_recipes_from_the_registry()
         assert f"- {name}:" in text
     assert "has_attachment: value (TRUE, FALSE)" in text
     assert "any_of of sender_address and recipient_address (Bcc is never matched)" in text
-    assert "company name is not a domain" in text and "Gmail" in text
+    assert "company name is not a domain" in text
+    assert "stored before its connector wrote these fields is unknown" in text and "Gmail" not in text
 
 
 def test_a_name_that_is_no_field_points_to_describe_mail() -> None:

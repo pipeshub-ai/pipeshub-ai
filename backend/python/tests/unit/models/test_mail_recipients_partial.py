@@ -13,6 +13,7 @@ import pytest
 
 from app.config.constants.arangodb import Connectors, OriginTypes
 from app.connectors.sources.microsoft.common.outlook_folders import mail_core_fields
+from app.models import mail_fields
 from app.models.entities import MailRecord, RecordType
 from app.models.mail_fields import (
     MAIL_FIELD_PROPERTIES,
@@ -82,7 +83,8 @@ class TestTheStore:
             origin=OriginTypes.CONNECTOR, connector_name=connector, connector_id="c1", **fields,
         )
 
-    def test_the_mark_is_a_shared_mail_field_written_only_by_a_listed_writer(self) -> None:
+    def test_the_mark_is_a_shared_mail_field_written_only_by_a_listed_writer(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(mail_fields, "MAIL_FIELD_WRITERS", frozenset({Connectors.OUTLOOK}))
         assert MAIL_FIELD_PROPERTIES["recipients_partial"] == "recipientsPartial"
         fields = address_fields("a@x.com", [LEGACY_DN, "good@x.com"], [])
         assert "recipientsPartial" not in self._record(Connectors.GOOGLE_MAIL, **fields).to_arango_record()
