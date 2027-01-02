@@ -8,18 +8,27 @@ one), so a key is ``<connector id>/<data source id>:<property id>``. A property 
 Which types are attributes (https://developers.notion.com/reference/page-property-values):
 
 - select, status, multi_select: enums; the option id is stored, since it too survives a rename;
-- number, checkbox, date (its start), url, email, phone_number, unique_id: one value each.
+- number, checkbox, date (its start), url, email, phone_number, unique_id: one value each;
+- verification: an enum of its three documented states (``verified``, ``unverified``, ``expired``); its schema lists no
+  options (https://developers.notion.com/reference/property-object);
+- people: the accounts it names, as PERSON values (``u:<Notion user id>``, the id the user sync and the record's
+  creator and editor carry). A page response's limit reads "More than 25 people may be omitted." and the response
+  says nothing when it did, so a list of 25 or more reads as cut; a group in the list reads as a group, since no
+  stored form holds one;
+- relation: the pages it names, as REFERENCE values (``x:<page id>``, the related row's own external id). A page
+  response holds at most 25 and says ``has_more`` when there are more: such a value reads as cut. A relation whose
+  related data source the walk did not list is left out: "Missing access can leave relation values empty or make
+  formula and rollup results incomplete.", so an empty list from it proves nothing.
 
 Left out:
 
 - title and rich_text: text, searched, never a filter; the title is already the record's name;
-- people, created_by, last_edited_by: no person role fits a property the database owner names, and a page response
-  can omit people past 25, so a value read from it may be cut;
-- relation: a page response holds at most 25 related pages; the rest cost a request per page;
-- formula, rollup: their result type is not in the schema, and Notion computes them from references a page response
-  may not hold in full;
+- created_by, last_edited_by: the record's own creator and editor, already stored as its people;
+- formula, rollup: their result type is not in the schema (a formula's schema "contains an ``expression`` string"
+  and nothing more; https://developers.notion.com/reference/property-object), so no key can be typed before the rows
+  are read, and Notion computes them from references a page response may not hold in full;
 - created_time, last_edited_time: already the record's own times;
-- files, button, verification, place: not values to filter on.
+- files, button, place: not values to filter on.
 
 Who sees a value: Notion lets a database's owner hide a property, or its values, from chosen people
 (https://www.notion.com/help/database-property-access), and the API does not say which rules a database has. People
@@ -49,6 +58,7 @@ from app.connectors.core.attributes.source import (
     Unreadable,
 )
 from app.connectors.sources.notion.declaration import NOTION_DECLARATION
+from app.modules.attributes import source_refs
 from app.modules.attributes.definition import AttributeType, Cardinality
 from app.modules.attributes.keys import PART_SEPARATOR, InvalidKey, encode_part
 
@@ -75,7 +85,17 @@ _TYPES: dict[str, tuple[AttributeType, Cardinality]] = {
     "email": (AttributeType.KEYWORD, Cardinality.ONE),
     "phone_number": (AttributeType.KEYWORD, Cardinality.ONE),
     "unique_id": (AttributeType.KEYWORD, Cardinality.ONE),
+    "verification": (AttributeType.ENUM, Cardinality.ONE),
+    "people": (AttributeType.PERSON, Cardinality.MANY),
+    "relation": (AttributeType.REFERENCE, Cardinality.MANY),
 }
+#: The states a verification value holds; Notion documents no others and the schema lists none.
+VERIFICATION_STATES: tuple[tuple[str, str], ...] = (
+    ("verified", "Verified"), ("unverified", "Unverified"), ("expired", "Expired"))
+#: The most people or related pages a page response lists for one property; past it the rest are not in the response.
+PAGE_REFERENCE_CAP = 25
+#: Set by ``property_definitions`` on a relation whose related data source the walk listed.
+RELATION_TARGET_LISTED = "relation_target_listed"
 
 
 def property_id(raw: object) -> str:
@@ -105,7 +125,7 @@ class MalformedSchema(DefinitionsUnreadable):
 def property_definitions(data_sources: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """One definitions item per property of each live data source, carrying the data source's id. A trashed data source
     adds none; one whose id or schema is unreadable refuses the whole pass (``MalformedSchema``)."""
-    out: list[dict[str, Any]] = []
+    live: list[tuple[str, dict[str, Any]]] = []
     malformed = 0
     for ds in data_sources:
         if ds.get("in_trash") or ds.get("archived"):
@@ -115,10 +135,72 @@ def property_definitions(data_sources: Iterable[Mapping[str, Any]]) -> list[dict
         if not ds_id or not isinstance(properties, dict) or not all(isinstance(p, dict) for p in properties.values()):
             malformed += 1
             continue
-        out.extend({**prop, "data_source_id": ds_id} for prop in properties.values())
+        live.append((str(ds_id), properties))
     if malformed:
         raise MalformedSchema(malformed)
+    listed = {ds_id for ds_id, _ in live}
+    out: list[dict[str, Any]] = []
+    for ds_id, properties in live:
+        for prop in properties.values():
+            item = {**prop, "data_source_id": ds_id}
+            if prop.get("type") == "relation":
+                config = prop.get("relation") if isinstance(prop.get("relation"), dict) else {}
+                item[RELATION_TARGET_LISTED] = str(config.get("data_source_id") or "") in listed
+            out.append(item)
     return out
+
+
+def _people(value: object) -> Any:  # noqa: ANN401
+    if not isinstance(value, list):
+        return Unreadable.READ_FAILED
+    if len(value) >= PAGE_REFERENCE_CAP:
+        return Unreadable.CUT
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, dict) and item.get("object") == "group":
+            return Unreadable.GROUP
+        if not isinstance(item, dict) or item.get("object") != "user" or not isinstance(item.get("id"), str):
+            return Unreadable.READ_FAILED
+        try:
+            out.append(source_refs.account(item.get("id")))
+        except source_refs.InvalidRef:
+            return Unreadable.READ_FAILED
+    return out
+
+
+def _relation(prop: Mapping[str, Any]) -> Any:  # noqa: ANN401
+    value = prop.get("relation")
+    if not isinstance(value, list):
+        return Unreadable.READ_FAILED
+    # ``has_more`` is documented on a relation value; without it a full list may still be cut.
+    if prop.get("has_more") or ("has_more" not in prop and len(value) >= PAGE_REFERENCE_CAP):
+        return Unreadable.CUT
+    out: list[str] = []
+    for item in value:
+        page_id = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(page_id, str):
+            # ``record`` stringifies what it is given: a list id would be stored as a page id no row has.
+            return Unreadable.READ_FAILED
+        try:
+            out.append(source_refs.record(page_id))
+        except source_refs.InvalidRef:
+            return Unreadable.READ_FAILED
+    return out
+
+
+def _verification(value: object) -> Any:  # noqa: ANN401
+    if value is None:
+        return None
+    state = value.get("state") if isinstance(value, dict) else None
+    # Checked as a string first: an unhashable state (a list, an object) would raise in the lookup and fail the walk.
+    return state if isinstance(state, str) and state in dict(VERIFICATION_STATES) else Unreadable.READ_FAILED
+
+
+_FROM_PROPERTY = {
+    "people": lambda prop: _people(prop.get("people")),
+    "relation": _relation,
+    "verification": lambda prop: _verification(prop.get("verification")),
+}
 
 
 class NotionAttributeSource(AttributeSource):
@@ -133,14 +215,15 @@ class NotionAttributeSource(AttributeSource):
         ds_id, prop_id = str(raw.get("data_source_id") or ""), property_id(raw.get("id"))
         if mapped is None or not ds_id or not prop_id:
             return None
+        if kind == "relation" and raw.get(RELATION_TARGET_LISTED) is not True:
+            return None
         config = raw.get(kind) if isinstance(raw.get(kind), dict) else {}
         options = config.get("options") if mapped[0] is AttributeType.ENUM else None
+        enum_values = VERIFICATION_STATES if kind == "verification" else tuple(
+            (str(o["id"]), str(o.get("name") or o["id"])) for o in options or () if isinstance(o, dict) and o.get("id"))
         return FieldSpec(
             field_id=prop_id, label=str(raw.get("name") or "").strip(), type=mapped[0], cardinality=mapped[1],
-            audiences=frozenset({FULL_ACCESS}),
-            enum_values=tuple((str(o["id"]), str(o.get("name") or o["id"]))
-                              for o in options or () if isinstance(o, dict) and o.get("id")),
-            kind=ds_id,
+            audiences=frozenset({FULL_ACCESS}), enum_values=enum_values, kind=ds_id,
         )
 
     def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
@@ -177,7 +260,10 @@ class NotionAttributeSource(AttributeSource):
                 ref = field_ref(ds_id, pid)
             except InvalidKey:
                 continue
-            out[ref] = prop[kind] if kind in _TYPES and kind in prop else Unreadable.READ_FAILED
+            if kind not in _TYPES or kind not in prop:
+                out[ref] = Unreadable.READ_FAILED
+            else:
+                out[ref] = _FROM_PROPERTY[kind](prop) if kind in _FROM_PROPERTY else prop[kind]
         return out
 
     def unlisted_field(self, record: Mapping[str, Any], field_ref: str) -> Unreadable | None:

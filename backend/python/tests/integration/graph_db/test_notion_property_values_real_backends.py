@@ -3,7 +3,8 @@ record query on Neo4j 5.26, PostgreSQL 18 and ArangoDB 3.12 (``docs/record-query
 
 The rows are page objects in the shapes of https://developers.notion.com/reference/page-property-values (read
 2027-01-01): the adapter reads them, the claim writer stores chunk 1 after each row's upsert, and the query reads the
-store. Checked here: select, status, multi_select, number, date and checkbox values; a value the page did not list
+store. Checked here: select, status, multi_select, number, date, checkbox, verification, people (the asker's own
+account, linked by the user sync's ``sourceUserId``) and relation (a related row the asker can read) values; a value the page did not list
 reads as unknown, never as empty; a key still ``building`` (every key, until a pass reads each data source through
 Query a data source) leaves every row unknown and counts no miss; a row the asker cannot read counts nowhere; and a
 property that shares its name with another data source's is another key. Every Notion key is restricted, so no asker
@@ -69,6 +70,9 @@ C = CollectionNames
 NOW = int(dt.datetime(2026, 12, 20, 10, tzinfo=dt.UTC).timestamp() * 1000)
 READ_AT = NOW - 60_000
 STAGE, STATUS, TAGS, ESTIMATE, DONE, DUE = "St%3Ag", "s%5Ct", "tg", "es", "dn", "du"
+OWNER, DEAL, VERIFIED = "ow", "rl", "vf"
+#: The Notion user id the fixture rows name as their owner, and the account the asker's user sync link carries.
+ANN_NOTION_ID = "u-1"
 
 
 def _rows() -> dict[str, tuple[dict[str, Any], bool]]:
@@ -132,13 +136,19 @@ async def _seed(n: Notion) -> None:
     n.found = n.kit.definitions(world.DEFINITIONS)
     rows = _rows()
     n.ids = {name: f"{n.org}-{name}" for name in rows}
+    # The relation names the deal row by the external id its record is stored under, as Notion names the related page.
+    deal_external = f"{n.org}-{rows['deal'][0]['id']}-deal"
+    for page, _ in rows.values():
+        for prop in page["properties"].values():
+            if prop["type"] == "relation":
+                prop["relation"] = [{"id": deal_external} if r["id"] == "row-deal" else r for r in prop["relation"]]
     await graph.batch_upsert_nodes([{"id": n.app, "orgId": n.org, "name": "Notion", "type": "NOTION",
                                      "appGroup": "Notion", "scope": "team", "isActive": True,
                                      "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], C.APPS.value)
     await graph.batch_upsert_nodes([{"id": n.ann, "userId": n.ann, "orgId": n.org, "email": f"ann@{n.org}.test",
                                      "fullName": "Ann", "isActive": True}], C.USERS.value)
     await graph.batch_create_edges([_edge(n.ann, C.USERS.value, n.app, C.APPS.value, syncState="COMPLETED",
-                                          lastSyncUpdate=1)], C.USER_APP_RELATION.value)
+                                          lastSyncUpdate=1, sourceUserId=ANN_NOTION_ID)], C.USER_APP_RELATION.value)
     await graph.batch_upsert_records([_record(n, name, page, i) for i, (name, (page, _)) in enumerate(rows.items())])
     reads = [ChunkRead(n.ids[name], n.kit.values(page, n.found.fetched), READ_AT, n.found.read_gen)
              for name, (page, _) in rows.items()]
@@ -261,6 +271,30 @@ async def test_a_checkbox_is_true_or_false_and_never_empty(notion: Notion) -> No
     assert n.names(unchecked.rows) == {"retired", "empty"}
     # An unchecked box is false, never empty; the row of the other data source is outside the key, so none is missing.
     assert n.names((await _ask(n, [{"field": done, "missing": True}])).rows) == set()
+
+
+async def test_a_people_property_matches_the_askers_own_notion_account(notion: Notion) -> None:
+    n = notion
+    owner = n.key(world.DS_TASKS, OWNER)
+    result = await _ask(n, [{"field": owner, "in": ["me"]}])
+    # "hidden" names the same account and is not the asker's; "retired" and "empty" name nobody.
+    assert n.names(result.rows) == {"shipped", "unlisted"}
+    assert result.unknown == {}
+
+
+async def test_a_relation_matches_the_related_row_the_asker_can_read(notion: Notion) -> None:
+    n = notion
+    deal = n.key(world.DS_TASKS, DEAL)
+    result = await _ask(n, [{"field": deal, "in": [n.ids["deal"]]}])
+    assert n.names(result.rows) == {"shipped", "unlisted"}
+    missing = await _ask(n, [{"field": deal, "missing": True}])
+    assert n.names(missing.rows) == {"retired", "empty"}
+
+
+async def test_a_verification_matches_by_its_state(notion: Notion) -> None:
+    n = notion
+    result = await _ask(n, [{"field": n.key(world.DS_TASKS, VERIFIED), "in": ["Verified"]}])
+    assert n.names(result.rows) == {"shipped", "unlisted"}
 
 
 async def test_a_name_shared_by_two_data_sources_is_two_keys(notion: Notion) -> None:
