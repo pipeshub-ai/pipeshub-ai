@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.connectors.sources.atlassian.confluence_cloud.connector import (
+    V1_EXPANSION_DEFAULT_LIMIT,
+)
 from app.connectors.sources.atlassian.confluence_cloud.labels_pass import (
     DAY_MS,
     PAGE_LABELS_REQUEST_RESERVE,
+    PAGE_LABELS_ROTATION_LIMIT,
     ApiTokenPacer,
     OAuthPacer,
     listing_points,
@@ -55,6 +59,16 @@ class TestOAuthPacer:
             # Another install of the same app, in the same hour, finds the share spent.
             other = OAuthPacer(config, "client-1", "https://other.atlassian.net")
             assert await other.allow() is False
+
+    async def test_a_listing_with_full_label_pages_never_takes_the_pass_past_its_share(self) -> None:
+        full = [_page(V1_EXPANSION_DEFAULT_LIMIT)] * PAGE_LABELS_ROTATION_LIMIT
+        assert listing_points(full) == PAGE_LABELS_REQUEST_RESERVE, "the reserve is the most one listing can cost"
+        config = InMemoryConfigService()
+        with clock.use_clock(T0 + 60_000):
+            pacer = OAuthPacer(config, "client-1", SITE)
+            await _spend_all(pacer, GLOBAL, full)
+            await pacer.close()
+        assert await _ledger(config).spent(hour=T0 // HOUR_MS) <= 65_000 // 2
 
     async def test_the_ledger_is_written_a_few_times_an_hour_not_once_a_request(self) -> None:
         writes: list[str] = []
