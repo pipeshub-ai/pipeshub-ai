@@ -3,13 +3,15 @@
  * The shapes are those of app/(main)/dashboards/types.ts.
  */
 import type { Page } from '@playwright/test';
-import type { Dashboard, ResultsRequest, TileDefinition, TileResult } from '../../../../app/(main)/dashboards/types';
+import type { Dashboard, ResultsRequest, TileDefinition, TileResult, TileRow } from '../../../../app/(main)/dashboards/types';
 import { ME, json, serveChatShell } from '../../author-filters/support/chat-shell';
 
 export interface ServedTile {
   definition: Omit<TileDefinition, 'id'>;
   /** What it answers; null: the page never asks. `slow` never answers. */
   result: Partial<TileResult> | 'slow' | null;
+  /** The pages after the first one of a table, which then ends; its result names them with the mark `next`. */
+  later?: TileRow[][];
   description?: Record<string, unknown>;
 }
 
@@ -18,6 +20,8 @@ export interface World {
   asked: ResultsRequest[];
   /** From now on every request for results gets this status instead of an answer; null puts the answers back. */
   failWith: (status: number | null) => void;
+  /** From now on no request for results is answered, until what this gives back is called. */
+  hold: () => () => void;
   deleted: string[];
   /** Bodies of the saves and of the restores, in order. */
   saved: { version: number; shareRevision: number; confirmAudience?: number; definition: Dashboard['definition'] }[];
@@ -37,10 +41,16 @@ export async function serveDashboards(page: Page, tiles: ServedTile[], { admin =
     await page.route(/\/api\/v1\/users\/[^/?]+(\?|$)/, (route) =>
       json(route, { _id: ME.userId, userId: ME.userId, orgId: ME.orgId, fullName: 'Mei Lin', firstName: 'Mei', lastName: 'Lin', email: 'mei@example.test', hasLoggedIn: true, role: 'member' }));
   }
-  const world: World = { asked: [], deleted: [], saved: [], restored: [], failWith: () => undefined, saveElsewhere: () => undefined };
+  const world: World = { asked: [], deleted: [], saved: [], restored: [], failWith: () => undefined, hold: () => () => undefined, saveElsewhere: () => undefined };
   let failing: number | null = null;
   world.failWith = (status) => {
     failing = status;
+  };
+  let held = Promise.resolve();
+  world.hold = () => {
+    let release = () => undefined as void;
+    held = new Promise((done) => { release = done; });
+    return release;
   };
   await page.route('**/api/v1/configurationManager/platform/feature-flags/effective', (route) =>
     json(route, {
@@ -133,17 +143,27 @@ export async function serveDashboards(page: Page, tiles: ServedTile[], { admin =
     world.deleted.push('d-1');
     return route.fulfill({ status: 204 });
   });
-  await page.route('**/api/v1/dashboards/d-1/results', (route) => {
+  await page.route('**/api/v1/dashboards/d-1/results', async (route) => {
     const request = route.request().postDataJSON() as ResultsRequest;
     world.asked.push(request);
+    await held;
     if (failing !== null) return json(route, { error: { message: 'No' } }, failing);
     const results = request.tiles.map((tile) => ({ tile, served: tiles[Number(tile.slice(1)) - 1] }));
     if (results.some(({ served }) => served.result === 'slow')) return undefined; // left open
+    /** What differs on a further page. */
+    const further = (tile: string, { later }: ServedTile) => {
+      const mark = request.pageMarks?.find((one) => one.tile === tile)?.mark;
+      if (!later || !mark) return {};
+      const at = Number(mark.slice('next'.length));
+      return { rows: later[at], nextPageMark: at + 1 < later.length ? `next${at + 1}` : undefined };
+    };
     return json(route, {
-      tiles: results.map(({ tile, served }) => ({ tile, type: served.definition.type, status: 'ok', reason: null, value: 7, total: 7, ...(served.result as object) })),
+      tiles: results.map(({ tile, served }) => ({
+        tile, type: served.definition.type, status: 'ok', reason: null, value: 7, total: 7, ...(served.result as object), ...further(tile, served),
+      })),
       now: Date.now(), today: '2026-06-14', timezone: 'Europe/Berlin', timezoneOf: 'viewer', narrowed: false,
       sources: [{ name: 'Jira', lastSyncedAt: Date.now() - 40 * 60_000 }, { name: 'GitHub', lastSyncedAt: null }],
-    });
+    }).catch(() => undefined); // given up by the page meanwhile
   });
   return world;
 }
@@ -210,6 +230,14 @@ export const EVERYDAY: ServedTile[] = [
         row(3, 'Invoice total ignores the discount', 'HIGH', null, 'BLOCKED'),
       ],
     },
+    later: [
+      [
+        row(4, 'Receipt has no address', 'MEDIUM', '2026-06-04', 'OPEN'),
+        row(5, 'Card is asked for twice', 'MEDIUM', '2026-06-05', 'OPEN'),
+        row(6, 'Currency is missing in the export', 'LOW', '2026-06-08', 'OPEN'),
+      ],
+      [row(7, 'Old invoices cannot be searched', 'LOW', '2026-06-09', 'OPEN')],
+    ],
   },
   { definition: { type: 'text', title: 'About', width: 'full', text: 'What the payments team still has to do.\n\nAsk in the channel of the team.' }, result: null },
 ];

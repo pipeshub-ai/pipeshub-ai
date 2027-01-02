@@ -19,6 +19,7 @@ export interface TileBodyProps {
   timezone: string | undefined;
   state: Pick<TileState, 'loading' | 'loadingMore' | 'moreFailed'>;
   onShowMore: () => void;
+  onPaper: boolean;
 }
 
 const counted = (t: TFunction, atLeast: boolean) => (value: number) =>
@@ -107,9 +108,11 @@ function LineBody({ result, title, atLeast, asTable }: TileBodyProps) {
   );
 }
 
-function TableBody({ definition, result, title, atLeast, timezone, state, onShowMore }: TileBodyProps) {
+function TableBody({ definition, result, title, atLeast, timezone, state, onShowMore, onPaper }: TileBodyProps) {
   const { t } = useTranslation();
   const rows = result.rows ?? [];
+  const said = { shown: formatNumber(rows.length), total: counted(t, atLeast)(result.value ?? rows.length) };
+  const isCut = atLeast || result.nextPageMark !== undefined || rows.length < (result.value ?? 0);
   const columns = definition.columns ?? ['title'];
   const nameOf = (row: (typeof rows)[number]) => {
     const name = <bdi>{row.title || t('dashboards.tile.unnamed')}</bdi>;
@@ -136,9 +139,10 @@ function TableBody({ definition, result, title, atLeast, timezone, state, onShow
         }))}
       />
       <Flex align="center" gap="3" wrap="wrap">
-        <Note>{t('dashboards.tile.rowsShown', { shown: formatNumber(rows.length), total: counted(t, atLeast)(result.value ?? rows.length) })}</Note>
+        {/* Nothing can be pressed on paper for the rest, so it says that there is one. */}
+        <Note>{onPaper && isCut ? t('dashboards.tile.rowsOnPaper', said) : t('dashboards.tile.rowsShown', said)}</Note>
         {atLeast ? <Note>{t('dashboards.tile.someRows')}</Note> : null}
-        {state.moreFailed ? <Note>{t('dashboards.tile.moreFailed')}</Note> : null}
+        {state.moreFailed && !onPaper ? <Note>{t('dashboards.tile.moreFailed')}</Note> : null}
         {result.nextPageMark && !atLeast ? (
           <Button size="1" variant="soft" color="gray" loading={state.loadingMore} disabled={state.loading || state.loadingMore} onClick={onShowMore} className="touch-size">
             {t('dashboards.tile.showMore')}
