@@ -62,7 +62,8 @@ def page_label_prune_for(pushed: Pushdown) -> tuple[list[str], list[str], int] |
 # list properties are, so the query-text guard can prove the name closed; a unit test keeps it equal to the pushdown's.
 PUSHED_MAIL_PROPERTIES: dict[str, bool] = {
     "fromAddress": False, "fromDomain": False, "toAddresses": True, "ccAddresses": True, "recipientDomains": True,
-    "hasAttachments": False, "mailboxId": False, "threadId": False,
+    "hasAttachments": False, "mailboxId": False, "threadId": False, "isRead": False, "flagStatus": False,
+    "importance": False,
 }
 # The text ones among them: a writer stores an empty string for a value the source did not give (a thread id), which
 # reads as not stored, so a prune never drops a mail the evaluator would call unknown.

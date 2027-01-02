@@ -31961,7 +31961,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                              toAddresses: ml.toAddresses, ccAddresses: ml.ccAddresses,
                              recipientDomains: ml.recipientDomains, hasAttachments: ml.hasAttachments,
                              isDraft: ml.isDraft, mailboxId: ml.mailboxId, threadId: ml.threadId,
-                             recipientsPartial: ml.recipientsPartial}} LIMIT 1
+                             recipientsPartial: ml.recipientsPartial, isRead: ml.isRead,
+                             flagStatus: ml.flagStatus, importance: ml.importance}} LIMIT 1
                   }}),
                   file: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(fl:File)

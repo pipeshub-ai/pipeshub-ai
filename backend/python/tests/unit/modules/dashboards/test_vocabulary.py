@@ -41,7 +41,8 @@ def test_every_field_is_in_the_list_of_its_kind() -> None:
     assert set(enums.NUMBER_FIELDS) == _named(FieldKind.NUMBER) - {"amount", "size_bytes"}
     # No source writes content_state yet: a condition on it could judge no record.
     # A mail's own fields: no index reader serves them yet, and no writer stores them.
-    mail = {"subject", "sender_address", "sender_domain", "recipient_address", "recipient_domain", "has_attachment", "thread"}
+    mail = {"subject", "sender_address", "sender_domain", "recipient_address", "recipient_domain", "has_attachment", "thread",
+            "is_read", "flag_status", "importance"}
     # A file's facts and a chat record's own fields are not offered to a definition yet.
     assert set(enums.FREE_FIELDS) | set(enums.FIXED_FIELDS) == _named(FieldKind.VALUE, FieldKind.TEXT) - {
         "content_state", "extension", "mime_type", "is_folder", *mail, *CHAT_FIELDS}

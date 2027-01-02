@@ -423,7 +423,7 @@ _TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (Collec
           "file": (CollectionNames.FILES.value, {"extension": "extension", "isFile": "isFile", "sizeInBytes": "sizeInBytes"}),
           "mail": (CollectionNames.MAILS.value, {name: name for name in (
               "subject", "fromAddress", "fromDomain", "toAddresses", "ccAddresses", "recipientDomains", "hasAttachments",
-              "isDraft", "mailboxId", "threadId", "recipientsPartial")}),
+              "isDraft", "mailboxId", "threadId", "recipientsPartial", "isRead", "flagStatus", "importance")}),
           "message": (CollectionNames.MESSAGES.value, {"inThread": "inThread", "hasAttachments": "hasAttachments", "hasLinks": "hasLinks",
                                                        "hasEdits": "hasEdits", "writerKind": "writerKind",
                                                        "appIds": "appIds", "appNames": "appNames"}),

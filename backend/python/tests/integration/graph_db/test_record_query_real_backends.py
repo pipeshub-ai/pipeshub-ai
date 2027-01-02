@@ -3713,6 +3713,43 @@ async def test_an_outlook_mail_answers_each_mail_field_from_its_own_write_and_an
     assert (told.total, _names(g, told), told.unknown) == (2, ["o-new", "o-personal"], {"content_state": 2})
 
 
+
+@every_start
+async def test_a_mails_own_state_answers_from_its_mail_node_and_an_absent_one_is_unknown_on_every_backend(
+        seeded: Graph) -> None:
+    g = seeded
+
+    def mail(name: str, connector: Connectors = Connectors.OUTLOOK) -> MailRecord:
+        return MailRecord(id=g.rid(name), org_id=g.org, external_record_id=g.rid(name), record_name=name,
+                          origin=OriginTypes.CONNECTOR, connector_name=connector, connector_id=g.app(JIRA), version=1,
+                          source_created_at=1, source_updated_at=1, extraction_status=ProgressStatus.COMPLETED.value,
+                          indexing_status=ProgressStatus.COMPLETED.value, record_group_id=g.gid("jira"),
+                          record_type=RecordType.MAIL, subject="Offer", thread_id="T1")
+
+    # s-old holds no state (a mail stored before its connector wrote it); s-gmail holds one but answers no mail field.
+    states = {"s-unread": {"isRead": False, "flagStatus": "FLAGGED", "importance": "HIGH"},
+              "s-read": {"isRead": True, "flagStatus": "NONE", "importance": "LOW"},
+              "s-old": {}, "s-gmail": {"isRead": False, "flagStatus": "FLAGGED", "importance": "HIGH"}}
+    await _add_to_jira(g, [mail(n, Connectors.GOOGLE_MAIL if n == "s-gmail" else Connectors.OUTLOOK) for n in states],
+                       set(states))
+    await g.graph.batch_upsert_nodes(
+        [{"_key": g.rid(n), "threadId": "T1", "isParent": False, **state} for n, state in states.items() if state],
+        C.MAILS.value)
+
+    for name, hit, miss in (("is_read", "FALSE", "TRUE"), ("flag_status", "FLAGGED", "COMPLETE"),
+                            ("importance", "HIGH", "NORMAL")):
+        told = await _told(g, {"field": name, "in": [hit]})
+        assert (_names(g, told), told.unknown) == (["s-unread"], {name: 2}), name
+        told = await _told(g, {"field": name, "in": [miss]})
+        assert (told.total, told.unknown) == (0, {name: 2}), name
+    told = await _told(g, {"field": "flag_status", "in": ["NONE"]})
+    assert (_names(g, told), told.unknown) == (["s-read"], {"flag_status": 2})
+    # A whole breakdown says which mails are not known, never counts them as unread.
+    told = await _told(g, group_by={"field": "is_read"})
+    assert sorted((grp.key, grp.count) for grp in told.groups) == [("FALSE", 1), ("TRUE", 1)]
+    assert sum(grp.count for grp in told.unassigned) == 2
+
+
 # ------------------------------------------------- Linear "No priority" rewrite
 
 # Linear tickets as the connector stored them before "No priority" became no value: n0 holds UNKNOWN for priority 0,

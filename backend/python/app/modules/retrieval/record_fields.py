@@ -21,6 +21,7 @@ from app.connectors.core.base.data_processor.record_people import (
 )
 from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
 from app.models.entities import DeliveryStatus, Priority, RecordType, Status
+from app.models.mail_state import MAIL_FLAG_STATUSES, MAIL_IMPORTANCES
 from app.models.work_state import StateCategory
 from app.modules.retrieval.record_types import (
     DEAL_TYPES,
@@ -242,6 +243,18 @@ FIELDS: dict[str, RecordField] = by_name((
                 description="whether a mail has a real attachment (inline pictures are not); TRUE can hold with no "
                             "file record (an attached mail or link) and FALSE with one (a logo); a chat record's file is "
                             "has_file"),
+    # The mail's own state in its mailbox (app.models.mail_state). Absent is unknown: a connector that does not write
+    # it, and a mail stored before its connector did, holds none.
+    RecordField("is_read", FieldKind.VALUE, Store.MAIL, "isRead", MAIL_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True, lazy=True,
+                description="TRUE for a mail marked read in its mailbox, FALSE for one still unread"),
+    RecordField("flag_status", FieldKind.VALUE, Store.MAIL, "flagStatus", MAIL_TYPES, MAIL_FLAG_STATUSES,
+                missing_is_unknown=True, lazy=True,
+                description="a mail's follow-up flag in its mailbox: FLAGGED (to follow up), COMPLETE (flag marked "
+                            "done) or NONE (not flagged)"),
+    RecordField("importance", FieldKind.VALUE, Store.MAIL, "importance", MAIL_TYPES, MAIL_IMPORTANCES,
+                missing_is_unknown=True, lazy=True,
+                description="the importance the sender set on a mail: HIGH, NORMAL or LOW"),
     # Composed at read from the mailbox and the source's thread id, so the key never mixes two mailboxes' threads.
     RecordField("thread", FieldKind.VALUE, Store.MAIL, "threadId", MAIL_TYPES, missing_is_unknown=True, lazy=True,
                 description="a mail's thread, as the key a result shows (pass it back as it is); name a thread to a "
