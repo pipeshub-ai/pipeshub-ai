@@ -8580,6 +8580,40 @@ async def test_a_limited_full_sync_settles_an_item_nobody_can_reread(ws: Workspa
     assert (ws.records.records["doc"].id in ws.records.settled_records) is limited
 
 
+@pytest.mark.parametrize("item", ["in a listing", "in no listing"])
+async def test_an_item_that_did_not_move_is_settled_only_when_every_group_on_it_can_be_listed(ws: Workspace, item: str) -> None:
+    """The list of one of its two groups gives an error, and the other holds somebody who cannot be asked."""
+    people = ["contractor@partner.org"]
+    ws.records.active_users.append(User(id="u-contractor", email=people[0], is_active=True))
+    other = {"type": "group", "role": "reader", "emailAddress": "others@example.com"}
+    ws.world.add_group("others@example.com", [BOB, *people])
+    if item == "in a listing":
+        _folder_of_a_suspended_owner_shared_with_a_group(ws)
+        ws.world.files["dir"].perms.append(other)
+        name, failing = "doc", ENG
+        await ws.sync()
+        ws.world.unshare("dir", CAROL)
+    else:
+        _file_shared_with_sales(ws, TEN, other)
+        name, failing = "g1", SALES
+        await _stored_with_only(ws, BOB)
+    before = {g for g in ws.grants(name) if g[1] == "GROUP"}
+    named = ws.records.perm_emails(name)
+    assert len(before) == 2
+    ws.http.fail("GET", f"/admin/directory/v1/groups/{failing}/members", 500, "backendError")
+    if item == "in a listing":
+        ws.records.access_limit = "CREATOR"
+        ws.sync_points.sync_points.clear()
+        ws.records.begin_full_sync_run(CONNECTOR_ID)
+        await ws.sync()
+    else:
+        everybody = ws.grants(name)
+        ws.connector._group_members_cache.clear()
+        assert await ws.connector._still_open_by_asking(ws.records.records[name]) is None
+        assert ws.grants(name) == everybody
+    assert {g for g in ws.grants(name) if g[1] == "GROUP"} == before and ws.records.perm_emails(name) <= named
+
+
 async def _limited_full_sync_with_carol_first(ws: Workspace) -> None:
     """Carol reads the doc's sharing first; Bob lists the doc after her and cannot read it. A contractor in the group
     cannot be asked."""
