@@ -282,13 +282,25 @@ def page_labels_read_note(query: RecordQuery, rows: Iterable[Row]) -> str | None
 
 
 def page_labels_not_known_note(query: RecordQuery, rows: Iterable[Row]) -> str | None:
-    """``policy.PAGE_LABELS_NOT_KNOWN`` for the pages whose labels the query names but whose list it could not take, being
-    older than ``PAGE_LABELS_FRESH_MS`` or never stamped; None when it does not name labels or every list was taken."""
-    if not _names_labels(query):
+    """``policy.PAGE_LABELS_NOT_KNOWN`` for the pages whose list the answer could not take (older than
+    ``PAGE_LABELS_FRESH_MS`` or never stamped) and that are not known for it: the labels condition left them undecided,
+    or a grouping by labels puts them under unknown. A page another condition rules out is a miss, not counted. None when
+    the query does not name labels or no such page was read."""
+    in_where = any(isinstance(c, FieldCondition) and c.field == "labels" for c in walk_conditions(query.where))
+    grouped = query.group_by is not None and query.group_by.field == "labels"
+    if not (in_where or grouped):
         return None
-    count = sum(1 for row in rows if carried_fields.reads_page_labels(row) and not (
-        isinstance((row.get(PAGE_ROW_SECTION) or {}).get(PAGE_LABELS_PROPERTY), list)
-        and fresh_read_at((row.get(PAGE_ROW_SECTION) or {}).get(PAGE_LABELS_READ_AT_PROPERTY)) is not None))
+    count = 0
+    for row in rows:
+        page = row.get(PAGE_ROW_SECTION) or {}
+        if not carried_fields.reads_page_labels(row) or (
+                isinstance(page.get(PAGE_LABELS_PROPERTY), list)
+                and fresh_read_at(page.get(PAGE_LABELS_READ_AT_PROPERTY)) is not None):
+            continue
+        verdict = settle(query.where, row)
+        if (in_where and verdict.value is None and "labels" in verdict.unknown_fields) or (
+                grouped and verdict.value is True):
+            count += 1
     return policy.PAGE_LABELS_NOT_KNOWN.format(count=count) if count else None
 
 
