@@ -121,7 +121,7 @@ class Viewer:
                 # An unreadable setting stops the answer: counting switched-off sample data would be a wrong number.
                 state[EXCLUDED_APP_IDS_STATE_KEY] = await excluded_demo_connector_ids(
                     graph, config_service, org_id, user_id, raise_on_error=True)
-                context = await load_entity_access_context(state)
+                context = (await load_entity_access_context(state)).reading_by_record()
         except Exception as exc:
             log_failure(logger, "dashboards.access_unread", exc, include_error_text=False)
         return cls(org_id, user_id, graph, config_service, policy, context, now_ms, zone, unsupported,
@@ -142,7 +142,7 @@ class Viewer:
         graph, policy, context = state["graph_provider"], knowledge_graph_policy_in(state), None
         if (unsupported := _cannot(policy, graph)) is None:
             try:
-                context = await load_entity_access_context(state)  # type: ignore[arg-type]
+                context = (await load_entity_access_context(state)).reading_by_record()  # type: ignore[arg-type]
                 if context.org_id != org_id:
                     raise NoPerson("this run is of another organization")
             except NoPerson:

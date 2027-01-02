@@ -478,6 +478,7 @@ class _Page:
             query = queries[tile["query"]]
             facts = ViewerFacts(
                 keys=keys, unsupported=cannot[ref], access_unread=viewer.context is None,
+                left_out=viewer.context is not None and viewer.context.left_out,
                 needs_me=_needs_me(query["where"], names.mine if names is not None else frozenset()))
             outcome = ran.get(ref, RunOutcome("failed"))
             result = tile_result(outcome, tile, facts)
@@ -571,6 +572,7 @@ class _Page:
             "total": result.total, "lowerBound": result.lower_bound, "undecided": result.undecided or None,
             "withoutNumber": result.without_number or None, "lacking": dict(result.lacking) or None,
             "neverCarried": dict(result.never_carried) or None, "archivedNotCounted": result.archived or None,
+            "leftOut": result.left_out or None,
             "checkAgainAfterSeconds": QUIET_MINUTES * 60 if result.reason == "nothing_visible" else None,
         }
         if result.value is not None and tile["type"] in ("bar", "line"):

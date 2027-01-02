@@ -341,7 +341,7 @@ def _said(tile: Mapping[str, Any]) -> dict[str, Any]:
     """A tile for the model: how it is counted, its verdict and its numbers. Of bars, months and rows only how many."""
     out: dict[str, Any] = {"tile": tile["tile"], "type": tile["type"], "status": tile["status"]}
     if tile["reason"] is not None:
-        out |= {"reason": tile["reason"], "says": words.why(tile["reason"])}
+        out |= {"reason": tile["reason"], "says": words.LEFT_OUT if tile.get("leftOut") else words.why(tile["reason"])}
     out |= {part: tile[part] for part in ("value", "total", "lowerBound", "withoutNumber") if tile.get(part) is not None}
     if out.get("total") == out.get("value"):
         out.pop("total", None)

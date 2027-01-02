@@ -516,7 +516,9 @@ async def _find_records(
         refused, people = await resolve_person_names(state, context, query)
         if refused:
             return True, refused
-        apps = [s for s in sources or () if s in context.app_ids]
+        # One read record by record is not read here: kept, so that the answer says it is missing.
+        apart = {a for a in context.by_record_app_ids if not context.never_named(a)}
+        apps = [s for s in sources or () if s in context.app_ids | apart]
         if sources and not apps:
             query.where.append(FieldCondition.model_validate({"field": "container", "in": list(sources)}))
         # The question, its holder checks included, answers within one deadline.

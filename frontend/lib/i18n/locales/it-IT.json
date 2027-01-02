@@ -13135,6 +13135,7 @@
       "asNumber": "Mostra come numero",
       "narrow": "Restringi il filtro per avere un numero esatto.",
       "unsettled": "Una fonte è in fase di rilettura, quindi questo valore può ancora cambiare.",
+      "leftOut": "Non è stato possibile leggere tutte le fonti in cui puoi aprire record.",
       "nothing": "Nessuna corrispondenza.",
       "noValues": "Nessun valore",
       "recordsCounted": "Record contati: {{value}}",

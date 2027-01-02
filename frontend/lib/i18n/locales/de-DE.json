@@ -12915,6 +12915,7 @@
       "asNumber": "Als Zahl anzeigen",
       "narrow": "Grenzen Sie den Filter ein, um eine genaue Zahl zu erhalten.",
       "unsettled": "Eine Quelle wird gerade neu gelesen, daher kann sich dies noch ändern.",
+      "leftOut": "Nicht jede Quelle, in der Sie Datensätze öffnen können, konnte gelesen werden.",
       "nothing": "Keine Treffer.",
       "noValues": "Keine Werte",
       "recordsCounted": "Gezählte Datensätze: {{value}}",

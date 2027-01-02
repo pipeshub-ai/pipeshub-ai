@@ -26735,6 +26735,11 @@ components:
                 type: number
                 nullable: true
                 description: Null means that no number may be shown, never zero.
+              leftOut:
+                type: boolean
+                description: |
+                  Beside `at_least` or `unfinished`: the asker may be able to open more, in a source that could not be read. A narrower
+                  filter does not change that. Absent when it is not so.
               checkAgainAfterSeconds:
                 type: integer
                 description: Only beside `nothing_visible`. The tile is not counted again before that, unless `askedByPerson`.

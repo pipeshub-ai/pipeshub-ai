@@ -12915,6 +12915,7 @@
       "asNumber": "View as number",
       "narrow": "Narrow the filter for an exact number.",
       "unsettled": "A source is being read again, so this can still change.",
+      "leftOut": "Not every source you can open records in could be read.",
       "nothing": "Nothing matches.",
       "noValues": "No values",
       "recordsCounted": "Records counted: {{value}}",

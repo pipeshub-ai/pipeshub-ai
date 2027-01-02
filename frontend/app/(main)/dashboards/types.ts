@@ -119,6 +119,8 @@ export interface TileResult {
   lacking?: Record<string, number>;
   neverCarried?: Record<string, number>;
   archivedNotCounted?: number;
+  /** What is missing is a source that could not be read: a narrower filter finds no more of it. */
+  leftOut?: boolean;
   groups?: TileGroup[];
   otherGroups?: number;
   ungrouped?: number;

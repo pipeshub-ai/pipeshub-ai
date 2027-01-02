@@ -164,6 +164,14 @@ class EntityAccessContext:
     app_types: Mapping[str, str] = field(default_factory=dict)
     # The apps whose last syncs left out messages posted only by apps (``appMessagesSkipped``).
     apps_skipping_app_messages: frozenset[str] = frozenset()
+    # Apps of which the store lists no more than that the user may open some records: the access check decides each. They
+    # are in no other set here, so a caller that does not ask for them (``reading_by_record``) reads none of their records,
+    # and what it counts is then not all of it. One without an entry in ``app_names`` is not listed by name.
+    by_record_app_ids: frozenset[str] = frozenset()
+    # ``by_record_app_ids`` are among the apps above, each of their records decided by the check.
+    reads_by_record: bool = False
+    # Something the user may be able to open is not reached through this context, and it cannot be said what.
+    left_out: bool = False
     # The turn's limit (a selection below app level, a saved agent's or a
     # project's sources): a record is used only when every scope admits it.
     # Empty when the turn reaches whole apps.
@@ -183,6 +191,29 @@ class EntityAccessContext:
     @property
     def app_ids(self) -> frozenset[str]:
         return self.app_level_app_ids | self.record_level_app_ids
+
+    def reading_by_record(self) -> EntityAccessContext:
+        """This context with the apps whose records are read one by one among its own; itself when there are none. For a
+        caller that decides every record, and every container it names, by the access check, and shows neither in which
+        container a record lies nor the lines of a count by kind of source (``RecordQueryResult.notes``, ``not_exact``): they
+        speak of every source read, one that is not listed by name too."""
+        if not self.by_record_app_ids or self.reads_by_record:
+            return self
+        return replace(self, record_level_app_ids=self.record_level_app_ids | self.by_record_app_ids, reads_by_record=True)
+
+    def without_by_record(self) -> EntityAccessContext:
+        """The reverse of ``reading_by_record``."""
+        if not self.reads_by_record:
+            return self
+        return replace(self, record_level_app_ids=self.record_level_app_ids - self.by_record_app_ids, reads_by_record=False)
+
+    def never_named(self, app_id: str) -> bool:
+        """Whether the store gave ``app_id`` without a name, so that it is not listed by name."""
+        return app_id in self.by_record_app_ids and app_id not in self.app_names
+
+    def listed_by_name(self, app_ids: Iterable[str]) -> list[str]:
+        """Those of ``app_ids`` that may be said to have been read."""
+        return [i for i in app_ids if not self.never_named(i)]
 
     @property
     def limited_group_ids(self) -> frozenset[str]:
@@ -393,6 +424,17 @@ async def _load_access_context(
             app_level.add(app_id)
         else:
             record_level.add(app_id)
+    by_record: set[str] = set()
+    for app in raw.get("apps_by_record") or []:
+        app_id = app.get("id")
+        if not app_id or app_id in app_level or app_id in record_level:
+            continue
+        by_record.add(app_id)
+        app_types[app_id] = str(app.get("type") or "")
+        if app.get("name"):
+            app_names[app_id] = app["name"]
+        if app.get("appMessagesSkipped") is True:
+            skipping.add(app_id)
     # Read from the store with the apps: the link rule decides each listed record's link by its app.
     remember_app_types({app_id: t for app_id, t in app_types.items() if t})
 
@@ -405,6 +447,8 @@ async def _load_access_context(
         app_names=app_names,
         app_types=app_types,
         apps_skipping_app_messages=frozenset(skipping),
+        by_record_app_ids=frozenset(by_record),
+        left_out=raw.get("left_out") is True,
     )
 
 
@@ -423,7 +467,7 @@ async def _row_scopes(
     return tuple(
         scope for scope in scopes
         if not isinstance(scope, SelectionScope)
-        or scope.groups or scope.records or not context.app_ids <= scope.app_ids
+        or scope.groups or scope.records or not context.app_ids | context.by_record_app_ids <= scope.app_ids
     )
 
 

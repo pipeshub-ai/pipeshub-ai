@@ -100,7 +100,8 @@ export function tileWords(result: TileResult, tile: TileDefinition, t: TFunction
     case 'source_unsettled':
       if (value !== null && total > 0) {
         const atLeast = reason === 'at_least';
-        const why = atLeast ? t('dashboards.tile.narrow') : t('dashboards.tile.unsettled');
+        const missing = result.leftOut ? t('dashboards.tile.leftOut') : t('dashboards.tile.narrow');
+        const why = atLeast ? missing : t('dashboards.tile.unsettled');
         return { headline: null, tone: 'warning', shows: true, atLeast, retry: false, notes: [why, ...leftOut(result, tile, t)] };
       }
       break;
@@ -109,6 +110,7 @@ export function tileWords(result: TileResult, tile: TileDefinition, t: TFunction
     default:
       return said(t('dashboards.tile.newer'));
   }
+  if (result.leftOut) return said(t('dashboards.tile.leftOut'), { tone: 'warning', retry: true, notes: found });
   if (found.length > 0) return said(t('dashboards.tile.tooMany'), { tone: 'warning', notes: found });
   return said(t('dashboards.tile.unfinished'), { tone: 'warning', retry: true });
 }

@@ -34,6 +34,9 @@ NO_READABLE_PARENT = "(no parent you can open)"
 # Said, with the same words, whenever a person condition that commenters can answer meets a source whose commenters
 # are not all read yet: it names no record and no person, so it tells nothing about what the asker cannot open.
 COMMENTERS_NOT_ALL_READ = "at least: not every commenter of a source in scope is linked to its records"
+# A source of records the asker may be able to open was not read (``EntityAccessContext.by_record_app_ids``, ``left_out``). It
+# names none: which one it is may be news to them.
+SOURCES_LEFT_OUT = "at least: not every source you can open records of could be read for this"
 # Said, with the same words, whenever a question about authors meets a chat source whose records may not all name their
 # authors (``chat_authors``): older records not backfilled, or one the asker can open marked ``authorsPartial``. It names no
 # record and no person, so it tells nothing about what the asker cannot open.
@@ -223,6 +226,7 @@ __all__ = [
     "ROLE_NOT_CHECKED",
     "ROLE_NOT_WRITTEN",
     "SOURCES_AMONG_CONTAINERS",
+    "SOURCES_LEFT_OUT",
     "SOURCE_NOT_A_RECORD",
     "STALE_MEMBERSHIP",
     "STOPPED_BEFORE_ANY_MSG",

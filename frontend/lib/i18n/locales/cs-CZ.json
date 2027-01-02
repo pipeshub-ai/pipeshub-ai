@@ -13349,6 +13349,7 @@
       "asNumber": "Zobrazit jako číslo",
       "narrow": "Přesné číslo získáte zúžením filtru.",
       "unsettled": "Zdroj se právě znovu načítá, takže se to ještě může změnit.",
+      "leftOut": "Nepodařilo se načíst všechny zdroje, ve kterých můžete otevírat záznamy.",
       "nothing": "Nic neodpovídá.",
       "noValues": "Žádné hodnoty",
       "recordsCounted": "Započtené záznamy: {{value}}",

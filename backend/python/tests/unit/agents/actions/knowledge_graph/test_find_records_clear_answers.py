@@ -465,6 +465,35 @@ class TestAWholeSourceAsContainer:
             assert await ask(self.world(), field("container", self.KB, other)) == policy.SOURCES_AMONG_CONTAINERS
 
 
+class TestASourceThatWasNotRead:
+    """The access context names a source whose records are to be read one by one, which this tool does not do: no figure
+    it could be part of is called exact."""
+
+    KB, TRACKER = TestAWholeSourceAsContainer.KB, TestAWholeSourceAsContainer.TRACKER
+    world, total = TestAWholeSourceAsContainer.world, staticmethod(TestAWholeSourceAsContainer.total)
+
+    @pytest.fixture(autouse=True)
+    def _two_sources(self, ask: Asker) -> None:
+        listed = context(self.KB)
+        ask.access.return_value = replace(
+            listed, by_record_app_ids=frozenset({self.TRACKER}), app_names={**listed.app_names, self.TRACKER: "Tracker"})
+
+    @pytest.mark.parametrize(("sources", "said"), [
+        ([], f"3 matching records you can open ({policy.SOURCES_LEFT_OUT})"),
+        ([KB, TRACKER], f"3 matching records you can open ({policy.SOURCES_LEFT_OUT})"),
+        ([TRACKER], f"0 matching records you can open ({policy.SOURCES_LEFT_OUT})"),
+        ([KB], "3 matching records you can open (exact)"),
+    ])
+    async def test_its_records_are_said_to_be_missing(self, ask: Asker, sources: list[str], said: str) -> None:
+        _, text = await ask.once(self.world(), where=[], **({"sources": sources} if sources else {}))
+        assert self.total(text) == f"Total: {said}"
+
+    async def test_one_that_is_not_to_be_named_reads_as_an_id_that_names_nothing(self, ask: Asker) -> None:
+        ask.access.return_value = replace(ask.access.return_value, app_names=context(self.KB).app_names)
+        said = [(await ask.once(self.world(), where=[], sources=[i]))[1].replace(i, "ID") for i in (self.TRACKER, uid("nowhere"))]
+        assert said[0] == said[1]
+
+
 class TestARoleStillBeingChecked:
     """The first "nobody assigned" question to a source starts the check that tells who may hold the role at all."""
 

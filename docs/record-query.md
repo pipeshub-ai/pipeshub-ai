@@ -725,7 +725,18 @@ there are.
   awaiting a re-sync, a source whose role carriers are not known yet while a
   record the asker can open waits for them: "nobody assigned" as the first
   question to a new source; not for the commenter role, which role carriers
-  never decide and which has its own line, see "Commenters").
+  never decide and which has its own line, see "Commenters"). Also when a
+  source was left out (`policy.SOURCES_LEFT_OUT`, `sources_left_out`, and
+  `checked_all` is then false): the access context can name apps whose
+  records are to be read one by one (`by_record_app_ids`), and say that
+  something was left out (`left_out`). A caller reads such apps by asking for
+  them (`EntityAccessContext.reading_by_record`, as a dashboard does): the
+  access check decides each record, as it does everywhere, and a container
+  the query names must be one the check opens, or those apps are left out. To
+  a caller that does not ask, the line says that they are missing, unless
+  the query keeps to other apps. Both are optional parts of
+  `get_entity_access_context`, whose description says what a store that
+  returns them answers for; no store returns them yet.
 - `kinds`: the record types behind the total, `lacking`,
   `included_without_value` and the matches without the value grouped by
   (grouped by commenter, those whose commenters were not read apart). The

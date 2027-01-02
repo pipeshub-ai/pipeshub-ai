@@ -12797,6 +12797,7 @@
       "asNumber": "以数字查看",
       "narrow": "缩小筛选范围可得到精确数字。",
       "unsettled": "正在重新读取某个来源，因此结果仍可能变化。",
+      "leftOut": "您可以打开其中记录的来源并未全部读取成功。",
       "nothing": "没有匹配项。",
       "noValues": "没有值",
       "recordsCounted": "已统计的记录：{{value}}",

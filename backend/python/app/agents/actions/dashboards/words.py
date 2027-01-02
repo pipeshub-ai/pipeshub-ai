@@ -120,6 +120,9 @@ WHY: Final[Mapping[Reason | Unsupported, str]] = MappingProxyType({
 })
 
 
+LEFT_OUT: Final = "not every source the person can open records of could be read, so there may be more; narrowing does not help"
+
+
 def why(reason: str) -> str:
     """A tile's reason for the model. One without words here is a release's mistake, which must not end the person's turn."""
     return _said_of(WHY, reason, "cannot be counted")

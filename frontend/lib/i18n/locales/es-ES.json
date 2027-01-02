@@ -13132,6 +13132,7 @@
       "asNumber": "Ver como número",
       "narrow": "Acote el filtro para obtener un número exacto.",
       "unsettled": "Se está volviendo a leer una fuente, así que esto aún puede cambiar.",
+      "leftOut": "No se pudieron leer todas las fuentes en las que puede abrir registros.",
       "nothing": "No hay coincidencias.",
       "noValues": "Sin valores",
       "recordsCounted": "Registros contados: {{value}}",

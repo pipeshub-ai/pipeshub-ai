@@ -6875,6 +6875,30 @@ class IGraphDBProvider(ABC):
                   "record_group_ids": [str],
                 }
 
+            Two keys are optional, for a store that cannot list all that a
+            user reaches; no store returns them yet. With them a count says
+            "at least" where it would otherwise call itself exact.
+
+            - ``apps_by_record``: apps of which the user may open some
+              records, where the store cannot say which without asking
+              about each. Narrowed by ``source_ids`` and
+              ``exclude_app_ids`` as ``apps`` is, and in no other list
+              here. One without a ``name`` is not listed by name.
+            - ``left_out`` (True): the user may be able to open something
+              that no list here reaches.
+
+            A store that returns them answers for this:
+
+            1. ``check_access`` decides every record and every container
+               of such an app, under the limits it is given (``scopes``).
+            2. The grants it is given for that
+               (``get_knowledge_hub_access_v3``) cover these apps.
+            3. ``get_record_query_candidates`` finds all records of such an
+               app by the app's id.
+            4. With ``left_out``, ``check_access`` may refuse what the lists
+               do not reach. Nothing is then said to be none or all: each
+               count says that something was left out.
+
         Raises:
             Exception: on any query failure. Callers fail closed and report
                 the failure instead of treating it as "no access".
