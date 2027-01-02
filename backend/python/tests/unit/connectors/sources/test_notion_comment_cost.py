@@ -595,9 +595,12 @@ def _file(record_id: str, external_id: str) -> SimpleNamespace:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("stored", "deleted"), [
-    # Owed: its read skips the blocks' comments, so a comment attachment a re-check saved is not gone.
-    ("2025-12-01T00:00:00.000Z|bc:owed", ["f-body"]),
-    # Read in full: both are gone from the page.
+    # Owed, its own comments read: its read skips the blocks' comments, so a comment attachment a re-check saved is
+    # not gone.
+    ("2025-12-01T00:00:00.000Z|comments:none|bc:owed", ["f-body"]),
+    # Owed, its comments unknown: read in full, which found no comment, so both are gone.
+    ("2025-12-01T00:00:00.000Z|bc:owed", ["f-comment", "f-body"]),
+    # Read in full before: both are gone from the page.
     ("2025-12-01T00:00:00.000Z", ["f-comment", "f-body"]),
 ])
 async def test_an_edited_owed_page_keeps_the_comment_attachments_it_did_not_read(stored: str, deleted: list) -> None:

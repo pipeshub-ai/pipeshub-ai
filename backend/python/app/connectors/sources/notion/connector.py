@@ -370,14 +370,22 @@ def _comments_read_as_none(revision: str | None) -> bool:
     return _COMMENTS_NONE in (revision or "").split("|")[1:]
 
 
+def _reads_own_comments_only(revision: str | None) -> bool:
+    """True for a page whose stored read covered its own comments, in full, and not its blocks': its stream, its next
+    read and a prune all leave the blocks' comments to the owed pass. An owed page whose comments a refusal left
+    unknown is not one: the re-check that kept its mark read some blocks' comments, which only a read of them all
+    may drop."""
+    return _owes_block_comments(revision) and _comments_read(revision)
+
+
 def _without_comments_read(revision: str | None) -> str | None:
     """``revision`` without the comment part its stream would skip a read for: ``comments:none``, and on a page that
     owes its block comments any comment part (it covers the page's own comments only). The owed mark stays."""
     if not revision:
         return revision
-    owed = _owes_block_comments(revision)
+    own_only = _reads_own_comments_only(revision)
     head, *parts = revision.split("|")
-    return "|".join([head, *(p for p in parts if not (p == _COMMENTS_NONE or (owed and _is_comments_read_part(p))))])
+    return "|".join([head, *(p for p in parts if not (p == _COMMENTS_NONE or (own_only and _is_comments_read_part(p))))])
 
 
 # A page first saved with its own comments read, but not its blocks': Notion has no way to find which
@@ -817,6 +825,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._owed_budget: int | None = None
         # The re-check's last run time as this run first read it, boxed: (None,) when it never ran.
         self._recheck_read_at: tuple[int | None] | None = None
+        # Stored file ids by page, read once a run when an owed page the pass did not read must be kept.
+        self._stored_files_by_page: dict[str, list[str]] | None = None
         self._requests = 0
         self._recheck: _CommentRecheck | None = None
         self._recheck_tries: Counter[str] = Counter()
@@ -2617,6 +2627,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._block_comments_deferred = set()
         self._owed_budget = None
         self._recheck_read_at = None
+        self._stored_files_by_page = None
         self._requests = 0
         self._recheck = None
         self._recheck_tries = Counter()
@@ -2685,11 +2696,14 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             self._owed_budget = await self._owed_request_budget()
         # A person's token may lack "Read comments": it would read every block as having none.
         if active_connection() is not None and not await self._token_reads_comments(todo[0]):
+            await self._keep_unread_owed_pages([stored[i] for i in todo])
             return
         batch: list[tuple[Record, list[Permission]]] = []
         read = 0
-        for obj_id in todo:
+        unread: list[Record] = []
+        for n, obj_id in enumerate(todo):
             if self._owed_budget <= 0:
+                unread.extend(stored[i] for i in todo[n:])
                 break
             self._recheck_tries[obj_id] += 1
             before = self._requests
@@ -2706,7 +2720,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             else:
                 # Indexed and kept as it was, with its mark: a later run reads it again.
                 self._mark_read_failed("The comments on the blocks of some pages could not be read yet.")
-                await self._keep_unread_owed_page(stored[obj_id])
+                unread.append(stored[obj_id])
+        await self._keep_unread_owed_pages(unread)
         if batch and not await self._save_content_records(batch):
             self._mark_read_failed(_ROW_VALUES_UNSTORED)
         log_event(self.logger, "notion.block_comments.owed_pass", connector_id=self.connector_id,
@@ -2720,19 +2735,26 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             self._recheck_read_at = (saved.get("at"),)
         return self._recheck_read_at[0]
 
-    async def _keep_unread_owed_page(self, record: Record) -> None:
-        """During a full sync, note a listed owed page the pass failed to read, and its files, as kept: nothing wrote
-        them, and a read failure leaves the run complete, so the unlink after it would strip them. The rotation, which
-        owed pages are left out of, marks the run incomplete for such a page instead."""
-        if not self.data_entities_processor.full_sync_running(self.connector_id):
+    async def _keep_unread_owed_pages(self, records: list[Record]) -> None:
+        """During a full sync, note the listed owed pages this pass did not read (failed, or past the budget), and their
+        files, as kept: nothing wrote them, and the run stays complete, so the unlink after it would strip them. The
+        rotation, which owed pages are left out of, marks the run incomplete for such a page instead. The files come
+        from one read per run, not one per page: past the budget, that can be most pages of a first sync."""
+        if not records or not self.data_entities_processor.full_sync_running(self.connector_id):
             return
+        self._note_kept([r.id for r in records])
         try:
-            self._note_kept([record.id])
-            await self._note_stored_files_kept(record.external_record_id)
+            if self._stored_files_by_page is None:
+                files = await self.data_entities_processor.get_records_by_record_type(self.connector_id, RecordType.FILE)
+                by_page: dict[str, list[str]] = defaultdict(list)
+                for file in files or []:
+                    if file.parent_external_record_id:
+                        by_page[file.parent_external_record_id].append(file.id)
+                self._stored_files_by_page = by_page
+            self._note_kept([i for r in records for i in self._stored_files_by_page.get(r.external_record_id, ())])
         except Exception as e:
             error_class.log_failure(self.logger, "notion.block_comments.owed_keep_failed", e,
-                                    include_error_text=False, connector_id=self.connector_id,
-                                    page_id=record.external_record_id)
+                                    include_error_text=False, connector_id=self.connector_id, pages=len(records))
             self._mark_incomplete("Some pages whose block comments could not be read could not be kept linked.")
 
     async def _owed_request_budget(self) -> int:
@@ -3673,7 +3695,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 del self._sync_comments[page_id]  # a later or an earlier read's: never used by this revision
             # Owed: the stream shows what the revision read, the page's own comments. Unless a refusal left them
             # unknown: the re-check that kept the mark may have read some blocks' comments, which must not drop out.
-            blocks = [] if _owes_block_comments(revision) and _comments_read(revision) else block_ids
+            blocks = [] if _reads_own_comments_only(revision) else block_ids
             for comment, block_id in await self._fetch_comments_for_blocks(page_id, blocks):
                 comments_by_block[block_id].append((comment, block_id))
         if comments_by_block:
@@ -4714,7 +4736,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # kept its mark read some blocks' comments, and its stream shows them; read without them, they would drop out.
         owed = not recheck_comments and (
             existing is None or getattr(existing, "is_placeholder", False)
-            or (_owes_block_comments(existing.external_revision_id) and _comments_read(existing.external_revision_id))
+            or _reads_own_comments_only(existing.external_revision_id)
         )
         try:
             page_url = obj_data.get("url", "")
