@@ -327,6 +327,8 @@ class PageListing:
     kept: set[int] = field(default_factory=set)
     # spaces each of whose pages has been written ``STRICT`` (it has a checkpoint)
     settled: set[int] = field(default_factory=set)
+    # private spaces whose page list the wiki refused
+    refused: set[int] = field(default_factory=set)
     # what each shared page was written with on the runs before: page id -> spaces, grants, and
     # the open spaces that gave the grant
     shares_before: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -1424,6 +1426,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             self.data_entities_processor.note_kept_records(
                 self.connector_id, [record_id for ids in stored.values() for record_id in ids]
             )
+            listing.refused.add(space_id)
             self._report_space_problem(PRIVATE_SPACE_PAGES_REFUSED, f"'{space_name}'", str(e))
             return
 
@@ -1583,9 +1586,12 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                         listing.stored_shared.add(page_id)
                     else:
                         listing.stored_shared.discard(page_id)
-                if self._space_unknown(home):
+                if self._space_unknown(home) or (
+                    home in listing.refused and home not in listing.settled and page_id in listing.shared
+                ):
                     # Its space's pass did not run: the listing may have left it out as a row
-                    # without an id. Left as it is.
+                    # without an id. Or the wiki refused its private space's list after a full sync cleared
+                    # the memory, while a space read this run still shows it. Left as it is.
                     if had:
                         now[str(page_id)] = had
                     continue
