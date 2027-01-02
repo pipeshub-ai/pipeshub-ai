@@ -665,8 +665,9 @@ _PERL = LanguageConfig(
     module_types=frozenset({"package_statement"}),
     # `package A { .. }` holds its subs in an unnamed block.
     body_fallback_child_types=("block",),
-    # A sub declared inside `BEGIN { .. }` (or a bare block) is still a package-level name.
-    transparent_types=frozenset({"phaser_statement", "block"}),
+    # A sub declared inside `BEGIN { .. }`, a bare block or an `if`/`unless`/`elsif`/`else` branch is still a
+    # package-level name.
+    transparent_types=frozenset({"phaser_statement", "block", "conditional_statement", "elsif", "else"}),
     import_types=frozenset({"use_statement"}),
     docstring_style=_LINE_DOC,
     doc_line_prefixes=("#",),
@@ -685,8 +686,9 @@ _ADA = LanguageConfig(
     }),
     type_alias_types=frozenset({"full_type_declaration"}),
     # A spec's declarations are children of `package_declaration` with no body node, so they are read top-level.
-    # A generic package wraps its `package_declaration` (its formal part holds no named definitions).
-    transparent_types=frozenset({"compilation_unit", "package_declaration", "generic_package_declaration"}),
+    # A generic package wraps its `package_declaration` (its formal part holds no named definitions). A `separate`
+    # body (`subunit`) is read like a library-level one.
+    transparent_types=frozenset({"compilation_unit", "subunit", "package_declaration", "generic_package_declaration"}),
     import_types=frozenset({"with_clause", "use_clause"}),
     name_fallback_child_types=("identifier", "selected_component"),
     body_fallback_child_types=("non_empty_declarative_part",),

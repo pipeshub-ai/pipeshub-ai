@@ -292,11 +292,15 @@ def test_the_subs_of_a_block_form_perl_package_are_named() -> None:
     ("lib/ops.ml", b"let (+) x y = x - y\nlet f x = x\n", {"function:(+)", "function:f"}),
     ("lib/ops.mli", b"val (+) : int -> int -> int\nval f : int\n", {"function:(+)", "function:f"}),
     ("lib/Init.pm", b"BEGIN { sub f { 1 } }\nsub top { 3 }\n", {"function:f", "function:top"}),
+    ("lib/Cond.pm", b"if (1) { sub f { 1 } } elsif (2) { sub g { 2 } } else { sub h { 3 } }\nunless (0) { sub u { 4 } }\n"
+     b"sub top { 5 }\n", {"function:f", "function:g", "function:h", "function:u", "function:top"}),
+    ("src/shop-reset.adb", b"separate (Shop)\nprocedure Reset is\nbegin\n   null;\nend Reset;\n", {"function:Reset"}),
     ("src/swap.ads", b"generic\n   type T is private;\n   with function Compare (A, B : T) return Boolean;\n"
      b"procedure Swap (A, B : in out T);\n", {"function:Swap"}),
     ("src/foo.ads", b"generic\n   type T is private;\n   with procedure P;\npackage Foo is\n   procedure F;\nend Foo;\n",
      {"function:F"}),
-], ids=["ocaml-operator", "ocaml-interface-operator", "perl-begin-block", "ada-generic-subprogram", "ada-generic-package"])
+], ids=["ocaml-operator", "ocaml-interface-operator", "perl-begin-block", "perl-conditional-branches", "ada-separate-body",
+    "ada-generic-subprogram", "ada-generic-package"])
 def test_operators_phase_blocks_and_generics_are_named(path, src, expected) -> None:
     """Formal parameters of a generic (`with function Compare`, `with procedure P`) stay unnamed."""
     assert _reconstruct(_parse(path, src), src) == src
