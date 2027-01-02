@@ -494,6 +494,46 @@ class FakeSlackStore:
         self.full_sync_in_progress = False
         # The authenticators a listing showed, as the processor's listed-authenticators marker keeps them.
         self.listed_authenticators: set[str] = set()
+        # Connector ids each sync asked to start the chat-author backfill for, in order.
+        self.chat_author_backfills: list[str] = []
+        self.app_messages_skipped: dict[str, bool] = {}
+        self.app_messages_skipped_from_stored: dict[str, int] = {}
+
+    def start_chat_author_backfill(self, connector_id: str) -> None:
+        """Synchronous and detached, as the processor's: the sync goes on at once, so the fake only records it."""
+        self.chat_author_backfills.append(connector_id)
+
+    async def mark_app_messages_skipped(self, connector_id: str, *, skipped: bool) -> None:
+        """Keeps the last word per connector, as the processor's mark on the connector node does; a clear drops the
+        bound with it."""
+        self.app_messages_skipped[connector_id] = skipped
+        if not skipped:
+            self.app_messages_skipped_from_stored.pop(connector_id, None)
+
+    async def app_messages_skipped_from(self, connector_id: str) -> int | None:
+        return self.app_messages_skipped_from_stored.get(connector_id)
+
+    async def lower_app_messages_skipped_from(self, connector_id: str, from_ms: int) -> None:
+        self.app_messages_skipped_from_stored[connector_id] = from_ms
+
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
+        """The unlink after a full sync is not faked, so there is nothing for a kept record to escape."""
+
+    async def note_kept_record_group(self, connector_id: str, external_group_id: str) -> None:
+        """As ``note_kept_records``: a test that checks what was kept sets its own."""
+
+    async def get_app_user_links(self, connector_id: str) -> list[SimpleNamespace]:
+        return [
+            SimpleNamespace(id=u.id, source_user_id=u.source_user_id, email=u.email)
+            for u in self.app_users.values() if getattr(u, "source_user_id", None)
+        ]
+
+    async def withdraw_app_user_access(self, connector_id: str, users: list[Any], *, drop_grants: bool = False) -> bool:
+        """Drops the users' link to the app, as the processor's; True as when the permission write gate lets it."""
+        self.events.append(("withdraw_app_user_access", tuple(u.source_user_id for u in users)))
+        gone = {u.id for u in users if u.id}
+        self.app_users = {k: u for k, u in self.app_users.items() if u.id not in gone}
+        return True
 
     async def on_new_app_users(self, users: list[Any]) -> None:
         for user in users:

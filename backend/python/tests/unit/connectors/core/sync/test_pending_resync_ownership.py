@@ -19,6 +19,7 @@ from app.connectors.core.sync.sync_dispatcher import (
     SubmitResult,
     SyncEventDispatcher,
     SyncSpec,
+    submit_or_owe,
 )
 
 LOG = logging.getLogger("pending_resync_ownership")
@@ -325,6 +326,23 @@ async def test_a_finish_leaves_the_flag_to_a_successor_that_is_already_running()
     assert g.row["pendingResync"] is True
 
 
+@pytest.mark.asyncio
+async def test_a_request_that_names_no_trigger_is_not_called_a_follow_up() -> None:
+    producer = MagicMock(send_message=AsyncMock())
+    with patch("app.connectors.core.sync.sync_dispatcher.get_coordinator", return_value=None):
+        await SyncEventDispatcher(LOG, producer).submit(SyncSpec(connector_id=CID, connector_name="jira", org_id="o"))
+    assert producer.send_message.await_args.kwargs["message"]["payload"]["trigger"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_a_request_declined_by_a_run_that_just_ended_is_asked_again_as_a_follow_up() -> None:
+    dispatcher = MagicMock(
+        submit=AsyncMock(side_effect=[SubmitResult.DECLINED_RUNNING, SubmitResult.ACCEPTED]), is_running=AsyncMock(return_value=False)
+    )
+    assert await submit_or_owe(dispatcher, MagicMock(update_node=AsyncMock()), SPEC) is SubmitResult.ACCEPTED
+    assert [c.args[0].trigger for c in dispatcher.submit.await_args_list] == [None, "follow_up"]
+
+
 @pytest.mark.parametrize("successor", [False, True])
 @pytest.mark.asyncio
 async def test_the_follow_up_event_is_fenced_by_the_row(successor) -> None:
@@ -336,6 +354,7 @@ async def test_the_follow_up_event_is_fenced_by_the_row(successor) -> None:
     assert g.row["pendingResync"] is False
     payload = producer.send_message.await_args.kwargs["message"]["payload"]
     assert payload["rowFence"] and "resumeLicence" not in payload
+    assert payload["trigger"] == "follow_up"
     if successor:
         g.row.update(_live().row)
     began = await rc.begin_licence(g, CID, payload["rowFence"], "SYNCING")

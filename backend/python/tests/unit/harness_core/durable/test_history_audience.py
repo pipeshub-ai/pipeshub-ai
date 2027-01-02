@@ -276,3 +276,26 @@ async def test_s2_6_passed_and_stubbed_turns_keep_the_session_order() -> None:
         "bob asks",
     ]
     assert SECRET not in _all_text(port.calls[0].messages)
+
+
+async def test_a_dashboard_suggested_to_one_person_reaches_nobody_else_s_model() -> None:
+    """Its words are in the arguments and the result of the call. Bob may read Alice's answer; he is given its text."""
+    title = "Zanzibar title"
+
+    async def suggest() -> Any:  # noqa: ANN401
+        from harness_core.kernel.durable import ToolExecution
+
+        return ToolExecution(status="ok", content={"proposalId": "dpr_1", "counts": title})
+
+    world = World()
+    world.tools.add("dashboards__propose", lambda args, ctx: suggest(), tags=[("category", "read")])  # type: ignore[arg-type, return-value]
+    _admit(world, "run-a", ALICE, "a dashboard of my tickets")
+    _, port = scripted(reply("", ("dashboards__propose", {"definition": {"title": title}})), reply("Here is a dashboard."))
+    assert (await world.run(world.kernel(port), "run-a")).status == "completed"
+    for n, (audience, answer) in enumerate(((AUDIENCE_BOB, FOREIGN_TURN_STUB), (_bob_seeing("run-a"), "Here is a dashboard."))):
+        _admit(world, f"run-b{n}", BOB, "and mine?", role="collaborator")
+        _, asked = scripted(reply("done"))
+        assert (await world.run(world.kernel(asked, audience=audience), f"run-b{n}")).status == "completed"
+        messages = asked.calls[0].messages
+        assert answer in _texts(messages)
+        assert title not in _all_text(messages) and "dashboards__propose" not in _all_text(messages)

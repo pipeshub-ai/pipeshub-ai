@@ -29,6 +29,7 @@ from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.utils.error_class import classify_error
 from tests.support.log_capture import failure_line
 from tests.support.openapi_spec import openapi_spec
+from tests.unit.modules.code_graph.sync_point_fakes import stored_sample
 
 from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider
 from .test_repo_identity import BLOBS, MAIN, TwoRepos
@@ -752,3 +753,54 @@ async def test_a_sample_read_that_fails_is_a_503_not_a_shorter_list() -> None:
     with pytest.raises(TimeoutError):
         await list_code_repos(graph, ORG, USER)
     assert _client(graph).get("/api/v1/code-graph/repos").status_code == 503
+
+
+class _StatesByKey(Repos):
+    """Serves /repos' one-call state read from the per-key ``get_nodes_by_filters`` a subclass overrides."""
+
+    async def get_nodes_by_field_in(self, collection, field_name, field_values, return_fields=None,
+                                    transaction=None, raise_on_error=False) -> list[dict]:
+        if collection == "syncPoints":
+            return [{"orgId": ORG, "syncPointKey": k, **(await self.get_nodes_by_filters(
+                collection, {"syncPointKey": k}))[0]} for k in field_values]
+        return await super().get_nodes_by_field_in(collection, field_name, field_values, return_fields,
+                                                   transaction, raise_on_error)
+
+
+class _Partial(_StatesByKey):
+    """shop is partial with failed and stuck files; admin failed after a partial build, its gap fields left in place."""
+
+    async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None,
+                                   raise_on_error=False) -> list[dict]:
+        if collection == "syncPoints":
+            admin = filters.get("syncPointKey", "").startswith("g-admin-code")
+            return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "failed" if admin else "partial",
+                     "edgeBuildVersion": EDGE_RULES_VERSION, "edgeBuildFailedFiles": 2, "edgeBuildStuckFiles": 1,
+                     "edgeBuildGapSample": stored_sample([{"path": f"src/{n}.py", "status": "FAILED"} for n in "abcdefg"])}]
+        return await super().get_nodes_by_filters(collection, filters, return_fields, transaction, raise_on_error)
+
+
+async def test_the_repos_route_lists_the_files_a_partial_graph_leaves_out() -> None:
+    item = openapi_spec()["paths"]["/code-graph/repos"]["get"]["responses"]["200"]["content"]["application/json"][
+        "schema"]["properties"]["repos"]["items"]
+    by_repo = {r["repo"]: r for r in _client(_Partial()).get("/api/v1/code-graph/repos").json()["repos"]}
+    missing = by_repo["acme/shop"]["missing_files"]
+    assert missing == {"failed": 2, "stuck": 1, "sample": ["src/a.py", "src/b.py", "src/c.py", "src/d.py", "src/e.py"]}
+    spec = item["properties"]["missing_files"]
+    assert set(missing) == set(spec["properties"]) == set(spec["required"])
+    assert len(missing["sample"]) <= spec["properties"]["sample"]["maxItems"]
+    assert "missing_files" not in by_repo["acme/admin"], "gaps an earlier build left are not shown beside another status"
+
+
+class _StuckOnly(_StatesByKey):
+    async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None,
+                                   raise_on_error=False) -> list[dict]:
+        if collection == "syncPoints":
+            return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "partial", "edgeBuildVersion": EDGE_RULES_VERSION,
+                     "edgeBuildStuckFiles": 2, "edgeBuildGapSample": stored_sample([{"path": "src/s.py", "status": "QUEUED"}])}]
+        return await super().get_nodes_by_filters(collection, filters, return_fields, transaction, raise_on_error)
+
+
+def test_a_repo_partial_only_from_stuck_files_lists_them() -> None:
+    by_repo = {r["repo"]: r for r in _client(_StuckOnly()).get("/api/v1/code-graph/repos").json()["repos"]}
+    assert by_repo["acme/shop"]["missing_files"] == {"failed": 0, "stuck": 2, "sample": ["src/s.py"]}

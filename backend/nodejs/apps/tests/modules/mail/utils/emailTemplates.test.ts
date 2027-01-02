@@ -199,6 +199,33 @@ describe('mail/utils/emailTemplates', () => {
       expect(noOrg).to.not.match(/from\s+(asked|null)/)
     })
 
+    it('connectorAccountConnect names the workspace to choose, or says who can tell', () => {
+      const data = {
+        connectorName: 'Team Notion',
+        sourceName: 'Notion',
+        link: 'https://app.test/connect-account?token=t1',
+        optOutLink: 'https://app.test/connect-account?token=t1&optOut=1',
+        expiresInDays: 7,
+        asksForWorkspace: true,
+        connectorPhrase: 'the Team Notion connector',
+      }
+      const named = emailTemplates.connectorAccountConnect({ ...data, workspaceName: '<b>Acme</b>', addNoun: true })
+      expect(named).to.match(/Create the token in the <strong[^>]*>&lt;b&gt;Acme&lt;\/b&gt;<\/strong>\s+workspace\./)
+
+      const unknown = emailTemplates.connectorAccountConnect({ ...data, workspaceName: null })
+      expect(unknown).to.match(/Your admin can tell you which Notion workspace the Team Notion connector uses\./)
+      expect(unknown).to.match(/personal access token from Notion/)
+
+      // The sender says whether the noun is wanted and how to name the connector.
+      const sent = emailTemplates.connectorAccountConnect({ ...data, workspaceName: 'Acme', addNoun: true })
+      expect(sent).to.match(/Create the token in the <strong[^>]*>Acme<\/strong> workspace\./)
+      const said = emailTemplates.connectorAccountConnect({ ...data, workspaceName: 'Acme Workspace', addNoun: false })
+      expect(said).to.match(/Create the token in <strong[^>]*>Acme Workspace<\/strong>\./)
+
+      const other = emailTemplates.connectorAccountConnect({ ...data, asksForWorkspace: false })
+      expect(other).to.not.include('workspace')
+    })
+
     it('should throw when templateData is null (compileTemplate guard)', () => {
       expect(() => emailTemplates.loginWithOTPRequest(null as any)).to.throw('Invalid templateData')
     })

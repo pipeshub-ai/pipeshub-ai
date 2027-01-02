@@ -1715,6 +1715,7 @@ These values are empty by default, which leaves the variable unset, except where
 | `config.janitorConversationRecordRedactionDryRun` | `JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN` (`false` empties chat answers that cite a file deleted by an earlier version; `true` makes the whole clean-up of deleted files' text report only. Empty follows the switch stored in the app: if that one turns the removal on, an empty value does not turn it off. With no stored switch they are only counted) |
 | `config.queryMaxTurnsPerWorker` | `QUERY_MAX_TURNS_PER_WORKER` |
 | `config.nodejsWorkers` | `NODEJS_WORKERS` |
+| `config.uploadIdleTimeoutSeconds`, `config.uploadMemoryBudgetMb` | `UPLOAD_IDLE_TIMEOUT_SECONDS`, `UPLOAD_MEMORY_BUDGET_MB` (an upload that sends nothing for that long is cut; uploads held in memory share that many MiB per Node process) |
 | `config.neo4jTransactionTimeout` | `NEO4J_TRANSACTION_TIMEOUT` (seconds one write into Neo4j may last; 900 by default, as with Compose, `0` for no limit) |
 | `config.searchContainerFilter` | `SEARCH_CONTAINER_FILTER` |
 | `config.reranker.url`, `.model`, `.wireFormat` | `RERANKER_URL`, `RERANKER_MODEL`, `RERANKER_WIRE_FORMAT` |
@@ -1824,6 +1825,19 @@ The chart serves the indexing governor's Prometheus metrics (a fixed set of seri
 Node serves its event-loop utilization on the container port named `node-metrics` (`metrics.node.port`, default `9090`) at `/metrics`. The Service lists that port too, for a ServiceMonitor (which scrapes the Service's endpoints one by one), and each pod carries `prometheus.io/scrape`, `prometheus.io/port` and `prometheus.io/path` annotations naming it; an annotation names one port, so scrape the governor's `metrics` port by its name. The earlier `monitoring.serviceMonitor` and `telemetry.otlp` values configured nothing and were removed.
 
 **Agent harness metrics.** Node's merged harness route (its own counters such as `pipeshub_auth_attempts_total`, the gateways', the sandbox broker's and the run store's gauges; the alert rules in `deployment/monitoring/prometheus/agent-harness.rules.yml`) listens only on the pod's loopback (`config.agentHarnessInternalPort`) and takes a scrape credential Node rotates, so no Prometheus outside the pod can read it. Set `metrics.harness.enabled=true` and `metrics.harness.remoteWrite.url` (a Prometheus started with `--web.enable-remote-write-receiver`, or any remote-write receiver): each pod then runs a Prometheus agent that scrapes its own Node with the credential Node writes to a memory-backed volume only the two containers share, and remote-writes every series with `pod` and `namespace` labels. Replicas are separate series: the rules add counters with `sum` and read gauges with `max`, which is right for both per-pod and shared series (the sandbox broker and the run store appear once per pod). With NetworkPolicy on and an in-cluster receiver, list it in `metrics.harness.remoteWrite.peers` (and `remoteWrite.port`); `remoteWrite.bearerTokenSecret` names a Secret key for a receiver that wants a token. Design: ADR-OPS-05.
+
+## Store usage reporting
+
+Every store the chart runs starts with its vendor's usage reporting off, so a cluster without internet access makes no
+lookups for it. `deployment/helm/tests/test_store_telemetry.py` checks each rendered store container.
+
+| Store | What reports | Switch (default) | Turn it back on |
+| --- | --- | --- | --- |
+| Qdrant | anonymous usage to telemetry.qdrant.io | `qdrant.env.QDRANT__TELEMETRY_DISABLED: "true"` | `"false"` |
+| Neo4j 5 | the server's usage report; Neo4j Browser's usage analytics | `neo4j.env.NEO4J_dbms_usage__report_enabled: "false"`, `neo4j.env.NEO4J_client_allow__telemetry: "false"` | `"true"`. Neo4j refuses to start on a setting name it does not know |
+| ArangoDB (before 3.12.10) | telemetrics that arangosh fetches from the server and sends | `arango.telemetricsApi: false` (`--server.telemetrics-api=false`) | `true` |
+| MongoDB | mongosh (probes, the initiate job, an operator's shell); mongod 7.0 and later has no free monitoring | `mongodb.mongoshTelemetry: false`: `/etc/mongosh.conf` with `forceDisableTelemetry: true` from the `<release>-mongosh-config` ConfigMap, mounted through `mongodb.extraVolumes`, `mongodb.arbiter.extraVolumes` and `mongodb.hidden.extraVolumes` for the subchart (keep those entries when you set your own) | `true` |
+| Redis | nothing: the server has no usage reporting | — | — |
 
 ## Validation
 

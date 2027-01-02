@@ -206,6 +206,12 @@ def indexing_fairness(slot_limit: "Callable[[str], int]") -> "IndexingFairness |
     return None
 
 
+def extra_pipeline_stages() -> "Sequence[StageSpec]":
+    """Stages the indexing pipeline runs after its built-in ones, each with its IO, concurrency limit and a
+    per-org on/off predicate (``app.modules.pipeline.stage_spec``). OSS: none."""
+    return ()
+
+
 def get_connector_registry_cls():
     """Return the ConnectorRegistry class (lazy to avoid circular imports)."""
     from app.connectors.core.registry.connector_registry import ConnectorRegistry
@@ -311,6 +317,7 @@ if TYPE_CHECKING:
     from app.connectors.sources.localKB.handlers.kh_listing_ext import (
         KnowledgeHubListing,
     )
+    from app.modules.pipeline.stage_spec import StageSpec
     from app.modules.retrieval.selection_scope import VectorNarrowing
     from app.services.graph_db.interface.graph_db_provider import (
         IGraphDBProvider,
@@ -333,6 +340,13 @@ if TYPE_CHECKING:
 def register_extra_toolsets(registry: "ToolsetRegistry") -> None:
     """Register edition-specific agent toolsets. OSS: no-op."""
     pass
+
+
+def search_prompt_sections(context: "Mapping[str, Any]") -> "Mapping[str, str]":
+    """Paragraphs of the knowledge-search mode text to replace for this request, by section name
+    (``internal_search_prompt.REPLACEABLE_SECTIONS``; an empty text drops the paragraph). ``context``
+    is the request's chat state. OSS: none, so the mode text is unchanged."""
+    return {}
 
 
 def register_extra_agent_hooks(hooks: "HookRegistry", context: "AgentContext") -> None:

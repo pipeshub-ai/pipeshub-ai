@@ -1,8 +1,9 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Callout, Dialog, Flex } from '@radix-ui/themes';
+import { useConnectorsStore } from '../store';
 
 // ========================================
 // Props
@@ -48,10 +49,22 @@ export function ConfigSuccessDialog({
   children,
 }: ConfigSuccessDialogProps) {
   const { t } = useTranslation();
+  const autoStartingId = useConnectorsStore((s) => s.autoStartingId);
+  const configuredId = useConnectorsStore((s) => s.newlyConfiguredConnectorId);
+  const startsByItself = open && autoStartingId !== null && autoStartingId === configuredId;
+  const startedIdRef = useRef<string | null>(null);
+
+  // A connector that was on before its settings were saved goes back on without asking: the dialog
+  // shows only when that fails, with the reason and the button to try again.
+  useEffect(() => {
+    const id = startsByItself ? autoStartingId : null;
+    if (id !== null && id !== startedIdRef.current) onStartSyncing();
+    startedIdRef.current = id;
+  }, [startsByItself, autoStartingId, onStartSyncing]);
 
   return (
     // Escape or a click outside means the same as "I'll do it later".
-    <Dialog.Root open={open} onOpenChange={(next) => !next && onDoLater()}>
+    <Dialog.Root open={open && (!startsByItself || Boolean(error))} onOpenChange={(next) => !next && onDoLater()}>
       <Dialog.Content
         maxWidth="420px"
         style={{ padding: 'var(--space-5)' }}

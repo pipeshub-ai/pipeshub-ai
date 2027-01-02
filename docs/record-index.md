@@ -128,7 +128,11 @@ this catalog's definition with the record-metadata property (`app/modules/attrib
 (keyword, number, date, bool, enum, person, reference, text), source, origin (`connector`, `pack:<name>`, `org`,
 `discovered`), description, aliases and visibility (`record`, or `restricted` for per-user field security), plus claim
 methods, cardinality, value class, enum options, capabilities, applicability contexts, `row_only`, `volatile`, values chunk,
-status and a catalog-assigned `key_epoch`. Restricted and row-only definitions fail closed: never indexed, never listed,
+status and a catalog-assigned `key_epoch`. An applicability context is a conjunction over connector, record group,
+record type, form and object type, stored with camelCase keys (`recordGroup`, `recordType`, `objectType`); a row naming
+a dimension this release does not know fails the load. `applies_to` is three-valued: in, out, or unknown when the
+subject lacks a dimension a context names. Nothing writes a context yet, and the index counts no empties, so
+applicability is not part of `projection_shape`. Restricted and row-only definitions fail closed: never indexed, never listed,
 until their grant source exists. Keys follow `app/modules/attributes/keys.py` (unfrozen); the registry's `*/` keys are in
 `app/modules/attributes/core_keys.py`.
 
@@ -203,8 +207,11 @@ keep the graph path.
 
 Any record can carry its source's own fields: `Record.source_attributes`, stored on the record as `sourceAttributes` (JSON
 text every graph store holds, keyed by catalog key) and returned in record query rows. The record schema accepts the field
-from this release, and records are written with it from the next (`entities.SOURCE_ATTRIBUTES_WRITE`): a schema change is
-expand-then-contract, so a process of the previous release never meets a record field it would refuse. A connector that adds an adapter for its
+from this release, and a connector's records are written with it from a later one, once the connector joins
+`entities.SOURCE_ATTRIBUTE_WRITERS` (read only through `entities.writes_values`; empty today, one connector joins at a
+time): a schema change is expand-then-contract, so a process of the previous release never meets a record field it would
+refuse. The list gates the read side too: a connector off it has its keys answer as unknown whatever its stored coverage
+says (`Catalog.covered`), so taking one off stops its writes and its answers together. A connector that adds an adapter for its
 custom fields does three things:
 
 1. registers each field in the catalog (`AttributeKit.register`, which saves through `GenerationalCatalogStore.save_scope`) under its own connector id;
@@ -270,6 +277,24 @@ and field-list read, like Jira Cloud's.
 onto the graph node (`rv`). It ships off (`RECORD_INDEX_V2_WRITE`, and only after `attr_rev.ATTR_REV_WRITE`). Every
 indexing replica runs it; there is no leader lease, so each rule below holds with two projectors on the same connector.
 
+`attr_rev.ATTR_REV_WRITE` is on: every store bumps `attrRev` and `changedAt` on each record write and logs each delete, and
+nothing reads them until a connector is on `SOURCE_ATTRIBUTE_WRITERS` or the projector is on. Turned off again, Neo4j and
+PostgreSQL stop bumping and logging; ArangoDB keeps the computed values it was given and goes on bumping, with no deletion
+log rows. The counter never goes back on any store. A write or delete made while the switch was off never reaches the
+feed, so once the projector has run, the switch is not turned off again without this recovery when it is turned back on.
+Clearing the projector's watermarks is not enough: the full pass that follows writes a record changed meanwhile at the
+fence its document already holds, which the writer skips as superseded, and never visits a record deleted meanwhile,
+which logged no row. What does bring both back is removing each affected connector's documents from the index
+(`IndexWriterV2.purge(org_id, connector_id)`, `app/services/vector_db/record_index.py`) while no projector runs on any
+replica: a page written by a projector still running could land after the purge. The next run reads the emptied index
+as a reset, whether its last pass finished or stopped at a saved cursor, drops the connector's saved pass state and
+projects every record still in the graph again, and a deleted record's document is gone with the rest. No command or
+route runs that purge on its own yet (the projector calls it only when a connector is deleted, behind its own barrier
+and a second pass). Until one ships, the switch stays on once the projector has run, and so a rollback that needs it
+off (past stored chunks, or past the type-generation guard, both below) is supported only while the projector has never
+run; once it has, those rollbacks wait for that command. The copy to PostgreSQL
+(`app/migrations/graph_to_pg/`) leaves the deletion log out while the projector is off and refuses it once it is on.
+
 - **Coverage is an overlay.** The coverage document (`attributes/coverage.py`) keeps the values pass's states in `keys`
   and the projector's marks beside them: `stale: {key: key_epoch}` and `first_pass`. `CoverageStore.load` answers the
   effective state (a marked key is `stale`; while `first_pass` holds, an `indexed` key reads `building`), and the values
@@ -288,8 +313,9 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   changed, or every one on a full sync). A chunk's keys move from `building` to `indexed` only when its pass finished over a complete
   sync's records, every id it asked for answered or documented gone, and a later sync's chunk-1 pass leaves them
   `indexed`. **Rolling back:** a build from before stored chunks rewrites the catalog without placements, so it
-  reads a later-chunk key as chunk 1 while its coverage still says `indexed`. Turn off `SOURCE_ATTRIBUTES_WRITE` and
-  `ATTR_REV_WRITE` before rolling back past stored chunks, so no later-chunk value is written that the older build
+  reads a later-chunk key as chunk 1 while its coverage still says `indexed`. Empty `SOURCE_ATTRIBUTE_WRITERS` and turn off
+  `ATTR_REV_WRITE` (only while the record-index projector has never run; see the switch above) before rolling back past
+  stored chunks, so no later-chunk value is written that the older build
   would misread; a later-chunk key is not reliable on the older build. Concurrent syncs of one Jira site in a process share one points budget for the hour (`SiteLedger`);
   separate processes do not, and stop on the quota headers. An issue whose `updated` is newer than the version the
   sync stored is left for the next sync, which reads it and its access first. Jira Cloud is the first connector that
@@ -333,7 +359,22 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   so a floor lost on its own is put back by the next save the store serves. Every connector in `CLAIM_WRITING_CONNECTORS`
   registers and restricts with the floor (`test_type_gen_floor_writers.py`). A listing that remembers what its records
   were read as names the generation too (Linear's whole-read mark), and a connector that only re-reads changed records
-  owes a full re-read before a save retypes its keys (`AttributeKit.register`'s `before_retype`).
+  owes a full re-read before a save retypes its keys (`AttributeKit.register`'s `before_retype`). The owe is stored in
+  the connector's own sync points before the save, so a run cut off after it still owes the read, and a failed write
+  fails the save; it is cleared only once the listing completes. It covers only the scopes holding a retyped key where
+  the connector can tell: Linear owes every team; Jira Cloud every project (a token in `attributes_reread`, met by the
+  project checkpoint after a listing with no lower bound that reaches every stored issue, those the date filters now
+  leave out included, and after the issues it could not write are saved to retry; a retry builds an issue again even
+  when Jira reports it unchanged); GitHub each retyped repository
+  (`labels_reread_owed` in its issues checkpoint, met by the first sweep of a run that reads the labels, which drops
+  the watermark and saved place; under a Modified window the sweep starts at the window, so issues stored before it
+  are not read again and the repository stays out of coverage); Notion each data source holding a retyped property (its rows listed through Query a
+  data source and stamped with the version of that answer; a query capped at its result limit, or with more pages it
+  cannot reach, leaves it owed). Coverage may
+  be met over several runs: a Jira project that met the token with nothing left to retry, and a GitHub repository
+  marked `labels_listed_whole`, count as read in full. The values passes past chunk 1 still need every record read in
+  one run. Zendesk's owed-coverage check reads every ticket while a key is `building`. `test_retype_reread_writers.py`
+  holds every member of `CLAIM_WRITING_CONNECTORS` to one of the two.
 - **A value not read whole is unknown.** A value the source holds that could not be read whole is stored as the
   unreadable marker `{"$unreadable": <reason>}` (`claims.unreadable`; a cut list, a list longer than
   `claims.MAX_STORED_VALUES`, a group, a failed read, an incomplete computation), never left out (which reads as empty)
@@ -437,7 +478,7 @@ What happens if a build from the window runs anyway (`app/modules/attributes/cat
 A build from before the type generation guard keeps the v2 layout and the seal, so the rollback check does not see its
 saves. It saves no `type_gen` on a row or the pointer, so while it runs every key reads at 0 and the guard is off: a
 record whose values were read before a retype reads as current for that key, on that build. This matters only while
-attribute value writes are on (`SOURCE_ATTRIBUTES_WRITE`). Rolling forward, the next save of a claim-writing connector
+a connector writes attribute values (`SOURCE_ATTRIBUTE_WRITERS`). Rolling forward, the next save of a claim-writing connector
 finds its floor under a pointer with no count, gives every key a new number above the floor, raises every key's epoch (the
 older build's projector may have projected a value read under an old type as current, and `type_gen` is not part of
 the shape the projector compares) and demotes every key, so every value read before is unknown until read again. On
@@ -447,8 +488,9 @@ documents and nodes again later, page by page, and until it reaches a document t
 build's projector wrote. Between the roll forward and that connector's next save the keys still read at 0: a reader
 has no floor to consult. That lasts until a register of that connector saves, which has no time bound: a connector
 synced only by hand saves when someone starts a sync, and a register that fails saves nothing. Operator step: do not roll back past the guard while a retyped key
-is still `building`, and turn off `SOURCE_ATTRIBUTES_WRITE` and `ATTR_REV_WRITE` before rolling back, as for stored
-chunks, so the older build writes no value it cannot stamp. Values read before the rollback still read as current on the
+is still `building`, and empty `SOURCE_ATTRIBUTE_WRITERS` and turn off `ATTR_REV_WRITE` before rolling back, as for stored
+chunks and likewise only while the record-index projector has never run, so the older build writes no value it cannot
+stamp. Values read before the rollback still read as current on the
 older build until the roll forward.
 
 Known limits: the seal sees definition writes, not the document writes of an older pod in a mixed fleet; a sealed scope

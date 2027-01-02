@@ -277,12 +277,14 @@ async def resolve_selection_scope(
     filters: Mapping[str, Any] | None,
     *,
     readable_only: bool = True,
+    use_memo: bool = True,
 ) -> SelectionScope | None:
     """The scope ``filters`` selects, or None when they select whole apps only.
 
     A selected node the user cannot read is left out when ``readable_only``
     (a per-turn selection); an allow-list is taken as stored, since every hit
-    is checked against the user anyway.
+    is checked against the user anyway. ``use_memo=False`` walks the graph
+    again, for a change that must see a folder as it is now.
 
     Raises:
         SelectionTooLargeError: more nodes than ``max_selection_nodes``.
@@ -295,7 +297,7 @@ async def resolve_selection_scope(
 
     memo_key = (org_id, user_key, readable_only, app_ids,
                 frozenset(group_ids), frozenset(record_ids), frozenset(exact_ids))
-    cached = _memo.get(memo_key)
+    cached = _memo.get(memo_key) if use_memo else None
     if cached and cached[0] > time.monotonic():
         return cached[1]
 
@@ -355,15 +357,17 @@ async def resolve_request_scopes(
     user_key: str,
     org_id: str,
     filters: Mapping[str, Any] | None,
+    *,
+    use_memo: bool = True,
 ) -> tuple[SelectionScope | None, list[SelectionScope]]:
     """The request's selection below app level (None without one) and every
     scope a cited record must lie in: the selection, a saved agent's sources,
     a project's sources, and any scope an edition adds (``extra_request_scopes``)."""
     from app import edition_services
 
-    selection = await resolve_selection_scope(graph_provider, user_key, org_id, filters)
+    selection = await resolve_selection_scope(graph_provider, user_key, org_id, filters, use_memo=use_memo)
     bounds = [
-        await resolve_selection_scope(graph_provider, user_key, org_id, bound, readable_only=False)
+        await resolve_selection_scope(graph_provider, user_key, org_id, bound, readable_only=False, use_memo=use_memo)
         or SelectionScope(app_ids=frozenset(bound["apps"]))
         for bound in allowed_filters(filters)
     ]
@@ -460,6 +464,8 @@ async def outside_connection(
     org_id: str,
     node_ids: Iterable[str],
     connection_sources: Mapping[str, Iterable[str]] | None,
+    *,
+    use_memo: bool = True,
 ) -> set[str]:
     """Of ``node_ids``, those a connected app limited to ``connection_sources``
     may not reach by id; none when the app has no limit.
@@ -476,7 +482,7 @@ async def outside_connection(
         return set(ids)
     bound: dict[str, Any] = {}
     _set_bound(bound, CONNECTION_BOUND_FILTER_KEYS, connection_sources)
-    _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, bound)
+    _, scopes = await resolve_request_scopes(graph_provider, user_key, org_id, bound, use_memo=use_memo)
     access = await _answered(graph_provider.check_access(user_key, org_id, node_ids=ids, scopes=scopes))
     return set(ids) - set(access.node_ids_in_scope)
 

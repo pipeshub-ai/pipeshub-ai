@@ -182,7 +182,7 @@ if start_stores; then
   if want mongo; then
     # The app's MONGO_URI carries the password as written: one that would need percent-encoding is refused before any user is.
     cp "$WORK/$PROJECT.env" "$WORK/env.kept"
-    sed -i 's/^MONGO_APP_PASSWORD=.*/MONGO_APP_PASSWORD=a%b@c/' "$WORK/$PROJECT.env"
+    sed -i.bak 's/^MONGO_APP_PASSWORD=.*/MONGO_APP_PASSWORD=a%b@c/' "$WORK/$PROJECT.env"
     out="$(run_users mongodb-users)"
     mv "$WORK/env.kept" "$WORK/$PROJECT.env"
     expect "mongodb-users refuses a password a connection string would have to encode" \
@@ -214,7 +214,7 @@ print("mkuser=" + r(() => conn.getDB("es").createUser({user: "x", pwd: "y", role
     out="$(mongo_js admin ROOT_PW 'conn.getDB("admin").createUser({user: "pipeshub_other", pwd: process.env.ROOT_PW,
       roles: [{role: "readWrite", db: "es"}, {role: "readWrite", db: "other"}]}); print("made")')"
     cp "$WORK/$PROJECT.env" "$WORK/env.kept"
-    sed -i 's/^MONGO_APP_USERNAME=.*/MONGO_APP_USERNAME=pipeshub_other/' "$WORK/$PROJECT.env"
+    sed -i.bak 's/^MONGO_APP_USERNAME=.*/MONGO_APP_USERNAME=pipeshub_other/' "$WORK/$PROJECT.env"
     out+="$(run_users mongodb-users)"
     mv "$WORK/env.kept" "$WORK/$PROJECT.env"
     expect "mongodb-users refuses an existing user with a role on another database" \
@@ -226,7 +226,7 @@ print("mkuser=" + r(() => conn.getDB("es").createUser({user: "x", pwd: "y", role
     out="$(mongo_js admin ROOT_PW 'conn.getDB("admin").createUser({user: "pipeshub_hand", pwd: process.env.APP_PW,
       roles: [{role: "readWrite", db: "es"}]}); print("made")')"
     cp "$WORK/$PROJECT.env" "$WORK/env.kept"
-    sed -i 's/^MONGO_APP_USERNAME=.*/MONGO_APP_USERNAME=pipeshub_hand/' "$WORK/$PROJECT.env"
+    sed -i.bak 's/^MONGO_APP_USERNAME=.*/MONGO_APP_USERNAME=pipeshub_hand/' "$WORK/$PROJECT.env"
     out+="$(run_users mongodb-users)"
     mv "$WORK/env.kept" "$WORK/$PROJECT.env"
     out+="$(mongo_js pipeshub_hand APP_PW '
@@ -242,7 +242,7 @@ print("roles=" + conn.getDB("admin").runCommand({connectionStatus: 1}).authInfo.
     out="$(run_users arango-users)"
     expect "arango-users creates the database, the app's login and the fencer" '[[ "$out" == 0* && "$out" == *"wrote pipeshub_app"* ]]'
     cp "$WORK/$PROJECT.env" "$WORK/env.kept"
-    sed -i 's/^ARANGO_APP_USERNAME=.*/ARANGO_APP_USERNAME=pipeshub_fencer/' "$WORK/$PROJECT.env"
+    sed -i.bak 's/^ARANGO_APP_USERNAME=.*/ARANGO_APP_USERNAME=pipeshub_fencer/' "$WORK/$PROJECT.env"
     out="$(run_users arango-users)"
     mv "$WORK/env.kept" "$WORK/$PROJECT.env"
     expect "it refuses the fencer's name for the app" '[[ "$out" != 0* && "$out" == *"must not be root or pipeshub_fencer"* ]]'
@@ -253,7 +253,7 @@ print("roles=" + conn.getDB("admin").runCommand({connectionStatus: 1}).authInfo.
     out="$(arango_js root ARANGO_ROOT_PW _system 'const u = require("@arangodb/users"); db._createDatabase("otherdb");
 u.save("pipeshub_other", require("internal").env.ARANGO_ROOT_PW); u.grantDatabase("pipeshub_other", "otherdb", "rw"); print("made")')"
     cp "$WORK/$PROJECT.env" "$WORK/env.kept"
-    sed -i 's/^ARANGO_APP_USERNAME=.*/ARANGO_APP_USERNAME=pipeshub_other/' "$WORK/$PROJECT.env"
+    sed -i.bak 's/^ARANGO_APP_USERNAME=.*/ARANGO_APP_USERNAME=pipeshub_other/' "$WORK/$PROJECT.env"
     out+="$(run_users arango-users)"
     mv "$WORK/env.kept" "$WORK/$PROJECT.env"
     expect "arango-users refuses an existing account with access to another database" \

@@ -7,11 +7,15 @@ must never abort the sync. What the helper then does with the pair is covered in
 tests/unit/connectors/core/test_authenticated_as_linking.py.
 """
 
+import ast
+import inspect
 import re
 import sys
+import textwrap
 import time
 from collections.abc import Callable
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,6 +27,9 @@ from app.connectors.core.base.connector.failure_notices import SyncRunState
 from app.connectors.core.base.connector.source_user_listing import (
     Presence,
     SourceUserListing,
+)
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
@@ -67,13 +74,27 @@ async def _send(call: Callable[[], object]) -> object:
     return await call()
 
 
+def _processor(**attrs: object) -> MagicMock:
+    # Spec'd on the real processor, so a processor call a connector gains is awaitable here without naming it,
+    # and a name the processor lacks fails by name. An unspec'd MagicMock answered every new async call with a
+    # plain MagicMock, which failed `await` in every sync-order test (app_messages_skipped_from, #9694).
+    processor = MagicMock(spec=DataSourceEntitiesProcessor)
+    processor.org_id = "org"
+    for name, value in attrs.items():
+        setattr(processor, name, value)
+    return processor
+
+
 def _connector(cls: type, **attrs: object) -> MagicMock:
     conn = MagicMock(spec=cls)
+    conn.data_entities_processor = _processor()
     conn.logger = MagicMock()
     conn.connector_id = "connector-1"
     conn.register_authenticated_source_user = AsyncMock()
     # A mock's run state is never "not signed out", and its call wrapper never makes the call.
     conn.run_state = SyncRunState()
+    # Set by the connector's __init__, so a spec'd mock lacks it; no graph, so no background job starts from a sync.
+    conn.data_store_provider = MagicMock(graph_provider=None)
     if cls is ZoomConnector:
         conn._signed_in = AsyncMock(side_effect=_send)
     for name, value in attrs.items():
@@ -229,7 +250,7 @@ class TestDropboxSyncOrder:
         )
         member = SimpleNamespace(profile=creator, role=SimpleNamespace(_tag="member_only"))
         members = TeamMembers(raw=[member], complete=True)
-        processor = MagicMock()
+        processor = _processor()
         processor.on_new_app_users = AsyncMock()
         processor.get_all_app_users = AsyncMock(return_value=[AppUser(
             app_name="DROPBOX", connector_id="connector-1", source_user_id="dbmid:C",
@@ -268,7 +289,7 @@ class TestDropboxSyncOrder:
             name=SimpleNamespace(display_name="M"),
         )
         members = TeamMembers(raw=[SimpleNamespace(profile=profile, role=SimpleNamespace(_tag="member_only"))], complete=True)
-        processor = MagicMock(
+        processor = _processor(
             on_new_app_users=AsyncMock(), get_all_app_users=AsyncMock(return_value=[]),
             withdraw_app_user_access=AsyncMock(),
         )
@@ -466,7 +487,7 @@ class TestZoomSyncOrder:
         conn._date_str = MagicMock(return_value="2026-01-01")
         conn._list_users = step("users", [MagicMock()], users_error)
         conn._build_app_users = MagicMock(return_value=[MagicMock()])
-        conn.data_entities_processor = MagicMock(on_new_app_users=step("write"))
+        conn.data_entities_processor = _processor(on_new_app_users=step("write"))
         conn._register_authenticated_identity = step("register", error=_ZoomStop())
         return conn
 
@@ -670,7 +691,7 @@ def _directory_conn(connector_cls: type, pages: list[dict], admin: object = None
         config={"credentials": {"auth": {"adminEmail": "admin@corp.com"}}},
         admin_data_source=admin_data_source,
         connector_name=_APP_NAME[connector_cls],
-        data_entities_processor=MagicMock(on_new_app_users=AsyncMock()),
+        data_entities_processor=_processor(on_new_app_users=AsyncMock()),
         _user_status=MagicMock(
             forget_fingerprint=AsyncMock(), remember_fingerprint=AsyncMock(), fingerprint_is_remembered=AsyncMock()
         ),
@@ -868,7 +889,7 @@ class TestSlackWorkspace:
             user_id_to_email_cache={"U0ALICE": "alice@corp.com"},
             _users_read_failed=False, _user_listing=listing,
             authenticator_email=AsyncMock(return_value=authenticator),
-            data_entities_processor=MagicMock(
+            data_entities_processor=_processor(
                 unlink_authenticator=AsyncMock(),
                 get_app_authenticator_user=AsyncMock(return_value={"_key": "admin-key", "email": authenticator}),
             ),
@@ -1298,7 +1319,7 @@ class TestJiraCloudSyncOrder:
         )
         conn.scope = ConnectorScope.TEAM.value
         conn.drop_authenticator_link_if_listed = step("drop")
-        conn.data_entities_processor = MagicMock(
+        conn.data_entities_processor = _processor(
             get_all_active_users=step("active", active_users), on_new_app_users=step("write"),
             get_app_user_links=AsyncMock(return_value=[]),
             withdraw_team_app_edge=step("gate"),
@@ -1411,7 +1432,7 @@ class TestJiraCloudSyncOrder:
             JiraConnector, data_source=MagicMock(), connector_name="JIRA", _user_bulk_forbidden=False,
             _user_bulk_refused=False, _user_read_unfinished=False, _user_listing=None,
         )
-        conn.data_entities_processor = MagicMock(
+        conn.data_entities_processor = _processor(
             org_id="org", get_all_app_users=AsyncMock(return_value=[]),
         )
         conn._fetch_all_jira_users_bulk = AsyncMock(return_value=raw)
@@ -1437,7 +1458,7 @@ class TestJiraDataCenterSyncOrder:
         conn.drop_authenticator_link_if_listed = step("drop")
         conn._read_own_account = step("own", ("admin@corp.com", "key-admin"))
         conn._read_server_version = step("version")
-        conn.data_entities_processor = MagicMock(
+        conn.data_entities_processor = _processor(
             get_all_active_users=step("active", active_users), on_new_app_users=step("write"),
             get_app_user_links=AsyncMock(return_value=[]),
         )
@@ -1578,7 +1599,7 @@ class TestJiraDataCenterSyncOrder:
             _user_list_rows_dropped=0, _user_listing=None,
             _dc_name_to_source_id={}, _seen_user_keys=set(),
         )
-        conn.data_entities_processor = MagicMock(
+        conn.data_entities_processor = _processor(
             org_id="org", get_all_app_users=AsyncMock(return_value=[]),
             get_all_active_users=AsyncMock(return_value=[]),
         )
@@ -1602,7 +1623,7 @@ class TestConfluenceCloudSyncOrder:
             _authenticated_confluence_email="admin@corp.com", _authenticated_confluence_account_id="acc-admin",
             _user_listing=None, _in_use=0, _close_after_sync=False,
         )
-        conn.data_entities_processor = MagicMock(org_id="org")
+        conn.data_entities_processor = _processor(org_id="org")
         conn.drop_authenticator_link_if_listed = step("drop")
         conn._open_audit_window = step("audit")
         self.listing = _creator_listing("creator@corp.com")
@@ -1687,7 +1708,7 @@ class TestConfluenceCloudUserListing:
             ConfluenceConnector, _held_back_users=[], _user_listing=None,
             _account_statuses_known=True, _inactive_account_ids=inactive or set(),
         )
-        conn.data_entities_processor = MagicMock(get_app_user_links=AsyncMock(return_value=[]))
+        conn.data_entities_processor = _processor(get_app_user_links=AsyncMock(return_value=[]))
         conn._get_fresh_datasource = AsyncMock(return_value=datasource)
         conn._read_site_listing = partial(ConfluenceConnector._read_site_listing, conn)
         conn._note_problem = MagicMock()
@@ -1925,7 +1946,7 @@ class TestConfluenceDataCenterSyncOrder:
             ConfluenceDataCenterConnector, external_client=MagicMock(), data_source=MagicMock(),
             config_service=MagicMock(), _user_listing=_creator_listing("stale@corp.com"),
         )
-        conn.data_entities_processor = MagicMock(org_id="org")
+        conn.data_entities_processor = _processor(org_id="org")
         conn.drop_authenticator_link_if_listed = step("drop")
         conn._open_audit_window = step("audit")
         conn._read_own_account = step("account")
@@ -1986,7 +2007,7 @@ class TestConfluenceDataCenterUserListing:
         self.datasource_calls = responses
         datasource = MagicMock(get_user_list_v1=AsyncMock(side_effect=responses))
         conn._get_fresh_datasource = AsyncMock(return_value=datasource)
-        conn.data_entities_processor = MagicMock(
+        conn.data_entities_processor = _processor(
             on_new_app_users=AsyncMock(), migrate_group_to_user_by_external_id=AsyncMock(),
             get_app_user_links=AsyncMock(return_value=[]),
         )
@@ -2131,7 +2152,7 @@ class TestSlackSyncOrder:
             SlackConnector, external_client=MagicMock(), config_service=MagicMock(),
             _users_read_failed=False, _user_listing=_finished("stale@corp.com"),
         )
-        conn.data_entities_processor = MagicMock(org_id="org")
+        conn.data_entities_processor = _processor(org_id="org")
         conn.drop_authenticator_link_if_listed = step("drop")
         conn._sync_users = step("users")
         conn._register_authenticated_identity = step("register", error=_SlackStop())
@@ -2184,7 +2205,7 @@ class TestSlackUserListing:
         conn._fail_if_token_refused = AsyncMock()
         conn._build_user_id_caches = AsyncMock()
         conn._to_app_user = partial(SlackConnector._to_app_user, conn)
-        conn.data_entities_processor = MagicMock(org_id="org", on_new_app_users=AsyncMock())
+        conn.data_entities_processor = _processor(org_id="org", on_new_app_users=AsyncMock())
         return conn
 
     @staticmethod
@@ -2445,7 +2466,7 @@ class TestGitHubTeamsSyncOrder:
     async def test_the_removal_pass_runs_before_anything_that_can_raise(self) -> None:
         order: list[str] = []
         conn = _connector(GitHubTeamsConnector, record_sync_point=MagicMock(), repos=MagicMock(), runtime=MagicMock())
-        conn.data_entities_processor = MagicMock(org_id="org", withdraw_team_app_edge=AsyncMock())
+        conn.data_entities_processor = _processor(org_id="org", withdraw_team_app_edge=AsyncMock())
         conn.drop_authenticator_link_if_listed = _steps(order)("drop")
         conn.repos.timestamps.cancel = AsyncMock(side_effect=RuntimeError("down"))
 
@@ -2555,7 +2576,7 @@ class TestUserSyncRaisesNoFullPass:
         order: list[str] = []
         step = _steps(order)
         conn = _connector(SlackConnector, external_client=MagicMock(), config_service=MagicMock())
-        conn.data_entities_processor = MagicMock(org_id="org")
+        conn.data_entities_processor = _processor(org_id="org")
         conn.drop_authenticator_link_if_listed = step("drop")
         conn._sync_users = step("users", error=RuntimeError("users.list down"))
         conn._register_authenticated_identity = step("register")
@@ -2575,7 +2596,7 @@ class TestUserSyncRaisesNoFullPass:
             GitHubTeamsConnector, record_sync_point=MagicMock(), repos=MagicMock(), runtime=MagicMock(),
             users=MagicMock(), projects=MagicMock(), config_service=MagicMock(),
         )
-        conn.data_entities_processor = MagicMock(org_id="org", withdraw_team_app_edge=AsyncMock())
+        conn.data_entities_processor = _processor(org_id="org", withdraw_team_app_edge=AsyncMock())
         conn.repos.timestamps.cancel = AsyncMock()
         conn.runtime.refresh_token_if_needed = AsyncMock()
         conn.runtime.log_rate_budget = AsyncMock()
@@ -2650,7 +2671,7 @@ class TestAnUnreadableAccountStillRemovesALinkTheListingRulesOut:
         conn.created_by = "creator-id"
         conn.authenticator_email = AsyncMock(return_value="creator@corp.com")
         link = AsyncMock(return_value=None)
-        conn.data_entities_processor = MagicMock(link_authenticator_to_source_user=link)
+        conn.data_entities_processor = _processor(link_authenticator_to_source_user=link)
         for name in ("drop_authenticator_link_if_listed", "_authenticator_presence", "_link_authenticator"):
             setattr(conn, name, partial(getattr(BaseConnector, name), conn))
         return link
@@ -2706,3 +2727,49 @@ class TestJiraDataCenterLookupRowsThatShowNoAddress:
         listing = await self._settle([{"emailAddress": ["creator@corp.com"]}, {"emailAddress": "other@corp.com"}])
 
         assert listing.presence("creator@corp.com") is Presence.UNKNOWN
+
+
+def _unspecd_processor_stand_ins() -> list[int]:
+    """Lines in this file that build a processor stand-in from an unspec'd mock rather than ``_processor``."""
+    tree = ast.parse(Path(__file__).read_text())
+    lines: list[int] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            named = any(
+                (isinstance(t, ast.Attribute) and t.attr == "data_entities_processor")
+                or (isinstance(t, ast.Name) and t.id == "processor")
+                for t in node.targets
+            )
+            pairs = [node.value] if named else []
+        elif isinstance(node, ast.keyword) and node.arg == "data_entities_processor":
+            pairs = [node.value]
+        else:
+            continue
+        lines.extend(
+            v.lineno for v in pairs
+            if isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id in {"MagicMock", "AsyncMock"}
+            and not any(k.arg in {"spec", "spec_set"} for k in v.keywords)
+        )
+    return lines
+
+
+def test_every_processor_stand_in_is_specd_on_the_real_processor() -> None:
+    assert not _unspecd_processor_stand_ins(), (
+        "build processor stand-ins with _processor(), so a call a connector gains is awaitable: "
+        f"lines {_unspecd_processor_stand_ins()}"
+    )
+
+
+async def test_a_processor_call_the_slack_sync_gains_is_awaitable_on_the_stand_in() -> None:
+    called = {
+        node.func.attr
+        for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(SlackConnector.run_sync))))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "data_entities_processor"
+    }
+    assert "app_messages_skipped_from" in called, sorted(called)
+    processor = _processor()
+    for name in sorted(called):
+        assert inspect.iscoroutinefunction(getattr(DataSourceEntitiesProcessor, name)) == isinstance(
+            getattr(processor, name), AsyncMock,
+        ), name

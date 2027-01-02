@@ -80,10 +80,13 @@ describe('a Markdown preview keeps its page', () => {
     await waitFor(() => expect(waiting.size).toBe(1));
     rerender(preview('blob:second'));
     await screen.findByText('The second file says that.');
-    const due = [...waiting.values()];
-    waiting.clear();
-    due.forEach((run) => run(0));
-    expect(container.querySelector('.highlight-c1')?.textContent).toBe('file says');
+    // The text can be on the page a moment before its highlighting is asked for.
+    await waitFor(() => {
+      const due = [...waiting.values()];
+      waiting.clear();
+      due.forEach((run) => run(0));
+      expect(container.querySelector('.highlight-c1')?.textContent).toBe('file says');
+    });
   });
 
   it('and is neither highlighted nor scrolled for a file that is still downloading', async () => {

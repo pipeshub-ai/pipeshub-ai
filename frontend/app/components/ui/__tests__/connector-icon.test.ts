@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveConnectorType } from '../ConnectorIcon';
+import { getConnectorIconConfig, resolveConnectorType } from '../ConnectorIcon';
 
 describe('resolveConnectorType', () => {
   it('gives API action groups the API icon', () => {
@@ -61,6 +61,15 @@ describe('resolveConnectorType', () => {
     expect(resolveConnectorType('Platforms')).toBe('generic');
     expect(resolveConnectorType('Zoho Forms')).toBe('generic');
     expect(resolveConnectorType('Microsoft Forms')).toBe('sharepoint');
+  });
+
+  it('gives custom sources an icon of their own, by type and by connector name', () => {
+    expect(resolveConnectorType('Custom Source')).toBe('custom-source');
+    expect(resolveConnectorType('CUSTOM SOURCE')).toBe('custom-source');
+    expect(resolveConnectorType('customsource')).toBe('custom-source');
+    expect(resolveConnectorType('Custom Source GitHub feed')).toBe('custom-source');
+    expect(resolveConnectorType('GitHub Custom Source')).toBe('github');
+    expect(getConnectorIconConfig('Custom Source').svg).toBe('/icons/connectors/customsource.svg');
   });
 
   it('maps Vercel MCP servers to the Vercel logo', () => {

@@ -4,17 +4,19 @@ import React, { useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Callout, Flex, Heading, Text } from '@radix-ui/themes';
+import { Box, Button, Callout, Flex, Heading, Text } from '@radix-ui/themes';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import {
   MOBILE_PAGE_PADDING_TOP,
   PAGE_PADDING_TOP,
 } from '@/app/(main)/workspace/components/settings-page-container';
+import { ConnectorIcon } from '@/app/components/ui';
 import { EmptyState } from '@/app/components/ui/empty-state';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { pagePaddingX } from '@/app/components/ui/responsive';
+import { PermissionLockIcon, useUserPermission } from '@/config';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useSessionGeneration } from '@/lib/hooks/use-session-generation';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
@@ -24,12 +26,15 @@ import { ConnectorsApi } from '../../api';
 import { ACTIVE_TEAM_CONNECTORS_KEY, fetchActiveTeamConnectors } from '../../cache-keys';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
 import type { Connector } from '../../types';
+import { InlineEditableName } from '../inline-editable-name';
 import { CUSTOM_SOURCE_TYPE } from './api';
 import { CreateSourceDialog } from './create-source-dialog';
 import { CredentialSection } from './credential-section';
 import { HeldPeopleSection } from './held-people-section';
 import { ReopenSection, useReopenState } from './reopen-section';
 import { ReadFailed } from './shared';
+import { SourceCard } from './source-card';
+import { SourceDetails, StateBadge } from './source-info';
 import { ProblemsSection, SourceStatus } from './source-status';
 
 const DELETION_POLL_MS = 10_000;
@@ -39,17 +44,6 @@ export function customSourceHref(sourceId?: string): string {
   const params = new URLSearchParams({ connectorType: CUSTOM_SOURCE_TYPE });
   if (sourceId) params.set('sourceId', sourceId);
   return `${LIST_PATH}?${params.toString()}`;
-}
-
-function StateBadge({ source }: { source: Connector }) {
-  const { t } = useTranslation();
-  const state =
-    source.status === CONNECTOR_INSTANCE_STATUS.DELETING ? 'removing' : source.isActive === false ? 'paused' : 'active';
-  return (
-    <Badge color={state === 'active' ? 'green' : state === 'paused' ? 'amber' : 'gray'} variant="soft">
-      {t(`workspace.customSources.state.${state}`)}
-    </Badge>
-  );
 }
 
 /**
@@ -68,6 +62,7 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
   const sourceId = useSearchParams().get('sourceId');
   const isNarrow = useIsBelowDesktop();
   const [creating, setCreating] = useState(false);
+  const canCreate = useUserPermission('createConnector');
   const { data, error, isValidating, mutate } = useSWR(ACTIVE_TEAM_CONNECTORS_KEY, fetchActiveTeamConnectors, {
     ...SWR_POLICY.list60s,
     // The list policy drops a repeat read within a minute, which would also drop the polling below.
@@ -80,6 +75,9 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
   });
   const sources = data?.connectors?.filter((c) => c.type === CUSTOM_SOURCE_TYPE);
   const source = sources?.find((c) => c._key === sourceId);
+  // Shown at once, so the old name does not come back when the list cannot be read again.
+  const renamed = (id: string, name: string) =>
+    void mutate((old) => old && { ...old, connectors: old.connectors?.map((c) => (c._key === id ? { ...c, name } : c)) });
   const back = sourceId ? customSourceHref() : LIST_PATH;
   const nothingHere = !enabled && sources?.length === 0 && !isValidating;
   useEffect(() => {
@@ -129,7 +127,12 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
                 {t('workspace.customSources.subtitle')}
               </Text>
             </Flex>
-            {enabled ? <Button onClick={() => setCreating(true)}>{t('workspace.customSources.new')}</Button> : null}
+            {enabled ? (
+              <Button disabled={!canCreate} onClick={() => setCreating(true)}>
+                {t('workspace.customSources.new')}
+                {!canCreate && <PermissionLockIcon />}
+              </Button>
+            ) : null}
           </Flex>
           {sources.length === 0 ? (
             <EmptyState
@@ -139,19 +142,13 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
           ) : (
             <Flex direction="column" gap="2">
               {sources.map((item) => (
-                <Button
+                <SourceCard
                   key={item._key}
-                  variant="soft"
-                  color="gray"
-                  size="3"
-                  style={{ justifyContent: 'space-between', gap: 'var(--space-3)', height: 'auto', paddingBlock: 'var(--space-3)' }}
-                  onClick={() => router.push(customSourceHref(item._key))}
-                >
-                  <Text size="2" style={{ minWidth: 0, overflowWrap: 'anywhere', textAlign: 'start' }}>
-                    {item.name}
-                  </Text>
-                  <StateBadge source={item} />
-                </Button>
+                  source={item}
+                  enabled={enabled}
+                  onOpen={() => router.push(customSourceHref(item._key))}
+                  onRenamed={(name) => renamed(item._key as string, name)}
+                />
               ))}
             </Flex>
           )}
@@ -169,6 +166,7 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
           source={source}
           enabled={enabled}
           onChanged={mutate}
+          onRenamed={(name) => renamed(sourceId, name)}
           // Off, with no other source left, there is no list to go to.
           onRemoved={() =>
             router.replace(enabled || sources.some((s) => s._key !== source._key) ? customSourceHref() : LIST_PATH)
@@ -192,17 +190,20 @@ function SourceDetail({
   source,
   enabled,
   onChanged,
+  onRenamed,
   onRemoved,
 }: {
   source: Connector;
   enabled: boolean;
   onChanged: () => Promise<unknown>;
+  onRenamed: (name: string) => void;
   onRemoved: () => void;
 }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState(false);
   const sourceId = source._key as string;
+  const canRename = useUserPermission('configureConnector');
   const reopen = useReopenState(sourceId);
   const paused = source.isActive === false;
   const deleting = source.status === CONNECTOR_INSTANCE_STATUS.DELETING;
@@ -237,9 +238,22 @@ function SourceDetail({
   return (
     <>
       <Flex justify="between" align="start" wrap="wrap" gap="3">
-        <Flex align="center" wrap="wrap" gap="2" style={{ minWidth: 0 }}>
-          <Heading size="5" weight="medium" style={{ overflowWrap: 'anywhere' }}>
-            {source.name}
+        {/* No wrapping here: a long name takes more lines beside its icon, not under it. */}
+        <Flex align="center" gap="2" style={{ minWidth: 0 }}>
+          <Flex flexShrink="0">
+            <ConnectorIcon type={source.type} size={24} />
+          </Flex>
+          <Heading size="5" weight="medium" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+            <InlineEditableName
+              connectorId={sourceId}
+              name={source.name}
+              textSize="3"
+              textWeight="medium"
+              fontSize="var(--font-size-4)"
+              locked={!canRename}
+              disabledReason={deleting ? t('workspace.connectors.instanceCard.removing') : undefined}
+              onRenamed={onRenamed}
+            />
           </Heading>
           <StateBadge source={source} />
         </Flex>
@@ -277,6 +291,7 @@ function SourceDetail({
               </Callout.Text>
             </Callout.Root>
           ) : null}
+          <SourceDetails source={source} />
           <SourceStatus sourceId={sourceId} />
           {/* Off, the server still lists and revokes: an admin must be able to stop a leaked secret. */}
           <CredentialSection sourceId={sourceId} readOnly={!enabled} />

@@ -1,19 +1,59 @@
 'use client';
 
+import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Text, Theme } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ChatApi } from '@/app/(main)/chat/api';
 import { keepHeldQuestion } from '@/app/(main)/chat/utils/queued-send';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { useSetupRequiredStore, type HeldQuestion, type SetupKind } from '@/lib/store/setup-required-store';
 
 const ICON: Record<SetupKind, string> = { llm: 'memory', embedding: 'hub', storage: 'folder', smtp: 'mail' };
 
+/** How often a question that waits for someone else to set up a model looks for one. */
+const MODEL_CHECK_MS = 30_000;
+
+/** Whether this person may use one of the models: a model can be limited to groups they are not in. */
+async function hasUsableModel(): Promise<boolean> {
+  const { models } = await ChatApi.fetchOrgLlmCatalog({ suppressErrorToast: true });
+  if (models.length === 0) return false;
+  const { group } = await ChatApi.fetchUnavailableModels();
+  return models.some((m) => !group.has(m.modelKey));
+}
+
+/** Someone else sets the model up, in their own browser: ask the server until there is one. */
+function WaitForModel() {
+  const resolve = useSetupRequiredStore((s) => s.resolve);
+  useEffect(() => {
+    let live = true;
+    const check = () => {
+      if (document.hidden) return;
+      hasUsableModel().then(
+        (usable) => {
+          if (live && usable) resolve(['llm']);
+        },
+        // Not known this time: the next check asks again.
+        () => {},
+      );
+    };
+    check();
+    const timer = setInterval(check, MODEL_CHECK_MS);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      live = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [resolve]);
+  return null;
+}
+
 /**
  * Says what the last refused action needs, above the composer or floating at the foot of the page.
  * An admin gets the panel that fixes it; a member (or a role not yet known) is told to ask one.
- * A held chat question can be asked again from here.
+ * A held chat question can be asked again from here, once there is a model to answer it.
  */
 export function SetupRequiredCard({
   floating = false,
@@ -46,8 +86,8 @@ export function SetupRequiredCard({
   const asking = floating || elsewhere ? null : held;
   // Once the latest refusal is dealt with, the question may still be waiting for its own.
   const waiting = missing.length || !asking ? missing : heldNeeds;
-  // What this person can set up comes first.
-  const kind = waiting.find((k) => !locked.includes(k)) ?? waiting[0];
+  // What an admin can set up comes first.
+  const kind = (isAdmin ? waiting.find((k) => !locked.includes(k)) : undefined) ?? waiting[0];
   // Nothing left to set up: only the question is left to ask.
   if (!kind && !asking) return null;
   // Some settings are out of this admin's hands.
@@ -55,16 +95,18 @@ export function SetupRequiredCard({
   const lockedTitle = kind === 'embedding' ? 'setupRequired.embedding.lockedTitle' : 'setupRequired.managed.title';
   const lockedBody = kind === 'embedding' ? 'setupRequired.embedding.lockedBody' : 'setupRequired.managed.body';
   const opens = isAdmin && !isLocked ? kind : undefined;
-  // A member cannot set anything up, and is not told which settings are missing.
+  // A member cannot set anything up. Only a missing model is named: it is what an admin has to be asked for.
   const forMember = !isAdmin && kind !== undefined;
+  // A later refusal for something else does not end the question's own wait.
+  const waitsForModel = asking !== null && (kind === 'llm' || heldNeeds.includes('llm')) && !opens;
   const heldLine = asking
     ? t('setupRequired.held', {
         question: asking.question || (asking.attachments ?? []).map((a) => a.recordName).join(', '),
       })
     : '';
-  const memberLine = forMember ? t('setupRequired.member.body') : '';
+  const memberLine = forMember ? t(waitsForModel && kind === 'llm' ? 'setupRequired.member.llm.body' : 'setupRequired.member.body') : '';
   const title = forMember
-    ? t('setupRequired.member.title')
+    ? t(kind === 'llm' ? 'setupRequired.member.llm.title' : 'setupRequired.member.title')
     : isLocked
       ? t(lockedTitle)
       : kind
@@ -93,6 +135,7 @@ export function SetupRequiredCard({
         boxShadow: 'var(--shadow-4)',
       }}
     >
+      {waitsForModel ? <WaitForModel /> : null}
       <Flex align="center" gap="3" wrap="wrap">
         <Flex
           align="center"
@@ -122,7 +165,7 @@ export function SetupRequiredCard({
           >
             {t('setupRequired.dismiss')}
           </Button>
-          {asking && (!kind || !isAdmin || (isLocked && kind !== 'embedding')) && onAskAgain && (!shownSlotId || shownSlotId === asking.slotId) ? (
+          {asking && !waitsForModel && (!kind || !isAdmin || (isLocked && kind !== 'embedding')) && onAskAgain && (!shownSlotId || shownSlotId === asking.slotId) ? (
             <Button
               size="3"
               variant="outline"

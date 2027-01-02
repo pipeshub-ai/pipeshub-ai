@@ -21,6 +21,7 @@ WRITTEN = sorted(
     "conversation.citation_verifications conversation.citations conversation.redacted_records content.documents content.projects "
     "content.project_members content.prompts platform.notifications platform.mail_log platform.connectors_config platform.outbox oauth.apps "
     "oauth.access_tokens oauth.refresh_tokens oauth.authorization_codes oauth.device_authorizations oauth.service_account_delegations oauth.delegation_events oauth.agent_registrations "
+    "dashboards.dashboards dashboards.dashboard_versions dashboards.dashboard_shares dashboards.dashboard_hand_overs dashboards.item_pins "
     "integrations.slack_threads integrations.slack_user_links platform.docstore_changes "      # (the change log: the reverse follower reads and trims it)
     # R45-CARRY: the key map, and the harness tables the carriers write
     "platform.docstore_keymap harness.personal_choices harness.data_keys "
@@ -41,7 +42,8 @@ READ_ONLY = ["migration.graph_capture", "migration.graph_rollback_log"]      # t
 DEPLOYMENT_WIDE = ["platform.docstore_keymap_deployment", "platform.docstore_refused", "harness.sandbox_reaps", "harness.erasure_backfill_plans", "harness.cp_deployment_head"]
 # tables that had no jobs privilege before, or only SELECT/DELETE (the sweeper) or SELECT/UPDATE/DELETE (the dispatcher)
 JOBS_NEVER_WRITES = ["content.documents", "content.projects", "content.project_members", "content.prompts", "oauth.apps", "oauth.service_account_delegations",
-                     "platform.mail_log", "platform.connectors_config", "integrations.slack_threads"]
+                     "platform.mail_log", "platform.connectors_config", "integrations.slack_threads",
+                     "dashboards.dashboards", "dashboards.dashboard_versions", "dashboards.dashboard_shares", "dashboards.dashboard_hand_overs", "dashboards.item_pins"]
 
 
 def test_the_import_role_cannot_log_in_and_holds_no_membership(rdb):

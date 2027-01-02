@@ -13,6 +13,7 @@ import pytest
 from app.migrations.code_path_scope_migration import skipped_key
 from app.schema.node_schema_registry import get_node_schema
 from app.schema.node_validator import NodeSchemaValidator, _compile
+from app.services.graph_db import attr_rev
 from app.services.graph_db.interface.graph_import import ImportRefusal
 
 if TYPE_CHECKING:
@@ -130,6 +131,28 @@ async def test_an_unchanged_re_copy_writes_no_new_row_version(pg_provider, pg_db
         assert await xmin() == before
         await pg_provider.import_nodes([_record("r1", nested={"a": 2, "b": [1, 2]})], "records")
         assert await xmin() != before
+
+
+async def test_with_the_store_clock_switch_on_a_copied_record_keeps_the_source_counter_and_clock(pg_provider, pg_db, org, org_ctx,
+                                                                                                    monkeypatch) -> None:
+    """The record trigger (graph_0046) would set attrRev and changedAt afresh, and a type row copied after its record would bump it."""
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "off")       # the type row here carries only what the bump reads
+
+    async def xmin() -> str:
+        return await pg_db.run(lambda tx: tx.fetchval("SELECT xmin::text FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = 'r1'", org))
+    with org_ctx(org):
+        assert await pg_provider.import_nodes([_record("r1", attrRev=41, changedAt=1_700_000_100_000)], "records") == []
+        before = await xmin()
+        assert await pg_provider.import_nodes([{"_key": "r1", "orgId": org, "name": "Q3 plan", "isFile": True, "extension": "pdf",
+                                                "mimeType": "application/pdf", "sizeInBytes": 1}], "files") == []
+        assert await xmin() == before
+        await pg_provider.import_nodes([_record("r1", attrRev=41, changedAt=1_700_000_100_000)], "records")
+        assert await xmin() == before
+        stored = await _stored(pg_db, org, "records", "r1")
+        assert (stored["attrRev"], stored["changedAt"]) == (41, 1_700_000_100_000)
+        assert await pg_provider.import_nodes([_record("r2")], "records") == []
+        assert not {"attrRev", "changedAt"} & set(await _stored(pg_db, org, "records", "r2"))
 
 
 async def test_the_revision_is_not_copied(pg_provider, pg_db, org, org_ctx, monkeypatch) -> None:

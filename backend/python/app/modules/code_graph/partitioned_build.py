@@ -287,7 +287,7 @@ async def _build_partitioned_edges(
         index = SymbolIndex()
         bindings = MemoryBindingStore()
     phase('files scanned', files=len(files.paths))
-    ts_configs = await eb._load_ts_configs(facts_source, org_id, files.paths)
+    ts_configs, ts_held = await eb._load_ts_configs(facts_source, org_id, files.paths)
     await eb._index_blocks(graph_provider, org_id, record_group_id, files, index)
     # Edges written on behalf of a type by the files that impl it: the first file (in ``order``) to write one keeps it.
     claimed: Any = scratch.set(.02) if scratch is not None else Table()
@@ -340,6 +340,8 @@ async def _build_partitioned_edges(
     # Repo-wide inputs, once (the vote streams the Go files' facts; nothing is kept).
     probe = eb._Builder(index, org_id, record_group_id, log, repo_paths, ts_configs, store=scratch)
     repo_globals: RepoGlobals = await take_repo_globals(index, probe.imports, org_id, facts_source)
+    if held_files := ts_held | repo_globals.held:
+        facts_source = eb._Withheld(facts_source, held_files, repo_globals.exempt)
     repo_globals.apply(probe.imports)
     probe._collect_re_exports()
     shared.extend((probe.imports, probe._by_record_name, probe.re_exports))
@@ -356,7 +358,7 @@ async def _build_partitioned_edges(
             chosen |= await eb._records_pointing_into(graph_provider, index, org_id, record_group_id, touched)
         dropped = await eb._type_imports_dropped(graph_provider, index, probe.imports, touched)
         chosen = await _in_thread(eb._with_impl_partners, index, chosen, touched, changed, dropped)
-        chosen |= eb._under_changed_ts_configs(ts_configs, files.paths, touched, set(deleted_names))
+        chosen |= eb._under_changed_ts_configs(ts_configs, files.paths, touched, set(deleted_names), ts_held)
     if not full:
         chosen |= (set(prior_selection or ()) | set(prior_skipped))
     else:
@@ -648,8 +650,7 @@ async def _build_partitioned_edges(
     # Decided before the first write: a store that cannot serve a fifth of the files is presumed down.
     with_blocks = chosen & set(order)
     unknown = unreadable & chosen
-    if unknown and len(unknown) >= eb._MIN_MISSING_FACTS_TO_ABORT \
-            and len(unknown) > eb._MAX_MISSING_FACTS_SHARE * len(with_blocks):
+    if eb._store_presumed_down(unknown, len(with_blocks), facts_source):
         raise eb.EdgeBuildAbortedError(
             f"stored facts unreadable for {len(unknown)} of {len(with_blocks)} files; keeping the existing edges")
     unknown |= eb.impl_owner_files(index, unknown) & chosen      # an impl no one could read owes its type's file its heritage edges

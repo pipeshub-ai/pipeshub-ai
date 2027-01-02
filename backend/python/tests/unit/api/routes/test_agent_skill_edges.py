@@ -266,5 +266,5 @@ def test_the_agent_routes_that_show_skills_cut_them_with_the_skill_stores_scoped
     source = inspect.getsource(agent._skills_as_the_caller_may_see_them)
     assert "SkillVisibility.of([user_key], teams=teams)" in source
     assert "await store.exists(name)" in source
-    for route in (agent.get_agent, agent.get_agent_version):
+    for route in (agent._get_agent, agent.get_agent_version):
         assert "_skills_as_the_caller_may_see_them(" in inspect.getsource(route)

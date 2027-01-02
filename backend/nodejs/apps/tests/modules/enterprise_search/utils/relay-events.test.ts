@@ -38,7 +38,7 @@ describe('stream relay: what reaches the browser', () => {
       'TOOL_CALL_START', 'status',
     ])
     expect([...RELAYED_CUSTOM_EVENTS].sort()).to.deep.equal([
-      'artifact', 'ask_user_question', 'message_discarded', 'retrieval_context', 'run_usage', 'tool_call_allowed', 'tool_unavailable',
+      'artifact', 'ask_user_question', 'dashboard_proposed', 'message_discarded', 'retrieval_context', 'run_usage', 'tool_call_allowed', 'tool_unavailable',
       'tools_unavailable',
     ])
   })
@@ -78,6 +78,16 @@ describe('stream relay: what reaches the browser', () => {
     expect(relayed(relay, 'CUSTOM', { type: 'CUSTOM', name: 'answer_sources', value: LABEL, runId: RUN })).to.equal(undefined)
     expect(relayed(relay, 'CUSTOM', { type: 'CUSTOM', name: 'some_new_event', value: {}, runId: RUN })).to.equal(undefined)
     expect(relayed(relay, 'CUSTOM', { type: 'CUSTOM', name: 'agent_mention', value: { type: 'participant', ref: 'p1' } })).to.equal(undefined)
+  })
+
+  it('gives the asker a suggested dashboard whole, a query named as a label field included, and nothing beside it', () => {
+    const relay = new StreamRelay()
+    const definition = { schemaVersion: 1, title: 'My tickets', queries: { audience: { where: [] }, provenance: { where: [] } } }
+    const value = { proposalId: 'dpr_1', definition, dashboardId: 'dsh_1', baseVersion: 3 }
+    expect(relayed(relay, 'CUSTOM', { type: 'CUSTOM', name: 'dashboard_proposed', value: { ...value, provenance: LABEL, records: ['r1'] }, runId: RUN })?.value).to.deep.equal(value)
+    const parts = [{ type: 'dashboard_proposal', ...value }]
+    const closing = relayed(relay, 'STATE_SNAPSHOT', { type: 'STATE_SNAPSHOT', runId: RUN, snapshot: { final: true, answer: 'x', parts } })
+    expect((closing?.snapshot as Row).parts).to.deep.equal(parts)
   })
 
   it('keeps a named custom event whole', () => {

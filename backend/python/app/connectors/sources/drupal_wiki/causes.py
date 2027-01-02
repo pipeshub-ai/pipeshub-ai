@@ -54,6 +54,8 @@ _WHAT_TO_DO = tuple((re.compile(pattern, re.IGNORECASE), advice) for pattern, ad
     (r"read the page structure of (?!the Drupal Wiki space)",
      "Nothing, no page is missing because of it. The wiki refuses the GraphQL query SpaceContentStructure, and only Drupal "
      "Wiki's support can allow it"),
+    (r"refused to list the pages of .*\(personal spaces or the trash\)",
+     "Nothing, unless these pages belong in PipesHub. Then let the token's user read them in Drupal Wiki"),
     (r"of the Spaces filter to this token",
      "Make the token's user a member of these spaces, or take them out of the Spaces filter"),
     (r"Drupal Wiki counts \d+ page",

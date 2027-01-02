@@ -40,7 +40,7 @@ from app.modules.parsers.plain_table_layout import (
     table_summary_lead,
 )
 from app.modules.parsers.text_decoding import decode_text
-from app.services.paid_calls.accessors import indexing_table_model, mode_is_private
+from app.services.paid_calls.accessors import mode_is_private
 from app.services.paid_calls.interface import TablePurpose
 from app.services.paid_calls.table_sites import table_call
 from app.services.parsing.interface import ParseResult
@@ -63,6 +63,7 @@ from app.utils.table_enrichment import (
     describe_row_dicts,
     fallback_table_summary,
     gather_or_cancel,
+    indexing_llm_or_none,
     stored_row_texts,
     tables_without_model,
     with_plain_table_summaries,
@@ -255,9 +256,8 @@ class CSVParser:
             # The org's mode, not the table-summary setting: a cloud org may turn table summaries off too.
             private = await mode_is_private()
             text = delimited_text(content, record_name.rsplit(".", 1)[-1] if "." in record_name else "csv", private=private)
-            llm = None
-            if not plain:
-                llm = await indexing_table_model(self.config_service)
+            # None when no model is set up too: the rows are indexed as plain text, as tables in documents are.
+            llm = None if plain else await indexing_llm_or_none(self.config_service, logger)
 
             if parse_pool.should_offload(len(content)):
                 tables = await self.read_tables_in_worker(text, record_name)

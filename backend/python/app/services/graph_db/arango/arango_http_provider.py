@@ -61,8 +61,21 @@ from app.config.constants.neo4j import EDGE_COLLECTION_TO_RELATIONSHIP
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import aql_not_a_service_account
 from app.config.custom_source_stores import CustomSourcesNotSupported, offered_on
+from app.connectors.core.base.data_processor.chat_authors import (
+    CHAT_AUTHORS_CLAIM_FIELD,
+    CHAT_AUTHORS_CLAIM_TTL_MS,
+    CHAT_AUTHORS_CLAIM_UNTIL_FIELD,
+    CHAT_AUTHORS_COPIED_VERSION,
+    CHAT_AUTHORS_COPIED_VERSIONS,
+    CHAT_AUTHORS_CURSOR_FIELD,
+    CHAT_AUTHORS_VERSION_FIELD,
+)
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
+)
+from app.connectors.core.base.data_processor.partial_marks import (
+    AUTHORS_PARTIAL_FIELD,
+    partial_mark,
 )
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
 from app.core.db import writes_refused
@@ -131,6 +144,12 @@ from app.modules.indexing.record_diagnostics import WriteKind, aql_parts
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.named_entities.graph_ops import NamedEntityGraphMixin
 from app.modules.pipeline import parser_identity
+from app.modules.retrieval.record_fields import (
+    CHAT_TYPES,
+    MAIL_FIELDS_NOT_ANSWERED,
+    MAIL_LIST_CUT_AT,
+    recipients_partial_stored,
+)
 from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.schema.arango.documents import (
     AGENT_SKILLS_SCHEMA_GENERATION,
@@ -140,6 +159,7 @@ from app.schema.arango.documents import (
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
     USER_SCHEMA_GENERATION,
+    WEBPAGE_SCHEMA_GENERATION,
     agent_schema,
     agent_skill_candidates_schema,
     agent_skill_versions_schema,
@@ -262,7 +282,11 @@ from app.services.graph_db.common.connector_delete import (
     VIRTUAL_RECORD_IDS,
     Emptied,
 )
-from app.services.graph_db.common.containment import containment_param, walk_containment
+from app.services.graph_db.common.containment import (
+    attachment_param,
+    containment_param,
+    walk_containment,
+)
 from app.services.graph_db.common.grant_locks import log_reaped, work
 from app.services.graph_db.common.name_match import (
     aql_file_name,
@@ -311,6 +335,7 @@ from app.services.graph_db.common.record_query_rows import (
     LINKED_PER_ROW,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
+    PUSHED_MAIL_TEXT,
     WALK_EDGES_PER_NODE,
     WALK_PARENTS_PER_RECORD,
     CandidateKey,
@@ -319,8 +344,12 @@ from app.services.graph_db.common.record_query_rows import (
     WalkEdge,
     bounded_walk,
     classified_entities,
+    mail_lists_guarded,
     matches_nothing,
+    page_label_prune_for,
     pushed_list_property,
+    pushed_mail_held,
+    pushed_mail_properties,
     record_query_seed,
     walk_levels,
     with_walked_records,
@@ -594,6 +623,7 @@ MAX_REINDEX_DEPTH = 100  # Maximum depth for reindexing records (unlimited depth
 TYPED_SCHEMA_GUARDS: tuple[tuple[str, dict[str, Any], int], ...] = (
     (CollectionNames.MAILS.value, mail_record_schema, MAIL_SCHEMA_GENERATION),
     (CollectionNames.MESSAGES.value, message_record_schema, MESSAGE_SCHEMA_GENERATION),
+    (CollectionNames.WEBPAGES.value, webpage_record_schema, WEBPAGE_SCHEMA_GENERATION),
 )
 
 # Collection definitions with their schemas
@@ -836,7 +866,7 @@ def _aql_log_removed(collection: str, old: str = "OLD", *, suffix: str = "") -> 
 
 #: The field of a ``recordValues`` tombstone (the Unix time in seconds its record was deleted), and how long the TTL index
 #: keeps it: far longer than one write of resolved values (at most ``attr_rev.FEED_PAGE_MAX`` rows) takes.
-_RECORD_VALUES_GONE_AT = "goneAt"
+RECORD_VALUES_GONE_AT = "goneAt"
 RECORD_VALUES_TOMBSTONE_TTL_S = 600
 
 
@@ -854,7 +884,7 @@ def _aql_remove_record_values(collection: str, old: str = "OLD", *, suffix: str 
         return ""
     return f"""
         LET valuesRemoved{suffix} = (FOR gone IN ({old} == null ? [] : [{old}])
-            LET tombstone = {{orgId: gone.orgId, connectorId: gone.connectorId, {_RECORD_VALUES_GONE_AT}: DATE_NOW() / 1000}}
+            LET tombstone = {{orgId: gone.orgId, connectorId: gone.connectorId, {RECORD_VALUES_GONE_AT}: DATE_NOW() / 1000}}
             UPSERT {{_key: gone._key}} INSERT MERGE(tombstone, {{_key: gone._key}}) REPLACE tombstone IN {attr_rev.RECORD_VALUES})"""
 
 
@@ -3334,7 +3364,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         if not await self.http_client.ensure_persistent_index(attr_rev.RECORD_VALUES, ["orgId", "connectorId"],
                                                               name="record_values_org_connector"):
             raise RuntimeError("the record values index could not be created")
-        await self.http_client.ensure_ttl_index(attr_rev.RECORD_VALUES, _RECORD_VALUES_GONE_AT, RECORD_VALUES_TOMBSTONE_TTL_S,
+        await self.http_client.ensure_ttl_index(attr_rev.RECORD_VALUES, RECORD_VALUES_GONE_AT, RECORD_VALUES_TOMBSTONE_TTL_S,
                                                 name="record_values_tombstone_ttl")
         self.__dict__["_record_values_ready"] = True
 
@@ -7850,6 +7880,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
+        after_key: str | None = None,
     ) -> list[dict[str, Any]]:
         if not prefixes:
             return []
@@ -7858,6 +7889,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         FOR b IN {CollectionNames.BLOCKS.value}
             FILTER b.orgId == @orgId AND b.connectorId == @connectorId
             FILTER @groups == null OR b.recordGroupId IN @groups
+            FILTER @after == null OR b._key > @after
             FILTER LENGTH(
                 FOR r IN (b.externalRefs || [])
                     FOR p IN @prefixes
@@ -7873,7 +7905,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             return await self.http_client.execute_aql(
                 query,
                 bind_vars={"orgId": org_id, "connectorId": connector_id, "prefixes": prefixes, "limit": limit,
-                           "groups": record_group_ids},
+                           "groups": record_group_ids, "after": after_key},
                 txn_id=transaction,
             ) or []
         except Exception as e:
@@ -12463,6 +12495,60 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             bind_vars={"org_id": org_id, "keys": keys},
         )
         return [dict(r) for r in rows or []]
+
+    async def get_connector_accounts(
+        self, org_id: str, connector_id: str, *, node_ids: list[str] | None = None,
+        source_ids: list[str] | None = None, source_keys: list[str] | None = None,
+    ) -> list[dict[str, str]]:
+        """See :meth:`IGraphDBProvider.get_connector_accounts`: a user's or a person's links by the edge index on
+        ``_from``, or by the account over the app's links (``_to``), as ``get_user_by_source_id`` reads one; an
+        outsider's key by document key or by ``(orgId, sourceKey)``."""
+        ids = sorted({str(i) for i in node_ids or () if i})
+        accounts = sorted({str(i) for i in source_ids or () if i})
+        keys = sorted({str(k) for k in source_keys or () if k})
+        if not org_id or not connector_id or not (ids or accounts or keys):
+            return []
+        users, people = CollectionNames.USERS.value, CollectionNames.PEOPLE.value
+        links = CollectionNames.USER_APP_RELATION.value
+        rows = await self.http_client.execute_aql(
+            f"""
+            LET app = CONCAT("{CollectionNames.APPS.value}/", @connector_id)
+            LET by_user = (
+                FOR coll IN ["{users}", "{people}"]
+                    FOR uid IN @ids
+                        LET u = DOCUMENT(CONCAT(coll, "/", uid))
+                        FILTER u != null AND u.orgId == @org_id
+                        FOR e IN {links}
+                            FILTER e._from == u._id AND e._to == app AND e.sourceUserId != null
+                            RETURN {{collection: coll, id: u._key, sourceUserId: e.sourceUserId}}
+            )
+            LET by_account = LENGTH(@accounts) == 0 ? [] : (
+                FOR e IN {links}
+                    FILTER e._to == app AND e.sourceUserId IN @accounts
+                    LET coll = PARSE_IDENTIFIER(e._from).collection
+                    FILTER coll IN ["{users}", "{people}"]
+                    LET u = DOCUMENT(e._from)
+                    FILTER u != null AND u.orgId == @org_id
+                    RETURN {{collection: coll, id: u._key, sourceUserId: e.sourceUserId}}
+            )
+            LET by_person = (
+                FOR pid IN @ids
+                    LET p = DOCUMENT(CONCAT("{people}/", pid))
+                    FILTER p != null AND p.orgId == @org_id AND p.sourceKey != null
+                    RETURN {{collection: "{people}", id: p._key, sourceKey: p.sourceKey}}
+            )
+            LET by_key = LENGTH(@keys) == 0 ? [] : (
+                FOR p IN {people}
+                    FILTER p.orgId == @org_id AND p.sourceKey IN @keys
+                    RETURN {{collection: "{people}", id: p._key, sourceKey: p.sourceKey}}
+            )
+            FOR row IN UNION_DISTINCT(by_user, by_account, by_person, by_key)
+                SORT row.collection, row.id, row.sourceUserId, row.sourceKey
+                RETURN row
+            """,
+            bind_vars={"org_id": org_id, "connector_id": connector_id, "ids": ids, "accounts": accounts, "keys": keys},
+        )
+        return [{k: str(v) for k, v in dict(r).items() if v is not None} for r in rows or []]
 
     @staticmethod
     def _has_edges(var: str, collections: Iterable[str]) -> str:
@@ -17282,7 +17368,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 RETURN row.k
             """,
             {"@records": CollectionNames.RECORDS.value, "@values": attr_rev.RECORD_VALUES, "org_id": org_id,
-             "gone_at": _RECORD_VALUES_GONE_AT,
+             "gone_at": RECORD_VALUES_GONE_AT,
              "rows": [{"k": row.key, "c": row.connector_id, "n": row.attr_rev, "v": row.stored()} for row in ordered]},
         )
         return list(written or [])
@@ -28336,6 +28422,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
 
     def _record_query_hydration(self, facts: PushedFacts, bind_vars: dict[str, Any]) -> str:
         """The AQL that reads row ``r``; the edges in ``facts`` are read whole, so the cap never hides one a condition or a group decides on."""
+        bind_vars["attached_relations"] = attachment_param()
+        bind_vars["attached_file_types"] = sorted(CHAT_TYPES)
         relations = CollectionNames.ENTITY_RELATIONS.value
         people_decide = []
         if facts.get("people"):
@@ -28392,6 +28480,13 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         FILTER IS_SAME_COLLECTION("{CollectionNames.MAILS.value}", v) LIMIT 1 RETURN v)
                     LET fl = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                         FILTER IS_SAME_COLLECTION("{CollectionNames.FILES.value}", v) LIMIT 1 RETURN v)
+                    LET mg = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
+                        FILTER IS_SAME_COLLECTION("{CollectionNames.MESSAGES.value}", v) LIMIT 1 RETURN v)
+                    LET wp = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
+                        FILTER IS_SAME_COLLECTION("{CollectionNames.WEBPAGES.value}", v) LIMIT 1 RETURN v)
+                    LET cg = r.rootRecordGroupId == null ? null
+                        : FIRST(FOR g IN {CollectionNames.RECORD_GROUPS.value} FILTER g._key == r.rootRecordGroupId AND g.orgId == @org_id
+                                LIMIT 1 RETURN g)
                     LET people = {people}
                     LET organizations = {organizations}
                     LET links = {links}
@@ -28406,7 +28501,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "_key": r._key, "externalRecordId": r.externalRecordId,
                         "recordName": r.recordName, "recordType": r.recordType,
                         "connectorName": r.connectorName, "connectorId": r.connectorId,
-                        "recordGroupId": r.recordGroupId, "webUrl": r.webUrl,
+                        "recordGroupId": r.recordGroupId, "externalParentId": r.externalParentId,
+                        "externalGroupId": r.externalGroupId, "webUrl": r.webUrl,
                         "createdAt": r.sourceCreatedAtTimestamp, "updatedAt": r.sourceLastModifiedTimestamp,
                         "version": r.version, "sourceAttributes": r.sourceAttributes,
                         "extractedAttributes": r.extractedAttributes, "valuesAsOf": r.valuesAsOf,
@@ -28432,14 +28528,31 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "deal": d == null ? null : {{
                             amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed,
                         }},
-                        "mail": ml == null ? null : {{subject: ml.subject}},
+                        "mail": ml == null ? null : {{
+                            subject: ml.subject, fromAddress: ml.fromAddress, fromDomain: ml.fromDomain,
+                            toAddresses: ml.toAddresses, ccAddresses: ml.ccAddresses,
+                            recipientDomains: ml.recipientDomains, hasAttachments: ml.hasAttachments,
+                            isDraft: ml.isDraft, mailboxId: ml.mailboxId, threadId: ml.threadId,
+                            recipientsPartial: ml.recipientsPartial,
+                        }},
                         "file": fl == null ? null : {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}},
+                        "message": mg == null ? null : {{inThread: mg.inThread, hasAttachments: mg.hasAttachments,
+                                                         hasLinks: mg.hasLinks, hasEdits: mg.hasEdits,
+                                                         writerKind: mg.writerKind, appIds: mg.appIds,
+                                                         appNames: mg.appNames}},
+                        "webpage": wp == null ? null : {{labels: wp.labels, labelsReadAt: wp.labelsReadAt}},
+                        // A ternary, not AND: AQL runs a subquery under AND for every row, and the false branch is lazy from 3.12.1.
+                        "attachedFile": (r.recordType IN @attached_file_types) ? LENGTH(FOR af, ae IN 1..1 OUTBOUND r {CollectionNames.NODE_RELATIONS.value}
+                            FILTER ae.relationshipType IN @attached_relations AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", af)
+                                AND af.orgId == @org_id AND {aql_live_record("af")}
+                            LIMIT 1 RETURN 1) > 0 : false,
+                        "channel": cg == null ? null : {{channelType: cg.channelType, channelSharing: cg.channelSharing}},
                         "people": people, "organizations": organizations, "links": links,
                         "extractionStatus": r.extractionStatus, "indexingStatus": r.indexingStatus,
                         "hasIndexedCopy": r.hasIndexedCopy,
                         "virtualRecordId": r.virtualRecordId, "contentRev": r.contentRev, "mimeType": r.mimeType,
                         "sizeInBytes": r.sizeInBytes,
-                        "commenterCount": r.commenterCount, "commenterEdges": commenterEdges,
+                        "commenterCount": r.commenterCount, "commenterEdges": commenterEdges, "authorsPartial": r.authorsPartial,
                         "assigneeStated": t != null
                             ? ((t.assignee || "") != "" OR (t.assigneeEmail || "") != "" OR LENGTH(t.assignee_source_id || []) > 0)
                             : (pull != null ? (LENGTH(pull.assignee || []) > 0 OR LENGTH(pull.assigneeEmail || []) > 0) : null),
@@ -28585,6 +28698,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         for i, edges in enumerate(pushed.get("role_missing", [])):
             bind_vars[f"role_missing_{i}"] = list(edges)
             where.append(fragments_for(Dialect.AQL).role_missing("rec", f"role_missing_{i}", "org_id"))
+        if pushed.get("partial_mark"):
+            # Not false: an absent mark reads as true.
+            where.append(f"rec.{partial_mark(pushed['partial_mark'])} != false")
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             bind_vars[f"orgs_{i}"], bind_vars["org_edges"] = list(org_ids), list(ORGANIZATION_EDGES)
             bind_vars["undecided_extraction"] = list(CLASSIFICATION_UNDECIDED)
@@ -28627,18 +28743,43 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                                 OR IS_SAME_COLLECTION("{pulls}", w))
                             AND w.stateCategory != null AND w.stateCategory NOT IN @state_categories_{i}
                         LIMIT 1 RETURN 1) == 0""")
-        for i, entry in enumerate(pushed.get("lists", [])):
+        lists = pushed.get("lists", [])
+        page = ""
+        if (pages := page_label_prune_for(pushed)) is not None:
+            # A page's labels, where its connector stores them and it has no ticket or pull request node (whose labels win).
+            bind_vars["page_label_connectors"], bind_vars["page_label_types"], bind_vars["page_labels_fresh_after"] = pages
+            page = f"""
+                                OR (IS_SAME_COLLECTION("{CollectionNames.WEBPAGES.value}", t)
+                                    AND rec.connectorName IN @page_label_connectors AND rec.recordType IN @page_label_types
+                                    AND IS_NUMBER(t.labelsReadAt) AND t.labelsReadAt >= @page_labels_fresh_after
+                                    AND LENGTH(FOR k IN 1..1 OUTBOUND rec {is_of_type}
+                                        FILTER IS_SAME_COLLECTION("{tickets}", k) OR IS_SAME_COLLECTION("{pulls}", k)
+                                        LIMIT 1 RETURN 1) == 0)"""
+        for i, entry in enumerate(lists):
             prop = pushed_list_property(entry)
             bind_vars[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
+            held = page if prop == "labels" else ""
             # A pull request's list only where the record has no ticket: the evaluator reads a ticket's first.
             where.append(f"""LENGTH(FOR t IN 1..1 OUTBOUND rec {is_of_type}
                         FILTER (IS_SAME_COLLECTION("{tickets}", t) OR (IS_SAME_COLLECTION("{pulls}", t)
                                 AND LENGTH(FOR k IN 1..1 OUTBOUND rec {is_of_type} FILTER IS_SAME_COLLECTION("{tickets}", k)
-                                    LIMIT 1 RETURN 1) == 0))
+                                    LIMIT 1 RETURN 1) == 0){held})
                             AND IS_ARRAY(t.{prop})
                             AND LENGTH(t.{prop}[* FILTER NOT REGEX_TEST(TO_STRING(CURRENT), "^[ -~]*$")
                                 OR UPPER(TRIM(TO_STRING(CURRENT))) IN @lists_{i}]) == 0
                         LIMIT 1 RETURN 1) == 0""")
+        # Known misses only (``Pushdown.mail``): a mail goes only when its Mail node stores every property read with
+        # none of the wanted values; ``any_mail`` drops one only when that holds for every branch.
+        mail_groups = [[entry] for entry in pushed.get("mail", [])] + list(pushed.get("any_mail", []))
+        if mail_groups:
+            bind_vars["mail_unanswered"] = sorted(MAIL_FIELDS_NOT_ANSWERED)
+        mails = CollectionNames.MAILS.value
+        for i, entries in enumerate(mail_groups):
+            misses = " AND ".join(self._record_query_mail_miss(entry, f"mail_{i}_{j}", bind_vars)
+                                  for j, entry in enumerate(entries))
+            where.append(f"""(rec.connectorName IN @mail_unanswered OR LENGTH(FOR m IN 1..1 OUTBOUND rec {is_of_type}
+                        FILTER IS_SAME_COLLECTION("{mails}", m) AND {misses}
+                        LIMIT 1 RETURN 1) == 0)""")
         # Known misses only (``Pushdown.attributes``): a record goes only when its source claims lack the key or every
         # wanted value, its extracted claims do not name the key, and its stamp of the key's chunk is shown current.
         for i, entry in enumerate(pushed.get("attributes", [])):
@@ -28693,6 +28834,25 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             RETURN {{keys, capped: {hit_cap}}}
             """
         return query, bind_vars
+
+    @staticmethod
+    def _record_query_mail_miss(entry: dict[str, Any], name: str, bind_vars: dict[str, Any]) -> str:
+        """Whether the Mail document ``m`` is a known miss for one pushed ``mail`` entry: every property stored, none
+        holding a wanted value, no list among them at the writers' cut."""
+        bind_vars[name] = list(entry["values"])
+        props = pushed_mail_properties(entry)
+        lists = mail_lists_guarded(props)
+        held = " AND ".join([*(f"m.{p} != null" + (f' AND m.{p} != ""' if p in PUSHED_MAIL_TEXT else "")
+                               for p, is_list in props if not is_list),
+                             *(f'm.{p} != null AND m.{p} != ""' for p in pushed_mail_held(entry)),
+                             *(f"IS_ARRAY(m.{p})" for p in lists),
+                             *(["m.recipientsPartial == false"] if lists and recipients_partial_stored() else [])])
+        hits = " OR ".join((f"m.{p} ANY IN @{name}" if is_list else f"m.{p} IN @{name}") for p, is_list in props)
+        cut = [f"LENGTH(m.{p}) >= @mail_cut" for p in lists]
+        if cut:
+            # Bound only when read: ArangoDB refuses a query that binds a name it does not use.
+            bind_vars["mail_cut"] = MAIL_LIST_CUT_AT
+        return f"({held} AND NOT ({hits})" + (f" AND NOT ({' OR '.join(cut)})" if cut else "") + ")"
 
     @staticmethod
     def _record_query_attribute_kept(entry: Mapping[str, Any], name: str, bind_vars: dict[str, Any]) -> str:
@@ -29133,6 +29293,135 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         if not rows[0]["mine"]:
             return None
         return bool(rows[0]["done"] and rows[0]["forward"])
+
+    async def chat_records_unmarked(self, org_id: str, app_id: str) -> bool:
+        """See :meth:`IGraphDBProvider.chat_records_unmarked`."""
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR r IN @@records
+                FILTER r.orgId == @org_id AND r.connectorId == @app_id AND r.recordType == @message
+                    AND r.{AUTHORS_PARTIAL_FIELD} == null
+                LIMIT 1
+                RETURN r._key
+            """,
+            {"@records": CollectionNames.RECORDS.value, "org_id": org_id, "app_id": app_id, "message": RecordType.MESSAGE.value},
+        )
+        return bool(rows)
+
+    async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """See :meth:`IGraphDBProvider.get_chat_author_stamps`."""
+        if not app_ids:
+            return {}
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR a IN @@apps FILTER a._key IN @app_ids AND {self._APP_OF_ORG}
+                RETURN {{id: a._key, stamp: a.{CHAT_AUTHORS_VERSION_FIELD}}}
+            """,
+            {"@apps": CollectionNames.APPS.value, "app_ids": list(app_ids), "org_id": org_id},
+        )
+        return {r["id"]: r["stamp"] for r in rows or []}
+
+    # As _CLAIM_ROLE_CARRIERS: two claims at once, and the later write fails with errorNum 1200 and runs again.
+    _CLAIM_CHAT_AUTHORS = f"""
+    FOR a IN @@apps
+        FILTER a._key == @app_id AND {_APP_OF_ORG}
+            AND a.{CHAT_AUTHORS_VERSION_FIELD} NOT IN @copied
+            AND (a.{CHAT_AUTHORS_CLAIM_FIELD} == null OR a.{CHAT_AUTHORS_CLAIM_FIELD} == @owner
+                 OR NOT_NULL(a.{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}, 0) <= DATE_NOW())
+        UPDATE a WITH {{{CHAT_AUTHORS_CLAIM_FIELD}: @owner, {CHAT_AUTHORS_CLAIM_UNTIL_FIELD}: DATE_NOW() + @ttl}} IN @@apps
+        RETURN {{after: OLD.{CHAT_AUTHORS_CURSOR_FIELD}}}
+    """
+    _CHAT_AUTHORS_STATE = f"""
+    FOR a IN @@apps FILTER a._key == @app_id AND {_APP_OF_ORG}
+        RETURN {{done: a.{CHAT_AUTHORS_VERSION_FIELD} IN @copied}}
+    """
+
+    async def backfill_chat_authors(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+        """See :meth:`IGraphDBProvider.backfill_chat_authors`. The page is one AQL statement, so it is one transaction: the edges, the pair and the
+        cursor are written together or not at all, and only while the claim is still this process's."""
+        apps = CollectionNames.APPS.value
+        limit = max(1, int(limit))
+        claimed = await self.http_client.execute_aql(
+            self._CLAIM_CHAT_AUTHORS,
+            {"@apps": apps, "app_id": app_id, "org_id": org_id, "owner": self._role_carrier_owner,
+             "copied": list(CHAT_AUTHORS_COPIED_VERSIONS), "ttl": CHAT_AUTHORS_CLAIM_TTL_MS},
+        )
+        if not claimed:
+            # No such app, a stamped one (both: nothing to do), or another process holds it.
+            state = await self.http_client.execute_aql(
+                self._CHAT_AUTHORS_STATE,
+                {"@apps": apps, "app_id": app_id, "org_id": org_id, "copied": list(CHAT_AUTHORS_COPIED_VERSIONS)},
+            )
+            return None if state and not state[0]["done"] else True
+        after = claimed[0]["after"]
+        pair = f"{RecordType.MESSAGE.value}:{EntityRelations.AUTHORED_BY.value}"
+        rows = await self.http_client.execute_aql(
+            f"""
+            LET a = DOCUMENT(@@apps, @app_id)
+            FILTER a != null AND {self._APP_OF_ORG}
+            LET now = DATE_NOW()
+            LET mine = a.{CHAT_AUTHORS_CLAIM_FIELD} == @owner AND NOT_NULL(a.{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}, 0) > now
+            LET page = (
+                FOR r IN @@records
+                    FILTER mine AND r.orgId == @org_id AND r.connectorId == @app_id{" AND r._key > @after" if after else ""}
+                    SORT r._key
+                    LIMIT @limit
+                    RETURN r
+            )
+            LET copies = (
+                FOR r IN page
+                    // A record the writer settled (authorsPartial false) has every author edge it can have: an app's burst has none.
+                    FILTER r.recordType == @message AND r.{AUTHORS_PARTIAL_FIELD} != false
+                    FILTER LENGTH(FOR v, e IN OUTBOUND r @@relations
+                        FILTER e.edgeType == @authored AND (IS_SAME_COLLECTION(@users, v) OR IS_SAME_COLLECTION(@people, v))
+                        LIMIT 1 RETURN 1) == 0
+                    FOR u, i IN INBOUND r @@relations
+                        FILTER i.edgeType == @involved AND IS_SAME_COLLECTION(@users, u) AND {aql_not_a_service_account("u")}
+                        RETURN MERGE({{_from: r._id, _to: u._id, edgeType: @authored, origin: @inferred, source: r.connectorId,
+                                       createdAtTimestamp: now, updatedAtTimestamp: now}},
+                                     r.sourceCreatedAtTimestamp == null ? {{}} : {{sourceTimestamp: r.sourceCreatedAtTimestamp}})
+            )
+            LET written = (
+                FOR c IN copies
+                    UPSERT {{_from: c._from, _to: c._to, edgeType: c.edgeType}}
+                    INSERT c
+                    UPDATE {{}}
+                    IN @@relations
+                    RETURN 1
+            )
+            // Each record copied for is written too: a connector save writes a record and its author edges in one transaction, so one that
+            // committed after this query's snapshot, or is still open, is a write-write conflict that fails the page (nothing kept, the cursor
+            // stays), and one that starts later conflicts in turn and runs again on the copied edges. Without it both authors could stay.
+            LET touched = (
+                FOR r IN page
+                    FILTER POSITION(copies[*]._from, r._id)
+                    UPDATE r WITH {{orgId: r.orgId}} IN @@records
+                    RETURN 1
+            )
+            LET done = LENGTH(page) < @limit
+            LET patch = MERGE(
+                LENGTH(copies) > 0 ? {{roleCarriers: UNION_DISTINCT(a.roleCarriers || [], [@pair])}} : {{}},
+                done ? {{{CHAT_AUTHORS_VERSION_FIELD}: @version, {CHAT_AUTHORS_CURSOR_FIELD}: null,
+                         {CHAT_AUTHORS_CLAIM_FIELD}: null, {CHAT_AUTHORS_CLAIM_UNTIL_FIELD}: null}}
+                     : {{{CHAT_AUTHORS_CURSOR_FIELD}: LAST(page)._key, {CHAT_AUTHORS_CLAIM_UNTIL_FIELD}: now + @ttl}}
+            )
+            LET moved = (FOR x IN (mine ? [a] : []) UPDATE x WITH patch IN @@apps OPTIONS {{keepNull: false}} RETURN 1)
+            RETURN {{mine, size: LENGTH(page)}}
+            """,
+            {
+                "@records": CollectionNames.RECORDS.value, "@relations": CollectionNames.ENTITY_RELATIONS.value,
+                "@apps": apps, "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
+                "org_id": org_id, "app_id": app_id, "limit": limit, "owner": self._role_carrier_owner,
+                "version": CHAT_AUTHORS_COPIED_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS, "message": RecordType.MESSAGE.value,
+                "authored": EntityRelations.AUTHORED_BY.value, "involved": EntityRelations.INVOLVED_IN.value,
+                "inferred": EntityOrigin.INFERRED.value, "pair": pair, **({"after": after} if after else {}),
+            },
+        )
+        if not rows:
+            return True
+        if not rows[0]["mine"]:
+            return None
+        return int(rows[0]["size"] or 0) < limit
 
     async def _carry_role_carriers_forward(self, org_id: str, app_id: str, version: str) -> bool | None:
         """See the Neo4j provider's: True when carried forward, None when the caller should page the connector."""
@@ -29620,11 +29909,14 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         transaction: str | None = None,
         *,
         keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> frozenset[str]:
         """See :meth:`IGraphDBProvider.replace_record_entity_relations`."""
         if not record_id or not to_collections or not origin:
             raise ValueError("replacing a record's entity relations needs a record, collections and an origin")
         relations = CollectionNames.ENTITY_RELATIONS.value
+        translated = self._translate_edges_to_arango(edges)
+        person = f"{CollectionNames.PEOPLE.value}/"
+        people = sorted({str(e["_to"]) for e in translated if str(e.get("_to") or "").startswith(person)})
         # Without a caller's transaction the write and the delete are still one change: readers never see both link sets.
         # apps too: the write notes the roles the record's type carries on its connector (_NOTE_ROLE_CARRIERS).
         txn = transaction or await self.begin_transaction([relations], [relations, CollectionNames.APPS.value])
@@ -29643,16 +29935,31 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 bind_vars={
                     "from": f"{CollectionNames.RECORDS.value}/{record_id}", "collections": to_collections,
                     "origin": origin, "inferred": EntityOrigin.INFERRED.value, "keep": list(keep_edge_types),
-                    "kept": [[e["_to"], e["edgeType"]] for e in self._translate_edges_to_arango(edges)],
+                    "kept": [[e["_to"], e["edgeType"]] for e in translated],
                 },
                 txn_id=txn,
             )
+            # ArangoDB stores an edge to a person removed since the look-up, leading nowhere: it goes, as the other stores never
+            # write one, and the caller is told, so it does not count it.
+            gone = frozenset(await self.http_client.execute_aql(
+                f"""
+                LET gone = (FOR id IN @ids FILTER DOCUMENT(id) == null RETURN id)
+                FOR e IN {relations}
+                    FILTER e._from == @from AND e._to IN gone
+                    REMOVE e IN {relations}
+                    RETURN DISTINCT OLD._to
+                """,
+                bind_vars={"ids": people, "from": f"{CollectionNames.RECORDS.value}/{record_id}"}, txn_id=txn,
+            ) or []) if people else frozenset()
             if transaction is None:
                 await self.commit_transaction(txn)
         except Exception:
             if transaction is None:
                 await self.rollback_transaction(txn)
             raise
+        if gone:
+            self.logger.warning("%d people to link are missing; the record is saved without them", len(gone))
+        return gone
 
     async def get_organization_record_reach(
         self,
@@ -31763,7 +32070,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
     async def get_record_parent_info(
         self,
         record_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, Any] | None:
         """
         Get the current parent information for a record.
@@ -31803,6 +32112,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             )
             return result[0] if result and result[0] else None
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_record_parent_info")
             return None
@@ -33792,7 +34103,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     name: a.name,
                     type: a.type,
                     permissionModel: a.permissionModel,
-                    accessLimit: a.accessLimit
+                    accessLimit: a.accessLimit,
+                    appMessagesSkipped: a.appMessagesSkipped
                 }}
         )
 

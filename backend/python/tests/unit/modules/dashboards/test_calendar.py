@@ -16,6 +16,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from app.modules.dashboards.contract import DefinitionRefused, check_stored
+from app.modules.dashboards.evaluator import Asked
 from app.modules.dashboards.generated.enums import TIME_ZONES
 from app.modules.dashboards.plan import plan_runs, to_record_query
 from app.modules.dashboards.words import (
@@ -26,6 +27,11 @@ from app.modules.dashboards.words import (
 )
 from app.modules.retrieval.record_query.evaluate import evaluate_all
 from app.modules.retrieval.record_query.model import FieldCondition
+from app.utils import clock
+from tests.unit.modules.dashboards import served
+from tests.unit.modules.dashboards.worlds import TICKETS, tickets
+from tests.unit.modules.retrieval.record_query_reference import tiles as t
+from tests.unit.modules.retrieval.record_query_reference import world as w
 
 MONDAY_NOON = dt.datetime(2026, 12, 21, 12, 0, tzinfo=dt.UTC)
 
@@ -238,3 +244,40 @@ def test_the_clock_is_read_from_the_caller_only(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr("app.modules.retrieval.record_query.relative_time.now_ms", no_clock)
     assert _day("end_of_week", MONDAY_NOON, "UTC") == dt.date(2026, 12, 27)
+
+
+@pytest.mark.parametrize(("zone", "local"), [
+    ("UTC", "2026-01-31T23:59:59"), ("UTC", "2026-02-01T00:00:01"), ("America/Los_Angeles", "2026-10-31T23:59:59"),
+    ("America/Los_Angeles", "2026-11-01T00:30:00"), ("America/Los_Angeles", "2026-11-01T23:59:00"),
+    ("Pacific/Auckland", "2026-09-26T23:59:59"), ("Pacific/Auckland", "2026-10-01T00:00:01"),
+    ("Asia/Kolkata", "2028-02-29T23:59:59"), ("Pacific/Auckland", "2027-01-01T00:00:00"),
+])
+async def test_a_tile_counts_by_the_calendar_on_the_viewers_wall(monkeypatch: pytest.MonkeyPatch, zone: str, local: str) -> None:
+    """A ticket due on each of the days around, and one changed every half hour around the day's edges; clocks change in two
+    of the cases."""
+    now = dt.datetime.fromisoformat(local).replace(tzinfo=ZoneInfo(zone))
+    today = now.date()
+    due = [today + dt.timedelta(days=n) for n in range(-40, 41)]
+    midnight = dt.datetime.combine(today, dt.time(), tzinfo=ZoneInfo(zone)).astimezone(dt.UTC)
+    changed = [midnight + dt.timedelta(minutes=30 * n) for n in range(-60, 110)]
+    records = [one for n, day in enumerate(due) for one in tickets(f"due{n:02}", 1, due=day)]
+    for n, moment in enumerate(changed):
+        records += tickets(f"changed{n:03}", 1)
+        records[-1].updated = _ms(moment)
+    monday, first = today - dt.timedelta(days=today.weekday()), today.replace(day=1)
+    last = (first + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)
+    windows = {
+        ("today", "today"): (today, today), ("start_of_week", "end_of_week"): (monday, monday + dt.timedelta(days=6)),
+        ("start_of_month", "end_of_month"): (first, last), ("today", "today+7d"): (today, today + dt.timedelta(days=7)),
+    }
+    number = {"type": "number", "title": "a", "width": "half"}
+    with served.serving(monkeypatch), clock.use_clock(_ms(now)):
+        for (since, until), (begin, end) in windows.items():
+            definition = served.definition(
+                [{**number, "query": "due"}, {**number, "query": "changed"}],
+                {"due": (TICKETS, {"field": "due", "from": since, "to": until}),
+                 "changed": (TICKETS, {"field": "updated", "from": since, "to": until})})
+            body = await served.ask(served.Store(records), Asked(definition, ("t1", "t2")), t.Request(w.ADMIN, zone))
+            want = [sum(begin <= day <= end for day in due),
+                    sum(begin <= moment.astimezone(ZoneInfo(zone)).date() <= end for moment in changed)]
+            assert (body["today"], [tile["value"] for tile in body["tiles"]]) == (today.isoformat(), want), (since, until)

@@ -8,6 +8,7 @@ import axios, { AxiosAdapter, AxiosInstance } from 'axios';
 import {
   HEADER_REQUEST_ID,
   injectRequestHeaders,
+  loggedDuration,
 } from '../context/request-context';
 import { withCause } from '../errors/base.error';
 import { InternalServerError } from '../errors/http.errors';
@@ -206,9 +207,7 @@ export function endUpstreamCall(
       method: call.method,
       route: call.target.route,
       status,
-      duration_ms: Math.round(
-        Number(process.hrtime.bigint() - call.started) / 1e6,
-      ),
+      ...loggedDuration(Number(process.hrtime.bigint() - call.started) / 1e6),
       attempt: call.attempt,
       outcome: errorClass === undefined ? 'success' : 'failure',
       error_class: errorClass,

@@ -18,10 +18,10 @@
     "signature": "sha256:6bcb43f6f3ddad862e82810a2a7fcbb038b19c69e3c64b52540a608555e52639"
   },
   "/tools/knowledgegraph/find_records": {
-    "description": "sha256:02e70e8d7ed1f60e9e6dc0b08b1783de6fba50ac3f59b4bfdf7e44aac71bf535",
+    "description": "sha256:0407203c94b5de9182144ceaf6e26920e5622dfff9041aa107e9fbd95794656e",
     "display_name": "sha256:cbbb9b42208ce8450866fb41c258da6ef0177bda9318c5566595caa73347c540",
     "method": "sha256:d3053b042de263df0f6d364673b7d3c35edb7d2550ebeaf961b7e749fd0dd75d",
-    "parameters": "sha256:1c087a9a2df1baf77de7a1fa605969c22839a3fed27e5cffc24f5046df0087c2",
+    "parameters": "sha256:9dc5992199fda1c88605a8e4b922b3cf87e481a3a1009ee2f38f43b1e46d8592",
     "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
     "short_description": "sha256:303db2be2d9cfc3a0cb162d3a322a66211d6c4c751ac6f9a05740288d7b8bb10",
     "signature": "sha256:4e1bc1c06f4ffbd39082b1bbd8de1785b3b9ad10c025df6f0441adafe4838c06"

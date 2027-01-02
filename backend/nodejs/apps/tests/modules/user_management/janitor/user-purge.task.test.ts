@@ -18,6 +18,9 @@ import type { Tx } from '../../../../src/libs/repositories/uow';
 import { createGroupPurgeTask } from '../../../../src/modules/user_management/janitor/group-purge.task';
 import type { GroupDto } from '../../../../src/libs/repositories/group';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
+import { setDashboardRepository } from '../../../../src/libs/repositories/dashboard';
+import { setItemPinRepository } from '../../../../src/libs/repositories/item-pin';
+import { noDashboards } from '../../../helpers/no-dashboards';
 import { setSemanticSearchRepository } from '../../../../src/libs/repositories/semantic-search';
 import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { setActivityRepository } from '../../../../src/libs/repositories/activity';
@@ -1197,9 +1200,15 @@ describe('userPurge: an erase that outruns the batch', () => {
 });
 
 describe('userPurge: erasing the documents of a batch the runner gave up on', () => {
-  beforeEach(() => setUserRepository({ getAny: async () => null } as never));
+  beforeEach(() => {
+    setUserRepository({ getAny: async () => null } as never);
+    setDashboardRepository(noDashboards());
+    setItemPinRepository({ erasePerson: async () => 0 } as never);
+  });
   afterEach(() => {
     setUserRepository();
+    setDashboardRepository();
+    setItemPinRepository();
     setConversationRepository();
     setSemanticSearchRepository();
     setActivityRepository();
@@ -1228,6 +1237,28 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
     });
     expect(failed).to.equal(true);
     expect(calls).to.deep.equal(['chats']);
+  });
+
+  it('takes no further step and starts no erase of dashboards once the signal aborts in their hand-over', async () => {
+    const controller = new AbortController();
+    const calls: string[] = [];
+    setUserRepository({ holdLiveAdmin: async () => true, withAdminLease: async (_o: string, fn: (lease: object) => unknown) => fn({ confirm: async () => true }), getAny: async () => null, listAdminIds: async () => [HEIR], listLiveByIds: async () => [{ _id: HEIR }] } as never);
+    setDashboardRepository(
+      noDashboards({
+        list: async () => ({ rows: [], total: 1 }),
+        handOver: async () => (calls.push('hand-over'), controller.abort(new Error('batch took too long')), 1),
+        erasePerson: async () => (calls.push('erase'), 0),
+      }),
+    );
+    const user = { _id: U1, orgId: ORG, email: 'u1@test.local', purge: { heirUserId: HEIR } } as UserDto;
+    const failed = await eraseUserDocs(user, DELETED, controller.signal).catch((e: Error) => e.message);
+    expect(failed).to.equal('batch took too long');
+    expect(calls).to.deep.equal(['hand-over']);
+    let told: AbortSignal | undefined;
+    setDashboardRepository(noDashboards({ erasePerson: async (_o, _u, signal) => { told = signal; throw new Error('store down'); } }));
+    const other = new AbortController();
+    await eraseUserDocs(user, DELETED, other.signal).catch(() => undefined);
+    expect(told, 'the erase stops between its steps by the same signal').to.equal(other.signal);
   });
 
   it('erases no chat when it cannot tell which ones others can open', async () => {
@@ -1298,9 +1329,15 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
 });
 
 describe("userPurge: the person's own documents", () => {
-  beforeEach(() => setUserRepository({ getAny: async () => null } as never));
+  beforeEach(() => {
+    setUserRepository({ getAny: async () => null } as never);
+    setDashboardRepository(noDashboards());
+    setItemPinRepository({ erasePerson: async () => 0 } as never);
+  });
   afterEach(() => {
     setUserRepository();
+    setDashboardRepository();
+    setItemPinRepository();
     setConversationRepository();
     setSemanticSearchRepository();
     setActivityRepository();
@@ -1312,12 +1349,57 @@ describe("userPurge: the person's own documents", () => {
     setSlackUserLinkRepository();
   });
 
-  it('erases chats, searches, activities, token calls, used reset links, revoked access tokens, sign-ins, picture and Slack links of the person, in their org', async () => {
+  it('hands the dashboards left to an admin of that moment, only those a living person reads when the data is to be deleted, before the erase', async () => {
+    const [stillThere, gone, other] = ['65a0000000000000000000c1', '65a0000000000000000000c2', '65a0000000000000000000b2'];
+    const run = async (purge: UserPurgeState, admins: string[]): Promise<{ failed: unknown; calls: unknown[][] }> => {
+      const calls: unknown[][] = [];
+      setUserRepository({
+        holdLiveAdmin: async () => true,
+        withAdminLease: async (_o: string, fn: (lease: object) => unknown) => fn({ confirm: async () => true }),
+        getAny: async () => null,
+        listAdminIds: async () => admins,
+        listLiveByIds: async (_o: string, ids: string[]) => ids.filter((id) => id !== gone).map((_id) => ({ _id })),
+      } as never);
+      setDashboardRepository(
+        noDashboards({
+          list: async () => ({ rows: [], total: 2 }),
+          readersOf: async () => [stillThere, gone],
+          // two steps, then none is left
+          handOver: async (...args) => (calls.push(['handOver', ...args.slice(0, 4)]) < 3 ? 1 : 0),
+          forgetPerson: async (...args) => (calls.push(['forgetPerson', ...args.slice(0, 2)]), 0),
+          erasePerson: async (...args) => {
+            calls.push(['erasePerson', ...args.slice(0, 2)]);
+            throw new Error('store down');
+          },
+        }),
+      );
+      const settle = sinon.stub(lifecycle, 'settleProjectsForDataDelete').resolves({ transferred: 0, deleted: 0 });
+      setConversationRepository({ listOwnedForHandover: async () => [] } as never);
+      const failed = await eraseUserDocs({ _id: U1, orgId: ORG, email: 'u1@test.local', purge } as UserDto, DELETED).catch((e: Error) => e.message);
+      settle.restore();
+      return { failed, calls };
+    };
+    const erase = ['erasePerson', ORG, U1];
+    // until none is left; then the person is taken out of all of them, and it looks once more for what came back meanwhile
+    const steps = (heir: string, which: unknown): unknown[][] => {
+      const step = ['handOver', ORG, U1, heir, which];
+      return [step, step, step, ['forgetPerson', ORG, U1], step];
+    };
+    // the erase fails with it, so the account stays for the next run
+    expect(await run({ heirUserId: HEIR }, [HEIR, other])).to.deep.equal({ failed: 'store down', calls: [...steps(HEIR, 'all'), erase] });
+    expect((await run({ heirUserId: HEIR }, [other])).calls, 'the one it named is no admin any more').to.deep.equal([...steps(other, 'all'), erase]);
+    expect((await run({ heirUserId: HEIR, deleteData: true }, [HEIR])).calls).to.deep.equal([...steps(HEIR, { readBy: [stillThere] }), erase]);
+    expect(await run({ heirUserId: HEIR }, [])).to.deep.equal({ failed: 'No admin is there to take the dashboards over', calls: [] });
+  });
+
+  it('erases dashboards, pins, chats, searches, activities, token calls, used reset links, revoked access tokens, sign-ins, picture and Slack links of the person, in their org', async () => {
     const calls: string[] = [];
     const note = (name: string) => async (...args: unknown[]) => {
       calls.push(`${name}:${String(args[0])}:${String(args[1])}`);
       return 0;
     };
+    setDashboardRepository(noDashboards({ erasePerson: note('dashboards') }));
+    setItemPinRepository({ erasePerson: note('pins') } as never);
     setConversationRepository({ listOwnedForHandover: async () => [], softDeleteByOwner: note('chats') } as never);
     setSemanticSearchRepository({ deleteVisible: note('searches') } as never);
     setActivityRepository({ deleteForUser: note('activities') } as never);
@@ -1331,7 +1413,7 @@ describe("userPurge: the person's own documents", () => {
     await eraseUserDocs({ _id: U1, orgId: ORG, email: 'u1@test.local' } as UserDto, DELETED);
 
     expect(calls).to.deep.equal(
-      ['chats', 'searches', 'activities', 'agentCalls', 'resetLinks', 'accessTokens', 'sessions', 'picture', 'slack'].map((n) => `${n}:${ORG}:${U1}`),
+      ['dashboards', 'pins', 'chats', 'searches', 'activities', 'agentCalls', 'resetLinks', 'accessTokens', 'sessions', 'picture', 'slack'].map((n) => `${n}:${ORG}:${U1}`),
     );
   });
 });

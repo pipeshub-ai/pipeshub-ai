@@ -7,6 +7,7 @@ import asyncio
 import copy
 import json
 import logging
+import time
 import uuid
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
@@ -29,6 +30,7 @@ from app.agents.agent_gates import (
 )
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
+from app.agents.agent_loop.node_features import chat_features
 from app.agents.agent_loop.prompt_cache.principal import cache_principal
 from app.agents.agent_loop.protocol import resolve_protocol
 from app.agents.agent_loop.protocol.stream_collector import (
@@ -242,6 +244,7 @@ from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.llm import LLM_MISSING_FOR_CHAT, LLMNotConfiguredError
 from app.utils.logging_fields import log_event
 from app.utils.stage_timer import StageTimer
+from app.utils.store_deadline import store_deadline
 from app.utils.time_conversion import UserTimeZone, get_epoch_timestamp_in_ms
 from app.utils.user_lookup import (
     await_or_503,
@@ -1968,6 +1971,14 @@ async def get_model_usage(request: Request, model_key: str) -> JSONResponse:
         raise _route_failure(request, e, "check where this model is used") from e
 
 
+# A hung graph or config store answers 503 + Retry-After here. Callers: the agent page and the gateway's update/delete
+# pre-read (no Node limit; the browser waits 90 s) and the Slack Bot save's agent check (SLACK_BOT_AGENT_TIMEOUT_MS,
+# 10 s), which this answers first on Neo4j/ArangoDB; PostgreSQL adds ABORT_TIMEOUT_S (5 s) for the rollback, so there
+# Node gives up first with the same sentence.
+# shortcut: a copy of code_graph's deadline guard with no env knob; fold into a shared deadline helper once one exists.
+_AGENT_READ_S = 8.0
+
+
 # agent:write is admitted too: the gateway may read the agent, as the caller, to decide which
 # permission an update or delete needs, and a token allowed to change an agent may read it.
 @router.get(
@@ -1975,7 +1986,23 @@ async def get_model_usage(request: Request, model_key: str) -> JSONResponse:
     dependencies=[_AGENT_ID_LOG, Depends(require_scopes(OAuthScopes.AGENT_READ, OAuthScopes.AGENT_WRITE))],
 )
 async def get_agent(request: Request, agent_id: str) -> JSONResponse:
-    """Get an agent by ID with enriched data"""
+    """Get an agent by ID with enriched data; 503 + Retry-After when its reads take longer than ``_AGENT_READ_S``."""
+    guard = asyncio.timeout(_AGENT_READ_S)
+    try:
+        # The store's own limit ends a second after the guard, so the guard (a 503) answers, not a store-side error.
+        with store_deadline(time.monotonic() + _AGENT_READ_S + 1.0):
+            async with guard:
+                return await _get_agent(request, agent_id)
+    except TimeoutError as exc:
+        if not guard.expired():
+            raise  # a step's own timeout, not this bound
+        error_class.log_failure(request.app.container.logger(), "agent.read_deadline_exceeded", exc, include_error_text=False,
+                                level=logging.WARNING, deadline_s=_AGENT_READ_S)
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=DATABASE_UNREACHABLE,
+                            headers={"Retry-After": "5"}) from None
+
+
+async def _get_agent(request: Request, agent_id: str) -> JSONResponse:
     try:
         services = await get_services(request)
         user_context = _get_user_context(request)
@@ -2507,6 +2534,13 @@ async def require_agent_execute_for_named_agents(request: Request, agent_id: str
         )
 
 
+# Node's run admission and first-send check (HarnessAgentAccessPolicy, ACCESS_CHECK_TIMEOUT_MS 10 s, one budget for both
+# attempts) waits on this before any stream opens: a hung store answers 503 + Retry-After here first on Neo4j/ArangoDB;
+# PostgreSQL adds ABORT_TIMEOUT_S (5 s) for the rollback. Covers the MCP listing too (its own 5 s bound sits inside).
+# shortcut: a copy of code_graph's deadline guard with no env knob; fold into a shared deadline helper once one exists.
+_RUN_DEFINITION_S = 8.0
+
+
 @router.get(
     "/{agent_id}/run-definition",
     # The stream's own rule (main #4220): the universal agent with conversation:chat, a named one with agent:execute.
@@ -2547,6 +2581,26 @@ async def get_agent_run_definition(
     chat route's: an identified, live person whom ``check_agent_permission``
     admits; no access is a 404.
     """
+    guard = asyncio.timeout(_RUN_DEFINITION_S)
+    try:
+        # The store's own limit ends a second after the guard, so the guard (a 503) answers, not a store-side error.
+        with store_deadline(time.monotonic() + _RUN_DEFINITION_S + 1.0):
+            async with guard:
+                return await _get_agent_run_definition(
+                    request, agent_id, version, first_use=first_use, actions_off=actions_off, mcp_names=mcp_names,
+                )
+    except TimeoutError as exc:
+        if not guard.expired():
+            raise  # a step's own timeout, not this bound
+        error_class.log_failure(request.app.container.logger(), "agent.run_definition_deadline_exceeded", exc,
+                                include_error_text=False, level=logging.WARNING, deadline_s=_RUN_DEFINITION_S)
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=DATABASE_UNREACHABLE,
+                            headers={"Retry-After": "5"}) from None
+
+
+async def _get_agent_run_definition(
+    request: Request, agent_id: str, version: int | None, *, first_use: bool, actions_off: bool, mcp_names: str,
+) -> JSONResponse:
     from app.agents.agent_loop.skills.bundle_source import GraphSkillSource
     from app.agents.mcp.service import is_mcp_enabled
     from app.agents.run_definition import (
@@ -3600,6 +3654,13 @@ def assistant_as_quick_search(
     })
 
 
+# Node opens this stream with no bound of its own (executeStream; undici's ~300 s header timeout), after it has already
+# sent the browser its SSE head: a hung store answers 503 + Retry-After here, which Node turns into a RUN_ERROR frame.
+# PostgreSQL adds ABORT_TIMEOUT_S (5 s) for the rollback.
+# shortcut: a copy of code_graph's deadline guard with no env knob; fold into a shared deadline helper once one exists.
+_CHAT_STREAM_PRE_S = 8.0
+
+
 @router.post(
     "/{agent_id}/chat/stream",
     dependencies=[
@@ -3613,6 +3674,24 @@ def assistant_as_quick_search(
 )
 async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
     """Chat with an agent using streaming response"""
+    # Bounds only the reads before the first byte: the handler returns the StreamingResponse, whose body (the model
+    # turn) runs after this block has exited, with no bound and no store deadline.
+    guard = asyncio.timeout(_CHAT_STREAM_PRE_S)
+    try:
+        # The store's own limit ends a second after the guard, so the guard (a 503) answers, not a store-side error.
+        with store_deadline(time.monotonic() + _CHAT_STREAM_PRE_S + 1.0):
+            async with guard:
+                return await _chat_stream(request, agent_id)
+    except TimeoutError as exc:
+        if not guard.expired():
+            raise  # a step's own timeout, not this bound
+        error_class.log_failure(request.app.container.logger(), "agent.chat_stream_deadline_exceeded", exc,
+                                include_error_text=False, level=logging.WARNING, deadline_s=_CHAT_STREAM_PRE_S)
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=DATABASE_UNREACHABLE,
+                            headers={"Retry-After": "5"}) from None
+
+
+async def _chat_stream(request: Request, agent_id: str) -> StreamingResponse:
     timer = StageTimer()
     resolved = None
     try:
@@ -4278,6 +4357,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "toolApproval": chat_query.toolApproval,
                     "aclVersion": chat_query.aclVersion,
                     "scheduleFiring": scheduled_turn(request.headers),
+                    "nodeFeatures": chat_features(request.headers),
                     "nodeAuthorization": request.headers.get("authorization"),
                     "canWriteSkills": not token_lacks_scope(
                         getattr(request.state, "user", None), OAuthScopes.SKILL_WRITE,

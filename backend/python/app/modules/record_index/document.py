@@ -35,6 +35,7 @@ from app.modules.retrieval.record_fields import FIELDS, FieldKind, Store
 from app.modules.retrieval.record_query.evaluate import (
     field_value,
     keyword_case,
+    reads_page,
     reads_pull_request,
 )
 from app.services.vector_db.record_index import (
@@ -166,10 +167,10 @@ def build_document(
     builder = _Builder(notes)
     full = dict(row)
     for f in CORE_FIELDS:
-        if reads_pull_request(full, f.name):
-            # A pull request's labels, milestone and dates: a document projected before the record query read them
-            # holds none, and an index-served filter would read that as no value. They stay served from the graph
-            # until the document schema is raised with a projector that re-projects older documents on its own.
+        if reads_pull_request(full, f.name) or reads_page(full, f.name):
+            # A pull request's labels, milestone and dates, and a page's labels: a document projected before the record
+            # query read them holds none, and an index-served filter would read that as no value. They stay served from
+            # the graph until the document schema is raised with a projector that re-projects older documents on its own.
             continue
         builder.add(f.name, _KIND_TYPE[f.kind], field_value(full, f.name), f.kind)
     for key, raw in (source_attributes or {}).items():

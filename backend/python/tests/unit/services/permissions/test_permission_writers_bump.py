@@ -188,6 +188,10 @@ NO_BUMP = {
     "connectors/services/late_write_sweep.py::_delete_link_state": "the link reconciler's note about a connector that is gone: no grant",
     "services/janitor/tasks/crm_orphans.py::sweep_page":
         "the CRM links of people and accounts nothing uses any more: no access query reads them, and a node that holds a grant stays",
+    "connectors/sources/salesforce/people_companies.py::place":
+        "the links of an account's company to the organisation and to its record group: no access query reads them",
+    "connectors/sources/salesforce/people_companies.py::_unlink":
+        "the CRM links of a contact or a lead: no access query reads them, and what was granted to the person stays",
     "agents/agent_loop/skills/graph_store.py::_erase_skill": AGENT,
     "agents/agent_loop/skills/graph_store.py::erase_skill_author": AGENT,
     "agents/agent_loop/skills/graph_store.py::move_skills": AGENT,

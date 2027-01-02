@@ -9,6 +9,10 @@
  * (`rowWithoutRecords`).
  */
 import { labelContentHash } from '../../../modules/enterprise_search/services/conversation/privacy/label';
+import {
+  callsDashboardTool,
+  DASHBOARD_PROPOSAL_PART,
+} from '../../../modules/agent-harness/domain/dashboard-proposals';
 import { citationSourceKind, isChatCitation } from './citation-fields';
 import { isObj, type Obj } from './stored-shapes';
 
@@ -245,7 +249,8 @@ const pendingApproval = (part: Obj): boolean =>
 /**
  * The parts without their tool results; when `reads`, without what each step was asked and said too; when `clearText`,
  * with every `text` part (a sub-agent's included) emptied and without its notes, or, for `earlier`, every one but the
- * final; when `unread`, with every `reasoning` part emptied and no notes. Null when nothing changes.
+ * final; when `unread`, with every `reasoning` part emptied and no notes. A dashboard it suggested, and the calls that
+ * made it, lose their words when `reads` or `unread`. Null when nothing changes.
  */
 function partsWithout(
   parts: unknown,
@@ -266,7 +271,9 @@ function partsWithout(
         (clearText === 'earlier' && part.isFinal !== true));
     const dropped = new Set<string>([
       ...TOOL_RESULT_KEYS,
-      ...(reads ? [...STEP_KEYS, ...APPROVAL_ARG_KEYS] : []),
+      ...(reads || (unread && callsDashboardTool(part))
+        ? [...STEP_KEYS, ...APPROVAL_ARG_KEYS]
+        : []),
       ...(clearsText || (unread && part.type === 'text') ? NOTE_KEYS : []),
     ]);
     const next: Obj = Object.fromEntries(
@@ -306,6 +313,14 @@ function partsWithout(
       part.content !== ''
     ) {
       next.content = '';
+      touched = true;
+    }
+    if (
+      (reads || unread) &&
+      part.type === DASHBOARD_PROPOSAL_PART &&
+      !(isObj(part.definition) && Object.keys(part.definition).length === 0)
+    ) {
+      next.definition = {};
       touched = true;
     }
     const nested = partsWithout(part.parts, reads, clearText, unread);

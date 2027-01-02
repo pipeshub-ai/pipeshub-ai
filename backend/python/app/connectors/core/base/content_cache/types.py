@@ -51,6 +51,7 @@ class StoredRow:
     # the full processor decides after the content is cached.
     undecidable: bool = False
     reason: str | None = None  # why the record has its status: one stopped by hand is not published again
+    role: str | None = None  # a code file's stored fileRole: the save re-indexes a file whose generated outcome it changes
 
     @classmethod
     def from_record(
@@ -80,6 +81,7 @@ class StoredRow:
             undecidable=(org_id is not None and stored_org not in (None, org_id))
             or (external_id is not None and stored_external not in (None, external_id)),
             reason=getattr(record, "reason", None),
+            role=getattr(record, "file_role", None),
         )
 
 

@@ -139,25 +139,144 @@ describe('OverviewTab: record status', () => {
     expect(records.getByText('3')).toBeTruthy();
   });
 
-  it('splits every status between the four counts, and each opens the records it counts', () => {
+  it('splits every status between the five counts, and each opens the records it counts', () => {
     const instance = makeInstance({ isActive: true });
     renderInTheme(
       <OverviewTab
         instance={instance}
-        stats={stats({ COMPLETED: 10, NOT_STARTED: 1, QUEUED: 2, PAUSED: 4, IN_PROGRESS: 8, FAILED: 16, SKIPPED: 32, EMPTY: 64 }, 137)}
+        stats={stats({
+          COMPLETED: 1, QUEUED: 2, IN_PROGRESS: 4, FAILED: 8, NOT_STARTED: 16, PAUSED: 32, AUTO_INDEX_OFF: 64,
+          ENABLE_MULTIMODAL_MODELS: 128, EMPTY: 256, FILE_TYPE_NOT_SUPPORTED: 512, PASSWORD_PROTECTED: 1024, SKIPPED: 2048,
+        })}
       />
     );
     const records = section('Records');
+    const cell = (label: string) => records.getByText(label).closest('button')!;
+    const value = (label: string) => Number(within(cell(label)).getAllByText(/^[\d,]+$/)[0].textContent!.replace(/,/g, ''));
     const open = (label: string) => {
       routerPush.mockClear();
-      fireEvent.click(records.getByText(label).closest('button')!);
+      fireEvent.click(cell(label));
       return new URLSearchParams(String(routerPush.mock.calls[0][0]).split('?')[1]).get('indexingStatus');
     };
 
-    expect(records.getByText('15')).toBeTruthy();
-    expect(records.getByText('96')).toBeTruthy();
-    expect(open('Being indexed')).toBe('NOT_STARTED,QUEUED,PAUSED,IN_PROGRESS');
-    expect(open('Not indexed')).toBe('EMPTY,FILE_TYPE_NOT_SUPPORTED,PASSWORD_PROTECTED,AUTO_INDEX_OFF,SKIPPED,ENABLE_MULTIMODAL_MODELS');
+    expect(records.getByText('of 4,095 records')).toBeTruthy();
+    expect(['Searchable', 'Being indexed', "Couldn't be indexed", 'Not indexed', 'Not supported'].map(value))
+      .toEqual([1, 6, 8, 240, 3840]);
+    expect(open('Being indexed')).toBe('QUEUED,IN_PROGRESS');
+    expect(open('Not indexed')).toBe('NOT_STARTED,PAUSED,AUTO_INDEX_OFF,ENABLE_MULTIMODAL_MODELS');
+    expect(open('Not supported')).toBe('EMPTY,FILE_TYPE_NOT_SUPPORTED,PASSWORD_PROTECTED,SKIPPED');
+  });
+
+  it('says what each count takes in from an info button beside it, on tap or hover, without opening the list', async () => {
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5, EMPTY: 2 })} />);
+    const records = section('Records');
+    const info = (cell: string) => records.getByRole('button', { name: `What ${cell} includes` });
+    // Beside the count's button, not inside it.
+    expect(info('Not indexed').closest('button')).toBe(info('Not indexed'));
+    expect(records.getByText('Not indexed').closest('button')!.contains(info('Not indexed'))).toBe(false);
+
+    fireEvent.click(info('Not supported'));
+    const bubble = await screen.findByRole('dialog');
+    expect(['Empty', 'File type not supported', 'Password-protected', 'Skipped'].map((c) => within(bubble).getByText(c))).toHaveLength(4);
+    expect(routerPush).not.toHaveBeenCalled();
+    fireEvent.keyDown(bubble, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    fireEvent.pointerEnter(info('Not indexed'), { pointerType: 'mouse' });
+    const hovered = await screen.findByRole('dialog');
+    for (const c of ['Not started', 'Paused', 'Manual indexing only', 'Needs an AI model that reads images']) {
+      expect(within(hovered).getByText(c)).toBeTruthy();
+    }
+    fireEvent.pointerLeave(info('Not indexed'), { pointerType: 'mouse' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    fireEvent.click(info('Being indexed'));
+    const being = await screen.findByRole('dialog');
+    expect(within(being).getByText('Queued')).toBeTruthy();
+    expect(within(being).getByText('Indexing now')).toBeTruthy();
+  });
+
+  it('lists what is not indexed apart from what is not supported under the details', () => {
+    const data = stats({ COMPLETED: 5, AUTO_INDEX_OFF: 3, EMPTY: 2 });
+    data.byReason = [
+      { indexingStatus: 'AUTO_INDEX_OFF', reason: null, count: 3 },
+      { indexingStatus: 'EMPTY', reason: null, count: 2 },
+    ];
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
+    showDetails();
+    const list = (title: string) => within(section('Records').getAllByText(title).find((el) => !el.closest('button'))!.parentElement!);
+    expect(list('Not indexed').getByText('Manual indexing only')).toBeTruthy();
+    expect(list('Not indexed').queryByText('Empty')).toBeNull();
+    expect(list('Not supported').getByText('Empty')).toBeTruthy();
+    expect(list('Not supported').queryByText('Manual indexing only')).toBeNull();
+  });
+
+  it('splits what is being indexed into indexing now and queued under the details, each opening its own records', () => {
+    // The stats group no reason for NOT_STARTED, so its row must come from the count alone.
+    const data = stats({ COMPLETED: 5, IN_PROGRESS: 3, QUEUED: 7, NOT_STARTED: 2 });
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
+    const records = section('Records');
+    expect(records.queryByText('Indexing now')).toBeNull();
+    expect(records.queryByText('Queued')).toBeNull();
+
+    showDetails();
+    const stage = (title: string) => within(records.getByText(title).parentElement!);
+    const open = (title: string) => {
+      routerPush.mockClear();
+      fireEvent.click(stage(title).getByRole('button', { name: 'View records' }));
+      return String(routerPush.mock.calls[0][0]);
+    };
+    expect(stage('Indexing now').getByText('3')).toBeTruthy();
+    expect(stage('Queued').getByText('7')).toBeTruthy();
+    expect(open('Indexing now')).toContain('indexingStatus=IN_PROGRESS&expected=3');
+    expect(open('Queued')).toContain('indexingStatus=QUEUED&expected=7');
+    expect(records.getByText('Not started')).toBeTruthy();
+  });
+
+  it('does not call the connector up to date while records it has not started on are left', async () => {
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 4, inProgress: 0, failed: 0, indexedRecently: 9, perMinute: 0, etaSeconds: null, waitingInLine: false } })
+    );
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5, NOT_STARTED: 4 })} />);
+    expect(await screen.findByText('Making searchable · 4 left')).toBeTruthy();
+    expect(screen.queryByText(/^Up to date/)).toBeNull();
+    showDetails();
+    const notStarted = within(section('Records').getByText('Not started').parentElement!);
+    expect(notStarted.getByText('4')).toBeTruthy();
+  });
+
+  it('counts paused records in the paused line, and keeps the paused label off a Being indexed cell that counts none', async () => {
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 3, inProgress: 0, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: true, onHold: true } })
+    );
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5, PAUSED: 3 })} />);
+    expect(await screen.findByText(/3 waiting\. Indexing is paused/)).toBeTruthy();
+    const records = section('Records');
+    expect(records.queryByText('Waiting: indexing is paused')).toBeNull();
+    const cell = records.getByText('Being indexed').closest('button')!;
+    expect(within(cell).getByText('0')).toBeTruthy();
+    const notIndexed = records.getByText('Not indexed').closest('button')!;
+    expect(within(notIndexed).getByText('3')).toBeTruthy();
+    fireEvent.click(notIndexed);
+    expect(String(routerPush.mock.calls.at(-1)![0])).toContain('PAUSED');
+  });
+
+  it('times the Being indexed cell for its own count and the line for every unfinished record', async () => {
+    // 10 queued and 90 not started at 60 a minute: the cell's 10 take 10 s, the line's 100 take 100 s.
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 100, inProgress: 0, failed: 0, indexedRecently: 600, perMinute: 60, etaSeconds: 100, waitingInLine: false } })
+    );
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5, QUEUED: 10, NOT_STARTED: 90 })} />);
+    expect(await screen.findByText('Making searchable · 100 left · about 2 min')).toBeTruthy();
+    const cell = section('Records').getByText('Being indexed').closest('button')!;
+    expect(within(cell).getByText('less than a minute')).toBeTruthy();
+  });
+
+  it('leaves out an empty stage, and offers the details for a backlog alone', () => {
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ QUEUED: 4 })} />);
+    showDetails();
+    expect(section('Records').getByText('Queued')).toBeTruthy();
+    expect(section('Records').queryByText('Indexing now')).toBeNull();
   });
 
   it('keeps the four counts on the stats once the progress answer counts differently', async () => {
@@ -181,7 +300,7 @@ describe('OverviewTab: record status', () => {
     };
 
     expect(records.getByText('of 20 records')).toBeTruthy();
-    expect(['Searchable', 'Being indexed', "Couldn't be indexed", 'Not indexed'].map(value)).toEqual([10, 5, 4, 1]);
+    expect(['Searchable', 'Being indexed', "Couldn't be indexed", 'Not indexed', 'Not supported'].map(value)).toEqual([10, 5, 4, 0, 1]);
     expect(opened('Being indexed')).toBe('5');
     expect(opened("Couldn't be indexed")).toBe('4');
     expect(screen.getByText(/Making searchable · 5 left/)).toBeTruthy();
@@ -218,6 +337,7 @@ describe('OverviewTab: record status', () => {
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ QUEUED: 7 })} />);
     expect(await screen.findByText(/7 waiting\. Indexing is paused/)).toBeTruthy();
     expect(section('Records').getByText('Waiting: indexing is paused')).toBeTruthy();
+    expect(section('Records').getByRole('button', { name: 'What Waiting: indexing is paused includes' })).toBeTruthy();
     expect(screen.queryByText('Being indexed')).toBeNull();
     expect(screen.queryByText('No estimate yet')).toBeNull();
     expect(screen.queryByText(/may be waiting behind other work/)).toBeNull();
@@ -386,9 +506,23 @@ describe('OverviewTab: record status', () => {
     expect(screen.queryByText(/published in SharePoint/)).toBeNull();
   });
 
-  it('counts what is not published apart from the filters while a sync runs', async () => {
+  it('names the filter that left files out, for each full sync', async () => {
+    const counts = { found: 111, new: 111, changed: 0, unchanged: 0, removedCounted: 0, filtered: 162000, containers: 1 };
+    const full = { ...finishedRun(2), full: true, counts, filteredByReason: { date: 6589, folder: 155000, extension: 0, unpublished: 7, later: 3 } };
+    const quick = { ...finishedRun(1), full: false, filteredByReason: { date: 2 } };
+    const huge = { ...finishedRun(3), full: true, counts, approximate: true, filteredByReason: { created_by: 12 } };
+    getConnectorProgress.mockResolvedValue(idleProgress({ lastRun: quick as SyncRun, recentRuns: [quick, full, huge] as SyncRun[] }));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 111 })} />);
+    const line = await screen.findByText(/left out by a date filter/);
+    expect(line.textContent).toBe(
+      '155,000 left out by the folder filter · 6,589 left out by a date filter · 7 not published · 3 left out by filters',
+    );
+    expect(screen.queryByText(/“Created by”/), 'a run too large to count each file once').toBeNull();
+  });
+
+  it.each([true, false])('counts what is not published apart from the filters while a sync runs (full: %s)', async (full) => {
     const run = {
-      ...finishedRun(1), phase: 'content', outcome: undefined, finishedAt: undefined, filteredByReason: { unpublished: 40, date: 2 },
+      ...finishedRun(1), full, phase: 'content', outcome: undefined, finishedAt: undefined, filteredByReason: { unpublished: 40, date: 2 },
       counts: { found: 3, new: 3, changed: 0, unchanged: 0, removedCounted: 0, filtered: 42, containers: 1 },
     } as unknown as SyncRun;
     getConnectorProgress.mockResolvedValue({ ...idleProgress({ lastRun: null, recentRuns: [] }), status: 'SYNCING', run });
@@ -397,6 +531,8 @@ describe('OverviewTab: record status', () => {
     );
     expect((await screen.findByText('Not published')).parentElement?.textContent).toContain('40');
     expect(screen.getByText('Left out by filters').parentElement?.textContent).toContain('2');
+    expect(screen.queryAllByText(/left out by a date filter/).map((line) => line.textContent), 'a quick sync sees only what changed')
+      .toEqual(full ? ['40 not published · 2 left out by a date filter'] : []);
     expect(screen.queryByText(/aren't published in SharePoint/), 'the count of the sync before').toBeNull();
   });
 

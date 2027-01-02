@@ -36,7 +36,7 @@ def _plain_ranked_search(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(TIMELINE_SUMMARIES_ENV_VAR, "false")
 
 
-async def _assistant_query_dict(**body: Any) -> dict[str, Any]:  # noqa: ANN401
+async def _assistant_query_dict(headers: dict[str, str] | None = None, **body: Any) -> dict[str, Any]:  # noqa: ANN401
     """What the assistant route hands the chat loop for ``body``."""
     from app.api.routes.chatbot import ChatQuery, _generate_chat_stream_via_agent_loop
 
@@ -44,6 +44,7 @@ async def _assistant_query_dict(**body: Any) -> dict[str, Any]:  # noqa: ANN401
     request.state.user = {"orgId": "org-1", "userId": "user-1", "email": "u@example.com"}
     request.query_params = QueryParams({"sendUserInfo": "true"})
     request.app.container.logger.return_value = MagicMock()
+    request.headers = headers or {}
 
     async def _fake_run_chat_stream(*_args: Any, **_kwargs: Any):  # noqa: ANN401, ANN202
         yield "event: complete\ndata: {}\n\n"
@@ -312,3 +313,34 @@ def test_the_agent_route_refuses_dates_without_echoing_them(monkeypatch: pytest.
     response = client.post("/api/v1/agent/private/chat/stream", headers=as_user("alice"), json={"query": "hi", **dates})
     assert response.status_code in (400, 422), response.text
     assert "2099" not in response.text and "not a date" not in response.text
+
+
+_SHOWN = {"x-pipeshub-chat-features": "dashboard_proposals"}
+
+
+@pytest.mark.asyncio
+async def test_the_assistant_route_hands_the_turn_what_its_node_shows() -> None:
+    assert (await _assistant_query_dict(headers=_SHOWN))["nodeFeatures"] == ["dashboard_proposals"]
+    assert (await _assistant_query_dict())["nodeFeatures"] == []
+
+
+def test_the_agent_route_does_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.support.agent_routes import InMemoryGraph, as_user, make_client
+
+    seen: list[dict[str, Any]] = []
+
+    async def fake_loop(query_info: dict[str, Any], *_a: object, **_k: object):  # noqa: ANN202
+        seen.append(query_info)
+        yield "event: complete\ndata: {}\n\n"
+
+    async def llm(*_a: object, **_k: object) -> tuple[object, dict, dict]:
+        return object(), {"isMultimodal": False, "provider": "openai"}, {}
+
+    monkeypatch.setattr("app.api.routes.agent.run_agent_loop_stream", fake_loop)
+    monkeypatch.setattr("app.api.routes.agent.get_llm_for_chat", llm)
+    graph = InMemoryGraph()
+    graph.add_agent("private", "alice")
+    client, _ = make_client(graph)
+    for headers in (_SHOWN, {}):
+        client.post("/api/v1/agent/private/chat/stream", headers={**as_user("alice"), **headers}, json={"query": "hi"})
+    assert [query["nodeFeatures"] for query in seen] == [["dashboard_proposals"], []]

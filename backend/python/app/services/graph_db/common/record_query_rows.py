@@ -7,7 +7,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from app.config.constants.arangodb import ProgressStatus
+from app.models.page_labels import labels_fresh_after
+from app.modules.retrieval import carried_fields
 from app.modules.retrieval.record_fields import (
+    MAIL_RECIPIENT_LISTS,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
 )
@@ -23,6 +26,47 @@ if TYPE_CHECKING:
 # derived from the field registry, so the query-text guard can prove the name
 # closed; a unit test keeps it equal to the registry's multi-valued fields.
 PUSHED_LIST_PROPERTIES: frozenset[str] = frozenset({"labels", "components", "fixVersions", "iterations", "iterationIds"})
+
+
+
+def page_label_prune() -> tuple[list[str], list[str], int] | None:
+    """The connectors and record types whose pages a pushed ``labels`` entry may drop by their Webpage node's labels, and
+    the oldest ``labelsReadAt`` a list must have to be read (``page_labels.labels_fresh_after``): a stale list is not
+    known, so it never prunes. Read at call time; None while no connector stores them, so the query is the one it was
+    before pages had labels."""
+    connectors = carried_fields.PAGE_LABEL_CONNECTORS
+    if not connectors:
+        return None
+    return sorted(connectors), sorted(carried_fields.PAGE_LABEL_TYPES), labels_fresh_after()
+
+
+def page_label_prune_for(pushed: Pushdown) -> tuple[list[str], list[str], int] | None:
+    """``page_label_prune`` when ``pushed`` can drop a page by its labels, else None: it pushes a ``labels`` list entry
+    (only ``labels in [...]`` is pushed; ``missing`` and the ones under a ``not`` or an ``any_of`` stay in the evaluator),
+    and its pushed sources and record types, where it names any, let a page of a connector that stores labels through.
+    Every store decides its page prune with this, and the answer dates its labels by it."""
+    if not any(entry.get("property") == "labels" for entry in pushed.get("lists", [])):
+        return None
+    pages = page_label_prune()
+    if pages is None:
+        return None
+    sources, kinds = pushed.get("sources"), pushed.get("record_types")
+    if sources is not None and not {str(s).upper() for s in sources} & {c.upper() for c in pages[0]}:
+        return None
+    if kinds is not None and not {str(k).upper() for k in kinds} & {t.upper() for t in pages[1]}:
+        return None
+    return pages
+
+
+# The Mail node properties a pushed ``mail`` entry may name, each with whether it holds a list. Spelled out, as the
+# list properties are, so the query-text guard can prove the name closed; a unit test keeps it equal to the pushdown's.
+PUSHED_MAIL_PROPERTIES: dict[str, bool] = {
+    "fromAddress": False, "fromDomain": False, "toAddresses": True, "ccAddresses": True, "recipientDomains": True,
+    "hasAttachments": False, "mailboxId": False, "threadId": False,
+}
+# The text ones among them: a writer stores an empty string for a value the source did not give (a thread id), which
+# reads as not stored, so a prune never drops a mail the evaluator would call unknown.
+PUSHED_MAIL_TEXT: frozenset[str] = frozenset({"fromAddress", "fromDomain", "mailboxId", "threadId"})
 
 # People, organisations and links read per row beyond the ones the query
 # decides on (``Pushdown["facts"]``), which are read whole: hydration runs once
@@ -48,7 +92,7 @@ CLASSIFICATION_FAILED: tuple[str, ...] = (ProgressStatus.FAILED.value,)
 CLASSIFICATION_UNDECIDED: tuple[str, ...] = CLASSIFICATION_PENDING + CLASSIFICATION_FAILED
 
 __all__ = [
-    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "pushed_list_property", "ORGANIZATION_EDGES", "PERSON_EDGES",
+    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "PUSHED_MAIL_PROPERTIES", "PUSHED_MAIL_TEXT", "page_label_prune", "page_label_prune_for", "pushed_list_property", "pushed_mail_properties", "pushed_mail_held", "mail_lists_guarded", "ORGANIZATION_EDGES", "PERSON_EDGES",
     "WALK_EDGES_PER_NODE", "WALK_PARENTS_PER_RECORD", "CandidateKey", "RecordCandidates", "Seed", "WalkEdge",
     "bounded_walk", "walk_levels", "with_walked_records", "classification_failed", "classification_pending", "classified_entities", "has_searchable_text", "matches_nothing", "never_has_text",
     "record_query_seed",
@@ -63,6 +107,39 @@ def pushed_list_property(entry: dict[str, Any]) -> str:
         if known == prop:
             return known
     raise ValueError(f"not a list property: {prop!r}")
+
+
+def pushed_mail_properties(entry: dict[str, Any]) -> list[tuple[str, bool]]:
+    """The properties of a pushed ``mail`` entry, each with whether it holds a list; a ValueError for any other name."""
+    out: list[tuple[str, bool]] = []
+    for prop in entry.get("properties") or ():
+        known = next((k for k in PUSHED_MAIL_PROPERTIES if k == prop), None)
+        if known is None:
+            raise ValueError(f"not a mail property: {prop!r}")
+        # The registry's own string, never the entry's: only a member reaches the query text.
+        out.append((known, PUSHED_MAIL_PROPERTIES[known]))
+    if not out:
+        raise ValueError("a mail entry names no property")
+    pushed_mail_held(entry)
+    return out
+
+
+def pushed_mail_held(entry: dict[str, Any]) -> list[str]:
+    """The text properties a pushed ``mail`` entry needs stored beside its own (``PushedMail.held``); a ValueError for
+    any name not among ``PUSHED_MAIL_TEXT``."""
+    out: list[str] = []
+    for prop in entry.get("held") or ():
+        known = next((k for k in PUSHED_MAIL_TEXT if k == prop), None)
+        if known is None:
+            raise ValueError(f"not a mail text property: {prop!r}")
+        out.append(known)
+    return out
+
+
+def mail_lists_guarded(props: list[tuple[str, bool]]) -> tuple[str, ...]:
+    """The recipient lists a prune must find stored and short of the cut before it drops a mail as a known miss: all of
+    them when the entry reads a list, as ``record_fields.recipients_may_be_missing`` reads them, none otherwise."""
+    return MAIL_RECIPIENT_LISTS if any(is_list for _, is_list in props) else ()
 
 
 def classification_pending(row: dict[str, Any]) -> bool:

@@ -7,12 +7,9 @@ owning record, exactly as in-product.
 """
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
 import logging
 import re
-import time
 from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
@@ -48,11 +45,15 @@ from app.agents.agent_loop.public_error import PUBLIC_ERROR_KEY
 from app.api.connection_limit import groups_outside_limit
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.service import OAuthScopes
-from app.modules.code_graph.build_state import BuildStateStore, reported_graph_status
+from app.modules.code_graph.build_state import (
+    BuildStateStore,
+    GraphStatus,
+    reported_graph_status,
+)
 from app.modules.transformers.blob_storage import BlobStorage
 from app.utils.error_class import log_failure
 from app.utils.request_deadline import code_graph_deadline_seconds
-from app.utils.store_deadline import store_deadline
+from app.utils.store_deadline import bounded
 
 if TYPE_CHECKING:
     from app.containers.query import QueryAppContainer
@@ -79,6 +80,7 @@ class RepoRef(BaseModel):
 class QueryBody(RepoRef):
     select: str
     kinds: list[str] | None = None
+    # Above MAX_QUERY_LIMIT the query clamps and says `truncated` (interim: REST clamps, it does not refuse).
     limit: int = Field(default=DEFAULT_QUERY_LIMIT, ge=1, le=500)
 
 
@@ -366,20 +368,13 @@ def _response(payload: dict[str, Any], status_code: int = 200) -> JSONResponse:
     return JSONResponse(fit_to_budget(payload), status_code=status_code, headers=headers)
 
 
-# The store's own limit ends a second after the route's: the route's guard answers first, so a store-side timeout (an
-# ordinary exception some reads turn into "none") never decides the answer.
-STORE_GRACE_S = 1.0
-
-
 async def _within_deadline(request: Request, event: str, work: Awaitable[JSONResponse]) -> JSONResponse:
     """``work``'s answer, or 503 + Retry-After once it has run ``code_graph_deadline_seconds``: a hung store never
     raises, so without this the caller waits on the drivers' own minutes-long bounds."""
     seconds = code_graph_deadline_seconds()
-    guard = asyncio.timeout(seconds)
     try:
-        with store_deadline(time.monotonic() + seconds + STORE_GRACE_S) if seconds else contextlib.nullcontext():
-            async with guard:
-                return await work
+        async with bounded(seconds) as guard:
+            return await work
     except TimeoutError as exc:
         if not guard.expired():
             raise  # a step's own timeout, not the deadline
@@ -535,11 +530,17 @@ async def _code_repos(request: Request) -> JSONResponse:
             entry["graph_status"] = "unknown"
         else:
             try:
-                entry["graph_status"] = (await reported_graph_status(graph_provider, org_id, r.group_id, state)).value
+                status = await reported_graph_status(graph_provider, org_id, r.group_id, state)
+                entry["graph_status"] = status.value
             except Exception as exc:
                 log_failure(container.logger(), "code_graph.status_unreadable", exc, include_error_text=False,
                             level=logging.WARNING, record_group_id=r.group_id)
                 entry["graph_status"] = "unknown"
+            else:
+                # Gaps an earlier build left are not this status's: shown only while the repo is partial.
+                if state is not None and status is GraphStatus.PARTIAL and (state.failed_files or state.stuck_files):
+                    entry["missing_files"] = {"failed": state.failed_files, "stuck": state.stuck_files,
+                                              "sample": [str(g.get("path", "")) for g in state.gap_sample]}
         # A state that was read is still reported when only the indexing check failed.
         if state is not None and state.graph_commit:
             entry["graph_commit"] = state.graph_commit

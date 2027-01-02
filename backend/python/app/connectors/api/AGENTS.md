@@ -22,7 +22,7 @@ Node forwards the request and passes a 4xx `detail` through word for word ([back
 | --- | --- |
 | `router.py` | Almost every route of the service (about 11,000 lines; map below) |
 | `user_access_router.py` | Per-user access: a user connects their own account to a team connector. `complete_user_sign_in` finishes that OAuth sign-in when the shared callback sees its state marker |
-| `artifacts_router.py` | The artifact gallery routes |
+| `artifacts_router.py` | The artifact gallery routes. All of them answer a closed artifact as a missing one. `open` answers for many at once by the check for one; the Node API asks it with the person's own token, for their pins. On Neo4j and PostgreSQL it reads all of them by one statement of each kind, the check of what they were made from included: do not add a read for each file (`test_artifacts_router_open.py` compares the work) |
 | `permission_explain_router.py` | Why one person can or cannot read one record (admins only) |
 | `linked_items.py` | Takes the linked items a reader cannot open out of a record's blocks, with their names |
 | `connector_resolvers.py` | `resolve_config_service`, `resolve_oauth_config(s)`, OAuth app masking and inheritance. The router imports them through `app.edition_config` |

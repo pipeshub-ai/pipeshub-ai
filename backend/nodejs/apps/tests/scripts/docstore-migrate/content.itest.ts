@@ -178,6 +178,11 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         ['Weekly bugs', 'org', String(ORG_A), String(USER_1)],
       ]);
       expect(prompts[1]!.content).to.equal((docs.prompts![0] as { content: string }).content);
+      expect(await count('dashboards.dashboards')).to.equal(2);
+      expect(await count('dashboards.dashboard_versions')).to.equal(2);
+      expect(await count('dashboards.dashboard_shares')).to.equal(2);
+      expect(await count('dashboards.dashboard_hand_overs')).to.equal(2);
+      expect(await count('dashboards.item_pins')).to.equal(3);
       expect(await count('platform.notifications')).to.equal(4);
       expect(await count('platform.mail_log')).to.equal(2);
       expect(await count('oauth.access_tokens')).to.equal(3);

@@ -12,11 +12,15 @@ import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { CONNECTOR_OAUTH_POST_MESSAGE } from '@/app/(main)/connectors/oauth/connector-oauth-window-messages';
 import { ConnectorsApi } from '../../api';
 import type { UserAccessConnector } from '../../types';
+import { workspaceHint } from './workspace-hint';
 import { webUrlOrThrow } from '@/lib/utils/web-url';
 
 // shortcut: Notion is the only per-user connector type; add a link per type when another one arrives.
 const TOKEN_HELP_URL: Record<string, string> = {
   Notion: 'https://developers.notion.com/guides/connections-and-tokens/personal-access-tokens',
+};
+const TOKEN_PAGE_URL: Record<string, string> = {
+  Notion: 'https://www.notion.so/developers/tokens',
 };
 
 // Not `noopener`: the callback page reports back through `window.opener`.
@@ -33,10 +37,13 @@ function TokenDialog({
   connector,
   onClose,
   onConnected,
+  onSignIn,
 }: {
   connector: UserAccessConnector | null;
   onClose: () => void;
   onConnected: () => void;
+  /** Sign in with the source instead; offered when the connector has an OAuth app. */
+  onSignIn: () => void;
 }) {
   const { t } = useTranslation();
   const tokenId = useId();
@@ -67,6 +74,15 @@ function TokenDialog({
   };
 
   const helpUrl = connector ? TOKEN_HELP_URL[connector.type] : undefined;
+  const tokenPageUrl = connector ? TOKEN_PAGE_URL[connector.type] : undefined;
+  const source = connector?.type ?? '';
+  const which = connector
+    ? workspaceHint(t, {
+        workspaceName: connector.workspaceName,
+        source: connector.type,
+        name: connector.name,
+      })
+    : null;
   return (
     <Dialog.Root open={connector !== null} onOpenChange={(open) => !open && !busy && onClose()}>
       <Dialog.Content style={{ maxWidth: '30rem' }} {...{ [CONNECT_DIALOG_ATTR]: '' }}>
@@ -74,8 +90,30 @@ function TokenDialog({
           {t('workspace.connectors.userAccess.connectDialog.title', { name: connector?.name ?? '' })}
         </Dialog.Title>
         <Dialog.Description size="2" style={{ color: 'var(--slate-11)' }}>
-          {t('workspace.connectors.userAccess.connectDialog.description', { source: connector?.type ?? '' })}
+          {t('workspace.connectors.userAccess.connectDialog.description', { source })}
         </Dialog.Description>
+        {which ? (
+          <Text as="p" size="2" weight="medium" mt="2" style={{ overflowWrap: 'anywhere' }}>
+            {which}
+          </Text>
+        ) : null}
+        {tokenPageUrl ? (
+          <ol style={{ margin: 'var(--space-3) 0 0', paddingInlineStart: 'var(--space-5)', listStyle: 'decimal' }}>
+            <Text asChild size="2">
+              <li>
+                <Link href={tokenPageUrl} target="_blank" rel="noopener noreferrer">
+                  {t('workspace.connectors.userAccess.connectDialog.stepOpen', { source })}
+                </Link>
+              </li>
+            </Text>
+            <Text asChild size="2">
+              <li>{t('workspace.connectors.userAccess.connectDialog.stepCreate')}</li>
+            </Text>
+            <Text asChild size="2">
+              <li>{t('workspace.connectors.userAccess.connectDialog.stepPaste')}</li>
+            </Text>
+          </ol>
+        ) : null}
         {helpUrl ? (
           <Box mt="2">
             <Link href={helpUrl} target="_blank" rel="noopener noreferrer" size="2">
@@ -116,6 +154,25 @@ function TokenDialog({
             </LoadingButton>
           </Flex>
         </form>
+        {connector?.signInAvailable ? (
+          <Flex direction="column" align="start" gap="2" mt="4" pt="4" style={{ borderTop: '1px solid var(--gray-a5)' }}>
+            <Text size="1" color="gray">
+              {t('workspace.connectors.userAccess.connectDialog.cannotCreate', { source })}{' '}
+              {t('workspace.connectors.userAccess.connectDialog.signInHintInApp', { source })}
+            </Text>
+            <Button
+              type="button"
+              size="1"
+              variant="outline"
+              color="gray"
+              className="touch-size"
+              disabled={busy}
+              onClick={onSignIn}
+            >
+              {t('workspace.connectors.userAccess.connectDialog.signInInstead', { source })}
+            </Button>
+          </Flex>
+        ) : null}
       </Dialog.Content>
     </Dialog.Root>
   );
@@ -123,8 +180,10 @@ function TokenDialog({
 
 /**
  * The caller's own connection to one per-user team connector, as a single control: "Connected"
- * once connected, else a Connect (or Reconnect) button. Connect signs in with the source in a
- * popup when the connector has an OAuth app, or asks for a token in a dialog. Renders nothing
+ * once connected, else a Connect (or Reconnect) button. Connect asks for a personal access token in a
+ * dialog, which also offers signing in with the source in a popup when the connector has an OAuth app:
+ * a token reads every page the person can open, a sign-in only the pages they picked. So a person
+ * connected by sign-in is offered a token too. Renders nothing
  * while loading, or when the connector is gone or no longer per-user. With `canDisconnect`, a
  * stored connection also gets a Disconnect button that asks first. A caller that has already read
  * the list passes its `row`, and reads it again itself on `CONNECTED_EVENT`.
@@ -220,13 +279,16 @@ export function ConnectAccountAction({
     };
   }, [signingIn, connectorId, connected, t]);
 
-  const start = async () => {
+  const askForToken = () => {
     if (!connector || signingIn) return;
     setError(null);
-    if (!connector.signInAvailable) {
-      setTokenFor(connector);
-      return;
-    }
+    setTokenFor(connector);
+  };
+
+  const signIn = async () => {
+    if (!connector || signingIn) return;
+    setError(null);
+    setTokenFor(null);
     // Opened on the click itself, or the browser blocks it; sent to the source once the URL is known.
     const popup = window.open('', 'pipeshub-user-access-sign-in', SIGN_IN_POPUP_FEATURES);
     if (!popup) {
@@ -253,6 +315,25 @@ export function ConnectAccountAction({
 
   const source = connector.type;
   const { name } = connector;
+  const which = workspaceHint(t, {
+    workspaceName: connector.workspaceName,
+    source,
+    name,
+  });
+  const tokenDialog = (
+    <TokenDialog
+      connector={tokenFor}
+      onClose={() => setTokenFor(null)}
+      onConnected={() => void connected()}
+      onSignIn={() => void signIn()}
+    />
+  );
+
+  const failure = error ? (
+    <Text size="1" color="red" role="alert">
+      {error}
+    </Text>
+  ) : null;
 
   const disconnect = async () => {
     setDisconnecting(true);
@@ -292,9 +373,6 @@ export function ConnectAccountAction({
             // The marker keeps a host panel open (and below) while this shows.
             <span {...{ [CONNECT_DIALOG_ATTR]: '' }}>
               {t('workspace.connectors.userAccess.disconnectDialog.message')}
-              {connector.signInAvailable
-                ? ` ${t('workspace.connectors.userAccess.disconnectDialog.pickAgain', { source })}`
-                : ''}
             </span>
           }
           confirmLabel={t('workspace.connectors.userAccess.disconnect')}
@@ -306,17 +384,41 @@ export function ConnectAccountAction({
     ) : null;
 
   if (connector.connection && connector.connection.status !== 'revoked') {
+    const pickedPagesOnly = connector.connection.method === 'oauth';
     return (
-      <Flex align="center" gap="3" wrap="wrap">
-        <Flex align="center" gap="1" role="status">
-          <MaterialIcon name="check_circle" size={16} color="var(--jade-11)" />
-          <Text size="1" weight="medium" style={{ color: 'var(--jade-11)', overflowWrap: 'anywhere' }}>
-            {connector.connection.sourceEmail
-              ? t('workspace.connectors.userAccess.connectedAs', { account: connector.connection.sourceEmail })
-              : t('workspace.connectors.userAccess.connected')}
-          </Text>
+      <Flex direction="column" gap="1" align="start">
+        <Flex align="center" gap="3" wrap="wrap">
+          <Flex align="center" gap="1" role="status">
+            <MaterialIcon name="check_circle" size={16} color="var(--jade-11)" />
+            <Text size="1" weight="medium" style={{ color: 'var(--jade-11)', overflowWrap: 'anywhere' }}>
+              {connector.connection.sourceEmail
+                ? t('workspace.connectors.userAccess.connectedAs', { account: connector.connection.sourceEmail })
+                : t('workspace.connectors.userAccess.connected')}
+            </Text>
+          </Flex>
+          {pickedPagesOnly ? (
+            <LoadingButton
+              size="1"
+              variant="outline"
+              color="gray"
+              className="touch-size"
+              loading={signingIn}
+              loadingLabel={t('workspace.connectors.userAccess.connectDialog.signingIn', { source })}
+              onClick={askForToken}
+              aria-describedby={hintId}
+            >
+              {t('workspace.connectors.userAccess.connectDialog.useToken')}
+            </LoadingButton>
+          ) : null}
+          {disconnectControl}
         </Flex>
-        {disconnectControl}
+        {pickedPagesOnly ? (
+          <Text id={hintId} size="1" color="gray">
+            {t('workspace.connectors.userAccess.connectDialog.useTokenHint', { source })}
+          </Text>
+        ) : null}
+        {failure}
+        {tokenDialog}
       </Flex>
     );
   }
@@ -334,8 +436,8 @@ export function ConnectAccountAction({
           size="1"
           loading={signingIn}
           loadingLabel={t('workspace.connectors.userAccess.connectDialog.signingIn', { source })}
-          onClick={() => void start()}
-          aria-describedby={connector.signInAvailable ? hintId : undefined}
+          onClick={askForToken}
+          aria-describedby={which ? hintId : undefined}
         >
           {connector.connection
             ? t('workspace.connectors.userAccess.reconnect')
@@ -343,17 +445,13 @@ export function ConnectAccountAction({
         </LoadingButton>
         {disconnectControl}
       </Flex>
-      {connector.signInAvailable ? (
-        <Text id={hintId} size="1" color="gray">
-          {t('workspace.connectors.userAccess.connectDialog.signInHintInApp', { source })}
+      {which ? (
+        <Text id={hintId} size="1" weight="medium" style={{ overflowWrap: 'anywhere' }}>
+          {which}
         </Text>
       ) : null}
-      {error ? (
-        <Text size="1" color="red" role="alert">
-          {error}
-        </Text>
-      ) : null}
-      <TokenDialog connector={tokenFor} onClose={() => setTokenFor(null)} onConnected={() => void connected()} />
+      {failure}
+      {tokenDialog}
     </Flex>
   );
 }

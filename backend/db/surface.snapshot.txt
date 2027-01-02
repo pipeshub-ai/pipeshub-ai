@@ -259,6 +259,44 @@ column conversation.session_members.access_level type=text notnull=false identit
 column conversation.session_members.org_id type=text notnull=false identity= generated= default=-
 column conversation.session_members.session_id type=conversation.oid24 notnull=false identity= generated= default=-
 column conversation.session_members.user_id type=conversation.oid24 notnull=false identity= generated= default=-
+column dashboards.dashboard_hand_overs.at type=timestamp with time zone notnull=true identity= generated= default=-
+column dashboards.dashboard_hand_overs.dashboard_id type=dashboards.oid24 notnull=true identity= generated= default=-
+column dashboards.dashboard_hand_overs.org_id type=text notnull=true identity= generated= default=-
+column dashboards.dashboard_hand_overs.pos type=integer notnull=true identity= generated= default=-
+column dashboards.dashboard_hand_overs.user_id type=dashboards.oid24 notnull=true identity= generated= default=-
+column dashboards.dashboard_shares.dashboard_id type=dashboards.oid24 notnull=true identity= generated= default=-
+column dashboards.dashboard_shares.org_id type=text notnull=true identity= generated= default=-
+column dashboards.dashboard_shares.pos type=integer notnull=true identity= generated= default=-
+column dashboards.dashboard_shares.principal_id type=text notnull=true identity= generated= default=-
+column dashboards.dashboard_shares.principal_type type=text notnull=true identity= generated= default=-
+column dashboards.dashboard_shares.shared_at type=timestamp with time zone notnull=true identity= generated= default=-
+column dashboards.dashboard_shares.shared_by type=dashboards.oid24 notnull=false identity= generated= default=-
+column dashboards.dashboard_versions.dashboard_id type=dashboards.oid24 notnull=true identity= generated= default=-
+column dashboards.dashboard_versions.definition type=jsonb notnull=true identity= generated= default=-
+column dashboards.dashboard_versions.org_id type=text notnull=true identity= generated= default=-
+column dashboards.dashboard_versions.saved_at type=timestamp with time zone notnull=true identity= generated= default=-
+column dashboards.dashboard_versions.saved_by type=dashboards.oid24 notnull=false identity= generated= default=-
+column dashboards.dashboard_versions.version type=integer notnull=true identity= generated= default=-
+column dashboards.dashboards.created_at type=timestamp with time zone notnull=true identity= generated= default=-
+column dashboards.dashboards.definition type=jsonb notnull=true identity= generated= default=-
+column dashboards.dashboards.id type=dashboards.oid24 notnull=true identity= generated= default=-
+column dashboards.dashboards.next_tile type=integer notnull=true identity= generated= default=-
+column dashboards.dashboards.org_id type=text notnull=true identity= generated= default=-
+column dashboards.dashboards.owner_user_id type=dashboards.oid24 notnull=true identity= generated= default=-
+column dashboards.dashboards.place type=integer notnull=false identity= generated= default=-
+column dashboards.dashboards.repeat_digest type=text notnull=false identity= generated= default=-
+column dashboards.dashboards.repeat_key type=text notnull=false identity= generated= default=-
+column dashboards.dashboards.saved_at type=timestamp with time zone notnull=true identity= generated= default=-
+column dashboards.dashboards.saved_by type=dashboards.oid24 notnull=false identity= generated= default=-
+column dashboards.dashboards.share_revision type=integer notnull=true identity= generated= default=-
+column dashboards.dashboards.version type=integer notnull=true identity= generated= default=-
+column dashboards.item_pins.id type=dashboards.oid24 notnull=true identity= generated= default=-
+column dashboards.item_pins.item_id type=text notnull=true identity= generated= default=-
+column dashboards.item_pins.kind type=text notnull=true identity= generated= default=-
+column dashboards.item_pins.org_id type=text notnull=true identity= generated= default=-
+column dashboards.item_pins.pinned_at type=timestamp with time zone notnull=true identity= generated= default=-
+column dashboards.item_pins.place type=integer notnull=true identity= generated= default=-
+column dashboards.item_pins.user_id type=dashboards.oid24 notnull=true identity= generated= default=-
 column graph.deletion_log.coll type=text notnull=false identity= generated= default=-
 column graph.deletion_log.connector_id type=text notnull=false identity= generated= default=-
 column graph.deletion_log.deleted_at type=bigint notnull=true identity= generated= default=-
@@ -1763,6 +1801,34 @@ constraint conversation.semantic_search_members semantic_search_members_pkey p d
 constraint conversation.semantic_searches org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
 constraint conversation.semantic_searches org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
 constraint conversation.semantic_searches semantic_searches_pkey p def=655795516b9ce4f89b9340bd560bea63
+constraint dashboards.dashboard_hand_overs dashboard_hand_overs_org_id_dashboard_id_fkey f def=10c305a32aef0a7e304fe8afd3186069
+constraint dashboards.dashboard_hand_overs dashboard_hand_overs_pkey p def=0450ba91b5aa53108285e8ecb7129729
+constraint dashboards.dashboard_hand_overs org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
+constraint dashboards.dashboard_hand_overs org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint dashboards.dashboard_shares dashboard_shares_check c def=b919c54950d3f8f227cd00c71aa1fc71
+constraint dashboards.dashboard_shares dashboard_shares_org_id_dashboard_id_fkey f def=10c305a32aef0a7e304fe8afd3186069
+constraint dashboards.dashboard_shares dashboard_shares_pkey p def=eb8d3b8e8a62ec608b09675f33de4278
+constraint dashboards.dashboard_shares org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
+constraint dashboards.dashboard_shares org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint dashboards.dashboard_versions dashboard_versions_org_id_dashboard_id_fkey f def=10c305a32aef0a7e304fe8afd3186069
+constraint dashboards.dashboard_versions dashboard_versions_pkey p def=4638fb592183a818b847963408096e1c
+constraint dashboards.dashboard_versions org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
+constraint dashboards.dashboard_versions org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint dashboards.dashboards dashboards_check c def=33622cc54495d840575541d8baa9a814
+constraint dashboards.dashboards dashboards_next_tile_check c def=007505c610c92565e4f765f8563577a3
+constraint dashboards.dashboards dashboards_pkey p def=655795516b9ce4f89b9340bd560bea63
+constraint dashboards.dashboards dashboards_place_check c def=55a404997024b88b44ae24f1cd70625c
+constraint dashboards.dashboards dashboards_repeat_key_check c def=d53957021181a88f0c708e8abf56e370
+constraint dashboards.dashboards dashboards_share_revision_check c def=cd927be435e2592785fcfa2fdff3c041
+constraint dashboards.dashboards dashboards_version_check c def=3e5843bf80ef107834bb748fbe091642
+constraint dashboards.dashboards org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
+constraint dashboards.dashboards org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint dashboards.item_pins item_pins_item_id_check c def=7405d72a97ada27c57c2ba4a8e5a4469
+constraint dashboards.item_pins item_pins_kind_check c def=85a7fc748d8b8af80d64750537cd92e4
+constraint dashboards.item_pins item_pins_pkey p def=655795516b9ce4f89b9340bd560bea63
+constraint dashboards.item_pins item_pins_place_check c def=55a404997024b88b44ae24f1cd70625c
+constraint dashboards.item_pins org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
+constraint dashboards.item_pins org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
 constraint graph.deletion_log deletion_log_pkey p def=655795516b9ce4f89b9340bd560bea63
 constraint graph.deletion_log deletion_log_scope_check c def=3c3a091f0eb0cb6ef0a95418ea4b4e52
 constraint graph.deletion_log org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
@@ -2940,6 +3006,17 @@ index conversation.semantic_search_members_pkey on conversation.semantic_search_
 index conversation.semantic_searches_by_user on conversation.semantic_searches unique=false exclusion=false valid=true def=9a480d28e67f5fb38dde0e7f96244463
 index conversation.semantic_searches_pkey on conversation.semantic_searches unique=true exclusion=false valid=true def=5afcff0ea8f2d669186c57738eb82fd3
 index conversation.semantic_searches_record_keys on conversation.semantic_searches unique=false exclusion=false valid=true def=efc881031bff208c36ff0ba5bde93c41
+index dashboards.dashboard_hand_overs_by_user on dashboards.dashboard_hand_overs unique=false exclusion=false valid=true def=8c489c0ea2e83b93eb759ef300282814
+index dashboards.dashboard_hand_overs_pkey on dashboards.dashboard_hand_overs unique=true exclusion=false valid=true def=2b6db1cb716570db9e256fb4611c7e8b
+index dashboards.dashboard_shares_pkey on dashboards.dashboard_shares unique=true exclusion=false valid=true def=4de23d472a4b1c977f345bcd10f60062
+index dashboards.dashboard_versions_pkey on dashboards.dashboard_versions unique=true exclusion=false valid=true def=eb678c9a7fccadcd7eff623a9896d6a0
+index dashboards.dashboards_by_owner on dashboards.dashboards unique=false exclusion=false valid=true def=654754fb13cf327c8d50c4765e3aa725
+index dashboards.dashboards_pkey on dashboards.dashboards unique=true exclusion=false valid=true def=09d556dfbddaf7035c48fbcf219477f5
+index dashboards.dashboards_place on dashboards.dashboards unique=true exclusion=false valid=true def=297786cae83543ab14941c06c95906c6
+index dashboards.dashboards_repeat_key on dashboards.dashboards unique=true exclusion=false valid=true def=82095d80c18edaff24d86d79767a2bfb
+index dashboards.item_pins_by_user on dashboards.item_pins unique=true exclusion=false valid=true def=3b885b7a3535d0cdc471eb9d28b79321
+index dashboards.item_pins_pkey on dashboards.item_pins unique=true exclusion=false valid=true def=f709d28b56541d04c982960a384be9ab
+index dashboards.item_pins_place on dashboards.item_pins unique=true exclusion=false valid=true def=d18348f424a421922ee235324133f838
 index graph.deletion_log_at on graph.deletion_log unique=false exclusion=false valid=true def=89551c24ff5790bcbd938574fb8b86bf
 index graph.deletion_log_pkey on graph.deletion_log unique=true exclusion=false valid=true def=1626a3cd35021c83283b13f63b647266
 index graph.edges_app_by_grantee on graph.edges unique=false exclusion=false valid=true def=306a9d11fd913275baf326b80dbd1c04
@@ -3693,6 +3770,46 @@ policy conversation.semantic_searches org_hold_ins cmd=a permissive=false roles=
 policy conversation.semantic_searches org_hold_upd cmd=w permissive=false roles=PUBLIC using=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER)) check=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER))
 policy conversation.semantic_searches org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy conversation.semantic_searches restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
+policy dashboards.dashboard_hand_overs backup_read cmd=r permissive=true roles=pipeshub_backup using=kernel.backup_allows(org_id) check=-
+policy dashboards.dashboard_hand_overs import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy dashboards.dashboard_hand_overs org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
+policy dashboards.dashboard_hand_overs org_hold_del cmd=d permissive=false roles=PUBLIC using=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER)) check=-
+policy dashboards.dashboard_hand_overs org_hold_ins cmd=a permissive=false roles=PUBLIC using=- check=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER))
+policy dashboards.dashboard_hand_overs org_hold_upd cmd=w permissive=false roles=PUBLIC using=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER)) check=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER))
+policy dashboards.dashboard_hand_overs org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
+policy dashboards.dashboard_hand_overs restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
+policy dashboards.dashboard_shares backup_read cmd=r permissive=true roles=pipeshub_backup using=kernel.backup_allows(org_id) check=-
+policy dashboards.dashboard_shares import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy dashboards.dashboard_shares org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
+policy dashboards.dashboard_shares org_hold_del cmd=d permissive=false roles=PUBLIC using=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER)) check=-
+policy dashboards.dashboard_shares org_hold_ins cmd=a permissive=false roles=PUBLIC using=- check=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER))
+policy dashboards.dashboard_shares org_hold_upd cmd=w permissive=false roles=PUBLIC using=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER)) check=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER))
+policy dashboards.dashboard_shares org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
+policy dashboards.dashboard_shares restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
+policy dashboards.dashboard_versions backup_read cmd=r permissive=true roles=pipeshub_backup using=kernel.backup_allows(org_id) check=-
+policy dashboards.dashboard_versions import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy dashboards.dashboard_versions org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
+policy dashboards.dashboard_versions org_hold_del cmd=d permissive=false roles=PUBLIC using=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER)) check=-
+policy dashboards.dashboard_versions org_hold_ins cmd=a permissive=false roles=PUBLIC using=- check=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER))
+policy dashboards.dashboard_versions org_hold_upd cmd=w permissive=false roles=PUBLIC using=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER)) check=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER))
+policy dashboards.dashboard_versions org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
+policy dashboards.dashboard_versions restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
+policy dashboards.dashboards backup_read cmd=r permissive=true roles=pipeshub_backup using=kernel.backup_allows(org_id) check=-
+policy dashboards.dashboards import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy dashboards.dashboards org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
+policy dashboards.dashboards org_hold_del cmd=d permissive=false roles=PUBLIC using=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER)) check=-
+policy dashboards.dashboards org_hold_ins cmd=a permissive=false roles=PUBLIC using=- check=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER))
+policy dashboards.dashboards org_hold_upd cmd=w permissive=false roles=PUBLIC using=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER)) check=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER))
+policy dashboards.dashboards org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
+policy dashboards.dashboards restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
+policy dashboards.item_pins backup_read cmd=r permissive=true roles=pipeshub_backup using=kernel.backup_allows(org_id) check=-
+policy dashboards.item_pins import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy dashboards.item_pins org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
+policy dashboards.item_pins org_hold_del cmd=d permissive=false roles=PUBLIC using=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER)) check=-
+policy dashboards.item_pins org_hold_ins cmd=a permissive=false roles=PUBLIC using=- check=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER))
+policy dashboards.item_pins org_hold_upd cmd=w permissive=false roles=PUBLIC using=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER)) check=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER))
+policy dashboards.item_pins org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
+policy dashboards.item_pins restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy graph.deletion_log backup_read cmd=r permissive=true roles=pipeshub_backup using=kernel.backup_allows(org_id) check=-
 policy graph.deletion_log org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy graph.deletion_log org_hold_del cmd=d permissive=false roles=PUBLIC using=(((org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) AND ( SELECT kernel.org_write_allowed(NULLIF(current_setting('app.org_id'::text, true), ''::text), CURRENT_USER) AS org_write_allowed)) OR kernel.org_write_allowed(org_id, CURRENT_USER)) check=-
@@ -4829,6 +4946,11 @@ rel conversation.redacted_records kind=r owner=pipeshub_owner rls=true force=tru
 rel conversation.semantic_search_members kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel conversation.semantic_searches kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel conversation.session_members kind=v owner=pipeshub_owner rls=false force=false options=security_invoker=true ext=- def=10582eb612788e5ddc2973d5e8110bd1
+rel dashboards.dashboard_hand_overs kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
+rel dashboards.dashboard_shares kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
+rel dashboards.dashboard_versions kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
+rel dashboards.dashboards kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
+rel dashboards.item_pins kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel graph.deletion_log kind=r owner=pipeshub_owner rls=true force=true options=autovacuum_analyze_scale_factor=0.02,autovacuum_analyze_threshold=200,autovacuum_vacuum_scale_factor=0.05 ext=-
 rel graph.deletion_log_id_seq kind=S owner=pipeshub_owner rls=false force=false options=- ext=-
 rel graph.edges kind=p owner=pipeshub_owner rls=true force=true options=- ext=-
@@ -5199,6 +5321,56 @@ relacl conversation.semantic_searches pipeshub_node UPDATE grantable=false
 relacl conversation.semantic_searches pipeshub_restore INSERT grantable=false
 relacl conversation.session_members pipeshub_jobs SELECT grantable=false
 relacl conversation.session_members pipeshub_node SELECT grantable=false
+relacl dashboards.dashboard_hand_overs pipeshub_backup SELECT grantable=false
+relacl dashboards.dashboard_hand_overs pipeshub_import DELETE grantable=false
+relacl dashboards.dashboard_hand_overs pipeshub_import INSERT grantable=false
+relacl dashboards.dashboard_hand_overs pipeshub_import SELECT grantable=false
+relacl dashboards.dashboard_hand_overs pipeshub_import UPDATE grantable=false
+relacl dashboards.dashboard_hand_overs pipeshub_node DELETE grantable=false
+relacl dashboards.dashboard_hand_overs pipeshub_node INSERT grantable=false
+relacl dashboards.dashboard_hand_overs pipeshub_node SELECT grantable=false
+relacl dashboards.dashboard_hand_overs pipeshub_node UPDATE grantable=false
+relacl dashboards.dashboard_hand_overs pipeshub_restore INSERT grantable=false
+relacl dashboards.dashboard_shares pipeshub_backup SELECT grantable=false
+relacl dashboards.dashboard_shares pipeshub_import DELETE grantable=false
+relacl dashboards.dashboard_shares pipeshub_import INSERT grantable=false
+relacl dashboards.dashboard_shares pipeshub_import SELECT grantable=false
+relacl dashboards.dashboard_shares pipeshub_import UPDATE grantable=false
+relacl dashboards.dashboard_shares pipeshub_node DELETE grantable=false
+relacl dashboards.dashboard_shares pipeshub_node INSERT grantable=false
+relacl dashboards.dashboard_shares pipeshub_node SELECT grantable=false
+relacl dashboards.dashboard_shares pipeshub_node UPDATE grantable=false
+relacl dashboards.dashboard_shares pipeshub_restore INSERT grantable=false
+relacl dashboards.dashboard_versions pipeshub_backup SELECT grantable=false
+relacl dashboards.dashboard_versions pipeshub_import DELETE grantable=false
+relacl dashboards.dashboard_versions pipeshub_import INSERT grantable=false
+relacl dashboards.dashboard_versions pipeshub_import SELECT grantable=false
+relacl dashboards.dashboard_versions pipeshub_import UPDATE grantable=false
+relacl dashboards.dashboard_versions pipeshub_node DELETE grantable=false
+relacl dashboards.dashboard_versions pipeshub_node INSERT grantable=false
+relacl dashboards.dashboard_versions pipeshub_node SELECT grantable=false
+relacl dashboards.dashboard_versions pipeshub_node UPDATE grantable=false
+relacl dashboards.dashboard_versions pipeshub_restore INSERT grantable=false
+relacl dashboards.dashboards pipeshub_backup SELECT grantable=false
+relacl dashboards.dashboards pipeshub_import DELETE grantable=false
+relacl dashboards.dashboards pipeshub_import INSERT grantable=false
+relacl dashboards.dashboards pipeshub_import SELECT grantable=false
+relacl dashboards.dashboards pipeshub_import UPDATE grantable=false
+relacl dashboards.dashboards pipeshub_node DELETE grantable=false
+relacl dashboards.dashboards pipeshub_node INSERT grantable=false
+relacl dashboards.dashboards pipeshub_node SELECT grantable=false
+relacl dashboards.dashboards pipeshub_node UPDATE grantable=false
+relacl dashboards.dashboards pipeshub_restore INSERT grantable=false
+relacl dashboards.item_pins pipeshub_backup SELECT grantable=false
+relacl dashboards.item_pins pipeshub_import DELETE grantable=false
+relacl dashboards.item_pins pipeshub_import INSERT grantable=false
+relacl dashboards.item_pins pipeshub_import SELECT grantable=false
+relacl dashboards.item_pins pipeshub_import UPDATE grantable=false
+relacl dashboards.item_pins pipeshub_node DELETE grantable=false
+relacl dashboards.item_pins pipeshub_node INSERT grantable=false
+relacl dashboards.item_pins pipeshub_node SELECT grantable=false
+relacl dashboards.item_pins pipeshub_node UPDATE grantable=false
+relacl dashboards.item_pins pipeshub_restore INSERT grantable=false
 relacl graph.deletion_log pipeshub_backup SELECT grantable=false
 relacl graph.deletion_log pipeshub_connectors DELETE grantable=false
 relacl graph.deletion_log pipeshub_connectors INSERT grantable=false
@@ -6868,6 +7040,7 @@ role pipeshub_vetted_platform login=false super=false inherit=true createrole=fa
 role pipeshub_vetted_retrieval login=false super=false inherit=true createrole=false createdb=false replication=false bypassrls=false connlimit=-1 valid_until=-
 schema content owner=pipeshub_owner
 schema conversation owner=pipeshub_owner
+schema dashboards owner=pipeshub_owner
 schema ext owner=pipeshub_owner
 schema graph owner=pipeshub_owner
 schema harness owner=pipeshub_owner
@@ -6890,6 +7063,10 @@ schemaacl conversation pipeshub_import USAGE grantable=false
 schemaacl conversation pipeshub_jobs USAGE grantable=false
 schemaacl conversation pipeshub_node USAGE grantable=false
 schemaacl conversation pipeshub_restore USAGE grantable=false
+schemaacl dashboards pipeshub_backup USAGE grantable=false
+schemaacl dashboards pipeshub_import USAGE grantable=false
+schemaacl dashboards pipeshub_node USAGE grantable=false
+schemaacl dashboards pipeshub_restore USAGE grantable=false
 schemaacl ext pipeshub_app USAGE grantable=false
 schemaacl ext pipeshub_jobs USAGE grantable=false
 schemaacl graph pipeshub_backup USAGE grantable=false
@@ -7048,6 +7225,11 @@ trigger conversation.citations docstore_change_log enabled=O function=platform.d
 trigger conversation.redacted_records docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger conversation.semantic_search_members docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger conversation.semantic_searches docstore_change_log enabled=O function=platform.docstore_log_change()
+trigger dashboards.dashboard_hand_overs docstore_change_log enabled=O function=platform.docstore_log_change()
+trigger dashboards.dashboard_shares docstore_change_log enabled=O function=platform.docstore_log_change()
+trigger dashboards.dashboard_versions docstore_change_log enabled=O function=platform.docstore_log_change()
+trigger dashboards.dashboards docstore_change_log enabled=O function=platform.docstore_log_change()
+trigger dashboards.item_pins docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger graph.edges kg_edges_delete enabled=A function=kg.log_graph_change()
 trigger graph.edges kg_edges_insert enabled=A function=kg.log_graph_change()
 trigger graph.edges kg_edges_truncate enabled=A function=kg.refuse_truncate()
@@ -7140,6 +7322,7 @@ trigger retrieval.postings postings_df_insert enabled=O function=retrieval.posti
 trigger retrieval.postings postings_df_update enabled=O function=retrieval.postings_df_capture()
 type content.oid24 kind=d owner=pipeshub_owner
 type conversation.oid24 kind=d owner=pipeshub_owner
+type dashboards.oid24 kind=d owner=pipeshub_owner
 type identity.oid24 kind=d owner=pipeshub_owner
 type oauth.oid24 kind=d owner=pipeshub_owner
 type platform.oid24 kind=d owner=pipeshub_owner

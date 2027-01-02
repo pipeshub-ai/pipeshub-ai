@@ -18,6 +18,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
+import weakref
 from typing import Any, TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -57,6 +58,8 @@ from app.connectors.sources.local_repo.connector import (
 )
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed, current_org_id
 from app.utils.error_class import log_failure
+from app.utils.request_deadline import code_graph_deadline_seconds
+from app.utils.store_deadline import bounded
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import read_or_503
 
@@ -195,7 +198,8 @@ STUCK_AFTER_MS = 120_000
 FAILED_FILES_SHOWN = 50
 # Registrations of one user queue here, in order, and then take store.registration_lock, which holds across processes: the repository count is
 # checked, then spent, and a registration under way is not removed.
-_user_register_locks: dict[tuple[str, str], asyncio.Lock] = {}
+# Weak: a queue goes when its last holder or waiter has, so none outlives the event loop it was waited on, and users do not pile up.
+_user_register_locks: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = weakref.WeakValueDictionary()
 
 
 class _Turn:
@@ -204,14 +208,24 @@ class _Turn:
     def __init__(self, repo: store.Repo) -> None:
         self.repo, self.deadline, self.removed = repo, time.monotonic() + store.REGISTRATION_LOCK_WAIT_SECONDS, False
 
+    async def run(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        """A store call of this turn. A repository lock it needs is waited for, as a writer waits, only as long as the turn's own wait has left: the
+        user's other registrations wait behind this one."""
+        return await store.finish_in_thread(store.waiting_until, self.deadline, fn, *args, **kwargs)
+
     async def remove(self, fn: Callable[..., bool], *args: Any) -> None:  # noqa: ANN401
         """Run ``fn``, a removal of the repository. Its lock is waited for only as long as the turn's own wait has left: the user's other
         registrations wait behind this one."""
-        while (done := await store.finish_in_thread(store.remove_if_free, self.repo, fn, *args)) is None:
+
+        def removal(*given: Any) -> bool:  # noqa: ANN401
+            out = fn(*given)
+            self.removed = self.removed or out  # noted in the thread that did it: a cancelled registration never sees the answer
+            return out
+
+        while await store.finish_in_thread(store.remove_if_free, self.repo, removal, *args) is None:
             if time.monotonic() >= self.deadline:
                 raise store.StoreError("repository_busy")
             await asyncio.sleep(0.05)
-        self.removed = self.removed or done[0]
 
 
 @contextlib.asynccontextmanager
@@ -503,7 +517,10 @@ async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bo
 async def _indexing(request: Request, org_id: str, user_id: str, connector_id: str, code_changed_at: int = 0, files_pushed: int = 0,
                     *, failed_files: bool = False) -> dict[str, Any]:
     graph = request.app.state.graph_provider
-    stats = (await graph.get_connector_stats(org_id, connector_id)).get("data") or {}
+    result = await graph.get_connector_stats(org_id, connector_id)
+    if not result.get("success"):  # the providers answer a failed read with success False (logged there): an outage, never zero records
+        raise _graph_unavailable()
+    stats = result.get("data") or {}
     by = (stats.get("stats") or {}).get("indexingStatus") or {}
     total = int((stats.get("stats") or {}).get("total") or 0)
     counts = {"total": total, "notStarted": by.get("NOT_STARTED", 0), "queued": by.get("QUEUED", 0),
@@ -525,6 +542,8 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
             # Built except for some files, which a later build covers: ready, as a repository with failed files is, and the note says so
             # (waiting would never end for a file no build can read).
             out["note"] = "Part of the code graph is not built yet; links through some files may be missing until it is."
+            if code_changed_at > (built_at or 0):
+                await _ask_for_owed_build(graph, org_id, user_id, connector_id)  # as below; the repository stays ready
         elif graph_state == "ready" and code_changed_at > (built_at or 0):
             # built_at is when the last build STARTED (the code graph's lastEdgeBuildAt): a build that began before the last upload cannot have
             # seen it, however late it finished.
@@ -599,7 +618,12 @@ async def _ask_for_owed_build(graph: Any, org_id: str, user_id: str, connector_i
     try:
         for code_repo in await list_code_repos(graph, org_id, user_id):
             if code_repo.connector_id == connector_id:
-                await BuildStateStore(graph).mark_requested(org_id, connector_id, code_repo.group_id, get_epoch_timestamp_in_ms())
+                store, now_ms = BuildStateStore(graph), get_epoch_timestamp_in_ms()
+                state = await store.read(org_id, code_repo.group_id)
+                # A partial graph reads the same while owed, so every poll gets here: refreshing a mark, even a stale one, would keep the
+                # reconciler (which starts a request only once it is past the in-flight window) from ever claiming it.
+                if state is None or not state.pending:
+                    await store.mark_requested(org_id, connector_id, code_repo.group_id, now_ms)
                 return
     except Exception as exc:
         log_failure(logger, "local_repo.graph_build_request_failed", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
@@ -632,7 +656,7 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
         if visible is not None and meta.get("connectorId") not in visible:  # removed, or registered again, while this call waited for the locks
             await refuse_new_source_with_connection_limit(request)
         if repo.exists():
-            await _guarded(repo.file_count)  # a repository whose state cannot be used is refused before anything is created or turned on
+            await _guarded(store.waiting_until, turn.deadline, repo.file_count)  # a repository whose state cannot be used is refused before anything is created or turned on
         graph = await get_graph_provider(request)
         try:
             leftover = await asyncio.to_thread(repo.leftover)  # the folder a removal that failed after taking its marker left
@@ -663,7 +687,7 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
             raise HTTPException(status_code=409, detail={"reasonCode": "repository_limit", "limit": repo.limits["maxReposPerUser"],
                                                          "message": f"You already have {repo.limits['maxReposPerUser']} repositories on this server, the most one person may keep. Remove one first."})
         if created:
-            await store.finish_in_thread(repo.save_meta, name=name, connectorId=None)
+            await turn.run(repo.save_meta, name=name, connectorId=None)
             made = await create_connector_instance(_as_json_request(request, {
                 K.CONNECTOR_TYPE: LOCAL_REPO_CONNECTOR_NAME, K.INSTANCE_NAME: instance_name, K.SCOPE: "personal",
                 K.CONFIG: {"auth": {}, "sync": {"selectedStrategy": "SCHEDULED", "customValues": {REPO_KEY: repo_key}}},
@@ -682,7 +706,7 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
             await toggle_connector_instance(meta["connectorId"], _as_json_request(request, {"type": "sync"}), graph)
         if not created and meta.get("name") != name and body and body.name:
             # The repository first: one registered again under the key meanwhile refuses it, and then the connector is not renamed either.
-            if not await store.finish_in_thread(repo.update_meta, only_connector_id=meta["connectorId"], name=name):
+            if not await turn.run(repo.update_meta, only_connector_id=meta["connectorId"], name=name):
                 raise HTTPException(status_code=404, detail="Repository not found")
             try:
                 await update_connector_instance_name(meta["connectorId"], _as_json_request(request, {"instanceName": instance_name}), graph)
@@ -765,7 +789,12 @@ async def _connectors_in_limit(request: Request) -> frozenset[str] | None:
     if connection_limit(request.state.user) is None:
         return None
     org_id, user_id = _caller(request)
-    whole, _ = await connection_apps(request, request.app.state.graph_provider, org_id, user_id)
+    try:
+        whole, _ = await connection_apps(request, request.app.state.graph_provider, org_id, user_id)
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        raise _graph_unavailable() from exc  # the shared helper's string detail becomes this API's one refusal shape
     return whole
 
 
@@ -786,14 +815,37 @@ async def _outside_limit(repo: store.Repo, visible: frozenset[str] | None) -> bo
     return False
 
 
+async def _within_deadline(work: Any) -> Any:  # noqa: ANN401
+    """``work``'s answer, or the graph's 503 once it has run ``code_graph_deadline_seconds``: a hung store never raises.
+    Only the reads: a register, push or commit is never cut part way."""
+    seconds = code_graph_deadline_seconds()
+    try:
+        async with bounded(seconds) as guard:
+            return await work
+    except TimeoutError as exc:
+        if not guard.expired():
+            raise  # a step's own timeout, not the deadline
+        log_failure(logger, "local_repo.graph_deadline_exceeded", exc, include_error_text=False, level=logging.WARNING,
+                    deadline_s=seconds)
+        raise _graph_unavailable() from None
+
+
 @router.get("/{repo_key}", dependencies=[READ])
 async def status(request: Request, repo_key: str) -> dict[str, Any]:
+    return await _within_deadline(_status_read(request, repo_key))
+
+
+async def _status_read(request: Request, repo_key: str) -> dict[str, Any]:
     repo = await _existing(request, repo_key)
     return await _status(request, repo, failed_files=True)
 
 
 @router.get("", dependencies=[READ])
 async def list_repos(request: Request) -> dict[str, Any]:
+    return await _within_deadline(_list_repos(request))
+
+
+async def _list_repos(request: Request) -> dict[str, Any]:
     org_id, user_id = _caller(request)
     root = store.store_base() / store._segment(org_id) / store._segment(user_id)
 

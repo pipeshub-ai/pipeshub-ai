@@ -1,6 +1,6 @@
 /**
  * A platform settings save keeps every stored field the request does not carry (softDeletePurge, dataRetention);
- * `dataRetention` in the body replaces the stored value as a whole (its `tasks` stay when it sends none) and is
+ * `dataRetention` in the body replaces the stored value as a whole (its `tasks` merge by task name) and is
  * validated against its bounds.
  */
 import 'reflect-metadata';
@@ -71,6 +71,14 @@ describe('platform settings save merges into the stored settings', () => {
     kv.store({ dataRetention: { mailLogDays: 30, tasks: { mailLog: { enabled: false } } } });
     await savePlatformSettings(kv as never, { dataRetention: { mailLogDays: 60 } });
     expect(kv.document().dataRetention).to.deep.equal({ mailLogDays: 60, tasks: { mailLog: { enabled: false } } });
+  });
+
+  it("saving one task's dryRun keeps another task's stored override; a task sent as {} is back on its defaults", async () => {
+    kv.store({ dataRetention: { tasks: { orphanGraphNodes: { dryRun: true }, mailLog: { enabled: false } } } });
+    await savePlatformSettings(kv as never, { dataRetention: { tasks: { orphanCodeBlocks: { dryRun: false }, mailLog: {} } } });
+    expect(kv.document().dataRetention).to.deep.equal({
+      tasks: { orphanGraphNodes: { dryRun: true }, orphanCodeBlocks: { dryRun: false }, mailLog: {} },
+    });
   });
 
   it('readers see every retention key with its default filled in', () => {

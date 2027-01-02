@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["LineageTracker", "copied", "every_source", "owner_sources", "parse_provenance"]
+__all__ = ["LineageTracker", "copied", "every_source", "owner_sources", "parse_provenance", "stored_provenance"]
 
 _RECORDS = CollectionNames.RECORDS.value
 _ARTIFACTS = CollectionNames.ARTIFACTS.value
@@ -180,7 +180,7 @@ class LineageTracker:
             kept = [rid for rid in first if rid in named][:MAX_PROVENANCE_SOURCES]
             entry = entry.model_copy(update={"named_record_ids": sorted(kept)})
         entries[version] = entry
-        payload = json.dumps([_stored(e) for _, e in sorted(entries.items())], separators=(",", ":"))
+        payload = stored_provenance(e for _, e in sorted(entries.items()))
         await self._graph_provider.update_node(artifact_id, _ARTIFACTS, {"provenance": payload})
         logger.info(
             "artifacts.provenance_recorded artifactId=%s version=%d sources=%s",
@@ -372,6 +372,11 @@ def copied(entry: ArtifactProvenance, *, version: int, owned: bool, agent_made: 
         "version": version, "named_record_ids": sorted(named),
         "made_for_another": entry.made_for_another or not owned,
     })
+
+
+def stored_provenance(entries: Iterable[ArtifactProvenance]) -> str:
+    """The `provenance` field of an artifact; `parse_provenance` reads it."""
+    return json.dumps([_stored(entry) for entry in entries], separators=(",", ":"))
 
 
 def _stored(entry: ArtifactProvenance) -> dict[str, Any]:

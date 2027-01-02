@@ -1682,6 +1682,7 @@ describe('a source of the running answer is closed to the person who asked', () 
     handle(frame('TEXT_MESSAGE_START', { runId: 'r', messageId: 'm1' }));
     handle(frame('TEXT_MESSAGE_CONTENT', { runId: 'r', messageId: 'm1', delta: 'MARK' }));
     handle(frame('CUSTOM', { runId: 'r', name: 'plan', value: { runId: 'r', currentTaskId: 't1', steps: [{ taskId: 't1', title: 'MARK step', status: 'in_progress' }] } }));
+    handle(frame('CUSTOM', { runId: 'r', name: 'dashboard_proposed', value: { proposalId: 'dpr_1', definition: { title: 'MARK board' } } }));
     handle(frame('CUSTOM', { runId: 'r', name: 'artifact', value: { artifactId: 'f1', fileName: 'MARK-1.csv', mimeType: 'text/csv', downloadUrl: '/f1' } }));
     handle(frame('STATE_DELTA', { runId: 'r', delta: [{ op: 'add', path: '/artifacts/-', value: { artifactId: 'f2', fileName: 'MARK-2.csv', mimeType: 'text/csv', downloadUrl: '/f2' } }] }));
     handle(frame('STATE_SNAPSHOT', { runId: 'r', snapshot: { status: 'running_tool', current_tool: 'search', progress: 3, progress_message: 'MARK 3 of 10' } }));
@@ -1705,6 +1706,7 @@ describe('a source of the running answer is closed to the person who asked', () 
   it.each([false, true])('takes back its words, thoughts, steps with their inputs, sub-agents, plan and file cards (resumed: %s)', (isResumed) => {
     const { handle, shown } = running(isResumed);
     expect(JSON.stringify(shown())).toContain('MARK.txt');
+    expect(JSON.stringify(shown())).toContain('MARK board');
     expect(shown().plan).toHaveLength(1);
     expect(shown().files).toEqual(['MARK-1.csv', 'MARK-2.csv']);
     expect(shown().status).toContain('MARK 3 of 10');
@@ -1714,6 +1716,7 @@ describe('a source of the running answer is closed to the person who asked', () 
     // Nothing of it comes back with a frame that is late.
     handle(frame('TOOL_CALL_RESULT', { runId: 'r', toolCallId: 'c1', content: 'MARK' }));
     handle(frame('TEXT_MESSAGE_CONTENT', { runId: 'child', messageId: 'm2', delta: 'MARK' }));
+    handle(frame('CUSTOM', { runId: 'r', name: 'dashboard_proposed', value: { proposalId: 'dpr_2', definition: { title: 'MARK board' } } }));
     expect(shown()).toEqual(nothing);
   });
 
