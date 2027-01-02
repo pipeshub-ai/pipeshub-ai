@@ -4241,6 +4241,35 @@ class TestPageLabels:
             assert len(self._rotation_reads(search, "type=")) == 1, "one request, the whole sync's budget"
             assert len(self._rotation_reads(search, kind)) == 1, older
 
+    @pytest.mark.usefixtures("writing")
+    async def test_a_unit_that_fails_after_its_read_has_spent_its_points(
+        self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A refused write raises after the request was answered: the points it took are gone from the shared budget,
+        so the next unit does not spend them again."""
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("20"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        self._listing(search, v1_page("20"))
+        search.by_created = {None: search_page([labelled(v1_page("20"), "ops")])}
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        keys = {kind: next(k for k in checkpoints.sync_points if "labels_rotation" in k and kind in k)
+                for kind in ("CONFLUENCE_PAGE", "CONFLUENCE_BLOGPOST")}
+        checkpoints.sync_points[keys["CONFLUENCE_PAGE"]] = {"cursor": "", "lastPassStartedAt": 5}
+        checkpoints.sync_points[keys["CONFLUENCE_BLOGPOST"]] = {"cursor": "", "lastPassStartedAt": 9}
+
+        async def refused(nodes: list, collection: str) -> bool:
+            return False
+        checkpoints.batch_upsert_nodes = refused  # type: ignore[method-assign]
+        # The page unit's one request costs 3 points (1, the page, its label).
+        monkeypatch.setattr(connector, "_page_labels_points_budget", _points(3))
+        search.queries.clear()
+        await connector._rotate_page_labels(["ENG"])
+
+        assert len(self._rotation_reads(search)) == 1
+        assert self._rotation_reads(search, "type=blogpost") == [], "the budget was spent by the failed unit"
+
     async def test_the_budget_is_half_the_quota_in_the_time_since_the_pass_last_ran_up_to_an_hour(
         self, api, db, checkpoints,
     ) -> None:
