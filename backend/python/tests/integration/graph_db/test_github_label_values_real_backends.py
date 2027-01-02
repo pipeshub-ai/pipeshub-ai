@@ -72,7 +72,6 @@ from tests.integration.real_graph import (
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.log_capture import assert_not_logged
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
-from tests.unit.connectors.sources.test_github_teams.conftest import ok_response
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -474,7 +473,7 @@ async def test_a_label_pass_and_a_sweep_from_the_first_issue_make_a_total_exact(
 
     async def ds_call(_method: object, repo_id: int, **kwargs: Any) -> Any:  # noqa: ANN401
         page = _labels(repo_id, [i for i, _ in REPOS[repo_id][2]]) if kwargs["page"] == 1 else []
-        return ok_response(page)
+        return SimpleNamespace(success=True, data=page, error=None, next_cursor=None)  # a data source's answer
 
     c.runtime.ds_call = ds_call
     repo = SimpleNamespace(id=101, full_name="acme/web", has_issues=True)
