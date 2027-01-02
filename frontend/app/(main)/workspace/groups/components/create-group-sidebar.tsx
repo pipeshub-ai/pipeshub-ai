@@ -13,6 +13,7 @@ import {
 } from '../../components';
 import { workspaceNameProblem } from '../../name-rules';
 import { fieldErrorsOf } from '@/lib/api/api-error';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { useGroupsStore } from '../store';
 import { GroupsApi } from '../api';
 import { groupSaveRefusalMessage } from '../save-error';
@@ -87,7 +88,15 @@ export function CreateGroupSidebar({
 
       // Step 2: Add users if any were selected
       if (createGroupUserIds.length > 0) {
-        await GroupsApi.addUsersToGroups(createGroupUserIds, [newGroup._id]);
+        try {
+          await GroupsApi.addUsersToGroups(createGroupUserIds, [newGroup._id]);
+        } catch (error) {
+          // The group exists, so a second try here would only be refused as a duplicate name. Its own panel adds the users.
+          toastApiFailure(error, t('workspace.groups.create.addUsersError'));
+          closeCreatePanel();
+          onCreateSuccess?.();
+          return;
+        }
       }
 
       // Show success toast

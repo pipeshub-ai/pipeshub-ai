@@ -16,6 +16,7 @@ vi.mock('@/config', async () => {
 
 const { useAuthStore } = await import('@/config');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
+const { i18n } = await import('@/lib/i18n');
 const { useToastStore } = await import('@/lib/store/toast-store');
 const { useKnowledgeBaseStore } = await import('../store');
 
@@ -104,6 +105,26 @@ describe('deleting one item', () => {
   });
 });
 
+describe("what failed, in the reader's language", () => {
+  afterEach(() => i18n.changeLanguage('en-US'));
+
+  it('a refused delete, and a selection of which nothing could be deleted', async () => {
+    await i18n.changeLanguage('de-DE');
+    fakeApi({ [`DELETE ${KB}/record/r1`]: { status: 500 }, [`DELETE ${KB}/record/r2`]: { status: 500 } });
+
+    await expect(store().deleteNode('f1', 'folder', undefined)).rejects.toBeDefined();
+    await store().bulkDeleteSelected([
+      { id: 'r1', name: 'a.pdf', nodeType: 'record', kbId: 'kb-1' },
+      { id: 'r2', name: 'b.pdf', nodeType: 'record', kbId: 'kb-1' },
+    ]);
+
+    expect(toasts().filter((t) => t.variant === 'error').map((t) => `${t.title} — ${t.description}`).sort()).toEqual([
+      '2 Elemente konnten nicht gelöscht werden — Nicht gelöscht: a.pdf, b.pdf',
+      'Löschen fehlgeschlagen — Das Element konnte nicht gelöscht werden. Bitte versuchen Sie es erneut.',
+    ]);
+  });
+});
+
 describe('deleting a selection', () => {
   const items = [
     { id: 'r1', name: 'a.pdf', nodeType: 'record' as const, kbId: 'kb-1' },
@@ -138,6 +159,15 @@ describe('deleting a selection', () => {
     expect(toasts()).toEqual([
       { variant: 'error', title: 'Could not delete 2 items', description: "You don't have permission to delete: a.pdf, b.pdf" },
     ]);
+  });
+
+  it('names three of the items that were kept, and counts the rest', async () => {
+    const five = ['a', 'b', 'c', 'd', 'e'].map((name) => ({ id: name, name, nodeType: 'record' as const, kbId: 'kb-1' }));
+    fakeApi(Object.fromEntries(five.map(({ id }) => [`DELETE ${KB}/record/${id}`, { status: 500 }])));
+
+    await store().bulkDeleteSelected(five);
+
+    expect(toasts()).toEqual([{ variant: 'error', title: 'Could not delete 5 items', description: 'Not deleted: a, b, c and 2 more' }]);
   });
 
   it('does not blame permission for an item that failed for another reason', async () => {

@@ -36,6 +36,7 @@ import { useUploadStore, generateUploadId, dropRefusedUpload } from '@/lib/store
 import { SETUP_REQUIRED, missingSetupOf } from '@/lib/api/setup-required';
 import { checkUploadReady, refusedPictures } from '@/lib/api/upload-readiness';
 import { notifyUploadFailures } from '@/lib/utils/upload-failure-feedback';
+import { i18n } from '@/lib/i18n';
 import { useUploadLimits } from '@/lib/hooks/use-upload-limits';
 import { FileRejectionReason, parseFileRejectionReason } from '@/lib/constants/file-rejection-reason';
 import { KnowledgeBaseApi, KnowledgeHubApi, type FileMetadata } from './api';
@@ -674,7 +675,7 @@ function KnowledgeBasePageContent() {
       await loadRootAppListFirstPage();
     } catch (error) {
       console.error('Error fetching KB app nodes:', error);
-      toastApiFailure(error, 'Failed to load Collections', 'Could not load collections. Please refresh the page.');
+      toastApiFailure(error, i18n.t('kb.toasts.collectionsLoadError'), i18n.t('kb.toasts.collectionsLoadErrorDescription'));
       setAppNodes([]);
       setAppRootListPagination(null);
       setCollectionsListFailed(true);
@@ -690,7 +691,7 @@ function KnowledgeBasePageContent() {
         await loadRootAppListFirstPage();
       } catch (error) {
         console.error('Error fetching app nodes:', error);
-        toastApiFailure(error, 'Failed to load sidebar', 'Could not load app sections. Please refresh the page.');
+        toastApiFailure(error, i18n.t('kb.toasts.sidebarLoadError'), i18n.t('kb.toasts.sidebarLoadErrorDescription'));
       } finally {
         setLoadingFlatCollections(false);
       }
@@ -1032,7 +1033,7 @@ function KnowledgeBasePageContent() {
   // `stillCurrent`: false once the user has moved on while the tree refreshed, so a refusal for a listing they left does not move them.
   const handleAccessRevoked = useCallback(async (stillCurrent: () => boolean = () => true) => {
     clearTableData();
-    toast.error('You no longer have access to this collection');
+    toast.error(i18n.t('kb.toasts.accessLost'));
     await refreshKbTree();
     if (stillCurrent()) router.push('/knowledge-base');
   }, [clearTableData, refreshKbTree, router]);
@@ -1842,8 +1843,8 @@ function KnowledgeBasePageContent() {
     } else if (currentNode?.nodeType === 'folder') {
       const kbId = tableData?.breadcrumbs?.find((b) => b.nodeType === 'app')?.id;
       if (!kbId) {
-        toast.error('Failed to create folder', {
-          description: `Could not find the collection "${currentNode.name}" belongs to.`,
+        toast.error(t('kb.toasts.createFolderError'), {
+          description: t('kb.toasts.createFolderNoCollection', { name: currentNode.name }),
         });
         return;
       }
@@ -1858,11 +1859,11 @@ function KnowledgeBasePageContent() {
       setCreateFolderContext({ type: 'collection' });
       setIsCreateFolderDialogOpen(true);
     } else {
-      toast.error('Failed to create folder', {
-        description: `A folder cannot be created inside "${currentNode.name}" (${currentNode.nodeType}).`,
+      toast.error(t('kb.toasts.createFolderError'), {
+        description: t('kb.toasts.createFolderNotHere', { name: currentNode.name, type: currentNode.nodeType }),
       });
     }
-  }, [tableData, canCreateHere]);
+  }, [tableData, canCreateHere, t]);
 
   const validateCreateName = useCallback(
     (name: string) =>
@@ -1948,7 +1949,7 @@ function KnowledgeBasePageContent() {
         console.error('Failed to create folder:', error);
         setIsCreatingFolder(false);
 
-        toastApiFailure(error, 'Failed to create folder', "We couldn't create it. Check the name and try again.");
+        toastApiFailure(error, t('kb.toasts.createFolderError'), t('kb.toasts.createFolderErrorDescription'));
         // Keep dialog open so user can retry
       }
     },
@@ -1956,6 +1957,7 @@ function KnowledgeBasePageContent() {
       createFolderContext,
       router,
       refreshData,
+      t,
     ]
   );
 
@@ -2932,10 +2934,10 @@ function KnowledgeBasePageContent() {
 
       await refreshData();
     } catch (error: unknown) {
-      toastApiFailure(error, 'Failed to rename', renameFailureText(error));
+      toastApiFailure(error, t('kb.toasts.renameError'), renameFailureText(error, t));
       throw error;
     }
-  }, [selectedKbId, refreshData, canEditCollection, assertRenameAllowed]);
+  }, [selectedKbId, refreshData, canEditCollection, assertRenameAllowed, t]);
 
   // Handle rename from header breadcrumb
   const handleBreadcrumbRename = useCallback(async (
@@ -2975,10 +2977,10 @@ function KnowledgeBasePageContent() {
 
       await refreshData();
     } catch (error: unknown) {
-      toastApiFailure(error, 'Failed to rename', renameFailureText(error));
+      toastApiFailure(error, t('kb.toasts.renameError'), renameFailureText(error, t));
       throw error;
     }
-  }, [selectedKbId, refreshData, assertRenameAllowed]);
+  }, [selectedKbId, refreshData, assertRenameAllowed, t]);
 
   // Handle breadcrumb click - navigate to the clicked breadcrumb
   // Use clean nav URL so filters don't carry over when navigating up the tree
@@ -3042,16 +3044,12 @@ function KnowledgeBasePageContent() {
           // the list refreshes on its next load
         }
       } catch (error: unknown) {
-        const errorMessage = getUserFacingErrorMessage(
-          error,
-          "We couldn't start reindexing. Please try again in a moment.",
-        );
-
         toast.update(toastId, {
           variant: 'error',
-          title: errorMessage,
+          title: t('kb.toasts.reindexError'),
+          description: getUserFacingErrorMessage(error, t('kb.toasts.reindexErrorDescription')),
           action: {
-            label: 'Try Again',
+            label: t('kb.toasts.retry'),
             icon: 'refresh',
             onClick: () => {
               toast.dismiss(toastId);
@@ -3061,7 +3059,7 @@ function KnowledgeBasePageContent() {
         });
       }
     },
-    [refreshData],
+    [refreshData, t],
   );
 
   const proceedWithReindex = useCallback(
@@ -3266,12 +3264,12 @@ function KnowledgeBasePageContent() {
       } catch (error: unknown) {
         console.error('Failed to move item:', error);
 
-        toastApiFailure(error, 'Failed to move item', "We couldn't move it. Please try again in a moment.");
+        toastApiFailure(error, t('kb.toasts.moveError'), t('kb.toasts.moveErrorDescription'));
       } finally {
         setIsMoving(false);
       }
     },
-    [itemToMove, selectedKbId, refreshData, searchParams, setTableData, withoutMovedOut]
+    [itemToMove, selectedKbId, refreshData, searchParams, setTableData, withoutMovedOut, t]
   );
 
   // Handle replace - opens the replace file dialog
@@ -3316,12 +3314,12 @@ function KnowledgeBasePageContent() {
           setItemToReplace(null);
         }
 
-        toastApiFailure(error, 'Failed to replace file', "We couldn't replace the file. Please try again in a moment.");
+        toastApiFailure(error, t('kb.toasts.replaceError'), t('kb.toasts.replaceErrorDescription'));
       } finally {
         setIsReplacing(false);
       }
     },
-    [refreshData]
+    [refreshData, t]
   );
 
   // Handle download
@@ -3329,9 +3327,9 @@ function KnowledgeBasePageContent() {
     try {
       await KnowledgeBaseApi.streamDownloadRecord(item.id, item.name);
     } catch (error: unknown) {
-      toastApiFailure(error, 'Failed to download', "We couldn't download the file. Check your connection and try again.");
+      toastApiFailure(error, t('kb.toasts.downloadError'), t('kb.toasts.downloadErrorDescription'));
     }
-  }, []);
+  }, [t]);
 
   // Handle delete — reuses the same confirmation dialog/dispatcher as the
   // sidebar delete flow (handleSidebarDeleteConfirm) instead of a separate path.
@@ -3377,7 +3375,13 @@ function KnowledgeBasePageContent() {
     } catch (error: unknown) {
       // The delete is quiet: the server's reason (a ProcessedError's `message`) goes under the title. A refusal
       // raised here before any request (an unknown node type) names ids, so it gets the generic line instead.
-      toastApiFailure(isProcessedError(error) ? error : null, `Failed to delete ${kind}`);
+      const title =
+        kind === 'folder'
+          ? t('kb.toasts.deleteFolderError')
+          : kind === 'file'
+            ? t('kb.toasts.deleteFileError')
+            : t('kb.toasts.deleteCollectionError');
+      toastApiFailure(isProcessedError(error) ? error : null, title);
       setIsDeleting(false);
       return;
     }
@@ -3394,7 +3398,7 @@ function KnowledgeBasePageContent() {
     } finally {
       setIsDeleting(false);
     }
-  }, [itemToDelete, refreshDataAfterDelete]);
+  }, [itemToDelete, refreshDataAfterDelete, t]);
 
   // Handle create sub-folder from move dialog
   // ========================================

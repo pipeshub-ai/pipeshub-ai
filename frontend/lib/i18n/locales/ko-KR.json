@@ -1035,7 +1035,46 @@
     "replaceFileWrongType": "이 파일을 교체하려면 .{{extension}} 파일을 선택하세요.",
     "authorFilterEmptyHint": "선택한 작성자의 항목 중 이 필터와 일치하는 항목이 없습니다. 다른 작성자를 선택하거나 필터를 지우세요.",
     "modifierFilterEmptyHint": "선택한 사람이 마지막으로 수정한 항목 중 이 필터와 일치하는 항목이 없습니다. 다른 사람을 선택하거나 필터를 지우세요.",
-    "peopleFilterEmptyHint": "선택한 작성자와 마지막 수정자를 모두 만족하는 항목이 없습니다. 선택을 바꾸거나 필터를 지우세요."
+    "peopleFilterEmptyHint": "선택한 작성자와 마지막 수정자를 모두 만족하는 항목이 없습니다. 선택을 바꾸거나 필터를 지우세요.",
+    "toasts": {
+      "collectionsLoadError": "컬렉션을 불러오지 못했습니다",
+      "collectionsLoadErrorDescription": "페이지를 새로 고치세요.",
+      "sidebarLoadError": "사이드바를 불러오지 못했습니다",
+      "sidebarLoadErrorDescription": "앱 섹션을 불러오지 못했습니다. 페이지를 새로 고치세요.",
+      "loadMoreConnectorsError": "커넥터를 더 불러오지 못했습니다",
+      "loadMoreItemsError": "항목을 더 불러오지 못했습니다",
+      "loadMoreErrorDescription": "다시 시도하거나 페이지를 새로 고치세요.",
+      "collectionsTruncated": "컬렉션 목록이 일부만 표시됩니다",
+      "collectionsTruncatedDescription": "{{loaded}}개 항목을 불러왔습니다. 문제가 계속되면 지원팀에 문의하세요.",
+      "accessLost": "이 컬렉션에 더 이상 액세스할 수 없습니다",
+      "createFolderError": "폴더를 만들지 못했습니다",
+      "createFolderErrorDescription": "이름을 확인하고 다시 시도하세요.",
+      "createFolderNoCollection": "\"{{name}}\"이(가) 속한 컬렉션을 찾을 수 없습니다.",
+      "createFolderNotHere": "\"{{name}}\"({{type}}) 안에는 폴더를 만들 수 없습니다.",
+      "renameError": "이름을 바꾸지 못했습니다",
+      "renameErrorDescription": "잠시 후 다시 시도하세요.",
+      "moveError": "항목을 이동하지 못했습니다",
+      "moveErrorDescription": "잠시 후 다시 시도하세요.",
+      "replaceError": "파일을 교체하지 못했습니다",
+      "replaceErrorDescription": "잠시 후 다시 시도하세요.",
+      "downloadError": "다운로드하지 못했습니다",
+      "downloadErrorDescription": "파일을 다운로드하지 못했습니다. 연결을 확인하고 다시 시도하세요.",
+      "reindexError": "재인덱싱을 시작하지 못했습니다",
+      "reindexErrorDescription": "잠시 후 다시 시도하세요.",
+      "retry": "다시 시도",
+      "deleteFileError": "파일을 삭제하지 못했습니다",
+      "deleteFolderError": "폴더를 삭제하지 못했습니다",
+      "deleteCollectionError": "컬렉션을 삭제하지 못했습니다",
+      "deleteError": "삭제 실패",
+      "deleteErrorDescription": "삭제하지 못했습니다. 다시 시도하세요.",
+      "bulkReindexError": "일괄 재인덱싱 실패",
+      "bulkDeleteError": "일괄 삭제 실패",
+      "bulkDeleteNone_other": "{{count}}개 항목을 삭제하지 못했습니다",
+      "bulkDeletePartial": "{{deleted}}개 항목 삭제됨, {{failed}}개 실패",
+      "bulkDeleteRefused": "삭제할 권한이 없습니다: {{names}}",
+      "bulkDeleteKept": "삭제되지 않음: {{names}}",
+      "bulkDeleteNames_other": "{{names}} 외 {{count}}개"
+    }
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2843,7 +2882,8 @@
         "cancel": "취소",
         "successTitle": "그룹이 생성되었습니다!",
         "successDescription": "\"{{name}}\"이(가) 성공적으로 생성되었습니다",
-        "errorGeneric": "그룹 생성에 실패했습니다"
+        "errorGeneric": "그룹 생성에 실패했습니다",
+        "addUsersError": "그룹은 만들었지만 사용자를 추가하지 못했습니다"
       },
       "detail": {
         "nameLabel": "그룹 이름",
@@ -4685,7 +4725,10 @@
         "fullSyncError": "전체 동기화를 시작하지 못했습니다",
         "stopSyncError": "동기화를 중지하지 못했습니다",
         "reindexFailedError": "실패한 레코드의 다시 인덱싱에 실패했습니다",
-        "manualIndexError": "수동 인덱싱 시작에 실패했습니다"
+        "manualIndexError": "수동 인덱싱 시작에 실패했습니다",
+        "filterRequired": "저장하기 전에 \"{{filter}}\" 값을 선택하세요. 커넥터 인스턴스마다 정확히 하나만 동기화합니다.",
+        "filterTooMany": "\"{{name}}\"에 {{selected}}개가 선택되어 있습니다. 커넥터 인스턴스마다 \"{{filter}}\" 값을 정확히 하나만 동기화하므로 하나만 남기세요.",
+        "filterUnsupportedRule": "계속하려면 \"{{filter}}\"을(를) 다시 선택하세요. 저장된 구성이 지원되지 않는 '{{rule}}' 규칙을 사용합니다."
       },
       "tabs": {
         "authenticate": "인스턴스 인증",

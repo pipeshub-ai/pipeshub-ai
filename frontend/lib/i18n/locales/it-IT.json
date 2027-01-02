@@ -1056,7 +1056,50 @@
     "replaceFileWrongType": "Scegli un file .{{extension}} per sostituire questo.",
     "authorFilterEmptyHint": "Nessun contenuto degli autori scelti corrisponde a questi filtri. Scegli altri autori o cancella i filtri.",
     "modifierFilterEmptyHint": "Nessun contenuto modificato per ultimo dalle persone scelte corrisponde a questi filtri. Scegli altre persone o cancella i filtri.",
-    "peopleFilterEmptyHint": "Nessun contenuto corrisponde insieme a questi autori e a questi ultimi editor. Cambia la scelta o cancella i filtri."
+    "peopleFilterEmptyHint": "Nessun contenuto corrisponde insieme a questi autori e a questi ultimi editor. Cambia la scelta o cancella i filtri.",
+    "toasts": {
+      "collectionsLoadError": "Impossibile caricare le raccolte",
+      "collectionsLoadErrorDescription": "Aggiorna la pagina.",
+      "sidebarLoadError": "Impossibile caricare la barra laterale",
+      "sidebarLoadErrorDescription": "Impossibile caricare le sezioni delle app. Aggiorna la pagina.",
+      "loadMoreConnectorsError": "Impossibile caricare altri connettori",
+      "loadMoreItemsError": "Impossibile caricare altri elementi",
+      "loadMoreErrorDescription": "Riprova o aggiorna la pagina.",
+      "collectionsTruncated": "L'elenco delle raccolte è incompleto",
+      "collectionsTruncatedDescription": "Sono stati caricati {{loaded}} elementi; contatta l'assistenza se il problema persiste.",
+      "accessLost": "Non hai più accesso a questa raccolta",
+      "createFolderError": "Impossibile creare la cartella",
+      "createFolderErrorDescription": "Controlla il nome e riprova.",
+      "createFolderNoCollection": "Impossibile trovare la raccolta a cui appartiene \"{{name}}\".",
+      "createFolderNotHere": "Non è possibile creare una cartella in \"{{name}}\" ({{type}}).",
+      "renameError": "Impossibile rinominare",
+      "renameErrorDescription": "Riprova tra un momento.",
+      "moveError": "Impossibile spostare l'elemento",
+      "moveErrorDescription": "Riprova tra un momento.",
+      "replaceError": "Impossibile sostituire il file",
+      "replaceErrorDescription": "Riprova tra un momento.",
+      "downloadError": "Download non riuscito",
+      "downloadErrorDescription": "Impossibile scaricare il file. Controlla la connessione e riprova.",
+      "reindexError": "Impossibile avviare la reindicizzazione",
+      "reindexErrorDescription": "Riprova tra un momento.",
+      "retry": "Riprova",
+      "deleteFileError": "Impossibile eliminare il file",
+      "deleteFolderError": "Impossibile eliminare la cartella",
+      "deleteCollectionError": "Impossibile eliminare la raccolta",
+      "deleteError": "Eliminazione non riuscita",
+      "deleteErrorDescription": "Impossibile eliminare. Riprova.",
+      "bulkReindexError": "Reindicizzazione multipla non riuscita",
+      "bulkDeleteError": "Eliminazione multipla non riuscita",
+      "bulkDeleteNone_one": "Impossibile eliminare {{count}} elemento",
+      "bulkDeleteNone_many": "Impossibile eliminare {{count}} di elementi",
+      "bulkDeleteNone_other": "Impossibile eliminare {{count}} elementi",
+      "bulkDeletePartial": "Elementi eliminati: {{deleted}}; non riusciti: {{failed}}",
+      "bulkDeleteRefused": "Non hai l'autorizzazione per eliminare: {{names}}",
+      "bulkDeleteKept": "Non eliminati: {{names}}",
+      "bulkDeleteNames_one": "{{names}} e {{count}} altro",
+      "bulkDeleteNames_many": "{{names}} e altri {{count}}",
+      "bulkDeleteNames_other": "{{names}} e altri {{count}}"
+    }
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2942,7 +2985,8 @@
         "cancel": "Annulla",
         "successTitle": "Gruppo creato!",
         "successDescription": "\"{{name}}\" è stato creato",
-        "errorGeneric": "Impossibile creare il gruppo"
+        "errorGeneric": "Impossibile creare il gruppo",
+        "addUsersError": "Gruppo creato, ma non è stato possibile aggiungere gli utenti"
       },
       "detail": {
         "nameLabel": "Nome del gruppo",
@@ -4793,7 +4837,10 @@
         "fullSyncError": "Impossibile avviare la sincronizzazione completa",
         "stopSyncError": "Impossibile interrompere la sincronizzazione",
         "reindexFailedError": "Impossibile reindicizzare i record non riusciti",
-        "manualIndexError": "Impossibile avviare l'indicizzazione manuale"
+        "manualIndexError": "Impossibile avviare l'indicizzazione manuale",
+        "filterRequired": "Seleziona un valore per \"{{filter}}\" prima di salvare. Ogni istanza del connettore ne sincronizza esattamente uno.",
+        "filterTooMany": "\"{{name}}\" ha {{selected}} selezioni. Lasciane una sola per continuare, perché ogni istanza del connettore sincronizza esattamente un valore di \"{{filter}}\".",
+        "filterUnsupportedRule": "Seleziona di nuovo \"{{filter}}\" per continuare. La configurazione salvata usa una regola non supportata: \"{{rule}}\"."
       },
       "tabs": {
         "authenticate": "Autentica",

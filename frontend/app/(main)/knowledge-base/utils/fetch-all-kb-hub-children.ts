@@ -1,4 +1,5 @@
 import { KnowledgeHubApi } from '../api';
+import { i18n } from '@/lib/i18n';
 import { toast } from '@/lib/store/toast-store';
 import type { KnowledgeHubNode } from '../types';
 
@@ -28,8 +29,8 @@ export async function fetchAllKbAppContainerChildren(appId: string): Promise<Kno
         maxPages: MAX_KB_HUB_CHILD_PAGES,
         itemsLoaded: mergedItems.length,
       });
-      toast.error('Collections list was truncated', {
-        description: `Loaded ${mergedItems.length} items; contact support if this persists.`,
+      toast.error(i18n.t('kb.toasts.collectionsTruncated'), {
+        description: i18n.t('kb.toasts.collectionsTruncatedDescription', { loaded: mergedItems.length }),
       });
       break;
     }

@@ -5,6 +5,7 @@ import { devtools } from 'zustand/middleware';
 import { immer } from 'zustand/middleware/immer';
 import { enableMapSet } from 'immer';
 import { refusalMessage } from '@/lib/api/api-error';
+import { i18n } from '@/lib/i18n';
 import { categorizeNode, mergeChildrenIntoTree } from './utils/tree-builder';
 import type { SidebarNodeChildrenPaginationMeta } from './utils/sidebar-child-pagination-meta';
 
@@ -1161,7 +1162,11 @@ export const useKnowledgeBaseStore = create<KnowledgeBaseStore>()(
             import('@/lib/api/api-error'),
           ]);
           // Only the server's reason: a refusal our own code raised before any request names ids.
-          toastApiFailure(isProcessedError(error) ? error : null, 'Delete failed', 'Failed to delete. Please try again.');
+          toastApiFailure(
+            isProcessedError(error) ? error : null,
+            i18n.t('kb.toasts.deleteError'),
+            i18n.t('kb.toasts.deleteErrorDescription'),
+          );
 
           throw error;
         }
@@ -1256,7 +1261,7 @@ export const useKnowledgeBaseStore = create<KnowledgeBaseStore>()(
         } catch (error: unknown) {
           toast.update(toastId, {
             variant: 'error',
-            title: 'Bulk reindex failed',
+            title: i18n.t('kb.toasts.bulkReindexError'),
             description: (error as Error).message,
           });
           throw error;
@@ -1292,13 +1297,16 @@ export const useKnowledgeBaseStore = create<KnowledgeBaseStore>()(
               const err = r.reason as { statusCode?: number; response?: { status?: number } };
               return (err?.statusCode ?? err?.response?.status) === 403;
             });
-            const shown = failedNames.slice(0, 3).join(', ') + (failedNames.length > 3 ? ` and ${failedNames.length - 3} more` : '');
+            const firstNames = failedNames.slice(0, 3).join(', ');
+            const names = failedNames.length > 3
+              ? i18n.t('kb.toasts.bulkDeleteNames', { names: firstNames, count: failedNames.length - 3 })
+              : firstNames;
             toast.update(toastId, {
               variant: successCount === 0 ? 'error' : 'warning',
               title: successCount === 0
-                ? `Could not delete ${failCount} item${failCount === 1 ? '' : 's'}`
-                : `Deleted ${successCount} items, ${failCount} failed`,
-              description: refused ? `You don't have permission to delete: ${shown}` : `Not deleted: ${shown}`,
+                ? i18n.t('kb.toasts.bulkDeleteNone', { count: failCount })
+                : i18n.t('kb.toasts.bulkDeletePartial', { deleted: successCount, failed: failCount }),
+              description: i18n.t(refused ? 'kb.toasts.bulkDeleteRefused' : 'kb.toasts.bulkDeleteKept', { names }),
             });
           }
 
@@ -1341,7 +1349,7 @@ export const useKnowledgeBaseStore = create<KnowledgeBaseStore>()(
 
           toast.update(toastId, {
             variant: 'error',
-            title: 'Bulk delete failed',
+            title: i18n.t('kb.toasts.bulkDeleteError'),
             description: (error as Error).message,
           });
           throw error;

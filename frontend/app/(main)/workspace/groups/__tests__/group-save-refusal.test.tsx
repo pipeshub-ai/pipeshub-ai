@@ -211,6 +211,30 @@ describe('saving a group with a name that is already taken', () => {
   });
 });
 
+describe('a group that was created, but whose users could not be added', () => {
+  it('says that, closes the panel and refreshes the list instead of calling the create a failure', async () => {
+    api.createGroup.mockResolvedValue({ _id: 'g9', name: 'Engineering' });
+    api.addUsersToGroups.mockRejectedValue(
+      httpError(400, { error: { code: 'HTTP_BAD_REQUEST', message: 'One of these users was removed', requestId: 'req-9' } })
+    );
+    const onCreateSuccess = vi.fn();
+    useGroupsStore.setState({ isCreatePanelOpen: true, createGroupName: 'Engineering', createGroupUserIds: ['u1'] });
+    renderInTheme(<CreateGroupSidebar onCreateSuccess={onCreateSuccess} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create group' }));
+
+    await waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(toasts()[0]).toMatchObject({
+      variant: 'error',
+      title: 'Group created, but the users could not be added',
+      description: 'One of these users was removed. Reference: req-9',
+    });
+    expect(api.addUsersToGroups).toHaveBeenCalledWith(['u1'], ['g9']);
+    expect(onCreateSuccess).toHaveBeenCalledTimes(1);
+    expect(useGroupsStore.getState().isCreatePanelOpen).toBe(false);
+  });
+});
+
 describe('deleting a group', () => {
   it('says why the server refused the delete', async () => {
     api.deleteGroup.mockRejectedValue(
