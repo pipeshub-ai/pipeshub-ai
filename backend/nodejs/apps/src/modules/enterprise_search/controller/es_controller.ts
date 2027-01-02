@@ -4325,15 +4325,23 @@ export const cancelConversationStream =
  */
 export const steerConversationStream =
   (appConfig: AppConfig) =>
-  async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
     const { conversationId } = req.params;
-    const { runId, clientMessageId, text } = req.body;
-    const orgId = req.user?.orgId;
+    const { runId, clientMessageId, text } = req.body as {
+      runId: string;
+      clientMessageId: string;
+      text: string;
+    };
+    const orgId = String(req.user?.orgId);
     try {
       const conversation = await convRepo().findLive(
         CHAT_SCOPE,
         String(conversationGrantOf(req).session._id),
-        String(orgId),
+        orgId,
         undefined,
         { editionFilter: editionKindOf(req) },
       );
@@ -4351,9 +4359,6 @@ export const steerConversationStream =
         // The browser keeps the question queued when this fails; a retry here would only delay that.
         maxAttempts: 1,
       }).execute();
-      if (!aiResponse) {
-        throw new InternalServerError('Failed to get response from AI service');
-      }
       if (aiResponse.statusCode !== 200) {
         throw handleBackendError(aiResponse, 'Steer Conversation Stream');
       }

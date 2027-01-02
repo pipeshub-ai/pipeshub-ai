@@ -3747,6 +3747,16 @@
    ]
   },
   {
+   "method": "POST",
+   "path": "/api/v1/conversations/:conversationId/steer",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
    "method": "DELETE",
    "path": "/api/v1/conversations/:conversationId/temporary",
    "middleware": [
