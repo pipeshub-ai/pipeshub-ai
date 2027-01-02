@@ -1080,8 +1080,10 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   not turn the miss into a match), is not unknown, is not counted as empty,
   and the answer counts it as a record the attribute does not apply to
   (`never_carried`, the key's own line), or, when an attribute prune kept the
-  scan from reading such records, says they are not counted (below); grouped by the key it is
-  `(<key> does not apply)`, never `(no <key>)`. Inside an `any_of`, a branch
+  scan from reading such records, says they are not counted (below); an
+  aggregate of the key neither sums it nor counts it as missing, and grouped
+  by the key it is `(<key> does not apply)`, never `(no <key>)`
+  (`evaluate._outside_attribute`). Inside an `any_of`, a branch
   on a key the record is outside of is no match while another branch applies
   to it, so `not(any_of(...))` over two data sources' keys judges each row by
   its own data source's branch; a record outside every branch stays out.
