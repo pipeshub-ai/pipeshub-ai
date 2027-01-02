@@ -25,10 +25,10 @@ HUMAN, APP, MIXED = "HUMAN", "APP", "MIXED"
 
 
 def app_posted(msg: dict[str, Any]) -> bool:
-    uid = msg.get("user") or ""
-    # An app's message carries bot_id beside the app's own user id; a bot user's id starts with "B".
+    # An app's message carries bot_id beside the app's own user id. A user id is opaque ("not to rely on a particular
+    # structure", https://docs.slack.dev/reference/objects/user-object, read 2027-01-02), so its letters decide nothing.
     return (bool(msg.get("bot_id")) or bool(msg.get("bot_profile")) or msg.get("subtype") == "bot_message"
-            or uid == SLACKBOT_USER_ID or uid.startswith("B"))
+            or msg.get("user") == SLACKBOT_USER_ID)
 
 
 def _profile(msg: dict[str, Any]) -> dict[str, Any]:

@@ -31,7 +31,9 @@ def channel_type(conversation: dict[str, Any]) -> str | None:
 
 def channel_sharing(conversation: dict[str, Any]) -> str | None:
     """None when the object does not say: a channel stated as shared in no way we can name is not "not shared"."""
-    if conversation.get("is_ext_shared") is True:
+    # A pending outside share awaits approval; Slack: "Best to treat it as if it were a shared channel, even if it
+    # traverses only one workspace" (conversation-object, read 2027-01-02).
+    if conversation.get("is_ext_shared") is True or conversation.get("is_pending_ext_shared") is True:
         return EXTERNAL
     if conversation.get("is_org_shared") is True:
         return ORG
