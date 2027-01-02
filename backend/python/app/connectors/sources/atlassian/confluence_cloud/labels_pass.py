@@ -212,30 +212,35 @@ def pass_outlook(points: list[dict[str, Any]], now: int) -> PassOutlook:
     ``lastPassEndedAt``, ``lastPassPages`` of the last whole one): how long a whole pass takes, the oldest a stored
     list can be, and the share of pages read in the last ``PAGE_LABELS_FRESH_MS``.
 
-    What a reader sees is how old a list is, so a unit counts as the age its oldest list will have when a pass reads it
-    again. Its pages a pass has not reached hold the last pass's reads, from the last pass's start: the pass under way
-    reaches them in the rest of its projected length (from the last whole pass's size and this one's pace), and with
-    none under way the next pass reaches the last of them about a whole pass after it starts. A first pass with no size
-    known yet counts as at least as long as it has run. With no last pass, or no progress at all yet, some lists were
-    never read."""
+    What a reader sees is how old a list is, so a unit counts as the oldest age a list of it will have when a pass reads
+    it again, at least as long as its pass under way is projected to take (from the last whole pass's size and this
+    one's pace; a first pass with no size known yet counts as at least as long as it has run). A pass reads by creation,
+    as the last one did, so a page not reached yet holds the last pass's read: it is read again the last pass's length
+    after that read, plus however much slower this pass is, and never younger than it is now. With no pass under way the
+    next one starts with the pages read longest ago, so every list is read again at about the age of the oldest. With no
+    last pass, or no progress at all yet, some lists were never read."""
     outlook = PassOutlook()
     for point in points:
         started, pages = _int(point.get("passStartedAt")), _int(point.get("passPages")) or 0
         last_start, last_end = _int(point.get("lastPassStartedAt")), _int(point.get("lastPassEndedAt"))
         last_pages = _int(point.get("lastPassPages"))
         total = max(last_pages or 0, pages)
+        last_length = max(last_end - last_start, 0) if last_start is not None and last_end is not None else 0
         days: float | None = None
-        ahead = 0
         if started is not None:
             elapsed = max(now - started, 0)
             length = elapsed * total / pages if pages and last_pages else elapsed
-            days, ahead = length / DAY_MS, max(length - elapsed, 0)
+            days = length / DAY_MS
             outlook.fresh_pages += pages if elapsed <= PAGE_LABELS_FRESH_MS else 0
+            if last_start is not None:
+                reached = min(pages / total, 1.0) if total else 0.0
+                # The first page not reached, as old as it is now, and the last, read again after this pass's rest.
+                next_page = max(now - last_start - reached * last_length, 0)
+                last_page = max(started - last_start, 0) + max(length - last_length, 0)
+                days = max(days, next_page / DAY_MS, last_page / DAY_MS)
+        elif last_start is not None:
+            days = max(now - last_start, 0) / DAY_MS
         if last_start is not None:
-            if started is None and last_end is not None:
-                ahead = max(last_end - last_start, 0)
-            # Its oldest list has waited since the last pass began, and waits until a pass reaches it.
-            days = max(days or 0.0, (max(now - last_start, 0) + ahead) / DAY_MS)
             if now - last_start <= PAGE_LABELS_FRESH_MS:
                 outlook.fresh_pages += max(total - pages, 0) if started is not None else total
             outlook.oldest_read_at = last_start if outlook.oldest_read_at is None else min(outlook.oldest_read_at, last_start)
