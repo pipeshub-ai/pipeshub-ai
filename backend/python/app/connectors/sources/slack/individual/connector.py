@@ -118,6 +118,7 @@ from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
 from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
 from app.connectors.sources.slack.common.message_flags import message_flags
 from app.connectors.sources.slack.common.people import file_uploader, message_authors
+from app.connectors.sources.slack.common.pins import group_writer, read_channel_pins
 from app.connectors.sources.slack.common.rate_limits import Tier
 from app.connectors.sources.slack.common.stream_errors import (
     sanitize_retry_after,
@@ -840,7 +841,28 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         # Phase 4 — Thread-growth detection (edit detection bypassed for now)
         await self._sync_thread_growth()
 
+        # Phase 5 — Pins, a bounded share of the channels each sync
+        await self._read_channel_pins(channels)
+
         self.logger.info("✅ Slack Individual sync complete")
+
+    async def _read_channel_pins(self, channels: list[RecordGroup]) -> None:
+        """Phase 5 — each listed channel's pins in turn (``common/pins.py``). Never fails the sync: a pin not read
+        leaves the channel's records not known for ``pinned``."""
+        groups = {rg.external_group_id: self.channel_groups_cache.get(rg.external_group_id) or rg.id
+                  for rg in channels if rg.external_group_id}
+        groups = {cid: gid for cid, gid in groups.items() if gid}
+
+        async def pins_list(cid: str) -> object:
+            await self.rate_limiter.acquire(Tier.T2)
+            return await (await self._fresh_datasource()).pins_list(channel=cid)
+
+        try:
+            await read_channel_pins(groups, pins_list=pins_list, write=group_writer(self.data_store_provider),
+                                    sync_point=self.messages_sync_point, logger=self.logger,
+                                    connector_id=self.connector_id)
+        except Exception as exc:  # the messages are synced; only pinned stays not known
+            log_skipped_part(self.logger, exc, "slack.pins_pass_failed")
 
     # =========================================================================
     # 2.  Phase 1 — User sync
