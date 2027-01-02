@@ -2146,6 +2146,9 @@ class GoogleDriveWorkspacePermissionsMixin:
                          entity_type=EntityType.USER)
               for e in sorted(opened) if e in person_roles or e not in through_groups),
         ]
+        unanswered = unlisted or "unavailable" in {state for e, state in states.items() if e not in counted}
+        if before_losing and (lost_failure or unloaded or unanswered) and (going := group_roles.keys() - kept_groups):
+            await before_losing(going)  # this raises below, and the next try finds them stored no more
         try:
             await processor.replace_record_grants(record, confirmed)
         except ReindexSuperseded:
@@ -2160,7 +2163,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             raise lost_failure
         if unloaded:  # our own write failed in this run
             raise _RemovalUndecided(f"Whether a member of a group {record.record_name} lost can open it is unknown")
-        if unlisted or "unavailable" in {state for e, state in states.items() if e not in counted}:
+        if unanswered:
             raise _LostGroupUndecided(f"Whether a member of a group {record.record_name} lost can open it is unknown")
         return bool(reader) or "open" in states.values()
 
