@@ -120,8 +120,11 @@ async def org(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
             org_id = f"org-ghv-{uuid.uuid4().hex[:10]}"
 
             async def wipe() -> None:
+                # In batches: one transaction deleting 10,000 issues and their edges passes the test server's
+                # transaction memory limit.
                 await provider.client.execute_query(
-                    "MATCH (n) WHERE n.orgId = $org OR (n:Organization AND n.id = $org) DETACH DELETE n",
+                    "MATCH (n) WHERE n.orgId = $org OR (n:Organization AND n.id = $org) "
+                    "CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 500 ROWS",
                     parameters={"org": org_id})
             stack.push_async_callback(wipe)
         with org_context.for_org(org_id, job="github-values-sim"):
