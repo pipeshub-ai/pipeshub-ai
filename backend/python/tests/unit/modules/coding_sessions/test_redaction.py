@@ -101,6 +101,7 @@ def test_a_password_given_to_curl_never_survives() -> None:
         text = rng.choice(["", "it's\n", 'say "x" (\n']) + text + rng.choice(["", "\n$(b) `c` 'd'"])
         redacted = redact_text(text)
         assert not [part for part in parts if part in redacted], text
+        assert redact_text(redacted) == redacted, text
 
 
 def test_a_secret_header_given_to_curl_never_survives() -> None:
@@ -113,11 +114,52 @@ def test_a_secret_header_given_to_curl_never_survives() -> None:
         text = f"curl {rng.choice(['-H ', '-sSH ', '--header ', '--header=', '-H', '--proxy-header ', "-'H' ", "--head''er "])}{word} https://x.test"
         for _ in range(rng.randint(0, 3)):
             text = json.dumps({"c": text})
-        assert part not in redact_text(text), text
+        redacted = redact_text(text)
+        assert part not in redacted and redact_text(redacted) == redacted, text
+
+
+@pytest.mark.parametrize("text,kept", [
+    ('CURL_OPTS="-u app:{}"', 'CURL_OPTS="-u app:{}"'), ("CURL_OPTS='-u app:{}'", "CURL_OPTS='-u app:{}'"), ('curl "-uapp:{}" https://x.test', 'curl "-uapp:{}" https://x.test'),
+    ('curl "--user=app:{}" https://x.test', 'curl "--user=app:{}" https://x.test'), ('args = ["-u app:{}", "x"]  # curl', 'args = ["-u app:{}", "x"]  # curl'),
+    ('With `curl`, pass "-u user:{}" for basic auth.', 'With `curl`, pass "-u user:{}" for basic auth.'), ("curl's `-u user:{}` and don't", "curl's `-u user:{}` and don't"),
+])
+def test_the_quote_that_holds_an_option_and_its_value_stays(text: str, kept: str) -> None:
+    after = "\nline\necho \"done\"\nlast"
+    once = redact_text(text.format(SECRET) + after)
+    assert once == kept.format("«REDACTED:curl-password»") + after
+    assert redact_text(once) == once
+
+
+def test_a_quote_that_is_never_closed_takes_ten_lines_at_most() -> None:
+    lines = "\n".join(f"line {n} password: mad3upkey42" for n in range(30))
+    redacted = redact_text(f"curl -u 'app:x\n{lines}")
+    assert redacted.count("line") == 20 and "mad3upkey42" not in redacted
+
+
+def test_a_second_cleaning_changes_nothing() -> None:
+    """The plugin cleans a text and the server cleans it again."""
+    rng = random.Random(4124)
+    pieces = [
+        "-u ", "--user ", "--user=", "-H ", "-H X-Api-Key: ", "-u app:", "curl ", '"', "'", "\\", '\\"', "`", "$(", ")", " ", ";", "a1b2c3d4", "x", "\n", ":", "=", ",", "{", "}",
+        "X-Api-Key: ", "password: ", "token=", "$X", "-", "https://x.test", "«", "»", "«REDACTED:x»",
+    ]
+    for _ in range(30_000):
+        once = redact_text("curl " + "".join(rng.choices(pieces, k=rng.randint(2, 14))))
+        assert redact_text(once) == once
+
+
+@pytest.mark.parametrize("unit", [
+    "-u=", "-H=", "--user=", "=--user", "-u==", "=-u=", "-u=-H=", "-H x:=", "-H a: b -u ", '-u "a" ', "-u a\\ ", ",-ux", '"-u ', '\\\\\\"-\\', '-\\\\\\\\"', "-\\\\\\'", '-u a:\\"\n', "-u 'a\n", "-'u'",
+])
+@pytest.mark.parametrize("start", ["curl ", 'run("curl ', "curl $("])
+def test_the_time_grows_with_the_length_of_the_text(start: str, unit: str) -> None:
+    with thread_cpu() as cpu:
+        redact_text(start + unit * (200_000 // len(unit)))
+    assert cpu.seconds < 3  # 0.4 or less here; it was minutes for some of them
 
 
 @pytest.mark.parametrize("code", [
-    "token=get_token(user1)", "secret=$SECRET_1", "api_key=settings.api_key", "run(token: get_token(user1))", '{"max_tokens": 4096}',
+    "token=get_token(user1)", "secret=$SECRET_1", "api_key=settings.api_key", "run(token: get_token(user1))", '{"max_tokens": 4096}', '{"max_tokens": 16384000, "total_tokens": 12345678}', "token_expires_at: 1767225600",
     "see token_url: https://x.test/oauth2/token1", "docker pull registry/token-service:v1.20.34", "call TokenStore::create2Tokens",
     'curl -H "X-Api-Key: $KEY_12345"', 'curl -H "Authorization: Bearer $T" https://x.test', "curl -H 'Content-Type: a/b' https://x.test",
     'curl -u "$USER:$PASS_1" https://x.test', 'curl -u app:"$PASS_1" https://x.test', "curl -u <user>:<password> https://x.test", "curl --user-agent app:12345678 https://x.test:8443/a1",

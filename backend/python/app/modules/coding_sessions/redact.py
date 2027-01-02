@@ -42,7 +42,7 @@ _COLON = re.compile(
     rf"(?i)(?<![A-Za-z0-9_\-/]){_NAME}\\?[\"']?[ \t]{{0,8}}(?::|\\+(?:x3a|u003a|U0000003a|0?72))[ \t]{{0,8}}"
     rf"(?:\\([\"']){_NO_VALUE}({_escaped(1)}{{8,}})(?=\\\1)"
     rf"|([\"']){_NO_VALUE}((?:\\[^\n]|(?!\3)[^\n\\]){{8,}})(?=\3)"
-    rf"|\\?[\"']?(?!{_ADDRESS})([^\s\"'$<`«:(\[{{\\][^\s\"'`<«\\,;)}}]{{7,}}))"
+    rf"|\\?[\"']?(?!{_ADDRESS}|{_NAME}[\"']?[ \t]{{0,8}}:)([^\s\"'$<`«:(\[{{\\][^\s\"'`<«\\,;)}}]{{7,}}))"
 )
 # The name itself ends in the word (`password`, `x_api_key`), so what it holds is the secret; `token_help` is about one.
 _HOLDS_SECRET = re.compile(r"(?i)(?:password|passwd|secret|token|api[_\-]?key|access[_\-]?key|credential)$")
@@ -50,7 +50,7 @@ _HOLDS_SECRET = re.compile(r"(?i)(?:password|passwd|secret|token|api[_\-]?key|ac
 # The user and the headers given to curl. A plain `user:password` loses its password and a plain header with the name of a
 # secret its value. What is plainly neither is kept. Anything else (quotes that join, escapes, a command in the value, a
 # string in a string) is not read at all: the rest of the command goes.
-_J = r"""(?:\\*["']|\\+|\$(?=["'])){0,9}"""  # what the shell drops inside a word: `-'u'`, `--us""er`, `-\u`
+_J = r"""(?:[\\"']|\$(?=["'])){0,32}"""  # what the shell drops inside a word: `-'u'`, `--us""er`, `-\u`
 _FLAGS = rf"(?:[#0-46afgijklnpqsvBGIJLNORSZ]{_J}){{0,12}}"
 
 
@@ -58,7 +58,7 @@ def _option(name: str, letter: str) -> re.Pattern[str]:
     long = rf"-{_J}-{_J}(?:{_J.join('proxy-')}{_J})?{_J.join(name)}(?![\w\-])"
     return re.compile(
         rf"""(?<![^\s"'`,;|&=(\[{{\\])(?:{long}|-{_J}{_FLAGS}{letter})"""
-        r"""(?=[ \t="'$\\]|`\w|(?:\\\s|\S){1,200}(?::|\\))"""  # `-uuser:password`, and not `-unset` or the end of a quoted `-u`
+        r"""(?=[ \t="'$\\]|`\w|[^\s:\\]{1,100}[:\\])"""  # `-uuser:password`, and not `-unset` or the end of a quoted `-u`
         r"""(?:(\\*["'])\s*,\s*|\\*["'](?=\s))?(?:[ \t=]|\\+\r?\n)*(?![\s,;|&)\]}>]|<[(<\s]|\+%|$)"""  # group 1: an item of a list in source code
     )
 
@@ -72,8 +72,15 @@ _PASSED = rf"""(?:@?\\*"{_REFERENCE}(?:/[\w./\-]*)?\\*"|{_REFERENCE})"""
 _KEPT = rf"""(?:(\\*["'])(?:(?!:){_QUOTED})+\1|(?:(?!:){_BARE})+|\\*"(?:[\w.@\-]+|{_REFERENCE}):{_REFERENCE}\\*"|(?:[\w.@\-]+:)?{_PASSED}(?::{_PASSED})?)"""
 # By what ends the value: the end of a word, or for an item of a list what follows an item.
 _CURL_VALUES = [tuple(re.compile(value + end) for value in (_KEPT, _USER, _HEADER)) for end in (r"(?=[\s;|&)]|$)", r"(?=\s*[,)\]])")]
-_NO_COLON = re.compile(r"""[^"'\\$`:\n]*(["'])(?=[\s;|&),\]]|$)""")
-_SECRET_HEADER = re.compile(rf"(?i){_NAME}|cookie|x-auth|authorization")
+# The value when a quote before the option holds both, as in `"-u user:two words"`, up to that quote.
+_IN_QUOTES = {
+    q: re.compile(rf"""(?:((?:([\w\-]+)|(?:(?!:){_QUOTED}){{0,200}}):[ \t]*)((?:{_REFERENCE}|{_QUOTED})+)|(?:(?!:){_QUOTED})*)(?=\\*{q}(?:[\s;|&),\]}}.]|$))""")
+    for q in ('"', "'", "`")
+}
+_SECRET_HEADER = re.compile(rf"(?i){_NAME}|cookie|x-auth|x-access|authorization|signature|-key$")
+_LIKE_AN_OPTION = re.compile(r"[\s=,;&(\[{]-")
+_DONE = re.compile(r"[^:«]{0,200}(?::[ \t]{0,8})?«REDACTED:curl-")  # nothing but words, maybe a name, and then what an earlier cleaning put
+_MAX_LINES = 10
 _LINE = re.compile(r"(?:[^\\\n]+|\\+(?:\r?\n|[^\n]?))*")  # lines continued with a backslash are one, in a string with more
 # Up to a line break that is in no quotes. A quote that is never closed goes to the end of the text.
 _QUOTED_LINE = re.compile(r"""(?:[^\\'"$\n]+|(?:\\\\)+(?:\\?\r?\n)?|\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*(?:'|\Z)|'[^']*(?:'|\Z)|"(?:[^"\\]|\\[\s\S])*(?:"|\Z)|\$|\\\Z)*""")
@@ -81,43 +88,69 @@ _QUOTE = re.compile(r'(?<!\\)"')
 
 
 def _rest_of_command(text: str, at: int) -> int:
-    """The end of the command: of its line, or of a later line when quotes hold the line breaks between."""
-    start = text.rfind("\n", 0, at) + 1
+    """The end of the command: of its line, or of a later line when quotes hold the line breaks between. That is at most
+    ``_MAX_LINES`` lines later: a quote that stays open longer is mostly one that opened nothing."""
+    start, line = text.rfind("\n", 0, at) + 1, _LINE.match(text, at).end()
+    limit = line
+    for _ in range(_MAX_LINES):
+        limit = text.find("\n", limit + 1)
+        if limit < 0:
+            limit = len(text)
+            break
     # In a string, as in `run("curl …")`, the next quote may close that, so the line is read from its start. Not behind a
     # `$(` or a backtick, where quotes start anew.
     in_string = len(_QUOTE.findall(text, start, at)) % 2 and text.find("$(", start, at) < 0 and text.find("`", start, at) < 0
-    end = max(_QUOTED_LINE.match(text, start if in_string else at).end(), _LINE.match(text, at).end())
+    end = max(_QUOTED_LINE.match(text, start if in_string else at, limit).end(), line)
     inner = text.count('\\"', at, end)  # the quotes of a command in a string, as far as they can be told
-    while inner % 2 and (closing := text.find('\\"', end)) >= 0:
-        after = _LINE.match(text, closing).end()
+    while inner % 2 and (closing := text.find('\\"', end, limit)) >= 0:
+        after = min(_LINE.match(text, closing).end(), limit)
         inner, end = inner + text.count('\\"', closing, after), after
     return end
 
 
+def _curl_value(text: str, option: re.Match[str]) -> tuple[bool, str, str, int]:
+    """What stands after an option of curl: whether it is kept, else what is kept before and after the mark, and its end."""
+    at, is_user, before = option.end(), option.re is _CURL_USER, text[option.start() - 1:option.start()]
+    if before in _IN_QUOTES and not text.count(before, option.start(), at) % 2:
+        value = _IN_QUOTES[before].match(text, at)
+        name, secret, closing = (value.group(2), value.group(3), "") if value else ("", "", "")
+        reference = secret and re.fullmatch(_REFERENCE, secret)
+    else:
+        passed, user, header = _CURL_VALUES[bool(option.group(1))]
+        if value := passed.match(text, at):
+            return True, "", "", value.end()
+        value = (user if is_user else header).match(text, at)
+        name, secret, closing = ("" if is_user else value.group(3), value.group(0)[len(value.group(1)):], value.group(2) or "") if value else ("", "", "")
+        reference = value and value.group(3 if is_user else 4)
+    if not value:
+        return False, "", "", _rest_of_command(text, at)
+    other = not is_user and name and not _SECRET_HEADER.search(name) and not _LIKE_AN_OPTION.search(secret)
+    # A reference, a placeholder or a mark is kept, but `'…'` holds no reference; and a header with another name.
+    if not secret or other or (reference and not ("$" in secret and (closing or before).endswith("'"))):
+        return True, "", "", value.end()
+    return False, value.group(1), closing, value.end()
+
+
 def _curl_secrets(text: str) -> str:
     """Passwords given to curl, and its secret headers whatever their length. Every `-u` in a text that mentions curl counts,
-    so the `-u 1000:1000` of a `docker run` there goes too: rather too much than too little."""
-    out, done = [], 0
+    so the `-u 1000:1000` of a `docker run` there goes too: rather too much than too little. Only what stands at an option
+    decides about it, so that a second cleaning, as the server does it after the plugin, changes nothing."""
+    out, done, masked, mark = [], 0, 0, -1
     for option in sorted([*_CURL_USER.finditer(text), *_CURL_HEADER.finditer(text)], key=lambda m: m.end()):
-        at, is_user = option.end(), option.re is _CURL_USER
-        if at < done:
+        at = option.end()
+        if at < done or option.start() < masked:
             continue
-        kept, user, header = _CURL_VALUES[bool(option.group(1))]
-        before = text[option.start() - 1:option.start()]
-        if before in ("'", '"') and not text.count(before, option.start(), at) % 2:  # `"-u user:two words"`: the value is in there too
-            plain = None
-            if (nothing := _NO_COLON.match(text, at)) and nothing.group(1) == before:
-                continue
-        elif kept.match(text, at):
+        if mark < at:
+            mark = text.find("«REDACTED:curl-", at)
+            mark = mark if mark >= 0 else 2 * len(text) + 210
+        if mark - at < 210 and _DONE.match(text, at):
             continue
-        elif plain := (user if is_user else header).match(text, at):
-            reference = plain.group(3 if is_user else 4)
-            if reference and not ("$" in reference and (plain.group(2) or "").endswith("'")):
-                continue  # a placeholder, a mark or a reference, which `'…'` does not hold
-            if not is_user and not _SECRET_HEADER.search(plain.group(3)):
-                continue
-        out += text[done:at], plain.group(1) if plain else "", _MARK.format("curl-password" if is_user else "curl-header"), (plain and plain.group(2)) or ""
-        done = plain.end() if plain else _rest_of_command(text, at)
+        kept, prefix, closing, end = _curl_value(text, option)
+        out.append(text[done:end if kept else at])
+        if not kept:
+            out += prefix, _MARK.format("curl-password" if option.re is _CURL_USER else "curl-header"), closing
+            masked = end
+        done = end
     return "".join([*out, text[done:]])
 
 
@@ -141,6 +174,8 @@ def _named(m: re.Match[str]) -> str:
     # Under another name the first word decides, so that a sentence (`"token_help": "Paste the token from step 2"`) is kept.
     if quoted and not secret and _HOLDS_SECRET.search(before.split(":")[0].rstrip("\\\"' \t")):
         secret = any(c.isdigit() for word in words if word[0] not in "$<{«" for c in word)
+    if not quoted and value.replace(".", "").isdigit() and not _HOLDS_SECRET.search(re.split(r"[:\\]", before)[0].rstrip("\"' \t")):
+        return m.group(0)  # a bare number: `"max_tokens": 16000000`, `token_expires_at: 1767225600`
     if secret or "«REDACTED:" in first:  # a mark with more behind it: an earlier rule took only a part
         return before + _MARK.format("named-secret")
     return before + _COLON.sub(_named, value) if quoted else m.group(0)
@@ -162,5 +197,7 @@ def redact_text(text: str) -> str:
     if ":" in text or "\\" in text:
         text = _COLON.sub(_named, text)
     if "curl" in lowered:
-        text = _curl_secrets(text)
+        before, text = text, _curl_secrets(text)
+        if text != before:  # a mark can end what a name and a colon were read up to
+            text = _COLON.sub(_named, text)
     return text
