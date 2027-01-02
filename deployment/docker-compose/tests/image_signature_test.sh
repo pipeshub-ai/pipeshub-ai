@@ -26,11 +26,12 @@ lacks() { if [[ "$2" != *"$3"* ]]; then pass "$1"; else fail "$1"; printf "     
 
 extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
 # The constants and helpers the functions read.
-eval "$(grep -E '^(DEFAULT_MIGRATE_IMAGE_REPO|PIPESHUB_COSIGN_IMAGE|PIPESHUB_SIGNER_IDENTITY|PIPESHUB_SIGNER_ISSUER|IMAGE_VERIFY_DEFAULT)=' "$INSTALLER")"
-for fn in image_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image check_pg_images env_assignments env_copy_left env_line_value write_env_file persist_env_var pin_release_images persist_requested_image_source; do
+eval "$(grep -E '^(DEFAULT_MIGRATE_IMAGE_REPO|PIPESHUB_COSIGN_IMAGE|PIPESHUB_SIGNER_IDENTITY|PIPESHUB_SIGNER_ISSUER|IMAGE_VERIFY_DEFAULT|FIRST_SIGNED_RELEASE)=' "$INSTALLER")"
+for fn in semver_gte image_verify_mode image_ref_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image check_pg_images image_was_refused note_refused_image forget_refused_image pg_image_was_refused drop_refused_image check_kept_image env_assignments env_copy_left env_line_value write_env_file persist_env_var pin_release_images persist_requested_image_source; do
   eval "$(extract_fn "$fn" "$INSTALLER")"
 done
 eval "$(grep -E '^(migrate_image|runs_migration_job|pg_docstore_override|pg_only_override)\(\) \{.*\}$' "$INSTALLER")"
+REFUSED_IMAGES_FILE="$TMP_ROOT/refused-images"
 info() { printf '  > %s\n' "$*"; }; success() { printf '  + %s\n' "$*"; }
 warn() { printf '  ! %s\n' "$*"; }; error() { printf '  x %s\n' "$*" >&2; }; die() { error "$*"; exit 1; }
 
@@ -117,6 +118,7 @@ check "warn still pins the digest" "$out" "pipeshubai/pipeshub-sandbox:1.2.3@$D2
 out="$(pin_release_image sandbox pipeshubai/pipeshub-sandbox:1.2.3 off true 2>&1)"
 check "off pins the digest" "$out" "pipeshubai/pipeshub-sandbox:1.2.3@$D2"
 check "off runs no cosign" "[$(cat "$STUB_LOG")]" "[]"
+: >"$REFUSED_IMAGES_FILE"
 out="$(pin_release_image sandbox pipeshubai/pipeshub-sandbox:1.2.3 require false 2>&1)"; rc=$?
 check "a run that did not pull pins what is cached" "$out" "@$D2"
 check "and is not refused for a check it could not make" "$rc" "0"
@@ -228,6 +230,107 @@ PIPESHUB_IMAGE_VERIFY=warn pin_release_images true true >/dev/null 2>&1
 lacks "an install on MongoDB checks neither" "$(cat "$STUB_LOG")" "postgres"
 persist_requested_image_source
 check "and keeps no migration pin" "$(cat "$ENV_FILE")"$'\n' $'PIPESHUB_MIGRATE_PINNED=\n'
+
+echo "== No mode set: a release published signed must verify =="
+rel=registry.example/release hub=registry.example/release/pipeshub-ai mirror=registry.example:5000/mirror/pipeshub-ai
+cat >>"$STUB_DIGESTS" <<DIG
+$rel/pipeshub-ai:2.0.0 $rel/pipeshub-ai@$D1
+$rel/pipeshub-sandbox:2.0.0 $rel/pipeshub-sandbox@$D2
+$rel/pipeshub-ai:2.10.0-slim $rel/pipeshub-ai@$D2
+$rel/pipeshub-ai:1.3.0 $rel/pipeshub-ai@$D2
+$rel/pipeshub-ai:2.0.0-rc.1 $rel/pipeshub-ai@$D2
+$rel/pipeshub-ai:latest $rel/pipeshub-ai@$D2
+registry.example:5000/mirror/pipeshub-ai:2.0.0 registry.example:5000/mirror/pipeshub-ai@$D2
+registry.example:5000/own/app:2.0.0 registry.example:5000/own/app@$D2
+DIG
+printf '%s\n' "$hub:2.0.0@$D1" >>"$STUB_SIGNED"
+# args: app image, with_sandbox, PIPESHUB_IMAGE_VERIFY (none: unset) -> exit status, then the app pin of a run that goes on
+# RETRY=true: with what the run before it refused.
+unset_run() {
+  ${RETRY:-false} || : >"$REFUSED_IMAGES_FILE"
+  (
+    unset PIPESHUB_IMAGE_VERIFY PIPESHUB_APP_PINNED
+    [[ -z "${3:-}" ]] || PIPESHUB_IMAGE_VERIFY="$3"
+    _APP_IMAGE="$1" _SANDBOX_IMAGE=$rel/pipeshub-sandbox:2.0.0 _REQUESTED_SOURCE_VARS=()
+    pin_release_images "${PULLED:-true}" "$2" >"$TMP_ROOT/unset.out" 2>&1
+    printf '0 %s' "$PIPESHUB_APP_PINNED"
+  ) || printf 'refused'
+}
+is() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1"; printf "         expected: %s\n         got: %s\n" "$3" "$2"; fi; }
+is "a signed release runs, pinned" "$(unset_run "$hub:2.0.0" false)" "0 $hub:2.0.0@$D1"
+is "its unsigned sandbox stops the run" "$(unset_run "$hub:2.0.0" true)" "refused"
+check "and the refusal names it" "$(cat "$TMP_ROOT/unset.out")" "Refusing to start PipesHub: the sandbox image $rel/pipeshub-sandbox:2.0.0@$D2"
+is "a later slim release that does not verify is refused" "$(unset_run "$hub:2.10.0-slim" false)" "refused"
+is "so is an unsigned mirror" "$(unset_run "$mirror:2.0.0" false)" "refused"
+is "unless the operator sets warn" "$(unset_run "$mirror:2.0.0" false warn)" "0 $mirror:2.0.0@$D2"
+is "a release from before signing runs with the warning" "$(unset_run "$hub:1.3.0" false)" "0 $hub:1.3.0@$D2"
+check "which is said" "$(cat "$TMP_ROOT/unset.out")" "has no valid PipesHub release signature"
+is "a pre-release may be unsigned" "$(unset_run "$hub:2.0.0-rc.1" false)" "0 $hub:2.0.0-rc.1@$D2"
+is "a rolling tag has the default mode" "$(image_ref_verify_mode '' "$hub:latest")" "$IMAGE_VERIFY_DEFAULT"
+is "an image of another name has its own versions" "$(unset_run registry.example:5000/own/app:2.0.0 false)" "0 registry.example:5000/own/app:2.0.0@$D2"
+is "an image loaded here, with no registry digest, runs by tag" "$(unset_run "$hub:2.5.0" false)" "0 "
+is "a mode that is set wins over the release" "$(image_ref_verify_mode off "$hub:2.0.0") $(image_ref_verify_mode require "$hub:1.3.0")" "off require"
+is "a cached release runs unchecked with --no-pull" "$(PULLED=false unset_run "$hub:2.10.0-slim" false)" "0 $hub:2.10.0-slim@$D2"
+: >"$STUB_LOG"
+is "one that --no-pull had to fetch is checked" "$(PULLED=false _APP_PULLED=true unset_run "$hub:2.10.0-slim" false)" "refused"
+check "and removed, so the next run does not find it cached" "$(cat "$STUB_LOG")" "docker image rm $hub:2.10.0-slim"
+is "and its cached sandbox is not" "$(PULLED=false _APP_PULLED=true unset_run "$hub:2.0.0" true)" "0 $hub:2.0.0@$D1"
+: >"$STUB_LOG"
+is "a sandbox --no-pull had to fetch is checked" "$(PULLED=false _SANDBOX_PULLED=true unset_run "$hub:2.0.0" true)" "refused"
+check "and removed" "$(cat "$STUB_LOG")" "docker image rm $rel/pipeshub-sandbox:2.0.0"
+echo "== A refused image that stays on this machine is not run unchecked =="
+is "a pulled release is refused" "$(unset_run "$hub:2.10.0-slim" false)" "refused"
+is "the next run, which finds it cached, refuses it too" "$(RETRY=true PULLED=false unset_run "$hub:2.10.0-slim" false)" "refused"
+is "another cached release still runs unchecked" "$(RETRY=true PULLED=false unset_run "$hub:2.0.0" false)" "0 $hub:2.0.0@$D1"
+is "off still skips the check" "$(RETRY=true PULLED=false unset_run "$hub:2.10.0-slim" false off)" "0 $hub:2.10.0-slim@$D2"
+cp "$STUB_SIGNED" "$TMP_ROOT/signed.before"; printf '%s\n' "$hub:2.10.0-slim@$D2" >>"$STUB_SIGNED"
+is "once its signature is published it runs" "$(RETRY=true PULLED=false unset_run "$hub:2.10.0-slim" false)" "0 $hub:2.10.0-slim@$D2"
+is "and is no longer listed" "$(cat "$REFUSED_IMAGES_FILE")" ""
+cp "$TMP_ROOT/signed.before" "$STUB_SIGNED"
+is "a cached sandbox that was refused is refused again" \
+  "$(unset_run "$hub:2.0.0" true) $(RETRY=true PULLED=false unset_run "$hub:2.0.0" true)" "refused refused"
+# A plain restart keeps the saved pin. args: saved pin, PIPESHUB_IMAGE_VERIFY (none: unset) -> runs|refused
+kept_run() {
+  ${RETRY:-false} || : >"$REFUSED_IMAGES_FILE"
+  : >"$STUB_LOG"
+  (
+    unset PIPESHUB_IMAGE_VERIFY
+    [[ -z "${2:-}" ]] || PIPESHUB_IMAGE_VERIFY="$2"
+    check_kept_image "${LABEL:-app}" "$1" "${FETCHED:-false}" >"$TMP_ROOT/kept.out" 2>&1
+    printf 'runs'
+  ) || printf 'refused'
+}
+is "a restart runs its cached pin" "$(kept_run "$hub:2.10.0-slim@$D2")" "runs"
+is "without a check" "$(cat "$STUB_LOG")" ""
+is "a kept release that had to be fetched must verify" "$(FETCHED=true kept_run "$hub:2.10.0-slim@$D2")" "refused"
+check "the refusal names it" "$(cat "$TMP_ROOT/kept.out")" "Refusing to start PipesHub: the app image $hub:2.10.0-slim@$D2"
+check "and it is removed by its digest" "$(cat "$STUB_LOG")" "docker image rm $hub@$D2"
+is "a signed one runs" "$(FETCHED=true kept_run "$hub:2.0.0@$D1")" "runs"
+check "once its signature is checked" "$(cat "$TMP_ROOT/kept.out")" "Signature verified: app image $D1"
+is "a fetched release from before signing runs" "$(FETCHED=true kept_run "$hub:1.3.0@$D2")" "runs"
+check "with the warning" "$(cat "$TMP_ROOT/kept.out")" "has no valid PipesHub release signature"
+is "warn lets a fetched release run" "$(FETCHED=true kept_run "$hub:2.10.0-slim@$D2" warn)" "runs"
+is "a kept sandbox that had to be fetched must verify" "$(LABEL=sandbox FETCHED=true kept_run "$rel/pipeshub-sandbox:2.0.0@$D2")" "refused"
+check "it is removed by its digest" "$(cat "$STUB_LOG")" "docker image rm $rel/pipeshub-sandbox@$D2"
+is "where it could not be removed, the next restart refuses it" "$(RETRY=true LABEL=sandbox kept_run "$rel/pipeshub-sandbox:2.0.0@$D2")" "refused"
+is "a cached sandbox runs as it is" "$(LABEL=sandbox kept_run "$rel/pipeshub-sandbox:2.0.0@$D2")" "runs"
+is "require checks a cached pin too" "$(kept_run "$hub:2.10.0-slim@$D2" require)" "refused"
+lacks "and leaves that image here" "$(cat "$STUB_LOG")" "image rm"
+# Its migration image is tagged with the release too, so it must verify. PostgreSQL's own tag names no release.
+printf '%s\n' "$rel/pipeshub-migrate:2.0.0 $rel/pipeshub-migrate@$P1" >>"$STUB_DIGESTS"
+pg_run() { (IMAGE_TAG=2.0.0 PIPESHUB_MIGRATE_IMAGE="$rel/pipeshub-migrate" PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml; app_service_config() { [[ "$*" == "image postgres" ]] && echo $rel/postgres:17-9; }; unset_run "$hub:2.0.0" "$1"); }
+printf '%s\n' "$rel/postgres:17-9 $rel/postgres@$D2" >>"$STUB_DIGESTS"
+is "its unsigned migration image stops the run" "$(pg_run false)" "refused"
+check "and the refusal names the migration image" "$(cat "$TMP_ROOT/unset.out")" "Refusing to start PipesHub: the migration image $rel/pipeshub-migrate:2.0.0@$P1"
+is "so does a retry that finds it cached" "$(RETRY=true PULLED=false pg_run false)" "refused"
+is "a restart that keeps its images knows it was refused" "$(app_service_config() { [[ "$2" == pipeshub-migrate ]] && echo "$rel/pipeshub-migrate:2.0.0@$P1"; }; pg_image_was_refused && echo yes)" "yes"
+is "and not one that never was" "$(app_service_config() { echo "$hub:2.0.0@$D1"; }; pg_image_was_refused || echo no)" "no"
+: >"$STUB_LOG"
+is "a migration image --no-pull had to fetch is refused" "$(PULLED=false _PG_PULLED=true _MIGRATE_PULLED=true pg_run false)" "refused"
+check "and removed" "$(cat "$STUB_LOG")" "docker image rm $rel/pipeshub-migrate:2.0.0"
+printf '%s\n' "$rel/pipeshub-migrate:2.0.0@$P1" "$rel/pipeshub-sandbox:2.0.0@$D2" >>"$STUB_SIGNED"
+is "PostgreSQL keeps the default mode beside signed images" "$(pg_run true)" "0 $hub:2.0.0@$D1"
+check "with the warning" "$(cat "$TMP_ROOT/unset.out")" "The PostgreSQL image $rel/postgres:17-9@$D2 has no valid PipesHub release signature"
 
 echo "== Compose runs the pinned references =="
 compose="$(cat "$SCRIPT_DIR/../docker-compose.yml")"

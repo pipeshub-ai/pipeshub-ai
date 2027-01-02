@@ -155,6 +155,7 @@ deployment/docker-compose/.engines-src/
 deployment/docker-compose/updates/
 deployment/docker-compose/.pipeshub-upgrade*
 deployment/docker-compose/.pipeshub-image-history
+deployment/docker-compose/.pipeshub-refused-images
 deployment/docker-compose/.pipeshub-updater.out
 deployment/docker-compose/.pipeshub-updater.env
 # A replacement of the files that is under way, and the mark that the new version started

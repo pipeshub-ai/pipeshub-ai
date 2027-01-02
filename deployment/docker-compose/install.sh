@@ -172,8 +172,8 @@ FLAG_UNINSTALL FLAG_UPGRADE FLAG_YES FREE_KB GVISOR_FOR_ENGINES GVISOR_RUNSC_REG
 INSTALL_SEPARATE IS_LINUX IS_MACOS IS_WINDOWS IS_WSL MAX_PORT MONGO_HEAL_GRACE_SECS MONGO_PROBE_WAIT_SECS \
 MONGO_RSEQ_HEAL_TRIED MONGO_RSEQ_PROBE_SECS QDRANT_PROBE_REQUEST_SECS QDRANT_STEP_DEADLINE READY \
 REDIS_AOF_HEAL_TRIED REPLACE_OVERRIDES SKIP_WIZARD START_TS STORE_START_SECONDS TOTAL_CORES TOTAL_RAM_MB _APP_MEMORY_CAP_MB \
-_APP_MEMORY_FLOOR_MB _APP_SWAP_HEADROOM_MB _AT_EXIT _ENGINES_ON _ENV_SWITCHES _FINISHED _KEEP_PINS \
-_KEEP_VERSION _PG_PULLED _RAM_MIN_MB _SIBLING_MEMORY_RESERVE_MB _STOP_ONLY _USE_BUILD _app_mem_mb _app_memswap_mb \
+_APP_MEMORY_FLOOR_MB _APP_SWAP_HEADROOM_MB _APP_PULLED _AT_EXIT _ENGINES_ON _ENV_SWITCHES _FINISHED _KEEP_PINS \
+_KEEP_VERSION _MIGRATE_PULLED _PG_PULLED _RAM_MIN_MB _SANDBOX_PULLED _SIBLING_MEMORY_RESERVE_MB _STOP_ONLY _USE_BUILD _app_mem_mb _app_memswap_mb \
 _bind_kept _ca_early_exit _cached _compose_rc _day2 _derived_app_mem_mb _docker_mem_mb _ee_has _engines_app_ok \
 _engines_app_running _engines_broker_registry_differs _engines_broker_release_differs _engines_broker_started \
 _engines_migrated _engines_plane_changed _engines_plane_down _engines_proxy_has_token _ep _ep_max _ep_port \
@@ -9376,8 +9376,11 @@ PIPESHUB_SIGNER_ISSUER="https://token.actions.githubusercontent.com"
 # PIPESHUB_SIGNER_REPOSITORY=owner/repo and, if it is not release-publish.yml,
 # PIPESHUB_SIGNER_WORKFLOW=file.yml. They are names, not a pattern: the identity
 # stays that one workflow at a v* tag under the same issuer, so no value widens it.
-# warn until the first signed release is published, then require: releases
-# before signing have no signature to check (RELEASE-CHECKLIST.md, SEC-D-04).
+# From this release on, the release workflow publishes no stable release unsigned, so an image tagged with one is
+# required to verify unless PIPESHUB_IMAGE_VERIFY says otherwise (image_ref_verify_mode).
+FIRST_SIGNED_RELEASE="2.0.0"
+# The default for every other tag: releases before signing have no signature to check. The rolling tags (latest, slim)
+# follow it until the maintainers set it to require (RELEASE-CHECKLIST.md, SEC-D-04).
 IMAGE_VERIFY_DEFAULT="warn"
 
 image_verify_mode() { # args: requested -> require|warn|off; anything else fails closed
@@ -9402,6 +9405,19 @@ image_pinned_ref() { # args: image ref
     esac
   done < <(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" 2>/dev/null)
   return 0
+}
+
+# The mode for one image. With no mode requested, a PipesHub image (a mirror keeps its name) tagged with a release that is
+# published signed must verify. One with no registry digest was loaded here, not pulled, and keeps the default.
+image_ref_verify_mode() { # args: requested image_ref -> require|warn|off
+  local name="${2%@*}"
+  name="${name##*/}"
+  if [[ -z "$1" && "$name" =~ ^(pipeshub-ai|pipeshub-sandbox|pipeshub-migrate):v?([0-9]+\.[0-9]+\.[0-9]+)(-slim)?$ ]] \
+    && semver_gte "${BASH_REMATCH[2]}" "$FIRST_SIGNED_RELEASE" && [[ -n "$(image_pinned_ref "$2")" ]]; then
+    printf 'require\n'
+  else
+    image_verify_mode "$1"
+  fi
 }
 
 cosign_run() { # args: cosign arguments; a host cosign if there is one, else the pinned cosign image
@@ -9452,6 +9468,26 @@ refuse_image() { # args: label ref reason
   exit 1
 }
 
+# The digests whose signature check failed. The refused image can stay on this machine, where a later run finds it cached,
+# and a cached image is otherwise not checked: one listed here is checked again, until it verifies.
+REFUSED_IMAGES_FILE="${SCRIPT_DIR}/.pipeshub-refused-images"
+image_was_refused() { # args: image ref
+  local pinned
+  [[ -s "$REFUSED_IMAGES_FILE" ]] || return 1
+  pinned="$(image_pinned_ref "$1")"
+  [[ -n "$pinned" ]] && grep -qxF -- "${pinned##*@}" "$REFUSED_IMAGES_FILE"
+}
+note_refused_image() { # args: digest
+  grep -qxF -- "$1" "$REFUSED_IMAGES_FILE" 2>/dev/null || printf '%s\n' "$1" 2>/dev/null >>"$REFUSED_IMAGES_FILE" \
+    || error "Could not write ${REFUSED_IMAGES_FILE}, so a later run may not check this image again. Remove it: docker image rm."
+}
+forget_refused_image() { # args: digest
+  local left
+  grep -qxF -- "$1" "$REFUSED_IMAGES_FILE" 2>/dev/null || return 0
+  left="$(grep -vxF -- "$1" "$REFUSED_IMAGES_FILE")" || true
+  printf '%s' "${left:+$left$'\n'}" 2>/dev/null >"$REFUSED_IMAGES_FILE" || true
+}
+
 # Prints the reference .env should pin, or nothing. Exits (refuse_image) when
 # the check fails and the mode is require.
 pin_release_image() { # args: label image_ref mode check(true|false)
@@ -9462,13 +9498,16 @@ pin_release_image() { # args: label image_ref mode check(true|false)
     warn "The $label image $ref has no registry digest; it runs by tag." >&2
     return 0
   fi
+  [[ "$check" == true ]] || ! image_was_refused "$pinned" || check=true
   if [[ "$check" != true || "$mode" == off ]]; then
     printf '%s\n' "$pinned"; return 0
   fi
   if verify_image_signature "$pinned"; then
+    forget_refused_image "${pinned##*@}"
     success "Signature verified: $label image ${pinned##*@}" >&2
   elif [[ "$mode" == require ]]; then
     [[ -s "${_COSIGN_ERR:-}" ]] && tail -n 3 "$_COSIGN_ERR" >&2
+    note_refused_image "${pinned##*@}"
     refuse_image "$label" "$pinned" "has no valid PipesHub release signature"
   else
     warn "The $label image ${pinned} has no valid PipesHub release signature; running it because PIPESHUB_IMAGE_VERIFY=warn." >&2
@@ -9490,9 +9529,11 @@ env_file_set() { # args: key value; written as persist_env_var writes it, mode 6
 
 # Checks the two PostgreSQL images as Compose will start them and prints the migration image's digest, to pin.
 check_pg_images() { # args: mode check(true|false)
-  local image pinned
+  local image ref mode pinned
   image="$(app_service_config image pipeshub-migrate)"
-  pinned="$(pin_release_image migration "${image:-$(migrate_image)}" "$1" "$2")" || return 1
+  ref="${image:-$(migrate_image)}"
+  mode="$(image_ref_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}" "$ref")"  # its tag is the release, as the app's is
+  pinned="$(pin_release_image migration "$ref" "$mode" "$2")" || { drop_refused_image "${_MIGRATE_PULLED:-false}" "$ref"; return 1; }
   # An override that names its own migration image decides what runs, so there is no digest to save for it.
   if [[ -z "$image" || "${image%%@*}" == "$(migrate_image)" ]]; then printf '%s\n' "$pinned"; fi
   # Checked, not pinned: its tag names one revision of the image, which a release never publishes again.
@@ -9500,19 +9541,54 @@ check_pg_images() { # args: mode check(true|false)
   [[ -z "$image" ]] || pin_release_image PostgreSQL "$image" "$1" "$2" >/dev/null
 }
 
+# A run that keeps its images checks these two again only when one of them was refused before.
+pg_image_was_refused() {
+  local svc
+  [[ -s "$REFUSED_IMAGES_FILE" ]] || return 1
+  for svc in pipeshub-migrate postgres; do ! image_was_refused "$(app_service_config image "$svc")" || return 0; done
+  return 1
+}
+
+# A refused image that this run had to fetch, because it was absent, is removed again, so that the next run fetches it anew.
+drop_refused_image() { # args: fetched(true|false) image_ref
+  [[ "$1" == true ]] || return 0
+  local ref="$2" repo="${2%@*}"
+  if [[ "$ref" == *@* ]]; then
+    [[ "${repo##*/}" == *:* ]] && repo="${repo%:*}"
+    ref="${repo}@${ref##*@}"
+  fi
+  docker image rm "$ref" >/dev/null 2>&1 || true
+}
+
+# A start that keeps its saved pins checks an image that was absent and had to be fetched (the saved digest may never have
+# been checked) or that was refused before, in that image's own mode, and the app image also under require. Any other
+# cached one runs as it is.
+check_kept_image() { # args: label image_ref fetched(true|false)
+  [[ "$3" == true ]] || image_was_refused "$2" \
+    || [[ "$1" == app && "$(image_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}")" == require ]] || return 0
+  # In a subshell: refuse_image exits, and the fetched image must go first.
+  (pin_release_image "$1" "$2" "$(image_ref_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}" "$2")" true) >/dev/null \
+    || { drop_refused_image "$3" "$2"; exit 1; }
+}
+
 # Check the pulled images and pin their digests in .env. A run that did not
 # pull (--no-pull, air-gapped) pins what is cached; with --offline-bundle the
 # bundle's signature and image IDs were checked before the load. A local build
 # pins nothing.
 pin_release_images() { # args: pulled(true|false) with_sandbox(true|false)
-  local mode check="$1" app sandbox="" migrate=""
+  local mode ref_mode check="$1" app sandbox="" migrate=""
   mode="$(image_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}")"
   [[ "$mode" == off ]] && warn "Image signature checks are off (PIPESHUB_IMAGE_VERIFY=off)."
   [[ "$check" != true && "$mode" != off && -z "${OFFLINE_BUNDLE:-}" ]] && warn "Images were not pulled, so their signatures were not checked here."
   _COSIGN_ERR="$(mktemp)"
-  app="$(pin_release_image app "$_APP_IMAGE" "$mode" "$check")" || exit 1
+  ref_mode="$(image_ref_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}" "$_APP_IMAGE")"
+  # An app image that was absent is fetched on a --no-pull run too, and then checked.
+  app="$(pin_release_image app "$_APP_IMAGE" "$ref_mode" "$(${_APP_PULLED:-false} && echo true || echo "$check")")" \
+    || { drop_refused_image "${_APP_PULLED:-false}" "$_APP_IMAGE"; exit 1; }
   if [[ "$2" == true ]]; then
-    sandbox="$(pin_release_image sandbox "$_SANDBOX_IMAGE" "$mode" "$check")" || exit 1
+    ref_mode="$(image_ref_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}" "$_SANDBOX_IMAGE")"
+    sandbox="$(pin_release_image sandbox "$_SANDBOX_IMAGE" "$ref_mode" "$(${_SANDBOX_PULLED:-false} && echo true || echo "$check")")" \
+      || { drop_refused_image "${_SANDBOX_PULLED:-false}" "$_SANDBOX_IMAGE"; exit 1; }
   fi
   if runs_migration_job; then
     # ensure_pg_images fetches one that is absent on a --no-pull run too.
@@ -9675,9 +9751,9 @@ refuse_missing_app_image() { # args: image [what it is]
 
 # The PostgreSQL images a prebuilt install starts are the release's. Left to `up`, one that is absent would be built from
 # whatever checkout is here, and the migration job would then apply that checkout's schema under a released app.
-ensure_pg_images() { # sets _PG_PULLED when it pulled one
+ensure_pg_images() { # sets _PG_PULLED when it pulled one, and _MIGRATE_PULLED when that was the migration image
   local svc image
-  _PG_PULLED=false
+  _PG_PULLED=false _MIGRATE_PULLED=false
   runs_migration_job || return 0
   for svc in pipeshub-migrate postgres; do
     image="$(app_service_config image "$svc")"
@@ -9692,7 +9768,35 @@ ensure_pg_images() { # sets _PG_PULLED when it pulled one
     docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" pull "$svc" 2>&1 \
       || refuse_missing_app_image "$image" "$svc"
     _PG_PULLED=true
+    [[ "$svc" == postgres ]] || _MIGRATE_PULLED=true
   done
+}
+
+# Left to `up`, a sandbox image that is absent would be pulled after the signature checks and run unchecked. One that cannot
+# be pulled is built from this checkout, as Compose would build it.
+ensure_sandbox_image() { # args: pulled(true|false); sets _SANDBOX_PULLED when it fetched the image the installer pins
+  local image fetched=false
+  _SANDBOX_PULLED=false
+  [[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] || return 0
+  image="$(app_service_config image sandbox-image)"
+  [[ -n "$image" ]] || return 0
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    info "The sandbox image ${image} is not on this machine; pulling it..."
+    if docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" pull sandbox-image 2>&1; then
+      fetched=true
+    else
+      [[ -f "${SCRIPT_DIR}/../sandbox/Dockerfile" ]] \
+        && docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build sandbox-image 2>&1 \
+        || refuse_missing_app_image "$image" sandbox
+    fi
+  fi
+  if [[ "$image" == "$_SANDBOX_IMAGE" || "$image" == "${_sandbox_pin_before:-}" ]]; then _SANDBOX_PULLED=$fetched; return 0; fi
+  # An override names its own image: Compose starts that one, which the steps below do not look at.
+  if [[ "$1" == true && $fetched == false ]]; then
+    pin_release_image sandbox "$image" "$(image_ref_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}" "$image")" true >/dev/null
+  else
+    check_kept_image sandbox "$image" "$fetched"
+  fi
 }
 
 # Notes the release running now in .pipeshub-image-history before another one replaces it, so that rollback.sh can go
@@ -9897,15 +10001,18 @@ else
       info "The app image ${_app_image_used:-$_APP_IMAGE} is not on this machine; pulling it..."
       docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" pull pipeshub-ai 2>&1 \
         || refuse_missing_app_image "${_app_image_used:-$_APP_IMAGE}"
+      _APP_PULLED=true
     fi
   fi
   ensure_pg_images
+  ensure_sandbox_image "$_DO_PULL"
   if ! $_KEEP_PINS; then
     pin_release_images "$_DO_PULL" "$([[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] && echo true || echo false)"
   else
     _verify_mode="$(image_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}")"
-    [[ "$_verify_mode" != require ]] || pin_release_image app "$_app_pin_before" require true >/dev/null || exit 1
-    if runs_migration_job && { $_PG_PULLED || [[ "$_verify_mode" == require ]]; }; then
+    check_kept_image app "$_app_pin_before" "${_APP_PULLED:-false}"
+    ! [[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] || check_kept_image sandbox "${_sandbox_pin_before:-$_SANDBOX_IMAGE}" "$_SANDBOX_PULLED"
+    if runs_migration_job && { $_PG_PULLED || [[ "$_verify_mode" == require ]] || pg_image_was_refused; }; then
       _migrate_pin="$(check_pg_images "$_verify_mode" true)" || exit 1
       _REQUESTED_SOURCE_VARS+=("PIPESHUB_MIGRATE_PINNED=$_migrate_pin")
       export_requested_image_source

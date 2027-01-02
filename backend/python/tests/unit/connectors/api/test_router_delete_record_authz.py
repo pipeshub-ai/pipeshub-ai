@@ -10,11 +10,17 @@ stubbed provider result.
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException, Request
 
 from app.config.constants.arangodb import CollectionNames
-from app.connectors.api.router import delete_record
+from app.connectors.api.router import (
+    delete_record,
+    get_graph_provider,
+    get_kafka_service,
+    router,
+)
 from app.core.org_context import OrgContext, bind
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.support.record_access import InMemoryRecordAccess
@@ -204,3 +210,50 @@ async def test_missing_org_in_auth_state_is_rejected_before_touching_the_graph()
     assert exc.value.status_code == 401
     _assert_untouched(provider, kafka)
     provider.get_document.assert_not_awaited()
+
+
+async def _delete_over_http(provider: Neo4jProvider, kafka: AsyncMock, token: dict) -> httpx.Response:
+    """The mounted route with its dependencies, called by a token of ``user-a`` with these claims."""
+    [route] = [r for r in router.routes if getattr(r, "endpoint", None) is delete_record]
+    app = FastAPI()
+    app.container = _request().app.container
+    app.state.graph_provider = provider
+    app.dependency_overrides[get_graph_provider] = lambda: provider
+    app.dependency_overrides[get_kafka_service] = lambda: kafka
+
+    @app.middleware("http")
+    async def _signed_in(request: Request, call_next):  # noqa: ANN202
+        request.state.user = {"userId": "user-a", "orgId": ORG_A, **token}
+        return await call_next(request)
+
+    # Through the app, so the overrides above reach the route's dependencies.
+    app.add_api_route(route.path, route.endpoint, methods=list(route.methods), dependencies=route.dependencies)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        return await client.delete(f"/api/v1/records/{RECORD_ID}")
+
+
+@pytest.mark.asyncio
+async def test_a_token_without_kb_delete_deletes_no_collection_file() -> None:
+    provider = _provider(record_org=ORG_A, kind=KB, kb_role="WRITER")
+    kafka = AsyncMock()
+
+    response = await _delete_over_http(provider, kafka, {"isOAuth": True, "oauthScopes": ["connector:delete"]})
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Insufficient scope. Required: kb:delete"
+    _assert_untouched(provider, kafka)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "token", [{"isOAuth": True, "oauthScopes": ["kb:delete"]}, {}], ids=["kb-delete-token", "session"]
+)
+async def test_a_kb_delete_token_or_a_session_deletes_a_collection_file(token: dict) -> None:
+    provider = _provider(record_org=ORG_A, kind=KB, kb_role="WRITER")
+    kafka = AsyncMock()
+
+    response = await _delete_over_http(provider, kafka, token)
+
+    assert response.status_code == 200
+    provider.delete_records_recursive.assert_awaited_once()
