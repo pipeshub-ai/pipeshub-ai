@@ -257,23 +257,24 @@ export function ConnectorOverview({
   const notIndexed = countOf(NOT_INDEXED);
   // The line sits right above the cells and is read at another moment, from another count: left alone it gives
   // a different backlog than the cells under it. It counts every unfinished record, as the progress answer does,
-  // so it never says "up to date" over records still to index. Its estimate is for its own backlog, so the time
-  // is worked out again from the speed the answer measured.
+  // so it never says "up to date" over records still to index. The line and the Being indexed cell each get the
+  // time and the paused label for their own count, worked out again from the speed the answer measured.
   const inProgress = byStatus.IN_PROGRESS ?? 0;
   const unfinished = countOf(UNFINISHED);
+  const etaFor = (n: number) =>
+    indexing?.etaSeconds != null && indexing.perMinute > 0 ? Math.round((n / indexing.perMinute) * 60) : null;
   const indexingShown = indexing && records
     ? {
         ...indexing,
         waiting: unfinished - inProgress,
         inProgress,
         failed,
-        etaSeconds: indexing.etaSeconds != null && indexing.perMinute > 0
-          ? Math.round((unfinished / indexing.perMinute) * 60)
-          : null,
+        etaSeconds: etaFor(unfinished),
         waitingInLine: unfinished > 0 && inProgress === 0 && indexing.indexedRecently === 0,
       }
     : indexing;
-  const onHold = Boolean(indexingShown?.onHold) && unfinished > 0;
+  const onHold = Boolean(indexingShown?.onHold) && backlog > 0;
+  const backlogEta = etaFor(backlog);
   const lineView = view && indexingShown ? { ...view, indexing: indexingShown } : view;
 
   const byReason = stats?.byReason ?? [];
@@ -495,7 +496,7 @@ export function ConnectorOverview({
               label={t(`${K}.records.${onHold ? 'onHold' : 'indexing'}`)}
               value={backlog}
               sub={backlog > 0 && !onHold
-                ? (indexingShown?.etaSeconds != null ? etaLabel(t, indexingShown.etaSeconds) : t(`${K}.eta.unknown`))
+                ? (backlogEta != null ? etaLabel(t, backlogEta) : t(`${K}.eta.unknown`))
                 : undefined}
               onClick={onViewRecords ? () => onViewRecords(BEING_INDEXED, backlog) : undefined}
             />

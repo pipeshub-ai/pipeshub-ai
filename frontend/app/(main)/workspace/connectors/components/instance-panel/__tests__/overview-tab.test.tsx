@@ -196,13 +196,31 @@ describe('OverviewTab: record status', () => {
     expect(notStarted.getByText('4')).toBeTruthy();
   });
 
-  it('counts paused records in the paused line and label', async () => {
+  it('counts paused records in the paused line, and keeps the paused label off a Being indexed cell that counts none', async () => {
     getConnectorProgress.mockResolvedValue(
       idleProgress({ indexing: { waiting: 3, inProgress: 0, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: true, onHold: true } })
     );
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5, PAUSED: 3 })} />);
     expect(await screen.findByText(/3 waiting\. Indexing is paused/)).toBeTruthy();
-    expect(section('Records').getByText('Waiting: indexing is paused')).toBeTruthy();
+    const records = section('Records');
+    expect(records.queryByText('Waiting: indexing is paused')).toBeNull();
+    const cell = records.getByText('Being indexed').closest('button')!;
+    expect(within(cell).getByText('0')).toBeTruthy();
+    const notIndexed = records.getByText('Not indexed').closest('button')!;
+    expect(within(notIndexed).getByText('3')).toBeTruthy();
+    fireEvent.click(notIndexed);
+    expect(String(routerPush.mock.calls.at(-1)![0])).toContain('PAUSED');
+  });
+
+  it('times the Being indexed cell for its own count and the line for every unfinished record', async () => {
+    // 10 queued and 90 not started at 60 a minute: the cell's 10 take 10 s, the line's 100 take 100 s.
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 100, inProgress: 0, failed: 0, indexedRecently: 600, perMinute: 60, etaSeconds: 100, waitingInLine: false } })
+    );
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5, QUEUED: 10, NOT_STARTED: 90 })} />);
+    expect(await screen.findByText('Making searchable · 100 left · about 2 min')).toBeTruthy();
+    const cell = section('Records').getByText('Being indexed').closest('button')!;
+    expect(within(cell).getByText('less than a minute')).toBeTruthy();
   });
 
   it('leaves out an empty stage, and offers the details for a backlog alone', () => {
