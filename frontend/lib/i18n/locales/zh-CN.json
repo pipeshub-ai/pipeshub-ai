@@ -5467,7 +5467,19 @@
           "byType": "按类型",
           "showDetails": "显示详情",
           "hideDetails": "隐藏详情",
-          "onHold": "等待中：索引已暂停"
+          "onHold": "等待中：索引已暂停",
+          "inProgress": {
+            "title": "正在索引",
+            "row": "当前正在索引"
+          },
+          "queued": {
+            "title": "排队中",
+            "row": "正在排队等待索引"
+          },
+          "notSupported": "不支持",
+          "infoLabel": "“{{cell}}”包含哪些内容",
+          "indexed": "已索引",
+          "indexingFailed": "索引失败"
         },
         "actions": {
           "syncNow": "立即同步",
@@ -5478,9 +5490,6 @@
           "showAll": "显示全部 {{n, number}} 项",
           "showFewer": "收起"
         },
-        "notIndexed": {
-          "title": "未索引（因设置或内容本身）"
-        },
         "status": {
           "FAILED": "无法索引",
           "ENABLE_MULTIMODAL_MODELS": "需要能读取图片的 AI 模型",
@@ -5489,7 +5498,8 @@
           "EMPTY": "空",
           "SKIPPED": "已跳过",
           "PAUSED": "已暂停",
-          "PASSWORD_PROTECTED": "受密码保护"
+          "PASSWORD_PROTECTED": "受密码保护",
+          "NOT_STARTED": "未开始"
         },
         "history": {
           "title": "最近同步",

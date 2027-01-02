@@ -5467,7 +5467,19 @@
           "byType": "유형별",
           "showDetails": "자세히 보기",
           "hideDetails": "자세히 숨기기",
-          "onHold": "대기 중: 인덱싱 일시 중지"
+          "onHold": "대기 중: 인덱싱 일시 중지",
+          "inProgress": {
+            "title": "지금 인덱싱 중",
+            "row": "지금 인덱싱되고 있음"
+          },
+          "queued": {
+            "title": "대기열",
+            "row": "인덱싱 차례를 기다리는 중"
+          },
+          "notSupported": "지원되지 않음",
+          "infoLabel": "{{cell}}에 포함되는 항목",
+          "indexed": "인덱싱됨",
+          "indexingFailed": "인덱싱 실패"
         },
         "actions": {
           "syncNow": "지금 동기화",
@@ -5478,9 +5490,6 @@
           "showAll": "{{n, number}}개 모두 보기",
           "showFewer": "간략히 보기"
         },
-        "notIndexed": {
-          "title": "인덱싱되지 않음(설정 또는 항목 특성 때문)"
-        },
         "status": {
           "FAILED": "인덱싱 실패",
           "ENABLE_MULTIMODAL_MODELS": "이미지를 읽을 수 있는 AI 모델이 필요함",
@@ -5489,7 +5498,8 @@
           "EMPTY": "비어 있음",
           "SKIPPED": "건너뜀",
           "PAUSED": "일시 중지됨",
-          "PASSWORD_PROTECTED": "암호로 보호됨"
+          "PASSWORD_PROTECTED": "암호로 보호됨",
+          "NOT_STARTED": "시작 안 됨"
         },
         "history": {
           "title": "최근 동기화",

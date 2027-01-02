@@ -5467,7 +5467,19 @@
           "byType": "依類型",
           "showDetails": "顯示詳細資料",
           "hideDetails": "隱藏詳細資料",
-          "onHold": "等待中：索引已暫停"
+          "onHold": "等待中：索引已暫停",
+          "inProgress": {
+            "title": "正在建立索引",
+            "row": "目前正在建立索引"
+          },
+          "queued": {
+            "title": "排隊中",
+            "row": "正在排隊等待建立索引"
+          },
+          "notSupported": "不支援",
+          "infoLabel": "「{{cell}}」包含哪些內容",
+          "indexed": "已建立索引",
+          "indexingFailed": "建立索引失敗"
         },
         "actions": {
           "syncNow": "立即同步",
@@ -5478,9 +5490,6 @@
           "showAll": "顯示全部 {{n, number}} 項",
           "showFewer": "收合"
         },
-        "notIndexed": {
-          "title": "未建立索引（因設定或內容本身）"
-        },
         "status": {
           "FAILED": "無法建立索引",
           "ENABLE_MULTIMODAL_MODELS": "需要能讀取圖片的 AI 模型",
@@ -5489,7 +5498,8 @@
           "EMPTY": "空白",
           "SKIPPED": "已略過",
           "PAUSED": "已暫停",
-          "PASSWORD_PROTECTED": "受密碼保護"
+          "PASSWORD_PROTECTED": "受密碼保護",
+          "NOT_STARTED": "未開始"
         },
         "history": {
           "title": "最近同步",

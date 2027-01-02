@@ -5647,7 +5647,19 @@
           "byType": "Podle typu",
           "showDetails": "Zobrazit podrobnosti",
           "hideDetails": "Skrýt podrobnosti",
-          "onHold": "Čeká: indexování pozastaveno"
+          "onHold": "Čeká: indexování pozastaveno",
+          "inProgress": {
+            "title": "Právě se indexuje",
+            "row": "Právě probíhá indexování"
+          },
+          "queued": {
+            "title": "Ve frontě",
+            "row": "Čekají, až na ně přijde řada"
+          },
+          "notSupported": "Nepodporováno",
+          "infoLabel": "Co zahrnuje „{{cell}}“",
+          "indexed": "Zaindexováno",
+          "indexingFailed": "Indexování selhalo"
         },
         "actions": {
           "syncNow": "Synchronizovat nyní",
@@ -5658,9 +5670,6 @@
           "showAll": "Zobrazit vše ({{n, number}})",
           "showFewer": "Zobrazit méně"
         },
-        "notIndexed": {
-          "title": "Neindexováno – kvůli nastavení nebo povaze obsahu"
-        },
         "status": {
           "FAILED": "Nelze indexovat",
           "ENABLE_MULTIMODAL_MODELS": "Vyžaduje model AI, který umí číst obrázky",
@@ -5669,7 +5678,8 @@
           "EMPTY": "Prázdné",
           "SKIPPED": "Přeskočeno",
           "PAUSED": "Pozastaveno",
-          "PASSWORD_PROTECTED": "Chráněno heslem"
+          "PASSWORD_PROTECTED": "Chráněno heslem",
+          "NOT_STARTED": "Nezahájeno"
         },
         "history": {
           "title": "Nedávné synchronizace",
