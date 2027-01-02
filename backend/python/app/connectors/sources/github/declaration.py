@@ -1,4 +1,5 @@
-"""What the personal GitHub connector declares about the issues it writes (``connector_declaration``).
+"""What the GitHub connectors (personal and teams, which build records with the same code) declare about the issues and
+pull requests they write (``connector_declaration``).
 
 An issue links each assignee (``ASSIGNED_TO``) and the account that opened it (``REPORTED_BY``, and ``AUTHORED_BY``,
 since GitHub calls that account the issue's author) by GitHub user id. GitHub keeps no creator apart from that account,

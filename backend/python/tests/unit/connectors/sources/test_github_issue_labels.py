@@ -459,8 +459,14 @@ def test_the_personal_connector_wires_the_label_sync() -> None:
     assert isinstance(c.issues, GitHubPersonalIssuesSync)
     assert isinstance(c.label_attributes, LabelAttributes)
     assert c.connector_declaration() is GITHUB_DECLARATION
-    # The team connector is unchanged.
-    assert GitHubTeamsConnector.connector_declaration is not GithubConnector.connector_declaration
+
+
+def test_the_team_connector_declares_what_the_shared_record_code_writes() -> None:
+    """Both connectors build issues and pull requests with the same code, so GitHub Teams declares the same roles and
+    fields; without it, a role filter on its records had no declaration to read."""
+    teams = GitHubTeamsConnector(MagicMock(), MagicMock(), MagicMock(), MagicMock(), "t-1", "team", "user-1")
+    assert teams.connector_declaration() is GITHUB_DECLARATION
+    assert "connector_declaration" not in vars(GithubConnector)
 
 
 # ---------------------------------------------------------------- the declaration
