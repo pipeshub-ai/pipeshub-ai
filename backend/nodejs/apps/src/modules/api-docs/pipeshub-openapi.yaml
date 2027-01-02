@@ -317,6 +317,7 @@ tags:
   - name: Dashboards
     description: |
       Numbers, charts and lists of records that a person keeps, counted each time for whoever is looking, from what they can open.
+      With them, what a person has pinned: dashboards and files.
       Not offered yet: these addresses answer `404` until a release turns them on.
   - name: Prompt Library
     description: |
@@ -26742,6 +26743,41 @@ components:
         timezoneOf:
           type: string
           enum: [viewer, dashboard]
+    PinnedItem:
+      type: object
+      additionalProperties: false
+      required: [kind, id, title, pinnedAt]
+      properties:
+        kind:
+          type: string
+          enum: [dashboard, artifact]
+        id:
+          type: string
+          description: As its own API names it. Do not build or read one.
+        title:
+          type: string
+        artifactType:
+          type: string
+          description: Of a file, such as `IMAGE`.
+        mimeType:
+          type: string
+          description: Of a file.
+        pinnedAt:
+          type: string
+          format: date-time
+    PinnedItemList:
+      type: object
+      additionalProperties: false
+      required: [items, incomplete]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/PinnedItem'
+        incomplete:
+          type: boolean
+          description: Something could not be read just now, so an item may be missing. It is still pinned.
     # -------------------- Prompt Library Schemas --------------------
     LibraryPrompt:
       type: object
@@ -90797,6 +90833,143 @@ paths:
 
         '424':
           $ref: '#/components/responses/SetupRequired'
+  # -------------------- Pins --------------------
+  /pins:
+    get:
+      tags:
+        - Dashboards
+      summary: List what you have pinned
+      description: >-
+        The dashboards and files you have pinned and can open now, the latest first. One that you cannot open is left out, and is back when it opens again.
+      operationId: listPins
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Your pinned items
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PinnedItemList'
+        '401':
+          description: >-
+            No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app has pins: a token of any other kind is refused (`APP_SESSION_REQUIRED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /pins/{kind}/{id}:
+    parameters:
+      - name: kind
+        in: path
+        required: true
+        description: "`dashboard` or `artifact`."
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      tags:
+        - Dashboards
+      summary: Pin an item
+      description: >-
+        Pins a dashboard or a file that you can open now. Nobody else can tell. One that is pinned already stays as it was.
+      operationId: pinItem
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The pinned item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PinnedItem'
+        '400':
+          description: The body is something else than an empty object (`VALIDATION_ERROR`). None is needed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: >-
+            No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app has pins: a token of any other kind is refused (`APP_SESSION_REQUIRED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            Nothing here that you can pin. The same answer for an item you cannot open, for one that does not exist and for a kind that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            You see as many pinned items as one person can have. Unpin some to pin another (`error.reasonCode` `too_many_pins`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          description: >-
+            Whether you can open the item could not be read now. Try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      tags:
+        - Dashboards
+      summary: Unpin an item
+      description: >-
+        Takes the item off your list. The answer is the same when it was not on it.
+      operationId: unpinItem
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: It is not pinned
+        '401':
+          description: >-
+            No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app has pins: a token of any other kind is refused (`APP_SESSION_REQUIRED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
   # -------------------- Skills --------------------
   /api-toolsets/validate:
     post:

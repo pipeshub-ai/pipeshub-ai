@@ -344,7 +344,7 @@ NOT_SWEPT = {
     **dict.fromkeys(
         ("get_knowledge_base", "get_user_kb_permission", "list_user_knowledge_bases", "validate_folder_for_upload"),
         "Collections only; a custom source is none"),
-    **dict.fromkeys(("get_artifact_detail", "list_accessible_artifacts"), "artifacts of conversations, not of a connector"),
+    **dict.fromkeys(("get_artifact_detail", "get_artifact_details", "list_accessible_artifacts"), "artifacts of conversations, not of a connector"),
     **dict.fromkeys(("get_team_users", "get_team_with_users", "get_user_team_roles", "get_user_teams"), "teams and their members"),
     **dict.fromkeys(
         ("get_knowledge_hub_connector_page_v3", "name_knowledge_hub_parents", "kh_pages_read_grants", "kh_warm_flat_reads"),

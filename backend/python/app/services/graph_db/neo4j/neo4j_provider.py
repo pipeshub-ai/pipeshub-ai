@@ -386,6 +386,7 @@ from app.services.graph_db.common.utils import (
     linked_people_args,
     merge_same_id_record_docs,
     new_incarnation_id,
+    one_row_each,
     people_param,
     person_query_ref,
     record_created_at_insert_only,
@@ -6363,43 +6364,42 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 txn_id=transaction
             )
 
-            edges = []
-            for record in results:
-                # properties(r) returns a dict directly; handed out less what the backend keeps for itself
-                edge = record.get("r", {})
-                edge = _owned(edge) if isinstance(edge, dict) else {}
-                from_id = record.get("from_id", "")
-                to_id = record.get("to_id", "")
-                from_labels = record.get("from_labels", [])
-                to_labels = record.get("to_labels", [])
-
-                # Find collection name from label (reverse lookup)
-                from_collection = ""
-                to_collection = ""
-                for coll, lbl in COLLECTION_TO_LABEL.items():
-                    if lbl in from_labels:
-                        from_collection = coll
-                        break
-
-                for coll, lbl in COLLECTION_TO_LABEL.items():
-                    if lbl in to_labels:
-                        to_collection = coll
-                        break
-
-                # Return in generic format only
-                edge["from_id"] = from_id
-                edge["from_collection"] = from_collection
-                edge["to_id"] = to_id
-                edge["to_collection"] = to_collection
-                edges.append(edge)
-
-            return edges
+            return [self._incoming_edge(record) for record in results]
 
         except Exception as e:
             if raise_on_error:
                 raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_edges_to_node")
             return []
+
+    @staticmethod
+    def _incoming_edge(record: dict[str, Any]) -> dict[str, Any]:
+        """An edge read as ``r, from_id, from_labels, to_id, to_labels``, in the generic form."""
+        def collection_of(labels: list[str]) -> str:
+            return next((coll for coll, label in COLLECTION_TO_LABEL.items() if label in labels), "")
+
+        edge = record.get("r", {})
+        return {
+            # less what the backend keeps for itself
+            **(_owned(edge) if isinstance(edge, dict) else {}),
+            "from_id": record.get("from_id", ""), "from_collection": collection_of(record.get("from_labels", [])),
+            "to_id": record.get("to_id", ""), "to_collection": collection_of(record.get("to_labels", [])),
+        }
+
+    async def get_record_grants(self, record_ids: Sequence[str], transaction: str | None = None) -> dict[str, list[dict]]:
+        """See :meth:`IGraphDBProvider.get_record_grants`."""
+        rows = await self.client.execute_query(
+            """
+            UNWIND $record_ids AS key
+            MATCH (from)-[r:PERMISSION]->(n:Record {id: key})
+            RETURN properties(r) AS r, from.id AS from_id, labels(from) AS from_labels, n.id AS to_id, labels(n) AS to_labels
+            """,
+            parameters={"record_ids": list(dict.fromkeys(record_ids))}, txn_id=transaction,
+        )
+        grants: dict[str, list[dict]] = {}
+        for row in rows or []:
+            grants.setdefault(str(row["to_id"]), []).append(self._incoming_edge(row))
+        return grants
 
     async def get_neighbors_by_relationship_types(
         self,
@@ -22667,35 +22667,17 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         except Exception:
             raise
 
-    async def get_artifact_detail(
-        self,
-        user_id: str,
-        org_id: str,
-        artifact_id: str,
-    ) -> dict | None:
+    async def get_artifact_detail(self, user_id: str, org_id: str, artifact_id: str) -> dict | None:
         """Permission-first single-artifact fetch. ``user_id`` is the graph user key."""
-        try:
-            query = (
-                self._artifact_gallery_match()
-                + """
-              AND rec.id = $artifact_id
-            """
-                + self._artifact_gallery_return()
-            )
-            results = await self.client.execute_query(
-                query,
-                parameters={
-                    "user_id": user_id,
-                    "org_id": org_id,
-                    "artifact_id": artifact_id,
-                },
-            )
-            if not results:
-                return None
-            row = results[0]
-            return row.get("result", row)
-        except Exception:
-            raise
+        return next(iter(await self.get_artifact_details(user_id, org_id, [artifact_id])), None)
+
+    async def get_artifact_details(self, user_id: str, org_id: str, artifact_ids: Sequence[str]) -> list[dict]:
+        """See :meth:`IGraphDBProvider.get_artifact_details`."""
+        rows = await self.client.execute_query(
+            f"{self._artifact_gallery_match()}\n              AND rec.id IN $artifact_ids\n{self._artifact_gallery_return()}",
+            parameters={"user_id": user_id, "org_id": org_id, "artifact_ids": list(dict.fromkeys(artifact_ids))},
+        )
+        return one_row_each([row.get("result", row) for row in rows or []])
 
     async def get_kb_children(
         self,
