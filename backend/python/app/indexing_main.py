@@ -208,6 +208,7 @@ from app.services.resource_governor.signals import (
 )
 from app.services.resource_governor.yield_signal import YieldSignal
 from app.utils import error_class, graph_call_metrics
+from app.utils.before_consumers import run_before_consumers
 from app.utils.concurrency import indexing_llm_stats
 from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
 from app.utils.error_class import error_text
@@ -4280,6 +4281,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     await register_scope_generation(app_container.config_service(), logger)
 
+
+    # Whatever must be ready before the first message is taken (registered at import time).
+    await run_before_consumers("indexing", app_container)
 
     # Start all message consumers centrally
     try:
