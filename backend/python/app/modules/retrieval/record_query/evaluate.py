@@ -1425,7 +1425,7 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
         name = by.field or by.month or by.person_role or "person"
         label = (policy.NO_READABLE_PARENT if by.field and not is_attribute_key(by.field)
                  and field_spec(by.field).store is Store.PARENT else f"(no {name})")
-        # A mail field is stored and not answered (a Gmail record, a row without its mail part): not read, not absent.
+        # A mail field not answered (its connector in the gate, a row without its mail part): not read, not absent.
         unread = (f"unknown ({name} not read)" if is_attribute_key(by.field) or _mail_field(by.field)
                   else COMMENTERS_UNREAD_LABEL if by.person_role is not None and _role_edges(by.person_role) == {COMMENTED_BY}
                   else f"unknown ({name} not known)" if by.person_role is not None else f"unknown ({name} not stored)")

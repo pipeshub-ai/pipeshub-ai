@@ -587,7 +587,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 bcc_emails=bcc_emails,
                 internet_message_id=internet_message_id,
                 # This sync does not read the account's Google id, and an address is never a mailbox id.
-                **gmail_core_fields(message, parsed_headers, None),
+                **gmail_core_fields(message, None),
             )
 
             # App-level: the creator passes the gate. A message inherits from its
