@@ -533,6 +533,26 @@ async def test_a_full_pass_cut_by_its_page_budget_is_not_taken_as_done(monkeypat
     assert len(await writer.read(ORG, [f"r{i}" for i in range(5)])) == 5
 
 
+async def test_an_index_emptied_during_an_unfinished_first_pass_starts_that_pass_again(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A first pass cut by its page budget has saved a cursor and no watermark yet. If the index is emptied then, the
+    next run starts the pass from the first record, rather than reading on past the records it had already written."""
+    monkeypatch.setattr(projector_module, "MAX_FULL_PASS_PAGES_PER_RUN", 2)
+    graph, writer, state, _, projector = _rig(page_size=1)
+    ids = [f"r{i}" for i in range(5)]
+    for rid in ids:
+        graph.put(rid, CONN, bump=False, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    held = await state.load(ORG, CONN, STORE)
+    assert held.get("watermark") is None and held["full"]["after"] == "r1"
+
+    await writer.purge(ORG, CONN)
+    for _ in range(4):
+        await projector.run_connector(ORG, CONN)
+    assert (await state.load(ORG, CONN, STORE))["watermark"] is not None
+    assert sorted(await writer.read(ORG, ids)) == ids
+
+
 # ---- org binding, gates -------------------------------------------------------------------------------------------------
 
 
