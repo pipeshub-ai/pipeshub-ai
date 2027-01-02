@@ -86,6 +86,8 @@ def matching_lines(pattern: str, files: Iterable[tuple[str, str]]) -> list[GrepM
         timer.cancel()
         child.kill()
         child.communicate()
+    if too_slow.is_set():  # listing or reading the files took the time, and nothing was left to send
+        raise TimeoutError(TOO_SLOW.format(seconds=SEARCH_SECONDS))
     return matches
 
 
