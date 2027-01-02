@@ -227,6 +227,14 @@ def test_a_from_naming_several_authors_names_no_sender() -> None:
     assert twice["from_address"] == "a@x.com"
 
 
+@pytest.mark.parametrize("value", ["a@x.com, b@", "Doe, John <j@x.com>", "a@x.com, not an address"])
+def test_a_from_with_an_entry_that_is_no_address_names_no_sender(value: str) -> None:
+    # The entry that cannot be read may be a second author, so the one address that can be read is not the sender.
+    fields = gmail_core_fields(_message([("From", value), ("To", "c@d.com")]), None)
+    assert fields["from_address"] is None and fields["from_domain"] is None
+    assert fields["to_addresses"] == ["c@d.com"]
+
+
 def test_bcc_on_the_senders_copy_reaches_no_field() -> None:
     # Gmail keeps Bcc only on the sender's copy; no shared field holds it, so no recipient's reader reaches it.
     sent = _message([("From", "a@x.com"), ("To", "b@y.com"), ("Bcc", "hidden@z.example")], labelIds=["SENT"])

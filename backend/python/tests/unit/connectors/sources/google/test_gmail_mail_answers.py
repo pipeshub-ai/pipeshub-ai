@@ -195,10 +195,10 @@ class TestGmailMailAnswers:
     async def test_a_mail_stored_before_gmail_wrote_the_fields_is_unknown_never_a_miss(
             self, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
         # What an earlier build stored for the same mail: the subject, thread id and raw headers, none of the fields.
-        monkeypatch.setattr(mail_fields, "MAIL_FIELD_WRITERS", frozenset({Connectors.OUTLOOK, Connectors.OUTLOOK_INDIVIDUAL}))
-        doc = await _stored(_message())
+        with monkeypatch.context() as scoped:
+            scoped.setattr(mail_fields, "MAIL_FIELD_WRITERS", frozenset({Connectors.OUTLOOK, Connectors.OUTLOOK_INDIVIDUAL}))
+            doc = await _stored(_message())
         assert not set(mail_fields.MAIL_FIELD_PROPERTIES.values()) & set(doc)
-        monkeypatch.undo()
         row = _row(doc)
         assert _verdict({"field": name, "in": [_ASKED[name]]}, row) is None
         assert _verdict({"field": name, "in": [_MISSED[name]]}, row) is None
