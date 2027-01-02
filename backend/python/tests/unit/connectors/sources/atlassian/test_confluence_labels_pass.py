@@ -112,6 +112,19 @@ class TestOAuthPacer:
             pacer.charge(200, {**GLOBAL, "X-RateLimit-NearLimit": "true"}, [_page(1)])
             assert await pacer.allow() is False
 
+    async def test_near_limit_alone_stops_the_pass_and_keeps_the_pool_it_read(self) -> None:
+        """The burst headers can carry NearLimit on an answer with no points policy: it still stops the pass, and the
+        empty reading does not move the pass to another pool's ledger."""
+        tenant = {"RateLimit-Policy": '"conf-quota-tenant-based";q=150000;w=3600'}
+        with clock.use_clock(T0 + 60_000):
+            pacer = OAuthPacer(InMemoryConfigService(), "client-1", SITE)
+            assert await pacer.allow()
+            pacer.charge(200, tenant, [_page(0)])
+            assert await pacer.allow()
+            pacer.charge(200, {"X-RateLimit-NearLimit": "true"}, [_page(0)])
+            assert pacer.ledger().key == ledger_key("client-1", SITE, QuotaReading.of(tenant))
+            assert await pacer.allow() is False
+
     async def test_a_429_stops_the_pass_for_this_sync(self) -> None:
         with clock.use_clock(T0 + 60_000):
             pacer = OAuthPacer(InMemoryConfigService(), "client-1", SITE)
@@ -188,6 +201,19 @@ class TestPassOutlook:
         assert round(outlook.projected_days) == 40
         assert outlook.oldest_read_at == now - 60 * DAY_MS and not outlook.never_read
         assert outlook.pages == 1_100 and outlook.fresh_pages == 600
+
+    def test_a_short_pass_that_ended_long_ago_is_read_as_the_age_of_its_oldest_list(self) -> None:
+        """What a reader sees is how old a list is: a pass of an hour that began 40 days ago, with none since, leaves
+        lists 40 days old however short the pass was."""
+        now = 100 * DAY_MS
+        outlook = pass_outlook([{"lastPassStartedAt": now - 40 * DAY_MS, "lastPassEndedAt": now - 40 * DAY_MS + HOUR_MS,
+                                 "lastPassPages": 20}], now)
+        assert round(outlook.projected_days) == 40
+
+    def test_a_unit_with_no_progress_yet_was_never_read(self) -> None:
+        now = 100 * DAY_MS
+        outlook = pass_outlook([{"lastPassStartedAt": now - DAY_MS, "lastPassEndedAt": now, "lastPassPages": 5}, {}], now)
+        assert outlook.never_read
 
     def test_a_first_pass_is_as_long_as_it_has_run_and_some_lists_were_never_read(self) -> None:
         now = 100 * DAY_MS
