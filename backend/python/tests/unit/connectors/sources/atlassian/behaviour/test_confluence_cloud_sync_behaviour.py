@@ -53,9 +53,6 @@ from app.connectors.core.sync.run_context import (
     bind_run_stats,
     unread_parts,
 )
-from app.connectors.sources.atlassian.confluence_cloud import (
-    connector as connector_module,
-)
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     V1_EXPANSION_DEFAULT_LIMIT,
     ConfluenceConnector,
@@ -63,6 +60,12 @@ from app.connectors.sources.atlassian.confluence_cloud.connector import (
 from app.connectors.sources.atlassian.confluence_cloud.declaration import (
     CONFLUENCE_CONTENT_STATE_SINCE,
     confluence_declaration,
+)
+from app.connectors.sources.atlassian.confluence_cloud.labels_pass import (
+    ApiTokenPacer,
+    OAuthPacer,
+    PacerCounts,
+    listing_points,
 )
 from app.connectors.sources.atlassian.core.oauth import AtlassianScope
 from app.connectors.sources.atlassian.core.quota import (
@@ -84,6 +87,7 @@ from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils import clock
+from app.utils.time_conversion import utc_day
 from tests.support.log_capture import (
     assert_event_absent,
     assert_not_logged,
@@ -4100,15 +4104,44 @@ def labelled(page: dict[str, Any], *names: str, prefix: str = "global", more: bo
     return {**page, "metadata": {"labels": block}}
 
 
+class _PointsPacer:
+    """A pacer with a fixed number of points, charged as the real ones charge an answer they cannot read headers from."""
+
+    def __init__(self, points: int) -> None:
+        self.left, self.counts, self.stopped = points, PacerCounts(), False
+
+    async def allow(self) -> bool:
+        self.stopped = self.stopped or self.left <= 0
+        return not self.stopped
+
+    def charge(self, status: int | None, headers: Any, items: list[Any]) -> None:  # noqa: ANN401
+        cost = listing_points(items)
+        self.left -= cost
+        self.counts.requests += 1
+        self.counts.points += cost
+
+    async def close(self) -> None:
+        return None
+
+
 def _points(n: int) -> Any:  # noqa: ANN401
-    async def budget() -> int:
-        return n
-    return budget
+    async def pacer() -> _PointsPacer:
+        return _PointsPacer(n)
+    return pacer
+
+
+_REAL_PACER = ConfluenceConnector._labels_pacer
 
 
 class TestPageLabels:
     """A page's labels are asked for, written and read again in the labels pass only while ``PAGE_LABELS_WRITE`` is on; a read that cannot be
     kept whole leaves them unknown, never the list of an earlier read."""
+
+    @pytest.fixture(autouse=True)
+    def _paced(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The pacers and the shared ledger are tested on their own (test_confluence_labels_pass.py); here the pass is paced
+        # by points alone unless a test says otherwise.
+        monkeypatch.setattr(ConfluenceConnector, "_labels_pacer", lambda self: _points(10**9)())
 
     @pytest.fixture
     def writing(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4194,7 +4227,7 @@ class TestPageLabels:
         await connector._sync_spaces_content([ENG])
         monkeypatch.setattr(page_labels, "PAGE_LABELS_WRITE", True)
         # 1 point for the blog posts' empty page, 5 for a page of two pages with a label each.
-        monkeypatch.setattr(connector, "_page_labels_points_budget", _points(6))
+        monkeypatch.setattr(connector, "_labels_pacer", _points(6))
         search.by_created = {
             None: search_page([labelled(v1_page("20"), "ops"), labelled(v1_page("99"), "not-stored")], cursor="c1"),
             "c1": search_page([labelled(v1_page("21"), "x", more=True), labelled(v1_page("20"), "ops")]),
@@ -4229,7 +4262,7 @@ class TestPageLabels:
         search.by_created = {None: search_page([labelled(v1_page("20"), "ops")])}
         connector, _ = await ready_connector(db, checkpoints)
         await connector._sync_spaces_content([ENG])
-        monkeypatch.setattr(connector, "_page_labels_points_budget", _points(1))
+        monkeypatch.setattr(connector, "_labels_pacer", _points(1))
         keys = {kind: next(k for k in checkpoints.sync_points if "labels_rotation" in k and kind in k)
                 for kind in ("CONFLUENCE_PAGE", "CONFLUENCE_BLOGPOST")}
 
@@ -4263,32 +4296,73 @@ class TestPageLabels:
             return False
         checkpoints.batch_upsert_nodes = refused  # type: ignore[method-assign]
         # The page unit's one request costs 3 points (1, the page, its label).
-        monkeypatch.setattr(connector, "_page_labels_points_budget", _points(3))
+        monkeypatch.setattr(connector, "_labels_pacer", _points(3))
         search.queries.clear()
         await connector._rotate_page_labels(["ENG"])
 
         assert len(self._rotation_reads(search)) == 1
         assert self._rotation_reads(search, "type=blogpost") == [], "the budget was spent by the failed unit"
 
-    async def test_the_budget_is_half_the_quota_in_the_time_since_the_pass_last_ran_up_to_an_hour(
-        self, api, db, checkpoints,
+    async def test_the_pace_follows_the_auth_and_an_oauth_app_with_no_client_id_reads_nothing(
+        self, api, db, checkpoints, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Atlassian's OAuth quota is 65,000 points an hour; the pass takes at most half of what the time since it last ran
-        allows, so the rest of the sync keeps the other half."""
         connector, _ = await ready_connector(db, checkpoints)
-        minute = 60 * 1000
-        with clock.use_clock(10 * 60 * minute):
-            assert await connector._page_labels_points_budget() == 65_000 // 2 // 4, "never ran: a quarter hour"
-        with clock.use_clock(10 * 60 * minute + 30 * minute):
-            assert await connector._page_labels_points_budget() == 65_000 // 2 // 2
-        with clock.use_clock(20 * 60 * minute):
-            assert await connector._page_labels_points_budget() == 65_000 // 2, "an hour at most"
-        with clock.use_clock(20 * 60 * minute - minute):
-            assert await connector._page_labels_points_budget() == 0, "a clock that went back allows nothing"
+        auths: list[dict[str, Any]] = []
 
-    def test_a_listing_request_is_charged_one_point_plus_one_a_page_and_one_a_label(self) -> None:
-        assert connector_module._listing_points([]) == 1
-        assert connector_module._listing_points([labelled(v1_page("1"), "a", "b"), v1_page("2")]) == 1 + 2 + 2
+        async def config(key: str, *_: Any, **__: Any) -> Any:  # noqa: ANN401
+            return {"auth": auths[-1]}
+        monkeypatch.setattr(connector.config_service, "get_config", config)
+
+        auths.append({"authType": "API_TOKEN"})
+        assert isinstance(await _REAL_PACER(connector), ApiTokenPacer)
+        auths.append({"authType": "OAUTH", "clientId": "client-1"})
+        assert isinstance(await _REAL_PACER(connector), OAuthPacer)
+        auths.append({"authType": "OAUTH"})
+        assert await _REAL_PACER(connector) is None, "a quota it cannot count is not spent"
+        assert any("client id" in p for p in connector._sync_problems)
+
+    @pytest.mark.usefixtures("writing")
+    async def test_a_page_this_runs_listing_stored_is_not_written_again_by_the_pass(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("20"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        self._listing(search, labelled(v1_page("20"), "ops"))
+        search.by_created = {None: search_page([labelled(v1_page("20"), "ops")])}
+        connector, _ = await ready_connector(db, checkpoints)
+
+        await connector._sync_spaces_content([ENG])
+
+        assert db.records["20"].labels == ["ops"]
+        assert self._rotation_reads(search), "the pass ran"
+        assert db.records["20"].id not in checkpoints.nodes.get("webpages", {})
+
+    @pytest.mark.usefixtures("writing")
+    async def test_a_pass_projected_past_30_days_is_a_sync_problem_and_every_run_logs_its_end(
+        self, api, db, checkpoints, search, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("20"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        self._listing(search, v1_page("20"))
+        search.by_created = {None: search_page([labelled(v1_page("20"), "ops")], cursor="c1"), "c1": search_page([])}
+        connector, _ = await ready_connector(db, checkpoints)
+        day = 24 * 60 * 60 * 1000
+        now = 1_800_000_000_000
+        connector._labels_pacer = _points(1000)  # type: ignore[method-assign]
+        with clock.use_clock(now), caplog.at_level(logging.INFO):
+            await connector._sync_spaces_content([ENG])
+        assert logged_line(caplog.records, logging.INFO, "labels_pass.end") is not None
+        assert not [p for p in connector._sync_problems if "Page labels" in p], "a pass under way a moment: no projection"
+
+        key = next(k for k in checkpoints.sync_points if "labels_rotation" in k and "CONFLUENCE_PAGE" in k)
+        checkpoints.sync_points[key] = {"cursor": "c1", "passStartedAt": now - 40 * day, "passPages": 10,
+                                        "lastPassStartedAt": now - 90 * day, "lastPassEndedAt": now - 41 * day,
+                                        "lastPassPages": 40}
+        connector._labels_pacer = _points(0)  # type: ignore[method-assign]
+        with clock.use_clock(now):
+            await connector._rotate_page_labels(["ENG"])
+        (problem,) = [p for p in connector._sync_problems if p.startswith("Page labels")]
+        assert "about 160 days" in problem and utc_day(now - 90 * day) in problem and "0% of pages" in problem
 
     @pytest.mark.usefixtures("writing")
     async def test_a_rotation_page_not_read_keeps_the_cursor(self, api, db, checkpoints, search) -> None:
@@ -4303,7 +4377,7 @@ class TestPageLabels:
 
         search.queries.clear()
         # The time since the last pass would allow nothing this soon after it.
-        connector._page_labels_points_budget = _points(1000)  # type: ignore[method-assign]
+        connector._labels_pacer = _points(1000)  # type: ignore[method-assign]
         await connector._rotate_page_labels(["ENG"])
         assert [q.get("cursor") for q in self._rotation_reads(search)] == ["c1"]
         assert checkpoints.nodes["webpages"][db.records["20"].id]["labels"] == ["ops"]
@@ -4326,7 +4400,7 @@ class TestPageLabels:
             raise RuntimeError("graph unavailable")
         db.get_records_by_external_ids = outage  # type: ignore[method-assign]
         # The time since the last pass would allow nothing this soon after it.
-        connector._page_labels_points_budget = _points(1000)  # type: ignore[method-assign]
+        connector._labels_pacer = _points(1000)  # type: ignore[method-assign]
         await connector._rotate_page_labels(["ENG"])
 
         assert [q.get("cursor") for q in self._rotation_reads(search)][-1] == "c1", "read, then held"
@@ -4349,7 +4423,7 @@ class TestPageLabels:
             return False
         checkpoints.batch_upsert_nodes = refused  # type: ignore[method-assign]
         # The time since the last pass would allow nothing this soon after it.
-        connector._page_labels_points_budget = _points(1000)  # type: ignore[method-assign]
+        connector._labels_pacer = _points(1000)  # type: ignore[method-assign]
         await connector._rotate_page_labels(["ENG"])
         assert [q.get("cursor") for q in self._rotation_reads(search)][-1] == "c1", "read, then held"
         assert checkpoints.sync_points[key] == {"cursor": "c1", "passStartedAt": 5}

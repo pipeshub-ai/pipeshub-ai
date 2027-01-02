@@ -1,0 +1,165 @@
+"""The pace of the Confluence labels pass, and how long a whole pass is projected to take."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from app.connectors.sources.atlassian.confluence_cloud.labels_pass import (
+    DAY_MS,
+    PAGE_LABELS_REQUEST_RESERVE,
+    ApiTokenPacer,
+    OAuthPacer,
+    listing_points,
+    pass_outlook,
+)
+from app.connectors.sources.atlassian.core.points_ledger import (
+    HOUR_MS,
+    PointsLedger,
+    QuotaReading,
+    ledger_key,
+)
+from app.utils import clock
+from tests.support.in_memory_config import InMemoryConfigService
+
+SITE = "https://acme.atlassian.net"
+T0 = 480_000 * HOUR_MS  # the top of a UTC hour
+GLOBAL = {"Beta-RateLimit-Policy": '"global-app-quota";q=65000;w=3600'}
+
+
+def _page(labels: int) -> dict[str, Any]:
+    return {"id": "1", "metadata": {"labels": {"results": [{"name": f"l{i}"} for i in range(labels)]}}}
+
+
+def _ledger(config: InMemoryConfigService, reading: QuotaReading | None = None) -> PointsLedger:
+    return PointsLedger(config, ledger_key("client-1", SITE, reading))
+
+
+async def _spend_all(pacer: OAuthPacer, headers: dict[str, str] | None, items: list[Any]) -> int:
+    requests = 0
+    while await pacer.allow():
+        pacer.charge(200, headers, items)
+        requests += 1
+        assert requests < 10_000
+    return requests
+
+
+class TestOAuthPacer:
+    async def test_the_pass_takes_half_the_apps_points_an_hour_through_the_shared_ledger(self) -> None:
+        config = InMemoryConfigService()
+        with clock.use_clock(T0 + 60_000):
+            pacer = OAuthPacer(config, "client-1", SITE)
+            await _spend_all(pacer, GLOBAL, [_page(1)] * 50)
+            await pacer.close()
+            assert await _ledger(config).spent(hour=T0 // HOUR_MS) <= 65_000 // 2
+            assert await _ledger(config).spent(hour=T0 // HOUR_MS) > 65_000 // 2 - PAGE_LABELS_REQUEST_RESERVE
+            # Another install of the same app, in the same hour, finds the share spent.
+            other = OAuthPacer(config, "client-1", "https://other.atlassian.net")
+            assert await other.allow() is False
+
+    async def test_the_ledger_is_written_a_few_times_an_hour_not_once_a_request(self) -> None:
+        writes: list[str] = []
+
+        class Counting(InMemoryConfigService):
+            async def compare_and_set_config(self, key: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
+                writes.append(key)
+                return await super().compare_and_set_config(key, expected, new)
+
+        with clock.use_clock(T0 + 60_000):
+            pacer = OAuthPacer(Counting(), "client-1", SITE)
+            requests = await _spend_all(pacer, GLOBAL, [_page(1)] * 50)
+            await pacer.close()
+        assert requests > 300 and len(writes) <= 30
+
+    async def test_a_new_utc_hour_gives_the_pass_a_new_share(self) -> None:
+        config = InMemoryConfigService()
+        pacer = OAuthPacer(config, "client-1", SITE)
+        with clock.use_clock(T0 + 60_000):
+            await _spend_all(pacer, GLOBAL, [_page(1)] * 50)
+        pacer.stopped = False
+        with clock.use_clock(T0 + HOUR_MS + 60_000):
+            assert await pacer.allow() is True
+
+    async def test_the_charge_is_the_drop_in_remaining_the_server_shows(self) -> None:
+        config = InMemoryConfigService()
+        with clock.use_clock(T0 + 60_000):
+            pacer = OAuthPacer(config, "client-1", SITE)
+            assert await pacer.allow()
+            pacer.charge(200, {**GLOBAL, "Beta-RateLimit": '"global-app-quota";r=10000;t=60'}, [_page(0)])
+            assert await pacer.allow()
+            pacer.charge(200, {**GLOBAL, "Beta-RateLimit": '"global-app-quota";r=9700;t=60'}, [_page(0)])
+        assert pacer.counts.points == listing_points([_page(0)]) + 300
+
+    async def test_the_server_saying_near_the_limit_stops_the_pass(self) -> None:
+        with clock.use_clock(T0 + 60_000):
+            pacer = OAuthPacer(InMemoryConfigService(), "client-1", SITE)
+            assert await pacer.allow()
+            pacer.charge(200, {**GLOBAL, "X-RateLimit-NearLimit": "true"}, [_page(1)])
+            assert await pacer.allow() is False
+
+    async def test_a_429_stops_the_pass_for_this_sync(self) -> None:
+        with clock.use_clock(T0 + 60_000):
+            pacer = OAuthPacer(InMemoryConfigService(), "client-1", SITE)
+            assert await pacer.allow()
+            pacer.charge(429, {"Retry-After": "1800"}, [])
+            assert await pacer.allow() is False
+
+    async def test_in_the_last_minutes_of_the_hour_idle_points_are_used_while_the_server_says_there_is_room(self) -> None:
+        roomy = {**GLOBAL}
+        tight = {**GLOBAL, "Beta-RateLimit": '"global-app-quota";r=10000;t=60'}
+        for headers, past_half in ((roomy, True), (tight, False), ({}, False)):
+            config = InMemoryConfigService()
+            with clock.use_clock(T0 + HOUR_MS - 10 * 60_000):
+                pacer = OAuthPacer(config, "client-1", SITE)
+                await _spend_all(pacer, headers, [_page(1)] * 50)
+                await pacer.close()
+            spent = await _ledger(config, QuotaReading.of(headers)).spent(hour=T0 // HOUR_MS)
+            assert (spent > 65_000 // 2) is past_half, headers
+
+    async def test_a_tenant_pool_named_by_the_server_is_counted_under_the_site(self) -> None:
+        tenant = {"RateLimit-Policy": '"conf-quota-tenant-based";q=150000;w=3600'}
+        config = InMemoryConfigService()
+        with clock.use_clock(T0 + 60_000):
+            pacer = OAuthPacer(config, "client-1", SITE)
+            await _spend_all(pacer, tenant, [_page(1)] * 50)
+            await pacer.close()
+        hour = T0 // HOUR_MS
+        assert await _ledger(config, QuotaReading.of(tenant)).spent(hour=hour) > 65_000
+        assert await _ledger(config).spent(hour=hour) <= PAGE_LABELS_REQUEST_RESERVE * 2, "only the first claim"
+
+    async def test_points_held_and_not_spent_are_given_back(self) -> None:
+        config = InMemoryConfigService()
+        with clock.use_clock(T0 + 60_000):
+            pacer = OAuthPacer(config, "client-1", SITE)
+            assert await pacer.allow()
+            pacer.charge(200, GLOBAL, [_page(0)])
+            await pacer.close()
+            assert await _ledger(config).spent(hour=T0 // HOUR_MS) == listing_points([_page(0)])
+
+
+class TestApiTokenPacer:
+    async def test_an_api_token_is_paced_by_429_alone(self) -> None:
+        pacer = ApiTokenPacer()
+        for _ in range(5_000):
+            assert await pacer.allow()
+            pacer.charge(200, {}, [_page(3)] * 50)
+        pacer.charge(429, {"Retry-After": "5"}, [])
+        assert await pacer.allow() is False
+
+
+class TestPassOutlook:
+    def test_a_pass_projected_from_the_last_whole_pass_and_this_ones_pace(self) -> None:
+        now = 100 * DAY_MS
+        outlook = pass_outlook([
+            # Half way after 20 days: about 40.
+            {"passStartedAt": now - 20 * DAY_MS, "passPages": 500, "lastPassStartedAt": now - 60 * DAY_MS,
+             "lastPassEndedAt": now - 21 * DAY_MS, "lastPassPages": 1_000},
+            {"lastPassStartedAt": now - 3 * DAY_MS, "lastPassEndedAt": now - 2 * DAY_MS, "lastPassPages": 100},
+        ], now)
+        assert round(outlook.projected_days) == 40
+        assert outlook.oldest_read_at == now - 60 * DAY_MS and not outlook.never_read
+        assert outlook.pages == 1_100 and outlook.fresh_pages == 600
+
+    def test_a_first_pass_is_as_long_as_it_has_run_and_some_lists_were_never_read(self) -> None:
+        now = 100 * DAY_MS
+        outlook = pass_outlook([{"passStartedAt": now - 35 * DAY_MS, "passPages": 10}], now)
+        assert round(outlook.projected_days) == 35 and outlook.never_read
