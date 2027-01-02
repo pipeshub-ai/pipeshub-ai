@@ -639,6 +639,39 @@ async def test_a_block_whose_comments_are_never_found_does_not_hide_the_others()
     assert await world.sync() == []
 
 
+@pytest.mark.parametrize("edited", [False, True], ids=["unchanged", "edited"])
+async def test_comments_one_person_is_told_are_not_there_are_read_as_the_next(edited: bool) -> None:
+    """Notion answers 404 for the page's comments to ann every time, though it shows her the page; bob may read them."""
+    world = World("ann", "bob", pages=3)
+    world.notion.comment_file(PAGE, "cf", "plan.pdf")
+    world.notion.comments[PAGE][-1]["created_by"] = {"id": "n-x"}
+    for _ in range(2):
+        await world.sync()
+    world.notion.comment_status["ann"] = 404
+    if edited:
+        world.notion.pages[PAGE]["last_edited_time"] = NEWER
+        world.notion.say(f"b-{PAGE}", "c2", "added with the edit")
+
+    queued = [(await world.sync()).count(PAGE) for _ in range(5)]
+
+    assert world.search("bob", SAID) == world.search("ann", SAID) == [PAGE]
+    assert world.search("bob", "added with the edit") == ([PAGE] if edited else [])
+    assert any("plan.pdf" in ext for ext in world.store.records)
+    assert queued[1:] == [0, 0, 0, 0] and queued[0] <= (2 if edited else 0), "not indexed again at every sync"
+    await world.reindex()
+    assert world.search("bob", SAID) == [PAGE], "indexing asks bob too"
+
+
+async def test_a_page_whose_comments_nobody_is_shown_any_more_is_not_indexed_at_every_sync() -> None:
+    world = await _indexed_world("ann", "bob", pages=3)
+    world.notion.comment_status.update(ann=404, bob=404)
+    assert [(await world.sync()).count(PAGE) for _ in range(4)] == [0, 0, 0, 0]
+    world.notion.comment_status.clear()
+    world.notion.comments.clear()
+    await world.sync()
+    assert world.search("ann", SAID) == []
+
+
 async def test_a_restart_in_the_owed_pass_keeps_what_was_read_and_saved() -> None:
     world = World("ann", pages=20)
     for i in range(20):

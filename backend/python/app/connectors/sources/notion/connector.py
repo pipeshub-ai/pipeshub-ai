@@ -2763,9 +2763,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         run = self._recheck or await self._plan_comment_recheck(stored_ids)
         if run is None:
             return
-        # Besides the plan, the pages an earlier person's pass of this run was refused the comments of: this one may see them.
+        # Besides the plan, the pages an earlier person's pass of this run was not shown the comments of: this one may see them.
         # Not those owing their blocks' comments: the owed pass reads them, within its budget.
-        refused = sorted(self._comments_forbidden & stored_ids) if active_connection() is not None else []
+        refused = sorted((self._comments_forbidden | self._comments_refused) & stored_ids) if active_connection() is not None else []
         todo = [
             i for i in dict.fromkeys([*run.plan, *refused])
             if i in live and i not in self._comments_saved and self._recheck_tries[i] < self._COMMENT_RECHECK_TRIES_PER_RUN
@@ -3863,15 +3863,16 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         """The comments a page is indexed with.
 
         Notion refuses them (403) to a credential without "Read comments", which says nothing about the page: in per-user
-        mode the other connected people who hold a grant on this very page are asked next. Refused by everyone, the page
+        mode the other connected people who hold a grant on this very page are asked next, and also when one is told that
+        the page's own comments are not there (404). Refused by everyone, the page
         is indexed without them, and a revision that says it holds them is corrected: a later read would find the same
         comments, take the page for unchanged and never bring them back.
         """
         refused: dict[str, bool] = {}
         comments = await self._fetch_comments_for_blocks(page_id, block_ids, refused=refused)
-        if record is None or not any(refused.values()):
-            return comments
         reader = active_connection()
+        if record is None or not (any(refused.values()) or (reader is not None and page_id in refused)):
+            return comments
         # Never the connector's own credential: it sees what none of these people may.
         others = (await self._connected_readers(record))[1] if reader is not None else []
         for other in others:
@@ -4976,12 +4977,14 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # A 404 is a block gone meanwhile: one that answers it every time must not keep the page's other comments, or a
         # file taken off the page, from being seen. Only a 403 leaves comments unread.
         forbidden = any(refused.values())
+        # Nor does a 404 for the page's own comments say that there are none when other people are read as too.
+        unread = forbidden or (self._per_user and obj_id in refused)
         if forbidden:
             self._comments_forbidden.add(obj_id)
         else:
             self._comments_forbidden.discard(obj_id)
         # A read with a refusal did not read every block's comments: a page that owed them still does.
-        owed = owed or (forbidden and existing is not None and _owes_block_comments(existing.external_revision_id))
+        owed = owed or (unread and existing is not None and _owes_block_comments(existing.external_revision_id))
         revision = _edit_part(record.external_revision_id)
         if forbidden:
             revision = f"{revision}|{_COMMENTS_REFUSED}"
@@ -4989,8 +4992,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             revision = _with_comment_digest(revision, comments_by_block)
         # else no comment part, never "none": a later stream, whose reader may be shown the 404's, asks again.
         revision = _with_block_comments_owed(revision) if owed else revision
-        if forbidden and same_edit and _holds_comments(existing.external_revision_id) and (
-            refused.get(obj_id) or not _reads_own_comments_only(existing.external_revision_id)
+        if same_edit and (
+            (forbidden and _holds_comments(existing.external_revision_id) and (
+                obj_id in refused or not _reads_own_comments_only(existing.external_revision_id)))
+            # What another person's read stored stays: written over by turns, the page would be indexed at every sync.
+            or (unread and not forbidden and _comments_read(existing.external_revision_id))
         ):
             # Indexed again now, it would lose the comments it is indexed with. Not an owed page whose own comments this
             # read saw: it is indexed with those alone, and would gain the comments of the blocks Notion did show.
@@ -5008,7 +5014,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # read wrote that it found none, or one whose owed block comments turned out to be none. Not on one in our
         # trash: that write would skip the save's own rules for it.
         revision_only = (
-            recheck_comments and same_edit and is_live_record(existing) and not forbidden
+            recheck_comments and same_edit and is_live_record(existing) and not unread
             and existing.external_revision_id != record.external_revision_id
             and (
                 _as_indexed(existing.external_revision_id) == _as_indexed(record.external_revision_id)
@@ -5035,7 +5041,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 # Notion's edit time has minute precision, so a file removed within the minute
                 # leaves the revision as it was.
                 # Refused comments hide only their own attachments: the blocks were read, so a file missing there is gone.
-                await self._prune_removed_files(obj_id, current, block_comments_read=not forbidden)
+                await self._prune_removed_files(obj_id, current, block_comments_read=not unread)
                 kept = [existing.id, *(stored[i].id for i in current)]
                 # Before the write: a failed one still leaves the page stored and listed, so the unlink after a
                 # full sync must not strip it.
@@ -5056,7 +5062,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         will_stream = indexing_enabled and not (
             existing is not None and existing.external_revision_id == record.external_revision_id
         )
-        if will_stream and comments_by_block and not forbidden and len(self._sync_comments) < self._SYNC_COMMENTS_CACHE_MAX:
+        if will_stream and comments_by_block and not unread and len(self._sync_comments) < self._SYNC_COMMENTS_CACHE_MAX:
             self._sync_comments[obj_id] = (record.external_revision_id, comments_by_block)
         if will_stream and self._per_user:
             self._keep_row_properties(obj_data, record.external_revision_id)
@@ -5068,7 +5074,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # A refused comments read did not see those comments' attachments: they are not gone.
         if existing is not None:
             await self._prune_removed_files(
-                obj_id, {f.external_record_id for f in files}, block_comments_read=read_block_comments and not forbidden,
+                obj_id, {f.external_record_id for f in files}, block_comments_read=read_block_comments and not unread,
             )
         return out
 
@@ -5431,8 +5437,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         all_comments = await self._fetch_comments_for_blocks(
             page_id, all_block_ids if block_comments else [], refused=own,
         )
-        if any(own.values()):
-            # The page's comments are unknown: the re-check does not count it read, and tries it again.
+        if any(own.values()) or (self._per_user and page_id in own):
+            # The page's comments are unknown: the re-check does not count it read, and tries it again, as the next
+            # person too.
             self._comments_refused.add(page_id)
         else:
             self._comments_refused.discard(page_id)  # a 404 for the page's own
