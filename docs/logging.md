@@ -740,7 +740,8 @@ line is then DEBUG, as it is raised from that org's error.
 | `index.abandoned_release_failed` | its class's | a copy this run no longer needs could not be released; its mapping row stays for the orphan sweep (no text) |
 | `membership.repair_request_failed` | its class's | a connector walk could not be asked for after a membership write failed; the stale marker is redone anyway (no text) |
 | `blob.metadata_read_failed` | its class's | reconciliation metadata could not be read, and the caller goes on without it (no text: it can carry the signed URL) |
-| `excel.header_generation_failed` | its class's; a refused model key ERROR once per org and hour (`model_key_level`) | generic column names stand in for the table's headers (`fallback`, `columns`; no text: the prompt holds cell values) |
+| `excel.header_generation_failed`, `csv.header_generation_failed` | its class's; a refused model key ERROR once per org and hour (`model_key_level`) | generic column names stand in for the table's headers (`fallback`, `columns`; no text: the prompt holds cell values) |
+| `csv.header_detection_failed` | as above | the table is read as having no header row (`fallback`; no text, as above) |
 
 A record a repair gave up on is one WARNING, not an alert: it is healed when the record is next indexed.
 `points_repair.given_up` (still no vector points after its re-index; reported once per content revision, remembered with the

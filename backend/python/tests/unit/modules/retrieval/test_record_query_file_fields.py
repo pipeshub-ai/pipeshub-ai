@@ -12,6 +12,7 @@ from app.modules.retrieval.record_fields import (
     FIELD_ALIASES,
     FIELDS,
     INTERNAL_FIELDS,
+    ROW_NODES,
     FieldKind,
     Store,
     canonical_field,
@@ -282,6 +283,7 @@ def test_no_record_query_statement_reads_the_shared_flag() -> None:
         Neo4jProvider.get_record_query_rows, Neo4jProvider._record_query_row,
     )]
     assert not [s for s in sources if "isShared" in s or "is_shared" in s]
+    assert not [prop for held in ROW_NODES.values() for prop in held.values() if prop == "isShared"]  # the names the row reads are built from
 
 
 def test_a_folder_named_with_a_dot_has_no_extension() -> None:
