@@ -242,6 +242,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/pipeline/models.py', 'keyword', 'None'): 1,
     ('modules/pipeline/models.py', 'keyword', 'reason'): 4,
     ('modules/pipeline/models.py', 'keyword', "reason or f'Waiting for {MODEL_BUDGET}: the model gateway refused the call for budget'"): 1,
+    # The same text with its first words from stage_reasons: a stage's reason, hidden on the record like every reason but a parsing wait.
+    ('modules/pipeline/models.py', 'keyword', "reason or f'{MODEL_BUDGET_SPENT}: the model gateway refused the call for budget'"): 1,
     ('modules/pipeline/state.py', 'subscript', 'None'): 1,
     ('modules/pipeline/state.py', 'subscript', 'reason'): 1,
     ('modules/pipeline/worker.py', 'keyword', "'the pause budget cannot be read'"): 1,

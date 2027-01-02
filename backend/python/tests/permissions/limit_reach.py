@@ -17,12 +17,15 @@ read a user-app edge of the creator's own or of a team they are in, so there the
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from app.config.constants.arangodb import CollectionNames
 
 from . import oracle
+from .graph import TS, Namespace, compile_world
 
 if TYPE_CHECKING:
-    from .graph import Graph, Namespace
+    from .graph import Graph
     from .model import World
 
 EntityFn = Callable[[str], Awaitable[dict | None]]  # the viewer's store id -> get_entity_access_context's answer
@@ -77,6 +80,31 @@ def org_apps(graph: Graph, ns: Namespace) -> list[str]:
     """The world's apps of its own org: what the connector lists reach once each has the org's edge to it (``ORG_APP_RELATION``,
     which the conformance worlds do not write; a test adds it)."""
     return [n["id"] for n in graph["nodes"] if n["kind"] == "App" and n["props"].get("orgId") == ns.org]
+
+
+class OrgOwnsItsApps:
+    """The layer, with the org's edge to each of its apps (``ORG_APP_RELATION``), as an install writes it: an app list may keep only
+    the apps the org owns, and the conformance worlds do not write that edge. It never gates (oracle), so what check_access admits is the same."""
+
+    def __init__(self, layer: Any) -> None:  # noqa: ANN401
+        self._layer = layer
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._layer, name)
+
+    async def preload(self, ws: list[World]) -> None:
+        await self._layer.preload(ws)
+        await self.link(ws)
+
+    async def link(self, ws: list[World]) -> None:
+        for w in ws:
+            prefix = self._layer._prefix[w]
+            ns = Namespace(prefix)
+            if apps := org_apps(compile_world(w, prefix), ns):
+                await self._layer._provider.batch_create_edges(
+                    [{"from_id": ns.org_node, "from_collection": CollectionNames.ORGS.value, "to_id": a,
+                      "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": TS} for a in apps],
+                    collection=CollectionNames.ORG_APP_RELATION.value)
 
 
 async def list_findings(world: World, graph: Graph, ns: Namespace, listed: ListFn) -> list[str]:

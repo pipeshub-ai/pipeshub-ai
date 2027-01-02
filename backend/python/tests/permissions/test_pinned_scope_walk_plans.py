@@ -19,6 +19,7 @@ from app.services.graph_db.common.inheritance_walk import WalkBounds
 
 from .gen.proptest import random_world
 from .layers import world_org
+from .limit_reach import OrgOwnsItsApps
 from .pinned_scope import WINDOW, dated
 from .scenario import load_all
 from .test_pinned_scope import corpus_findings
@@ -63,13 +64,14 @@ SEED = int(os.environ.get("PERM_GEN_SEED", "7"))
 async def test_every_neo4j_walk_plan_answers_as_the_default_plan_with_filters_and_dates(graph_layers) -> None:
     """The corpus and ``PERM_GEN_WORLDS`` generated worlds (``PERM_GEN_SEED``): for each viewer, every plan's search scope with no filter,
     a source window and one app at a time, and its dated rows per app, equal the default plan's."""
-    layer = next(layer for layer in graph_layers if layer.name == "neo4j")
+    stored = next(layer for layer in graph_layers if layer.name == "neo4j")
+    layer = OrgOwnsItsApps(stored)
     provider = layer._provider
     rng = random.Random(SEED)
     worlds = [(s.id, s.final_world()) for s in load_all()]
     worlds += [(f"generated-{SEED}-{i}", random_world(random.Random(rng.getrandbits(32)))) for i in range(GENERATED)]
-    shape = layer.shape
-    layer.shape = lambda graph, shape=shape: dated(shape(graph))  # type: ignore[method-assign]
+    shape = stored.shape
+    stored.shape = lambda graph, shape=shape: dated(shape(graph))  # type: ignore[method-assign]
     found: list[str] = []
     try:
         for start in range(0, len(worlds), 20):
@@ -81,7 +83,7 @@ async def test_every_neo4j_walk_plan_answers_as_the_default_plan_with_filters_an
             finally:
                 await layer.release([w for _, w in chunk])
     finally:
-        layer.shape = shape  # type: ignore[method-assign]
+        stored.shape = shape  # type: ignore[method-assign]
     assert not found, "\n".join(found[:40])
 
 
