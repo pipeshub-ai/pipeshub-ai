@@ -12258,6 +12258,8 @@
     "syncEndingKeyEnds": "您的许可证密钥将于 {{ended}} 到期。加上其宽限期，全公司连接器会继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。"
   },
   "apiError": {
+    "signInCheckAdvised": "已保存，但请检查贵组织的登录方式：同一时刻可能有其他更改。",
+    "signInCheckAdvisedAction": "检查登录方式",
     "cancelled": "请求已取消。",
     "timedOut": "请求超时。请重试。",
     "network": "网络错误。请检查网络连接。",

@@ -28,8 +28,11 @@ import type {
 
 // The admin-role lease is a lock, not organisation data.
 const dto = (row: unknown): OrgDto => {
-  const org = toPlain<OrgDto & { adminRoleLease?: unknown }>(row);
+  const org = toPlain<
+    OrgDto & { adminRoleLease?: unknown; adminRoleGuardSeq?: unknown }
+  >(row);
   delete org.adminRoleLease;
+  delete org.adminRoleGuardSeq;
   return org;
 };
 /** The unique slug index, raised by the driver or already mapped (`mapMongoError`). */

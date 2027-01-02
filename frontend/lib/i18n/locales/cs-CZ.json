@@ -12807,6 +12807,8 @@
     "syncEndingKeyEnds": "Platnost vašeho licenčního klíče končí {{ended}}. Díky jeho ochranné lhůtě budou celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou bez nového klíče omezené na osoby, které je vytvořily. Nic se nesmaže."
   },
   "apiError": {
+    "signInCheckAdvised": "Uloženo, ale zkontrolujte způsoby přihlášení své organizace: ve stejnou chvíli mohla proběhnout jiná změna.",
+    "signInCheckAdvisedAction": "Zkontrolovat přihlašování",
     "cancelled": "Požadavek byl zrušen.",
     "timedOut": "Vypršel časový limit požadavku. Zkuste to prosím znovu.",
     "network": "Chyba sítě. Zkontrolujte prosím připojení.",

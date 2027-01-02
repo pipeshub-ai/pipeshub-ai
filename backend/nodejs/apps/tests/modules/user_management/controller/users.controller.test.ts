@@ -156,6 +156,8 @@ describe('UserController', () => {
   beforeEach(() => {
     holds = stubHoldStore();
     credentialFound = sinon.stub(MongoCredentialRepository.prototype, 'find').resolves({ hashedPassword: 'hash-before' } as any);
+    // No server without transactions holds the organization's lease; the refusal itself is tested on a real store.
+    sinon.stub(Org, 'exists').returns({ session: () => Promise.resolve(null) } as never);
     // The standalone admin-role lease has its own tests; here it only runs the change.
     sinon.stub(MongoUserRepository.prototype, 'withAdminLease').callsFake((_orgId, fn) => fn({ confirm: async () => true }));
     // deleteUser revokes the person's tokens; no test here reaches a real store.

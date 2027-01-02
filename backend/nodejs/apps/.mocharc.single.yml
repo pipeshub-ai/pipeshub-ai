@@ -11,6 +11,7 @@ require:
   - './tests/helpers/policy-write-observers-hooks.ts'
   - './tests/helpers/org-lifecycle-hooks.ts'
   - './tests/helpers/plugins-unloaded-hooks.ts'
+  - './tests/helpers/sign-in-change-lock-hooks.ts'
   - './tests/helpers/session-family-hooks.ts'
   - './tests/helpers/harness-switch-env-global.ts'
   - './tests/helpers/logger-isolation-global.ts'

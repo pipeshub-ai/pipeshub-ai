@@ -40,7 +40,12 @@ export interface CredentialRepository {
   /** The live credential of this person. */
   find(userId: string, orgId: string): Promise<CredentialDto | null>;
   /** Which of these people have a password set (ids of the people with one). */
-  userIdsWithPassword(orgId: string, userIds: string[]): Promise<string[]>;
+  userIdsWithPassword(
+    orgId: string,
+    userIds: string[],
+    /** Only those who can use it: a lock with no end date is never lifted by itself. */
+    opts?: { usable?: boolean },
+  ): Promise<string[]>;
   /** Ends a lock whose time has passed and zeroes the counter. */
   clearBlock(userId: string, orgId: string): Promise<void>;
   /** Locks the credential until `until`. */

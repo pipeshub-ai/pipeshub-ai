@@ -76,6 +76,8 @@ describe('user-admin.service', () => {
     // The model-stubbed cases below exercise the checks; the lease has its own tests.
     leaseHeld = true;
     stubHoldStore();
+    // No server without transactions holds the organization's lease; the refusal itself is tested on a real store.
+    sinon.stub(Org, 'exists').returns({ session: () => Promise.resolve(null) } as never);
     sinon.stub(MongoUserRepository.prototype, 'withAdminLease').callsFake((_orgId, fn) => fn({ confirm: async () => leaseHeld }));
   });
 

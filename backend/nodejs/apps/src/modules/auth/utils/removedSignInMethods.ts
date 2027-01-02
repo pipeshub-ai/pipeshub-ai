@@ -20,6 +20,8 @@ export interface CleanedAuthSteps {
   removed: string[];
   /** True when the policy differs from what was stored. */
   changed: boolean;
+  /** The steps of `steps` that lost a held method. */
+  heldSteps: StoredAuthStep[];
 }
 
 /**
@@ -63,6 +65,7 @@ export function withoutRemovedSignInMethods(
   }
 
   const steps: StoredAuthStep[] = [];
+  const heldSteps: StoredAuthStep[] = [];
   for (const { allowedMethods, lostHeld } of read) {
     // A step that held back its only methods offers password in their place, once per policy.
     if (allowedMethods.length === 0 && lostHeld && !seen.has('password')) {
@@ -70,7 +73,9 @@ export function withoutRemovedSignInMethods(
       allowedMethods.push({ type: 'password' });
     }
     if (allowedMethods.length > 0) {
-      steps.push({ order: steps.length + 1, allowedMethods });
+      const step = { order: steps.length + 1, allowedMethods };
+      steps.push(step);
+      if (lostHeld) heldSteps.push(step);
     }
   }
 
@@ -88,7 +93,12 @@ export function withoutRemovedSignInMethods(
         allowedMethods: (step.allowedMethods ?? []).map((m) => m.type),
       })),
     );
-  return { steps, removed, changed: comparable(stored) !== comparable(steps) };
+  return {
+    steps,
+    removed,
+    changed: comparable(stored) !== comparable(steps),
+    heldSteps,
+  };
 }
 
 /**

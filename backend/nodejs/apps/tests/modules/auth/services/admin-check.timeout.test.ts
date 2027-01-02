@@ -20,5 +20,6 @@ describe('asking whether the caller is an admin', () => {
     // The whole call, not only its silences: an answer that trickles in ends too.
     expect(sent?.signal).to.be.instanceOf(AbortSignal);
     expect(failed?.statusCode).to.equal(503);
+    expect(failed?.metadata?.reasonCode).to.equal('sign_in_check_failed');
   });
 });

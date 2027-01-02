@@ -69,7 +69,10 @@ import {
   getModelRoles,
   updateModelRoles,
 } from '../controller/cm_controller';
-import { afterSignInCheck } from '../../auth/utils/signInChanges';
+import {
+  afterSignInCheck,
+  reportsLostSignInLock,
+} from '../../auth/utils/signInChanges';
 import {
   assertSignInWithoutMail,
   whenTurningMailOff,
@@ -189,6 +192,7 @@ import { aiModeWriteGuards } from '../../../edition';
 
 export function createConfigurationManagerRouter(container: Container): Router {
   const router = Router();
+  router.use(reportsLostSignInLock);
   // Settings answers depend on who is asking and can carry secrets, so no
   // browser or proxy cache may keep a copy to hand to the next user.
   router.use((_req: Request, res: Response, next: NextFunction) => {

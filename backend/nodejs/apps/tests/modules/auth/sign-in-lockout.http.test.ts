@@ -1,3 +1,4 @@
+import { SIGN_IN_CHECK_LIMIT } from '../../../src/modules/auth/utils/signInMethodsThatWork';
 /// <reference types="mocha" />
 // Serves the real configuration and sign-in settings routers over HTTP, behind the real AuthMiddleware, and lets the
 // sign-in route read its settings back through the internal routes as it does in an install. Only the Mongo reads, the
@@ -30,13 +31,16 @@ import { Org } from '../../../src/modules/user_management/schema/org.schema';
 import { UserActivities } from '../../../src/modules/auth/schema/userActivities.schema';
 import * as userAdminService from '../../../src/modules/user_management/services/user-admin.service';
 import {
-  setOrgAuthConfigRepository,
+  getOrgAuthConfigRepository, setOrgAuthConfigRepository,
   type OrgAuthConfigRepository,
 } from '../../../src/libs/repositories/org-auth-config';
 import type { Logger } from '../../../src/libs/services/logger.service';
 import { oneSignInChangeAtATime } from '../../../src/modules/auth/utils/signInChanges';
 import { BaseError } from '../../../src/libs/errors/base.error';
-import { useCommunitySignInLists } from '../../helpers/sign-in-lists';
+import { useCommunitySignInLists, useSignInLists } from '../../helpers/sign-in-lists';
+import { getUserRepository } from '../../../src/libs/repositories/user';
+import { getCredentialRepository } from '../../../src/libs/repositories/credential';
+import { getOrgRepository } from '../../../src/libs/repositories/org';
 
 const JWT_SECRET = 'lockout-jwt-secret-0123456789abcdef';
 const SCOPED_SECRET = 'lockout-scoped-secret-0123456789abcd';
@@ -102,6 +106,9 @@ const seal = (value: object): string => {
   return EncryptionService.getInstance(cfg.algorithm, cfg.secretKey).encrypt(JSON.stringify(value));
 };
 
+import { getSignInGate, setSignInGate } from '../../../src/libs/edition/sign-in-gate';
+import { withoutRemovedSignInMethods } from '../../../src/modules/auth/utils/removedSignInMethods';
+
 describe('No change leaves a workspace without a way to sign in because mail does not work', function () {
   this.timeout(30000);
   useCommunitySignInLists();
@@ -113,10 +120,15 @@ describe('No change leaves a workspace without a way to sign in because mail doe
   let writes: string[];
   let policy: string[][] | null;
   let policyWrites: number;
+  /** Whether the workspace's one administrator has a password. */
+  let adminPassword: boolean;
+  let accounts: UserAccountController;
   let savedSecretKey: string | undefined;
   /** Holds each store write open, so that two requests are in flight at once. */
   let writeDelayMs: number;
   let adminCheck: () => Promise<{ statusCode: number }>;
+  /** Awaited before every read of the settings store. */
+  let beforeRead: () => Promise<void>;
 
   const pause = () => new Promise((r) => setTimeout(r, writeDelayMs));
 
@@ -141,9 +153,15 @@ describe('No change leaves a workspace without a way to sign in because mail doe
     policyWrites = 0;
     adminCheck = async () => ({ statusCode: 200 });
     writeDelayMs = 0;
+    beforeRead = async () => undefined;
+    adminPassword = true;
+    sinon.stub(getUserRepository(), 'listAdminIds').resolves([ADMIN]);
+    sinon.stub(getUserRepository(), 'listLiveByIds').resolves([{ _id: ADMIN, orgId: ORG, email: 'admin@example.invalid' }] as never);
+    sinon.stub(getCredentialRepository(), 'find').callsFake(async () => (adminPassword ? ({ hashedPassword: 'h' } as never) : null));
+    sinon.stub(getCredentialRepository(), 'userIdsWithPassword').callsFake(async (_org: string, ids: string[]) => (adminPassword ? ids : []));
 
     const kv = {
-      get: async (k: string) => store.get(k) ?? null,
+      get: async (k: string) => { await beforeRead(); return store.get(k) ?? null; },
       set: async (k: string, v: string) => { await pause(); writes.push(k); store.set(k, v); },
       delete: async (k: string) => { await pause(); writes.push(`delete ${k}`); store.delete(k); },
       compareAndSet: async (k: string, expected: string | null, v: string) => {
@@ -180,7 +198,7 @@ describe('No change leaves a workspace without a way to sign in because mail doe
       aiBackend: 'http://127.0.0.1:1', cmBackend: '', communicationBackend: sinks.mailUrl, scopedJwtSecret: SCOPED_SECRET,
     };
     const authMiddleware = new AuthMiddleware(logger, new AuthTokenService(JWT_SECRET, SCOPED_SECRET), () => oauth);
-    const accounts = Object.create(UserAccountController.prototype) as UserAccountController;
+    accounts = Object.create(UserAccountController.prototype) as UserAccountController;
     Object.assign(accounts, {
       config: appConfig,
       configurationManagerService: new ConfigurationManagerService(),
@@ -620,6 +638,63 @@ describe('No change leaves a workspace without a way to sign in because mail doe
     expect(policyWrites).to.equal(0);
   });
 
+  describe('a store that goes silent while a change holds its turn', () => {
+    const limit = SIGN_IN_CHECK_LIMIT.ms;
+    beforeEach(() => { SIGN_IN_CHECK_LIMIT.ms = 200; });
+    afterEach(() => { SIGN_IN_CHECK_LIMIT.ms = limit; });
+
+    const CHANGES: Array<[string, () => Promise<{ status: number; text: string }>]> = [
+      ['the mail settings deleted', deleteMail],
+      ['mail turned off', () => switchMail(false)],
+      ['mail turned on', () => switchMail(true)],
+      ['the mail settings saved', saveMail],
+      ['the sign-in methods saved', () => savePolicy([['password']])],
+    ];
+    const within = <T>(ms: number, p: Promise<T>): Promise<T | null> =>
+      Promise.race([p, new Promise<null>((resolve) => setTimeout(resolve, ms, null))]);
+
+    for (const [name, change] of CHANGES) {
+      it(`${name}: whichever read it is silent from, the turn is over within one limit`, async function () {
+        this.timeout(90000);
+        let count = 0;
+        let silentFrom = 0;
+        let hung: boolean;
+        const gate = async (): Promise<void> => {
+          count += 1;
+          if (silentFrom > 0 && count >= silentFrom && writes.length === 0 && policyWrites === 0) {
+            hung = true;
+            await new Promise<never>(() => undefined);
+          }
+        };
+        beforeRead = gate;
+        const stored = getOrgAuthConfigRepository();
+        const read = stored.get.bind(stored);
+        stored.get = (async (org: string) => { await gate(); return read(org); }) as never;
+
+        let from = 1;
+        for (; from < 40; from += 1) {
+          store.clear();
+          mailIs('present');
+          policy = [['password']];
+          policyWrites = 0;
+          writes = [];
+          count = 0;
+          hung = false;
+          silentFrom = from;
+          const answer = await within(1500, change());
+          silentFrom = 0;
+          if (!hung) break;
+          // A read made before the turn holds only its own request; one made inside it is answered at the limit.
+          if (answer !== null) expect(answer.status, `read ${String(from)}: ${answer.text}`).to.equal(503);
+          expect(writes, `read ${String(from)}`).to.deep.equal([]);
+          const next = await within(1500, savePolicy([['password']]));
+          expect(next?.status, `the change after silence from read ${String(from)}`).to.equal(200);
+        }
+        expect(from, 'every read was reached').to.be.within(2, 39);
+      });
+    }
+  });
+
   describe('a sign-in policy that cannot be read', () => {
     const failures: Array<[string, () => Error]> = [
       ['the database drops the connection', () => new Error('Connection terminated at db.internal:5432')],
@@ -779,7 +854,11 @@ describe('No change leaves a workspace without a way to sign in because mail doe
     const { everyStepPassable } = await import('../../../src/modules/auth/utils/signInMethodsThatWork');
     const reads: string[] = [];
     const never = (what: string) => () => { reads.push(what); return new Promise<never>(() => undefined); };
-    const settings = { mail: never('mail'), provider: (method: string) => never(method)() };
+    const settings = {
+      mail: never('mail'),
+      provider: (method: string) => never(method)(),
+      adminHasPassword: async () => true,
+    };
     const step = (...types: string[]) => ({ allowedMethods: types.map((type) => ({ type })) });
     const answer = (steps: ReturnType<typeof step>[]) =>
       Promise.race([everyStepPassable(steps, settings), new Promise((r) => setTimeout(r, 50, 'waiting'))]);
@@ -801,8 +880,246 @@ describe('No change leaves a workspace without a way to sign in because mail doe
       const got = await everyStepPassable(steps.map((x) => ({ allowedMethods: x.map((type) => ({ type })) })), {
         mail: () => (st.otp === '?' ? fail() : Promise.resolve(st.otp === 'yes' ? { host: 'h', port: 25, fromEmail: 'a@example.invalid' } : { host: 'h', port: 25, fromEmail: 'a@example.invalid', enabled: false })),
         provider: (m) => (st[m] === '?' ? fail() : Promise.resolve(st[m] === 'yes' ? { clientId: 'c', entryPoint: 'e' } : {})),
+        adminHasPassword: () => Promise.resolve(true),
       }).then((x): T => (x ? 'yes' : 'no'), (): T => '?');
       expect(got, `${JSON.stringify(steps)} ${JSON.stringify(st)}`).to.equal(want);
     }
+  });
+
+  // One case for each other way a workspace can be left with no working sign-in method.
+  describe('other ways to be left without a way in', () => {
+    const sso = { entryPoint: 'https://idp.example.com', certificate: 'c', emailKey: 'email' };
+    const read = (path: string) => {
+      const stored = store.get(path);
+      const cfg = loadConfigurationManagerConfig();
+      return stored ? (JSON.parse(EncryptionService.getInstance(cfg.algorithm, cfg.secretKey).decrypt(stored)) as Record<string, unknown>) : null;
+    };
+    /** What a sign-in would find now, judged here and not by the code under test: every step has a method that works. */
+    const canSignIn = async () => {
+      const filled = (v: unknown) => typeof v === 'string' && v.trim() !== '';
+      const mail = read(configPaths.smtp);
+      const sends = mail !== null && mail.enabled !== false;
+      const works: Record<string, () => boolean> = {
+        password: () => adminPassword || sends,
+        otp: () => sends,
+        google: () => filled(read(configPaths.auth.google)?.clientId),
+        microsoft: () => filled(read(configPaths.auth.microsoft)?.clientId),
+        samlSso: () => filled(read(configPaths.auth.sso)?.entryPoint),
+      };
+      return withoutRemovedSignInMethods(stepsOf(policy!) as never, await getSignInGate().unavailable())
+        .steps.every((step) => step.allowedMethods.some(({ type }) => works[type]?.() ?? false));
+    };
+    afterEach(() => setSignInGate());
+    // The lists as shipped: SAML is held by a licence, not removed.
+    useSignInLists(['oauth'], { azureAd: 'microsoft' });
+
+    const GOOGLE_ROUTE = '/api/v1/configurationManager/authConfig/google';
+    const googleSet = () => store.set(configPaths.auth.google, seal({ clientId: 'cid' }));
+
+    it('a client ID of spaces is refused, and the one stored stays', async () => {
+      policy = [['google']]; googleSet();
+      for (const path of ['google', 'microsoft']) {
+        const r = await call('POST', `/api/v1/configurationManager/authConfig/${path}`, { clientId: '   ' });
+        expect(r.status, `${path} ${r.text.slice(0, 200)}`).to.equal(400);
+      }
+      expect(writes).to.deep.equal([]);
+      expect((await call('POST', GOOGLE_ROUTE, { clientId: 'other' })).status).to.equal(200);
+    });
+
+    it('password becomes the only method while nobody can have one and mail is off', async () => {
+      mailIs('off'); policy = [['google']]; googleSet(); adminPassword = false;
+      const r = await savePolicy([['password']]);
+      expect(r.status, `${r.text.slice(0, 200)} saved ${JSON.stringify(policy)}`).to.equal(400);
+      expect(r.text).to.contain('Password needs an administrator');
+      expect(policy).to.deep.equal([['google']]);
+    });
+
+    for (const [why, arrange] of [
+      ['an administrator has one', () => { mailIs('off'); adminPassword = true; }],
+      ['mail can send the link to set one', () => { mailIs('present'); adminPassword = false; }],
+    ] as const) {
+      it(`password alone is accepted once ${why}`, async () => {
+        policy = [['google']]; googleSet(); arrange();
+        const r = await savePolicy([['password']]);
+        expect(r.status, r.text.slice(0, 300)).to.equal(200);
+      });
+    }
+
+    for (const removal of REMOVALS) {
+      it(`${removal.name} is refused while no administrator has a password, and accepted once one does`, async () => {
+        mailIs('present'); policy = [['password']]; adminPassword = false;
+        const refused = await removal.run();
+        expect(refused.status, refused.text).to.equal(400);
+        expect(refused.text).to.contain('no administrator has a password');
+        expect(writes).to.deep.equal([]);
+        adminPassword = true;
+        const r = await removal.run();
+        expect(r.status, r.text).to.equal(200);
+      });
+    }
+
+    it('held-back methods that cannot be told refuse a change with a 503, and nothing is stored', async () => {
+      policy = [['samlSso', 'otp']];
+      mailIs('present');
+      // As a gate is asked to by a check that decides on a change: it raises instead of naming its methods.
+      setSignInGate({
+        unavailable: async (options) => {
+          if (options?.strict) throw new Error('Connection terminated at db.internal');
+          return ['samlSso'];
+        },
+      });
+      try {
+        for (const change of [() => switchMail(false), deleteMail, () => savePolicy([['otp']])]) {
+          const r = await change();
+          expect(r.status, r.text).to.equal(503);
+          expect(r.text).to.contain('sign_in_check_failed').and.not.contain('db.internal');
+        }
+        expect(writes).to.deep.equal([]);
+        expect(policy).to.deep.equal([['samlSso', 'otp']]);
+      } finally {
+        setSignInGate();
+      }
+    });
+
+    it('an administrator check that cannot be made refuses with a 503, never a yes', async () => {
+      mailIs('off'); policy = [['google']]; googleSet();
+      (getUserRepository().listAdminIds as sinon.SinonStub).rejects(new Error('connection refused'));
+      const r = await savePolicy([['password']]);
+      expect(r.status, r.text).to.equal(503);
+      expect(policy).to.deep.equal([['google']]);
+    });
+
+    it('a workspace locked out already is repaired: another method, a provider, or mail again', async () => {
+      mailIs('off'); policy = [['password']]; adminPassword = false;
+      expect((await call('POST', GOOGLE_ROUTE, { clientId: 'cid' })).status).to.equal(200);
+      expect((await switchMail(true)).status).to.equal(200);
+      mailIs('off');
+      expect((await savePolicy([['google']])).status).to.equal(200);
+    });
+
+    // Sign-in offers password where a held method leaves a step with nothing that works; the mail check must see it.
+    for (const [name, steps] of [
+      ['a held method beside one never set up', [['samlSso', 'microsoft']]],
+      ['a last step that is held, beside one never set up', [['microsoft', 'password'], ['otp'], ['google', 'samlSso']]],
+    ] as const) {
+      for (const removal of REMOVALS) {
+        it(`${removal.name} is refused while password is offered for ${name} and only mail can give one`, async () => {
+          setSignInGate({ unavailable: async () => ['samlSso'] });
+          mailIs('present'); adminPassword = false; policy = steps.map((step) => [...step]);
+          store.set(configPaths.auth.sso, seal({ entryPoint: 'https://idp.example.com', certificate: 'c' }));
+          if (steps.length > 1) store.set(configPaths.auth.microsoft, seal({ clientId: 'cid' }));
+          const r = await removal.run();
+          expect(r.status, r.text.slice(0, 300)).to.equal(400);
+          expect(writes).to.deep.equal([]);
+        });
+      }
+    }
+
+    it('two changes at once through different doors are never both made', async () => {
+      for (let i = 0; i < 6; i += 1) {
+        mailIs('present'); policy = [['google']]; googleSet(); adminPassword = false; writeDelayMs = 5;
+        const changes = [() => savePolicy([['password']]), () => switchMail(false)];
+        const all = await Promise.all((i % 2 === 0 ? changes : [...changes].reverse()).map((change) => change()));
+        expect(await canSignIn(), all.map((r) => r.status).join()).to.equal(true);
+        expect(all.filter((r) => r.status === 200)).to.have.length(1);
+      }
+    });
+
+    it('no generated sequence of changes, through any door, ends with no administrator able to sign in', async function () {
+      this.timeout(120_000);
+      const seed = Number(process.env.SIGN_IN_SEED ?? Date.now() % 2147483647);
+      let s = seed;
+      const rnd = (n: number) => { s = (s * 1103515245 + 12345) % 2147483648; return Math.floor((s / 2147483648) * n); };
+      const pick = <T>(of: readonly T[]): T => of[rnd(of.length)]!;
+      const some = () => ['password', 'otp', 'google', 'microsoft', 'samlSso'].filter(() => rnd(3) === 0);
+      const text = () => pick(['x', '', ' ']);
+      const changes: Array<[string, () => Promise<{ status: number; text: string }>]> = [
+        ['policy', () => savePolicy([some()])],
+        ['google', () => call('POST', GOOGLE_ROUTE, { clientId: text() })],
+        ['microsoft', () => call('POST', '/api/v1/configurationManager/authConfig/microsoft', { clientId: text() })],
+        ['mail on', () => switchMail(true)],
+        ['mail off', () => switchMail(false)],
+        ['mail deleted', deleteMail],
+        ['mail saved', saveMail],
+      ];
+      for (let run = 0; run < 25; run += 1) {
+        store.clear(); adminPassword = rnd(2) === 0; mailIs(pick(['present', 'off', 'missing'] as const)); policy = [['password']];
+        if (rnd(2)) googleSet();
+        const done: string[] = [];
+        for (let step = 0; step < 12; step += 1) {
+          const could = await canSignIn();
+          const [name, change] = pick(changes);
+          const r = await change();
+          done.push(`${name} ${String(r.status)} ${JSON.stringify(policy)}`);
+          if (could) expect(await canSignIn(), `seed ${String(seed)} run ${String(run)}: ${done.join('; ')}`).to.equal(true);
+        }
+      }
+    });
+
+    describe('a licensed provider stops being offered', () => {
+      let started: { authConfig: Array<{ allowedMethods: Array<{ type: string }> }> } | undefined;
+      beforeEach(() => {
+        started = undefined;
+        sinon.stub(getOrgRepository(), 'getFirstLive').resolves({ _id: ORG } as never);
+        Object.assign(accounts, { sessionService: { createSession: async (made: never) => { started = made; return { token: 't' }; } } });
+        setOrgAuthConfigRepository({
+          get: async () => ({ orgId: ORG, authSteps: stepsOf(policy!) }),
+          getLive: async () => ({ orgId: ORG, authSteps: stepsOf(policy!) }),
+        } as unknown as OrgAuthConfigRepository);
+        store.set(configPaths.auth.sso, seal(sso));
+        setSignInGate({ unavailable: async () => ['samlSso'] });
+      });
+
+      /** What the sign-in page is offered and what the session will accept, step by step, and whether password links are sent. */
+      const signInPage = async () => {
+        const answered: { allowedMethods?: string[]; isPasswordAuthEnabled?: boolean } = {};
+        const res = { setHeader: () => undefined, json: (body: object) => { Object.assign(answered, body); } } as never;
+        const failed: unknown[] = [];
+        const next = (error: unknown) => { failed.push(error); };
+        await accounts.initAuth({ body: { email: 'admin@example.invalid' } } as never, res, next);
+        await accounts.hasPasswordMethod({ tokenPayload: { orgId: ORG } } as never, res, next);
+        return {
+          failed,
+          offered: answered.allowedMethods,
+          accepted: started?.authConfig.map((step) => step.allowedMethods.map((m) => m.type)),
+          passwordLinks: answered.isPasswordAuthEnabled,
+        };
+      };
+
+      it('lets mail be turned off while SAML is held back and offers password instead', async () => {
+        policy = [['samlSso', 'otp']];
+        mailIs('present');
+        const r = await switchMail(false);
+        expect(r.status, r.text).to.equal(200);
+        const page = await signInPage();
+        expect(page.failed).to.deep.equal([]);
+        expect(page.offered).to.include('password');
+      });
+
+      it('offers password while nothing else in the step works, and stops when something does', async () => {
+        policy = [['samlSso', 'otp']]; mailIs('off');
+        expect(await signInPage()).to.deep.include({ offered: ['otp', 'password'], accepted: [['otp', 'password']], passwordLinks: true });
+        mailIs('present');
+        expect(await signInPage()).to.deep.include({ offered: ['otp'], accepted: [['otp']], passwordLinks: false });
+        expect(policy, 'the saved policy is untouched').to.deep.equal([['samlSso', 'otp']]);
+      });
+
+      it('a second step left with nothing that works is not asked when the first already asks for password', async () => {
+        policy = [['password'], ['samlSso', 'otp']]; mailIs('off');
+        expect((await signInPage()).accepted).to.deep.equal([['password']]);
+      });
+
+      it('a setting that cannot be read is an error, not a reason to offer password', async () => {
+        policy = [['samlSso', 'otp']]; store.set(configPaths.smtp, 'not-ciphertext');
+        const page = await signInPage();
+        expect(page.offered).to.equal(undefined);
+        expect(page.failed).to.not.have.length(0);
+      });
+
+      it('nothing is added when no method is held back, though none works', async () => {
+        setSignInGate(); policy = [['otp']]; mailIs('off');
+        expect((await signInPage()).accepted).to.deep.equal([['otp']]);
+      });
+    });
   });
 });

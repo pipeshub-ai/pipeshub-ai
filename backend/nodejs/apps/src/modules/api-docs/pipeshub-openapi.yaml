@@ -5788,6 +5788,9 @@ components:
       additionalProperties: false
       description: Response after updating organization authentication methods
       properties:
+        signInCheckAdvised:
+          type: boolean
+          description: "Present, and true, when the change was stored but another change may have been made at the same moment: check the sign-in methods of the organization."
         message:
           type: string
           example: "Auth method updated"
@@ -45191,8 +45194,9 @@ paths:
         - `oauth` was removed in 1.0 and is refused; use `microsoft` in place of `azureAd`
         - `github` is refused: no sign-in flow implements it
         - Each step must have at least one method that is ready to use, or nobody could sign in:
-          `password` always is; `otp` when email is set up and turned on; `google` and
-          `microsoft` when their client ID is saved; `samlSso` when its entry point is saved
+          `password` when an active administrator has one, or email is set up to send the link for
+          one; `otp` when email is set up and turned on; `google` and `microsoft` when their client
+          ID is saved; `samlSso` when its entry point is saved
         - `samlSso` is refused with `403` while SAML is held back (the license does not cover SSO, or the
           install has had more users than its license covers for over 14 days), and accepted only
           in a policy of one step
@@ -97453,6 +97457,9 @@ paths:
                 type: object
                 required: [message]
                 properties:
+                  signInCheckAdvised:
+                    type: boolean
+                    description: "Present, and true, when the change was stored but another change may have been made at the same moment: check the sign-in methods of the organization."
                   message:
                     type: string
                     example: SMTP config created successfully
@@ -97604,6 +97611,9 @@ paths:
                 required: [message]
                 additionalProperties: false
                 properties:
+                  signInCheckAdvised:
+                    type: boolean
+                    description: "Present, and true, when the change was stored but another change may have been made at the same moment: check the sign-in methods of the organization."
                   message:
                     type: string
                     example: SMTP config deleted successfully
@@ -97611,8 +97621,9 @@ paths:
           description: |
             Refused, and nothing changes: people can sign in now and could not without mail
             (`HTTP_BAD_REQUEST`, `error.reasonCode: sign_in_needs_mail`), because emailed codes are
-            the only sign-in method that is ready to use in at least one sign-in step. Give each such step
-            another one (password, or single sign-on with its settings saved), then delete. Also returned for markup in the body, as for
+            the only sign-in method that is ready to use in at least one sign-in step, or because no administrator has a password
+            and the link to set one is sent by email. Give each such step another method (a password set by an
+            administrator, or single sign-on with its settings saved), then delete. Also returned for markup in the body, as for
             every route.
           content:
             application/json:
@@ -97706,6 +97717,9 @@ paths:
                 required: [enabled]
                 additionalProperties: false
                 properties:
+                  signInCheckAdvised:
+                    type: boolean
+                    description: "Present, and true, when the change was stored but another change may have been made at the same moment: check the sign-in methods of the organization."
                   enabled:
                     type: boolean
         '400':
@@ -97713,8 +97727,8 @@ paths:
             `enabled` is missing or not a boolean (`VALIDATION_ERROR`), or `enabled: false` is
             refused because people can sign in now and could not without mail
             (`HTTP_BAD_REQUEST`, `error.reasonCode: sign_in_needs_mail`): emailed codes are the only
-            sign-in method that is ready to use in at least one sign-in step, so first give each such step
-            another one. Nothing changes. Also
+            sign-in method that is ready to use in at least one sign-in step, or no administrator has a
+            password yet, so first give each such step another one or set a password. Nothing changes. Also
             returned for markup in the body, as for every route.
           content:
             application/json:

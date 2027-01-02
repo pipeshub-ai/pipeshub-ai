@@ -80,6 +80,11 @@ import { emitPlatformEvent } from '../../../../libs/platform-events';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { EncryptionService } from '../../../../libs/encryptor/encryptor';
 import { loadConfigurationManagerConfig } from '../../../../modules/configuration_manager/config/config';
+import {
+  requiredText,
+  certificateText,
+  cleanCertificate,
+} from '../../../../modules/configuration_manager/validator/validators';
 import { configPaths } from '../../../../modules/configuration_manager/paths/paths';
 import { auditedConfigStore } from '../../../../modules/configuration_manager/utils/config-audit';
 import { replaceConfig } from '../../../../libs/secrets/updateConfig';
@@ -677,23 +682,13 @@ export function createSamlRouter(container: Container): Router {
 
 export const ssoConfigSchema = z.object({
   body: z.object({
-    entryPoint: z.string().min(1, { message: 'SSO entry point is required' }),
-    certificate: z.string().min(1, { message: 'SSO certificate is required' }),
+    entryPoint: requiredText('SSO entry point is required'),
+    certificate: certificateText('SSO certificate is required'),
     emailKey: z.string().min(1, { message: 'SSO Email Key is required' }),
     enableJit: z.boolean().optional().default(true),
     samlPlatform: z.string().optional(),
   }),
 });
-
-/** The certificate's base64 body: no PEM markers, line breaks or whitespace. */
-export const cleanCertificate = (certificate: string): string =>
-  certificate
-    .replace(/\\n/g, '')
-    .replace(/\s+/g, '')
-    .replace(/\\/g, '')
-    .replace(/-----BEGINCERTIFICATE-----/g, '')
-    .replace(/-----ENDCERTIFICATE-----/g, '')
-    .trim();
 
 /**
  * The SAML settings: GET and POST /authConfig/sso for admins, and the

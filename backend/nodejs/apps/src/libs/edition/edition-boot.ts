@@ -44,6 +44,11 @@ export interface EditionBoot {
   /** Which sign-in methods are held back now; app.ts installs it at start-up. */
   signInGate: SignInGate;
   /**
+   * Every organization whose ways in a sign-in or mail change made for `orgId` can take away, itself included: a
+   * change holds the admin lock of each. app.ts installs it at start-up.
+   */
+  signInOrganizations(orgId: string): Promise<readonly string[]>;
+  /**
    * How the local-storage replica check reads the saved storage settings, when they are kept elsewhere than the one
    * `/services/storage` key. app.ts installs it before the storage container starts, so the start-up log and /health
    * use the same reader; absent, the shared default (`configuredLocalStorageReplicaProblem`).
@@ -76,6 +81,7 @@ export const noopEditionBoot: EditionBoot = {
   cspSources: { connectSrc: [], scriptSrc: [], frameSrc: [] },
   seatGuard: noopSeatGuard,
   signInGate: noopSignInGate,
+  signInOrganizations: (orgId) => Promise.resolve([orgId]),
   unframeablePaths: [],
   initialize: async () => {},
   mountRawRoutes: () => {},

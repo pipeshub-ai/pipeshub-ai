@@ -285,6 +285,36 @@ export const smtpEnabledSchema = z.object({
   }),
 });
 
+/** A certificate's base64 body: no PEM markers, line breaks or whitespace. */
+export const cleanCertificate = (certificate: string): string =>
+  certificate
+    .replace(/\\n/g, '')
+    .replace(/\s+/g, '')
+    .replace(/\\/g, '')
+    .replace(/-----BEGINCERTIFICATE-----/g, '')
+    .replace(/-----ENDCERTIFICATE-----/g, '')
+    .trim();
+
+// An empty value is refused by `min`, as it always was; the check after it is for one that only looks filled in.
+const filled = (
+  message: string,
+  content: (value: string) => string,
+): z.ZodString =>
+  z
+    .string()
+    .min(1, { error: message })
+    .refine((value) => value === '' || content(value) !== '', {
+      error: message,
+    });
+
+/** A certificate with something between its markers. */
+export const certificateText = (message: string): z.ZodString =>
+  filled(message, cleanCertificate);
+
+/** A value that is more than spaces, stored as sent. */
+export const requiredText = (message: string): z.ZodString =>
+  filled(message, (value) => value.trim());
+
 // Blank means the same as left out: the sign-in address is built from this value.
 const microsoftTenantIdSchema = z
   .string()
@@ -293,7 +323,7 @@ const microsoftTenantIdSchema = z
 
 export const azureAdConfigSchema = z.object({
   body: z.object({
-    clientId: z.string().min(1, { message: 'Azure client ID is required' }),
+    clientId: requiredText('Azure client ID is required'),
     tenantId: microsoftTenantIdSchema,
     // Left out: the stored choice stays, and a new configuration has it off.
     enableJit: z.boolean().optional(),
@@ -302,14 +332,14 @@ export const azureAdConfigSchema = z.object({
 
 export const googleAuthConfigSchema = z.object({
   body: z.object({
-    clientId: z.string().min(1, { message: 'Google client ID is required' }),
+    clientId: requiredText('Google client ID is required'),
     enableJit: z.boolean().optional(),
   }),
 });
 
 export const githubAuthConfigSchema = z.object({
   body: z.object({
-    clientId: z.string().min(1, { message: 'GitHub client ID is required' }),
+    clientId: requiredText('GitHub client ID is required'),
     clientSecret: z.string().min(1, { message: 'GitHub client secret is required' }),
   }),
 });

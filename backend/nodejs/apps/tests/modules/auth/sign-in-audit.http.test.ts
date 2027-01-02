@@ -26,7 +26,10 @@ import { Container } from 'inversify';
 import { LoginTicket, OAuth2Client } from 'google-auth-library';
 import { createUserAccountRouter } from '../../../src/modules/auth/routes/userAccount.routes';
 import { createOrgAuthConfigRouter } from '../../../src/modules/auth/routes/orgAuthConfig.routes';
+import * as orgAdminLock from '../../../src/modules/user_management/services/org-admin-lock';
+import { oneSignInChangeAtATime, setSignInChangeLock } from '../../../src/modules/auth/utils/signInChanges';
 import * as userAdmin from '../../../src/modules/user_management/services/user-admin.service';
+import * as adminPassword from '../../../src/modules/auth/utils/adminPassword';
 import { GOOGLE_ID_TOKEN_MISSING, UserAccountController } from '../../../src/modules/auth/controller/userAccount.controller';
 import { SessionService } from '../../../src/modules/auth/services/session.service';
 import { JitProvisioningService } from '../../../src/modules/auth/services/jit-provisioning.service';
@@ -409,6 +412,42 @@ describe('auth audit lines (HTTP)', function () {
   });
 
   describe('sign-in', () => {
+    it('does not wait while the sign-in settings are being saved under the lock', async () => {
+      let taken = 0;
+      sinon.stub(orgAdminLock, 'underOrgAdminLock').callsFake((_ids, _rs, body) => {
+        taken += 1;
+        return body({ confirm: async () => true });
+      });
+      setSignInChangeLock({ rsAvailable: false, organizations: async () => [orgId] });
+      let entered!: () => void;
+      let release!: () => void;
+      const inside = new Promise<void>((resolve) => (entered = resolve));
+      const saving = oneSignInChangeAtATime(() => {
+        entered();
+        return new Promise<void>((resolve) => (release = resolve));
+      }, orgId);
+      try {
+        await inside;
+        // A second save does wait, so the hold is real.
+        let nextRan = false;
+        const next = oneSignInChangeAtATime(async () => {
+          nextRan = true;
+        }, orgId);
+
+        expect((await password()).status).to.equal(200);
+        jit = true;
+        expect((await attempt({ method: 'google', credentials: `${GOOGLE_TOKEN}|${NEWCOMER}` })).status).to.equal(200);
+        expect([taken, nextRan], 'no sign-in took the lock').to.deep.equal([1, false]);
+
+        release();
+        await Promise.all([saving, next]);
+        expect(nextRan).to.equal(true);
+      } finally {
+        release();
+        setSignInChangeLock();
+      }
+    });
+
     it('T1 a password sign-in is one success line naming the account, org and method; the access line says who too', async () => {
       const r = await password();
       expect(r.status).to.equal(200);
@@ -993,6 +1032,7 @@ describe('auth audit lines (HTTP)', function () {
 
     it('T22 sign-in policy: an admin updates it; IAM answering 403 (the role changed) is not_admin', async () => {
       sinon.stub(userAdmin, 'isUserOrgAdmin').resolves(true);
+      sinon.stub(adminPassword, 'anAdminHasPassword').resolves(true);
       const auth = { authorization: `Bearer ${await accessToken({ ...alice, role: 'admin' })}` };
       nock(IAM_BACKEND).get(`/api/v1/users/internal/${alice._id}/adminCheck`).reply(200, { isAdmin: true });
       nock(IAM_BACKEND).get(`/api/v1/users/internal/${alice._id}/adminCheck`).reply(403, { message: 'Admin access required' });

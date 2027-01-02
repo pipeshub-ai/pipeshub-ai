@@ -11,8 +11,13 @@ import {
 } from '../../../libs/secrets/updateConfig';
 import {
   oneSignInChangeAtATime,
+  confirmSignInLock,
   signInChangeStored,
 } from '../../auth/utils/signInChanges';
+import {
+  judgingFailsClosed,
+  readingWithLimit,
+} from '../../auth/utils/signInMethodsThatWork';
 import { configCipher } from '../../../libs/secrets/configCipher';
 import { currentReplaceGrant } from '../../../libs/secrets/replaceUnreadable';
 import {
@@ -946,11 +951,12 @@ export const createSmtpConfig =
       // Stored in turn with the changes that read these settings. The trial against the mail server stays outside:
       // it can take long, and the write is refused anyway if the settings changed meanwhile.
       await oneSignInChangeAtATime(async () => {
+        await confirmSignInLock();
         if (replacing) {
           // updateConfig checks the grant and the fields, swaps against the unreadable bytes once and audits it; a
           // value someone saved meanwhile is theirs, a 409.
           await updateConfig<Record<string, unknown>>(
-            keyValueStoreService,
+            readingWithLimit(keyValueStoreService),
             cipher,
             configPaths.smtp,
             (current) => {
@@ -1102,10 +1108,11 @@ export const deleteSmtpConfig =
       }
       // Settings that cannot be read are not removed as a side effect: that raises SecretUnavailable (503), and the
       // explicit replacement is the recovery.
-      await getParsedSmtpConfig(keyValueStoreService);
+      await getParsedSmtpConfig(readingWithLimit(keyValueStoreService));
+      await confirmSignInLock();
       await keyValueStoreService.delete(configPaths.smtp);
       // Stored: a slow reload must not hold up the next sign-in or mail change.
-      signInChangeStored(res);
+      await signInChangeStored(res);
       try {
         await reloadMailSmtpConfig(
           req.user,
@@ -1145,23 +1152,25 @@ export const setSmtpConfigEnabled =
         throw new UnauthorizedError('User not Found');
       }
       const { enabled } = req.body as { enabled: boolean };
-      const existing = await getParsedSmtpConfig(keyValueStoreService);
+      const settings = readingWithLimit(keyValueStoreService);
+      const existing = await getParsedSmtpConfig(settings);
       if (!existing) {
         throw new NotFoundError('SMTP is not configured');
       }
-      const changed = await watchSetting(
-        keyValueStoreService,
-        configPaths.smtp,
+      // Only the first read is in the turn: the one after the write answers nothing by taking long.
+      const changed = await judgingFailsClosed(() =>
+        watchSetting(keyValueStoreService, configPaths.smtp),
       );
       // Applied to the value as stored now, so a save that landed meanwhile keeps its other fields.
+      await confirmSignInLock();
       await updateConfig<Record<string, unknown>>(
-        keyValueStoreService,
+        settings,
         configCipher(),
         configPaths.smtp,
         (current) => ({ ...(current ?? existing), enabled }),
       );
       // Stored: a slow reload must not hold up the next sign-in or mail change.
-      signInChangeStored(res);
+      await signInChangeStored(res);
       try {
         await reloadMailSmtpConfig(
           req.user,

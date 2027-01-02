@@ -1,5 +1,6 @@
 import { AxiosError, isAxiosError } from 'axios';
 import { adminRefusals } from './admin-refusals';
+import { translatedReasons } from './translated-reasons';
 import { i18n } from '@/lib/i18n';
 import { VENDOR_PATTERN_SOURCES } from '@/lib/contracts/harness/vectors/token-patterns';
 
@@ -398,7 +399,9 @@ export function processError(error: AxiosError<ApiErrorResponse>): ProcessedErro
   // The reference rides beside the message, never inside it: a client that
   // filters technical-looking text would otherwise drop the whole sentence.
   const reasonCode = nestedError(data)?.reasonCode;
-  const withCode = code ? { ...processed, code } : processed;
+  const key = typeof reasonCode === 'string' ? translatedReasons.get(reasonCode) : undefined;
+  const said = key ? { ...processed, message: i18n.t(key) } : processed;
+  const withCode = code ? { ...said, code } : said;
   const withReason = typeof reasonCode === 'string' && reasonCode ? { ...withCode, reasonCode } : withCode;
   const withRequestId = requestId ? { ...withReason, requestId } : withReason;
   const fieldErrors = extractApiFieldErrors(data);

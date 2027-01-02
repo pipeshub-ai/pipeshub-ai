@@ -191,6 +191,7 @@ export class PgIdentityPort implements IdentityPort, Importable {
   async userIdsWithPassword(
     orgId: string,
     userIds: string[],
+    opts?: { usable?: boolean },
   ): Promise<string[]> {
     const ids = userIds.flatMap((i) => oidOf(i) ?? []);
     if (ids.length === 0) return [];
@@ -198,8 +199,9 @@ export class PgIdentityPort implements IdentityPort, Importable {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ user_id: string }>(
         `/* pipeshub:identity.credential_with_password */ SELECT c.user_id FROM identity.user_credentials c
-          WHERE c.org_id = $1 AND c.user_id = ANY($2::text[]) AND COALESCE(c.password_hash, '') <> ''`,
-        [k.orgId, ids],
+          WHERE c.org_id = $1 AND c.user_id = ANY($2::text[]) AND COALESCE(c.password_hash, '') <> ''
+            AND NOT ($3 AND c.is_blocked AND c.block_expires_at IS NULL)`,
+        [k.orgId, ids, opts?.usable === true],
       );
       return rows.map((r) => r.user_id);
     });

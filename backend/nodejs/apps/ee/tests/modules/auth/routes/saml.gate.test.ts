@@ -47,13 +47,16 @@ import {
   signInMethodUnavailable,
 } from '../../../../../src/modules/auth/routes/orgAuthConfig.routes';
 import { SSO_AUTH_CONFIG_PATH } from '../../../../../src/modules/auth/services/cm.service';
+import { mailConfigInternalUrl } from '../../../../../src/modules/user_management/constants/constants';
 import { withoutRemovedSignInMethods } from '../../../../../src/modules/auth/utils/removedSignInMethods';
 import * as userAdmin from '../../../../../src/modules/user_management/services/user-admin.service';
+import * as adminPassword from '../../../../../src/modules/auth/utils/adminPassword';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ADDRESS = 'https://pipeshub.license.test';
 const ORG = '507f1f77bcf86cd799439012';
 const ADMIN = '507f1f77bcf86cd799439013';
+const MAIL = { host: 'smtp.example.com', port: 587, fromEmail: 'a@example.com' };
 const SSO_SETTINGS = {
   entryPoint: 'https://idp.example.com/sso',
   certificate: 'MIIC',
@@ -194,12 +197,15 @@ describe('ee/auth SAML licence gate', () => {
       replaceSteps,
     } as never);
     sinon.stub(userAdmin, 'isUserOrgAdmin').resolves(true);
+    // A step that allows a password asks whether an administrator has one.
+    sinon.stub(adminPassword, 'anAdminHasPassword').resolves(true);
 
     cmGetConfig = sinon
       .stub()
       .callsFake(async (_backend: string, path: string) => ({
         statusCode: 200,
-        data: path === SSO_AUTH_CONFIG_PATH ? SSO_SETTINGS : {},
+        // Mail works, so emailed codes and password links can be sent.
+        data: { [SSO_AUTH_CONFIG_PATH]: SSO_SETTINGS, [mailConfigInternalUrl]: MAIL }[path] ?? {},
       }));
     const logger: any = { info() {}, warn() {}, error() {}, debug() {} };
     const config: any = {
@@ -394,6 +400,22 @@ describe('ee/auth SAML licence gate', () => {
         ).status,
       ).to.equal(200);
       expect(kvSet.calledOnce).to.equal(true);
+    });
+
+    it('refuses SAML settings that are only spaces or certificate markers, and stores nothing', async () => {
+      await install(['sso']);
+      for (const blank of [
+        { entryPoint: '  ' },
+        { certificate: ' \n ' },
+        { certificate: '-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----' },
+      ]) {
+        const { status } = await call('POST', '/api/v1/configurationManager/authConfig/sso', {
+          ...SSO_SETTINGS,
+          ...blank,
+        });
+        expect(status, JSON.stringify(blank)).to.equal(400);
+      }
+      expect(kvSet.called).to.equal(false);
     });
   });
 

@@ -10,6 +10,7 @@ import {
   signInMethodUnsupported,
 } from '../../../../src/modules/auth/routes/orgAuthConfig.routes';
 import * as signInRemoval from '../../../../src/modules/auth/services/signInRemoval.service';
+import * as adminPassword from '../../../../src/modules/auth/utils/adminPassword';
 import {
   SIGN_IN_STEP_NOT_USABLE,
   UserAccountController,
@@ -28,6 +29,7 @@ import { inRequestOrg } from '../../../helpers/request-org-context';
 import { useCommunitySignInLists } from '../../../helpers/sign-in-lists';
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware';
 import { requireSessionAuth } from '../../../../src/libs/middlewares/require-session-auth.middleware';
+import { reportsLostSignInLock } from '../../../../src/modules/auth/utils/signInChanges';
 import { userAdminCheck } from '../../../../src/modules/user_management/middlewares/userAdminCheck';
 
 const mockAuthMiddleware = { authenticate: sinon.stub() };
@@ -133,12 +135,23 @@ describe('createOrgAuthConfigRouter', () => {
 
   // A PAT or OAuth token signed with the same secret as a session must not be
   // able to change how the workspace signs in, nor may a revoked session.
+  it('marks the answers of a save whose lock was lost', () => {
+    const router = createOrgAuthConfigRouter(container);
+    const handles = router.stack.map((layer: any) => layer.handle);
+    expect(handles).to.include(reportsLostSignInLock);
+    expect(handles.indexOf(reportsLostSignInLock)).to.be.below(
+      router.stack.findIndex((layer: any) => layer.route),
+    );
+  });
+
   it('should require an admin with a live interactive session before every route', () => {
     const router = createOrgAuthConfigRouter(container);
     const firstRoute = router.stack.findIndex((layer: any) => layer.route);
     const guards = router.stack
       .slice(0, firstRoute)
-      .map((layer: any) => layer.handle);
+      .map((layer: any) => layer.handle)
+      // Marks answers, and guards nothing.
+      .filter((handle: unknown) => handle !== reportsLostSignInLock);
     mockAuthMiddleware.authenticate.resetHistory();
     guards[1]({}, {}, () => undefined);
     expect(mockAuthMiddleware.authenticate.calledOnce).to.be.true;
@@ -191,6 +204,7 @@ describe('POST /updateAuthMethod policy validation', () => {
 
     savedDoc = { orgId: 'o1', authSteps: [], save: sinon.stub().resolves() };
     findOne = sinon.stub(OrgAuthConfig, 'findOne').resolves(savedDoc as never);
+    sinon.stub(adminPassword, 'anAdminHasPassword').resolves(true);
   });
 
   afterEach(() => {

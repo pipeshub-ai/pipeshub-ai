@@ -12594,6 +12594,8 @@
     "syncEndingKeyEnds": "La tua chiave di licenza scade il {{ended}}. Con il periodo di tolleranza, i connettori a livello aziendale continuano a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato."
   },
   "apiError": {
+    "signInCheckAdvised": "Salvato, ma controlla i metodi di accesso della tua organizzazione: potrebbe essere stata fatta un’altra modifica nello stesso momento.",
+    "signInCheckAdvisedAction": "Controlla i metodi",
     "cancelled": "La richiesta è stata annullata.",
     "timedOut": "Tempo della richiesta scaduto. Riprova.",
     "network": "Errore di rete. Controlla la connessione.",

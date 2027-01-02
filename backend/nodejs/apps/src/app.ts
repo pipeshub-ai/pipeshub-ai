@@ -210,6 +210,7 @@ import { installOrgLifecycle } from './libs/org-lifecycle';
 import type { EditionContainers } from './libs/edition/edition-boot';
 import { setSeatGuard } from './libs/edition/seat-guard';
 import { setSignInGate } from './libs/edition/sign-in-gate';
+import { setSignInChangeLock } from './modules/auth/utils/signInChanges';
 import { setStorageReplicaProblemReader } from './modules/storage/utils/replicas';
 import { NotificationContainer } from './modules/notification/container/notification.container';
 import { NotificationConsumer } from './modules/notification/service/notification.consumer';
@@ -690,6 +691,10 @@ export class Application {
       await editionBoot.initialize(configurationManagerConfig, appConfig);
       setSeatGuard(editionBoot.seatGuard);
       setSignInGate(editionBoot.signInGate);
+      setSignInChangeLock({
+        rsAvailable: appConfig.rsAvailable === 'true',
+        organizations: (orgId) => editionBoot.signInOrganizations(orgId),
+      });
 
       this.mailServiceContainer =
         await MailServiceContainer.initialize(appConfig, configurationManagerConfig);

@@ -5,6 +5,11 @@ import type { CredentialDto, CredentialRepository } from './types';
 
 const dto = (row: unknown): CredentialDto => toPlain<CredentialDto>(row);
 
+/** Not locked for good: `blockExpiresAt: null` also matches a record that has none. */
+export const LOCK_CAN_END = {
+  $nor: [{ isBlocked: true, blockExpiresAt: null }],
+};
+
 export class MongoCredentialRepository implements CredentialRepository {
   async find(userId: string, orgId: string): Promise<CredentialDto | null> {
     const row = await UserCredentials.findOne({
@@ -239,12 +244,14 @@ export class MongoCredentialRepository implements CredentialRepository {
   async userIdsWithPassword(
     orgId: string,
     userIds: string[],
+    opts?: { usable?: boolean },
   ): Promise<string[]> {
     const rows = await UserCredentials.find({
       orgId,
       isDeleted: { $ne: true },
       userId: { $in: userIds },
       hashedPassword: { $exists: true, $nin: [null, ''] },
+      ...(opts?.usable ? LOCK_CAN_END : {}),
     })
       .select('userId')
       .lean<Array<{ userId: string }>>();

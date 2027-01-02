@@ -14,6 +14,7 @@ import {
 } from '../../../../src/modules/configuration_manager/services/kafka_events.service'
 import { NotFoundError } from '../../../../src/libs/errors/http.errors'
 import { TokenScopes } from '../../../../src/libs/enums/token-scopes.enum'
+import { reportsLostSignInLock } from '../../../../src/modules/auth/utils/signInChanges'
 import axios from 'axios'
 
 // Express does not expose router.stack in its public types, so the scope
@@ -103,6 +104,13 @@ describe('ConfigurationManager Routes', () => {
     const router = createConfigurationManagerRouter(container)
     expect(router).to.exist
     expect(router).to.have.property('stack')
+  })
+
+  it('marks the answers of a save whose lock was lost', () => {
+    const router = createConfigurationManagerRouter(container)
+    const layers = router.stack as unknown as Array<{ handle: unknown; route?: unknown }>
+    const at = layers.findIndex((layer) => layer.handle === reportsLostSignInLock)
+    expect(at).to.be.within(0, layers.findIndex((layer) => layer.route) - 1)
   })
 
   it('should register storageConfig routes', () => {

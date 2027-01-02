@@ -1,3 +1,4 @@
+import { confirmSignInLock } from '../utils/signInChanges';
 import bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
 import { Request, Response, NextFunction } from 'express';
@@ -117,8 +118,17 @@ import {
   MICROSOFT_AUTH_CONFIG_PATH,
   SSO_AUTH_CONFIG_PATH,
 } from '../services/cm.service';
-import { withoutRemovedSignInMethods } from '../utils/removedSignInMethods';
-import { everyStepPassable } from '../utils/signInMethodsThatWork';
+import {
+  withoutRemovedSignInMethods,
+  type StoredAuthStep,
+} from '../utils/removedSignInMethods';
+import {
+  everyStepPassable,
+  judgingFailsClosed,
+  signInStepsNow,
+  type SignInSettings,
+} from '../utils/signInMethodsThatWork';
+import { anAdminHasPassword } from '../utils/adminPassword';
 import { getSignInGate } from '../../../libs/edition/sign-in-gate';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getOrgRepository } from '../../../libs/repositories/org';
@@ -210,7 +220,7 @@ export const GOOGLE_ID_TOKEN_MISSING =
 export const ADMIN_ONLY_SIGN_IN_SETTINGS =
   'Only workspace admins can view or change sign-in settings.';
 export const SIGN_IN_STEP_NOT_USABLE =
-  'Nobody could sign in with these settings: a step has no sign-in method that is ready to use. Choose password, or first set up the method you chose. Email OTP needs email set up and turned on in Mail settings; Google and Microsoft need their client ID.';
+  'Nobody could sign in with these settings: a step has no sign-in method that is ready to use. First set up a method you chose. Password needs an administrator who has a password, or mail set up to send the link for one; Email OTP needs email set up and turned on in Mail settings; Google and Microsoft need their client ID.';
 export const SIGN_IN_ACCOUNT_CHANGED =
   'This step was completed with a different account than the step before it. Start again from the sign-in page and use the same account for every step.';
 export const WRONG_EMAIL_OR_PASSWORD =
@@ -685,10 +695,13 @@ export class UserAccountController {
       // method already offers password, before the migration writes it.
       const isPasswordAuthEnabled =
         !!orgAuthConfig &&
-        withoutRemovedSignInMethods(
-          orgAuthConfig.authSteps,
-          await getSignInGate().unavailable(),
-        ).steps.some((step) =>
+        (
+          await signInStepsNow(
+            orgAuthConfig.authSteps,
+            await getSignInGate().unavailable(),
+            this.signInSettings(orgId),
+          )
+        ).some((step) =>
           step.allowedMethods.some((m) => m.type === 'password'),
         );
       res.json({
@@ -723,10 +736,16 @@ export class UserAccountController {
 
       // A policy saved before 1.0 may still name a removed method until the
       // startup migration rewrites it; one the edition holds back stays saved.
-      const authSteps = withoutRemovedSignInMethods(
-        orgAuthConfig?.authSteps,
-        await getSignInGate().unavailable(),
-      ).steps;
+      const unavailable = await getSignInGate().unavailable();
+      const stepsNow = (orgId: string): Promise<StoredAuthStep[]> =>
+        signInStepsNow(
+          orgAuthConfig?.authSteps,
+          unavailable,
+          this.signInSettings(orgId),
+        );
+      const authSteps = org
+        ? await forOrg(org._id, 'sign-in-page', () => stepsNow(org._id))
+        : await stepsNow('');
       const dbMethods = authSteps[0]?.allowedMethods.map((m) => m.type) ?? [];
 
       const allowedMethods: string[] = []; // Methods to show on frontend
@@ -1154,6 +1173,12 @@ export class UserAccountController {
     steps: readonly { allowedMethods: readonly { type: string }[] }[],
     orgId: string,
   ): Promise<void> {
+    const passable = await everyStepPassable(steps, this.signInSettings(orgId));
+    if (!passable) throw new BadRequestError(SIGN_IN_STEP_NOT_USABLE);
+  }
+
+  /** What `orgId`'s sign-in methods depend on, as sign-in reads it. */
+  private signInSettings(orgId: string): SignInSettings {
     const read = async (path: string): Promise<Record<string, unknown>> => {
       const response = await this.configurationManagerService.getConfig(
         this.config.cmBackend,
@@ -1168,11 +1193,11 @@ export class UserAccountController {
       microsoft: MICROSOFT_AUTH_CONFIG_PATH,
       samlSso: SSO_AUTH_CONFIG_PATH,
     };
-    const passable = await everyStepPassable(steps, {
+    return {
       mail: () => read(mailConfigInternalUrl),
       provider: (method) => read(paths[method]),
-    });
-    if (!passable) throw new BadRequestError(SIGN_IN_STEP_NOT_USABLE);
+      adminHasPassword: () => anAdminHasPassword(orgId),
+    };
   }
 
   /** `check` refuses the policy; it and the save are one turn, so nothing it read changes before the policy is stored. */
@@ -1219,8 +1244,10 @@ export class UserAccountController {
       const { before, updated } = await oneSignInChangeAtATime(async () => {
         await check();
         const repository = getOrgAuthConfigRepository();
+        const stored = await judgingFailsClosed(() => repository.get(orgId));
+        await confirmSignInLock();
         return {
-          before: await repository.get(orgId),
+          before: stored,
           updated: await repository.replaceSteps(
             orgId,
             authMethod as AuthStepDto[],

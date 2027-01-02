@@ -513,6 +513,10 @@ export interface UserRepository {
   setRole(orgId: string, id: string, role: UserRole): Promise<void>;
   /** Serialises concurrent admin changes in this organisation (inside a transaction). */
   lockOrgAdminChanges(orgId: string, tx: Tx): Promise<void>;
+  /** The same lock for several organizations in one unit of work, taken in the order given. */
+  lockOrgsAdminChanges(orgIds: readonly string[], tx: Tx): Promise<void>;
+  /** Fails when the unit of work that took that lock is no longer running in the store, so the lock is gone. */
+  assertOrgAdminChangesLocked(orgId: string, tx: Tx): Promise<void>;
   /**
    * Inside `tx`, holds an active (live, not disabled) human admin's account until `tx` ends, so a demotion or removal of the account and the
    * caller's write (an approval decision) cannot both commit; false when the account is not one.
@@ -604,3 +608,7 @@ export interface UserRepository {
     changes: Record<string, unknown>,
   ): Promise<boolean>;
 }
+
+/** How an organization's admin lease answers while another server holds it. */
+export const ADMIN_LEASE_BUSY_MESSAGE =
+  'Another administrator change for this organisation is in progress. Try again in a moment.';
