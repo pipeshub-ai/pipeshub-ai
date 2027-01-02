@@ -118,14 +118,15 @@ class OAuthPacer:
 
     def charge(self, status: int | None, headers: Mapping[str, str] | None, items: list[Any]) -> None:
         """Spend one answered request from what is held: the drop the server shows in ``r`` when two readings in one hour
-        both carry it, else the documented cost of what it returned. A 429 stops the pass for this sync."""
+        both carry it (at least the request's documented cost), else the documented cost of what it returned. A 429 stops the pass for this sync."""
         now = clock.now_ms()
         reading = QuotaReading.of(headers)
         cost = listing_points(items)
         before = self._reading
         if (before is not None and before.remaining is not None and reading.remaining is not None
                 and self._reading_hour == utc_hour(now) and before.remaining >= reading.remaining):
-            cost = before.remaining - reading.remaining
+            # Never below what this request itself cost: the drop also holds every other call of the app meanwhile.
+            cost = max(before.remaining - reading.remaining, cost)
         if reading.limit is not None:
             self._reading, self._reading_hour = reading, utc_hour(now)
         if self._held_hour == utc_hour(now):

@@ -23,8 +23,10 @@ no points policy is read as the global pool at ``DEFAULT_POINTS_PER_HOUR``.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
+import random
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -42,9 +44,11 @@ POLICY_HEADERS = ("ratelimit-policy", "beta-ratelimit-policy")
 REMAINING_HEADERS = ("ratelimit", "beta-ratelimit")
 NEAR_LIMIT_HEADER = "x-ratelimit-nearlimit"
 GLOBAL_POLICY = "global-app-quota"
-# Tries of one compare-and-set before the ledger is taken as not answering. A store failure can hide a swap that landed;
-# a claim applied twice only leaves the pass less to spend.
-_CAS_ATTEMPTS = 8
+# Tries of one compare-and-set before the ledger is taken as not answering, with a growing random wait between them so a
+# writer that keeps winning does not starve the others. A store failure can hide a swap that landed; a claim applied
+# twice only leaves the pass less to spend.
+_CAS_ATTEMPTS = 10
+_CAS_BACKOFF_S = 0.02
 
 _PARAM = re.compile(r"(?:^|;)\s*([a-z]+)\s*=\s*(\d+)")
 _NAME = re.compile(r'^\s*"([^"]+)"')
@@ -113,10 +117,16 @@ class PointsLedger:
 
     async def _swap(self, change: Callable[[int], tuple[int | None, int]], hour: int) -> int:
         """Apply ``change(spent) -> (new spent or None to leave it, result)`` to ``hour``'s count; a stored count of an
-        earlier hour reads as 0. Raises when the store does not answer or the swap keeps losing."""
-        for _ in range(_CAS_ATTEMPTS):
+        earlier hour reads as 0, and once a later hour is stored an earlier one is left alone (its points are gone).
+        Raises when the store does not answer or the swap keeps losing."""
+        for attempt in range(_CAS_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(random.uniform(0, _CAS_BACKOFF_S * attempt))
             stored = await self._config.get_config(self.key, use_cache=False, raise_on_error=True)
             current = copy.deepcopy(stored) if isinstance(stored, dict) else None
+            stored_hour = current.get("hour") if current else None
+            if isinstance(stored_hour, int) and stored_hour > hour:
+                return 0
             spent = current.get("spent") if current and current.get("hour") == hour else 0
             spent = spent if isinstance(spent, int) and not isinstance(spent, bool) and spent >= 0 else 0
             new_spent, result = change(spent)

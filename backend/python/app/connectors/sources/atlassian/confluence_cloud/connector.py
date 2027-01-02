@@ -97,6 +97,7 @@ from app.connectors.core.base.sync_point.sync_point import (
 )
 from app.connectors.core.constants import (
     CONNECTOR_EMAIL_IDENTITY_INFO,
+    AuthFieldKeys,
     IconPaths,
     OAuthConfigKeys,
 )
@@ -3356,7 +3357,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         auth = (config.get("auth") if isinstance(config, dict) else None) or {}
         if str(auth.get("authType") or "OAUTH").upper() == "API_TOKEN":
             return ApiTokenPacer()
-        client_id = auth.get(OAuthConfigKeys.CLIENT_ID) or auth.get(OAuthConfigKeys.CLIENT_ID_ALT)
+        client_id = auth.get(AuthFieldKeys.CLIENT_ID) or auth.get(AuthFieldKeys.CLIENT_ID_ALT)
         oauth_config_id = auth.get(OAuthConfigKeys.OAUTH_CONFIG_ID)
         if not client_id and oauth_config_id:
             from app.edition_config import fetch_oauth_config_by_id
@@ -3365,7 +3366,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 logger=self.logger, org_id=auth.get("inheritedFromOrgId"),
             )
             app_config = (shared or {}).get(OAuthConfigKeys.CONFIG) or {}
-            client_id = app_config.get(OAuthConfigKeys.CLIENT_ID) or app_config.get(OAuthConfigKeys.CLIENT_ID_ALT)
+            client_id = app_config.get(AuthFieldKeys.CLIENT_ID) or app_config.get(AuthFieldKeys.CLIENT_ID_ALT)
         if not isinstance(client_id, str) or not client_id.strip():
             self._note_problem("Couldn't find the OAuth app's client id, so page labels were not read again this sync",
                                unread=False)
