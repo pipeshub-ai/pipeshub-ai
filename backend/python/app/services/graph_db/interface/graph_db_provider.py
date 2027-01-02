@@ -11635,7 +11635,8 @@ class IGraphDBProvider(ABC):
         Each row is a dict:
           ``_key``, ``externalRecordId`` (the source's id), ``recordName``,
           ``recordType``, ``connectorName``,
-          ``connectorId``, ``recordGroupId``, ``webUrl``, ``createdAt``
+          ``connectorId``, ``recordGroupId``, ``externalParentId`` (the parent's id at
+          the source), ``externalGroupId`` (the record group's id at the source), ``webUrl``, ``createdAt``
           (``sourceCreatedAtTimestamp``), ``updatedAt``
           (``sourceLastModifiedTimestamp``), ``version``, ``sourceAttributes``
           (the JSON text of the source's own fields, ``Record.source_attributes``);

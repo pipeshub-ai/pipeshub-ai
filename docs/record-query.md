@@ -771,7 +771,8 @@ there are.
   a role its connector is not known to write) `unknown (<name> not known)`, and
   for the commenter role `unknown (commenters not read)`; for a field or a month
   (a field that can be not known and is not: a stored placeholder, a value every record has at its source) `unknown (<name> not stored)`;
-  for a source's attribute or a mail field not answered `unknown (<name> not read)`. A list field and state
+  for a source's attribute or a mail field not answered `unknown (<name> not read)`, and for a source's
+  attribute `(<name> does not apply)` for records outside the key. A list field and state
   category add `(no <name> kept)` for a type that keeps none and say
   `unknown (<name> not stored)` (or `not stored or not read`); state category
   also gives `no state category: status '<status>'` per raw status; a parent
@@ -916,7 +917,7 @@ timeout_seconds, within)` returns `RecordCandidates(keys, capped)`:
 returns the rows of the ids in `admitted`, the access check's proof
 (Permissions, below), read in windows of `WINDOW` ids; a proof for another
 org is refused. Rows carry: `_key`, `externalRecordId`, `recordName`, `recordType`,
-`connectorName`, `connectorId`, `recordGroupId`, `webUrl`, created/updated
+`connectorName`, `connectorId`, `recordGroupId`, `externalParentId`, `externalGroupId`, `webUrl`, created/updated
 timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
@@ -1060,7 +1061,38 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   unknown on that record until it is read again
   (`values_pass.connector_stale`, the one test the record query and the
   projector share). A retyped key prunes nothing in the scan. A record of another connector is outside the key: never
-  missing. A value from extraction answers only for keys that take one, and
+  missing. So is a record of the key's own connector of a type the connector
+  writes no values on (`attribute_key_scope.KEY_RECORD_TYPES`: Jira, Zendesk,
+  Linear and GitHub write them on tickets only, so a Jira attachment or
+  comment holds no Jira key), and one outside the narrower scope
+  the key names (`retrieval/attribute_key_scope.py`): a Notion key
+  (`<connector id>/<data source id>:<property id>`) applies only to a row whose
+  parent at the source (the row's `externalParentId`) is that data source, and
+  a Salesforce key (`Case.Region__c`) only to a record of its object's type,
+  and a GitHub label key (`<connector id>/labels:<repository id>`) only to an
+  issue whose group at the source (the row's `externalGroupId`) is that
+  repository's work items (`KEYS_SCOPED_BY_REPOSITORY`). Jira, Zendesk and
+  Linear keys name no narrower scope: `KEYS_CONNECTOR_WIDE` pins each with the
+  reason, and a guard fails on a value-writing connector in no such table.
+  Such a record, and a record of another connector, is in no condition on the
+  key, negated or not (`missing`, `in` and a range alike: the evaluator leaves
+  it out as it does a field the record's type never carries, so a `not` does
+  not turn the miss into a match), is not unknown, and is not counted as
+  empty: an aggregate of the key neither sums it nor counts it as missing,
+  and grouped by the key it is `(<key> does not apply)`, never `(no <key>)`
+  (`evaluate._outside_attribute`). Inside an `any_of`, a branch on a key the record is
+  outside of is no branch of the record's while another branch applies to
+  it, so `not(any_of(...))` over two data sources' keys judges each row by its
+  own data source's branch alone (what it lacks, and what it matches on a
+  missing value); a record outside every branch stays out. Inside an `all_of`
+  such a part keeps the record out, as a condition that must hold does and as
+  the store's prune reads it. A custom source's key applies to every record of the
+  source (`KEYS_FOR_EVERY_RECORD`); every connector that writes
+  `source_attributes` is in one of these tables. The scope is read from the
+  key and the row alone: nothing
+  is stored, and no store prunes on it (a `missing: true` pushes nothing, and
+  a value condition's prune drops only records without the key, which are
+  misses here too). A value from extraction answers only for keys that take one, and
   the total is then labelled `includes_extracted_values`. Claim maps never
   leave the engine: a row carries only the bound keys' values.
 - **Relative dates.** A date bound may be `now` or `today` with an offset:

@@ -100,8 +100,10 @@ def test_a_grouping_by_a_source_field_tells_every_record_of_every_source() -> No
     rows = [one, two, absent, unread, elsewhere]
     query = q(group_by={"field": key})
     assert sorted((g.label, g.count) for g in groups(query, rows)) == [("A", 1), ("B", 1), ("High", 1)]
-    # The unread record may hold any value: told apart from those that hold none (absent, another source's record).
-    assert [(g.label, g.count) for g in unassigned(query, rows)] == [(f"(no {key})", 2), (f"unknown ({key} not read)", 1)]
+    # The unread record may hold any value: told apart from the one that holds none, and both from another source's
+    # record, which is outside the key.
+    assert [(g.label, g.count) for g in unassigned(query, rows)] == [
+        (f"(no {key})", 1), (f"unknown ({key} not read)", 1), (f"({key} does not apply)", 1)]
 
 
 def test_nobody_in_a_role_the_source_writes_is_no_group_not_known() -> None:

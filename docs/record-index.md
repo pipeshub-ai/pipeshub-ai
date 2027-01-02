@@ -128,7 +128,11 @@ this catalog's definition with the record-metadata property (`app/modules/attrib
 (keyword, number, date, bool, enum, person, reference, text), source, origin (`connector`, `pack:<name>`, `org`,
 `discovered`), description, aliases and visibility (`record`, or `restricted` for per-user field security), plus claim
 methods, cardinality, value class, enum options, capabilities, applicability contexts, `row_only`, `volatile`, values chunk,
-status and a catalog-assigned `key_epoch`. Restricted and row-only definitions fail closed: never indexed, never listed,
+status and a catalog-assigned `key_epoch`. An applicability context is a conjunction over connector, record group,
+record type, form and object type, stored with camelCase keys (`recordGroup`, `recordType`, `objectType`); a row naming
+a dimension this release does not know fails the load. `applies_to` is three-valued: in, out, or unknown when the
+subject lacks a dimension a context names. Nothing writes a context yet, and the index counts no empties, so
+applicability is not part of `projection_shape`. Restricted and row-only definitions fail closed: never indexed, never listed,
 until their grant source exists. Keys follow `app/modules/attributes/keys.py` (unfrozen); the registry's `*/` keys are in
 `app/modules/attributes/core_keys.py`.
 

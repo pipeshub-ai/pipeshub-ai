@@ -391,16 +391,25 @@ class Verdict:
 _NEVER_CARRIED = "never_carried:"
 
 
+def _outside_attribute(row: Row, name: object) -> bool:
+    """Whether ``name`` is an attribute key ``row`` is outside of (another connector's, or outside the scope the key
+    names): neither a value of it, nor missing it, nor unknown, wherever the key is read."""
+    return is_attribute_key(name) and not attr.applies(row, str(name))
+
+
 def _attribute(cond: FieldCondition, row: Row) -> Verdict:
-    """A condition on an attribute key. A record outside the key (another connector) is a miss, never ``missing``; an
-    applicable record without a value is ``missing`` and a miss for any value or range; an unknown one is neither."""
+    """A condition on an attribute key. A record the key does not apply to (another connector's, or one outside the
+    scope the key names) is left out, negated or not; an applicable record without a value is ``missing`` and a miss
+    for any value or range; an unknown one is neither."""
     key = cond.field
     if attr.is_unknown(row, key):
         return Verdict(None, frozenset({key}))
+    if _outside_attribute(row, key):
+        # Out of the condition whether it is negated or not, like a field the record's type never carries (``settle``):
+        # a plain miss would turn into a match under a ``not``.
+        return Verdict(None, frozenset({_NEVER_CARRIED + key}))
     value = attr.value_of(row, key)
     if cond.missing is not None:
-        if not attr.applies(row, key):
-            return Verdict(False)
         return Verdict((value is None) is cond.missing)
     if value is None or value == []:
         # An applicable record known to hold no value is a miss for that reason alone, which a negation reports; a
@@ -687,6 +696,8 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         inner = evaluate(cond.not_, row, recall=recall)
         return Verdict(None if inner.value is None else not inner.value, inner.unknown_fields, included=inner.absent)
     parts = [evaluate(c, row, recall=recall) for c in (cond.all_of if isinstance(cond, AllOf) else cond.any_of)]
+    if not isinstance(cond, AllOf):
+        parts = _without_branches_outside_their_keys(parts)
     unknown = frozenset().union(*(p.unknown_fields for p in parts if p.value is None))
     decisive = False if isinstance(cond, AllOf) else True
     if any(p.value is decisive for p in parts):
@@ -702,6 +713,28 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
     if decisive:
         return Verdict(False, absent=frozenset().union(*(p.absent for p in parts)) if all(p.absent for p in parts) else frozenset())
     return Verdict(True, included=frozenset().union(*(p.included for p in parts)))
+
+
+def _without_branches_outside_their_keys(parts: list[Verdict]) -> list[Verdict]:
+    """An ``any_of``'s branches without those whose attribute keys all do not apply to the record, while another branch
+    does apply: such a branch is no branch of the record's, so ``not(any_of(a, b))`` over two scopes' keys judges each
+    scope's records by their own branch alone, what it lacks and matches on included. With no branch applying the
+    record stays outside. An ``all_of`` keeps them: a condition on a key the record is outside of cannot hold, as the
+    store's prune reads it."""
+    outside = [_outside_mark(p) for p in parts]
+    if not any(outside) or all(outside):
+        return parts
+    return [p for p, out in zip(parts, outside, strict=True) if not out]
+
+
+def _outside_mark(verdict: Verdict) -> bool:
+    """A verdict left open only because the record is outside the attribute keys it reads (``_outside_attribute``)."""
+    return verdict.value is None and bool(verdict.unknown_fields) and all(_outside_key(f) for f in verdict.unknown_fields)
+
+
+def _outside_key(name: str) -> bool:
+    """An attribute key the record is outside of, as ``_attribute`` marks it; a core field its type never carries is not."""
+    return name.startswith(_NEVER_CARRIED) and is_attribute_key(name.removeprefix(_NEVER_CARRIED))
 
 
 # Set on a recall row: the exact ``RECORD_TYPE:EDGE_TYPE`` pairs its connector's
@@ -938,6 +971,8 @@ def aggregate_value(query: RecordQuery, rows: list[Row]) -> AggregateValue:
         # An added aggregate is the extension's value (``extension_value``), not one number here.
         return AggregateValue(None)
     name = str(query.aggregate.field)
+    # A record outside an attribute key neither holds a value of it nor lacks one: it is in neither count.
+    rows = [r for r in rows if not _outside_attribute(r, name)]
     read = [r for r in rows if not _aggregate_unknown(name, r)]
     known = [float(v) for v in (field_value(r, name) for r in read) if v is not None]
     missing, unknown = len(read) - len(known), len(rows) - len(read)
@@ -1149,16 +1184,20 @@ def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
     ``NAMED_ONLY``, told apart as the condition tells them ("nobody is assigned" does not match one whose node names
     somebody); and also ``VALUE_UNKNOWN``: by a person role, those that may be in another group (commenters not all
     read, a chat record with no author edge); by a field, those whose value is not known (an attribute not read yet or
-    not read whole, a field that can be not known, ``_value_not_known``), which may hold any. Empty for a grouping that
+    not read whole, a field that can be not known, ``_value_not_known``), which may hold any; by an attribute key,
+    ``NOT_KEPT``: records outside the key, which hold it neither with nor without a value. Empty for a grouping that
     tells its reasons itself."""
     by = query.group_by
     if by is None or by.organization or by.field == STATE_CATEGORY or by.field in LIST_FIELDS:
         return {}
     edges = _role_edges(by.person_role) if by.by_person or by.person_role is not None else set()
     name = by.field or by.month
-    out: dict[str, list[Row]] = {NO_VALUE: [], NAMED_ONLY: [], VALUE_UNKNOWN: []}
+    out: dict[str, list[Row]] = {NO_VALUE: [], NAMED_ONLY: [], VALUE_UNKNOWN: [], NOT_KEPT: []}
     for row in rows:
         if not _group_keys(query, row):
+            if _outside_attribute(row, by.field):
+                out[NOT_KEPT].append(row)
+                continue
             # A record whose value is not known (a chat record with no author edge, commenters not all read) is not one
             # that has none, so "(no X)" is never shown as exact for it.
             unknown = (attr.is_unknown(row, str(by.field)) if is_attribute_key(by.field)
@@ -1192,7 +1231,8 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
         unread = (f"unknown ({name} not read)" if is_attribute_key(by.field) or _mail_field(by.field)
                   else COMMENTERS_UNREAD_LABEL if by.person_role is not None and _role_edges(by.person_role) == {COMMENTED_BY}
                   else f"unknown ({name} not known)" if by.person_role is not None else f"unknown ({name} not stored)")
-        labels = {NO_VALUE: label, NAMED_ONLY: "(assignee named, not linked)", VALUE_UNKNOWN: unread}
+        labels = {NO_VALUE: label, NAMED_ONLY: "(assignee named, not linked)", VALUE_UNKNOWN: unread,
+                  NOT_KEPT: f"({name} does not apply)"}
         return [_group(query, why, labels[why], lacking) for why, lacking in without_group(query, rows).items()]
     members: dict[str, list[Row]] = defaultdict(list)
     for row in rows:

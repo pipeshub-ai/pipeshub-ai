@@ -33,6 +33,7 @@ from app.modules.retrieval.record_query.evaluate import (
     VALUE_UNKNOWN,
     _group_keys,
     evaluate,
+    settle,
 )
 from app.modules.retrieval.record_query.model import FieldCondition, RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
@@ -362,9 +363,11 @@ def test_unknown_is_neither_a_match_nor_a_miss_and_another_connector_is_never_mi
     for cond in ({"field": SEVERITY, "in": ["High"]}, {"field": SEVERITY, "missing": True}):
         verdict = evaluate(FieldCondition.model_validate(cond), stale)
         assert verdict.value is None and verdict.unknown_fields == {SEVERITY}
+    # Another connector's record is outside the key: left out of the condition and counted as such, never missing.
     other = _resolved({SEVERITY: "High"}, connector="zd")
-    assert evaluate(FieldCondition.model_validate({"field": SEVERITY, "missing": True}), other).value is False
-    assert evaluate(FieldCondition.model_validate({"field": SEVERITY, "in": ["High"]}), other).value is False
+    for cond in ({"field": SEVERITY, "missing": True}, {"field": SEVERITY, "in": ["High"]}):
+        verdict = settle([FieldCondition.model_validate(cond)], other)
+        assert (verdict.value, verdict.never_carried, verdict.absent) == (False, frozenset({SEVERITY}), frozenset())
 
 
 # --- the scan's prune ---------------------------------------------------------------------------------------------
@@ -667,9 +670,9 @@ def test_a_negation_names_an_applicable_key_or_a_synced_empty_list_it_matched_fo
     not_high = q(where=[{"not": {"field": SEVERITY, "in": ["High"]}}]).where[0]
     held = evaluate(not_high, _resolved({POINTS: 3}))
     assert (held.value, held.included) == (True, frozenset({SEVERITY}))
-    # A record of another connector is outside the key: matched, but it lacks nothing.
-    other = evaluate(not_high, _resolved({POINTS: 3}, connector="other"))
-    assert (other.value, other.included) == (True, frozenset())
+    # A record of another connector is outside the key: left out of the negation too, lacking nothing.
+    other = settle([not_high], _resolved({POINTS: 3}, connector="other"))
+    assert (other.value, other.included, other.never_carried) == (False, frozenset(), frozenset({SEVERITY}))
     row = _resolved(None)
     row["ticket"]["labels"] = []
     not_bug = q(where=[{"not": {"field": "labels", "in": ["bug"]}}]).where[0]

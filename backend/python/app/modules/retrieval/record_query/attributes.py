@@ -20,7 +20,9 @@ A record's value for a key is one of three:
   type; neither a match nor a miss, counted apart, and never ``missing``;
 - absent: the record's connector carries the key and the record holds no value for it (``missing``).
 
-A record of another connector is outside the key: never a match, never ``missing``.
+A record of another connector is outside the key: never a match, never ``missing``, never unknown. So is a record of
+the key's connector outside the scope the key names (``attribute_key_scope``: a Notion row of another data source, a Salesforce
+task for a case field, an issue of another repository).
 """
 
 from __future__ import annotations
@@ -53,6 +55,7 @@ from app.modules.attributes.resolver import (
     resolve,
 )
 from app.modules.attributes.values_pass import connector_stale
+from app.modules.retrieval.attribute_key_scope import in_key_scope
 from app.modules.retrieval.record_query.model import (
     FieldCondition,
     check_date_bound,
@@ -295,7 +298,11 @@ def visible(definitions: Iterable[AttributeDefinition], readable_connectors: Ite
 
 
 def _applies(d: AttributeDefinition, row: Mapping[str, Any]) -> bool:
-    return d.connector_id == ANY_SOURCE or str(row.get("connectorId") or "") == d.connector_id
+    """Whether ``row`` can hold ``d``'s key: a record of its connector, inside the narrower scope the key may name (a
+    Notion key's data source, a Salesforce key's object, a repository; ``attribute_key_scope``)."""
+    if d.connector_id == ANY_SOURCE:
+        return True
+    return str(row.get("connectorId") or "") == d.connector_id and in_key_scope(d.connector_name, d.key, row)
 
 
 def _row_value(value: object) -> object:
