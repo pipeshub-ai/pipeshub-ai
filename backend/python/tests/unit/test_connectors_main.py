@@ -1475,6 +1475,41 @@ class TestLifespan:
             async with lifespan(mock_app):
                 await mock_container.post_startup_task
 
+    async def test_a_failed_step_before_the_consumers_is_unhealthy_and_starts_none(self) -> None:
+        from starlette.datastructures import State
+
+        from app.connectors_main import health_check, lifespan
+
+        mock_container = _make_container()
+        mock_container.data_store = AsyncMock(return_value=_make_data_store(_make_graph_provider()))
+        mock_app = MagicMock()
+        mock_app.state = State()
+        mock_registry = MagicMock()
+        mock_registry._connectors = {}
+        mock_toolset_registry = MagicMock()
+        mock_toolset_registry.list_toolsets.return_value = []
+
+        with (
+            patch("app.connectors_main.app", mock_app),
+            patch("app.connectors_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.connectors_main.initialize_connector_registry", new_callable=AsyncMock, return_value=mock_registry),
+            patch("app.connectors_main.startup_service.initialize", new_callable=AsyncMock),
+            patch("app.connectors_main.start_messaging_producer", new_callable=AsyncMock),
+            patch("app.connectors_main.run_before_consumers", new_callable=AsyncMock, side_effect=RuntimeError("not ready")),
+            patch("app.connectors_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]) as start_consumers,
+            patch("app.connectors_main.shutdown_container_resources", new_callable=AsyncMock),
+            patch("os.getenv", side_effect=_mock_os_getenv("neo4j")),
+            patch("app.connectors_main.get_toolset_registry", return_value=mock_toolset_registry),
+            patch("app.connectors_main.get_oauth_config_registry", return_value=MagicMock()),
+        ):
+            async with lifespan(mock_app):
+                await mock_container.post_startup_task
+                result = await health_check()
+
+        assert mock_app.state.startup_error == "a step before the consumers failed"
+        assert result.status_code == 503
+        start_consumers.assert_not_awaited()
+
     async def test_messaging_producer_failure_raises(self):
         """If messaging producer fails to start, the lifespan raises."""
         from app.connectors_main import lifespan

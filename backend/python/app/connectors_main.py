@@ -173,6 +173,7 @@ from app.services.messaging.kafka.utils.utils import KafkaUtils
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.utils import MessagingUtils
 from app.utils import error_class
+from app.utils.before_consumers import run_before_consumers
 from app.utils.error_class import error_text
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import install_log_redaction
@@ -2231,6 +2232,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             app.state.stale_sync_repair_task = spawn_detached(
                 repair_stale_syncs_forever(graph_provider, logger), name="stale_sync_repair",
             )
+
+        # Whatever must be ready before a sync or a consumer runs (registered at import time).
+        try:
+            await run_before_consumers("connectors", app_container)
+        except Exception as e:
+            # As for the coordinator above: raising here would leave /health at 200 with nothing consumed.
+            error_class.log_failure(logger, "connectors.before_consumers.failed", e, level=logging.CRITICAL)
+            app.state.startup_error = "a step before the consumers failed"
+            return
 
         # Refreshes OAuth tokens, so it has to land before connector init() runs
         # against credentials that expired during downtime.

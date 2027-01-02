@@ -75,6 +75,7 @@ from app.services.model_identity.principal import service_principal
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
 from app.utils import error_class
+from app.utils.before_consumers import run_before_consumers
 from app.utils.env_flags import (
     AGENT_HARNESS_WORKER_ENABLED,
     env_flag,
@@ -333,6 +334,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.services.llm_gateway.chat_presence import watch_chat
 
     watch_chat()
+
+    # Whatever must be ready before the first message is taken (registered at import time).
+    await run_before_consumers("query", app_container)
 
     # Start all message consumers centrally
     try:
