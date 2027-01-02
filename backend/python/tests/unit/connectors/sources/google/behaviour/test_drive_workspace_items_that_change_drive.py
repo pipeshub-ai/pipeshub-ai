@@ -1942,6 +1942,58 @@ async def test_a_grant_that_could_not_be_written_stays_owed_beside_the_check_of_
     assert [x for x in _owed(ws) if "=" in x] == [f"f:=1={DAVE}:moved"]  # asked once more: Dana's answer was missing there too
 
 
+async def test_who_is_refused_after_their_owed_grant_was_given_in_the_same_run_is_asked_again(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dave's entry comes before the check that leaves out Bob, which waits for the list of a group that went. Dave opens the
+    file when he is asked first, and is refused for a reason not known from then on."""
+    ws = drives  # noqa: F811
+    await _own_grants_about_to_go(ws, monkeypatch, "its list fails")
+    connector = ws.connector
+    ws.records.permissions["f"] = [p for p in ws.records.permissions["f"] if p.email != DAVE]
+    await connector._change_owed_checks(answered=set(_owed(ws)), owed={"f:bob@example.com:moved", f"f:=0={DAVE}:moved"})
+    await connector._park_holder_recheck("f", BOB, changed_drive=True, groups=[TEAM])
+    connector._group_people.clear()
+    connector._group_members_cache.clear()
+    connector._sync_notes = _ItemNotes()  # a later run, in which nobody read the file's list
+    asked: list[ApiRequest] = []
+
+    def not_the_first(request: ApiRequest) -> bool:
+        if request.identity == DAVE:
+            asked.append(request)
+        return request.identity == DAVE and len(asked) > 1
+
+    ws.http.clear_faults()
+    ws.http.fail("GET", LOST_LIST, 500, "backendError")
+    ws.http.fail("GET", "/drive/v3/files/f", 403, "somethingNew", when=not_the_first)
+    await connector._recheck_parked_holders()
+    assert len(asked) > 1
+    ws.http.clear_faults()
+    await ws.sync()
+    assert DAVE in _people(ws, "f") and not {CAROL, ZOE} & _people(ws, "f")
+
+
+async def test_who_is_refused_while_the_grant_that_was_to_go_is_still_stored_is_asked_in_more_than_one_run(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The list of the lost group fails and nothing can be taken off the file; from the next run on only Dave is refused."""
+    ws = drives  # noqa: F811
+    await _own_grants_about_to_go(ws, monkeypatch, "its list fails")
+    with monkeypatch.context() as patched:
+        for write in ("replace_record_grants", "delete_permission_from_record"):
+            patched.setattr(ws.records, write, AsyncMock(side_effect=RuntimeError("database unavailable")))
+        await ws.sync()
+    assert DAVE in _people(ws, "f")
+    ws.http.clear_faults()
+    ws.http.fail("GET", "/drive/v3/files/f", 403, "somethingNew", when=lambda r: r.identity == DAVE)
+    for run in range(1, MAX_HELD_RUNS):
+        await ws.sync()
+        assert _owed(ws) == [f"f:={run}={DAVE}:moved"] and not {CAROL, DAVE, ZOE} & _people(ws, "f")
+    ws.http.clear_faults()
+    await ws.sync()
+    assert DAVE in _people(ws, "f") and not {CAROL, ZOE} & _people(ws, "f") and not _owed(ws)
+
+
 async def _moved_with_a_check_owed(ws: Workspace, perms: list) -> None:  # noqa: F811
     """f is in sd-2, where Alice can read its sharing from the next run on; Carol's check has no answer yet."""
     ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[reader(CAROL)])
