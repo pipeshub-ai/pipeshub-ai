@@ -251,6 +251,30 @@ class TestPassOutlook:
         # Pages read every day against every half day last time: the last page is read again at about 39.5 days old.
         assert round(outlook.projected_days) == 40
 
+    def test_units_behind_one_whose_rest_is_not_known_are_projected_as_a_floor(self) -> None:
+        """A first pass under way, a unit not started and a pass past its last size have no known rest: the units behind
+        them wait at least as long as now, so the projection is a floor, not an estimate."""
+        now = 100 * DAY_MS
+        behind = {"lastPassStartedAt": now - 20 * DAY_MS, "lastPassEndedAt": now - 10 * DAY_MS, "lastPassPages": 10}
+        for ahead in (
+            {"passStartedAt": now - 15 * DAY_MS, "passPages": 15},
+            {},
+            {"passStartedAt": now - 12 * DAY_MS, "passPages": 12, "lastPassStartedAt": now - 30 * DAY_MS,
+             "lastPassEndedAt": now - 25 * DAY_MS, "lastPassPages": 10},
+        ):
+            outlook = pass_outlook(_units(ahead, behind), now)
+            assert outlook.projection_floor, ahead
+            assert outlook.projected_days is not None and outlook.projected_days >= 20
+
+    def test_a_unit_whose_rest_is_not_known_but_is_last_leaves_the_projection_whole(self) -> None:
+        now = 100 * DAY_MS
+        outlook = pass_outlook(_units(
+            {"lastPassStartedAt": now - 20 * DAY_MS, "lastPassEndedAt": now - 10 * DAY_MS, "lastPassPages": 10},
+            {"lastPassStartedAt": now - 5 * DAY_MS, "lastPassEndedAt": now - 4 * DAY_MS, "lastPassPages": 10,
+             "passStartedAt": now - 3 * DAY_MS, "passPages": 30},
+        ), now)
+        assert not outlook.projection_floor
+
     def test_the_share_of_pages_read_in_30_days_and_the_oldest_read(self) -> None:
         now = 100 * DAY_MS
         outlook = pass_outlook(_units(
