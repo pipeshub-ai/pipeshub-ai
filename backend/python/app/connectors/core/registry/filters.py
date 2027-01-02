@@ -279,6 +279,8 @@ class SyncFilterKey(str, Enum):
     BRANCH = "branch"
     # Code repositories: per-repository entries `owner/repo#id@revision[~ref]` and `owner/repo#id:spec`
     PINNED_REVISIONS = "pinned_revisions"
+    # Code repositories: branches (names or globs) kept as a diff graph over the synced branch (CG34)
+    TRACKED_BRANCHES = "tracked_branches"
     INCLUDE_PATHS = "include_paths"
 
     # Content filters
