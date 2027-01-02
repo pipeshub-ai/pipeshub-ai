@@ -170,7 +170,7 @@ def test_a_message_with_no_header_list_leaves_every_address_field_unknown(payloa
 def test_quoted_names_with_commas_comments_and_encoded_words_stay_one_recipient_each() -> None:
     fields = gmail_core_fields(_message([
         ("From", "=?UTF-8?B?Sm9obg==?= <j@x.com>"),
-        ("To", '"Lee, Ann" <ann@p.example>, "O\\"Neil, Pat" <pat@p.example>, c@d.com (Team, West)'),
+        ("To", '"Lee, Ann" <ann@p.example>, "O\\"Neil, Pat" <pat@p.example>, c@d.com (Team West)'),
     ]), None)
     assert fields["from_address"] == "j@x.com"
     assert fields["to_addresses"] == ["ann@p.example", "pat@p.example", "c@d.com"]

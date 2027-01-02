@@ -174,7 +174,7 @@ def test_a_gmail_mail_answers_each_field_from_what_it_stores(name: str, connecto
     row = _row("g1", dict(FULL_MAIL), connector=connector)
     assert _verdict({"field": name, "in": [ASKED[name]]}, row) is True
     assert _verdict({"not": {"field": name, "in": [ASKED[name]]}}, row) is False
-    assert _verdict({"field": name, "missing": True}, row) is None
+    assert _verdict({"field": name, "missing": True}, row) is False
 
 
 @pytest.mark.parametrize("connector", GMAIL_CONNECTORS)
