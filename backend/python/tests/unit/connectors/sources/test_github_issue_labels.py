@@ -533,6 +533,7 @@ async def test_the_scope_a_run_resolved_is_kept_for_the_label_pass(
     c.run_state.raise_if_rejected = MagicMock()
     repos = [make_repo(repo_id=1, name="a")]
     sync = projects_class(c)
+    c.projects = sync
     monkeypatch.setattr(sync, "resolve_repo_scope", AsyncMock(return_value=(repos, False)))
     monkeypatch.setattr(sync, "_sync_repo", AsyncMock(return_value=True))
 

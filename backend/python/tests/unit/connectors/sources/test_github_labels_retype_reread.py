@@ -234,10 +234,7 @@ async def test_a_repository_listed_whole_before_a_window_was_set_leaves_coverage
     again, so a sweep from the watermark counts for nothing and drops the mark."""
     from datetime import datetime, timezone
 
-    from app.connectors.sources.github import connector as gh
-
     window = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr(gh, "sync_window_start", lambda _filters: window)
     monkeypatch.setattr(la, "sync_window_start", lambda _filters: window)
     c = _connector()
     repo, sync, store = _owing_sweep(c, {"last_sync_time": 1_700_000_000_000, la.LISTED_WHOLE: True})
@@ -289,10 +286,7 @@ async def test_a_retype_sweep_under_a_modified_window_stays_out_of_coverage(
 ) -> None:
     from datetime import datetime, timezone
 
-    from app.connectors.sources.github import connector as gh
-
     window = datetime(2024, 1, 1, tzinfo=timezone.utc) if windowed else None
-    monkeypatch.setattr(gh, "sync_window_start", lambda _filters: window)
     c = _connector()
     repo, sync, store = _owing_sweep(c, {"last_sync_time": 1_700_000_000_000, la.REREAD_OWED: True})
 
