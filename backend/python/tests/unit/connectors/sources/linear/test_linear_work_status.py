@@ -138,11 +138,60 @@ class TestIssueWorkStatus:
         ("started", StateCategory.IN_PROGRESS),
         ("completed", StateCategory.DONE),
         ("canceled", StateCategory.CANCELLED),
+        ("duplicate", StateCategory.CANCELLED),
     ])
     def test_the_state_type_gives_the_category(self, state_type, category) -> None:
         issue = _issue(state={"id": "s", "name": "Whatever this team calls it", "type": state_type})
         ticket = _make_connector()._transform_issue_to_ticket_record(issue, "team-1", None)
         assert ticket.state_category == category
+
+    @pytest.mark.parametrize("state_type, status", [
+        ("triage", Status.NEW),
+        ("backlog", Status.NEW),
+        ("unstarted", Status.NEW),
+        ("started", Status.IN_PROGRESS),
+        ("completed", Status.DONE),
+        ("canceled", Status.CANCELLED),
+        ("duplicate", Status.CANCELLED),
+    ])
+    def test_a_state_name_no_rule_knows_takes_its_status_from_the_state_type(self, state_type, status) -> None:
+        """The types WorkflowState.type lists in Linear's SDL; the name is the team's own."""
+        state = {"id": "s", "name": "Whatever this team calls it", "type": state_type}
+        connector = _make_connector()
+
+        ticket = connector._transform_issue_to_ticket_record(_issue(state=state), "team-1", None)
+        stub = connector._build_ancestor_stub(
+            _issue(state=state),
+            MagicMock(external_record_group_id="team-1", external_record_id=ISSUE["id"], id="node-1", version=0))
+
+        assert ticket.status == status
+        assert stub.status == status
+
+    def test_a_duplicate_is_resolved_when_it_was_marked_duplicate(self) -> None:
+        """canceledAt is set when an issue enters a canceled or duplicate status (SDL, Issue.canceledAt)."""
+        issue = _issue(
+            state={"id": "s", "name": "Duplicate", "type": "duplicate"},
+            completedAt=None, canceledAt="2026-10-04T11:00:00.000Z")
+        ticket = _make_connector()._transform_issue_to_ticket_record(issue, "team-1", None)
+
+        assert ticket.state_category == StateCategory.CANCELLED
+        assert ticket.status == Status.CANCELLED
+        assert ticket.resolved_at == _ms("2026-10-04T11:00:00.000Z")
+
+    @pytest.mark.parametrize("relation_type, relation", [
+        ("blocks", RecordRelations.BLOCKS),
+        ("duplicate", RecordRelations.DUPLICATES),
+        ("related", RecordRelations.RELATED),
+        # Deprecated in the SDL, but issues linked that way still return it.
+        ("similar", RecordRelations.RELATED),
+    ])
+    def test_every_relation_type_is_kept(self, relation_type, relation) -> None:
+        issue = _issue(relations={"nodes": [{"id": "r1", "type": relation_type, "relatedIssue": {"id": "other-issue"}}],
+                                  "pageInfo": {"hasNextPage": False, "endCursor": None}})
+        ticket = _make_connector()._transform_issue_to_ticket_record(issue, "team-1", None)
+
+        assert [(r.external_record_id, r.relation_type) for r in ticket.related_external_records
+                if r.record_type == RecordType.TICKET] == [("other-issue", relation)]
 
     def test_a_canceled_issue_is_resolved_when_it_was_canceled(self) -> None:
         issue = _issue(
