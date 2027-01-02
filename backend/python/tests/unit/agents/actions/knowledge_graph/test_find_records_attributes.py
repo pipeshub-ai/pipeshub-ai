@@ -1327,3 +1327,31 @@ async def test_an_unknown_value_of_a_key_that_answers_never_names_one_cause_or_p
     line = f"Not counted: 1 records whose Story points is not known ({op.UNKNOWN_ATTRIBUTE_VALUE}): neither a match nor a miss."
     assert ok and line in text.splitlines(), text
     assert "not known yet" not in text and "read_failed" not in text and "$unreadable" not in text
+
+
+async def test_a_pruned_key_condition_says_records_outside_the_key_are_not_counted(world: dict[str, Any]) -> None:
+    """A value condition lets the store skip every record whose stored claims lack the key, so the Jira files it does not
+    apply to are never read: the answer says they are not counted rather than giving a short count or none. ``missing:
+    true`` prunes nothing, and counts them."""
+    rows = world["provider"].rows
+    rows[4]["recordType"] = rows[6]["recordType"] = "FILE"
+    ok, text = await _find(world, where=[{"field": SEVERITY, "in": ["High"]}], limit=0)
+    assert ok and "Not counted: records an attribute does not apply to (their type, or where they are filed), for " \
+                  "Severity; only records whose stored values name it were read." in text, text
+    assert "does not apply to the record" not in text
+    ok, text = await _find(world, where=[{"field": SEVERITY, "missing": True}], limit=0)
+    assert ok and "Not matched, because the attribute does not apply to the record (its type, or where it is filed): " \
+                  "2 records for Severity." in text, text
+    assert "Not counted: records an attribute does not apply to" not in text
+
+
+async def test_after_one_keys_prune_no_other_keys_not_applicable_count_is_given_as_whole(world: dict[str, Any]) -> None:
+    """``Severity in High`` prunes records without Severity; the Jira files Story points does not apply to go with them,
+    so a Story points count beside it would be short: both keys are said to be not counted."""
+    rows = world["provider"].rows
+    rows[4]["recordType"] = rows[6]["recordType"] = "FILE"
+    ok, text = await _find(world, where=[{"field": SEVERITY, "in": ["High"]}, {"field": POINTS, "missing": True}],
+                           limit=0)
+    assert ok and "Not counted: records an attribute does not apply to (their type, or where they are filed), for " \
+                  "Story points, Severity; only records whose stored values name it were read." in text, text
+    assert "does not apply to the record" not in text

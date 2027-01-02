@@ -33,12 +33,18 @@ from app.connectors.core.base.data_processor.record_people import PARTIAL_ROLE_W
 from app.connectors.core.base.data_processor.stated_assignees import states_assignees
 from app.models.content_state import ContentState
 from app.models.entities import pull_request_state_category
+from app.models.page_labels import (
+    PAGE_LABELS_PROPERTY,
+    PAGE_LABELS_READ_AT_PROPERTY,
+    fresh_read_at,
+)
 from app.models.work_state import StateCategory, state_category_of
 from app.modules.attributes.canonical import Case, canonical_keyword, keyword_set
 from app.modules.retrieval.carried_fields import (
     PULL_REQUEST_MILESTONE_CONNECTORS,
     Carries,
     carries,
+    reads_page_labels,
     unwritten_by_connector,
 )
 from app.modules.retrieval.person_identity import (
@@ -79,6 +85,7 @@ from app.modules.retrieval.record_query.extensions import registry
 from app.modules.retrieval.record_query.model import (
     BUILTIN_AGGREGATES,
     AllOf,
+    AnyOf,
     EntityCondition,
     ExtensionCondition,
     FieldCondition,
@@ -175,6 +182,30 @@ def reads_pull_request(row: Row, name: str) -> bool:
     return _reads_pull_request(row, field_spec(name))
 
 
+# The part of a row that holds a page's Webpage node (``carried_fields.reads_page_labels``).
+PAGE_ROW_SECTION = "webpage"
+
+
+def _reads_page(row: Row, spec: RecordField) -> bool:
+    """Whether ``row``'s value for ``spec`` is read from its Webpage node: the labels of a page whose connector stores them."""
+    return spec.name == "labels" and reads_page_labels(row)
+
+
+def reads_page(row: Row, name: str) -> bool:
+    """Whether ``row``'s value for the field ``name`` is read from its Webpage node."""
+    return _reads_page(row, field_spec(name))
+
+
+def _page_value(row: Row) -> list[Any] | None:
+    """A page's stored labels when they were read recently enough to be exact (``page_labels.fresh_read_at``); else
+    None, so a page whose labels were not read, or were read too long ago, stays not known rather than "no labels"."""
+    page = row.get(PAGE_ROW_SECTION) or {}
+    labels = page.get(PAGE_LABELS_PROPERTY)
+    if not isinstance(labels, list) or fresh_read_at(page.get(PAGE_LABELS_READ_AT_PROPERTY)) is None:
+        return None
+    return labels
+
+
 def _pull_request_unwritten(row: Row, spec: RecordField) -> bool:
     """Whether a pull request without a value for ``spec`` may have one: a milestone its connector does not store, or
     a resolved date it lacks though it is closed or its state is not known. An open one has no resolved date."""
@@ -253,7 +284,10 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
     if name == "extension" and _folder(row):
         # OneDrive stores an extension for a folder whose name has a dot (``Plans.pdf``); a folder has none.
         return None
-    value = _pull_request_value(row, spec) if _reads_pull_request(row, spec) else stored_value(row, spec)
+    if _reads_pull_request(row, spec):
+        value = _pull_request_value(row, spec)
+    else:
+        value = _page_value(row) if _reads_page(row, spec) else stored_value(row, spec)
     if spec.flag:
         if value is None and name == "has_file" and row.get(ATTACHED_FILE_ROW_KEY) is True:
             # Saved before the flag existed, with a file stored as its attachment. No such file says nothing.
@@ -404,21 +438,26 @@ _NEVER_CARRIED = "never_carried:"
 
 
 def _outside_attribute(row: Row, name: object) -> bool:
-    """Whether ``name`` is an attribute key ``row`` is outside of (another connector's, or outside the scope the key
-    names): neither a value of it, nor missing it, nor unknown, wherever the key is read."""
+    """Whether ``name`` is an attribute key ``row`` is outside of (``attr.NOT_APPLICABLE``: another connector's, or outside
+    the key's floor, scope or contexts; or a row resolved without the key): neither a value of it, nor missing it, nor
+    unknown, wherever the key is read. An undecided key is unknown, so it is not outside."""
     return is_attribute_key(name) and not attr.applies(row, str(name))
 
 
 def _attribute(cond: FieldCondition, row: Row) -> Verdict:
-    """A condition on an attribute key. A record the key does not apply to (another connector's, or one outside the
-    scope the key names) is left out, negated or not; an applicable record without a value is ``missing`` and a miss
-    for any value or range; an unknown one is neither."""
+    """A condition on an attribute key. A record the key does not apply to (``attr.NOT_APPLICABLE``: another
+    connector's, or one outside the key's floor, scope or contexts) is left out, negated or not; an applicable record
+    without a value is ``missing`` and a miss for any value or range; an unknown one is neither."""
     key = cond.field
+    if attr.not_applicable(row, key):
+        # A record the key does not apply to (another connector's, or outside the key's floor, scope or contexts): out of
+        # the condition, negated or not, and counted as such (``settle``), like a field its type never carries.
+        return Verdict(None, frozenset({_NEVER_CARRIED + key}))
     if attr.is_unknown(row, key):
         return Verdict(None, frozenset({key}))
     if _outside_attribute(row, key):
-        # Out of the condition whether it is negated or not, like a field the record's type never carries (``settle``):
-        # a plain miss would turn into a match under a ``not``.
+        # A row resolved without the key's binding names it nowhere: out of the condition too, since a plain miss would
+        # turn into a match under a ``not``.
         return Verdict(None, frozenset({_NEVER_CARRIED + key}))
     value = attr.value_of(row, key)
     if cond.missing is not None:
@@ -571,8 +610,9 @@ def _value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: A
     """Whether ``row`` holds no value for the field ``name`` that is known to be none, as ``missing`` and a grouping
     by the field both judge it: a field that can be not known (``missing_is_unknown``, ``unknown_values``, a mail field)
     whose value is not known, a mail's content state with no draft flag read, a core field its record's connector is not
-    known to store (``_connector_unwritten``), or a pull request that may hold one and has not written it
-    (``_pull_request_may_hold``). A ticket without its node still has none: its fields have no such marker."""
+    known to store (``_connector_unwritten``), a pull request that may hold one and has not written it
+    (``_pull_request_may_hold``), or a page whose labels are read and none are stored (``_reads_page``). A ticket without
+    its node still has none: its fields have no such marker."""
     if value is None:
         value = field_value(row, name)
     if value is not None:
@@ -588,7 +628,8 @@ def _value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: A
         return True
     if _older_form(spec, row):
         return True
-    return _pull_request_may_hold(row, spec)
+    # A page of a connector that stores its labels, with none stored: they were not read.
+    return _pull_request_may_hold(row, spec) or _reads_page(row, spec)
 
 
 def _not_written(spec: RecordField, row: Row) -> bool:
@@ -716,10 +757,20 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         inner = evaluate(cond.not_, row, recall=recall)
         return Verdict(None if inner.value is None else not inner.value, inner.unknown_fields, included=inner.absent)
     parts = [evaluate(c, row, recall=recall) for c in (cond.all_of if isinstance(cond, AllOf) else cond.any_of)]
-    if not isinstance(cond, AllOf):
+    return _combined(parts, all_of=isinstance(cond, AllOf), top=False)
+
+
+def _combined(parts: list[Verdict], *, all_of: bool, top: bool) -> Verdict:
+    """An ``all_of``'s or ``any_of``'s verdict from its parts'. ``top``: the query's own conditions, which must all hold;
+    a nested ``all_of`` with a part on a key the record is outside of is outside itself, whatever its other parts say,
+    so no ``not`` above it turns a false sibling into a match. At the top a failed condition stays a plain miss and
+    ``settle`` reads the outside part."""
+    if not all_of:
         parts = _without_branches_outside_their_keys(parts)
+    elif not top and (outside := [p for p in parts if _outside_mark(p)]):
+        return Verdict(None, frozenset().union(*(p.unknown_fields for p in outside)))
     unknown = frozenset().union(*(p.unknown_fields for p in parts if p.value is None))
-    decisive = False if isinstance(cond, AllOf) else True
+    decisive = not all_of
     if any(p.value is decisive for p in parts):
         misses = [p for p in parts if p.value is False]
         # Named as lacking only when nothing but missing values ruled the record out.
@@ -728,6 +779,11 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         # Named as included only when every branch that matched did so on a missing value.
         included = frozenset().union(*(p.included for p in hits)) if decisive and all(p.included for p in hits) else frozenset()
         return Verdict(decisive, absent=absent, included=included)
+    outside = [p for p in parts if _outside_mark(p)]
+    if not decisive and outside:
+        # The query's own conditions with none failed: a part on a key the record is outside of cannot hold, so the
+        # record is outside, not unknown for the other parts (``settle``).
+        return Verdict(None, frozenset().union(*(p.unknown_fields for p in outside)))
     if unknown:
         return Verdict(None, unknown)
     if decisive:
@@ -887,7 +943,9 @@ def _role_held(row: Row, edges: set[str], role: str, *, missing: bool) -> Verdic
 
 
 def evaluate_all(conditions: list[Condition], row: Row, *, recall: bool = False) -> Verdict:
-    return evaluate(AllOf(all_of=conditions), row, recall=recall) if conditions else Verdict(True)
+    if not conditions:
+        return Verdict(True)
+    return _combined([evaluate(c, row, recall=recall) for c in conditions], all_of=True, top=True)
 
 
 def _joined(conditions: Iterable[Condition]) -> Iterator[Condition]:
@@ -901,7 +959,127 @@ def _joined(conditions: Iterable[Condition]) -> Iterator[Condition]:
             yield cond
 
 
+# Past this many undecided keys in one verdict, a record stays unknown rather than being judged under every reading.
+_MAX_UNDECIDED_READINGS = 4
+
+
 def settle(conditions: list[Condition], row: Row, *, recall: bool = False) -> Verdict:
+    """What ``conditions`` say of ``row`` once a field its type never carries is settled (``_settle_carried``), and once
+    an attribute key whose contexts cannot say whether it applies (``attr.UNDECIDED``) is judged under both readings:
+    the record holds no value of it either way, so where lacking it and the key not applying give the same answer
+    (``in``, a range or ``missing: false``: a miss both ways) that answer is exact, and only where they differ
+    (``missing: true``, a negation) does the record stay unknown. A store's attribute prune drops such a record for the
+    same reason, so the scan and the evaluator agree, past ``_MAX_UNDECIDED_READINGS`` keys too (``_either``). Up to
+    that many keys every joint reading is tried: a key named twice is read the same way in both places, which
+    ``_either``'s one pass cannot tell."""
+    verdict = _settle_carried(conditions, row, recall=recall)
+    # Every undecided key the conditions name, not only those the verdict is open for: a definite part (a false
+    # sibling in an all_of) may hide one whose readings would change the answer under a negation.
+    named = _attribute_keys(conditions)
+    keys = [k for k in attr.undecided(row) if k in named]
+    if not keys:
+        return verdict
+    if len(keys) <= _MAX_UNDECIDED_READINGS:
+        values = {r.value for r in _readings(conditions, row, keys, recall=recall)}
+        if values in ({False}, {True}):
+            (value,) = values
+            return verdict if verdict.value is value else Verdict(value)
+        return verdict if verdict.value is None else Verdict(None, frozenset(keys))
+    # Too many keys to read every way at once. Read each undecided key both ways at once instead, in one pass over the
+    # conditions (``_either``): an answer it gives holds under every reading. It finds every miss the prune drops a
+    # record for (a condition that must hold, or an any_of of them, missing under both readings of its own keys).
+    either = _either(conditions, row, frozenset(keys), recall=recall)
+    if either is not None:
+        return verdict if verdict.value is either else Verdict(either)
+    return verdict if verdict.value is None else Verdict(None, frozenset(keys))
+
+
+# What a condition can come to over the readings of the undecided keys: a match, a miss, outside the keys it reads
+# (``_outside_mark``), or unknown for another reason.
+_T, _F, _OUT, _UNK = "match", "miss", "outside", "unknown"
+
+
+def _either(conditions: list[Condition], row: Row, keys: frozenset[str], *, recall: bool) -> bool | None:
+    """``conditions``' answer where every reading of the undecided ``keys`` gives the same one, else None. Each key
+    is read both ways wherever it is named, independently, so the outcomes found are a superset of the joint
+    readings': a single answer is exact, and where each key is named once the superset is exact too. Linear in the
+    size of the conditions."""
+    outcomes = _fold_all([_outcomes(c, row, keys, recall=recall) for c in conditions], top=True)
+    # At the top a part outside its keys leaves the record out (``settle``), so outside and a miss are one answer;
+    # unknown for another reason decides nothing.
+    answers = {{_T: True, _F: False, _OUT: False}.get(o) for o in outcomes}
+    return answers.pop() if len(answers) == 1 and None not in answers else None
+
+
+def _kind(verdict: Verdict) -> str:
+    if verdict.value is not None:
+        return _T if verdict.value else _F
+    return _OUT if _outside_mark(verdict) else _UNK
+
+
+def _outcomes(cond: Condition, row: Row, keys: frozenset[str], *, recall: bool) -> set[str]:
+    if isinstance(cond, Not):
+        flip = {_T: _F, _F: _T}
+        return {flip.get(o, o) for o in _outcomes(cond.not_, row, keys, recall=recall)}
+    if isinstance(cond, AllOf):
+        return _fold_all([_outcomes(c, row, keys, recall=recall) for c in cond.all_of], top=False)
+    if isinstance(cond, AnyOf):
+        return _fold_any([_outcomes(c, row, keys, recall=recall) for c in cond.any_of])
+    named = _attribute_keys([cond]) & keys
+    if not named:
+        return {_kind(evaluate(cond, row, recall=recall))}
+    if isinstance(cond, FieldCondition):
+        # One key: lacking it (held with no value) or not applying.
+        return {_kind(evaluate(cond, attr.read_as(row, named, ()), recall=recall)),
+                _kind(evaluate(cond, attr.read_as(row, (), named), recall=recall))}
+    return {_UNK}
+
+
+def _fold_all(parts: list[set[str]], *, top: bool) -> set[str]:
+    """An all_of's outcomes from its parts' (``_combined``): nested, a part outside its keys makes it outside whatever
+    the others are; at the top a failed condition is a plain miss first."""
+    rank = [_F, _OUT, _UNK, _T] if top else [_OUT, _F, _UNK, _T]
+    out = {_T}
+    for part in parts:
+        out = {min(a, b, key=rank.index) for a in out for b in part}
+    return out
+
+
+def _fold_any(parts: list[set[str]]) -> set[str]:
+    """An any_of's outcomes from its branches' (``_combined``): a branch outside its keys is no branch while another
+    applies, and the any_of is outside only when every branch is."""
+    def pair(a: str, b: str) -> str:
+        if a == _OUT or b == _OUT:
+            return b if a == _OUT else a
+        return _T if _T in (a, b) else _UNK if _UNK in (a, b) else _F
+    out = {_OUT}
+    for part in parts:
+        out = {pair(a, b) for a in out for b in part}
+    return out
+
+
+def _attribute_keys(conditions: Iterable[Condition]) -> set[str]:
+    """The attribute keys ``conditions`` name, at any depth."""
+    out: set[str] = set()
+    for cond in conditions:
+        if isinstance(cond, FieldCondition) and is_attribute_key(cond.field):
+            out.add(cond.field)
+        elif isinstance(cond, (AllOf, AnyOf)):
+            out |= _attribute_keys(cond.all_of if isinstance(cond, AllOf) else cond.any_of)
+        elif isinstance(cond, Not):
+            out |= _attribute_keys([cond.not_])
+        elif isinstance(cond, ExtensionCondition) and cond.resolution is not None:
+            out |= _attribute_keys(cond.resolution.conditions)
+    return out
+
+def _readings(conditions: list[Condition], row: Row, keys: list[str], *, recall: bool) -> list[Verdict]:
+    """``conditions`` settled under every reading of the undecided ``keys``: each key lacked or not applying."""
+    return [_settle_carried(conditions, attr.read_as(row, [k for i, k in enumerate(keys) if mask >> i & 1],
+                                                     [k for i, k in enumerate(keys) if not mask >> i & 1]),
+                            recall=recall) for mask in range(1 << len(keys))]
+
+
+def _settle_carried(conditions: list[Condition], row: Row, *, recall: bool = False) -> Verdict:
     """What ``conditions`` say of ``row`` once a field its type never carries is settled: unknown for that reason alone in
     one of the conditions that must all hold, it cannot match, whatever the others turn out to be. Below those a not
     may still turn a miss into a match, so there it stays unknown, for the reasons that can change."""
@@ -1305,4 +1483,4 @@ def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Grou
 
 __all__ = ["ROLES_HELD", "ROLE_CARRIERS", "OTHER", "bounded_groups", "may_be_in_another_group", "other_group", "EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
            "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NOT_KEPT", "NO_VALUE", "VALUE_UNKNOWN", "WITHOUT_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "AggregateValue", "aggregate_value", "evaluate", "evaluate_all",
-           "field_value", "groups", "reads_pull_request", "record_type", "settle", "stored_value", "tally", "without_group"]
+           "field_value", "groups", "reads_page", "reads_pull_request", "record_type", "settle", "stored_value", "tally", "without_group"]

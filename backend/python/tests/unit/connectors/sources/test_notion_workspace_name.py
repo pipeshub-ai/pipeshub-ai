@@ -29,10 +29,6 @@ from app.connectors.sources.notion.per_user import (
     check_token_workspace,
     verify_token,
 )
-from app.sources.client.notion.notion import (
-    NotionRESTClientViaOAuth,
-    NotionRESTClientViaToken,
-)
 from tests.support.log_capture import assert_not_logged, logged_line
 from tests.unit.connectors.sources.test_notion_connect_invites import (
     CONFIG_C1,
@@ -129,13 +125,13 @@ def test_the_token_response_keeps_the_workspace_and_the_stored_credentials_do_no
 
 class TestConnectRequest:
     async def _send(self, store: _Store, *, source: str = "Notion", connector: str = "Team Notion",
-                    reconnect: bool = False, sign_in: bool = True) -> tuple[dict, dict]:
+                    reconnect: bool = False) -> tuple[dict, dict]:
         notifications = MagicMock(publish_notification=AsyncMock(return_value=True))
         with patch(f"{_INVITES}.get_configured_frontend_base_url", new=AsyncMock(return_value="https://ph.example")), \
                 patch(f"{_INVITES}._send_email", new=AsyncMock(return_value=True)) as mail:
             await send_connect_request(
                 ConnectRequest(org_id="org-1", connector_id="c1", connector_name=connector, source_name=source,
-                               user_id="u1", email="u1@acme.com", reconnect=reconnect, sign_in=sign_in),
+                               user_id="u1", email="u1@acme.com", reconnect=reconnect),
                 config_service=store, notification_service=notifications, logger=MagicMock(), now_ms=0,
             )
         return notifications.publish_notification.await_args.kwargs, mail.await_args.kwargs
@@ -147,7 +143,7 @@ class TestConnectRequest:
         note, mail = await self._send(store, reconnect=reconnect)
         verb = "Reconnect" if reconnect else "Connect"
         assert note["title"] == f"{verb} your Notion account for the Acme workspace"
-        assert note["message"].endswith("Choose the Acme workspace when Notion asks.")
+        assert note["message"].endswith(" You will need a personal access token from the Acme workspace.")
         assert mail["subject"] == f"{verb} your Notion account to PipesHub: Acme workspace"
         assert mail["template_data"]["workspaceName"] == "Acme" and mail["template_data"]["asksForWorkspace"] is True
 
@@ -155,31 +151,20 @@ class TestConnectRequest:
         note, mail = await self._send(_Store())
         assert note["title"] == "Connect your Notion account for the Team Notion connector"
         assert note["message"].endswith(
-            "Notion may ask which workspace to choose. Your admin can tell you which one the Team Notion connector uses.")
-        assert "Notion workspace" not in note["message"]  # the connector's stand-in name is never shown
+            " You will need a personal access token from Notion."
+            " Your admin can tell you which Notion workspace the Team Notion connector uses.")
         assert mail["template_data"]["workspaceName"] is None
-
-    @pytest.mark.parametrize(("name", "ending"), [
-        ("Acme", "Create the token in the Acme workspace."),
-        (None, "Your admin can tell you which Notion workspace the Team Notion connector uses."),
-    ])
-    async def test_a_token_connector_never_says_notion_will_ask(self, name: str | None, ending: str) -> None:
-        store = _Store()
-        await save_workspace_name(store, "c1", "ws-1", name)
-        note, mail = await self._send(store, sign_in=False)
-        assert note["message"].endswith(ending) and "asks" not in note["message"]
-        assert mail["template_data"]["pastesToken"] is True
 
     async def test_a_name_that_says_workspace_or_connector_is_not_doubled(self) -> None:
         store = _Store()
         note, mail = await self._send(store, connector="Notion connector")
         assert note["title"] == "Connect your Notion account for Notion connector"
-        assert note["message"].endswith("Your admin can tell you which one Notion connector uses.")
+        assert note["message"].endswith("Your admin can tell you which Notion workspace Notion connector uses.")
         assert mail["template_data"]["connectorPhrase"] == "Notion connector"
         await save_workspace_name(store, "c1", "ws-1", "Acme Workspace")
         note, mail = await self._send(store)
         assert note["title"] == "Connect your Notion account for Acme Workspace"
-        assert note["message"].endswith("Choose Acme Workspace when Notion asks.")
+        assert note["message"].endswith(" You will need a personal access token from Acme Workspace.")
         assert mail["subject"].endswith(": Acme Workspace") and mail["template_data"]["addNoun"] is False
 
     async def test_a_stored_name_cannot_break_the_subject(self) -> None:
@@ -232,7 +217,8 @@ class TestVerifyToken:
         user_client, admin_client = MagicMock(), MagicMock()
         user_client.get_client.return_value.close = admin_client.get_client.return_value.close = AsyncMock()
         sources = {
-            user_client: MagicMock(retrieve_bot_user=AsyncMock(return_value=answer(me))),
+            user_client: MagicMock(retrieve_bot_user=AsyncMock(return_value=answer(me)),
+                                   search=AsyncMock(return_value=answer({}))),
             admin_client: MagicMock(retrieve_bot_user=AsyncMock(return_value=answer(admin))),
         }
         client = MagicMock(return_value=user_client, build_from_services=AsyncMock(return_value=admin_client))
@@ -351,16 +337,6 @@ class TestTheSync:
         _, connection, read = await self._pass("ws-1")
         assert connection.active
         read.assert_not_awaited()
-
-
-@pytest.mark.parametrize(("client", "sign_in"), [(NotionRESTClientViaOAuth, True), (NotionRESTClientViaToken, False)])
-async def test_the_syncs_own_invite_says_whether_notion_will_ask(client: type, sign_in: bool) -> None:
-    connector = _connector()
-    connector.config_service = _Store()  # the connector's config cannot be read: get_config answers None
-    connector.notion_client.get_client.return_value = MagicMock(spec=client)
-    with patch(f"{_CONNECTOR}.send_connect_request", new=AsyncMock(return_value=(True, True))) as send:
-        await connector._ask_to_connect("u1", "u1@acme.com", reconnect=False)
-    assert send.await_args.args[0].sign_in is sign_in
 
 
 class TestAConnectLinkThatNoLongerOpens:

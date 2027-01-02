@@ -56,8 +56,6 @@ class ConnectRequest:
     reconnect: bool = False
     inviter_name: str | None = None
     org_name: str | None = None
-    # False when the connector takes a pasted token, so the source never asks which workspace.
-    sign_in: bool = True
 
 
 async def send_connect_request(
@@ -86,16 +84,13 @@ async def send_connect_request(
             label, phrase = with_noun(workspace, "workspace")
             add_noun = label != workspace
             title = f"{title} for {phrase}"
-            # An f-string that starts with "Create" reads as SQL to Semgrep.
-            make_token = "Create the token in"
-            message += f" Choose {phrase} when {source} asks." if request.sign_in else f" {make_token} {phrase}."
+            message += f" You will need a personal access token from {phrase}."
         else:
             label = connector_label
             title = f"{title} for {connector_phrase}"
             message += (
-                f" {source} may ask which workspace to choose. Your admin can tell you which one {connector_phrase} uses."
-                if request.sign_in
-                else f" Your admin can tell you which {source} workspace {connector_phrase} uses."
+                f" You will need a personal access token from {source}."
+                f" Your admin can tell you which {source} workspace {connector_phrase} uses."
             )
         # In the title and subject too, so that two connectors of one source are told apart in a list.
         subject = f"{subject}: {label}"
@@ -128,7 +123,6 @@ async def send_connect_request(
                 "sourceName": source,
                 "workspaceName": workspace,
                 "asksForWorkspace": picks_workspace,
-                "pastesToken": not request.sign_in,
                 "addNoun": add_noun,
                 "connectorPhrase": connector_phrase,
                 "link": link,

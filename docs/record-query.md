@@ -49,7 +49,7 @@ graph providers, or the `find_records` agent tool.
 | `resolution_days` | number | ticket | derived: `resolved - created`, whole days |
 | `state_category` | value: not_started, in_progress, open, done, cancelled | ticket, project | `Ticket.stateCategory` / `Project.stateCategory`; a ticket without one: `state_category_of(Ticket.status)` |
 | `item_type` | value (source names) | ticket | `Ticket.type` |
-| `labels`, `component`, `release`, `iteration` | list of values | ticket; `labels` also pull request | `Ticket.labels`, `.components`, `.fixVersions`, `.iterations`; a pull request's `labels` |
+| `labels`, `component`, `release`, `iteration` | list of values | ticket; `labels` also pull request | `Ticket.labels`, `.components`, `.fixVersions`, `.iterations`; a pull request's `labels`; a Confluence page's or blog post's `Webpage.labels` only for a connector in `PAGE_LABEL_CONNECTORS` (`carried_fields.py`, empty in this build, so a page's labels are never carried), where a page with none stored, with no `labelsReadAt`, or read longer ago than `PAGE_LABELS_FRESH_MS` (30 days, `app/models/page_labels.py`) is unknown: it neither matches nor is excluded and joins the not-known count, and an answer that names `labels` says `page labels as read on or after <day>`: the freshness bound (30 days back) when a `labels` condition lets the store drop pages, else the oldest read it took, plus `<N> pages: label list older than 30 days or never read` for the pages it left not known |
 | `milestone` | value | ticket, pull request | `Ticket.milestone`, a pull request's `milestone`; unknown for a pull request whose connector stores none (`PULL_REQUEST_MILESTONE_CONNECTORS` in `carried_fields.py`: GitLab keeps no milestone on a merge request) |
 | `points` | number | ticket | `Ticket.storyPoints` |
 | `project_status` | text | project | `Project.status` |
@@ -983,7 +983,7 @@ timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
 targetAt, completedAt, stateCategory, from the Project type node), `pullRequest`
-(status, stateCategory, labels, milestone, closedAt, mergedAt), the deal fields, `mail` (subject, fromAddress, fromDomain, toAddresses, ccAddresses, recipientDomains, hasAttachments, isDraft, mailboxId, threadId, from the Mail type node), `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
+(status, stateCategory, labels, milestone, closedAt, mergedAt), `webpage` (labels, labelsReadAt, from the Webpage type node), the deal fields, `mail` (subject, fromAddress, fromDomain, toAddresses, ccAddresses, recipientDomains, hasAttachments, isDraft, mailboxId, threadId, from the Mail type node), `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
 `organizations: [{id, name}]`, `links: [{id, relation}]`, `extractionStatus`,
 the fields first use needs (`indexingStatus`, `virtualRecordId`,
 `contentRev`, `mimeType`), and `entities: [{type, id}]`, the query's
@@ -1138,22 +1138,63 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   Such a record, and a record of another connector, is in no condition on the
   key, negated or not (`missing`, `in` and a range alike: the evaluator leaves
   it out as it does a field the record's type never carries, so a `not` does
-  not turn the miss into a match), is not unknown, and is not counted as
-  empty: an aggregate of the key neither sums it nor counts it as missing,
-  and grouped by the key it is `(<key> does not apply)`, never `(no <key>)`
-  (`evaluate._outside_attribute`). Inside an `any_of`, a branch on a key the record is
-  outside of is no branch of the record's while another branch applies to
-  it, so `not(any_of(...))` over two data sources' keys judges each row by its
-  own data source's branch alone (what it lacks, and what it matches on a
-  missing value); a record outside every branch stays out. Inside an `all_of`
-  such a part keeps the record out, as a condition that must hold does and as
-  the store's prune reads it. A custom source's key applies to every record of the
+  not turn the miss into a match), is not unknown, is not counted as empty,
+  and the answer counts it as a record the attribute does not apply to
+  (`never_carried`, the key's own line), or, when an attribute prune kept the
+  scan from reading such records, says they are not counted (below); an
+  aggregate of the key neither sums it nor counts it as missing, and grouped
+  by the key it is `(<key> does not apply)`, never `(no <key>)`
+  (`evaluate._outside_attribute`). Inside an `any_of`, a branch on a key the
+  record is outside of is no branch of the record's while another branch
+  applies to it, so `not(any_of(...))` over two data sources' keys judges each
+  row by its own data source's branch alone (what it lacks, and what it
+  matches on a missing value); a record outside every branch stays out. Inside
+  an `all_of` such a part keeps the record out, as a condition that must hold
+  does and as the store's prune reads it: a nested `all_of` with such a part
+  is outside the key too, whatever its other parts say, so a `not` above it
+  never turns a false sibling into a match and an `any_of` above it drops it;
+  among the query's own conditions a failed one stays a plain miss.
+  Inside that floor a definition
+  may narrow further with stored applicability contexts
+  (`AttributeDefinition.applicability`), judged against the row alone
+  (`attribute_key_scope.applicability_subject`: its connector and record
+  group; no row carries the source's own type of a record, such as a Jira
+  issue type, yet): a stored value decides, and the contexts judge only a
+  record known to hold none (one read in a chunk older than its last change,
+  or never read, is unknown, as on any record, since it may hold a value
+  now); a context that rules the record out leaves it out as above; a
+  dimension the row does not carry leaves a record with no value undecided
+  (`attributes.UNDECIDED`): it lacks the key or the key does not apply to it,
+  and `evaluate.settle` judges the conditions
+  under both readings (every reading of up to `_MAX_UNDECIDED_READINGS` such
+  keys at once; past that each key read both ways wherever it is named, in
+  one pass, `evaluate._either`, exact where each key is named once, so a
+  sibling that decides every reading still decides and every record a prune
+  drops is still found a miss; a key named twice may then leave a record
+  unknown whose readings agree, never answered otherwise), so it is an exact miss where both leave it out (`in`, a
+  range, `missing: false`) and unknown only where they differ (`missing: true`,
+  a negation), and unknown when grouped by the key; a key not answering is unknown on every record inside the floor,
+  never applying everywhere; at most `MAX_APPLICABILITY_CONTEXTS` contexts a
+  definition, and `describe` names no record group. Contexts never widen what
+  the floor allows, and nothing writes them yet. A custom source's key applies to every record of the
   source (`KEYS_FOR_EVERY_RECORD`); every connector that writes
   `source_attributes` is in one of these tables. The scope is read from the
   key and the row alone: nothing
   is stored, and no store prunes on it (a `missing: true` pushes nothing, and
   a value condition's prune drops only records without the key, which are
-  misses here too). A value from extraction answers only for keys that take one, and
+  misses, records the key does not apply to, or records with no value whose
+  contexts cannot say which of the two they are: a miss under either reading,
+  so never a match and never unknown). After such a
+  prune those records are not read, so neither is counted: the answer says
+  records the attribute does not apply to are not counted for any key a
+  condition names (`RecordQueryResult.not_applicable_uncounted`, set whenever
+  `pushdown.pruned_keys` is not empty: a record outside the pruned key is
+  usually outside the others too) instead of giving a short count. `missing: true` and a negation prune
+  nothing, and count them. A record of another connector is left out the same way:
+  a condition on the key that must hold scans the key's connector alone
+  (`engine._attribute_connectors`, `missing` included), and a negated,
+  `any_of` or grouping use, which reads every connector, leaves the other
+  connectors' records out of the key, counted as not applicable. A value from extraction answers only for keys that take one, and
   the total is then labelled `includes_extracted_values`. Claim maps never
   leave the engine: a row carries only the bound keys' values.
 - **Relative dates.** A date bound may be `now` or `today` with an offset:

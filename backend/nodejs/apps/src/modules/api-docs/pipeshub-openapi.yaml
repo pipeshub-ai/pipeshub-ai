@@ -1463,7 +1463,7 @@ components:
           type: boolean
         signInAvailable:
           type: boolean
-          description: True when users can sign in with the source (the connector uses an OAuth app); otherwise they paste a token.
+          description: True when users can sign in with the source (the connector uses an OAuth app). Pasting a personal access token works either way.
         connection:
           allOf:
             - $ref: '#/components/schemas/ConnectorUserConnection'
@@ -80005,7 +80005,7 @@ paths:
                               type: string
                               nullable: true
                               description: |-
-                                The source workspace to choose when connecting, as the source names it. Null when not
+                                The source workspace to create the token in, or to choose when signing in, as the source names it. Null when not
                                 known yet.
                             optedOut:
                               type: boolean
@@ -80566,7 +80566,7 @@ paths:
                   workspaceName:
                     type: string
                     nullable: true
-                    description: The source workspace to choose when connecting; null when not known yet.
+                    description: The source workspace to create the token in, or to choose when signing in; null when not known yet.
                   expiresAt:
                     type: integer
                     format: int64
