@@ -126,14 +126,14 @@ PARENT, REPLY, LATER = "1767200000.000100", "1767200050.000200", "1767200090.000
 
 
 async def test_a_chat_row_carries_its_channels_pins_and_its_own_range(store: tuple[Any, str, str, dict]) -> None:
-    """The pair is written to the channel group as the connector writes it (``update_node``), a later listing of the
+    """The pair is written to the channel group as the connector writes it (``batch_update_nodes``), a later listing of the
     channel keeps it, and each record's pinned follows from the row alone."""
     graph, org, run, made = store
     channel, unread = _channel(org, run, "general", channel_type="PUBLIC"), _channel(org, run, "unread")
     await graph.batch_upsert_record_groups([channel, unread])
     made[C.RECORD_GROUPS.value] = {channel.id, unread.id}
-    assert await graph.update_node(channel.id, C.RECORD_GROUPS.value, {
-        CHANNEL_PINS_PROPERTY: [f"{PARENT}:{REPLY}"], CHANNEL_PINS_READ_AT_PROPERTY: NOW - 60_000})
+    await graph.batch_update_nodes([{"id": channel.id, CHANNEL_PINS_PROPERTY: [f"{PARENT}:{REPLY}"],
+                                     CHANNEL_PINS_READ_AT_PROPERTY: NOW - 60_000}], C.RECORD_GROUPS.value)
     await graph.batch_upsert_record_groups([_channel(org, run, "general", channel_type="PUBLIC")])
 
     def record(name: str, group: str, start: str, end: str, *, thread: str | None = None) -> MessageRecord:
