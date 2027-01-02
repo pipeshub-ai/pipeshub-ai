@@ -472,12 +472,13 @@ async def test_a_label_pass_and_a_sweep_from_the_first_issue_make_a_total_exact(
     c.data_entities_processor.data_store_provider = GraphDataStore(logger, w.graph)
     c.record_sync_point = SimpleNamespace(read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock())
 
-    async def ds_call(_method: object, repo_id: int, **kwargs: Any) -> Any:  # noqa: ANN401
+    async def ds_call(_method: object, owner: str, name: str, **kwargs: Any) -> Any:  # noqa: ANN401
+        (repo_id,) = [r for r, (full_name, _, _) in REPOS.items() if full_name == f"{owner}/{name}"]
         page = _labels(repo_id, [i for i, _ in REPOS[repo_id][2]]) if kwargs["page"] == 1 else []
         return GitHubResponse(success=True, data=page)
 
     c.runtime.ds_call = ds_call
-    repo = SimpleNamespace(id=101, full_name="acme/web", has_issues=True)
+    repo = SimpleNamespace(id=101, full_name="acme/web", name="web", owner=SimpleNamespace(login="acme"), has_issues=True)
     labels = LabelAttributes(c)
     await labels.load([repo], complete=True)
     assert labels.found is not None and labels.found.fetched

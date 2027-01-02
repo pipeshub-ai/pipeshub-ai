@@ -270,7 +270,7 @@ class LabelAttributes:
                 if self._spare_pages <= 0:
                     raise _BudgetSpent
                 self._spare_pages -= 1
-            return await c.runtime.ds_call(c.data_source.list_labels, repo.id,
+            return await c.runtime.ds_call(c.data_source.list_labels, repo.owner.login, repo.name,
                                            per_page=issue_labels.LABELS_PAGE_SIZE, page=number)
 
         try:

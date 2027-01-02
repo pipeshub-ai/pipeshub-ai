@@ -249,13 +249,9 @@ def _connector() -> MagicMock:
     return c
 
 
-#: The repositories the label pages below are given for, by the numeric id the pass reads them with.
-_REPO_NAMES = {901: "api", 902: "web"}
-
-
 def _labels_by_repo(by_repo: dict[str, Any]) -> AsyncMock:
-    async def ds_call(method: object, repo_id: int, **kwargs: Any) -> MagicMock:  # noqa: ANN401
-        return by_repo[_REPO_NAMES[repo_id]] if kwargs["page"] == 1 else ok_response([])
+    async def ds_call(method: object, _owner: str, repo: str, **kwargs: Any) -> MagicMock:  # noqa: ANN401
+        return by_repo[repo] if kwargs["page"] == 1 else ok_response([])
 
     return AsyncMock(side_effect=ds_call)
 
@@ -647,9 +643,9 @@ def _github_client() -> GitHubClient:
 
 
 @pytest.mark.parametrize(("link", "more"), [
-    ('<https://api.github.com/repositories/9/labels?per_page=100&page=2>; rel="next", '
-     '<https://api.github.com/repositories/9/labels?per_page=100&page=4>; rel="last"', True),
-    ('<https://api.github.com/repositories/9/labels?per_page=100&page=1>; rel="prev"', False),
+    ('<https://api.github.com/repos/acme/api/labels?per_page=100&page=2>; rel="next", '
+     '<https://api.github.com/repos/acme/api/labels?per_page=100&page=4>; rel="last"', True),
+    ('<https://api.github.com/repos/acme/api/labels?per_page=100&page=1>; rel="prev"', False),
     (None, False),
 ])
 async def test_a_labels_page_has_a_next_page_only_when_github_links_one(link: str | None, more: bool) -> None:
@@ -661,10 +657,10 @@ async def test_a_labels_page_has_a_next_page_only_when_github_links_one(link: st
         return httpx.Response(200, json=[_label(11, "bug")], headers={"link": link} if link else {})
 
     ds = GitHubAsyncDataSource(_github_client(), transport=httpx.MockTransport(handler))
-    res = await ds.list_labels(9, per_page=LABELS_PAGE_SIZE, page=2)
+    res = await ds.list_labels("acme", "api", per_page=LABELS_PAGE_SIZE, page=2)
 
     assert res.success is True and res.has_next_page is more
-    assert (seen["path"], seen["per_page"], seen["page"]) == ("/repositories/9/labels", "100", "2")
+    assert (seen["path"], seen["per_page"], seen["page"]) == ("/repos/acme/api/labels", "100", "2")
     assert res.data[0]._rawData == _label(11, "bug")
 
 
@@ -673,11 +669,11 @@ async def test_a_labels_page_that_is_not_a_list_is_a_failed_read_not_an_empty_on
         return httpx.Response(200, json={"message": "not a list"})
 
     ds = GitHubAsyncDataSource(_github_client(), transport=httpx.MockTransport(handler))
-    res = await ds.list_labels(9, per_page=LABELS_PAGE_SIZE, page=1)
+    res = await ds.list_labels("acme", "api", per_page=LABELS_PAGE_SIZE, page=1)
 
     assert res.success is False
     with pytest.raises(LabelsUnread):
-        await read_repository_labels(lambda _page: ds.list_labels(9, per_page=LABELS_PAGE_SIZE, page=1))
+        await read_repository_labels(lambda _page: ds.list_labels("acme", "api", per_page=LABELS_PAGE_SIZE, page=1))
 
 
 async def test_an_empty_page_with_a_next_link_reads_on() -> None:
@@ -1235,7 +1231,7 @@ async def test_the_account_window_is_the_one_github_last_reported() -> None:
     window = GitSync._account_window(SimpleNamespace(c=SimpleNamespace(data_source=ds)))
     assert (window.limit, window.remaining, window.reserve_percent) == (5000, 5000, ds._rest._reserve_percent)
 
-    await ds.list_labels(9, per_page=1, page=1)
+    await ds.list_labels("acme", "api", per_page=1, page=1)
 
     window = GitSync._account_window(SimpleNamespace(c=SimpleNamespace(data_source=ds)))
     assert (window.limit, window.remaining) == (5000, 40)
