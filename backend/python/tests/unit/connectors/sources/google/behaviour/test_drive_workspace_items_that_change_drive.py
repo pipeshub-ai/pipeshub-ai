@@ -21,6 +21,7 @@ from test_drive_workspace_sync_behaviour import (  # noqa: F401
     Workspace,
     _folder_of_a_suspended_owner,
     no_pacing_delays,
+    opens,
     reaches,
     reader,
     ws,
@@ -737,6 +738,99 @@ async def test_a_moved_item_is_settled_while_the_list_of_a_group_stored_on_it_fa
     ws.http.clear_faults()
     await ws.sync()
     assert TEAM in _groups(ws, "f") and not {CAROL, PARTNER} & _people(ws, "f") and not _owed(ws)
+
+
+OTHER, TEAM_LIST = "other@example.com", f"/admin/directory/v1/groups/{TEAM}/members"
+
+
+async def _moved_while_a_list_fails(ws: Workspace, *, now: list[str], perms: tuple = ()) -> None:  # noqa: F811
+    """f was shared with TEAM, which holds Zoe, and with OTHER, which holds Zoe, Carol and Dave. It is in sd-2 now, shared with
+    TEAM alone. TEAM holds ``now``, and its list gives an error."""
+    for email in (DAVE, ZOE):
+        ws.world.add_user(email)
+        ws.records.active_users.append(User(id=f"u-{email}", email=email, is_active=True))
+    ws.world.add_group(TEAM, [ZOE])
+    ws.world.add_group(OTHER, [CAROL, DAVE, ZOE])
+    shared = {"type": "group", "role": "reader", "emailAddress": TEAM}
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB, perms=[shared, {**shared, "emailAddress": OTHER}])
+    await ws.sync()
+    assert {TEAM, OTHER} <= set(_groups(ws, "f"))
+    ws.world.groups[TEAM]["members"] = now
+    _to(ws, "f", "sd-2", "sd-2", perms=[shared, *perms])
+    for change in ws.world.log:
+        change.affected.discard(ZOE)  # a change she reads herself gives her a grant of her own in any case
+    ws.http.fail("GET", TEAM_LIST, 500, "backendError")
+
+
+@pytest.mark.parametrize("another", ["every other answer is there", "one more answer is missing"])
+@pytest.mark.parametrize("stored", ["its people are stored", "none of its people is stored"])
+async def test_who_opens_a_moved_item_through_a_group_has_no_grant_beside_it_once_it_is_listed(
+    drives: Workspace, stored: str, another: str,
+) -> None:
+    """Zoe keeps the file while the list fails. What she is given for that time goes when the list is there."""
+    ws = drives  # noqa: F811
+    await _moved_while_a_list_fails(ws, now=[ZOE])
+    if stored != "its people are stored":
+        ws.records.user_groups[TEAM] = (ws.records.user_groups[TEAM][0], [])
+    if another != "every other answer is there":
+        ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == CAROL)
+    for _ in range(2):
+        await ws.sync()
+        assert TEAM in _groups(ws, "f") and OTHER not in _groups(ws, "f") and _owed(ws)
+        assert opens(ws, ZOE, "f") and not opens(ws, CAROL, "f") and not opens(ws, DAVE, "f")
+    ws.http.clear_faults()
+    await ws.sync()
+    assert TEAM in _groups(ws, "f") and ZOE not in _people(ws, "f") and opens(ws, ZOE, "f") and not _owed(ws)
+    assert not (ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY) or {}).get("given")
+    ws.world.groups[TEAM]["members"] = [BOB]
+    await ws.sync()
+    assert not opens(ws, ZOE, "f")
+
+
+async def test_who_left_a_group_whose_list_fails_keeps_a_moved_item_shared_with_them(drives: Workspace) -> None:
+    ws = drives  # noqa: F811
+    await _moved_while_a_list_fails(ws, now=[BOB], perms=(reader(ZOE),))
+    for _ in range(2):
+        await ws.sync()
+        assert opens(ws, ZOE, "f") and not opens(ws, CAROL, "f") and _owed(ws)
+    ws.http.clear_faults()
+    for _ in range(2):
+        await ws.sync()
+        assert ZOE in _people(ws, "f") and not opens(ws, CAROL, "f") and not _owed(ws)
+
+
+async def test_a_grant_owed_to_one_person_does_not_stay_beside_a_group_whose_list_fails_for_long(drives: Workspace) -> None:
+    """Zoe's check is made MAX_HELD_RUNS times; what was noted for the file stays until the group is listed."""
+    ws = drives  # noqa: F811
+    await _moved_while_a_list_fails(ws, now=[ZOE])
+    await ws.connector._park_holder_recheck("f", f"=0={ZOE}", changed_drive=True)
+    for _ in range(MAX_HELD_RUNS + 1):
+        await ws.sync()
+        assert opens(ws, ZOE, "f") and _owed(ws)
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ZOE not in _people(ws, "f") and opens(ws, ZOE, "f") and not _owed(ws)
+
+
+async def test_a_grant_that_cannot_be_noted_is_not_given(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = drives  # noqa: F811
+    await _moved_while_a_list_fails(ws, now=[ZOE])
+    change = ws.connector._change_owed_checks
+
+    async def not_noted(**kwargs: object) -> None:
+        if kwargs.get("given"):
+            raise RuntimeError("database unavailable")
+        await change(**kwargs)
+
+    with monkeypatch.context() as failing:
+        failing.setattr(ws.connector, "_change_owed_checks", not_noted)
+        await ws.sync()
+        assert ZOE not in _people(ws, "f") and TEAM in _groups(ws, "f") and _owed(ws)
+    await ws.sync()
+    assert opens(ws, ZOE, "f") and not opens(ws, CAROL, "f") and _owed(ws)
+    ws.http.clear_faults()
+    await ws.sync()
+    assert ZOE not in _people(ws, "f") and opens(ws, ZOE, "f") and not _owed(ws)
 
 
 async def test_a_group_goes_while_the_list_of_another_fails_and_nobody_is_shown_the_item(drives: Workspace) -> None:
