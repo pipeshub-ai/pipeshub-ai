@@ -20,6 +20,7 @@ from tests.integration.graph_db.zendesk_end_user_fields_support import (
     build_world,
     check_refresh_clears_an_outside_agents_person_edges,
     check_refresh_clears_what_zendesk_hides,
+    check_refresh_stores_no_priority_where_zendesk_has_none,
     logger,
 )
 from tests.integration.real_graph import (
@@ -82,3 +83,7 @@ async def test_a_refreshed_ticket_holds_nothing_zendesk_hides_from_its_requester
 
 async def test_a_refresh_removes_an_outside_agents_person_edges(world: World) -> None:
     await check_refresh_clears_an_outside_agents_person_edges(world)
+
+
+async def test_a_refresh_stores_no_priority_where_zendesk_has_none(world: World) -> None:
+    await check_refresh_stores_no_priority_where_zendesk_has_none(world)

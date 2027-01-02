@@ -110,6 +110,11 @@ NAMED: dict[str, dict[str, Any]] = {
     "archived ones shown": {"describe": ["content_state"], "limit": 0},
     "a state of work": {"where": [field("state_category", "done")], "limit": 0},
     "open, with the states it leaves out": {"where": [field("state_category", "open")], "limit": 0},
+    "issues, with the tickets of other types": {"where": [field("item_type", "ISSUE")], "limit": 0},
+    "issues that are open, with what both leave out": {
+        "where": [field("item_type", "ISSUE"), field("state_category", "open")], "limit": 0},
+    "issues that are done, with tickets of other types in no known state": {
+        "where": [field("item_type", "ISSUE"), field("state_category", "done")], "limit": 0},
     "one of two": {"where": [{"any_of": [HIGH, field("item_type", "TASK")]}], "limit": 0},
     "by the asker's id": {"where": [{"person": {"role": "assignee", "ids": ["ann"]}}], "limit": 0},
     "nobody in a role": {"where": [{"person": {"role": "assignee", "missing": True}}], "limit": 0},
