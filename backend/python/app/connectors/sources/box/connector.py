@@ -144,6 +144,7 @@ from app.connectors.sources.box.acl import (
     link_grants,
     read_item_acl,
 )
+from app.connectors.sources.box.attributes import BoxAttributes
 from app.connectors.sources.box.common.apps import BoxApp
 from app.connectors.sources.box.events import (
     LEFT_TRIGGER,
@@ -347,6 +348,8 @@ _DIRECTORY_EVENTS = frozenset({
 _ITEM_EVENTS = frozenset({
     'UPLOAD', 'EDIT', 'ITEM_MODIFY', 'FILE_VERSION_RESTORE', 'MOVE', 'RENAME', 'COPY', 'DELETE', 'UNDELETE',
     'SHARE', 'UNSHARE', 'ITEM_SHARED_UPDATE',
+    # A metadata instance (a classification among them) added, changed or removed moves no timestamp of the item.
+    'METADATA_INSTANCE_CREATE', 'METADATA_INSTANCE_UPDATE', 'METADATA_INSTANCE_DELETE',
 })
 # Every other type is skipped unread. Box also logs reads, PipesHub's own among them: each download for indexing is a
 # DOWNLOAD event, and reading the file it names again would have indexing fetch it again, so a file that never finishes
@@ -1313,9 +1316,17 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             read_failed=not self._read_complete,
         )
 
-    @staticmethod
-    def listing_fields() -> str:
-        return item_fields()
+    @property
+    def _attributes(self) -> BoxAttributes:
+        """This connector's record attributes: item fields and metadata template fields (``attributes.py``)."""
+        attributes = self.__dict__.get('_box_attributes')
+        if attributes is None:
+            attributes = self.__dict__['_box_attributes'] = BoxAttributes(self)
+        return attributes
+
+    def listing_fields(self) -> str:
+        """What a listing asks for: the item's fields and the ones this run's record attributes read."""
+        return ','.join([item_fields(), *self._attributes.listing_fields()])
 
     @property
     def _walk_state(self) -> WalkState:
@@ -1339,6 +1350,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         """What a run learned about Box's answers is its own. The platform keeps one connector across runs (unless an
         external executor runs each sync), so it is cleared at every run's start."""
         self._sign_in_refused = False
+        self._attributes.reset()
         # Coverage is the full path's to set: a run that does not take it (an incremental run, a platform full sync
         # whose preparation failed and so kept the cursor) never reads complete from an earlier run's values.
         self._walk_covered, self._place_unknown = False, False
@@ -1713,6 +1725,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             metadata_moved = is_file and apply_source_metadata(
                 file_record, existing_record, source_metadata().box_metadata(entry, held_metadata(existing_record))
             )
+            file_record.source_attributes = self._attributes.values(entry)
 
             if listing is not None and (
                 existing_record is None or existing_record.parent_external_record_id != file_record.parent_external_record_id
@@ -4972,6 +4985,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self.logger.info("🔍 [Smart Sync] Checking sync state...")
 
         await self._load_scope()
+        await self._attributes.load()
 
         # 1. Check if we have an existing cursor, and whether a walk is owed
         key = "event_stream_cursor"
@@ -5153,6 +5167,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         # In scope all the same: their read is owed by its own mark, not by their being new.
         walk.in_scope_ids |= walked & self._refused_ids
         await self._finish_walk(walk, checkpoint)
+        # Only a walk that listed every root in this run read every item with this run's fields.
+        await self._attributes.finish(complete=settles and not walk.report.roots_skipped)
 
     async def raise_seer_marks(self, box_ids: list[str], trigger: str) -> bool:
         """Owe these users a read of their root (an event added them to a group that holds a share, say): the next run
@@ -5901,6 +5917,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 await self._run_incremental_sync()
             finally:
                 await self._withhold_content_hidden_this_run()
+                # No incremental run lists every item: it keeps what a walk earned and never earns it.
+                await self._attributes.finish(complete=False)
 
     async def _run_incremental_sync(self) -> None:
         self.logger.info("🔄 [Incremental] Starting Box Enterprise incremental sync.")
@@ -5909,6 +5927,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self._read_complete = True
         self._start_run()
         await self._load_scope()
+        await self._attributes.load()
         await self._retry_kept_removals()
         users: list[AppUser] = []
         users_complete = False

@@ -28,6 +28,7 @@ WRITERS: dict[tuple[str, str], str] = {
     ("connectors/sources/atlassian/jira_cloud/connector.py", "JiraConnector._extract_issue_data"): "kit",
     ("connectors/sources/atlassian/jira_cloud/connector.py", "JiraConnector._build_records_for_issue"): "carried",
     ("connectors/sources/atlassian/jira_cloud/connector.py", "JiraConnector._check_and_fetch_updated_issue"): "carried",
+    ("connectors/sources/box/connector.py", "BoxConnector._process_box_entry"): "kit",
     ("connectors/sources/custom_source/writer.py", "Writer._write_item"): "bounded",
     ("connectors/sources/github/label_attributes.py", "LabelAttributes.set_values"): "kit",
     ("connectors/sources/github/label_attributes.py", "LabelAttributes.write_claims"): "stored",
@@ -48,6 +49,7 @@ WRITERS: dict[tuple[str, str], str] = {
 # Helpers a "kit" writer calls, each of which must itself call the kit.
 KIT_HELPERS: dict[tuple[str, str], str] = {
     ("connectors/sources/atlassian/jira/custom_attributes.py", "issue_attributes"): "record_values",
+    ("connectors/sources/box/attributes.py", "BoxAttributes.values"): "values",
     ("connectors/sources/github/label_attributes.py", "LabelAttributes.values"): "values",
     ("connectors/sources/salesforce/connector.py", "SalesforceConnector._custom_attributes"): "values",
 }

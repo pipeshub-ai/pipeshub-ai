@@ -30,6 +30,9 @@ SKIPPED = {
 NOT_RECORDED = frozenset({
     "COLLABORATION_EXPIRATION", "UPDATE_COLLABORATION_EXPIRATION", "NEW_USER", "DELETE_USER", "ITEM_MODIFY",
     "FILE_VERSION_RESTORE",
+    # The same table: "Creation of metadata instance", "Update of metadata instance", "Deletion of metadata instance"
+    # (read 2027-01-02). The recording applied no metadata.
+    "METADATA_INSTANCE_CREATE", "METADATA_INSTANCE_UPDATE", "METADATA_INSTANCE_DELETE",
 })
 # Reads and other activity that change nothing the sync keeps.
 NEVER_ACTED_ON = frozenset({
@@ -60,5 +63,5 @@ def test_no_read_is_acted_on() -> None:
 def test_each_type_acted_on_is_in_exactly_one_group() -> None:
     groups = (box._COLLABORATION_EVENTS, box._DIRECTORY_EVENTS, box._ITEM_EVENTS)
 
-    assert sum(len(group) for group in groups) == len(box.BOX_EVENTS_ACTED_ON) == 26
+    assert sum(len(group) for group in groups) == len(box.BOX_EVENTS_ACTED_ON) == 29
     assert frozenset().union(*groups) == box.BOX_EVENTS_ACTED_ON

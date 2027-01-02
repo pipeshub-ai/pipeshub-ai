@@ -1125,15 +1125,16 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   missing. So is a record of the key's own connector of a type the connector
   writes no values on (`attribute_key_scope.KEY_RECORD_TYPES`: Jira, Zendesk,
   Linear and GitHub write them on tickets only, so a Jira attachment or
-  comment holds no Jira key), and one outside the narrower scope
+  comment holds no Jira key; Box writes them on files and folders, both
+  stored as files), and one outside the narrower scope
   the key names (`retrieval/attribute_key_scope.py`): a Notion key
   (`<connector id>/<data source id>:<property id>`) applies only to a row whose
   parent at the source (the row's `externalParentId`) is that data source, and
   a Salesforce key (`Case.Region__c`) only to a record of its object's type,
   and a GitHub label key (`<connector id>/labels:<repository id>`) only to an
   issue whose group at the source (the row's `externalGroupId`) is that
-  repository's work items (`KEYS_SCOPED_BY_REPOSITORY`). Jira, Zendesk and
-  Linear keys name no narrower scope: `KEYS_CONNECTOR_WIDE` pins each with the
+  repository's work items (`KEYS_SCOPED_BY_REPOSITORY`). Jira, Zendesk,
+  Linear and Box keys name no narrower scope: `KEYS_CONNECTOR_WIDE` pins each with the
   reason, and a guard fails on a value-writing connector in no such table.
   Such a record, and a record of another connector, is in no condition on the
   key, negated or not (`missing`, `in` and a range alike: the evaluator leaves
