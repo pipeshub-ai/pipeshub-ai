@@ -151,7 +151,7 @@ def test_a_negated_is_folder_does_not_narrow_the_scan() -> None:
 def test_the_row_view_is_unchanged() -> None:
     # A listed row shows what it showed before: a list filtered on is_folder already says which it is.
     assert "is_folder" not in engine.row_view(_file("f"))
-    assert "is_folder" not in engine.row_view(_folder("d"), q(where=[{"field": "is_folder", "in": ["TRUE"]}]))
+    assert "is_folder" not in engine.row_view(_folder("d"), query=q(where=[{"field": "is_folder", "in": ["TRUE"]}]))
 
 
 def test_it_is_reached_lazily_with_the_recipe_for_a_count_of_files() -> None:
