@@ -505,9 +505,9 @@ class SalesforcePermissionsMixin:
             people = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
             linked = {u.source_user_id for u in people}
             # Salesforce goes on saying what a frozen user may open. One of them stays linked while another with the same
-            # address can sign in: then that one is asked about.
+            # address can sign in: then that one is asked about. So is an employee's user beside the linked one of a partner.
             frozen = await self._last_frozen()
-            able = {u["Id"] for u in sf_users} - frozen
+            able = {u["Id"] for u in sf_users if u.get("UserType") == INTERNAL_USER_TYPE} - frozen
             others = {(u.email or "").lower() for u in people if u.source_user_id not in able}
             sf_users = [u for u in sf_users if u["Id"] in linked or u["Email"].lower() in others]
             if not sf_users:

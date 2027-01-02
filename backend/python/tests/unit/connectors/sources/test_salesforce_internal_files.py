@@ -354,7 +354,7 @@ class TestOneAddressOfTwoUsers:
         world.org.denied = {"UserLogin"}
         for sync in (world.sync, world.full_sync):
             await sync()
-            assert world.opens(item) >= STAFF
+            assert world.opens(item) == world.opens(DEAL) == {*STAFF, BOTH}
         assert not _hidden(sent)
 
         world.org.denied = set()
@@ -1027,6 +1027,33 @@ class TestWhoLeaves:
 
         await world.sync()
         assert (world.opens(item), world.opens(DEAL)) == (set(), {*STAFF, BOTH})
+
+    @pytest.mark.parametrize("before", ["switched off", "frozen", "not hired yet"])
+    async def test_a_partner_who_is_an_employee_from_then_on(self, world: _World, before: str) -> None:
+        """While Salesforce does not say what the employee's user may open, they keep what they hold as a partner. So the files
+        stay closed until it has said it."""
+        item = TestOneAddressOfTwoUsers.staged(world)
+        world.org.shut = {(EVE, DEAL)}
+        if before == "not hired yet":
+            del world.org.rows["User"][EVE]
+        else:
+            world.cannot_sign_in(EVE, before)
+        world.link(PARTNER, BOTH)
+        await world.sync()
+        assert (world.opens(item), world.opens(DEAL)) == (set(), {*STAFF, BOTH})
+
+        world.org.rows.get("UserLogin", {}).clear()
+        world.user(EVE, "Standard", BOTH)
+        world.org.unsaid = {EVE}
+        for sync in (world.sync, world.sync, world.full_sync, world.sync):
+            await sync()
+            assert (world.opens(item), world.opens(DEAL)) == (set(), {*STAFF, BOTH})
+
+        world.org.unsaid = set()
+        await world.sync()
+        assert (world.opens(item), world.opens(DEAL)) == (set(), STAFF)
+        await world.sync()
+        assert (world.opens(item), world.opens(DEAL)) == (STAFF, STAFF)
 
 
 @pytest.mark.parametrize("answer", ["refused for good", "half of it"])

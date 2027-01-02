@@ -122,6 +122,7 @@ class _OrgOfManyPeople(_RefusingOrg):
         self.unnamed: set[str] = set()      # files whose links do not say which version is the latest
         self.unseen: set[str] = set()
         self.shut: set[tuple[str, str]] = set()      # a user, and a record this user may not open
+        self.unsaid: set[str] = set()      # the users of whom it cannot say just now what they may open
         self.names_by_file = True      # whether the links of a file name any for the files of others
         self.denied: set[str] = set()      # what the org lacks, or the connected user's right to it: there is one answer
         self.cut: tuple[str, str] | None = None      # a question about this object by this field gets part of the answer
@@ -178,6 +179,8 @@ class _OrgOfManyPeople(_RefusingOrg):
     def _said(self, q: str, sobject: str, *, deleted: bool) -> SalesforceResponse:
         if sobject == "UserRecordAccess":      # nothing about a record the connected user does not see, for nobody
             person, *records = re.findall(r"'(\w+)'", q)
+            if person in self.unsaid:
+                return SalesforceResponse(success=False, error="HTTP 503", status_code=503, message="[]")
             return _rows([{"RecordId": record, "MaxAccessLevel": "Read"} for record in records
                           if record not in self.unseen and (person, record) not in self.shut])
         if q == INACTIVE_USERS_SOQL:
@@ -722,7 +725,7 @@ class TestWheneverItWasAttached:
         item = world.somebody_adds(REPORT, "Account", ACME)
         await world.sync()
         world.trash.settle()
-        record = await world.trash.processor.get_record_by_external_id(CONNECTOR_ID, item)
+        record = await world.trash.processor.get_typed_record_by_external_id(CONNECTOR_ID, item)
         record.external_record_group_id = world.files_group
         await world.trash.processor.on_record_metadata_update(record)
         assert world.placed(item) == (world.files_group, {world.files_group})

@@ -134,6 +134,7 @@ def _licence_without_cases(world: HttpWorld) -> None:
 
 WHICH_ARE_SHOWN, WHAT_IT_MAY = "SELECT Id FROM ", "SELECT PermissionsViewAllData, "
 WHICH_PROFILE, WHICH_ROLE, IN_WHICH_GROUPS = "SELECT ProfileId FROM ", "SELECT UserRoleId, ", "SELECT GroupId FROM "
+WHICH_SETS, VIEW_ALL_IN_THEM = "SELECT PermissionSetId FROM ", "SELECT SobjectType FROM "
 WHAT_IT_WAS_GIVEN, WHO_READS_PRODUCTS = "SELECT Id, PermissionSetId, ", "SELECT AssigneeId FROM "
 WHO_HAS_WHICH_ROLE = "SELECT Id, Email, UserRoleId "  # the first question after it looked
 # Where the questions about the other records go, many at once.
@@ -411,6 +412,22 @@ class TestWhatIsClosedToAnAccountThatHoldsAllItDid:
         await world.sync()
 
         assert {deal for deal in DEALS if not world.trash.readers(deal)} == {*DEALS[3:5]}
+
+    @pytest.mark.parametrize("question", [WHICH_SETS, VIEW_ALL_IN_THEM], ids=["its permission sets", "View All in them"])
+    async def test_nor_does_one_about_view_all_on_single_objects(self, world: HttpWorld, question: str) -> None:
+        """No answer is no loss: the account still sees all accounts and cases by right, and the deals shared with it."""
+        _sees_by_shares(world)
+        world.org.rights[ADMIN] = VIEW_ALL_ON_EACH - {"Opportunity"}
+        await world.sync()
+
+        world.org.days = 3
+        await _sync_without_an_answer_to(world, question)
+        assert all(world.trash.readers(deal) for deal in DEALS)
+        world.org.days = 4
+        world.org.sees[ADMIN].remove(DEALS[4])
+        await world.sync()
+
+        assert {deal for deal in DEALS if not world.trash.readers(deal)} == {DEALS[4]}
 
     @pytest.mark.parametrize("closed", ["before it", "after it"])
     @pytest.mark.parametrize("question", [WHAT_IT_MAY, WHICH_ROLE, IN_WHICH_GROUPS])
@@ -1202,6 +1219,27 @@ class TestWhatIsDeletedIsNotOutOfSight:
         assert world.trash.where(DEALS[3]) == TRASH
         listed = [asked for asked in world.org.asked if asked.soql == WHICH_ARE_SHOWN + "Opportunity"]
         assert bool(listed) == (back > 15), "which a large org is to be spared"
+
+    async def test_it_goes_with_the_right_back_also_after_a_sync_that_did_not_read_everything(self, world: HttpWorld) -> None:
+        """The log does not name to the account what it does not see, so it is read again from where that began."""
+        _rights("Opportunity")(world)
+        world.org.sees[ADMIN] = {*DEALS[:3]}
+        await world.sync()
+        world.org.days = 2
+        world.org.set_deleted(DEALS[5], deleted=True)
+        await world.sync()
+        world.org.days = 3
+        world.org.trouble = lambda _n, asked: refused(503, "SERVER_UNAVAILABLE") if " FROM Lead" in asked.soql else None
+        with pytest.raises(IncompleteSyncError):
+            await world.sync()
+        world.org.trouble = lambda _n, _asked: None
+        assert world.trash.where(DEALS[5]) == LIVE
+
+        world.org.days = 5
+        _sees_all_again(world)
+        await world.sync()
+
+        assert world.trash.where(DEALS[5]) == TRASH
 
     async def test_deletions_go_on_after_a_full_sync(self, world: HttpWorld) -> None:
         """Such a sync clears the checkpoints of the delete log."""
