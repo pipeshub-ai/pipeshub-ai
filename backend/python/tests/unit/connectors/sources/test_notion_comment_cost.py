@@ -463,10 +463,25 @@ async def test_an_owed_page_edited_again_still_owes_them() -> None:
     notion = _Notion(blocks=10, comments={"b3": ["inline note"]})
     connector = _workspace(notion)
     connector.data_entities_processor.get_record_by_external_id.return_value = _known(
-        "2025-12-01T00:00:00.000Z|bc:owed")
+        "2025-12-01T00:00:00.000Z|comments:none|bc:owed")
     revision = await _sync(connector)
     assert notion.requests["comments"] == 1
     assert revision == f"{_EDITED}|comments:none|bc:owed"
+
+
+@pytest.mark.asyncio
+async def test_an_edited_owed_page_whose_comments_a_refusal_left_unknown_is_read_in_full() -> None:
+    """A refused re-check kept its mark after reading some blocks' comments, which its stream shows. Its next edit
+    reads them again: read without them, the page would store its comments as read and its stream drop them."""
+    notion = _Notion(blocks=4, comments={"b1": ["readable note"]})
+    connector = _workspace(notion)
+    connector.data_entities_processor.get_record_by_external_id.return_value = _known(
+        "2025-12-01T00:00:00.000Z|bc:owed")
+    revision = await _sync(connector)
+    assert notion.requests["comments"] == 5
+    assert "bc:owed" not in revision and "|comments:" in revision
+    connector._sync_comments.clear()
+    assert "readable note" in await _stream(connector, revision)
 
 
 @pytest.mark.asyncio
@@ -580,9 +595,12 @@ def _file(record_id: str, external_id: str) -> SimpleNamespace:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("stored", "deleted"), [
-    # Owed: its read skips the blocks' comments, so a comment attachment a re-check saved is not gone.
-    ("2025-12-01T00:00:00.000Z|bc:owed", ["f-body"]),
-    # Read in full: both are gone from the page.
+    # Owed, its own comments read: its read skips the blocks' comments, so a comment attachment a re-check saved is
+    # not gone.
+    ("2025-12-01T00:00:00.000Z|comments:none|bc:owed", ["f-body"]),
+    # Owed, its comments unknown: read in full, which found no comment, so both are gone.
+    ("2025-12-01T00:00:00.000Z|bc:owed", ["f-comment", "f-body"]),
+    # Read in full before: both are gone from the page.
     ("2025-12-01T00:00:00.000Z", ["f-comment", "f-body"]),
 ])
 async def test_an_edited_owed_page_keeps_the_comment_attachments_it_did_not_read(stored: str, deleted: list) -> None:
