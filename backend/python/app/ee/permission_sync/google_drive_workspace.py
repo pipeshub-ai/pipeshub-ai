@@ -1773,7 +1773,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             except Exception as e:
                 self.logger.warning(f"Still not known who can open item {file_id}: {_failure_summary(e)}")
                 # These only ever add a grant, so they need not wait for good: a read of the item's list gives it too.
-                if owed_to or isinstance(e, _LostGroupUndecided):
+                # An answer that Google will give, after a server error or a rate limit, is waited for without counting.
+                if isinstance(e, _LostGroupUndecided) or (owed_to and (not isinstance(e, HttpError) or _may_never_answer(e))):
                     (failed_grants if owed_to else answered).add(entry)
                     if runs + 1 < MAX_HELD_RUNS:
                         again.add(f"{file_id}:{OWED_GRANT}{runs + 1}{OWED_GRANT}{owed_to or ''}:moved")
@@ -2061,9 +2062,14 @@ class GoogleDriveWorkspacePermissionsMixin:
         states: dict[str, str] = {}
 
         async def owe_grants(emails: Iterable[str]) -> None:
-            """List them; ``owed_to`` is listed already, with its failed runs."""
+            """List them, but not beside an entry of theirs that stays, with its failed runs, as that of ``owed_to`` does."""
+            listed = {
+                entry.split(OWED_GRANT, 2)[2] for entry in await self._checks_owed_after_move({record.external_record_id})
+                if entry.startswith(f"{record.external_record_id}:{OWED_GRANT}") and entry not in (answered or ())
+            }
             if owed := {
-                f"{record.external_record_id}:{OWED_GRANT}0{OWED_GRANT}{email}:moved" for email in emails if email != owed_to
+                f"{record.external_record_id}:{OWED_GRANT}0{OWED_GRANT}{email}:moved" for email in emails
+                if email != owed_to and f"{email}:moved" not in listed
             }:
                 if answered:
                     answered.difference_update(owed)

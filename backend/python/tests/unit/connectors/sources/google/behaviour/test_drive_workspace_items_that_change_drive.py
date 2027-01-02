@@ -414,7 +414,8 @@ async def test_all_who_are_owed_a_grant_are_listed_in_one_write(drives: Workspac
     assert {DAVE, ZOE} <= _people(ws, "f") and CAROL not in _people(ws, "f") and not _owed(ws)
 
 
-@pytest.mark.parametrize("answer", ["opens it", "in the trash", "cannot open it", "refused", "no answer", "switched off"])
+@pytest.mark.parametrize("answer", [
+    "opens it", "in the trash", "cannot open it", "refused", "no answer", "no answer, then cannot open it", "switched off"])
 async def test_an_owed_grant_is_given_only_when_drive_says_the_person_opens_the_item(
     drives: Workspace, monkeypatch: pytest.MonkeyPatch, answer: str,
 ) -> None:
@@ -425,13 +426,13 @@ async def test_an_owed_grant_is_given_only_when_drive_says_the_person_opens_the_
         ws.records.active_users.append(User(id=f"u-{email}", email=email, is_active=True))
     ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
     await ws.sync()
-    ws.world.files["f"].perms[:] = [reader(DANA), *([] if answer == "cannot open it" else [{**reader(ZOE), "role": "writer"}])]
+    ws.world.files["f"].perms[:] = [reader(DANA), *([] if "cannot open it" in answer else [{**reader(ZOE), "role": "writer"}])]
     await ws.connector._park_holder_recheck("f", f"=0={ZOE}", changed_drive=True)
     if answer == "in the trash":
         ws.world.files["f"].meta["trashed"] = True
     elif answer == "switched off":
         ws.world.users[ZOE].suspended = True
-    elif answer in ("refused", "no answer"):
+    elif answer == "refused" or answer.startswith("no answer"):
         status, reason = (403, "insufficientFilePermissions") if answer == "refused" else (500, "backendError")
         ws.http.fail("GET", "/drive/v3/files/f", status, reason, when=lambda r: r.identity == ZOE)
 
@@ -443,14 +444,32 @@ async def test_an_owed_grant_is_given_only_when_drive_says_the_person_opens_the_
         return await state_for(record, user, sources)
 
     monkeypatch.setattr(ws.connector, "_file_state_for", state)
-    for run in range(1, MAX_HELD_RUNS + 1):
+    for _ in range(MAX_HELD_RUNS + 1):
         await ws.sync()
-        waits = answer == "no answer" and run < MAX_HELD_RUNS
-        assert _owed(ws) == ([f"f:={run}={ZOE}:moved"] if waits else [])
+        assert _owed(ws) == ([f"f:=0={ZOE}:moved"] if answer.startswith("no answer") else [])
+        assert answer == "opens it" or ZOE not in _people(ws, "f")
+    ws.http.clear_faults()
+    await ws.sync()
+    assert not _owed(ws)
     roles = {p.email: p.type for p in ws.records.permissions["f"] if p.entity_type == EntityType.USER}
-    assert roles.get(ZOE) == (PermissionType.READ if answer == "opens it" else None)
+    assert roles.get(ZOE) == (PermissionType.READ if answer in ("opens it", "no answer") else None)
     assert roles[BOB] == PermissionType.OWNER and DANA not in roles
     assert set(asked) == {("f", BOB), *([] if answer == "switched off" else [("f", ZOE)])}
+
+
+async def test_an_owed_grant_that_cannot_be_written_is_tried_for_a_limited_time(drives: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = drives  # noqa: F811
+    ws.world.add_user(ZOE)
+    ws.records.active_users.append(User(id="u-zoe", email=ZOE, is_active=True))
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
+    await ws.sync()
+    ws.world.files["f"].perms[:] = [reader(ZOE)]
+    await ws.connector._park_holder_recheck("f", f"=0={ZOE}", changed_drive=True)
+    for write in ("replace_record_grants", "add_permission_to_record"):
+        monkeypatch.setattr(ws.records, write, AsyncMock(side_effect=RuntimeError("database unavailable")))
+    for run in range(1, MAX_HELD_RUNS + 1):
+        await ws.sync()
+        assert _owed(ws) == ([f"f:={run}={ZOE}:moved"] if run < MAX_HELD_RUNS else []) and ZOE not in _people(ws, "f")
 
 
 @pytest.mark.parametrize("other", ["organization", "connector"])
@@ -1749,11 +1768,12 @@ async def test_a_grant_that_could_not_be_written_stays_owed_beside_the_check_of_
     monkeypatch.setattr(ws.records, "add_permission_to_record", fails)
     await connector._recheck_parked_holders()
     assert len(tries) == 2 and (DAVE in _people(ws, "f")) == (later == "it is written")
-    assert [x for x in _owed(ws) if "=" in x] == [f"f:=1={DAVE}:moved"]  # asked once more: Dana's answer was missing there too
+    assert [x for x in _owed(ws) if "=" in x] == [f"f:=0={DAVE}:moved"]  # asked once more, and not counted: Dana's answer was missing there too
 
 
+@pytest.mark.parametrize("failed_runs", [0, 2])
 async def test_who_is_refused_after_their_owed_grant_was_given_in_the_same_run_is_asked_again(
-    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, failed_runs: int,
 ) -> None:
     """Dave's entry comes before the check that leaves out Bob, which waits for the list of a group that went. Dave opens the
     file when he is asked first, and is refused for a reason not known from then on."""
@@ -1761,7 +1781,7 @@ async def test_who_is_refused_after_their_owed_grant_was_given_in_the_same_run_i
     await _own_grants_about_to_go(ws, monkeypatch, "its list fails")
     connector = ws.connector
     ws.records.permissions["f"] = [p for p in ws.records.permissions["f"] if p.email != DAVE]
-    await connector._change_owed_checks(answered=set(_owed(ws)), owed={"f:bob@example.com:moved", f"f:=0={DAVE}:moved"})
+    await connector._change_owed_checks(answered=set(_owed(ws)), owed={"f:bob@example.com:moved", f"f:={failed_runs}={DAVE}:moved"})
     await connector._park_holder_recheck("f", BOB, changed_drive=True, groups=[TEAM])
     connector._group_people.clear()
     connector._group_members_cache.clear()
@@ -1777,7 +1797,7 @@ async def test_who_is_refused_after_their_owed_grant_was_given_in_the_same_run_i
     ws.http.fail("GET", LOST_LIST, 500, "backendError")
     ws.http.fail("GET", "/drive/v3/files/f", 403, "somethingNew", when=not_the_first)
     await connector._recheck_parked_holders()
-    assert len(asked) > 1
+    assert len(asked) > 1 and [x for x in _owed(ws) if "=" in x] == [f"f:=0={DAVE}:moved"]
     ws.http.clear_faults()
     await ws.sync()
     assert DAVE in _people(ws, "f") and not {CAROL, ZOE} & _people(ws, "f")
@@ -1802,6 +1822,73 @@ async def test_who_is_refused_while_the_grant_that_was_to_go_is_still_stored_is_
     ws.http.clear_faults()
     await ws.sync()
     assert DAVE in _people(ws, "f") and not {CAROL, ZOE} & _people(ws, "f") and not _owed(ws)
+
+
+@pytest.mark.parametrize("refusals", [1, 2])
+@pytest.mark.parametrize("whose", [DAVE, BOB])
+async def test_runs_in_which_google_gives_no_answer_yet_do_not_count_for_who_was_refused(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, whose: str, refusals: int,
+) -> None:
+    """Dave is refused for a reason not known. Then ``whose`` answer fails for longer than a refusal is waited for;
+    while it is Bob's, Dave is still refused."""
+    ws = drives  # noqa: F811
+    await _own_grants_about_to_go(ws, monkeypatch, "its list fails")
+    await ws.sync()
+
+    def refuse_dave() -> None:
+        ws.http.clear_faults()
+        ws.http.fail("GET", "/drive/v3/files/f", 403, "somethingNew", when=lambda r: r.identity == DAVE)
+
+    if refusals == 2:
+        refuse_dave()
+        await ws.sync()
+    lists = []
+    for run in range(MAX_HELD_RUNS + 2):
+        status, reason = [(500, "backendError"), (429, "rateLimitExceeded"), (403, "userRateLimitExceeded")][run % 3]
+        refuse_dave()
+        if whose == DAVE:
+            ws.http.clear_faults()
+        ws.http.fail("GET", "/drive/v3/files/f", status, reason, when=lambda r: r.identity == whose)
+        await ws.sync()
+        lists.append([x for x in _owed(ws) if "=" in x])
+    if refusals == 2:
+        refuse_dave()
+        await ws.sync()
+        lists.append([x for x in _owed(ws) if "=" in x])
+    ws.http.clear_faults()
+    await ws.sync()
+    assert DAVE in _people(ws, "f") and not {CAROL, ZOE} & _people(ws, "f") and not _owed(ws)
+    assert lists == [[f"f:={run}={DAVE}:moved"] for run in (*[refusals - 1] * (MAX_HELD_RUNS + 2), *[refusals] * (refusals - 1))]
+
+
+@pytest.mark.parametrize("later", ["refused again", "no answer yet"])
+async def test_who_is_waited_for_already_is_not_listed_a_second_time(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch, later: str,
+) -> None:
+    """Dave holds the file again and is refused in the check for all, which comes before his own entry."""
+    ws = drives  # noqa: F811
+    await _own_grants_about_to_go(ws, monkeypatch, "its list fails")
+    connector = ws.connector
+    await connector._change_owed_checks(answered=set(_owed(ws)), owed={"f::moved", f"f:=3={DAVE}:moved"})
+    await connector._park_holder_recheck("f", None, changed_drive=True, groups=[TEAM])
+    connector._group_people.clear()
+    connector._group_members_cache.clear()
+    connector._sync_notes = _ItemNotes()  # a later run, in which nobody read the file's list
+    asked: list[ApiRequest] = []
+
+    def not_the_first(request: ApiRequest) -> bool:
+        if request.identity == DAVE:
+            asked.append(request)
+        return request.identity == DAVE and len(asked) > 1
+
+    ws.http.clear_faults()
+    ws.http.fail("GET", LOST_LIST, 500, "backendError")
+    if later == "no answer yet":
+        ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=not_the_first)
+    ws.http.fail("GET", "/drive/v3/files/f", 403, "somethingNew", when=lambda r: r.identity == DAVE)
+    await connector._recheck_parked_holders()
+    assert DAVE not in _people(ws, "f")
+    assert [x for x in _owed(ws) if "=" in x] == [f"f:={4 if later == 'refused again' else 3}={DAVE}:moved"]
 
 
 async def _moved_with_a_check_owed(ws: Workspace, perms: list) -> None:  # noqa: F811
