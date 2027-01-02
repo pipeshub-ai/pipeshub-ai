@@ -162,6 +162,8 @@ class EntityAccessContext:
     app_names: Mapping[str, str]
     # Each app's connector (``JIRA``, ``LINEAR``, ...), which domain packs declare kinds by.
     app_types: Mapping[str, str] = field(default_factory=dict)
+    # The apps whose last syncs left out messages posted only by apps (``appMessagesSkipped``).
+    apps_skipping_app_messages: frozenset[str] = frozenset()
     # The turn's limit (a selection below app level, a saved agent's or a
     # project's sources): a record is used only when every scope admits it.
     # Empty when the turn reaches whole apps.
@@ -378,12 +380,15 @@ async def _load_access_context(
     record_level: set[str] = set()
     app_names: dict[str, str] = {}
     app_types: dict[str, str] = {}
+    skipping: set[str] = set()
     for app in raw.get("apps") or []:
         app_id = app.get("id")
         if not app_id:
             continue
         app_names[app_id] = app.get("name") or app.get("type") or app_id
         app_types[app_id] = str(app.get("type") or "")
+        if app.get("appMessagesSkipped") is True:
+            skipping.add(app_id)
         if app_opens(app):
             app_level.add(app_id)
         else:
@@ -399,6 +404,7 @@ async def _load_access_context(
         record_group_ids=frozenset(r for r in raw.get("record_group_ids") or [] if r),
         app_names=app_names,
         app_types=app_types,
+        apps_skipping_app_messages=frozenset(skipping),
     )
 
 

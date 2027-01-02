@@ -57,6 +57,7 @@ NOT_SELECTED: dict[str, str] = {
     "test_merge_people_real_backends.py::test_a_batch_of_moves_reads_no_further_than_its_limit": "no job yet: its id does not name the store",
     "test_people_lookup_real_backends.py::test_broad_prefix_at_scale": "a stress case, by hand",
     "test_commenters_simulator_gate.py": "by hand, against the connectors simulator (rtest-remote.sh --sim), which no job serves",
+    "test_joint_connector_simulator.py": "by hand, against the connectors simulator (rtest-remote.sh --sim), which no job serves",
 }
 
 

@@ -16,6 +16,8 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_attributes as ra
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.config.constants.arangodb import Connectors
+from app.models import entities
 from app.modules.agents.privacy.ledger import UNNAMED_STATE_KEY
 from app.modules.attributes import catalog_store as catalog_store_module
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
@@ -59,6 +61,13 @@ from tests.unit.modules.retrieval.test_record_query_attributes import (
     _definition,
     _row,
 )
+
+
+@pytest.fixture(autouse=True)
+def _jira_writes_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These questions ask about a Jira connector whose values are written: its keys answer only while it is listed."""
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
+
 
 RESTRICTED = _definition(f"{JIRA}/customfield_1", "Salary band", AttributeType.KEYWORD, visibility=Visibility.RESTRICTED)
 HIDDEN = _definition("hidden/customfield_2", "Codename", AttributeType.KEYWORD)

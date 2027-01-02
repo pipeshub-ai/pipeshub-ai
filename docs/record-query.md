@@ -70,6 +70,8 @@ graph providers, or the `find_records` agent tool.
 | `shared_channel` | value: EXTERNAL, ORG, NONE | chat message | `RecordGroup.channelSharing` of the record's root group; absent is unknown, never NONE |
 | `in_thread` | value: TRUE, FALSE | chat message | `Message.inThread`, written on each save that read the messages (a thread's records, and a channel message or run of them that are all thread replies, are TRUE); absent is unknown, so a record saved before the field existed reads not known until it is read again. `isReply` is not read: older records hold it false without having read it. There is no `has_replies`: the channel record that holds a thread's parent is not saved again when the first reply comes, so its stored `hasReplies` can stay false |
 | `has_file`, `has_link`, `edited` | value: TRUE, FALSE | chat message | `Message.hasAttachments`, `.hasLinks`, `.hasEdits`: any message the record holds carries a shared file (a legacy message attachment is not a file), links a web address (`<https://...>` in Slack's text or mrkdwn, a rich_text link element in its blocks, or a legacy attachment's title link, text, pretext, field values or its own blocks; mentions, channels and mail addresses do not count), or was edited (`slack/common/message_flags.py`). Written true or false on every save, never null; a record saved before they existed holds none and is unknown, except that one with a live file stored as its `ATTACHMENT` has an attachment. Only a chat record's row reads that file (`attachedFile`), so a mail never matches `has_file`. The stored `isEdited` is not offered. A save that only adds them leaves the revision, so it publishes no indexing event |
+| `writer_kind` | value: HUMAN, APP, MIXED | chat message | `Message.writerKind`: whether people, apps or both posted the record's messages (`slack/common/writers.py`, one definition for the authors, the bot-message filter and this field). Leave app noise out with `in [HUMAN, MIXED]`. Absent is unknown; a record of only system messages has none |
+| `posting_app` | value, list | chat message | `Message.appIds` (key: the app id, else the bot id) and `Message.appNames` (the app's name, never the per-message `username`). A grouping is by key, its group value `app:<key>`, labelled with the name on its newest admitted record; the cap on groups counts keys, so a rename splits no group. `describe` shows the same `app:<key>` values, each with its newest name, so every value it shows selects the records it counted. A value in the `app:<key>` form matches that one app across a rename and never a name; any other value matches a stored name, case aside, and never a key (an app may be named like another's key). A save that read the messages writes all three properties, `null` where it cannot tell, so an earlier save's list never outlives it. `[]` for a record people wrote (a miss); absent or null (unknown) for older records, a record with more than 20 apps, or an app message that names no app. No list of apps exists beside the records, so an app is seen only through records the asker can read. When a sync ran with app messages left out, the connector holds `appMessagesSkipped` and an answer on either field over it is not exact |
 | `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r". An edge of r decides it on any record: the condition is false. With no edge of r it is true only where the connector's role carriers say it writes r for the record type and the connector does not write r on some of its records only (`PARTIAL_ROLE_WRITERS`) or, for the assignee, where the source tells of every one (`STATED_ASSIGNEES`) and the record's own node names nobody; an assignee the node names decides it like an edge; else unknown |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
@@ -310,6 +312,16 @@ engine, through the same access check, on the first page of such a question
 only. It holds archived records when the question's own count does. One that
 names `not_started` or `in_progress` alone means just that.
 
+**"Issues" are not the type `ISSUE`.** People call every ticket of a tracker
+an issue; the stored type `ISSUE` holds only the tickets whose source gives them
+no other type, so a Linear sub-issue, bug or feature is not among them. When a
+question names `ISSUE`, alone or with `SUB_ISSUE`, one line after the total says
+how many more tickets its other conditions match, by type, and to ask for issues
+by `record_type` `TICKET` without `item_type` (`policy.ISSUES_LEFT_OUT`). They
+are counted as the states left out are; a count that stops early is not said, and
+one that is not exact says why, and how many tickets could not be judged. A
+question that names another type too means just those.
+
 A top-level `state_category` or list-field `in` is pushed into the scan as a
 prune of known misses (`state_categories`, `lists`): a record whose type
 node stores a value outside the wanted ones is dropped (one with an empty list
@@ -504,9 +516,25 @@ holds where the source leaves the priority empty. It does not yet hold where
 "no priority" is a value the source sends and the connector passes it through
 the shared priority mapper (`app/connectors/utils/value_mapper.py`), which
 maps `none`, `no priority`, `0` and `p0` to `UNKNOWN`: a GitHub issue whose
-Priority field is set to a "No priority" option, and a Zendesk ticket without
-one, store `UNKNOWN`. So for those sources a ticket with no priority may be
-under `in [UNKNOWN]` rather than `missing: true`.
+Priority field is set to a "No priority" option stores `UNKNOWN`. So for that
+source a ticket with no priority may be under `in [UNKNOWN]` rather than
+`missing: true`.
+
+**A Zendesk ticket without a priority holds no value.** Zendesk's priority is
+optional (urgent, high, normal or low, null when unset), and the connector now
+stores null as no value. It stored `UNKNOWN` for it before, and a ticket keeps
+what was stored until the connector reads it again: when the ticket changes,
+or when every ticket is re-read (the re-read that starts with the ticket
+values). Until then a Zendesk ticket holding `UNKNOWN` is unknown for
+`priority`: `missing` either way, `in` any values, and a grouping by priority
+(`unknown (priority not stored)`), never `UNKNOWN` and never "no priority".
+A `find_records` row (and so its citation) shows no priority for it, not
+`UNKNOWN` and not its project's.
+The connector wrote `UNKNOWN` only for a null priority (the mapper keeps any
+other unmapped word as written), so every `UNKNOWN` on a Zendesk ticket is that
+older form. The table of such forms, by field and connector, is
+`record_fields.OLDER_NO_VALUE_FORMS`; on any other connector `UNKNOWN` stays a
+value.
 
 **Linear's "No priority" (priority 0) holds no value.** The Linear connector
 maps Linear's numbers itself, not through the shared mapper: 0 is no value,
@@ -1046,9 +1074,11 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   repository's work items (`KEYS_SCOPED_BY_REPOSITORY`). Jira, Zendesk and
   Linear keys name no narrower scope: `KEYS_CONNECTOR_WIDE` pins each with the
   reason, and a guard fails on a value-writing connector in no such table.
-  Such a record is in neither `missing` nor its negation, is not unknown, and
-  is not counted as empty: a condition on the key leaves it out, negated or
-  not, and the answer counts it as a record the attribute does not apply to
+  Such a record, and a record of another connector, is in no condition on the
+  key, negated or not (`missing`, `in` and a range alike: the evaluator leaves
+  it out as it does a field the record's type never carries, so a `not` does
+  not turn the miss into a match), is not unknown, is not counted as empty,
+  and the answer counts it as a record the attribute does not apply to
   (`never_carried`, the key's own line), or, when an attribute prune kept the
   scan from reading such records, says they are not counted (below); grouped by the key it is
   `(<key> does not apply)`, never `(no <key>)`. Inside that floor a definition
@@ -1626,7 +1656,7 @@ record never read (no `commenterCount`).
 
 - **Writers.** Only a connector in `COMMENTER_WRITERS`
   (`connectors/core/base/data_processor/commenters.py`) writes the edges and
-  the count: Jira Cloud and Confluence Cloud. They joined in the release
+  the count: Jira Cloud, Confluence Cloud and Linear. They joined in the release
   after the one whose stores first keep the edges, so no process of an
   earlier release meets an edge it would drop; below that release a sync
   drops commenter edges, so it is the floor a rollback may go to. Each connector has one function
@@ -1650,6 +1680,24 @@ record never read (no `commenterCount`).
   indexes the text again with the commenters it wrote. An issue stored with
   `updated` alone keeps that revision until `updated` moves, so turning the
   writer on indexes no unchanged issue again.
+- **Linear** reads an issue's commenters at sync, from the comments the sync
+  already reads (the issue listing carries the first 10 with their author,
+  `issueComments` pages the rest), taken through `comments_the_text_shows`
+  (`connectors/sources/linear/commenters.py`), the list the issue's text is
+  built from; an answer with no comment list leaves them as stored. Every
+  comment on an issue is seen by everyone who can open the issue, so each
+  one counts. The author is the comment's `user`, linked by its Linear id and
+  email; a `user` with `app` set is an installed application, nobody. A
+  comment with no `user` is an app's, nobody and never counted, only when
+  `botActor` is set and neither `externalUser` nor `botActor.userDisplayName`
+  names a person: Linear sets `botActor` on a comment an integration relayed
+  for someone too. Any other comment with no `user` (an integration's
+  external user, a relayed author, a deleted account) is counted and never
+  linked, so the record is marked. The
+  issue's revision already carries which comments its text was made from, so a
+  comment deleted in Linear is read again with the commenters. A project's
+  text shows comments too, but its commenters are not written: a project has
+  no count, and a commenter question on one is unknown.
 - **Confluence Cloud** reads them where comments are already read: when a
   page or blog post is streamed for indexing, and only when "Index page/blog
   post comments" is on (off, nothing is read and the count stays absent).
@@ -1671,8 +1719,11 @@ record never read (no `commenterCount`).
   5 minutes per run, resuming from a cursor in the connector's sync point. The
   time is checked before each read chunk and the cursor saved after it, so a
   run can pass 5 minutes by one chunk and always keeps what it finished: Jira
-  reads a page's owed issues in one bulk fetch (one chunk per page), Confluence
-  one page or blog post per chunk.
+  reads a page's owed issues in one bulk fetch (one chunk per page), Linear
+  50 issues a chunk (one issue listing by id, which stays under Linear's
+  10,000-point query cap), Confluence one page or blog post per chunk. Linear
+  leaves an issue whose `updatedAt` moved, or that its answer leaves out, to
+  the sync.
   It writes edges, the count and the mark only; no record is indexed again.
   `COMMENTERS_BACKFILL_VERSION` is 2: the pass also settles every record's
   mark, so a connector stamped at 1 is passed again. A record that stores a

@@ -56,6 +56,8 @@ from app.modules.retrieval.record_fields import (
     MAIL_EXACT_FIELDS,
     MAIL_RECIPIENT_PROPERTIES,
     MAIL_TYPES,
+    OLDER_NO_VALUE_FORMS,
+    POSTING_APP_NAMES_ROW_KEY,
     ROLE_EDGES,
     ROLE_OF_EDGE,
     ROW_SECTIONS,
@@ -64,6 +66,7 @@ from app.modules.retrieval.record_fields import (
     Store,
     answers_mail_fields,
     holds_one_person_in_role,
+    older_no_value_form,
     recipients_may_be_missing,
     subject_or_none,
     thread_key,
@@ -257,7 +260,7 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
         # One form per value, so a group never splits pdf, PDF and .pdf.
         value = value.strip().lower()
         value = value.removeprefix(".") if name == "extension" else value
-    if _told_unknown(spec, value):
+    if _told_unknown(spec, value) or _older_form(spec, row):
         return None
     if spec.multi:
         return None if value is None else [str(v) for v in value if v not in (None, "")]
@@ -324,6 +327,12 @@ _LOWER_CASED = frozenset({"extension", "mime_type"})
 def _told_unknown(spec: RecordField, value: object) -> bool:
     """Whether ``value`` is a placeholder a writer stores for "the source did not tell"."""
     return bool(spec.unknown_values) and isinstance(value, str) and value.strip().lower() in _lowered(spec.unknown_values)
+
+
+def _older_form(spec: RecordField, row: Row) -> bool:
+    """Whether ``row`` holds, for ``spec``, a form an older build of its connector stored for no value: not known."""
+    return spec.name in OLDER_NO_VALUE_FORMS and _of_types(spec, row) and older_no_value_form(
+        spec.name, stored_value(row, FIELDS["source"]), stored_value(row, spec))
 
 
 def _lowered(values: tuple[str, ...]) -> frozenset[str]:
@@ -393,10 +402,12 @@ def _attribute(cond: FieldCondition, row: Row) -> Verdict:
         return Verdict(None, frozenset({_NEVER_CARRIED + key}))
     if attr.is_unknown(row, key):
         return Verdict(None, frozenset({key}))
+    if not attr.applies(row, key):
+        # A row resolved without the key's binding names it nowhere: out of the condition too, since a plain miss would
+        # turn into a match under a ``not``.
+        return Verdict(None, frozenset({_NEVER_CARRIED + key}))
     value = attr.value_of(row, key)
     if cond.missing is not None:
-        if not attr.applies(row, key):
-            return Verdict(False)
         return Verdict((value is None) is cond.missing)
     if value is None or value == []:
         # An applicable record known to hold no value is a miss for that reason alone, which a negation reports; a
@@ -438,6 +449,8 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
             return Verdict(None, frozenset({cond.field}))
         # Sync writes these fields: a record that holds none has no value, so no value or range can match it.
         return Verdict(False, absent=frozenset({cond.field}))
+    if cond.in_ is not None and cond.field == POSTING_APP:
+        return _posting_app(cond, row, value)
     if cond.in_ is not None and cond.field in MAIL_EXACT_FIELDS:
         if _mail_in(cond, value):
             return Verdict(True)
@@ -457,6 +470,62 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
         low = float(cond.from_) if cond.from_ is not None else None
         high = float(cond.to) if cond.to is not None else None
     return Verdict((low is None or value >= low) and (high is None or value <= high))
+
+
+POSTING_APP = "posting_app"
+# The label of a posting app that gave no name.
+UNNAMED_APP = "unnamed app"
+# Before an app's stored key in its group value. A wanted value in that form matches by key alone and any other by name
+# alone: an app may be named like another app's key, and a group value passed back must select that one app.
+APP_KEY_PREFIX = "app:"
+
+
+def _app_names(row: Row) -> list[str]:
+    names = (row.get(ROW_SECTIONS[Store.MESSAGE]) or {}).get(POSTING_APP_NAMES_ROW_KEY)
+    return [n if isinstance(n, str) else "" for n in names] if isinstance(names, list) else []
+
+
+def _folded(name: object) -> str:
+    return name.strip().casefold() if isinstance(name, str) else ""
+
+
+def _posting_app(cond: FieldCondition, row: Row, keys: list[str]) -> Verdict:
+    """A group value (``APP_KEY_PREFIX`` and a stored key) matches that app whatever it is called now; any other value
+    matches an app stored under that name, case and blanks aside."""
+    wanted = [str(v) for v in cond.in_ or []]
+    by_key = {w.removeprefix(APP_KEY_PREFIX) for w in wanted if w.startswith(APP_KEY_PREFIX)}
+    names = {_folded(w) for w in wanted if not w.startswith(APP_KEY_PREFIX)} - {""}
+    hit = bool(by_key & set(keys)) or any(_folded(n) in names for n in _app_names(row))
+    return Verdict(hit, absent=frozenset() if keys else frozenset({cond.field}))
+
+
+def _posting_app_keys(row: Row) -> list[tuple[str, str]]:
+    keys = field_value(row, POSTING_APP) or []
+    names = _app_names(row)
+    return [(APP_KEY_PREFIX + key, (names[i].strip() if i < len(names) else "") or UNNAMED_APP)
+            for i, key in enumerate(keys)]
+
+
+def described_values(name: str, row: Row) -> list[tuple[str, str]] | None:
+    """The values ``describe`` shows for a field whose group value is not its stored value, each with its label, in
+    the form a condition on the field takes back; None for the other fields, whose stored value is that form."""
+    return _posting_app_keys(row) if name == POSTING_APP else None
+
+
+def _one_label_per_app(members: dict[tuple[str, str], list[Row]]) -> dict[tuple[str, str], list[Row]]:
+    """One group per app key across a rename, labelled with the name on its newest record."""
+    rows_by_key: dict[str, list[Row]] = defaultdict(list)
+    held: dict[str, set[int]] = defaultdict(set)
+    for (key, _), rows_in in members.items():
+        for row in rows_in:
+            if id(row) not in held[key]:
+                held[key].add(id(row))
+                rows_by_key[key].append(row)
+    out: dict[tuple[str, str], list[Row]] = {}
+    for key, rows_in in rows_by_key.items():
+        newest = max(rows_in, key=lambda r: r.get("updatedAt") or 0)
+        out[(key, dict(_posting_app_keys(newest)).get(key, UNNAMED_APP))] = rows_in
+    return out
 
 
 def _missing(cond: FieldCondition, row: Row) -> Verdict:
@@ -495,6 +564,8 @@ def _value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: A
         return True
     if _may_be_unknown(spec) and _of_types(spec, row) and _not_written(spec, row):
         return True
+    if _older_form(spec, row):
+        return True
     return _pull_request_may_hold(row, spec)
 
 
@@ -513,6 +584,8 @@ def _not_written(spec: RecordField, row: Row) -> bool:
     if spec.store is Store.MAIL and _of_types(spec, row) and not answers_mail_fields(stored_value(row, FIELDS["source"])):
         return True
     if spec.unknown_values and _of_types(spec, row) and _told_unknown(spec, stored_value(row, spec)):
+        return True
+    if _older_form(spec, row):
         return True
     if (carried := carries(spec.name, row)) is not None:
         return carried is not Carries.NEVER
@@ -943,6 +1016,8 @@ def _key_and_label(value: object) -> tuple[str, str]:
 def _group_keys(query: RecordQuery, row: Row) -> list[tuple[str, str]]:
     by = query.group_by
     assert by is not None
+    if by.field == POSTING_APP:
+        return _posting_app_keys(row)
     if by.field is not None:
         value = field_value(row, by.field)
         if isinstance(value, list):
@@ -1000,13 +1075,20 @@ def bounded_groups(
     if by is None:
         return BoundedGroups([])
     members: dict[tuple[str, str], list[Row]] = defaultdict(list)
+    held: set[object] = set()
     capped = False
+    # A posting app is one group under each name it went by: the cap counts its key, so a rename loses no row.
+    per_app = by.field == POSTING_APP
     for row in rows:
         for key in dict.fromkeys(_group_keys(query, row)):
-            if key not in members and len(members) >= key_cap:
+            ident = key[0] if per_app else key
+            if ident not in held and len(held) >= key_cap:
                 capped = True
                 continue
+            held.add(ident)
             members[key].append(row)
+    if by.field == POSTING_APP:
+        members = _one_label_per_app(members)
     # A key met past the cap is at least one more group.
     beyond = max(0, len(members) - query.top) + capped
     if not (by.by_person or by.person_role is not None):
