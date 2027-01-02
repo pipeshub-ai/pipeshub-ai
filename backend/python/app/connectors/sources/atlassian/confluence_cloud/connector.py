@@ -3461,10 +3461,17 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             # again: no other step does.
             archived = [r for r in stored if existing.get(r.external_record_id) == "archived"]
             if archived and listing.complete:
-                admitted = await self._archived_the_filters_admit(space.short_name, record_type, archived)
-                if admitted is None:
+                verdict = await self._archived_the_filters_admit(space.short_name, record_type, archived)
+                if verdict is None:
                     settled = False
                 else:
+                    admitted, unfound = verdict
+                    if unfound:
+                        self.logger.warning(
+                            f"{unfound} archived {record_type.value} records in space {space.short_name} were not found "
+                            "by the search; keeping them and the full sync owed"
+                        )
+                        settled = False
                     kept_ids = {r.id for r in admitted}
                     archived_left_out = [r for r in archived if r.id not in kept_ids]
                     archived = admitted
@@ -3865,23 +3872,27 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
     async def _archived_the_filters_admit(
         self, space_key: str, record_type: RecordType, archived: list[Record],
-    ) -> list[Record] | None:
-        """The stored archived pages a full sync keeps: all but those the sync filters are shown to leave out, which it
-        removes as it does a current page the filters leave out. Asked with the archived status, which the content search
-        otherwise leaves out, and split as ``_filter_verdict`` splits current pages: left out only when the search finds
-        the page without the filters and not with them, so one a lagging index cannot find is kept. None when a search
-        failed: the caller keeps every one and leaves the space unsettled, so the full sync stays owed."""
+    ) -> tuple[list[Record], int] | None:
+        """The stored archived pages a full sync keeps, and how many of them the search could not find at all.
+
+        Kept: all but those the sync filters are shown to leave out, which it removes as it does a current page the
+        filters leave out. Asked with the archived status, which the content search otherwise leaves out, and split as
+        ``_filter_verdict`` splits current pages: left out only when the search finds the page without the filters and
+        not with them. One the search cannot find (a lagging index) is kept, and the caller leaves the space unsettled
+        so the full sync stays owed. None when a search failed: the caller keeps every one, unsettled too."""
         filters = self._content_filter_kwargs(record_type)
         if not filters:
-            return archived
+            return archived, 0
+        # As after a resumed listing: every archived page is missing from the content listing by design, so only one
+        # the unfiltered search cannot find is unexplained, not one the filters admit.
         verdict = await self._filter_verdict(
             space_key, record_type, sorted(r.external_record_id for r in archived), filters,
-            content_statuses=["current", "archived"],
+            resumed=True, content_statuses=["current", "archived"],
         )
         if verdict is None:
             return None
-        excluded, _ = verdict
-        return [r for r in archived if r.external_record_id not in excluded]
+        excluded, unfound = verdict
+        return [r for r in archived if r.external_record_id not in excluded], len(unfound)
 
     async def _search_ids_in_space(
         self, space_key: str, record_type: RecordType, ids: list[str], filters: dict[str, Any],
