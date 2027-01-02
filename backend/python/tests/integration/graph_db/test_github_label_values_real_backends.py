@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -288,6 +289,8 @@ def _use(use: dict[str, Any], key: str) -> dict[str, Any]:
 
 #: Fields that measure the run rather than the question: they differ between two asks of the same question.
 _TIMING_SUFFIXES = ("_ms", "_s", "_seconds")
+#: What differs between two asks of the same question inside a line: its query id and a duration.
+_PER_ASK = ((re.compile(r"\b[0-9a-f]{12}\b"), "<query>"), (re.compile(r"\bms=\d+"), "ms=<n>"))
 
 
 def _lines(caplog: pytest.LogCaptureFixture, *, replace: dict[str, str]) -> list[tuple[str, int, str, str]]:
@@ -300,6 +303,8 @@ def _lines(caplog: pytest.LogCaptureFixture, *, replace: dict[str, str]) -> list
         fields = ",".join(f"{k}={v}" for k, v in sorted(log_record_fields(r).items())
                           if not k.endswith(_TIMING_SUFFIXES))
         text = r.getMessage()
+        for pattern, stand_in in _PER_ASK:
+            text, fields = pattern.sub(stand_in, text), pattern.sub(stand_in, fields)
         for old, new in replace.items():
             text, fields = text.replace(old, new), fields.replace(old, new)
         out.append((r.name, r.levelno, text, fields))
