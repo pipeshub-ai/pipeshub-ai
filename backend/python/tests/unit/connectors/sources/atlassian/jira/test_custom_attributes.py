@@ -234,3 +234,13 @@ def test_a_connect_app_s_field_under_an_atlassian_namespace_is_restricted() -> N
     assert defs["customfield_61"].visibility is Visibility.RESTRICTED
     for fid in ("customfield_62", "customfield_63", "customfield_64"):
         assert defs[fid].visibility is Visibility.RECORD, fid
+
+
+def test_an_app_field_typed_option_with_child_is_left_out() -> None:
+    """``option-with-child`` has no official Cloud source: a built-in cascading select is typed by its key, and a
+    field of any other type with that schema type is left out rather than guessed a keyword."""
+    site = [_field("customfield_70", "Region", "option-with-child", "ari:cloud:ecosystem::extension/0e1f/static/region"),
+            _field("customfield_71", "Area", "option-with-child", _CT + "cascadingselect")]
+    defs = {d.field_id for d in ca.catalog_definitions(site, connector_id="jira-1", connector_name="JIRA")[0]}
+    assert "customfield_70" not in defs
+    assert "customfield_71" in defs
