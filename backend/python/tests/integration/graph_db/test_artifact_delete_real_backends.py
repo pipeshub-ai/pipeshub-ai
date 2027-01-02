@@ -175,6 +175,37 @@ async def test_delete_takes_every_edge_and_leaves_the_rest(world: _World) -> Non
 
 
 @pytest.mark.asyncio
+async def test_many_read_at_once_are_what_each_is_read_alone(world: _World) -> None:
+    """``get_artifact_details`` and ``get_record_grants``, for artifacts of one's own, shared, somebody else's, hidden and deleted."""
+    names = ("own.png", "shared.png", "private.png", "tool.json", "deleted.png")
+    ids = {name: await world.create(name, **({"artifact_type": ArtifactType.TOOL_RESULT} if name == "tool.json" else {})) for name in names}
+    for name in ("shared.png", "tool.json", "deleted.png"):
+        await world.share(ids[name])
+    await world.registry.delete(actor=world.owner, artifact_id=ids["deleted.png"])
+    asked = [*ids.values(), "never-there", ids["own.png"]]
+
+    def by_id(rows: list[dict | None]) -> dict[str, dict]:
+        return {row["id"]: row for row in rows if row}
+
+    for reader, seen in ((world.owner_key, {"own.png", "shared.png", "private.png"}), (world.reader_key, {"shared.png"}), ("nobody", set())):
+        many = await world.graph.get_artifact_details(reader, world.org, asked)
+        assert len(many) == len(seen)
+        assert by_id(many) == by_id([await world.graph.get_artifact_detail(reader, world.org, i) for i in asked])
+        assert set(by_id(many)) == {ids[name] for name in seen}
+        assert await world.graph.get_artifact_details(reader, "another-org", asked) == []
+    assert await world.graph.get_artifact_details(world.owner_key, world.org, []) == []
+
+    def held(edges: list[dict]) -> list[tuple[str, str, str]]:
+        return sorted((str(e.get("from_id") or e["_from"].split("/")[1]), e["role"], e["type"]) for e in edges)
+
+    grants = await world.graph.get_record_grants(asked)
+    for artifact_id in asked:
+        alone = await world.graph.get_edges_to_node(f"{RECORDS}/{artifact_id}", CollectionNames.PERMISSION.value, raise_on_error=True)
+        assert held(grants.get(artifact_id, [])) == held(alone)
+    assert held(grants[ids["shared.png"]]) == sorted([(world.owner_key, "OWNER", "USER"), (world.reader_key, "READER", "USER")])
+
+
+@pytest.mark.asyncio
 async def test_deleting_the_code_keeps_the_output(world: _World) -> None:
     code = await world.create("make_chart.py", artifact_type=ArtifactType.CODE)
     output = await world.create("chart.png")

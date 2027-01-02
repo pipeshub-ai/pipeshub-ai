@@ -70,6 +70,13 @@ class DataStoreProvider(ABC):
         """
         pass
 
+    async def compare_and_set_record_revisions(
+        self, rows: Sequence[tuple[str, str | None, str | None]],
+    ) -> list[str]:
+        """For each ``(record key, revision as read, new revision)``: write the record's ``externalRevisionId`` only
+        while it still holds the revision read. Returns the keys written. Raises on a store failure."""
+        raise NotImplementedError
+
     async def write_claim_chunk(
         self, connector_id: str, chunk: int, chunk_keys: Sequence[str], reads: Sequence[ChunkRead],
     ) -> ClaimWriteOutcome:
@@ -590,19 +597,22 @@ class BaseDataStore(ABC):
     async def replace_record_entity_relations(
         self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
         *, keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> frozenset[str]:
         """Replace the record's ``entityRelations`` edges of ``origin`` to
-        ``to_collections`` with ``edges``, atomically; see
-        ``IGraphDBProvider.replace_record_entity_relations``."""
+        ``to_collections`` with ``edges``, atomically; the people it is saved
+        without. See ``IGraphDBProvider.replace_record_entity_relations``."""
         pass
 
     async def replace_records_entity_relations(
         self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
         *, keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> dict[str, frozenset[str]]:
         """``replace_record_entity_relations`` for each record; see ``IGraphDBProvider.replace_records_entity_relations``."""
+        gone: dict[str, frozenset[str]] = {}
         for record_id, edges in edges_by_record.items():
-            await self.replace_record_entity_relations(record_id, to_collections, origin, edges, keep_edge_types=keep_edge_types)
+            if missing := await self.replace_record_entity_relations(record_id, to_collections, origin, edges, keep_edge_types=keep_edge_types):
+                gone[record_id] = frozenset(missing)
+        return gone
 
     @abstractmethod
     async def ensure_team_app_edge(self, connector_id: str, org_id: str) -> None:
@@ -681,12 +691,21 @@ class BaseDataStore(ABC):
 class TransactionStore(BaseDataStore):
     """Abstract transaction-aware data store that operates within a transaction context"""
 
+    async def get_code_file_role(self, record_id: str) -> str | None:
+        """The stored ``fileRole`` of a code file record (None: no codeFiles row). A store that cannot answer raises: it is never
+        read as "no role"."""
+        raise NotImplementedError
+
     @abstractmethod
     async def lock_stored_records(
         self, records: list[Record], org_id: str, *, also: Collection[tuple[str, str]] = (),
     ) -> None:
         """Lock the stored rows of *records* (and of each ``(connector id, external id)`` of *also*) until the
         transaction ends, before they are read for a save, and bring records read earlier up to date."""
+
+    async def flush_scope_generation(self) -> None:
+        """Write now what this transaction owes its connectors' structure counters, which closing it writes otherwise. For a
+        caller that must know, before it goes on, that no other writer took a counter first. Nothing for a store without."""
 
     def is_transient_error(self, error: BaseException) -> bool:
         """Whether *error* rolled this transaction back cleanly so it can be run again."""

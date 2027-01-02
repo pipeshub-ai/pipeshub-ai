@@ -5929,7 +5929,7 @@ class TestDeltaPaging:
         read = [found async for found in read_delta_pages(
             fetch, None, "inbox", logging.getLogger("outlook"), shared_mailbox=True)]
 
-        assert read == [([mail], "delta", True)]
+        assert read == [([mail], "delta", True, False)]
         assert mail.web_link == "", "the permanent id's link would replace a stored one that works"
         assert fetch.await_args_list == [call(None), call(None, {"Prefer": 'IdType="RestId"'})]
         assert [r.folder_id for r in caplog.records] == ["inbox"]

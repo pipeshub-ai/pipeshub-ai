@@ -194,6 +194,8 @@ async def main(argv: Sequence[str], build: Callable[[logging.Logger], Awaitable[
     except Usage as e:
         code, report = USAGE, {"ok": False, "error": "usage", "detail": str(e)}
     except Exception as e:
+        while isinstance(e, ExceptionGroup):      # streams are read in task groups: say what failed, not that a group did
+            e = e.exceptions[0]
         code, report = ERROR, {"ok": False, "error": type(e).__name__, **({"detail": str(e)} if isinstance(e, _OWN) else {})}
     finally:
         if stores is not None:

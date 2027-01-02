@@ -190,6 +190,28 @@ class TestCopyToConversation:
             await service.resolve(actor=_actor(), ref=copy.artifact_id)
         assert await service.get_content(actor=_actor(), artifact_id=source.artifact_id) == b"v1 text"
 
+    async def test_an_older_version_whose_bytes_are_gone_is_skipped_and_the_newest_is_needed(self, world) -> None:
+        _, _, service = world
+        source = await _make(service, b"v1", b"v2")
+        whole = service._content_at
+
+        async def _copy_without(lost: int) -> dict[int, int]:
+            async def _content_at(actor: Actor, artifact_id: str, record: dict, version: int) -> bytes:
+                if version == lost:
+                    raise ArtifactNotFoundError(f"version {lost} is not stored")
+                return await whole(actor, artifact_id, record, version)
+
+            with patch.object(service, "_content_at", _content_at):
+                copy = await service.copy_to_conversation(
+                    actor=_actor(), artifact_id=source.artifact_id, up_to_version=2, conversation_id=FORK,
+                )
+            assert await service.get_content(actor=_actor(), artifact_id=copy.artifact_id) == b"v2"
+            return copy.versions
+
+        assert await _copy_without(1) == {2: 1}
+        with pytest.raises(ArtifactNotFoundError):
+            await _copy_without(2)
+
     async def test_a_failed_copy_is_trashed_with_a_timestamp_the_purge_selects_on(self, world) -> None:
         graph, _, service = world
         source = await _make(service, b"v1", b"v2")

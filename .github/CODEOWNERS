@@ -11,6 +11,7 @@
 /backend/python/harness_engines/release_keys.py  @pipeshub-ai/maintainers
 /contracts/release-keys/                         @pipeshub-ai/maintainers
 /deployment/                                     @pipeshub-ai/maintainers
+/scripts/copy_to_release.sh                      @pipeshub-ai/maintainers
 /scripts/supply_chain.py                         @pipeshub-ai/maintainers
 /scripts/workflow_lint.py                        @pipeshub-ai/maintainers
 /scripts/security/                               @pipeshub-ai/maintainers

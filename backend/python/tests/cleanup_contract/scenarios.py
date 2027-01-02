@@ -928,7 +928,7 @@ async def crm_comes_back(ctx: Ctx, w: World) -> None:
             SalesforceAccount(Id=name, Name=name, Phone="+1 555 0100", **dates) for name in (company, other)]))
         await salesforce._sync_contacts(pages([
             {"Id": name, "Email": email, "FirstName": name, "LastName": "Doe", "Phone": "+1 555 0101", "Title": "CTO",
-             "Account": {"Name": other if name == "elsewhere" else company}, **dates}
+             "AccountId": other if name == "elsewhere" else company, **dates}
             for name, email in emails.items() if name != "lead"]))
         await salesforce._sync_leads(pages([
             {"Id": "lead", "Email": emails["lead"], "FirstName": "lead", "LastName": "Doe", "Phone": "+1 555 0102", "Company": other, **dates}]))

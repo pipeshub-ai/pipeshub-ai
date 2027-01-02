@@ -52,6 +52,7 @@ from connectors.notion.constants import (  # type: ignore[import-not-found]
     NOTION_AUTH_TYPE,
     NOTION_CONNECTOR_TYPE,
     NOTION_SCOPE,
+    NOTION_WORKSPACE_SYNC,
     SYNC_TIMEOUT,
 )
 from connectors.notion.notion_seed import (  # type: ignore[import-not-found]
@@ -264,6 +265,7 @@ async def notion_connector(
                 "authType": NOTION_AUTH_TYPE,
                 "apiToken": token,
             },
+            "sync": NOTION_WORKSPACE_SYNC,
         }
 
         instance = pipeshub_client.create_connector(

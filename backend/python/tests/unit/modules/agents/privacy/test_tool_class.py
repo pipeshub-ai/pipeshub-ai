@@ -42,8 +42,10 @@ def test_a_connector_toolsets_tool_or_an_unknown_one_has_no_rule_of_its_own(path
     assert explicit_class(path) is None
 
 
-@pytest.mark.parametrize("path", ["/mcp/inst-1/search", "/api-toolsets/inst-9/listDeals"])
-def test_the_askers_own_servers_and_api_toolsets_are_personal_by_their_rule(path: str) -> None:
+@pytest.mark.parametrize("path", [
+    "/mcp/inst-1/search", "/api-toolsets/inst-9/listDeals", "/tools/dashboards/preview", "/tools/dashboards/propose",
+])
+def test_the_askers_own_servers_and_api_toolsets_and_the_dashboard_tools_are_personal_by_their_rule(path: str) -> None:
     assert explicit_class(path) is LabelClass.PERSONAL
 
 
@@ -122,6 +124,8 @@ def test_an_edition_table_can_classify_its_own_toolsets() -> None:
         ("internal_exploration_agent", LabelClass.NONE),
         ("database_sandbox__execute_sqlite", LabelClass.NONE),
         ("database_sandbox__execute_postgresql", LabelClass.PERSONAL),
+        ("dashboards__preview", LabelClass.PERSONAL),
+        ("dashboards__propose", LabelClass.PERSONAL),
     ],
 )
 def test_a_call_known_only_by_its_name_is_classed_the_same_way(name: str, expected: LabelClass) -> None:

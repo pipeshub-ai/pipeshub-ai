@@ -20,6 +20,7 @@ from tests.unit.connectors.attributes.fakes import (
     END_USER,
     STAFF,
     FakeTicketsSource,
+    TypesMultiselectAsNumber,
     fake_case,
 )
 
@@ -49,10 +50,27 @@ def test_the_suite_fails_an_adapter_broken_against_that_check(check: str) -> Non
         CHECKS[check](case)
 
 
+def test_the_suite_fails_an_adapter_whose_list_is_not_a_list_of_its_declared_type() -> None:
+    # The record index skips such a list whole rather than reading it as unreadable items, so the check must count it.
+    with pytest.raises(AssertionError, match="not readable as its declared type"):
+        CHECKS["values_readable_as_declared"](fake_case(TypesMultiselectAsNumber(), name="broken-multiselect"))
+
+
+def test_the_suite_fails_an_adapter_whose_number_list_holds_one_text_item() -> None:
+    class MixedNumbers(TypesMultiselectAsNumber):
+        def record_fields(self, record: dict) -> dict:
+            fields = super().record_fields(record)
+            return {**fields, "105": [3, "lots", 5]} if "105" in fields else fields
+
+    with pytest.raises(AssertionError, match="not readable as its declared type"):
+        CHECKS["values_readable_as_declared"](fake_case(MixedNumbers(), name="broken-mixed-numbers"))
+
+
 def test_every_check_has_a_broken_adapter_or_cannot_be_broken_through_the_kit() -> None:
-    # Keys, origins, claim methods, coverage and the catalog save are written only by the kit: an adapter has no way to
-    # get them wrong.
-    unbreakable = {"source_scoped_only", "coverage_for_every_key", "heals_after_a_v1_write"}
+    # Keys, origins, claim methods, coverage, the catalog save and the unreadable marker are written only by the kit: an
+    # adapter has no way to get them wrong.
+    unbreakable = {"source_scoped_only", "coverage_for_every_key", "heals_after_a_v1_write", "unreadable_never_reads_empty",
+                   "retype_reads_unknown_until_read_again"}
     assert set(BROKEN) | unbreakable == set(CHECKS)
 
 
@@ -170,3 +188,23 @@ def test_the_kit_and_the_attribute_engine_hold_no_connector_branch() -> None:
 def test_the_connector_branch_guard_catches_a_planted_branch() -> None:
     planted = "def f(d):\n    if d.connector_name == 'JIRA':\n        return 1\n    return Connectors.SLACK\n"
     assert connector_branches(planted) == {"'JIRA'", "Connectors", "Connectors.SLACK"}
+
+
+def test_the_fake_covers_people_and_references_with_a_restricted_people_key() -> None:
+    case = fake_case()
+    found = {d.key.rpartition("/")[2]: d for d in case.kit.definitions(case.definitions).definitions}
+    assert (found["110"].type, found["110"].cardinality.value) == (AttributeType.PERSON, "many")
+    assert (found["111"].type, found["111"].cardinality.value) == (AttributeType.REFERENCE, "many")
+    assert found["112"].type is AttributeType.PERSON and found["112"].fails_closed
+    assert "112" in case.hidden[END_USER]
+
+
+def test_the_suite_fails_an_adapter_that_stores_a_bare_account_id() -> None:
+    """A person value is an account in its stored form: a bare id is no value of the type."""
+
+    class StoresBareAccount(FakeTicketsSource):
+        def plain_value(self, raw: object) -> object:
+            return str(raw["user_id"]) if isinstance(raw, dict) and raw.get("user_id") else super().plain_value(raw)
+
+    with pytest.raises(AssertionError, match="not readable as its declared type"):
+        CHECKS["values_readable_as_declared"](fake_case(StoresBareAccount(), name="broken-bare-account"))

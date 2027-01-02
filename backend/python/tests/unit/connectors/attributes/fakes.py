@@ -15,6 +15,7 @@ from app.connectors.core.attributes.source import (
     FieldSpec,
     ProposedMapping,
 )
+from app.modules.attributes import source_refs
 from app.modules.attributes.definition import AttributeType, Cardinality
 from tests.unit.connectors.attributes.conformance import ConformanceCase, World
 
@@ -29,6 +30,8 @@ _TYPES = {
     "checkbox": (AttributeType.BOOL, Cardinality.ONE),
     "date": (AttributeType.DATE, Cardinality.ONE),
     "text": (AttributeType.KEYWORD, Cardinality.ONE),
+    "people": (AttributeType.PERSON, Cardinality.MANY),
+    "lookup": (AttributeType.REFERENCE, Cardinality.MANY),
 }
 
 
@@ -57,6 +60,11 @@ class FakeTicketsSource(AttributeSource):
                          aliases=tuple(str(o["name"]) for o in raw.get("custom_field_options") or ()))
 
     def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
+        # A people field holds the source's accounts, a lookup field the tickets it points at: both in their stored form.
+        if isinstance(raw, dict) and raw.get("user_id"):
+            return source_refs.account(str(raw["user_id"]))
+        if isinstance(raw, dict) and raw.get("ticket_id"):
+            return source_refs.record(str(raw["ticket_id"]))
         return raw
 
     def field_order(self, field_id: str) -> tuple[Any, ...]:
@@ -79,18 +87,25 @@ DEFINITIONS = [
     {"id": 107, "title": "Internal notes", "type": "textarea", "visible_in_portal": False},
     {"id": 108, "title": "Old field", "type": "tagger", "visible_in_portal": True, "active": False},
     {"id": 109, "title": "Account code", "type": "text", "visible_in_portal": False},
+    {"id": 110, "title": "Collaborators", "type": "people", "visible_in_portal": True},
+    {"id": 111, "title": "Related tickets", "type": "lookup", "visible_in_portal": True},
+    {"id": 112, "title": "Approvers", "type": "people", "visible_in_portal": False},
 ]
-ATTRIBUTE_IDS = frozenset({"101", "102", "103", "104", "105", "106", "109"})
-HIDDEN_FROM_END_USERS = frozenset({"102", "103", "109"})
+ATTRIBUTE_IDS = frozenset({"101", "102", "103", "104", "105", "106", "109", "110", "111", "112"})
+HIDDEN_FROM_END_USERS = frozenset({"102", "103", "109", "112"})
 
 RECORDS = [
     {"id": 1, "custom_fields": [
         {"id": 101, "value": "emea"}, {"id": 102, "value": "legal_hold"}, {"id": 103, "value": True},
         {"id": 104, "value": 3}, {"id": 105, "value": ["web", "", None, "mobile"]}, {"id": 106, "value": "2027-01-31"},
-        {"id": 107, "value": "long text"}, {"id": 109, "value": "AC-1"}]},
+        {"id": 107, "value": "long text"}, {"id": 109, "value": "AC-1"},
+        {"id": 110, "value": [{"user_id": "agent-7"}, {"user_id": "bot-1"}]}, {"id": 111, "value": [{"ticket_id": "2"}]},
+        {"id": 112, "value": [{"user_id": "lead-3"}]}]},
     {"id": 2, "custom_fields": [
         {"id": 101, "value": "apac"}, {"id": 102, "value": None}, {"id": 103, "value": False},
-        {"id": 104, "value": ""}, {"id": 105, "value": []}, {"id": 109, "value": "AC-2"}]},
+        {"id": 104, "value": ""}, {"id": 105, "value": []}, {"id": 109, "value": "AC-2"},
+        {"id": 110, "value": []}, {"id": 111, "value": [{"ticket_id": "1"}, {"ticket_id": "3"}]},
+        {"id": 112, "value": [{"user_id": "agent-7"}]}]},
     {"id": 3, "custom_fields": []},
 ]
 
@@ -104,6 +119,8 @@ def _other(value: Any) -> Any:  # noqa: ANN401
         return not value
     if isinstance(value, (int, float)):
         return value + 1_000
+    if isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
+        return [{k: f"twin-{v}" for k, v in item.items()} for item in value]
     if isinstance(value, list):
         return ["twin"]
     if isinstance(value, str) and value[:4].isdigit():
@@ -176,6 +193,16 @@ class TypesTextAsNumber(FakeTicketsSource):
     def field_spec(self, raw: dict[str, Any]) -> FieldSpec | None:
         spec = super().field_spec(raw)
         if spec is not None and raw.get("type") == "text":
+            return FieldSpec(**{**spec.__dict__, "type": AttributeType.NUMBER})
+        return spec
+
+
+class TypesMultiselectAsNumber(FakeTicketsSource):
+    """Declares a multi-select as a list of numbers: its text options are no value of that type."""
+
+    def field_spec(self, raw: dict[str, Any]) -> FieldSpec | None:
+        spec = super().field_spec(raw)
+        if spec is not None and raw.get("type") == "multiselect":
             return FieldSpec(**{**spec.__dict__, "type": AttributeType.NUMBER})
         return spec
 

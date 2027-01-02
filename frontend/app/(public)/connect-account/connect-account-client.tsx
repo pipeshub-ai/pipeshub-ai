@@ -9,6 +9,7 @@ import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ConnectorsApi } from '@/app/(main)/workspace/connectors/api';
 import type { UserAccessLinkInfo } from '@/app/(main)/workspace/connectors/types';
+import { workspaceHint } from '@/app/(main)/workspace/connectors/components/user-access/workspace-hint';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { apiErrorStatus } from '@/lib/api/caught-api-error';
 import { webUrlOrThrow } from '@/lib/utils/web-url';
@@ -37,17 +38,25 @@ const shellStyle = {
   background: 'linear-gradient(180deg, var(--olive-2) 0%, var(--olive-1) 100%)',
 } as const;
 
-function OpenAppButton({ href }: { href: string }) {
+function OpenAppButton({ href, primary = false }: { href: string; primary?: boolean }) {
   const { t } = useTranslation();
   return (
-    <Button asChild size="2" variant="outline" color="gray" style={{ minHeight: 44 }}>
+    <Button
+      asChild
+      size={primary ? '3' : '2'}
+      variant={primary ? 'solid' : 'outline'}
+      color={primary ? undefined : 'gray'}
+      style={{ minHeight: 44 }}
+    >
       <NextLink href={href}>{t('workspace.connectors.userAccess.link.openApp')}</NextLink>
     </Button>
   );
 }
 
 /**
- * Reads `?token=` and starts the source sign-in in this tab. With `&optOut=1` it asks first:
+ * Reads `?token=` and sends the person to the app to paste a personal access token, or starts the source
+ * sign-in in this tab. No token is taken here: nobody is signed in to PipesHub, so a link passed on to a
+ * colleague would store their token as the link's person. With `&optOut=1` it asks first:
  * mail scanners open links, so loading the page must not turn reminders off.
  */
 const LINK_TOKEN_KEY = 'pipeshub:connectLinkToken';
@@ -144,6 +153,16 @@ export function ConnectAccountClient() {
     case 'ready': {
       const { info } = view;
       const source = info.sourceType || info.connectorName;
+      const which = workspaceHint(t, {
+        workspaceName: info.workspaceName,
+        source,
+        name: info.connectorName,
+      });
+      const whichLine = which ? (
+        <Text size="3" weight="medium" style={{ overflowWrap: 'anywhere' }}>
+          {which}
+        </Text>
+      ) : null;
       body = (
         <Flex direction="column" align="center" gap="4">
           <Heading as="h1" size="5" weight="medium">
@@ -157,19 +176,29 @@ export function ConnectAccountClient() {
               <Text size="3">{t('workspace.connectors.userAccess.link.alreadyConnected', { source })}</Text>
               <OpenAppButton href="/" />
             </>
-          ) : info.signInAvailable ? (
-            <>
-              <Text size="2" color="gray">
-                {t('workspace.connectors.userAccess.connectDialog.signInHint', { source })}
-              </Text>
-              <LoadingButton size="3" style={{ minHeight: 44 }} loading={busy} onClick={() => void proceed()}>
-                {t('workspace.connectors.userAccess.link.continue', { source })}
-              </LoadingButton>
-            </>
           ) : (
             <>
+              {whichLine}
               <Text size="3">{t('workspace.connectors.userAccess.link.noSignIn')}</Text>
-              <OpenAppButton href="/" />
+              <OpenAppButton href="/workspace/connectors/personal/" primary />
+              {info.signInAvailable ? (
+                <>
+                  <Text size="2" color="gray">
+                    {t('workspace.connectors.userAccess.connectDialog.cannotCreate', { source })}{' '}
+                    {t('workspace.connectors.userAccess.connectDialog.signInHintInApp', { source })}
+                  </Text>
+                  <LoadingButton
+                    size="2"
+                    variant="outline"
+                    color="gray"
+                    style={{ minHeight: 44 }}
+                    loading={busy}
+                    onClick={() => void proceed()}
+                  >
+                    {t('workspace.connectors.userAccess.connectDialog.signInInstead', { source })}
+                  </LoadingButton>
+                </>
+              ) : null}
             </>
           )}
         </Flex>

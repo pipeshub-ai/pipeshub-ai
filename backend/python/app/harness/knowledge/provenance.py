@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, Literal, cast
 
-from app.config.constants.arangodb import Connectors
+from app.config.constants.arangodb import Connectors, RecordTypes
 from app.harness.citations import EVENT as CITATIONS_EVENT
 
 if TYPE_CHECKING:
@@ -46,9 +46,17 @@ UNTRUSTED_CONNECTORS: Final[Mapping[str, str]] = {
     Connectors.ZENDESK.value: "Zendesk",
     Connectors.ZAMMAD.value: "Zammad",
     Connectors.SERVICENOW.value: "ServiceNow",
+    Connectors.SALESFORCE.value: "Salesforce",
     Connectors.ZOOM.value: "Zoom",
     Connectors.CUSTOM_SOURCE.value: "Custom source",
     Connectors.UNKNOWN.value: "an unknown source",
+}
+# What only known people with a login write in a source above: the organization's own, and on a Salesforce deal its partners
+# too, who can post there. They are no unknown sender, and a deal counted as from outside would have people asked before each
+# mail about one. A case can come from a web form or a customer's email, a task holds such an email, and a file can be what
+# the customer attached.
+_OWN_RECORD_TYPES: Final[Mapping[str, frozenset[str]]] = {
+    Connectors.SALESFORCE.value: frozenset({RecordTypes.DEAL.value, RecordTypes.PRODUCT.value}),
 }
 _KNOWN: Final = frozenset(c.value for c in Connectors)
 _CONNECTOR_KEYS: Final = ("connector", "connector_name", "connectorName")
@@ -73,6 +81,9 @@ def source_label(record: Mapping[str, object]) -> str | None:
         return None
     if connector not in _KNOWN:
         return UNTRUSTED_CONNECTORS[Connectors.UNKNOWN.value]
+    kind = record.get("recordType") or record.get("record_type")
+    if isinstance(kind, str) and kind in _OWN_RECORD_TYPES.get(connector, ()):
+        return None
     return UNTRUSTED_CONNECTORS.get(connector)
 
 

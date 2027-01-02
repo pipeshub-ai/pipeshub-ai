@@ -111,6 +111,10 @@ ANSWER_SOURCES: Final = "harness/answer_sources"
 #: The name under which a call lists, among its ``skillLabels``, the records its result only counted: it told the model
 #: nothing in them, so the answer outlives them (``remember_counted``).
 COUNTED: Final = "harness/counted"
+#: The name under which a call lists, among its ``skillLabels``, the records the figures of its result rest on
+#: (``remember_tallied``). Named here alone, never in ``knownRecordIds``: they count for everyone the answer or a file of
+#: it is shown to, as the sources of any entry do, but not for the person who asked, nor for what a deletion takes along.
+TALLIED: Final = "harness/tallied"
 SourceKind = Literal["indexed", "attachment", "generated", "live"]
 ToolKind = Literal["records", "none", "public", "opaque"]
 
@@ -269,6 +273,19 @@ def skill_labels(data: Mapping[str, JsonValue]) -> list[TurnLabel]:
     return labels
 
 
+def _told_beside_figures(events: Iterable[JournalEvent]) -> set[str]:
+    """The records the labels of recalled memories, skills and other earlier-written content name in ``events``: what a
+    run was given to read, also where a figure of it rests on the same record (``TALLIED``)."""
+    labels: list[TurnLabel] = []
+    for event in events:
+        if event.type == MEMORY_RECALLED_EVENT:
+            labels += recalled_labels(event.data)
+        elif event.type == CITATIONS_EVENT and isinstance(entries := event.data.get("skillLabels"), list):
+            others: list[JsonValue] = [e for e in entries if not (isinstance(e, dict) and e.get("skill") == TALLIED)]
+            labels += skill_labels({"skillLabels": others})
+    return {s.record_id for label in labels for s in label.sources if s.record_id}
+
+
 def marks_unnamed(attempt_id: str) -> dict[str, JsonValue]:
     """The entry of an attempt's ``skillLabels`` that says it (``MARKS_UNNAMED``). It names the attempt: what another
     one journaled never stands for it."""
@@ -295,10 +312,16 @@ def counted_entry(records: Collection[str]) -> dict[str, JsonValue]:
     return {"skill": COUNTED, "label": {"complete": True, "sources": sources, UNNAMED_READS_KEY: False}}
 
 
-def counted_in(data: Mapping[str, JsonValue]) -> set[str]:
-    """The records one ``x.pipeshub.citations.recorded`` says a call only counted (``counted_entry``)."""
+def tallied_entry(records: Collection[str]) -> dict[str, JsonValue]:
+    """The ``skillLabels`` entry that lists the records a call's figures rest on (``TALLIED``)."""
+    return {**counted_entry(records), "skill": TALLIED}
+
+
+def counted_in(data: Mapping[str, JsonValue], *, skill: str = COUNTED) -> set[str]:
+    """The records one ``x.pipeshub.citations.recorded`` says a call only counted (``counted_entry``), or, under
+    ``TALLIED``, that its figures rest on."""
     entries = data.get("skillLabels")
-    counted = [e for e in entries if isinstance(e, dict) and e.get("skill") == COUNTED] if isinstance(entries, list) else []
+    counted = [e for e in entries if isinstance(e, dict) and e.get("skill") == skill] if isinstance(entries, list) else []
     labels = [label_from_wire(entry.get("label")) for entry in counted]
     return {source.record_id for label in labels if label is not None for source in label.sources if source.record_id}
 
@@ -499,6 +522,7 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
         FIND_RECORDS_BY_ENTITY_TOOL_NAME,
         FIND_RECORDS_BY_PERSON_TOOL_NAME,
         FIND_RECORDS_BY_VALUE_TOOL_NAME,
+        FIND_RECORDS_TOOL_NAME,
         SEARCH_ENTITIES_TOOL_NAME,
     )
     from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
@@ -524,10 +548,12 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     # each is a surfaced id too (``note_named``), which the reader's access check reads as it reads a record's.
     # The entity-linked tools show only records, each a surfaced id or a citation-state record (beside counts of them,
     # which the chat loop's label leaves out too): the entity search's record hits and previews, the records of an
-    # entity, a person or a value, an entity-scoped search and the timeline. ``find_records`` (totals and groups) and
-    # ``find_co_mentioned_entities`` report on records they do not list, which the chat loop's label names and the
-    # citation state does not hold: they stay unknown. An entity search's apps are surfaced ids too (``note_named``).
+    # entity, a person or a value, an entity-scoped search and the timeline. ``find_records`` (totals and groups) names
+    # what its figures rest on apart (``TALLIED``), or marks its reply as one no id names (``note_unnamed``).
+    # ``find_co_mentioned_entities`` reports on records it does not list, which the chat loop's label names and the
+    # citation state does not hold: it stays unknown. An entity search's apps are surfaced ids too (``note_named``).
     # The member lookup stays unknown too: it shows the organization's own names and addresses, and no record to name.
+    # The dashboard tools stay unknown too: they name what they counted, and not what the words of a dashboard tell.
     records = (INTERNAL_SEARCH_TOOL_NAMES - {INTERNAL_SEARCH_DELEGATE_NAME}) | {
         FETCH_RECORD_TOOL_NAME,
         SUMMARIZE_TOOL_NAME,
@@ -537,6 +563,7 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
         FIND_RECORDS_BY_ENTITY_TOOL_NAME,
         FIND_RECORDS_BY_PERSON_TOOL_NAME,
         FIND_RECORDS_BY_VALUE_TOOL_NAME,
+        FIND_RECORDS_TOOL_NAME,
         SEARCH_BY_ENTITIES_TOOL_NAME,
         TIMELINE_TOOL_NAME,
     }
@@ -1169,7 +1196,16 @@ class SessionSourceLedger:
             if run != run_id and (principal is None or self._principal(run) != principal):
                 continue
             if not as_agent:
-                named.update(s.record_id for s in self.provenance.sources(run) if isinstance(s, RecordRef))
+                # What only a figure rests on (``TALLIED``) is no source of theirs to lose: they were told the figure.
+                tallied = {
+                    rid for event in self.provenance.events_of(run) if event.type == CITATIONS_EVENT
+                    for rid in counted_in(event.data, skill=TALLIED)
+                }
+                tallied -= _told_beside_figures(self.provenance.events_of(run)) if tallied else set()
+                named.update(
+                    s.record_id for s in self.provenance.sources(run)
+                    if isinstance(s, RecordRef) and s.record_id not in tallied
+                )
             for event in self.provenance.events_of(run):
                 if event.type == CITATIONS_EVENT and not as_agent:
                     named |= own_record_ids(event.data)

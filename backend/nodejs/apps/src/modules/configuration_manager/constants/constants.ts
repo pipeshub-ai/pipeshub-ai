@@ -367,6 +367,16 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     beta: true,
   },
   {
+    key: 'ENABLE_DASHBOARDS',
+    label: 'Dashboards',
+    description:
+      'Let people keep dashboards: numbers, charts and lists of records, counted each time for whoever is looking, from what they can already open. Needs Exact Record Queries in the Knowledge Graph.',
+    defaultEnabled: false,
+    // Not listed in Labs until a dashboard can be made in the product.
+    hidden: true,
+    beta: true,
+  },
+  {
     key: 'ENABLE_CUSTOM_SOURCES',
     label: 'Custom sources',
     description:

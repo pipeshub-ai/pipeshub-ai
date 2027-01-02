@@ -204,6 +204,48 @@ class TestConnect:
             assert provider.http_client is mock_http_client
 
     @pytest.mark.asyncio
+    async def test_connect_guards_the_messages_schema_by_its_own_generation(self, provider, mock_config_service) -> None:
+        """An older start writes the messages schema without the chat flags; this build widens it again only through
+        a guard that knows the messages generation."""
+        from app.schema.arango.documents import (
+            MESSAGE_SCHEMA_GENERATION,
+            message_record_schema,
+        )
+
+        with patch("app.services.graph_db.arango.arango_http_provider.ArangoHTTPClient") as mock_http_cls:
+            mock_http_client = AsyncMock()
+            mock_http_client.connect.return_value = True
+            mock_http_client.database_exists.return_value = True
+            mock_http_cls.return_value = mock_http_client
+            assert await provider.connect() is True
+        guard = provider._typed_schema_guards["messages"]
+        assert (guard._collection, guard.generation, guard._schema) == (
+            "messages", MESSAGE_SCHEMA_GENERATION, message_record_schema,
+        )
+        # The client holds the same guard, so a write the narrow rule refuses is retried once the rule is widened.
+        assert mock_http_client.typed_guards["messages"] is guard
+
+    @pytest.mark.asyncio
+    async def test_connect_guards_the_webpages_schema_by_its_own_generation(self, provider, mock_config_service) -> None:
+        """An older start put the webpages rule back without the labels; a guard that knows the generation widens it."""
+        from app.schema.arango.documents import (
+            WEBPAGE_SCHEMA_GENERATION,
+            webpage_record_schema,
+        )
+
+        with patch("app.services.graph_db.arango.arango_http_provider.ArangoHTTPClient") as mock_http_cls:
+            mock_http_client = AsyncMock()
+            mock_http_client.connect.return_value = True
+            mock_http_client.database_exists.return_value = True
+            mock_http_cls.return_value = mock_http_client
+            assert await provider.connect() is True
+        guard = provider._typed_schema_guards["webpages"]
+        assert (guard._collection, guard.generation, guard._schema) == (
+            "webpages", WEBPAGE_SCHEMA_GENERATION, webpage_record_schema,
+        )
+        assert mock_http_client.typed_guards["webpages"] is guard
+
+    @pytest.mark.asyncio
     async def test_connect_db_not_exists_creates(self, provider, mock_config_service):
         with patch(
             "app.services.graph_db.arango.arango_http_provider.ArangoHTTPClient"
@@ -5354,6 +5396,8 @@ class TestEnsureIndexes:
         assert code_files == {
             ("orgId", "filePath"),
             ("orgId", "filePath", "connectorId", "recordGroupId"),  # a path within its connector and repo
+            ("orgId", "connectorId", "filePath"),  # a path prefix within its connector
+            ("orgId", "connectorId", "recordGroupId", "filePath"),  # a path prefix within one record group
             ("orgId", "_key"),  # one org's code files by key (the scope backfill's per-org walk)
             ("fileHash",),  # the GitLab git cache's lookup by blob id alone
         }

@@ -251,6 +251,8 @@ export interface SyncCustomField {
   unit?: string;
   /** Name of a group in `ConnectorSyncConfig.customFieldGroups`. */
   group?: string;
+  /** Not required (a blank falls back to the default), yet not labelled optional. */
+  hideOptional?: boolean;
   /** Shown only while, for every key, that field's current value is one of the listed values. */
   showWhen?: Record<string, unknown[]>;
 }
@@ -605,6 +607,8 @@ export interface CodeGraphRepo {
   graph_status: CodeGraphStatus;
   last_built_at?: number;
   last_error?: string;
+  /** While partial: code files the graph leaves out (failed or stuck in indexing), with up to five paths. */
+  missing_files?: { failed: number; stuck: number; sample: string[] };
 }
 
 export type CodeGraphStatus =
@@ -683,6 +687,8 @@ export interface LastSyncSummary {
   deferred?: number;
   pruned?: number;
   sitemapUrls?: number;
+  /** SharePoint: files (at the last complete read) and pages left out because they are not published there. */
+  unpublished?: number;
   stopReason?: 'max_pages' | 'time_limit' | 'stalled' | 'rate_limited' | 'start_not_recorded' | 'graph_busy' | null;
   resumed?: boolean;
   /** Records that still owe a read of their source version time, the reads in the last hour, and the estimated days until none are owed. */
@@ -720,7 +726,7 @@ export interface AccessExplanation {
 /** What the card shows first; the server picks it (see GET /connectors/:id/permissions/status). */
 export type PermissionState = 'healthy' | 'running' | 'failed' | 'pending' | 'overflow' | 'never';
 
-/** GET /connectors/:id/permissions/status. Counts, codes and times only: the server names no record or user. */
+/** GET /connectors/:id/permissions/status, for admins. Counts, codes and times; it names no record and no PipesHub user. */
 export interface PermissionStatus {
   asOf: string;
   state: PermissionState;
@@ -741,6 +747,8 @@ export interface PermissionStatus {
     /** Only when a connector can name it safely. */
     container?: string | null;
     fix?: { vendor?: string; permission?: string } | null;
+    /** The source accounts a sync could not link to anybody: the first ones, by name. `items` counts all. */
+    people?: string[];
   }>;
   filter: PermissionFilter;
 }
@@ -782,6 +790,8 @@ export interface UserAccessConnector {
   connection: UserAccessConnection | null;
   /** The connector has an OAuth app, so users can sign in with the source instead of pasting a token. */
   signInAvailable?: boolean;
+  /** The source workspace to pick when connecting; null when not known. Absent for sources without workspaces. */
+  workspaceName?: string | null;
   /** The caller asked not to be reminded to connect. */
   optedOut?: boolean;
   /** An admin asked the caller to connect. */
@@ -837,6 +847,8 @@ export interface UserAccessInviteResult {
 /** POST /connectors/user-access/link/info: what an emailed connect link is for. No login. */
 export interface UserAccessLinkInfo {
   connectorName: string;
+  /** As on {@link UserAccessConnector}. */
+  workspaceName?: string | null;
   sourceType: string;
   email: string;
   connected: boolean;

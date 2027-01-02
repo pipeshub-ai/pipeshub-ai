@@ -37,6 +37,23 @@ BOOTSTRAP="$COMPOSE_DIR/bootstrap-first-run.sh"
 
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMP_ROOT"' EXIT
+. "$SCRIPT_DIR/roomy_mac.sh"
+
+# No Docker daemon answers (a Mac with Docker Desktop closed, a macOS runner): the installer would ask for sudo and stop.
+# A stand-in answers for the daemon, which has no image, volume or container, and leaves to the real command what needs
+# none: its version and reading Compose files.
+if _docker="$(command -v docker)" && ! docker info >/dev/null 2>&1; then
+  mkdir -p "$TMP_ROOT/no-daemon"
+  cat >"$TMP_ROOT/no-daemon/docker" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  "compose version"*|--version*|compose*" config"*) exec $(printf '%q' "$_docker") "\$@" ;;
+  "volume inspect"*|"image inspect"*|"container inspect"*) exit 1 ;;
+esac
+exit 0
+EOF
+  chmod +x "$TMP_ROOT/no-daemon/docker"; PATH="$TMP_ROOT/no-daemon:$PATH"
+fi
 
 # Counters live in files so results recorded inside ( ) subshells still count
 # toward the final tally and exit status.
@@ -58,6 +75,9 @@ check_exact() { # check_exact "desc" actual expected
 # Extract a top-level function definition (closing brace in column 0) from a
 # script so the real implementation can be exercised in isolation.
 extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
+
+# The permissions of a file: GNU and BSD stat differ.
+file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 
 # A fake "inner installer" that records the args it was called with so we can
 # assert the wrapper handed them through unchanged.
@@ -316,6 +336,23 @@ echo "== Root wrapper: no release found stops, never main =="
   check "naming how to choose a version" "$out" "PIPESHUB_REF="
   [[ "$(cat "$CURL_LOG")" != */main/* ]] && pass "and never downloads main" || fail "and never downloads main"
 )
+
+echo "== Making a password ends =="
+# A caller that ignores SIGPIPE (Python, some service managers) hands that down. A tr that reads /dev/urandom without end
+# is then stopped by nothing on macOS, where it does not mind a closed pipe.
+no_sigpipe() { # args: command -> runs it so, and ends it and all it started after 10 seconds
+  perl -e '$SIG{PIPE} = "IGNORE"; my $pid = fork; if (!$pid) { setpgrp(0, 0); exec @ARGV }
+    $SIG{ALRM} = sub { kill "KILL", -$pid }; alarm 10; waitpid $pid, 0' "$@" 2>/dev/null
+}
+for bytes in 32 7; do
+  # Nothing may be printed for a run that was ended: what came by then can be long enough.
+  out="$(no_sigpipe bash -c "$(extract_fn gen_secret "$INNER_INSTALLER")"$'\n'"gen_secret $bytes && echo ' ended'")"
+  check_exact "$bytes bytes with SIGPIPE ignored: as many in hex" "$(grep -cE "^[0-9a-f]{$((bytes * 2))} ended\$" <<<"$out")" 1
+done
+for script in "$INNER_INSTALLER" "$COMPOSE_DIR"/scripts/*.sh "$REPO_ROOT/deployment/helm/local-setup-kind-cluster.sh"; do
+  grep -nE "tr -dc .*< */dev/urandom" "$script" >/dev/null && fail "${script##*/} reads no endless input for a password" \
+    || pass "${script##*/} reads no endless input for a password"
+done
 
 echo "== In-tree installer: regression guards =="
 inner="$(cat "$INNER_INSTALLER")"
@@ -1197,7 +1234,7 @@ echo "== In-tree installer: env_file_set replaces only a real assignment =="
   env_file_set PIPESHUB_APP_PINNED new
   check_exact "an exported pin is replaced, one line left" "$(grep -cE '^(export[[:space:]]+)?PIPESHUB_APP_PINNED=' "$ENV_FILE")" "1"
   check_exact "with the new value" "$(env -i bash -c 'set -a; . "$1"; printf %s "$PIPESHUB_APP_PINNED"' _ "$ENV_FILE")" "new"
-  check_exact "the file stays private" "$(stat -c %a "$ENV_FILE")" "600"
+  check_exact "the file stays private" "$(file_mode "$ENV_FILE")" "600"
   check_exact "and the shell's copy follows" "$PIPESHUB_APP_PINNED" "new"
   # Lines inside a quoted value are its text: the value stays whole and the real pin is written once.
   printf '%s\n' 'NOTE="a' 'PIPESHUB_APP_PINNED=y' 'export PIPESHUB_APP_PINNED=x"' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"
@@ -1251,7 +1288,7 @@ echo "== In-tree installer: env_file_set replaces only a real assignment =="
   ENV_FILE="$TMP_ROOT/env_pin_link" env_file_set PIPESHUB_APP_PINNED new
   check_exact "a symlinked .env stays a symlink" "$([[ -L "$TMP_ROOT/env_pin_link" ]] && echo link)" "link"
   check_exact "and its target holds the new pin" "$(cat "$TMP_ROOT/env_pin_target")" "$(printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED=new')"
-  check_exact "and the target is private" "$(stat -c %a "$TMP_ROOT/env_pin_target")" "600"
+  check_exact "and the target is private" "$(file_mode "$TMP_ROOT/env_pin_target")" "600"
   # A quoted value that never closes: the run stops, names the file and key, and nothing is written.
   printf '%s\n' 'A=1' 'NOTE="s3cr3t-value' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"; chmod 600 "$ENV_FILE"; cp -p "$ENV_FILE" "$TMP_ROOT/env_pin_before"
   out="$(die() { echo "DIE $*"; exit 1; }; env_file_set PIPESHUB_APP_PINNED new)"; rc=$?
@@ -2284,9 +2321,51 @@ STUB
   check_exact "PIPESHUB_STORES=classic keeps MongoDB and Neo4j on a release's images, and asks no registry" \
     "$(saved PIPESHUB_COMPOSE_OVERRIDES)$(cat "$work/registry.log")" ""
 
-  fresh PIPESHUB_GRAPH_DB=arango >/dev/null
+  out="$(fresh PIPESHUB_GRAPH_DB=arango)"
   check_exact "PIPESHUB_GRAPH_DB picks the classic stores" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
   check "with the graph server it names" "$(saved COMPOSE_PROFILES)" "graph-arango"
+
+  # ArangoDB is planned to be removed in 3.0: an install on it is told so, and only that install is asked about it.
+  retiring="keeps its graph in ArangoDB, which PipesHub plans to remove in 3.0"
+  check "an install on ArangoDB is told that it is being retired" "$out" "$retiring"
+  # An upgrade does not look at the memory: this machine's answer is in the new install's output.
+  low_ram=""; ! grep -q "Low RAM" <<<"$out" || low_ram='y\n'
+  rc=0; out="$(reuse bash ./install.sh --upgrade)" || rc=$?
+  check_exact "an upgrade of it finishes, says so once and keeps ArangoDB" "$rc $(grep -c "$retiring" <<<"$out") $(saved DATA_STORE)" "0 1 DATA_STORE=arangodb"
+  # The answers: go on below the recommended memory where the machine asks, the deployment type's default, "2" to choose each
+  # component, then every default.
+  asked() { (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES -u PIPESHUB_STORES -u PIPESHUB_DEPLOY_TYPE PATH="$root/bin:$bare_path" PIPESHUB_IMAGE_SOURCE=local \
+    PIPESHUB_STORES=classic bash ./install.sh --print-env-only "$@" 2>&1 < <(printf "$low_ram"'\n2\n'; seq 20 | tr -d '0-9')); }
+  rc=0; out="$(asked --reconfigure)" || rc=$?
+  check "an install on ArangoDB is still offered it" "$out" "arango (default)"
+  check_exact "and keeps it" "$rc $(saved DATA_STORE)" "0 DATA_STORE=arangodb"
+  rm -f "$work/.env"
+  rc=0; out="$(asked)" || rc=$?
+  check "a new install that chooses each component is asked for the broker" "$out" "Message broker?"
+  check_exact "but is not offered ArangoDB" "$rc $(grep -ci arango <<<"$out")" "0 0"
+  check_exact "and gets Neo4j" "$(saved DATA_STORE)" "DATA_STORE=neo4j"
+  # An .env that names no graph store beside the data of both: the installer sends its owner to --reconfigure to choose.
+  sed -i.bak '/^DATA_STORE=/d' "$work/.env" && rm -f "$work/.env.bak"
+  project="$(saved PROJECT_NAME)"; project="${project#*=}"
+  export VOLUMES="${project:-pipeshub-ai}_arango_data ${project:-pipeshub-ai}_neo4j_data"
+  rc=0; out="$(asked --reconfigure)" || rc=$?
+  unset VOLUMES
+  check "an install with the data of both graph stores is asked which one it runs" "$out" "Graph DB?"
+  check_exact "and gets the default when it names none" "$rc $(saved DATA_STORE)" "0 DATA_STORE=neo4j"
+  out="$(fresh)"
+  sed -i.bak 's/^DATA_STORE=.*/DATA_STORE=arangodb/' "$work/.env" && rm -f "$work/.env.bak"
+  rc=0; out="$(reuse bash ./install.sh)" || rc=$?
+  check "an install whose graph moved to PostgreSQL has a summary that says so" "$rc $(grep 'Graph DB:' <<<"$out")" "postgres"
+  check_exact "still names ArangoDB in .env, and is not told" "$rc $(saved DATA_STORE) $(grep -c "$retiring" <<<"$out")" "0 DATA_STORE=arangodb 0"
+  if docker compose version >/dev/null 2>&1; then
+    fresh PIPESHUB_GRAPH_DB=arango >/dev/null
+    printf 'services:\n  pipeshub-ai:\n    environment:\n      - DATA_STORE=postgres\n' >"$work/custom-pg-graph.yml"
+    rc=0; out="$(reuse PIPESHUB_COMPOSE_OVERRIDES=custom-pg-graph.yml bash ./install.sh)" || rc=$?
+    check_exact "an install whose own Compose file moved the graph finishes" "$rc" "0"
+    check "and its summary says PostgreSQL" "$(grep 'Graph DB:' <<<"$out")" "postgres"
+    check_exact "and it is not told either" "$(saved DATA_STORE) $(grep -c "$retiring" <<<"$out")" "DATA_STORE=arangodb 0"
+    rm -f "$work/custom-pg-graph.yml"
+  fi
 
   out="$(fresh PIPESHUB_DEPLOY_TYPE=eval)"
   check_exact "eval keeps MongoDB and Neo4j" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" ""
@@ -2319,7 +2398,7 @@ echo "== In-tree installer: the PostgreSQL images of a prebuilt start =="
   for _fn in ensure_pg_images runs_migration_job pg_docstore_override pg_only_override app_service_config; do eval "$(extract_fn "$_fn" "$INNER_INSTALLER")"; done
   # one-line functions, which extract_fn does not end at
   eval "$(grep -E '^(runs_migration_job|pg_docstore_override|pg_only_override)\(\) \{.*\}$' "$INNER_INSTALLER")"
-  SCRIPT_DIR="$TMP_ROOT/pg-images"; mkdir -p "$SCRIPT_DIR/postgres"; ENV_FILE="$SCRIPT_DIR/.env"; PROJECT_NAME=p; COMPOSE_FILES=(-f c.yml); _PROGRESS=()
+  SCRIPT_DIR="$TMP_ROOT/pg-images"; mkdir -p "$SCRIPT_DIR/postgres"; ENV_FILE="$SCRIPT_DIR/.env"; PROJECT_NAME=p; COMPOSE_FILES=(-f c.yml); _PROGRESS=(--progress plain)
   info() { :; }; refuse_missing_app_image() { echo "refused $2 $1"; exit 1; }
   env() { "$@"; } # app_service_config runs docker through env, which would pass the function below by
   docker() {
@@ -2923,7 +3002,7 @@ STUB
   check "--delete-postgres skips the PostgreSQL question" "$([[ "$(cat "$work/out.txt")" != *"Also delete the PostgreSQL"* ]] && echo no-prompt)" "no-prompt"
   check "--delete-postgres deletes it without being asked" "$(cat "$work/docker.log")" "down -v --remove-orphans"
   # a failed volume lookup is not "no PostgreSQL volume": the uninstall stops with nothing changed, it never runs down -v
-  sed -i 's|^  "volume ls") |  "volume ls") [ -n "${LS_FAIL:-}" ] \&\& { echo "Cannot connect to the Docker daemon" >\&2; exit 1; }; |' "$work/bin/docker"
+  sed -i.bak 's|^  "volume ls") |  "volume ls") [ -n "${LS_FAIL:-}" ] \&\& { echo "Cannot connect to the Docker daemon" >\&2; exit 1; }; |' "$work/bin/docker"
   : >"$work/docker.log"
   (cd "$work" && PATH="$work/bin:$PATH" DOCKER_LOG="$work/docker.log" LS_FAIL=1 bash ./install.sh --uninstall --yes >"$work/out.txt" 2>&1); code=$?
   log="$(cat "$work/docker.log")"
@@ -3189,8 +3268,9 @@ if command -v openssl >/dev/null 2>&1; then
     printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=x\nMONGO_PASSWORD=y\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\n' >"$work/.env"
     openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=engines-ca -days 1 -keyout "$work/k.pem" -out "$work/ca.pem" >/dev/null 2>&1
     printf '%s\n' '#!/bin/sh' 'exit 0' >"$work/bin/docker"; chmod +x "$work/bin/docker"
+    # Perl for the time limit: macOS has no timeout(1).
     for flag in --enable-engines --disable-engines; do
-      out="$(cd "$work" && PATH="$work/bin:$PATH" timeout 120 bash ./install.sh "$flag" --ca-cert ./ca.pem </dev/null 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g')" || true
+      out="$(cd "$work" && PATH="$work/bin:$PATH" perl -e 'alarm shift; exec @ARGV' 120 bash ./install.sh "$flag" --ca-cert ./ca.pem </dev/null 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g')" || true
       check "$flag with --ca-cert says to run them separately" "$out" "run --enable-engines / --disable-engines separately"
       [[ -e "$work/docker-compose.ca.yml" || -e "$work/certs" ]] && fail "$flag with --ca-cert writes no CA settings" \
         || pass "$flag with --ca-cert writes no CA settings"
@@ -3448,7 +3528,7 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
       envs+=("$1"); shift
     done
     local status=0
-    out="$(cd "$work" && env "${envs[@]}" PATH="$nodocker:$PATH" bash ./install.sh "${args[@]}" --print-env-only </dev/null 2>&1)" || status=$?
+    out="$(cd "$work" && env ${envs[@]+"${envs[@]}"} PATH="$nodocker:$PATH" bash ./install.sh "${args[@]}" --print-env-only </dev/null 2>&1)" || status=$?
     if [[ $status -eq 0 ]]; then pass "$desc exits 0"; else fail "$desc exits 0 (got $status)"; fi
   }
 
@@ -3520,7 +3600,7 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   check_exact "a full install made slim keeps its release" "$(val IMAGE_TAG) $(val DEPLOY_TYPE)" "0.8.0-slim slim"
   run_installer "--reconfigure to the full image" PIPESHUB_DEPLOY_TYPE=full -- --reconfigure --yes
   check_exact "and back" "$(val IMAGE_TAG) $(val DEPLOY_TYPE)" "0.8.0 full"
-  sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=latest/' "$work/.env"
+  sed -i.bak 's/^IMAGE_TAG=.*/IMAGE_TAG=latest/' "$work/.env"
   run_installer "--reconfigure from latest to the slim image" PIPESHUB_DEPLOY_TYPE=slim -- --reconfigure --yes
   check_exact "a rolling tag becomes the slim one" "$(val IMAGE_TAG)" "slim"
 
@@ -3876,18 +3956,18 @@ echo "== Security profile: unit (ADR-OPS-07, R51-COMPAT) =="
   offer_hardened_profile </dev/null >/dev/null && r=switch || r=keep
   check_exact "--yes keeps the profile" "$r" "keep"
   check "the upgrade asks only on the compatibility profile" "$(grep -c '\$FLAG_UPGRADE && \[\[ "\$_profile" == false \]\] && offer_hardened_profile; then _profile=true; fi' "$INNER_INSTALLER")" "1"
-  if command -v script >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1; then
     offer="$TMP_ROOT/offer.sh"
     {
       extract_fn offer_hardened_profile "$INNER_INSTALLER"
       printf 'info() { :; }\nBOLD="" RESET="" FLAG_YES=false PIPESHUB_HARDENED_REQUESTED="${REQ:-}"\n'
       printf 'if offer_hardened_profile; then echo SWITCH; else echo KEEP; fi\n'
     } >"$offer"
-    check "Enter at the prompt switches (default yes)" "$(printf '\n' | script -qec "bash '$offer'" /dev/null 2>&1)" "SWITCH"
-    check "y switches" "$(printf 'y\n' | script -qec "bash '$offer'" /dev/null 2>&1)" "SWITCH"
-    check "n keeps the profile" "$(printf 'n\n' | script -qec "bash '$offer'" /dev/null 2>&1)" "KEEP"
+    check "Enter at the prompt switches (default yes)" "$(printf '\n' | python3 "$SCRIPT_DIR/in_terminal.py" bash "$offer" 2>&1)" "SWITCH"
+    check "y switches" "$(printf 'y\n' | python3 "$SCRIPT_DIR/in_terminal.py" bash "$offer" 2>&1)" "SWITCH"
+    check "n keeps the profile" "$(printf 'n\n' | python3 "$SCRIPT_DIR/in_terminal.py" bash "$offer" 2>&1)" "KEEP"
     check "PIPESHUB_HARDENED=false given to the installer is not asked again" \
-      "$(printf '\n' | REQ=false script -qec "bash '$offer'" /dev/null 2>&1)" "KEEP"
+      "$(printf '\n' | REQ=false python3 "$SCRIPT_DIR/in_terminal.py" bash "$offer" 2>&1)" "KEEP"
   fi
   check "a hardened upgrade refuses a MongoDB user without its password before starting it" \
     "$(grep -c '! mongo_auth_enforced "${PIPESHUB_HARDENED:-false}" || die "MongoDB already has a user' "$INNER_INSTALLER")" "1"
@@ -4105,7 +4185,7 @@ fi
 exit 0
 STUB
   chmod +x "$mongobin/docker"
-  cp "$work/env.compat" "$work/.env"; sed -i 's/^MONGO_PASSWORD=.*/MONGO_PASSWORD=/' "$work/.env"; cp "$work/.env" "$work/env.nomongo"
+  cp "$work/env.compat" "$work/.env"; sed -i.bak 's/^MONGO_PASSWORD=.*/MONGO_PASSWORD=/' "$work/.env"; cp "$work/.env" "$work/env.nomongo"
   export DOCKER_LOG="$work/docker.log"
   switch() { : >"$DOCKER_LOG"; rc=0; out="$(cd "$work" && PIPESHUB_HARDENED=true PATH="$mongobin:$PATH" bash ./install.sh --upgrade "$@" --print-env-only </dev/null 2>&1)" || rc=$?; }
   launched() { grep -E '(^| )(stop|down|rm|run|up|start)( |$)' "$DOCKER_LOG" | tr '\n' ';'; }
@@ -4125,7 +4205,7 @@ STUB
   check_exact "and no container was stopped or started" "$(launched)" ""
 
   # A quoted MONGO_USERNAME is the user Compose starts MongoDB with, unquoted: the preflight asks for that user.
-  sed -i 's/^MONGO_USERNAME=.*/MONGO_USERNAME="admin"/' "$work/.env"; cp "$work/.env" "$work/env.quoted"; switch
+  sed -i.bak 's/^MONGO_USERNAME=.*/MONGO_USERNAME="admin"/' "$work/.env"; cp "$work/.env" "$work/env.quoted"; switch
   check "a quoted MONGO_USERNAME whose user exists stops the switch" "$rc:$out" "MongoDB already has a user 'admin' but"
   cmp -s "$work/env.quoted" "$work/.env" && pass "and .env is as it was" || fail "and .env is as it was"
   check_exact "and no container was stopped or started" "$(launched)" ""
@@ -4276,11 +4356,11 @@ echo "== A reused .env honours --build and PIPESHUB_IMAGE_SOURCE (--print-env-on
   (cd "$work" && PIPESHUB_IMAGE_SOURCE=prebuilt PATH="$nodocker:$PATH" bash ./install.sh --reconfigure --yes --print-env-only </dev/null >/dev/null 2>&1)
   check_exact "and going back to pulling does not pull the build's tag" "$(val IMAGE_SOURCE) $(val IMAGE_TAG)" "prebuilt slim"
   # A launch run checks the host port, which a real stack on this machine may hold.
-  sed -i -e 's/^IMAGE_SOURCE=.*/IMAGE_SOURCE=prebuilt/' -e 's/^APP_PORT=.*/APP_PORT=47391/' "$work/.env"; before="$(cat "$work/.env")"
+  sed -i.bak -e 's/^IMAGE_SOURCE=.*/IMAGE_SOURCE=prebuilt/' -e 's/^APP_PORT=.*/APP_PORT=47391/' "$work/.env"; before="$(cat "$work/.env")"
   out="$(cd "$work" && printf 'n\n' | PATH="$nodocker:$PATH" bash ./install.sh --build 2>&1)" || true
   check "a declined launch says so" "$out" "Aborted"
   if [[ "$(cat "$work/.env")" == "$before" ]]; then pass "and saves nothing of the switch"; else fail "and saves nothing of the switch"; fi
-  sed -i 's/^IMAGE_SOURCE=.*/IMAGE_SOURCE=prebuilt/' "$work/.env"; rm -f "$repo/Dockerfile"
+  sed -i.bak 's/^IMAGE_SOURCE=.*/IMAGE_SOURCE=prebuilt/' "$work/.env"; rm -f "$repo/Dockerfile"
   rc=0; out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh --upgrade --build --print-env-only </dev/null 2>&1)" || rc=$?
   check "--build outside the repository is refused" "$out" "Dockerfile not found"
   if [[ "$rc" -ne 0 ]]; then pass "and exits non-zero"; else fail "and exits non-zero"; fi
@@ -4288,7 +4368,7 @@ echo "== A reused .env honours --build and PIPESHUB_IMAGE_SOURCE (--print-env-on
 
   # Back from a local build, whose tag no registry has.
   : >"$repo/Dockerfile"
-  sed -i -e 's/^IMAGE_SOURCE=.*/IMAGE_SOURCE=local/' -e 's/^IMAGE_TAG=.*/IMAGE_TAG=local/' "$work/.env"
+  sed -i.bak -e 's/^IMAGE_SOURCE=.*/IMAGE_SOURCE=local/' -e 's/^IMAGE_TAG=.*/IMAGE_TAG=local/' "$work/.env"
   rc=0; out="$(cd "$work" && PIPESHUB_IMAGE_SOURCE=prebuilt PATH="$nodocker:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
   check "pulling a local build's tag is refused" "$out" "Pass --upgrade --version with the release to pull"
   if [[ "$rc" -ne 0 ]]; then pass "and exits non-zero"; else fail "and exits non-zero"; fi
@@ -6254,6 +6334,9 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   # holding its model in memory.
   check "moving off the bundled server removes it before the start" "$(cat "$work/rm.log" 2>/dev/null)" \
     "--profile local-ai rm -f -s local-llm"
+  # --profile replaces COMPOSE_PROFILES: without the saved ones the app's stores are missing and Compose refuses the file.
+  check "with the saved profiles, which Compose needs to read the project" "$(cat "$work/rm.log" 2>/dev/null)" \
+    "--profile graph-neo4j "
   # A re-run of a bundled install whose .env names the other pinned model (no memory limit: its floor is more than the
   # default): that file reaches the download and Compose.
   : >"$work/up.log"; : >"$work/rm.log"
@@ -6304,6 +6387,23 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
   (cd "$work" && PATH="$work/run:$work/bin:$PATH" bash ./install.sh --yes </dev/null >/dev/null 2>&1)
   [[ ! -s "$work/rm.log" ]] && pass "a cloud install that never ran the bundled server removes nothing" \
     || fail "a cloud install that never ran the bundled server removes nothing"
+)
+
+# Free disk: a path this machine cannot see is unknown, never 0 GB.
+(
+  for fn in free_disk_kb docker_is_local; do eval "$(extract_fn "$fn" "$INNER_INSTALLER")"; done
+  docker() { echo "$D_ENDPOINT"; }
+  for D_ENDPOINT in unix:///var/run/docker.sock ""; do
+    docker_is_local && pass "Docker at '$D_ENDPOINT' is here" || fail "Docker at '$D_ENDPOINT' is here"
+  done
+  for D_ENDPOINT in ssh://server tcp://10.0.0.5:2376; do
+    docker_is_local && fail "Docker at $D_ENDPOINT is elsewhere" || pass "Docker at $D_ENDPOINT is elsewhere"
+  done
+  check_exact "a path df cannot read has no figure" "$(free_disk_kb /nonexistent/docker)" ""
+  kb="$(free_disk_kb "$TMP_ROOT")"
+  [[ "$kb" =~ ^[0-9]+$ ]] && pass "a path on this machine has one" || fail "a path on this machine has one (got: $kb)"
+  df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/x 100 100 0 100%% /\n'; }
+  check_exact "a full disk is 0, not unknown" "$(free_disk_kb /)" "0"
 )
 
 # The model directory and key file a launch used are saved, so a later run without them in the shell uses the same
@@ -6587,7 +6687,7 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   # A saved .env is sourced over the shell's variables before launch: its model, limit and URL are the ones that run.
   # The saved .env as a file, read by the installer's own _saved_env_val: a key given as empty is written as KEY=.
   saved() {
-    ENV_FILE="$TMP_ROOT/saved-$BASHPID.env"; : > "$ENV_FILE"
+    ENV_FILE="$(mktemp "$TMP_ROOT/saved.XXXXXX")"
     [[ -n "${S_LIMIT+x}" ]] && echo "LOCAL_LLM_MEMORY_LIMIT=$S_LIMIT" >> "$ENV_FILE"
     [[ -n "${S_MODEL+x}" ]] && echo "LOCAL_LLM_MODEL_FILE=$S_MODEL" >> "$ENV_FILE"
     [[ -n "${S_URL+x}" ]] && echo "PIPESHUB_LOCAL_LLM_URL=$S_URL" >> "$ENV_FILE"

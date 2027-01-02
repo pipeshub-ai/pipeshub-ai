@@ -401,7 +401,7 @@ async def test_delete_and_restore(s: Source) -> None:
     assert answers(lost)[0][2] == "conflict" or await s.record("doc") is None
 
 
-async def test_a_deleted_group_keeps_its_grants_and_gives_nobody_access_until_it_returns(s: Source) -> None:
+async def test_a_deleted_group_keeps_its_grants_and_its_id_cannot_be_used_again(s: Source) -> None:
     group = Change("group", "team", version=1, content=Content(title="team"), access=access(1, "none", "ann"))
     named = (Grant("group", id="team"),)
     await s.writer.apply(s.ctx, [group, box("box"), doc("doc", grants=named)])
@@ -411,8 +411,13 @@ async def test_a_deleted_group_keeps_its_grants_and_gives_nobody_access_until_it
     back = Change(
         "group", "team", version=3, content=Content(title="team"), access=access(3, "none", "bob"), restore_of=2
     )
-    assert answers(await s.writer.apply(s.ctx, [back]))[0][3] is None
-    assert await s.who("doc") == {"bob"}
+    # Whoever came back under the id would get the grants still made to it.
+    assert answers(await s.writer.apply(s.ctx, [back]))[0][3] == "group_id_retired"
+    again = dataclasses.replace(back, restore_of=None)
+    assert answers(await s.writer.apply(s.ctx, [again]))[0][3] == "group_id_retired"
+    assert await s.who("doc") == set()
+    row = await s.row("group", "team")
+    assert (row.state, row.expires_at) == ("deleted", None)
 
 
 async def test_a_group_deleted_before_it_was_ever_sent_does_not_block_the_lists_that_name_it(s: Source) -> None:
@@ -947,9 +952,9 @@ async def test_people_are_read_again_only_after_the_source_is_taken(
     steps: list[str] = []
     recheck, touch = writer.people.recheck, GraphTransactionStore.touch_ingest_source
 
-    async def rechecked(*args: Any) -> Any:  # noqa: ANN401
+    async def rechecked(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         steps.append("people")
-        return await recheck(*args)
+        return await recheck(*args, **kwargs)
 
     async def touched(*args: Any) -> Any:  # noqa: ANN401
         steps.append("source")
@@ -1816,11 +1821,11 @@ async def test_group_that_lost_to_another_writer_is_run_again(
     monkeypatch.setattr(provider, "is_write_conflict", lambda e: e is error or real(e))
     recheck, failed = writer.people.recheck, []
 
-    async def fails_once(*args: Any) -> Any:  # noqa: ANN401
+    async def fails_once(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         if not failed:
             failed.append(True)
             raise error
-        return await recheck(*args)
+        return await recheck(*args, **kwargs)
 
     monkeypatch.setattr(writer.people, "recheck", fails_once)
 
@@ -2085,6 +2090,8 @@ async def test_nothing_is_left_half_done_for_a_job_that_does_not_exist(
         outcomes = await s.writer.apply(s.ctx, [moved])
 
     assert [o.error and o.error.code for o in outcomes] == ["not_supported_yet"]
+    # The way out of a long list is said only where a long list is why.
+    assert outcomes[0].error.details.get("message") == (rules.LONG_LIST if case.startswith("long_list") else None)
     await nothing_changed(s)
     for name in ("top", "sub", "aside"):
         assert (await s.row("container", name)).list_job is None, name

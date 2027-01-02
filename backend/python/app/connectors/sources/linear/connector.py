@@ -37,6 +37,7 @@ from app.connectors.core.attributes.kit import (
     finish_despite_cancel,
     read_definitions,
 )
+from app.connectors.core.attributes.type_gen_floor import type_gen_floor
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -49,6 +50,11 @@ from app.connectors.core.base.connector.failure_notices import (
     switched_off_after_rejection,
 )
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
+from app.connectors.core.base.data_processor.commenter_backfill import (
+    SETTLED,
+    CommenterBackfill,
+    CommentersRead,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
     ReindexSuperseded,
@@ -114,6 +120,11 @@ from app.connectors.sources.linear.api_gateway import (
     LinearTransientError,
     classify,
 )
+from app.connectors.sources.linear.commenters import (
+    comments_the_text_shows,
+    linear_commenters,
+    shown_name,
+)
 from app.connectors.sources.linear.common.apps import LinearApp
 from app.connectors.sources.linear.cycles import (
     cycle_external_id,
@@ -127,6 +138,7 @@ from app.connectors.sources.linear.listing_checkpoint import (
     ListingCheckpoint,
     ListingRun,
 )
+from app.connectors.sources.linear.priority import issue_priority
 from app.connectors.sources.linear.record_removal import RecordRemover
 from app.connectors.sources.linear.source_reconciler import (
     DISCUSSION_SYNC_POINT_KEY,
@@ -154,6 +166,7 @@ from app.models.blocks import (
 from app.models.entities import (
     AppUser,
     AppUserGroup,
+    Commenter,
     DeliveryStatus,
     FileRecord,
     ItemType,
@@ -317,6 +330,8 @@ PROJECT_PAGE_SIZE: int = 10
 ACTIVITY_PAGE_SIZE: int = 250
 PROJECT_UPDATE_PAGE_SIZE: int = 50
 ISSUE_REFRESH_BATCH: int = 50
+# Sync point of the commenter backfill's cursor (``data_processor/commenter_backfill.py``).
+COMMENTERS_BACKFILL_SYNC_KEY = "commenters_backfill"
 # As many teams of its project a listed document names at most; with so many, there may be more.
 DOCUMENT_TEAMS_LISTED: int = 10
 
@@ -630,6 +645,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         self._label_scope_generation: str | None = None
         # Issues built with no known values, until they are stored; and whether this run had any
         self._issues_without_values: set[str] = set()
+        # The label read each issue's values were parsed under, until they are stored: a read again mid-run replaces
+        # ``_label_groups``, and an issue parsed before it holds values of the older keys and generation.
+        self._values_read_under: dict[str, DefinitionsPass] = {}
         self._label_values_missing = False
         # The team being listed has values that an outage kept from being read or stored
         self._label_values_owed = False
@@ -1052,6 +1070,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             await self._run_step("remove deleted teams", self._remove_stale_teams(synced_team_ids))
 
             # Step 7: Sync issues for teams, with their labels' groups
+            await self._stamp_commenters_if_first_sync()
             await self._load_label_groups(sorted(synced_team_ids))
             full_sync_team_ids, failed_issue_team_keys = await self._sync_issues_for_teams(team_record_groups)
             await self._record_label_group_coverage(synced_team_ids)
@@ -1118,6 +1137,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 synced_team_ids=synced_team_ids,
                 full_sync_team_ids=full_sync_team_ids,
             )
+
+            # Step 16: Commenters of the issues stored before this connector wrote them
+            await self._commenter_backfill().run()
 
             self.logger.info(
                 "✅ Linear sync completed; placeholders backfilled: %s",
@@ -1188,6 +1210,64 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 message=f"The step '{name}' failed: {str(e)[:200]}. It will run again on the next sync.",
             )
             return None
+
+    def _commenters_of(self, comments: list[dict[str, Any]]) -> tuple[list[Commenter], int]:
+        """``(commenters, unlinked)`` of an issue, from every one of its comments."""
+        return linear_commenters(comments_the_text_shows(comments), self._parse_linear_datetime)
+
+    async def _stamp_commenters_if_first_sync(self) -> None:
+        """A connector with nothing stored yet owes no commenter backfill. A failed check only leaves the stamp for
+        the backfill to set; it never fails the sync."""
+        try:
+            await self._commenter_backfill().stamp_if_nothing_stored()
+        except Exception as e:
+            if self._stops_the_sync(e):
+                raise
+            error_class.log_failure(self.logger, "commenter_backfill.first_sync_check_failed", e, level=logging.INFO,
+                                    include_error_text=False, connector_id=self.connector_id)
+
+    def _commenter_backfill(self) -> CommenterBackfill:
+        return CommenterBackfill(
+            self.data_entities_processor, self.connector_id, self.connector_name, (RecordType.TICKET.value,),
+            self._read_backfill_commenters,
+            lambda: self.issues_sync_point.read_sync_point(COMMENTERS_BACKFILL_SYNC_KEY),
+            lambda point: self.issues_sync_point.update_sync_point(COMMENTERS_BACKFILL_SYNC_KEY, point),
+            self.logger,
+            read_chunk=ISSUE_REFRESH_BATCH,
+        )
+
+    async def _read_backfill_commenters(self, records: list[Record]) -> dict[str, CommentersRead | str]:
+        """The commenters of stored issues, for the commenter backfill: one issue listing for the page, filtered by id,
+        and the further comment pages of an issue with more than it carries. An issue Linear leaves out of the answer is
+        gone, for the deletion passes to take out; one whose ``updatedAt`` differs from the stored one is the next sync's,
+        which reads its commenters with its text. An issue whose further comments could not be read is left unread; a refusal
+        that would stop the sync (a dead token, the hourly allowance spent) stops the pass."""
+        answers: dict[str, CommentersRead | str] = {}
+        ids = [str(r.external_record_id) for r in records if r.external_record_id]
+        if not ids:
+            return answers
+        data = await self._api.run(
+            "issues", lambda ds: ds.issues(first=len(ids), filter={"id": {"in": ids}}, includeArchived=True))
+        read = {n["id"]: n for n in (data.get("issues") or {}).get("nodes") or [] if n and n.get("id")}
+        for record in records:
+            issue = read.get(str(record.external_record_id))
+            if issue is None or self._parse_linear_datetime(issue.get("updatedAt") or "") != record.source_updated_at:
+                answers[record.id] = SETTLED
+                continue
+            if not isinstance(issue.get("comments"), dict):
+                continue
+            try:
+                comments = await self._api.complete(
+                    issue, "comments", "issueComments", ["issue", "comments"], page_size=NESTED_PAGE_SIZE)
+            except LinearApiError as e:
+                if self._stops_the_sync(e):
+                    # Every issue after it would wait out the same refusal: the pass stops and resumes from its cursor.
+                    raise
+                error_class.log_failure(self.logger, "commenter_backfill.comments_unread", e, level=logging.INFO,
+                                        include_error_text=False, connector_id=self.connector_id, record_id=record.id)
+                continue
+            answers[record.id] = CommentersRead(*self._commenters_of(comments))
+        return answers
 
     async def _forget_checkpoints_of_rekeyed_teams(
         self, team_record_groups: list[tuple[RecordGroup, list[Permission]]]
@@ -2003,14 +2083,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         else:
             record_name = issue_id
 
-        priority_num = issue_data.get("priority")
-        if priority_num is None:
-            priority_str = None
-        elif priority_num == 0:
-            priority_str = "none"
-        else:
-            priority_str = {1: "Urgent", 2: "High", 3: "Medium", 4: "Low"}.get(priority_num)
-        priority = self.value_mapper.map_priority(priority_str)
+        # Not "keep the stored one" when not described: a priority stored while the parent was visible to the child's
+        # team must go with its title and status once it is not.
+        priority = issue_priority(issue_data, stub) if describe else None
 
         state = issue_data.get("state") or {}
         status = self.value_mapper.map_status(state.get("name"))
@@ -2191,7 +2266,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 return
             if writes:
                 await self._reopen_changed_groups(definitions, labels)
-            found = await kit.register(config, org_id, groups)
+            found = await kit.register(config, org_id, groups, floor=type_gen_floor(
+                self.data_entities_processor.data_store_provider, self.connector_id, org_id),
+                before_retype=self._owe_retyped_values if writes else None)
         except Exception as e:
             # Not even a spent allowance stops the sync here: the issues decide who may read them, and their own requests
             # tell whether Linear still answers.
@@ -2230,7 +2307,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return
         try:
             await self._label_group_kit().restrict_stored(self.config_service, self.data_entities_processor.org_id,
-                                                          only_over=self._label_scope_generation)
+                                                          only_over=self._label_scope_generation,
+                                                          floor=type_gen_floor(self.data_entities_processor.data_store_provider, self.connector_id, self.data_entities_processor.org_id))
         except Exception as e:
             # Issues still sync; the next run restricts again or registers what Linear shows.
             error_class.log_failure(self.logger, "linear.label_groups.restrict_failed", e, level=logging.WARNING,
@@ -2294,11 +2372,20 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         return True
 
     def _label_groups_read_as(self) -> str:
-        """Names the groups whose values this run stores, for a listing to remember what its issues were read as. Empty
-        while the labels are not known. A group's options are not part of it: see ``_reopen_changed_groups``."""
+        """Names the groups whose values this run stores and the type generation they are read under, for a listing to
+        remember what its issues were read as: values read under an older generation read as unknown, so a listing
+        made then does not make the groups whole. Empty while the labels are not known. A group's options are not part
+        of it: see ``_reopen_changed_groups``."""
         if self._group_of_label is None:
             return ""
-        return hashlib.sha256("\n".join(sorted(d.key for d in self._label_groups.fetched.values())).encode()).hexdigest()[:16]
+        names = sorted(d.key for d in self._label_groups.fetched.values())
+        return hashlib.sha256("\n".join([*names, f"g{self._label_groups.read_gen}"]).encode()).hexdigest()[:16]
+
+    async def _owe_retyped_values(self, keys: frozenset[str]) -> None:
+        """Before a save retypes groups (a catalog healed or rebuilt after its history was lost): their values on every
+        issue then read as unknown, and only a listing of every issue reads them again, which an incremental run would
+        not do while nothing changed in Linear. Owed before the save, so a run cut off after it still owes them."""
+        await self._owe_every_value(self._label_group_team_ids)
 
     async def _owe_every_value(self, team_ids: Iterable[str]) -> None:
         for team_id in team_ids:
@@ -2335,7 +2422,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         """Set *ticket*'s label group values. When they cannot be told, claims mode stores only the version read, so
         the values of an issue that changed read as unknown, never as absent. One that did not change keeps its values:
         they fit the catalog, which is not renewed either, and a group whose options changed is reopened when it is."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(self.connector_name):
             return
         label_ids = issue_data.get("labelIds")
         groups = None
@@ -2351,7 +2438,11 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         ticket.source_version = ticket.source_updated_at
         if groups is not None:
             ticket.source_attributes = self._label_group_kit().values(groups, self._label_groups.fetched)
+            if entities.writes_claims(self.connector_name):
+                # Only the claim writer takes it back, after the upsert.
+                self._values_read_under[ticket.external_record_id] = self._label_groups
             return
+        self._values_read_under.pop(ticket.external_record_id, None)
         self._label_values_missing = True
         self._issues_without_values.add(ticket.external_record_id)
         if self._group_of_label is not None and isinstance(label_ids, list):
@@ -2369,17 +2460,23 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         read = [t for t in tickets if t.external_record_id not in self._issues_without_values]
         missing = [t.external_record_id for t in tickets if t.external_record_id in self._issues_without_values]
         self._issues_without_values.difference_update(missing)
+        passes = [self._values_read_under.pop(t.external_record_id, self._label_groups) for t in read]
         if self._group_of_label is None:
             self._label_values_owed = self._label_values_owed or bool(missing)
             return missing
-        if not read:
-            return missing
-        written = await self._label_group_kit().write_first_chunk(
-            self.data_entities_processor.data_store_provider, self._label_groups.fetched.values(),
-            [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or 0)) for t in read], self.logger)
-        if not written:
-            self._label_values_missing = self._label_values_owed = True
-            missing.extend(t.external_record_id for t in read)
+        # Each issue is written with the keys and generation of the label read it was parsed under: a newer generation
+        # would pass a key added by a later read as read, though the issue's values were parsed without it.
+        by_pass: dict[int, tuple[DefinitionsPass, list[TicketRecord]]] = {}
+        for ticket, found in zip(read, passes):
+            by_pass.setdefault(id(found), (found, []))[1].append(ticket)
+        for found, batch in by_pass.values():
+            written = await self._label_group_kit().write_first_chunk(
+                self.data_entities_processor.data_store_provider, found.fetched.values(),
+                [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or 0), found.read_gen)
+                 for t in batch], self.logger)
+            if not written:
+                self._label_values_missing = self._label_values_owed = True
+                missing.extend(t.external_record_id for t in batch)
         return missing
 
     async def _record_label_group_coverage(self, team_ids: set[str]) -> None:
@@ -2455,6 +2552,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
         # The list query carries the first comments; an issue with more gets the remaining pages.
         # Before the ticket is built: its revision says which comments its text is made from.
+        comments_listed = isinstance(issue_data.get("comments"), dict)
         comments_data = await self._api.complete(
             issue_data, "comments", "issueComments", ["issue", "comments"], page_size=NESTED_PAGE_SIZE)
 
@@ -2476,6 +2574,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             ticket_record.parent_external_record_id = ticket_record.parent_record_type = None
 
         await self._put_label_groups(ticket_record, issue_data)
+        if comments_listed:
+            # An answer that carried no comment list read none: the stored commenters stay.
+            ticket_record.commenters, ticket_record.commenters_unlinked = self._commenters_of(comments_data)
 
         # Set indexing status based on filters
         if self.indexing_filters and not self.indexing_filters.is_enabled(IndexingFilterKey.ISSUES):
@@ -4291,18 +4392,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             self.logger.debug(f"Issue {issue_id} has no team_id, cannot create record without team association")
             raise ValueError(f"team_id is required but was {team_id}")
 
-        # Priority mapping
-        priority_num = issue_data.get("priority")
-        if priority_num is None:
-            priority_str = None
-        elif priority_num == 0:
-            priority_str = "none"  # Linear priority 0 = no priority
-        else:
-            priority_map = {1: "Urgent", 2: "High", 3: "Medium", 4: "Low"}
-            priority_str = priority_map.get(priority_num)
-
-        # Map to standard Priority enum
-        priority = self.value_mapper.map_priority(priority_str)
+        priority = issue_priority(issue_data, existing_record)
 
         # State information - map to standard Status enum
         state = issue_data.get("state", {})
@@ -5773,7 +5863,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         block_group_index += 1
 
         # 2. Comment Thread BlockGroups (index=1,2,...) and Comment Blocks
-        comments_data = ((issue_data.get("comments") or {}).get("nodes") or [])
+        comments_data = comments_the_text_shows((issue_data.get("comments") or {}).get("nodes") or [])
 
         if comments_data:
             sorted_threads = self._organize_issue_comments_to_threads(comments_data)
@@ -5807,9 +5897,6 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 # Create BlockGroup objects for each comment in the thread
                 for comment in thread_comments:
                     comment_body = comment.get("body") or ""
-                    if not comment_body:
-                        continue
-
                     comment_id = comment.get("id", "")
                     comment_url = comment.get("url", "")
                     comment_created_at_str = comment.get("createdAt", "")
@@ -5819,8 +5906,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     self._parse_linear_datetime_to_datetime(comment_created_at_str)
                     self._parse_linear_datetime_to_datetime(comment_updated_at_str)
 
-                    user = comment.get("user") or {}
-                    author_name = user.get("displayName") or user.get("name") or "Unknown"
+                    author_name = shown_name(comment.get("user"))
 
                     # Convert images in comment body to base64
                     comment_body = await self._convert_images_to_base64_in_markdown(comment_body)

@@ -161,6 +161,10 @@ run shell "eks install profile tests" \
   'exists deployment/helm/tests/aws_install_profile_test.sh' \
   bash deployment/helm/tests/aws_install_profile_test.sh
 
+run shell "compose store telemetry" \
+  'exists deployment/docker-compose/tests/store_telemetry_test.py && have python3 && { python3 -c "import yaml" >/dev/null 2>&1 || { echo "python3 has no PyYAML (pip install pyyaml)"; false; }; }' \
+  python3 deployment/docker-compose/tests/store_telemetry_test.py
+
 run shell "kind setup keeps data tests" \
   'exists deployment/helm/tests/kind_setup_data_test.sh' \
   bash deployment/helm/tests/kind_setup_data_test.sh
@@ -180,6 +184,10 @@ run shell "platform template tests" \
 run shell "document-store move script tests" \
   'exists deployment/docker-compose/tests/docstore_move_scripts_test.sh' \
   bash deployment/docker-compose/tests/docstore_move_scripts_test.sh
+
+run shell "ArangoDB move script tests" \
+  'exists deployment/docker-compose/tests/move_arangodb_test.sh' \
+  bash deployment/docker-compose/tests/move_arangodb_test.sh
 
 run shell "schema upgrade callers stop the app first" \
   'exists deployment/docker-compose/tests/migrate_callers_test.sh' \

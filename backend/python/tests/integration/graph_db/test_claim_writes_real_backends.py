@@ -499,15 +499,15 @@ async def test_a_values_pass_chunk_merges_into_the_stored_claims(graph) -> None:
 
     provider, org = graph
     key = await _new_record(provider, org)
-    first = await vp.write_chunk(provider, RECORDS, 1, ["a", "b"], [vp.ChunkRead(key, {"a": 1, "b": 2}, 5)],
+    first = await vp.write_chunk(provider, RECORDS, 1, ["a", "b"], [vp.ChunkRead(key, {"a": 1, "b": 2}, 5, 0)],
                                  connector_id=f"conn-{org}")
-    second = await vp.write_chunk(provider, RECORDS, 2, ["c"], [vp.ChunkRead(key, {"c": 3}, 5)], connector_id=f"conn-{org}")
-    again = await vp.write_chunk(provider, RECORDS, 1, ["a", "b"], [vp.ChunkRead(key, {"a": 9}, 6)],
+    second = await vp.write_chunk(provider, RECORDS, 2, ["c"], [vp.ChunkRead(key, {"c": 3}, 5, 0)], connector_id=f"conn-{org}")
+    again = await vp.write_chunk(provider, RECORDS, 1, ["a", "b"], [vp.ChunkRead(key, {"a": 9}, 6, 0)],
                                  connector_id=f"conn-{org}")
     assert first.written == second.written == again.written == [key]
     node = await _record(provider, key)
     assert decode_map(node, SOURCE_ATTRIBUTES) == {"a": 9, "c": 3}
-    assert decode_map(node, VALUES_AS_OF) == {"1": 6, "2": 5}
+    assert decode_map(node, VALUES_AS_OF) == {"1": 6, "g1": 0, "2": 5, "g2": 0}
 
 
 async def test_an_upsert_then_its_chunk_one_leaves_the_values_current_until_the_source_changes(
@@ -516,14 +516,14 @@ async def test_an_upsert_then_its_chunk_one_leaves_the_values_current_until_the_
     from app.models import entities
     from app.modules.attributes import values_pass as vp
 
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
     provider, org = graph
     key = str(uuid.uuid4())
     ticket = _ticket(org, key)
     ticket.source_attributes, ticket.source_updated_at = {"a": 1}, 1_000
     await provider.batch_upsert_records([ticket])
     store = GraphDataStore(logger, provider)
-    out = await store.write_claim_chunk(f"conn-{org}", 1, ["a"], [vp.ChunkRead(key, {"a": 1}, 1_000)])
+    out = await store.write_claim_chunk(f"conn-{org}", 1, ["a"], [vp.ChunkRead(key, {"a": 1}, 1_000, 0)])
     assert out.written == [key]
     node = await _record(provider, key)
     assert node["sourceVersion"] == 1_000 and vp.chunk_is_current(node, 1)
@@ -549,7 +549,7 @@ async def test_the_background_values_pass_writes_chunk_two_beside_chunk_one(grap
     from app.modules.attributes import values_pass as vp
     from app.modules.attributes.definition import AttributeDefinition, AttributeType
 
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
     provider, org = graph
     connector_id = f"conn-{org}"
     tickets = [_ticket(org, str(uuid.uuid4())) for _ in range(3)]
@@ -558,7 +558,7 @@ async def test_the_background_values_pass_writes_chunk_two_beside_chunk_one(grap
     await provider.batch_upsert_records(tickets)
     store = GraphDataStore(logger, provider)
     await store.write_claim_chunk(connector_id, 1, [f"{connector_id}/a"],
-                                  [vp.ChunkRead(t.id, {f"{connector_id}/a": 1}, 1_000) for t in tickets])
+                                  [vp.ChunkRead(t.id, {f"{connector_id}/a": 1}, 1_000, 0) for t in tickets])
 
     defs = [AttributeDefinition(key=f"{connector_id}/{f}", label=f, type=AttributeType.NUMBER, connector_name="JIRA",
                                 connector_id=connector_id, values_chunk=chunk) for f, chunk in (("a", 1), ("c", 2))]
@@ -584,7 +584,7 @@ async def test_the_background_values_pass_writes_chunk_two_beside_chunk_one(grap
             page = external[start:start + 2]
             budget.charge(1 + len(page))
             found = await provider.get_records_by_connector_external_ids(connector_id, page)
-            reads = [vp.ChunkRead(found[e].id, {chunk_defs[0].key: n + start}, 1_000) for n, e in enumerate(page)]
+            reads = [vp.ChunkRead(found[e].id, {chunk_defs[0].key: n + start}, 1_000, 0) for n, e in enumerate(page)]
             return reads, str(start + 2) if start + 2 < len(external) else None
         return fetch
 

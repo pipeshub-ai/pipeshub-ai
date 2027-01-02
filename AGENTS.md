@@ -27,11 +27,13 @@ Some folders have their own `AGENTS.md`: what the code does, the rules it must k
 | Folder | Read before you change |
 | --- | --- |
 | [`frontend/`](./frontend/AGENTS.md) | Any UI: naming, routing, styling, i18n, data fetching |
+| [`frontend/app/(main)/dashboards/`](<./frontend/app/(main)/dashboards/AGENTS.md>) | The dashboards page: what a tile may show, refresh, what is kept and cleared |
 | [`backend/nodejs/apps/src/libs/`](./backend/nodejs/apps/src/libs/AGENTS.md) | Node errors, calls to other services, retries |
 | [`backend/nodejs/apps/src/libs/middlewares/`](./backend/nodejs/apps/src/libs/middlewares/AGENTS.md) | Error handling, path params, validation, access lines for any Node route |
 | [`backend/nodejs/apps/src/libs/services/`](./backend/nodejs/apps/src/libs/services/AGENTS.md) | The Node logger, its typed fields, and log redaction |
 | [`backend/nodejs/apps/src/modules/`](./backend/nodejs/apps/src/modules/AGENTS.md) | Any Node feature module, above all the ones that proxy to the Python services |
 | [`backend/nodejs/apps/src/modules/configuration_manager/`](./backend/nodejs/apps/src/modules/configuration_manager/AGENTS.md) | Admin settings routes, their audit lines, stored secrets |
+| [`backend/nodejs/apps/src/modules/dashboards/`](./backend/nodejs/apps/src/modules/dashboards/AGENTS.md) | Saved dashboards: routes, the switch, and calls to the query service's tile routes |
 | [`backend/nodejs/apps/src/modules/oauth_provider/`](./backend/nodejs/apps/src/modules/oauth_provider/AGENTS.md) | PipesHub as an OAuth server: apps, tokens, PATs, error answers |
 | [`backend/nodejs/apps/src/modules/storage/`](./backend/nodejs/apps/src/modules/storage/AGENTS.md) | Blob storage routes and the local, S3, Azure and Google Cloud Storage providers |
 | [`backend/nodejs/apps/src/modules/user_management/`](./backend/nodejs/apps/src/modules/user_management/AGENTS.md) | Users, roles, admins, groups, teams, invites |
@@ -40,6 +42,7 @@ Some folders have their own `AGENTS.md`: what the code does, the rules it must k
 | [`backend/python/app/api/middlewares/`](./backend/python/app/api/middlewares/AGENTS.md) | Python request logging and auth middleware |
 | [`backend/python/app/config/`](./backend/python/app/config/AGENTS.md) | Config reads and writes, KV providers, the file-type table |
 | [`backend/python/app/connectors/api/`](./backend/python/app/connectors/api/AGENTS.md) | The connectors service HTTP API: OAuth, connector create and config |
+| [`backend/python/app/modules/dashboards/`](./backend/python/app/modules/dashboards/AGENTS.md) | What a dashboard tile may claim, for whom, and when its answer is sent; the record query's result |
 | [`backend/python/app/services/docling/`](./backend/python/app/services/docling/AGENTS.md) | The Docling client and service, and what counts as an outage |
 | [`backend/python/app/services/embeddings/`](./backend/python/app/services/embeddings/AGENTS.md) | Image embedding providers: adding one, threads, errors |
 | [`backend/python/app/services/graph_db/`](./backend/python/app/services/graph_db/AGENTS.md) | Graph queries and providers, and any job that reads the graph without a request |

@@ -90,8 +90,9 @@ async def test_a_stubbed_method_raises_not_implemented_instead_of_returning_noth
         await p.execute_query("RETURN 1")
 
 
-# The record query and its role-carrier note: the knowledge-graph policy offers find_records only where a store serves all of them.
-RECORD_QUERY_METHODS = ("get_record_query_candidates", "get_record_query_rows", "get_role_carriers", "backfill_role_carriers")
+# The record query, its role-carrier note and the commenter backfill stamps it reads: the knowledge-graph policy offers find_records only where a store serves all of them.
+RECORD_QUERY_METHODS = ("get_record_query_candidates", "get_record_query_rows", "get_role_carriers", "backfill_role_carriers", "get_commenter_backfill_stamps",
+                        "backfill_chat_authors", "get_chat_author_stamps")
 
 
 def test_the_record_query_is_served_as_a_whole() -> None:
@@ -113,6 +114,9 @@ async def test_a_record_query_call_with_no_org_bound_raises_and_one_for_another_
         "get_record_query_rows": lambda org: p.get_record_query_rows(org, admitted=AdmittedIds.for_system_job(org, []), pushdown={}),
         "get_role_carriers": lambda org: p.get_role_carriers(org, []),
         "backfill_role_carriers": lambda org: p.backfill_role_carriers(org, "app-1"),
+        "get_commenter_backfill_stamps": lambda org: p.get_commenter_backfill_stamps(org, []),
+        "backfill_chat_authors": lambda org: p.backfill_chat_authors(org, "app-1"),
+        "get_chat_author_stamps": lambda org: p.get_chat_author_stamps(org, []),
     }
     assert set(calls) == set(RECORD_QUERY_METHODS)
     for name, call in calls.items():
@@ -474,3 +478,40 @@ async def test_a_group_page_ending_at_an_id_too_long_for_a_cursor_is_read_by_the
         assert await provider.get_records_by_status("o", "c", None, limit=5, record_group_id="g1", after_key="a") == [{"id": "c"}]
     assert [name for name, _ in calls] == ["get_records_by_status_in_group", "get_records_by_status", "listed_records"]
     assert "a" in calls[1][1]      # from the caller's own cursor, so nothing read so far is lost
+
+
+class TestCodeFilePrefixScope:
+    """A scoped code-file prefix read in the bound org goes through the vetted graph.code_files_by_prefix (CG05); any other is the plain
+    statement, where a None filter matches an absent or a null field."""
+
+    @staticmethod
+    async def _sent(filters: dict) -> tuple[str, tuple]:
+        from app.core.org_context import OrgContext, bind
+
+        provider = PostgresGraphProvider.__new__(PostgresGraphProvider)
+        provider.logger = logging.getLogger("t")
+        seen: dict = {}
+
+        async def q(fn, transaction, write=False):  # noqa: ANN202
+            tx = MagicMock()
+            tx.fetch = AsyncMock(side_effect=lambda sql, *args: seen.update(sql=sql, args=args) or [])
+            return await fn(tx)
+
+        provider._q = q
+        with bind(OrgContext("org-1", None, "job", "job:test", "t")):
+            await provider.get_nodes_by_field_prefix("codeFiles", "filePath", "src/", filters=filters, limit=500, return_fields=["_key", "filePath"])
+        return seen["sql"], seen["args"]
+
+    @pytest.mark.asyncio
+    async def test_the_connector_and_the_group_are_read_by_the_vetted_function(self) -> None:
+        sql, args = await self._sent({"orgId": "org-1", "connectorId": "c"})
+        assert "graph.code_files_by_prefix" in sql and args == ("c", "", "src/", 500)
+        sql, args = await self._sent({"orgId": "org-1", "connectorId": "c", "recordGroupId": "g"})
+        assert "graph.code_files_by_prefix" in sql and args == ("c", "g", "src/", 500)
+
+    @pytest.mark.asyncio
+    async def test_another_orgs_filter_and_a_none_filter_take_the_plain_statement(self) -> None:
+        assert "code_files_by_prefix" not in (await self._sent({"orgId": "org-2", "connectorId": "c"}))[0]       # answers nothing
+        sql, _ = await self._sent({"orgId": "org-1", "connectorId": None})
+        assert "code_files_by_prefix" not in sql
+        assert "CASE WHEN f.v = 'null' THEN coalesce(n.doc->f.k, 'null'::jsonb) <> 'null'::jsonb" in sql

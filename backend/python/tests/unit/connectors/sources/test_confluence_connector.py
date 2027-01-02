@@ -2928,7 +2928,7 @@ class TestFetchPageContentByType:
         result = await c._fetch_page_content("p1", RecordType.CONFLUENCE_PAGE)
         assert result == "<h1>Content</h1>"
         mock_ds.get_page_content_v2.assert_awaited_once_with(
-            page_id="p1", body_format="styled_view"
+            page_id="p1", body_format="styled_view", status=["current", "archived"]
         )
 
     @pytest.mark.asyncio

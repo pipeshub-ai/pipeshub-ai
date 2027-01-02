@@ -28,6 +28,30 @@ UNDECLARED_ROOT_MSG = ("{record_type} records: their source has not declared how
 MIXED_MEMBERSHIP_MSG = "These records hold their sub-items in different ways; ask about one of them at a time."
 INSIDE_NOT_OFFERED_MSG = "parent in [...] needs the inside condition, which this workspace does not offer."
 NO_READABLE_PARENT = "(no parent you can open)"
+
+# --- people ---------------------------------------------------------------------------------------------------------
+
+# A page's labels move no version, so an answer that read them says from when: the oldest read it took a list from.
+PAGE_LABELS_READ_SINCE = "page labels as read on or after {day}"
+# And how many pages it could not take a list from, with the same words each time: their labels are not known.
+PAGE_LABELS_NOT_KNOWN = "{count} pages: label list older than 30 days or never read"
+
+# Said, with the same words, whenever a person condition that commenters can answer meets a source whose commenters
+# are not all read yet: it names no record and no person, so it tells nothing about what the asker cannot open.
+COMMENTERS_NOT_ALL_READ = "at least: not every commenter of a source in scope is linked to its records"
+# Said, with the same words, whenever a question about authors meets a chat source whose records may not all name their
+# authors (``chat_authors``): older records not backfilled, or one the asker can open marked ``authorsPartial``. It names no
+# record and no person, so it tells nothing about what the asker cannot open.
+CHAT_AUTHORS_NOT_ALL_READ = "at least: some chat records of a source in scope may not name every author"
+APP_MESSAGES_NOT_INDEXED = "messages posted only by apps are not indexed for this source"
+# Qualifiers that say what the source holds, not how far the count got: a count that stopped early still says them.
+SHOWN_WHEN_STOPPED: frozenset[str] = frozenset({APP_MESSAGES_NOT_INDEXED})
+# The same, when a condition that an unlinked author makes true (nobody wrote it, not written by someone) is asked: the copy of
+# such an author can take a record out, so the total is no lower bound either.
+CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND = "not exact: some chat records of a source in scope may not name every author"
+# Qualifiers that say a total may count records that do not match: a count that also stopped early is then no lower
+# bound either, so it is never shown as "at least".
+NO_LOWER_BOUND: frozenset[str] = frozenset({CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND})
 HIERARCHY_GUIDE = (
     'Hierarchy (epics, parents, sub-tasks, subtasks, children, sub-issues): {"inside": {"id": <record id>, "depth": '
     '1-8}} counts what lies within a record (depth 1: its direct children); {"field": "parent", "in": [<record id>]} '
@@ -46,16 +70,60 @@ NOT_A_CARRIER_MSG = ("attached_to reads the files a ticket, page, mail, message,
 PERSON_NOT_MEMBER_ZERO = ("Person {person_id} is not a member's id, and this query matched nothing: if the id came "
                           "from an earlier answer, find the person again with search_entities.")
 
+# --- states of work ---------------------------------------------------------------------------------------------------
+
+# People say "open" for all that is not done; the state ``open`` holds only what its source calls neither started nor not
+# started. Said when a question names some of those states and reads as asking for all; counts of records the asker can open.
+OPEN_LEFT_OUT = 'Left out: {counts} (not done either: for everyday "open" ask for not_started, in_progress and open together).'
+
+# --- types of tickets -------------------------------------------------------------------------------------------------
+
+# People call every ticket of a tracker an issue; the stored type ISSUE holds only those their source gave no other type.
+# Said when a question names that type and reads as asking for all; counts of records the asker can open.
+ISSUES_LEFT_OUT = ('Left out: {n} more tickets of other types ({counts}). The type ISSUE holds only tickets whose source gives '
+                   'them no other type: for everyday "issues" ask for record_type TICKET without item_type.')
+
 # --- links ------------------------------------------------------------------------------------------------------------
 
 # The row read and the scan match a link of a relation in either direction, so the number counts both sides: the
 # line says so until direction is read (a relation is then a verb with an inverse).
 EITHER_DIRECTION = ("Counted in either direction: records with a {relation} link to or from these records.")
 
+# --- ids ----------------------------------------------------------------------------------------------------------------
+
+# A condition that takes ids got something no id looks like. Told from the form of the value alone, so a name that exists
+# and one that does not get the same answer; run as it stands, it would match nothing and that zero would be called exact.
+CONTAINER_TAKES_IDS = ("container takes ids, not names: find the project, team, space, channel or folder with search_entities "
+                       "and pass its entityId.")
+RECORDS_TAKE_IDS = ("{condition} takes record ids, not names, keys or links: find the record with lookup_record (a key or link) "
+                    "or search_entities (a title) and pass its id.")
+# An id of a container the asker can open, or that this turn showed them, where a record's id is needed. Both ways are named: told
+# of ``container`` alone, a model gave a team the tickets of its sub-teams as its own.
+CONTAINER_NOT_A_RECORD = ('{id} is a container (a project, team, space, channel or folder), not a record: instead of {condition} use '
+                          '{{"entity": {{"type": "record_group", "id": "{id}"}}}} for what lies directly in it, or '
+                          '{{"field": "container", "in": ["{id}"]}} to count what lies in containers nested in it (sub-teams) as well.')
+# The same of a source of the asker's, which is no record group: only ``container`` counts it.
+SOURCE_NOT_A_RECORD = ('{id} is a whole source, not a record: use {{"field": "container", "in": ["{id}"]}} instead of {condition}.')
+# Counted as one condition, the records of the source would be missing from a number called exact.
+SOURCES_AMONG_CONTAINERS = ("container takes whole sources (a knowledge base, an app) or containers inside one, not both together: "
+                            "ask once for each.")
+
 # --- people in a role -----------------------------------------------------------------------------------------------
 
-ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record a {role} for their record type, or has not "
-                    "been checked for it yet: whether anyone holds it is unknown, neither a match nor a miss.")
+# Withholds "exact" while a source in scope is still being read for the roles it writes (``role_carriers``) and a record the
+# asker can open waits for the answer.
+ROLES_STILL_CHECKED = "not complete yet: which roles a source records is still being checked, ask again in a moment"
+# A grouping or summary by a people or record attribute whose matches hold more values than are read into who they name.
+PEOPLE_COUNTED_APART = ("not exact: the matches hold too many different values to read who each names, so one person's "
+                        "accounts may be counted apart; narrow the question")
+# The same for a zero beside records whose source has no such role: none matched, but none of those was judged either.
+ROLES_NOT_JUDGED = "not exact: the records named below were not judged"
+ROLE_NOT_CHECKED = ("Not checked yet: {n} records. Which roles their source records is still being read, so whether anyone is "
+                    "their {role} is not known. Say that {n} records are not checked yet, and to ask again in a minute.")
+COMMENTERS_NOT_READ = ("Not counted: {n} records whose commenters were not read: whether anyone commented there is unknown, "
+                       "neither a match nor a miss.")
+ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source records no {role} for their record type or for that record: whether "
+                    "anyone holds it is unknown, neither a match nor a miss.")
 
 # --- breakdowns -----------------------------------------------------------------------------------------------------
 
@@ -139,10 +207,13 @@ __all__ = [
     "ARCHIVED_NOT_COUNTED_UNSURE",
     "ARCHIVED_NOT_LISTED",
     "ARCHIVED_NOUNS",
+    "CONTAINER_NOT_A_RECORD",
+    "CONTAINER_TAKES_IDS",
     "DEPTH_SENTENCE",
     "HIERARCHY_GUIDE",
     "INSIDE_NOT_OFFERED_MSG",
     "INSIDE_ZERO_GUARD",
+    "ISSUES_LEFT_OUT",
     "LINKED_ZERO_GUARD",
     "MAX_GROUP_KEYS",
     "MAX_ZERO_GUARD_ROOTS",
@@ -150,9 +221,17 @@ __all__ = [
     "PERSON_NOT_MEMBER_ZERO",
     "NOT_A_CARRIER_MSG",
     "NO_READABLE_PARENT",
+    "OPEN_LEFT_OUT",
     "EITHER_DIRECTION",
     "OTHER_GROUP",
+    "RECORDS_TAKE_IDS",
+    "ROLES_NOT_JUDGED",
+    "ROLES_STILL_CHECKED",
+    "COMMENTERS_NOT_READ",
+    "ROLE_NOT_CHECKED",
     "ROLE_NOT_WRITTEN",
+    "SOURCES_AMONG_CONTAINERS",
+    "SOURCE_NOT_A_RECORD",
     "STALE_MEMBERSHIP",
     "STOPPED_BEFORE_ANY_MSG",
     "TOP_GROUPS_CAPPED",

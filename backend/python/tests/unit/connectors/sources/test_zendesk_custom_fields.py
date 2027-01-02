@@ -62,6 +62,8 @@ from tests.unit.modules.retrieval.test_record_query_attributes import (
 
 CONN = "zd-conn-1"
 ORG = "org-zd-1"
+#: What the connector registers: the account's custom fields and the built-in values it adds to every pass.
+CONNECTOR_IDS = zendesk_world.ATTRIBUTE_IDS | frozenset(custom_fields.BUILTIN_SPECS)
 
 
 def _key(field_id: str) -> str:
@@ -248,12 +250,18 @@ def _wire(connector: Any, pages: list[Any]) -> MagicMock:  # noqa: ANN401
 
 @pytest.fixture
 def values_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.ZENDESK}))
 
 
 @pytest.fixture
 def claims_on(monkeypatch: pytest.MonkeyPatch, values_on: None) -> None:
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+
+
+@pytest.fixture
+def claims_off(monkeypatch: pytest.MonkeyPatch, values_on: None) -> None:
+    """Values on, the store clock off: the upsert writes the map itself and no claim is written."""
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", False)
 
 
 class TestDefinitionsPass:
@@ -265,7 +273,7 @@ class TestDefinitionsPass:
         assert datasource.list_ticket_fields.await_count == 3
         assert zendesk_connector._ticket_fields_read
         stored = await GenerationalCatalogStore(zendesk_connector.config_service).load_scope(ORG, CONN)
-        assert {source_field_id(d) for d in stored} == zendesk_world.ATTRIBUTE_IDS
+        assert {source_field_id(d) for d in stored} == CONNECTOR_IDS
 
     async def test_a_walk_that_stops_short_saves_nothing_and_the_run_has_no_values(self, zendesk_connector) -> None:
         _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
@@ -428,7 +436,9 @@ class TestDiscoveryEveryRun:
         zendesk_connector._sync_tickets.assert_not_awaited()
         datasource.list_ticket_fields.assert_awaited_once()
         after = await GenerationalCatalogStore(config).load_scope(ORG, CONN)
-        assert after and all(d.visibility is not Visibility.RECORD for d in after)
+        # The channel is open whatever the field list says: its audience is fixed (``custom_fields.BUILTIN_SPECS``).
+        assert after and all(d.visibility is not Visibility.RECORD for d in after
+                             if source_field_id(d) not in custom_fields.BUILTIN_SPECS)
 
     @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
            new_callable=AsyncMock, return_value=({}, {}))
@@ -466,7 +476,7 @@ class TestValues:
         assert record.source_attributes is None and record.source_version is None
 
     async def test_without_the_field_list_a_ticket_keeps_its_stored_values(
-            self, zendesk_connector, values_on, mock_tx_store) -> None:
+            self, zendesk_connector, claims_off, mock_tx_store) -> None:
         stored = MagicMock(id="rec-1", version=1, source_updated_at=0, source_attributes={_key("360001"): "apac"})
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
         record = await _ticket_record(zendesk_connector, zendesk_world.TICKETS[0])
@@ -501,7 +511,7 @@ class TestClaims:
         write.assert_awaited_once()
         connector_id, chunk, keys, reads = write.await_args.args
         assert (connector_id, chunk) == (CONN, 1)
-        assert set(keys) == {_key(f) for f in zendesk_world.ATTRIBUTE_IDS}
+        assert set(keys) == {_key(f) for f in CONNECTOR_IDS}
         assert len(reads) == len(zendesk_world.TICKETS)
         assert reads[0].values[_key("360002")] == "eu_legal"  # stored; the catalog keeps it from every reader
 
@@ -559,7 +569,7 @@ class TestClaims:
         write.assert_not_awaited()
 
     async def test_no_chunk_is_written_while_claims_are_off(
-            self, zendesk_connector, mock_data_entities_processor, values_on) -> None:
+            self, zendesk_connector, mock_data_entities_processor, claims_off) -> None:
         write = AsyncMock()
         await self._batch(zendesk_connector, mock_data_entities_processor, write)
         write.assert_not_awaited()
@@ -576,7 +586,7 @@ class TestCoverage:
 
     async def test_chunk_one_is_indexed_after_a_run_that_read_every_ticket(self, zendesk_connector, claims_on) -> None:
         states = await self._run(zendesk_connector, every=True)
-        assert set(states) == {_key(f) for f in zendesk_world.ATTRIBUTE_IDS}
+        assert set(states) == {_key(f) for f in CONNECTOR_IDS}
         assert set(states.values()) == {INDEXED}
 
     @pytest.mark.parametrize(("every", "complete", "unwritten"), [(False, True, False), (True, False, False),
@@ -622,7 +632,7 @@ class TestFullReadOwed:
         return await connector._ticket_field_coverage_owed()
 
     def _all(self, state: str) -> dict[str, str]:
-        return {_key(f): state for f in zendesk_world.ATTRIBUTE_IDS}
+        return {_key(f): state for f in CONNECTOR_IDS}
 
     async def test_a_drained_retry_queue_with_chunk_one_building_owes_a_full_read(
             self, zendesk_connector, claims_on) -> None:
@@ -641,7 +651,7 @@ class TestFullReadOwed:
         state = {"lastEndTime": 5, "grantModel": 4}
         assert await self._owed(zendesk_connector, state=state, coverage=self._all(INDEXED)) is False
 
-    async def test_without_claims_nothing_is_owed(self, zendesk_connector, values_on) -> None:
+    async def test_without_claims_nothing_is_owed(self, zendesk_connector, claims_off) -> None:
         assert await self._owed(zendesk_connector, state={"lastEndTime": 5, "grantModel": 4}) is False
 
     async def test_without_the_field_list_nothing_is_owed(self, zendesk_connector, claims_on) -> None:
@@ -661,7 +671,7 @@ class TestTicketModel:
             self, zendesk_connector, monkeypatch: pytest.MonkeyPatch, claims: bool, expected: int | None) -> None:
         # Resumed from a page as current, it would never read the earlier tickets again in one run, and only such a
         # run indexes the custom fields.
-        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.ZENDESK}))
         monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", claims)
         zendesk_connector._rebuild_ticket_edges = True
         zendesk_connector._refresh_ticket_grants = False
@@ -671,7 +681,7 @@ class TestTicketModel:
     def test_tickets_are_reread_once_only_when_values_start_being_written(
             self, zendesk_connector, monkeypatch: pytest.MonkeyPatch) -> None:
         assert zendesk_connector._ticket_model() == 3
-        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.ZENDESK}))
         assert zendesk_connector._ticket_model() == 4
 
 

@@ -1768,6 +1768,14 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
         except Exception as e:
             logger.warning(f"Error waiting for sync finalizers at shutdown: {error_text(e)}")
 
+        # After the syncs: one that ends, cut short or not, starts the check of its connector's roles.
+        try:
+            from app.connectors.core.sync.role_checks import stop_role_checks
+
+            await stop_role_checks()
+        except Exception as e:
+            error_class.log_failure(logger, "role_checks.stop_failed", e, level=logging.WARNING, include_error_text=False)
+
         # The claim closes after the syncs are cut short: what they stamp (the interruption's finish time) is on the store's clock,
         # which is only known while the store is open. Each licence still held is given back with one bounded attempt (what is left
         # is recovered by the takeover rule), then the store closes.
@@ -2249,6 +2257,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             error_class.log_failure(logger, "migration.gitlab_item_keys.failed", e, include_error_text=False)
 
+        # Linear's "No priority" is stored as no value from this release on; the tickets stored before hold UNKNOWN.
+        try:
+            from app.migrations.linear_no_priority_migration import (
+                run_linear_no_priority_rewrite_at_startup,
+            )
+
+            app.state.linear_no_priority_task = spawn_detached(
+                run_linear_no_priority_rewrite_at_startup(graph_provider, app_container.config_service(), logger),
+                name="linear_no_priority",
+            )
+        except Exception as e:
+            error_class.log_failure(logger, "migration.linear_no_priority.failed", e, include_error_text=False)
+
         # After the drain: once a licence key is entered, it queues the full sync that lifts each limited connector;
         # when the licence lapses, it limits the connectors that copy access.
         from app.connectors.core.sync.licence_lift import watch_licence
@@ -2282,6 +2303,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             # Only the "is ready" notice depends on it; the steps below must still run.
             logger.error(f"Failed to start the first-sync watch: {e}", exc_info=True)
+
+        from app.connectors.core.sync.role_checks import (
+            check_unchecked_connectors_forever,
+        )
+
+        app.state.role_checks_task = spawn_detached(
+            check_unchecked_connectors_forever(graph_provider, logger), name="role_checks",
+        )
 
         try:
             await start_reconciler()
@@ -2514,9 +2543,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         "connector_metrics_task", "records_snapshot_task", "trash_purge_task", "storage_release_task", "link_reconcile_task",
         "late_write_sweep_task", "deletion_log_trim_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
         "flat_storage_migration_task", "skill_resources_blob_migration_task",
-        "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task",
+        "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task", "linear_no_priority_task",
         # generated_code_requeue_task is detached: cancelling the start-up task does not stop it, and it publishes events
-        "generated_code_requeue_task", "gitlab_item_keys_task",
+        "generated_code_requeue_task", "role_checks_task", "gitlab_item_keys_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():

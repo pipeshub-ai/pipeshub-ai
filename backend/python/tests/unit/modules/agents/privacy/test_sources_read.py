@@ -10,12 +10,20 @@ from pathlib import Path
 
 import pytest
 
+from app.agents.actions.knowledge_graph.entity_search_surface import (
+    FIND_RECORDS_TOOL_NAME,
+)
 from app.agents.agent_loop.artifact_provenance import answer_sources_read
 from app.agents.agent_loop.hooks.citations import CitationCollector
 from app.agents.agent_loop.protocol.formatter import AGUIFormatter, LegacyFormatter
 from app.agents.agent_loop.respond import AnswerFinalizer
 from app.harness.labels import known_tools
-from app.modules.agents.privacy.ledger import note_named, note_unnamed, remember_counted
+from app.modules.agents.privacy.ledger import (
+    note_named,
+    note_unnamed,
+    remember_counted,
+    remember_tallied,
+)
 from app.modules.agents.privacy.sources_read import (
     MAX_SOURCES_READ,
     only_counted,
@@ -101,6 +109,22 @@ class TestSourcesRead:
         remember_counted(state, ["r1", "r2"])
         assert only_counted(state) == {"r2"}
 
+    @pytest.mark.parametrize("held", [
+        {"tool_records": [{"_key": "r1"}]}, {"known_record_ids": {"r1"}}, {"attachments": [{"recordId": "r1"}]}, {"counted_record_ids": {"r1"}},
+    ])
+    def test_what_only_a_figure_rests_on_is_told_apart_until_a_call_says_more_of_it(self, held: dict) -> None:
+        state = dict(held)
+        remember_tallied(state, ["r1", "r2", ""])
+        read = sources_read_of_state(state)
+        assert read is not None and (read["recordIds"], read["complete"], read["tallied"]) == (["r1", "r2"], True, ["r2"])
+        note_unnamed(state)
+        assert sources_read_of_state(state) == {**read, "complete": False}
+
+    def test_figures_that_rest_on_too_many_leave_the_list_as_it_was_and_not_whole(self) -> None:
+        state: dict = {"known_record_ids": {"z"}}
+        remember_tallied(state, [f"r{i}" for i in range(MAX_SOURCES_READ)])
+        assert sources_read_of_state(state) == {"recordIds": ["z"], "complete": False}
+
     def test_says_when_a_service_agent_read_it_as_itself(self) -> None:
         state = {"known_record_ids": {"rec-d"}, "user_id": "asker", "knowledge_user_id": "agent-account"}
         assert sources_read_of_state({**state, "service_agent": True}) == {"recordIds": ["rec-d"], "complete": True, "asAgent": True}
@@ -123,7 +147,8 @@ _BACKEND = Path(__file__).resolve().parents[6]
 _NODE_LISTS = _BACKEND / "nodejs/apps/src/modules/enterprise_search/utils/viewer-redaction.ts"
 _KNOWLEDGE_TOOL = re.compile(r'"/tools/(knowledgegraph|knowledgehub|retrieval|codegraph)/(\w+)"')
 # Knowledge tools that show something `sourcesRead` does not name (totals, names taken from records the result does not
-# list) or that nobody has checked: an answer after one of them is not shown to another reader.
+# list) or that nobody has checked: an answer after one of them is not shown to another reader. Of the record query Node
+# goes by the list alone, where its calls were counted (`RECORD_QUERY`).
 _SHOWS_MORE_THAN_IT_NAMES = {
     "knowledgegraph__find_members",
     "knowledgegraph__find_records",
@@ -162,6 +187,15 @@ class TestWhichToolsNameAllTheyShow:
             f"{sorted(missing)}: if `sourcesRead` names all they show, add them to LISTING_TOOLS in {_NODE_LISTS.name}; "
             "else to _SHOWS_MORE_THAN_IT_NAMES here"
         )
+
+    def test_the_record_query_goes_by_what_the_list_says_of_it(self) -> None:
+        source = _NODE_LISTS.read_text(encoding="utf-8")
+        name = re.search(r"const RECORD_QUERY = '(\w+)'", source)
+        assert name is not None and name.group(1) == FIND_RECORDS_TOOL_NAME
+        call = {"all_tool_results": [{"tool_name": FIND_RECORDS_TOOL_NAME, "status": "success"}]}
+        assert answer_sources_read(call)["complete"] is True
+        note_unnamed(call)
+        assert answer_sources_read(call)["complete"] is False
 
     def test_node_opens_no_tool_a_run_s_label_leaves_unknown(self) -> None:
         records, no_content, public = known_tools()

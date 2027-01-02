@@ -23,11 +23,13 @@ from app.api.routes import code_graph as routes
 from app.config.constants.arangodb import ProgressStatus
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import RecordType
+from app.modules.code_graph.version import EDGE_RULES_VERSION
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.utils.error_class import classify_error
 from tests.support.log_capture import failure_line
 from tests.support.openapi_spec import openapi_spec
+from tests.unit.modules.code_graph.sync_point_fakes import stored_sample
 
 from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider
 from .test_repo_identity import BLOBS, MAIN, TwoRepos
@@ -66,7 +68,7 @@ class Repos(TwoRepos):
                                           "recordType": RecordType.CODE_FILE.value}
 
     async def get_user_connector_instances(self, collection, user_id, org_id,
-                                           team_scope, personal_scope) -> list[dict]:
+                                           team_scope, personal_scope, *, raise_on_error=False) -> list[dict]:
         return self.instances if user_id == USER else []
 
     async def sample_record_ids_in_group(self, record_group_id, connector_id, org_id, record_type, limit) -> list[str]:
@@ -344,6 +346,26 @@ async def test_impact_route_takes_edge_types_and_names_a_bad_one(blobs, monkeypa
     assert "unknown edge_types ['CALLZ']" in bad.json()["error"]
 
 
+async def test_impact_and_search_routes_hand_on_offset_and_refuse_a_negative_one(blobs, monkeypatch) -> None:
+    passed: list[tuple[str, object]] = []
+    for name in ("impact", "search_code"):
+        real = getattr(routes.CodeGraph, name)
+
+        async def spy(self, *, _name=name, _real=real, **kwargs):  # noqa: ANN202
+            passed.append((_name, kwargs.get("offset")))
+            return await _real(self, **kwargs)
+        monkeypatch.setattr(routes.CodeGraph, name, spy)
+    client = _client(Repos())
+    target = {"repo": "acme/admin", "file_path": MAIN, "qualified_name": "function:create_app"}
+    assert client.post("/api/v1/code-graph/impact", json={**target, "offset": 3}).status_code == 200
+    assert client.post("/api/v1/code-graph/search",
+                       json={"repo": "acme/admin", "pattern": "create_app", "offset": 2}).status_code == 200
+    assert passed == [("impact", 3), ("search_code", 2)]
+    assert client.post("/api/v1/code-graph/impact", json={**target, "offset": -1}).status_code == 422
+    assert client.post("/api/v1/code-graph/search",
+                       json={"repo": "acme/admin", "pattern": "x", "offset": -1}).status_code == 422
+
+
 async def test_impact_of_diff_route_answers_for_one_repo_and_refuses_an_empty_patch() -> None:
     client = _client(Repos())
     patch = f"--- a/{MAIN}\n+++ b/{MAIN}\n@@ -2 +2 @@\n-a\n+b\n"
@@ -436,7 +458,7 @@ async def test_repos_route_reports_each_repos_graph_status() -> None:
                 failed = filters.get("syncPointKey", "").startswith("g-admin-code")
                 return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus":
                          "failed" if failed else "ready",
-                         "edgeBuildLastError": "boom" if failed else None}]
+                         "edgeBuildLastError": "boom" if failed else None, "edgeBuildVersion": EDGE_RULES_VERSION}]
             return await super().get_nodes_by_filters(collection, filters, return_fields,
                                                       transaction, raise_on_error)
 
@@ -470,7 +492,8 @@ class _Indexing(Repos):
     async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None,
                                    raise_on_error=False) -> list[dict]:
         if collection == "syncPoints":
-            return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "ready", "graphCommit": "a" * 40}]
+            return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "ready", "graphCommit": "a" * 40,
+                     "edgeBuildVersion": EDGE_RULES_VERSION}]
         return await super().get_nodes_by_filters(collection, filters, return_fields, transaction, raise_on_error)
 
     async def get_nodes_by_field_in(self, collection, field_name, field_values, return_fields=None,
@@ -560,6 +583,17 @@ async def test_a_failing_tool_is_a_503_that_names_nothing(monkeypatch) -> None:
     res = _client(Repos()).post("/api/v1/code-graph/read", json={"repo": "acme/shop", "file_path": MAIN})
     assert res.status_code == 503
     assert res.json() == {"error": "graph unavailable"}
+
+
+async def test_a_record_check_the_graph_could_not_answer_is_a_503_to_retry(blobs) -> None:
+    class PathsDown(Repos):
+        async def get_file_paths_for_records(self, *a, **k) -> dict:
+            raise ConnectionError("graph down")
+
+    res = _client(PathsDown()).post("/api/v1/code-graph/read", json={"repo": "acme/shop", "record_id": "rec-shop"})
+    assert res.status_code == 503, res.text
+    assert res.headers["Retry-After"] == "5"
+    assert res.json() == {"error": "The record could not be checked right now; try again."}
 
 
 async def test_a_missing_repo_name_says_how_to_find_one(blobs) -> None:
@@ -719,3 +753,54 @@ async def test_a_sample_read_that_fails_is_a_503_not_a_shorter_list() -> None:
     with pytest.raises(TimeoutError):
         await list_code_repos(graph, ORG, USER)
     assert _client(graph).get("/api/v1/code-graph/repos").status_code == 503
+
+
+class _StatesByKey(Repos):
+    """Serves /repos' one-call state read from the per-key ``get_nodes_by_filters`` a subclass overrides."""
+
+    async def get_nodes_by_field_in(self, collection, field_name, field_values, return_fields=None,
+                                    transaction=None, raise_on_error=False) -> list[dict]:
+        if collection == "syncPoints":
+            return [{"orgId": ORG, "syncPointKey": k, **(await self.get_nodes_by_filters(
+                collection, {"syncPointKey": k}))[0]} for k in field_values]
+        return await super().get_nodes_by_field_in(collection, field_name, field_values, return_fields,
+                                                   transaction, raise_on_error)
+
+
+class _Partial(_StatesByKey):
+    """shop is partial with failed and stuck files; admin failed after a partial build, its gap fields left in place."""
+
+    async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None,
+                                   raise_on_error=False) -> list[dict]:
+        if collection == "syncPoints":
+            admin = filters.get("syncPointKey", "").startswith("g-admin-code")
+            return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "failed" if admin else "partial",
+                     "edgeBuildVersion": EDGE_RULES_VERSION, "edgeBuildFailedFiles": 2, "edgeBuildStuckFiles": 1,
+                     "edgeBuildGapSample": stored_sample([{"path": f"src/{n}.py", "status": "FAILED"} for n in "abcdefg"])}]
+        return await super().get_nodes_by_filters(collection, filters, return_fields, transaction, raise_on_error)
+
+
+async def test_the_repos_route_lists_the_files_a_partial_graph_leaves_out() -> None:
+    item = openapi_spec()["paths"]["/code-graph/repos"]["get"]["responses"]["200"]["content"]["application/json"][
+        "schema"]["properties"]["repos"]["items"]
+    by_repo = {r["repo"]: r for r in _client(_Partial()).get("/api/v1/code-graph/repos").json()["repos"]}
+    missing = by_repo["acme/shop"]["missing_files"]
+    assert missing == {"failed": 2, "stuck": 1, "sample": ["src/a.py", "src/b.py", "src/c.py", "src/d.py", "src/e.py"]}
+    spec = item["properties"]["missing_files"]
+    assert set(missing) == set(spec["properties"]) == set(spec["required"])
+    assert len(missing["sample"]) <= spec["properties"]["sample"]["maxItems"]
+    assert "missing_files" not in by_repo["acme/admin"], "gaps an earlier build left are not shown beside another status"
+
+
+class _StuckOnly(_StatesByKey):
+    async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None,
+                                   raise_on_error=False) -> list[dict]:
+        if collection == "syncPoints":
+            return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "partial", "edgeBuildVersion": EDGE_RULES_VERSION,
+                     "edgeBuildStuckFiles": 2, "edgeBuildGapSample": stored_sample([{"path": "src/s.py", "status": "QUEUED"}])}]
+        return await super().get_nodes_by_filters(collection, filters, return_fields, transaction, raise_on_error)
+
+
+def test_a_repo_partial_only_from_stuck_files_lists_them() -> None:
+    by_repo = {r["repo"]: r for r in _client(_StuckOnly()).get("/api/v1/code-graph/repos").json()["repos"]}
+    assert by_repo["acme/shop"]["missing_files"] == {"failed": 0, "stuck": 2, "sample": ["src/s.py"]}

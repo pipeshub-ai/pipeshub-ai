@@ -16,7 +16,10 @@ from app.modules.retrieval.record_query.pushdown import (
     PushedLinks,
     PushedPeople,
 )
-from app.services.graph_db.common.record_query_rows import PUSHED_LIST_PROPERTIES
+from app.services.graph_db.common.record_query_rows import (
+    PUSHED_LIST_PROPERTIES,
+    PUSHED_MAIL_PROPERTIES,
+)
 from app.services.graph_db.postgres import record_query as pg
 
 ORG = "0" * 24
@@ -25,8 +28,12 @@ _TAG = re.compile(r"/\*\s*pipeshub:([\w.]+)\s*\*/")
 _ANSWERS: dict[str, dict[str, Any]] = {
     "graph.record_query_groups": {"id": "group"}, "graph.record_query_seed_groups": {"gid": "group", "id": "record"}, "graph.record_query_walk": {"id": "child", "parent": "root", "connector": "app"},
     "graph.record_query_by_ids": {"id": "record", "sort_ts": 1.0, "more": False}, "graph.record_query_in_org": {"id": "record", "sort_ts": 1.0, "more": False},
-    "graph.new_role_carriers": {"id": "app", "pairs": ["TICKET:ASSIGNED_TO"]}, "graph.claim_role_carriers": {"done": False, "free": True, "after": None},
+    "graph.new_role_carriers": {"id": "app", "pairs": ["TICKET:ASSIGNED_TO"]}, "graph.claim_role_carriers": {"done": False, "free": True, "after": None, "stored": None},
     "graph.page_role_carriers": {"pair": "TICKET:ASSIGNED_TO"}, "graph.advance_role_carriers": {"mine": True, "forward": True}, "kg.record_query_copied": {"sk": 1},
+    "graph.probe_role_carriers": {"pair": "TICKET:COMMENTED_BY"}, "graph.carry_role_carriers": {"mine": True}, "graph.get_commenter_backfill_stamps": {"id": "app", "doc": {}},
+    "graph.claim_chat_authors": {"done": False, "free": True, "after": None}, "graph.lock_chat_records": {"id": "record"},
+    "graph.bare_chat_records": {"id": "record"}, "graph.copy_chat_authors": {"added": 1}, "graph.advance_chat_authors": {"mine": True},
+    "graph.get_chat_author_stamps": {"id": "app", "doc": {}},
 }
 _NO_ROWS = ("graph.get_record_query_rows", "graph.get_role_carriers", "graph.add_role_carriers")
 
@@ -37,12 +44,17 @@ EVERY = Pushdown(
     organizations=[["acme"]], links=[PushedLinks(ids=["other"], relation="BLOCKS")], state_categories=[["open"]], entities=[{"type": t, "id": t} for t in ENTITIES],
     lists=[{"property": p, "values": ["X"]} for p in sorted(PUSHED_LIST_PROPERTIES)], attributes=[{"needle": '"a/b":', "values": ["x"], "chunk": 1}],
     any_attributes=[[{"needle": '"a/b":', "values": []}, {"needle": '"a/c":', "values": ["y"], "chunk": 2}]],
+    mail=[*({"properties": [p], "values": ["x"]} for p in sorted(PUSHED_MAIL_PROPERTIES)),
+          {"properties": ["mailboxId"], "values": ["x"], "held": ["threadId"]}],
+    any_mail=[[{"properties": ["fromAddress"], "values": ["x"]}, {"properties": ["toAddresses", "ccAddresses"], "values": ["x"]}]],
 )
 # One query for each start of a scan, and the walk.
 _STARTS = (
     EVERY, Pushdown(), Pushdown(record_types=["TICKET"]), Pushdown(records=[["r"]]), Pushdown(containers=[["group"]]), Pushdown(people=[PushedPeople(edges=["ASSIGNED_TO"], ids=["ann"])]),
     Pushdown(links=[PushedLinks(ids=["other"], relation=None)]), Pushdown(organizations=[["acme"]]), *(Pushdown(entities=[{"type": t, "id": t}]) for t in ENTITIES),
     Pushdown(walk={"ids": ["root"], "record_types": ["TICKET"], "link_relations": ["BLOCKS"], "link_direction": "any", "depth": 2}),
+    Pushdown(partial_mark="commentersPartial", record_types=["TICKET"]),
+    Pushdown(partial_mark="authorsPartial", record_types=["MESSAGE"]),
 )
 
 
@@ -77,6 +89,13 @@ async def _send() -> dict[str, str]:
             with patch.object(pg, "records_after", AsyncMock(return_value=["record"])):      # another module's read
                 await store.backfill_role_carriers(ORG, "app", limit=1)
             await pg._note_role_carriers(unit, ORG, [{"rid": "record", "edge": "ASSIGNED_TO"}])
+            await store._carry_role_carriers_forward(ORG, "app", "version")
+            await store.get_commenter_backfill_stamps(ORG, ["app"])
+            with patch.object(pg, "records_after", AsyncMock(return_value=["record"])):
+                await store.backfill_chat_authors(ORG, "app", limit=1)
+            await store.get_chat_author_stamps(ORG, ["app"])
+            with patch.object(pg, "records_after", AsyncMock(return_value=["record"])):
+                await store.chat_records_unmarked(ORG, "app")
     return sent
 
 

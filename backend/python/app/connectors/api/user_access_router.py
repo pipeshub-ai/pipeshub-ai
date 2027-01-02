@@ -44,7 +44,10 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.base.token_service.oauth_revoke import (
     revoke_user_connection_grant,
 )
-from app.connectors.core.base.token_service.oauth_service import OAuthProvider
+from app.connectors.core.base.token_service.oauth_service import (
+    OAuthProvider,
+    OAuthToken,
+)
 from app.connectors.core.base.user_access import (
     METHOD_OAUTH,
     METHOD_TOKEN,
@@ -58,6 +61,7 @@ from app.connectors.core.base.user_access import (
     get_connection,
     get_invite,
     get_members,
+    get_workspace_name,
     is_per_user,
     link_org_id,
     list_connections,
@@ -284,6 +288,7 @@ async def list_my_per_user_connectors(
             invite = await get_invite(config_service, connector_id, user_id)
             out.append({
                 "connectorId": connector_id, "name": app.get("name"), "type": connector_type, "accessLimit": app.get("accessLimit"), **status,
+                "workspaceName": await get_workspace_name(config_service, connector_id),
                 "invited": invite is not None and invite.send_count > 0,
                 "optedOut": invite is not None and invite.opted_out,
             })
@@ -330,6 +335,7 @@ async def _connect(
     refresh_token: str | None = None,
     holds_lock: bool = False,
     started_at: int | None = None,
+    sign_in: OAuthToken | None = None,
 ) -> UserConnection:
     """Check who ``token`` belongs to and store it as the caller's connection. 400 for a credential
     that must be refused, 409 for a Notion account another user connected or whose email is another
@@ -344,6 +350,7 @@ async def _connect(
         try:
             identity = await verify_token(
                 token, connector_id=connector_id, config_service=config_service, logger=logger,
+                connector_name=app.get("name"), sign_in=sign_in,
             )
         except NotionAccessError as e:
             raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(e)) from None
@@ -587,6 +594,7 @@ async def _complete_user_sign_in(
                 await _connect(
                     request, graph_provider, app, connector_id, user, token.access_token,
                     method=METHOD_OAUTH, refresh_token=token.refresh_token, holds_lock=True, started_at=started_at,
+                    sign_in=token,
                 )
             except HTTPException as e:
                 raise _SignInFailed(str(e.detail), shareable=True) from None
@@ -801,8 +809,9 @@ async def _roster(request: Request, graph_provider: IGraphDBProvider, connector_
             if user is None or user["userId"] != owner_id:
                 found_user = await get_user_or_503(graph_provider, owner_id)
                 user = found_user if _is_member(found_user, org_id) else None
-        elif user is not None and member.get("sourceUserId") and user["userId"] in connected_users:
-            user = None
+        elif user is not None and user["userId"] in connected_users:
+            # Their other account: they are listed once, under the one they connected.
+            continue
         add(member.get("name"), email, member.get("sourceUserId"), user)
     # Connected or invited people the member list does not show (yet).
     for user_id in dict.fromkeys([*connections, *invites]):
@@ -1062,7 +1071,9 @@ async def connect_link_info(
     with _as_user(link.org_id, link.user_id):
         user, app = await _link_target(request, graph_provider, link)
         connection = await get_connection(_config_service(request), link.connector_id, link.user_id)
+        workspace_name = await get_workspace_name(_config_service(request), link.connector_id)
     return {
+        "workspaceName": workspace_name,
         "connectorName": app.get("name"),
         "sourceType": _SOURCE_NAMES.get(str(app.get("type")), str(app.get("type"))),
         "email": user.get("email"),

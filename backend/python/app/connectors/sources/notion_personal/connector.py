@@ -212,9 +212,8 @@ class NotionPersonalConnector(NotionConnector):
             # Null for a user-owned bot, which is what an OAuth grant is; the group needs a name.
             self.workspace_name = bot_data.get("workspace_name") or self._DEFAULT_WORKSPACE_NAME
 
-            self.logger.info(
-                f"Resolved workspace - ID: {self.workspace_id}, Name: {self.workspace_name}"
-            )
+            # Id only: a workspace is often named after its owner.
+            self.logger.info("Resolved workspace - ID: %s", self.workspace_id)
 
             await self._apply_creator_workspace_permission()
 
@@ -285,8 +284,7 @@ class NotionPersonalConnector(NotionConnector):
             await self.ensure_creator_user_app_relation()
 
         await self._sync_users()
-        await self._sync_objects_by_type("data_source")
-        await self._sync_objects_by_type("page")
+        await self._walk_records()
 
         # Inherited from NotionConnector: reconciliation with what the token can read (pages
         # unshared during authorization are removed), the placeholder sweep and the leftover

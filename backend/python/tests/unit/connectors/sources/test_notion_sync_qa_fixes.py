@@ -5,7 +5,7 @@ unreadable database not stopping the sync."""
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 
@@ -61,7 +61,7 @@ def test_comment_digest_follows_the_comments_and_keeps_the_edit_part() -> None:
     one = _with_comment_digest(OLD, {"p": [(_comment("c1"), "p")]})
     edited = _with_comment_digest(OLD, {"p": [(_comment("c1", "2026-01-02T00:00:00.000Z"), "p")]})
     two = _with_comment_digest(OLD, {"p": [(_comment("c1"), "p")], "b": [(_comment("c2"), "b")]})
-    assert plain == OLD
+    assert plain == f"{OLD}|comments:none"  # a read that found none says so: no part says nothing
     assert len({one, edited, two}) == 3 and all(_edit_part(r) == OLD for r in (one, edited, two))
 
 
@@ -91,7 +91,7 @@ async def test_recheck_picks_up_a_new_comment_and_prunes_a_deleted_one() -> None
     conn.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[old_attachment])
     conn._fetch_page_attachments_and_comments = AsyncMock(return_value=([], {}))
     records = await conn._records_for_search_object(_page("p1"), "page", recheck_comments=True)
-    assert records[0][0].external_revision_id == OLD
+    assert records[0][0].external_revision_id == f"{OLD}|comments:none"
     conn.data_entities_processor.on_record_deleted.assert_awaited_once_with("rid-ca_c1_file")
 
 
@@ -107,13 +107,13 @@ async def test_recheck_leaves_a_page_whose_comments_did_not_change_unsaved() -> 
     await conn._recheck_page_comments({"p1": _page("p1")}, {"p1"})
     conn._fetch_page_attachments_and_comments.assert_awaited_once()
     conn.data_entities_processor.on_new_records.assert_not_awaited()
-    assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {"after": "p1"}
+    assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {"after": "p1", "at": ANY, "retry": []}
     assert not conn._sync_incomplete
 
     conn._fetch_page_attachments_and_comments = AsyncMock(return_value=([], {}))
-    conn._walked_pages = set()
+    conn._forget_last_run()  # the next run
     await conn._recheck_page_comments({"p1": _page("p1")}, {"p1"})
-    assert [r.external_revision_id for r in _saved(conn)] == [OLD]
+    assert [r.external_revision_id for r in _saved(conn)] == [f"{OLD}|comments:none"]
 
 
 @pytest.mark.asyncio
@@ -254,14 +254,16 @@ async def test_recheck_rotates_through_the_stored_pages() -> None:
     conn._COMMENT_RECHECK_PAGES_PER_SYNC = 2
     conn._records_for_search_object = AsyncMock(return_value=[(MagicMock(), [])])
     live = {pid: _page(pid) for pid in ("a", "b", "c", "walked", "unstored")}
-    conn._walked_pages = {"walked"}
+    conn._comments_saved = {"walked"}
     await conn._recheck_page_comments(live, {"a", "b", "c", "walked"})
     assert [c.args[0]["id"] for c in conn._records_for_search_object.await_args_list] == ["a", "b"]
     assert all(c.kwargs == {"recheck_comments": True} for c in conn._records_for_search_object.await_args_list)
-    assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {"after": "b"}
+    assert conn.pages_sync_point.update_sync_point.await_args.args[1] == {"after": "b", "at": ANY, "retry": []}
 
     conn._records_for_search_object.reset_mock()
     conn.pages_sync_point.read_sync_point = AsyncMock(return_value={"after": "b"})
+    conn._forget_last_run()  # the next run
+    conn._comments_saved = {"walked"}
     await conn._recheck_page_comments(live, {"a", "b", "c", "walked"})
     assert [c.args[0]["id"] for c in conn._records_for_search_object.await_args_list] == ["c", "a"]
 
@@ -404,9 +406,12 @@ async def test_stream_reuses_the_comments_the_sync_read_for_that_revision() -> N
     conn._fetch_comments_for_blocks.assert_not_awaited()
     assert conn._attach_comments_to_blocks.await_args.args[2] == {"p1": [(_comment("c1"), "p1")]}
 
-    # Used once; another revision (or none cached) reads the comments again.
+    # Kept for another attempt at the same revision; another revision reads the comments again.
     await conn._attach_stream_comments(BlocksContainer(blocks=[], block_groups=[]), "p1", None, MagicMock(),
                                        revision=revision)
+    conn._fetch_comments_for_blocks.assert_not_awaited()
+    await conn._attach_stream_comments(BlocksContainer(blocks=[], block_groups=[]), "p1", None, MagicMock(),
+                                       revision="another|comments:0123456789abcdef")
     conn._fetch_comments_for_blocks.assert_awaited_once()
 
 

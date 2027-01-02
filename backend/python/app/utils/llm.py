@@ -16,6 +16,7 @@ from app.services.spend_guard.retry_policy import clamp_retry_after
 from app.utils.aimodels import (
     STTAdapter,
     TTSAdapter,
+    background_settings,
     get_default_embedding_model,
     get_embedding_model,
     get_generator_model,
@@ -166,6 +167,9 @@ async def load_ai_models(config_service: ConfigurationService, *, raise_on_error
     return cast(dict[str, Any], config) if isinstance(config, dict) else {}
 
 
+# A model that is set up but cannot be built. Left as it is, that error reads as the file's fault, and the record fails for good.
+# Raised with ``sent`` left True, so each try is counted: a wrong setting does not mend itself, and the wait has to end.
+MODEL_NOT_STARTED = "The AI model for indexing could not be started"
 AI_SETTINGS_UNREADABLE = (
     "The workspace's AI settings could not be read just now, so nothing was sent to the AI model. "
     "Try again in a moment."
@@ -285,11 +289,16 @@ async def build_chat_model(
     model_name: str | None = None,
     reasoning_effort: str | None = None,
     sdk_retries: int | None = None,
+    *,
+    background: bool = False,
 ) -> BaseChatModel:
     """A chat model for ``config``, built only inside the org's region pin. Not handed through the run's scope:
     it is the model a run is built on (the harness wraps it in the run's guard, ``ResolvedModel``) or the indexing
-    pipeline's (VLM OCR), which no tool reaches. ``sdk_retries`` as for ``get_generator_model``."""
+    pipeline's (VLM OCR), which no tool reaches. ``sdk_retries`` as for ``get_generator_model``; ``background``: a call nobody waits
+    for in chat (``background_settings``)."""
     await require_placement(config_service, provider, config, model_name)
+    if background:
+        config, reasoning_effort = background_settings(provider, config, reasoning_effort)
     return await _guarded(
         config_service, await get_generator_model_async(provider, config, model_name, reasoning_effort, sdk_retries)
     )
@@ -384,9 +393,8 @@ async def _instantiate_llm_from_configs(
         except ModelNotAllowedError as outside:
             refused = refused or outside
             continue
-        llm = await asyncio.to_thread(
-            get_generator_model, config["provider"], config, None, reasoning_effort, sdk_retries,
-        )
+        entry, effort = background_settings(config["provider"], config, reasoning_effort)
+        llm = await asyncio.to_thread(get_generator_model, config["provider"], entry, None, effort, sdk_retries)
         if llm:
             return scoped_helper_model(await _guarded(config_service, llm), config), config
 
@@ -422,9 +430,8 @@ async def _try_resolve_role_llm(
     model_type, matched = resolved
 
     await require_placement(config_service, matched["provider"], matched, model_type=model_type or "llm")
-    llm = await asyncio.to_thread(
-        get_generator_model, matched["provider"], matched, None, reasoning_effort, sdk_retries,
-    )
+    entry, effort = background_settings(matched["provider"], matched, reasoning_effort)
+    llm = await asyncio.to_thread(get_generator_model, matched["provider"], entry, None, effort, sdk_retries)
     if llm:
         return scoped_helper_model(await _guarded(config_service, llm), matched), matched
     return None
@@ -474,16 +481,24 @@ async def get_llm_for_role(
     Raises ``AISettingsUnavailableError`` when the AI settings cannot be read.
     """
     ai_models = await _read_ai_models(config_service)
+    role_error: Exception | None = None
     try:
         resolved = await _try_resolve_role_llm(
             config_service, ai_models, role, reasoning_effort=reasoning_effort, sdk_retries=sdk_retries
         )
         if resolved:
             return resolved
-    except Exception:
-        pass
+    except Exception as exc:
+        role_error = exc
 
-    return await get_llm(config_service, reasoning_effort=reasoning_effort or "low", sdk_retries=sdk_retries)
+    try:
+        return await get_llm(config_service, reasoning_effort=reasoning_effort or "low", sdk_retries=sdk_retries)
+    except LLMNotConfiguredError:
+        if role_error is None:
+            raise
+    # The assigned model could not be built and there is no other: a failure to try again, not "no model is set up".
+    # Raised out here: inside the handler that error would stay attached, and the record's reason is read from it.
+    raise role_error
 
 
 def pick_vision_model_config(llm_configs: object) -> dict[str, Any] | None:
@@ -542,6 +557,7 @@ async def get_vision_llm(
         return None
     llm = await build_chat_model(
         config_service, config["provider"], config, None, reasoning_effort=reasoning_effort, sdk_retries=sdk_retries,
+        background=True,
     )
     return llm, config
 

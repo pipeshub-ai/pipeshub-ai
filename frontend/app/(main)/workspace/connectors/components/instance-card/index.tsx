@@ -16,6 +16,7 @@ import {
   SyncButton,
   FullSyncButton,
   isSyncRunning,
+  INSTANCE_CARD_STYLE,
 } from './primitives';
 import { InlineEditableName } from '../inline-editable-name';
 import { ConnectorLicenseBadge } from '@/app/components/license-notices/connector-license-badge';
@@ -36,6 +37,8 @@ import { useConnectorsStore } from '../../store';
 import type { ConnectorInstance, ConnectorConfig } from '../../types';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { PermissionLockIcon, useUserPermission } from '@/config';
+import { shownAccessMode } from '../../utils/user-access-mode';
+import { WorkspaceAccessValue } from '../user-access/workspace-access-warning';
 
 // ========================================
 // Props
@@ -116,6 +119,7 @@ export function InstanceCard({
     deriveSyncStatusState(instance, undefined, config);
   const syncStrategy = getSyncStrategyLabel(t, config);
   const syncInterval = getSyncIntervalLabel(t, config);
+  const accessMode = shownAccessMode(instance, config);
   const lastSyncedTime = formatRelativeTime(lastSyncedAt(instance));
   const lastSynced =
     instance.lastSyncOutcome && instance.lastSyncOutcome !== 'succeeded' && lastSyncedTime
@@ -192,12 +196,7 @@ export function InstanceCard({
   return (
     <Flex
       direction="column"
-      style={{
-        backgroundColor: 'var(--gray-2)',
-        border: '1px solid var(--gray-3)',
-        borderRadius: 'var(--radius-4)',
-        overflow: 'hidden',
-      }}
+      style={{ ...INSTANCE_CARD_STYLE, overflow: 'hidden' }}
     >
       <Flex direction="column" gap="4" style={{ padding: 16 }}>
         <Flex align="center" gap="2" style={{ width: '100%' }}>
@@ -223,7 +222,7 @@ export function InstanceCard({
             textSize="2"
             textWeight="medium"
             truncate
-            style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}
+            style={{ flex: 1, minWidth: 0 }}
             locked={!canConfigureConnector}
             disabledReason={removing ? removingReason : undefined}
           />
@@ -320,6 +319,19 @@ export function InstanceCard({
         ) : (
           <InfoRow label={t('workspace.connectors.instanceCard.syncStrategy')} value="—" />
         )}
+
+        {accessMode ? (
+          <InfoRow
+            label={t('workspace.connectors.fields.notion.accessMode.label')}
+            value={
+              accessMode === 'workspace' ? (
+                <WorkspaceAccessValue />
+              ) : (
+                t(`workspace.connectors.fields.notion.accessMode.options.${accessMode}`)
+              )
+            }
+          />
+        ) : null}
 
         {enabledByName ? (
           <Flex direction={isMobile ? 'column' : 'row'} align={isMobile ? 'start' : 'center'} gap={isMobile ? '1' : '4'}>

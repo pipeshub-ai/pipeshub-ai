@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 
 from app.api.routes import graph_view as routes
 from app.config.constants.arangodb import CollectionNames
+from app.modules.code_graph.version import EDGE_RULES_VERSION
 from app.services.featureflag.config.config import CONFIG
 from tests.support.config_service import FakeConfigurationService
 from tests.unit.agents.actions.code_graph.conftest import (
@@ -18,6 +20,9 @@ from tests.unit.agents.actions.code_graph.conftest import (
     FakeGraphProvider,
     _block,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 SYNC_POINTS = CollectionNames.SYNC_POINTS.value
 OTHER_CONN = "conn-2"
@@ -43,6 +48,7 @@ class World(FakeGraphProvider):
         self.spec = spec
         self.fail_access: Exception | None = None
         self.fail_store: Exception | None = None
+        self.before_access: Callable[[], Awaitable[object]] | None = None  # awaited first: a slow or hung store
         self.blocks, self.code_files, self.edges = {}, {}, []
         self.records = {rid: {"_key": rid, "orgId": ORG, "connectorId": conn, "virtualRecordId": f"v-{rid}"}
                         for rid, conn in spec.records.items()}
@@ -55,6 +61,8 @@ class World(FakeGraphProvider):
         self.edges = [{"_from": f"{BLOCKS}/{a}", "_to": f"{BLOCKS}/{b}", "relationshipType": t} for a, b, t in spec.edges]
 
     async def filter_accessible_record_ids(self, record_ids, user_id, org_id, *, transaction=None) -> set[str]:
+        if self.before_access:
+            await self.before_access()
         if self.fail_access:
             raise self.fail_access
         return set(record_ids) & self.spec.acl.get(user_id, set()) & set(self.records)
@@ -70,7 +78,7 @@ class World(FakeGraphProvider):
 
     async def get_nodes_by_filters(self, collection, filters, *a: object, **k: object) -> list[dict]:
         if collection == SYNC_POINTS:
-            return [{"lastEdgeBuildAt": 1, "edgeBuildPending": False}]
+            return [{"lastEdgeBuildAt": 1, "edgeBuildPending": False, "edgeBuildVersion": EDGE_RULES_VERSION}]
         return await super().get_nodes_by_filters(collection, filters, *a, **k)
 
 

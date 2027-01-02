@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -45,6 +46,13 @@ TYPE = "Custom Source"
 APPS, GROUPS = CollectionNames.APPS.value, CollectionNames.GROUPS.value
 
 
+@pytest.fixture(autouse=True)
+def _users_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What closes a source is seen where groups cannot be written. A test that needs another edition sets its own."""
+    edition = replace(edition_services.custom_source_edition(), groups=None)
+    monkeypatch.setattr(edition_services, "custom_source_edition", lambda: edition)
+
+
 def source(**over: object) -> dict:
     return {"_key": "src", "type": TYPE, "orgId": "org-1", "scope": "team", "ingestMode": "push", "isActive": True, **over}
 
@@ -60,7 +68,7 @@ def test_the_type_is_registered_with_record_level_access_and_nothing_to_sync() -
     assert metadata["supportedAuthTypes"] == ["NONE"]
     config = metadata["config"]
     assert config["permissionModel"] == PermissionModel.RECORD_LEVEL.value
-    assert config["supportsSync"] is False and config["hideConnector"] is True
+    assert config["supportsSync"] is False and config["hideConnector"] is False
     assert not issubclass(CustomSourceConnector, KnowledgeBaseConnector)
 
 

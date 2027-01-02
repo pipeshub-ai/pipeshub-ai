@@ -20,7 +20,9 @@ from app.connectors.sources.notion.block_parser import property_items_fetcher
 from app.connectors.sources.notion.connector import NotionConnector
 from app.connectors.sources.notion.per_user import UserConnection, acting_as
 from app.connectors.sources.notion.row_properties import (
+    PAGE_FORMAT,
     ROW_FORMAT,
+    hide_page_references,
     row_mark_of,
     shown_columns,
 )
@@ -352,7 +354,8 @@ class TestRequests:
         connector._sync_comments.clear()
         notion.requests.clear()
         await _stream(connector, revision)
-        assert notion.requests == {"page": 1, "blocks": 1, "comments": 1}  # the page's comments, as before
+        # The sync read the page's comments and found none: its revision says so, and the stream reads none.
+        assert notion.requests == {"page": 1, "blocks": 1}
 
     async def test_an_ordinary_page_costs_nothing_extra(self) -> None:
         notion = _Notion(_page(parent="page_id"))
@@ -415,10 +418,21 @@ class TestWorkspaceModeIsUnchanged:
         assert notion.requests["page"] == 0
 
 
-class TestOnlyRowsAndTablesAreMarked:
-    async def test_an_ordinary_page_keeps_its_revision(self) -> None:
+class TestColumnsNamedLikeNotionKeys:
+    def test_a_column_named_type_is_walked_not_looked_up(self) -> None:
+        mention = {"type": "mention", "mention": {"type": "page", "page": {"id": "p"}}, "plain_text": "Secret-Plan"}
+        columns = {"type": {"id": "t", "type": "rich_text", "rich_text": [mention]}}
+        hide_page_references(columns)
+        assert mention["plain_text"] == "another page"
+
+
+class TestTheMarkSaysWhatWasRead:
+    async def test_an_ordinary_page_has_its_own_mark_and_needs_no_read_for_values(self) -> None:
         notion = _Notion(_page(parent="page_id"))
-        assert row_mark_of(await _saved_revision(_connector(notion), notion.page)) is None
+        connector = _connector(notion)
+        revision = await _saved_revision(connector, notion.page)
+        assert row_mark_of(revision) == PAGE_FORMAT
+        assert await _stream(connector, revision) == [] and notion.requests["page"] == 0
 
     async def test_a_table_keeps_its_row_marker_beside_the_mark(self) -> None:
         connector = _connector(_Notion())
@@ -438,7 +452,7 @@ class TestAChangeIsIndexedAgain:
         del other["Account"]
         first, second = _Notion(), _Notion(_page(other))
         revisions = [await _saved_revision(_connector(n), n.page) for n in (first, second)]
-        assert revisions[0] == revisions[1] == f"{_EDITED}|view:{ROW_FORMAT}"
+        assert revisions[0] == revisions[1] == f"{_EDITED}|view:{ROW_FORMAT}|comments:none|bc:owed"  # a first read
         second.page["last_edited_time"] = "2026-02-01T00:00:00.000Z"
         assert await _saved_revision(_connector(second), second.page) != revisions[0]
 
@@ -447,8 +461,9 @@ class TestAChangeIsIndexedAgain:
         connector = _connector(notion)
         connector._fetch_page_attachments_and_comments = AsyncMock(
             return_value=([], {_PAGE_ID: [({"id": "c1", "last_edited_time": _EDITED}, _PAGE_ID)]}))
-        edited, view, comments = (await _saved_revision(connector, notion.page)).split("|")
+        edited, view, comments, owed = (await _saved_revision(connector, notion.page)).split("|")
         assert edited == _EDITED and view.startswith("view:") and comments.startswith("comments:")
+        assert owed == "bc:owed"  # a first read: its blocks' comments are read by the re-check
 
 
 class TestRecordsAlreadyIndexed:
@@ -482,11 +497,12 @@ class TestRecordsAlreadyIndexed:
                _stored(_EDITED, RecordType.DATASOURCE, _DS_ID, "r-3")]
 
         saved = dict(await self._reconcile(notion, old, listed))
-        assert set(saved) == {_PAGE_ID, _DS_ID}, "an ordinary page says nothing new"
+        assert set(saved) == {_PAGE_ID, "plain", _DS_ID}
         assert all(row_mark_of(revision) for revision in saved.values())
-        assert not notion.requests, "read from the listing alone"
+        assert not notion.requests["page"], "the values come from the listing"
 
-        current = [_stored(saved[_PAGE_ID]), old[1], _stored(saved[_DS_ID], RecordType.DATASOURCE, _DS_ID, "r-3")]
+        current = [_stored(saved[_PAGE_ID]), _stored(saved["plain"], external_id="plain", record_id="r-2"),
+                   _stored(saved[_DS_ID], RecordType.DATASOURCE, _DS_ID, "r-3")]
         assert await self._reconcile(notion, current, listed) == []
 
     async def test_a_row_promoted_from_a_placeholder_is_marked(self) -> None:
@@ -512,7 +528,7 @@ class TestTheMark:
         reconcile = TestRecordsAlreadyIndexed()._reconcile
 
         saved = dict(await reconcile(notion, stored, listed))
-        assert saved == {_PAGE_ID: f"{_EDITED}|view:next", _DS_ID: f"{_EDITED}|view:next"}
+        assert saved == {_PAGE_ID: f"{_EDITED}|view:next|comments:none", _DS_ID: f"{_EDITED}|view:next"}
 
         current = [_stored(saved[_PAGE_ID]), _stored(saved[_DS_ID], RecordType.DATASOURCE, _DS_ID, "r-3")]
         assert await reconcile(notion, current, listed) == []
@@ -531,9 +547,18 @@ class TestTheMark:
         connector = _connector(notion)
         marked = f"{_EDITED}|view:{ROW_FORMAT}"
         connector.data_entities_processor.get_record_by_external_id.return_value = _stored(marked)
+        # The re-check writes only that its comments are none: a failed write would read as not read.
+        connector.data_entities_processor.batch_update_nodes = AsyncMock(return_value=True)
         assert await connector._records_for_search_object(notion.page, "page", recheck_comments=True) is None
         rows = await connector._records_for_search_object(notion.page, "page")
-        assert rows[0][0].external_revision_id == marked
+        # The mark stays, beside what the re-check wrote of its comments.
+        assert rows[0][0].external_revision_id == f"{marked}|comments:none"
+
+    async def test_nor_is_its_blocks_walked_again_on_every_pass(self) -> None:
+        notion = _Notion(_page(parent="page_id"))
+        stored = [_stored(f"{_EDITED}|view:{ROW_FORMAT}")]
+        assert await TestRecordsAlreadyIndexed()._reconcile(notion, stored, {"page": {_PAGE_ID: notion.page}}) == []
+        assert not notion.requests
 
     async def test_its_stream_still_reads_the_page_for_the_values(self) -> None:
         """A comment changed for the reader who is not told it is a row: the values are not dropped from the copy."""

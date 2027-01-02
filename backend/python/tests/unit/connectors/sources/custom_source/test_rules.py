@@ -538,6 +538,20 @@ def test_an_org_grant_left_out_is_still_owed_after_a_pass_that_only_takes_away(w
     assert w.links[("item", "i")].grants == {EVERYONE}
 
 
+@pytest.mark.parametrize(("named", "readers"), [({"container": "c1"}, {"ann"}), ({"container": "c2"}, set()), ({"parent": None}, set())])
+def test_a_removal_pass_after_one_that_cut_the_place_tells_the_place_it_has_from_another(
+    w: MemoryWriter, named: dict[str, object], readers: set[str]
+) -> None:
+    """The source moves the item to c2 and back to c1, and the last pass names c1, c2 or only a parent."""
+    saved(w.push(item("i", 1, container="c1", access=access(1, "container", BOB))))
+    saved(w.push(item("i", 2, container="c2", access=access(2, "container", BOB), mode="remove_only")))
+    assert not w.rows[("item", "i")].content_digest and w.readers("item", "i") == {"bob"}
+    saved(w.push(Change("item", "i", access=access(3, "container", BOB))))
+    assert w.readers("item", "i") == {"ann", "bob"}
+    saved(w.push(item("i", 4, **named, access=access(4, "container"), mode="remove_only")))
+    assert w.readers("item", "i") == readers
+
+
 # -- references that have not arrived ----------------------------------------------------------------------------------
 
 
@@ -735,8 +749,8 @@ def test_delete_of_an_id_never_seen_leaves_a_tombstone_for_its_late_first_push(w
     saved(w.delete(entity, "ghost", 20))
     assert w.state(entity, "ghost") == "deleted"
     late = Change(entity, "ghost", version=30, content=content(), access=access(30, "none", ANN))
-    decision = refused(w.push(late), "item_deleted")
-    assert decision.error.details["deleteVersion"] == 20
+    decision = refused(w.push(late), "group_id_retired" if entity == "group" else "item_deleted")
+    assert entity == "group" or decision.error.details["deleteVersion"] == 20
 
 
 def test_delete_of_a_stand_in_leaves_a_tombstone(w: MemoryWriter) -> None:
@@ -756,14 +770,15 @@ def test_delete_with_children_needs_cascade(w: MemoryWriter) -> None:
 
 
 def test_a_deleted_group_keeps_its_name_in_grants_and_gives_nobody_access(w: MemoryWriter) -> None:
+    """Which is why its id is never free again: whoever came back under it would get those grants."""
     saved(w.push(team("g", 1, BOB)))
     put(w, acc=access(10, "none", group("g")))
     assert w.readers("item", "i") == {"bob"}
     saved(w.delete("group", "g", 5))
     assert w.readers("item", "i") == set()
     assert group("g") in w.links[("item", "i")].grants
-    saved(w.push(team("g", 6, CAT, restore_of=5)))
-    assert w.readers("item", "i") == {"cat"}
+    refused(w.push(team("g", 6, CAT, restore_of=5)), "group_id_retired")
+    assert w.readers("item", "i") == set()
 
 
 def test_nothing_is_written_to_an_entry_that_is_being_deleted(w: MemoryWriter) -> None:
@@ -967,8 +982,8 @@ def test_a_full_sync_brings_back_what_an_earlier_one_removed_also_after_a_change
     assert w.readers("item", "i") == {"ann", "bob"}
 
 
-@pytest.mark.parametrize("entity", ["container", "group"])
-def test_containers_and_groups_are_restored_the_same_way(w: MemoryWriter, entity: str) -> None:
+@pytest.mark.parametrize("entity", ["container"])
+def test_containers_are_restored_the_same_way(w: MemoryWriter, entity: str) -> None:
     first = Change(entity, "x", version=5, content=Content(title="n"), access=access(5, "none", BOB))
     saved(w.push(first))
     saved(w.delete(entity, "x", 7))
@@ -1883,7 +1898,8 @@ def test_a_full_sync_takes_a_long_list_away_with_a_job(long: MemoryWriter, key: 
     w.finish_jobs()
     assert w.links[key].grants == frozenset()
     assert w.state(*key) == "swept"
-    refused(w.push(Change(*key, version=1, content=Content(title="n"), access=access(1, "none", ANN))), "item_deleted")
+    again = Change(*key, version=1, content=Content(title="n"), access=access(1, "none", ANN))
+    refused(w.push(again), "group_id_retired" if key[0] == "group" else "item_deleted")
 
 
 def test_a_full_sync_keeps_a_container_that_still_has_items(w: MemoryWriter) -> None:
@@ -1923,7 +1939,7 @@ def test_the_facts_that_keep_people_out_cannot_be_left_out(w: MemoryWriter) -> N
     with pytest.raises(TypeError):
         rules.decide_delete(row, DeleteTarget("item", "i", 99), NOW)
     whole = {f.name: getattr(w.facts(item("i", 10)), f.name) for f in fields(Facts)}
-    for name in ("removing_lists", "has_children", "has_items", "below", "parent_cycle", "source_uses_all", "deleting_below", "deleting_above"):
+    for name in ("removing_lists", "has_children", "has_items", "below", "parent_cycle", "source_uses_all", "paused", "deleting_below", "deleting_above"):
         with pytest.raises(TypeError):
             Facts(**{k: v for k, v in whole.items() if k != name})
 

@@ -49,6 +49,11 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.base.data_processor import commenters as commenters_module
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTERS_BACKFILL_VERSION,
+)
+from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.models.entities import (
     CommentRecord,
@@ -64,17 +69,29 @@ from app.models.entities import (
     TicketRecord,
     WebpageRecord,
 )
-from app.models.work_state import state_category_of
+from app.models.page_labels import PAGE_LABELS_FRESH_MS
+from app.models.work_state import StateCategory, state_category_of
+from app.modules.retrieval import carried_fields
 from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
-from app.modules.retrieval.record_fields import PERSON_EDGES, ROLE_EDGES
+from app.modules.retrieval.record_fields import (
+    MAIL_LIST_CUT_AT,
+    PERSON_EDGES,
+    ROLE_EDGES,
+)
 from app.modules.retrieval.record_query import extensions, paging
 from app.modules.retrieval.record_query.engine import (
     NO_PERSON_ID,
+    _commenters_not_all_read,
     prune_walk,
     run_record_query,
 )
-from app.modules.retrieval.record_query.evaluate import state_category
+from app.modules.retrieval.record_query.evaluate import (
+    field_value,
+    state_category,
+    tally,
+)
 from app.modules.retrieval.record_query.model import RecordQuery
+from app.modules.retrieval.record_query.policy import COMMENTERS_NOT_ALL_READ
 from app.modules.retrieval.record_query.pushdown import (
     Pushdown,
     PushedFacts,
@@ -317,6 +334,9 @@ def _record(g: Graph, name: str, spec: Spec) -> Record:
         d = spec.deal or {}
         return DealRecord(**base, record_type=RecordType.DEAL, amount=d["amount"], close_date=d["closeDate"],
                           is_won=d["isWon"], is_closed=d["isClosed"])
+    if name == "f1":
+        return FileRecord(**base, record_type=RecordType.FILE, is_file=True, extension="pdf", size_in_bytes=2048,
+                          mime_type="application/pdf")
     return FileRecord(**base, record_type=RecordType.FILE, is_file=True)
 
 
@@ -546,15 +566,18 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
         "_key": g.rid(name), "externalRecordId": g.rid(name), "recordName": f"{name} title",
         "recordType": {"ticket": "TICKET", "deal": "DEAL", "file": "FILE"}[spec.kind],
         "connectorName": spec.connector.value, "connectorId": g.app(spec.connector),
-        "recordGroupId": g.gid(spec.group) if spec.group else None, "webUrl": f"https://example.test/{name}",
+        "recordGroupId": g.gid(spec.group) if spec.group else None, "externalParentId": None, "externalGroupId": None,
+        "webUrl": f"https://example.test/{name}",
         "createdAt": spec.created, "updatedAt": spec.updated,
         "ticket": dict(spec.ticket) if spec.ticket else None, "deal": dict(spec.deal) if spec.deal else None,
-        "project": None, "pullRequest": None,
+        "project": None, "pullRequest": None, "mail": None, "webpage": None,
         "people": people, "organizations": orgs, "links": links,
         "extractionStatus": spec.extraction,
         # Every seeded record is written at version 1, without a source's own fields or claims read from its text.
         "version": 1, "sourceAttributes": None, "extractedAttributes": None, "valuesAsOf": None, "sourceVersion": None,
         "contentState": None,
+        # No seeded record has commenters read, nor an author mark.
+        "commenterCount": None, "commenterEdges": 0, "authorsPartial": None, "assigneeStated": False if spec.kind == "ticket" else None,
         "entities": [e for e in (pushed or {}).get("entities", [])
                      if e["type"] in CLASSIFIED_ENTITY_TYPES and _entity_holds(g, name, e)],
     }
@@ -646,10 +669,11 @@ def _normal(row: dict[str, Any]) -> dict[str, Any]:
     def key(item: dict[str, Any]) -> tuple[str, ...]:
         return tuple(f"{k}={item[k]}" for k in sorted(item))
 
-    # What first use needs to queue classification, and what tells whether search can read the record: checked in tests
-    # of their own.
+    # What first use needs to queue classification, what tells whether search can read the record, a file's own
+    # facts, and a chat record's channel, message part and attached-file mark: checked in tests of their own.
     kept = {k: v for k, v in row.items()
-            if k not in ("indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType")}
+            if k not in ("indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "file", "sizeInBytes",
+                         "channel", "message", "attachedFile")}
     return {**kept, **{k: sorted(row[k], key=key) for k in ("people", "organizations", "links", "entities")}}
 
 
@@ -801,10 +825,18 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     assert set(by_key) == set(LIVE)
     for row in rows:
         assert set(row) == {"_key", "externalRecordId", "recordName", "recordType", "connectorName", "connectorId", "recordGroupId",
-                            "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "people", "organizations", "links",
+                            "externalParentId", "externalGroupId", "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "mail", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "version",
-                            "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities"}
+                            "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities",
+                            "commenterCount", "commenterEdges", "authorsPartial", "assigneeStated", "file", "sizeInBytes", "channel", "message", "webpage",
+                            "attachedFile"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
+    # A file's own facts come from the record and its file node, and read as the fields name them.
+    assert by_key["f1"]["file"] == {"extension": "pdf", "isFile": True, "sizeInBytes": None}
+    assert (field_value(by_key["f1"], "extension"), field_value(by_key["f1"], "size_bytes"),
+            field_value(by_key["f1"], "mime_type")) == ("pdf", 2048, "application/pdf")
+    assert field_value(by_key["u1"], "mime_type") is None  # stored as application/unknown
+    assert by_key["t1"]["file"] is None and by_key["d1"]["file"] is None
     assert by_key["u1"]["extractionStatus"] == "NOT_STARTED" and by_key["t1"]["extractionStatus"] == "COMPLETED"
     assert by_key["u1"]["indexingStatus"] == "COMPLETED" and by_key["u1"]["entities"] == []
     assert by_key["t3"]["ticket"] == {"status": None, "sourceStatus": None, "priority": None,
@@ -1557,9 +1589,12 @@ async def test_pull_requests_carry_a_state_category_the_scan_prunes_and_the_eval
         )
     ids = [merged.id, dropped.id, old.id]
     rows = {r["_key"]: r for r in await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())}
-    assert rows[merged.id]["pullRequest"] == {"status": "DONE", "stateCategory": "done"}
+    def state(row: dict[str, Any]) -> dict[str, Any]:
+        return {k: row["pullRequest"][k] for k in ("status", "stateCategory")}
+
+    assert state(rows[merged.id]) == {"status": "DONE", "stateCategory": "done"}
     assert rows[dropped.id]["pullRequest"]["stateCategory"] == "cancelled"
-    assert rows[old.id]["pullRequest"] == {"status": "DONE", "stateCategory": None}
+    assert state(rows[old.id]) == {"status": "DONE", "stateCategory": None}
     assert all(rows[i]["ticket"] is None and rows[i]["project"] is None for i in ids)
     assert state_category(rows[old.id]) == "done"
 
@@ -1568,6 +1603,134 @@ async def test_pull_requests_carry_a_state_category_the_scan_prunes_and_the_eval
             {"where": [{"field": "state_category", "in": ["done"]}]})),
     )
     assert sorted(k.id for k in found.keys) == sorted([merged.id, old.id])
+
+
+@every_start
+async def test_pull_requests_carry_labels_a_milestone_and_a_resolved_date_on_every_backend(seeded: Graph) -> None:
+    """``labels``, ``milestone`` and ``resolved`` read the pull request node: the row carries them, the scan prunes a
+    labels miss its node proves, and the evaluator reads a GitLab merge request's milestone (never stored) as unknown.
+    ``status`` is not widened: no status, a GitLab word included, matches a pull request."""
+    g = seeded
+    app, day = f"{g.org}-app-pulls", 86_400_000
+    base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_id": app, "version": 1, "source_created_at": 1,
+            "source_updated_at": 1, "indexing_status": ProgressStatus.COMPLETED.value, "record_type": RecordType.PULL_REQUEST}
+    github, gitlab = {**base, "connector_name": Connectors.GITHUB_TEAMS}, {**base, "connector_name": Connectors.GITLAB}
+    pulls = [
+        PullRequestRecord(**github, id=f"{g.org}-pr-bug", external_record_id="gh-1", record_name="Fix", status="DONE",
+                          labels=["Bug"], milestone="v2.0", closed_at=3 * day, merged_at=3 * day),
+        PullRequestRecord(**github, id=f"{g.org}-pr-open", external_record_id="gh-2", record_name="Draft", status="OPEN",
+                          labels=[], milestone=None),
+        PullRequestRecord(**gitlab, id=f"{g.org}-mr-merged", external_record_id="gl-1", record_name="Merge", status="merged",
+                          state_category=StateCategory.DONE, labels=["bug"], merged_at=2 * day),
+        PullRequestRecord(**gitlab, id=f"{g.org}-mr-closed", external_record_id="gl-2", record_name="Drop", status="closed",
+                          state_category=StateCategory.CANCELLED, labels=[], closed_at=4 * day),
+    ]
+    await g.graph.batch_upsert_records(pulls)
+    ids = [p.id for p in pulls]
+    rows = {r["_key"]: r for r in await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())}
+    assert rows[f"{g.org}-pr-bug"]["pullRequest"] == {"status": "DONE", "stateCategory": "done", "labels": ["Bug"],
+                                                      "milestone": "v2.0", "closedAt": 3 * day, "mergedAt": 3 * day}
+    assert rows[f"{g.org}-pr-open"]["pullRequest"]["labels"] == []
+    assert rows[f"{g.org}-mr-merged"]["pullRequest"]["mergedAt"] == 2 * day
+    assert rows[f"{g.org}-mr-merged"]["pullRequest"]["closedAt"] is None
+
+    def found(*where: dict[str, Any]) -> tuple[list[str], dict[str, int]]:
+        t = tally(RecordQuery.model_validate({"where": list(where)}), [rows[i] for i in ids])
+        return sorted(r["_key"].removeprefix(f"{g.org}-") for r in t.matched), dict(t.unknown)
+
+    assert found({"field": "labels", "in": ["bug"]}) == (["mr-merged", "pr-bug"], {})
+    assert found({"field": "labels", "missing": True}) == (["mr-closed", "pr-open"], {})
+    # GitLab keeps no milestone on a merge request: not known, never "none".
+    assert found({"field": "milestone", "in": ["V2.0"]}) == (["pr-bug"], {"milestone": 2})
+    assert found({"field": "milestone", "missing": True}) == (["pr-open"], {"milestone": 2})
+    # Closed, else merged; an open pull request has none.
+    assert found({"field": "resolved", "from": "1970-01-03", "to": "1970-01-04"}) == (["mr-merged", "pr-bug"], {})
+    assert found({"field": "resolved", "missing": True}) == (["pr-open"], {})
+    for status in ("DONE", "CLOSED", "closed", "OPEN"):
+        assert found({"field": "status", "in": [status]}) == ([], {}), status
+    assert found({"field": "state_category", "in": ["done"]}) == (["mr-merged", "pr-bug"], {})
+
+    kept = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[app], pushdown=pushdown(RecordQuery.model_validate({"where": [{"field": "labels", "in": ["BUG"]}]})),
+    )
+    assert sorted(k.id for k in kept.keys) == sorted([f"{g.org}-pr-bug", f"{g.org}-mr-merged"])
+
+
+@every_start
+async def test_confluence_page_labels_are_read_only_for_a_connector_that_stores_them(
+        seeded: Graph, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page's labels are on its Webpage node. Every store reads them into the row, and while no connector is in
+    ``PAGE_LABEL_CONNECTORS`` every answer is the one it was before: a page's labels are never carried, and the scan keeps
+    every page. In the set, a page's stored labels match, ``[]`` is known none, and one with no labels stored, or stored
+    with a read time older than ``PAGE_LABELS_FRESH_MS``, is unknown, which the scan keeps."""
+    g = seeded
+    app = f"{g.org}-app-wiki"
+    base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_id": app, "connector_name": Connectors.CONFLUENCE,
+            "version": 1, "source_created_at": 1, "source_updated_at": 1, "indexing_status": ProgressStatus.COMPLETED.value}
+    labelled = {"p-ops": ["ops", "Release-Notes"], "p-none": [], "b-ops": ["ops"], "p-stale": ["ops"]}
+    day, now = 24 * 60 * 60 * 1000, clock.now_ms()
+    read_at = {name: now - (PAGE_LABELS_FRESH_MS + day if name == "p-stale" else day) for name in labelled}
+    pages = [WebpageRecord(**base, id=f"{g.org}-{name}", external_record_id=name, record_name=name,
+                           record_type=RecordType.CONFLUENCE_BLOGPOST if name.startswith("b-") else RecordType.CONFLUENCE_PAGE)
+             for name in (*labelled, "p-unread")]
+    await g.graph.batch_upsert_records(pages)
+    await g.graph.batch_upsert_nodes([{"id": f"{g.org}-{name}", "orgId": g.org, "labels": labels, "labelsReadAt": read_at[name]}
+                                      for name, labels in labelled.items()], C.WEBPAGES.value)
+    ids = [p.id for p in pages]
+    rows = {r["_key"].removeprefix(f"{g.org}-"): r for r in await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())}
+    assert {name: (row["webpage"] or {}).get("labels") for name, row in rows.items()} == {**labelled, "p-unread": None}
+    assert {name: (row["webpage"] or {}).get("labelsReadAt") for name, row in rows.items()} == {**read_at, "p-unread": None}
+
+    def found(*where: dict[str, Any], read: dict[str, dict[str, Any]] = rows) -> tuple[list[str], dict[str, int]]:
+        t = tally(RecordQuery.model_validate({"where": list(where)}), list(read.values()))
+        return sorted(r["_key"].removeprefix(f"{g.org}-") for r in t.matched), dict(t.unknown)
+
+    async def kept(*where: dict[str, Any]) -> list[str]:
+        got = await g.graph.get_record_query_candidates(
+            g.org, connector_ids=[app], pushdown=pushdown(RecordQuery.model_validate({"where": list(where)})))
+        return sorted(k.id.removeprefix(f"{g.org}-") for k in got.keys)
+
+    ops, missing, held = {"field": "labels", "in": ["OPS"]}, {"field": "labels", "missing": True}, {"field": "labels", "missing": False}
+    unread = {name: {**row, "webpage": None} for name, row in rows.items()}
+    for where in (ops, missing, held, {"field": "labels", "in": ["release-notes"]}):
+        # As on a build that does not read the Webpage node.
+        assert found(where) == found(where, read=unread), where
+    assert found(ops)[0] == []
+    assert await kept(ops) == ["b-ops", "p-none", "p-ops", "p-stale", "p-unread"]
+
+    monkeypatch.setattr(carried_fields, "PAGE_LABEL_CONNECTORS", frozenset({Connectors.CONFLUENCE.value}))
+    assert found(ops) == (["b-ops", "p-ops"], {"labels": 2})
+    assert found({"field": "labels", "in": [" release-notes "]}) == (["p-ops"], {"labels": 2})
+    assert found(missing) == (["p-none"], {"labels": 2})
+    assert found(held) == (["b-ops", "p-ops"], {"labels": 2})
+    # A fresh [] is a known miss; a page with no labels stored, or read too long ago, is the evaluator's: unknown.
+    assert await kept(ops) == ["b-ops", "p-ops", "p-stale", "p-unread"]
+    assert found({"not": ops}) == (["p-none"], {"labels": 2})
+
+
+@every_start
+async def test_a_record_with_a_ticket_and_a_pull_request_node_is_pruned_by_its_tickets_labels(seeded: Graph) -> None:
+    """The evaluator reads a ticket's labels before a pull request's, so the scan does too: a record whose ticket holds the
+    wanted label stays though its pull request node holds none."""
+    g = seeded
+    app = f"{g.org}-app-both"
+    both = PullRequestRecord(org_id=g.org, origin=OriginTypes.CONNECTOR, connector_id=app, connector_name=Connectors.GITLAB,
+                             version=1, source_created_at=1, source_updated_at=1, record_type=RecordType.PULL_REQUEST,
+                             indexing_status=ProgressStatus.COMPLETED.value, id=f"{g.org}-both", external_record_id="both-1",
+                             record_name="Both", status="merged", state_category=StateCategory.DONE, labels=[])
+    await g.graph.batch_upsert_records([both])
+    await g.graph.batch_upsert_nodes([{"id": both.id, "orgId": g.org, "status": "DONE", "stateCategory": "done", "labels": ["bug"]}],
+                                     C.TICKETS.value)
+    await g.graph.batch_create_edges([{"from_id": both.id, "from_collection": C.RECORDS.value, "to_id": both.id,
+                                       "to_collection": C.TICKETS.value, "createdAtTimestamp": 1}], C.IS_OF_TYPE.value)
+    (row,) = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, [both.id]), pushdown=Pushdown())
+    assert row["ticket"]["labels"] == ["bug"] and row["pullRequest"]["labels"] == []
+    query = RecordQuery.model_validate({"where": [{"field": "labels", "in": ["BUG"]}]})
+    assert [r["_key"] for r in tally(query, [row]).matched] == [both.id]
+    kept = await g.graph.get_record_query_candidates(g.org, connector_ids=[app], pushdown=pushdown(query))
+    assert [k.id for k in kept.keys] == [both.id]
 
 
 # ---------------------------------------------------------------- walk
@@ -1638,6 +1801,9 @@ def _walk_record(g: Graph, name: str, spec: NodeSpec) -> Record:
         return WebpageRecord(**base, record_type=RecordType.WEBPAGE)
     if spec.kind == "comment":
         return CommentRecord(**base, record_type=RecordType.COMMENT, author_source_id="someone")
+    if name == "f1":
+        return FileRecord(**base, record_type=RecordType.FILE, is_file=True, extension="pdf", size_in_bytes=2048,
+                          mime_type="application/pdf")
     return FileRecord(**base, record_type=RecordType.FILE, is_file=True)
 
 
@@ -2018,6 +2184,34 @@ async def test_inside_a_folder_ann_cannot_open_counts_nothing_on_every_backend(s
     for root in ("H", "Dhidden"):
         ids, result = await _inside(g, root)
         assert (ids, result.total, result.notes) == (set(), 0, [])
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_files_in_a_folder_leave_its_subfolders_out_with_is_folder_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_drive(g)
+    # Da as Drive stores a file whose size it was not told: 0 on the record and on the file node.
+    da = _drive_record(g, "Da", "file")
+    da.size_in_bytes = 0
+    await g.graph.batch_upsert_records([da])
+    files = {"field": "is_folder", "in": ["FALSE"]}
+    typed = {"field": "record_type", "in": ["FILE"]}
+    direct, result = await _inside(g, "D", typed, depth=1)
+    assert direct == {"Da", "Dsub"}, "record type alone counts the subfolder as a file"
+    direct, result = await _inside(g, "D", typed, files, depth=1)
+    assert (direct, result.total, dict(result.unknown)) == ({"Da"}, 1, {})
+    sized, _ = await _inside(g, "D", typed, {"field": "size_bytes", "missing": False}, depth=1)
+    assert sized == set(), "the size workaround drops the file stored with size 0"
+    deep, _ = await _inside(g, "D", files)
+    assert deep == {"Da", "Dsub-b", "Dsub-deep-c"}
+    folders, _ = await _inside(g, "D", {"field": "is_folder", "in": ["TRUE"]})
+    assert folders == {"Dsub", "Dsub-deep"}
+    # Negated, the pages inside (not FILE records) do not carry the field, so they are kept.
+    not_folders, _ = await _inside(g, "D", {"not": {"field": "is_folder", "in": ["TRUE"]}})
+    assert not_folders == {"Da", "Dsub-b", "Dsub-deep-c", "Dpage", "Dpage-child"}
+    query = RecordQuery.model_validate({"where": [{"inside": {"id": _drive_id(g, "D")}}], "group_by": {"field": "is_folder"}})
+    grouped = await run_record_query(g.graph, _drive_context(g), query, window=4)
+    assert sorted((grp.label, grp.count) for grp in grouped.groups) == [("FALSE", 3), ("TRUE", 2)]
 
 
 # A page in the same drive (PAGE_TREE: name -> (carrier, relations, kind, readable)): two attachments, one of
@@ -2994,10 +3188,10 @@ async def test_a_condition_leaves_out_the_types_that_never_have_the_field_on_eve
         return r.total, r.unknown, r.unjudged, r.never_carried
 
     labelled, done = {"field": "labels", "in": ["line"]}, {"field": "state_category", "in": ["done"]}
-    # We keep no labels of the files, the page, the message, the comment and the deal; those of the mail and of the pull
-    # request are not read. The negation takes in the tickets alone, four of which have an empty list.
-    assert await told(labelled) == (1, {"labels": 2}, 2, {"labels": 8})
-    assert await told({"not": labelled}) == (5, {"labels": 2}, 2, {"labels": 8})
+    # We keep no labels of the files, the page, the message, the comment and the deal; those of the mail are not read.
+    # The pull request's are, as a ticket's. The negation takes in the tickets alone, four of which have an empty list.
+    assert await told(labelled) == (2, {"labels": 1}, 1, {"labels": 8})
+    assert await told({"not": labelled}) == (5, {"labels": 1}, 1, {"labels": 8})
     # The deal, the comment and a ticket without a status may have a state that is not known.
     assert await told(done) == (1, {"state_category": 3}, 3, {"state_category": 7})
     # The store prunes by a condition at the top and by none inside an any_of: it drops no record told in these counts.
@@ -3005,3 +3199,644 @@ async def test_a_condition_leaves_out_the_types_that_never_have_the_field_on_eve
         assert await told(cond) == await told({"any_of": [cond, cond]})
     files = {"field": "record_type", "in": ["FILE", "CONFLUENCE_PAGE"]}
     assert await told(labelled, files) == (0, {}, 0, {"labels": 5})
+
+
+@every_start
+async def test_a_zendesk_ticket_with_no_due_date_is_unknown_and_one_with_a_due_date_is_decided_on_every_backend(
+        seeded: Graph) -> None:
+    """Zendesk is not in ``CORE_FIELD_WRITERS["due"]``: t4 and t5 hold no due date and are unknown, never "no due date";
+    t1's stored one decides. Jira is a writer: t3 holds none and has none."""
+    g = seeded
+    tickets = {"field": "record_type", "in": ["TICKET"]}
+
+    async def told(*where: dict[str, Any], **asked: Any) -> tuple[list[str], dict[str, int]]:  # noqa: ANN401
+        r = await _told(g, tickets, *where, **asked)
+        return _names(g, r), r.unknown
+
+    assert await told({"field": "due", "missing": True}) == (["t3"], {"due": 2})
+    assert await told({"field": "due", "missing": False}) == (["t1"], {"due": 2})
+    assert await told({"field": "due", "from": "1970-01-01", "to": "1970-01-01"}) == (["t1"], {"due": 2})
+    grouped = await _told(g, tickets, group_by={"month": "due"})
+    assert [(grp.key, grp.count) for grp in grouped.groups] == [("1970-01", 1)]
+    assert sorted((grp.label, grp.count) for grp in grouped.unassigned) == [
+        ("(no due)", 1), ("unknown (due not stored)", 2)]
+
+
+# ---------------------------------------------------------------- commenters
+
+
+async def _write_commenter_edge_unnoted(g: Graph, record: str, person: str) -> None:
+    """A COMMENTED_BY edge written beside the providers' writers, so no role-carrier pair is noted with it: what only the
+    carry-forward's probe of the store can find."""
+    if isinstance(g.graph, Neo4jProvider):
+        await g.graph.client.execute_query(
+            "MATCH (r:Record {id: $rid}) MATCH (p) WHERE (p:User OR p:Person) AND p.id = $pid "
+            "CREATE (r)-[:ENTITYRELATIONS {edgeType: 'COMMENTED_BY', origin: 'INFERRED', createdAtTimestamp: 1}]->(p)",
+            parameters={"rid": g.rid(record), "pid": g.nid(person)})
+        return
+    collection = C.USERS.value if PEOPLE[person] == "user" else C.PEOPLE.value
+    if g.store == "postgres":
+        await g.sql("INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc) VALUES ($1, $2, $3, $4, $5, $6, 'COMMENTED_BY', "
+                    "jsonb_build_object('edgeType', 'COMMENTED_BY', 'origin', 'INFERRED', 'createdAtTimestamp', 1))",
+                    C.ENTITY_RELATIONS.value, C.RECORDS.value, g.rid(record), collection, g.nid(person))
+        return
+    await g.graph.http_client.execute_aql(
+        f"INSERT {{_from: @f, _to: @t, edgeType: 'COMMENTED_BY', origin: 'INFERRED', createdAtTimestamp: 1}} "
+        f"INTO {C.ENTITY_RELATIONS.value}",
+        {"f": f"{C.RECORDS.value}/{g.rid(record)}", "t": f"{collection}/{g.nid(person)}"})
+
+
+def _commenter_edges(g: Graph, record: str, *people: str) -> list[dict[str, Any]]:
+    return [{"_from": f"{C.RECORDS.value}/{g.rid(record)}",
+             "_to": f"{C.USERS.value if PEOPLE[p] == 'user' else C.PEOPLE.value}/{g.nid(p)}",
+             "edgeType": "COMMENTED_BY", "origin": "INFERRED", "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+            for p in people]
+
+
+async def _row_of(g: Graph, name: str) -> dict[str, Any]:
+    rows = await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, [g.rid(name)]), pushdown=Pushdown(), timeout_seconds=30)
+    assert len(rows) == 1
+    return rows[0]
+
+
+@pytest.mark.parametrize("named", [{"assignee": "Lee"}, {"assignee_email": "lee@example.test"}, {"assignee_source_id": ["src-1"]}])
+async def test_a_row_says_whether_the_ticket_names_an_assignee_with_or_without_an_edge(seeded: Graph, named: dict[str, Any]) -> None:
+    g = seeded
+    record = _record(g, "t4", SPECS["t4"])
+    for name, value in named.items():
+        setattr(record, name, value)
+    # Saved without linking its people, as when the assignee could not be written.
+    await g.graph.batch_upsert_records([record])
+    row = await _row_of(g, "t4")
+    assert row["assigneeStated"] is True and "Lee" not in str(row) and "lee@example.test" not in str(row)
+    # Nobody assigned any more: the stored name goes with the next sync.
+    await g.graph.batch_upsert_records([_record(g, "t4", SPECS["t4"])])
+    assert (await _row_of(g, "t4"))["assigneeStated"] is False
+
+
+async def test_a_row_says_whether_a_pull_request_names_an_assignee_and_nothing_for_a_record_that_cannot(seeded: Graph) -> None:
+    g = seeded
+    base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_name": JIRA, "connector_id": g.app(JIRA), "version": 1,
+            "record_type": RecordType.PULL_REQUEST, "status": "OPEN"}
+    named = {"login": {"assignee": ["lee"]}, "mail": {"assignee_email": ["lee@example.test"]}, "none": {}}
+    pulls = {key: PullRequestRecord(**base, id=f"{g.org}-pr-{key}", external_record_id=f"pr-{key}", record_name=key, **who)
+             for key, who in named.items()}
+    await g.graph.batch_upsert_records(list(pulls.values()))
+    ids = [p.id for p in pulls.values()]
+    rows = await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())
+    assert {r["recordName"]: r["assigneeStated"] for r in rows} == {"login": True, "mail": True, "none": False}
+    deal = next(name for name in LIVE if SPECS[name].kind == "deal")
+    assert (await _row_of(g, deal))["assigneeStated"] is None
+
+
+async def test_a_row_carries_the_commenter_count_and_the_stores_own_count_of_commenter_edges(seeded: Graph) -> None:
+    g = seeded
+    others = [e for e in PERSON_EDGES if e != "COMMENTED_BY"]
+    # Ann, an outsider and another org's member: only this org's people are counted.
+    await g.graph.replace_record_entity_relations(
+        g.rid("t4"), [C.USERS.value, C.PEOPLE.value], "INFERRED", _commenter_edges(g, "t4", "ann", "pete", "zed"),
+        keep_edge_types=others)
+    await g.graph.batch_update_nodes([{"id": g.rid("t4"), "commenterCount": 3}], C.RECORDS.value)
+    row = await _row_of(g, "t4")
+    assert (row["commenterCount"], row["commenterEdges"]) == (3, 2)
+    assert sorted(p["name"] for p in row["people"] if p["role"] == "COMMENTED_BY") == ["Ann", "Pete"]
+    untouched = await _row_of(g, "t1")
+    assert (untouched["commenterCount"], untouched["commenterEdges"]) == (None, 0)
+
+
+async def test_a_sync_that_does_not_write_commenters_keeps_their_edges_and_count(seeded: Graph) -> None:
+    # A build that does not write commenters (or a sync that did not read them) after one that did: nothing is lost.
+    g = seeded
+    others = [e for e in PERSON_EDGES if e != "COMMENTED_BY"]
+    await g.graph.replace_record_entity_relations(
+        g.rid("t4"), [C.USERS.value, C.PEOPLE.value], "INFERRED", _commenter_edges(g, "t4", "ann"),
+        keep_edge_types=others)
+    await g.graph.batch_update_nodes([{"id": g.rid("t4"), "commenterCount": 2}], C.RECORDS.value)
+    record = _record(g, "t4", SPECS["t4"])
+    assert record.commenters is None
+    await g.graph.batch_upsert_records([record])
+    await link_record_people(record, g.graph, logger)
+    row = await _row_of(g, "t4")
+    assert (row["commenterCount"], row["commenterEdges"]) == (2, 1)
+
+
+async def test_the_carry_forward_adds_what_a_writer_wrote_in_between_in_one_call(seeded: Graph) -> None:
+    g = seeded
+    app = g.connectors[ZENDESK]
+    before = await _backfilled(g, app)
+    assert "TICKET:COMMENTED_BY" not in before
+    # Exact under the set before commenters, and an edge of the new type written since, with no pair noted.
+    await _write_commenter_edge_unnoted(g, "t4", "ann")
+    await _set_node_state(g, app, roleCarriersVersion=graph_utils.superseded_role_carriers_version())
+    assert (await g.graph.get_role_carriers(g.org, [app]))[app] is None
+    # One call, though a page of one record would need several: the probe, not the pages, made it exact.
+    assert await g.graph.backfill_role_carriers(g.org, app, limit=1) is True
+    assert (await g.graph.get_role_carriers(g.org, [app]))[app] == before | {"TICKET:COMMENTED_BY"}
+    assert await _node_state(g, app, "roleCarriersClaim", "roleCarriersAfter") == {
+        "roleCarriersClaim": None, "roleCarriersAfter": None}
+
+
+async def test_a_carry_forward_with_nothing_of_the_new_type_keeps_the_set(seeded: Graph) -> None:
+    g = seeded
+    app = g.connectors[JIRA]
+    before = await _backfilled(g, app)
+    await _set_node_state(g, app, roleCarriersVersion=graph_utils.superseded_role_carriers_version())
+    assert await g.graph.backfill_role_carriers(g.org, app, limit=1) is True
+    assert (await g.graph.get_role_carriers(g.org, [app]))[app] == before
+
+
+async def test_a_set_exact_under_any_other_version_is_paged_again(seeded: Graph) -> None:
+    g = seeded
+    app = g.connectors[ZENDESK]
+    await _backfilled(g, app)
+    await _set_node_state(g, app, roleCarriersVersion="0000000000000000")
+    assert await g.graph.backfill_role_carriers(g.org, app, limit=1) is False
+    assert await _pages(g, app, limit=1) > 1
+
+
+async def test_the_commenter_backfill_stamps_are_read_per_connector_of_the_org(seeded: Graph) -> None:
+    g = seeded
+    zendesk, jira = g.connectors[ZENDESK], g.connectors[JIRA]
+    await _set_node_state(g, zendesk, commentersBackfilled=1)
+    stamps = await g.graph.get_commenter_backfill_stamps(g.org, [zendesk, jira, "no-such-app"])
+    assert stamps == {zendesk: 1, jira: None}
+    assert await g.of(g.other).get_commenter_backfill_stamps(g.other, [zendesk]) == {}
+    assert await g.graph.get_commenter_backfill_stamps(g.org, []) == {}
+
+
+async def _mark_commenters_partial(g: Graph, marked: dict[str, bool]) -> None:
+    await g.graph.batch_update_nodes([{"id": g.rid(n), "commentersPartial": v} for n, v in marked.items()], C.RECORDS.value)
+
+
+async def test_a_scan_of_marked_records_returns_those_of_the_org_whose_mark_is_true_or_absent(seeded: Graph) -> None:
+    g = seeded
+    # t3 keeps no mark, as a record an older build wrote: absent reads as true.
+    await _mark_commenters_partial(g, {"t2": True, "t4": True, "t1": False, "t5": False, "f1": True})
+    if g.store != "postgres":      # another org's record, written by this org's provider; PostgreSQL keeps orgs apart by partition
+        await g.graph.batch_update_nodes([{"id": g.rid("foreign"), "commentersPartial": True}], C.RECORDS.value)
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=sorted(g.connectors.values()), pushdown=Pushdown(partial_mark="commentersPartial", record_types=["TICKET"]),
+        scan_cap=10, timeout_seconds=30)
+    assert {k.id for k in found.keys} == {g.rid("t2"), g.rid("t3"), g.rid("t4")} and not found.capped
+
+    async def jira() -> list[str]:
+        return [k.id for k in (await g.graph.get_record_query_candidates(
+            g.org, connector_ids=[g.connectors[JIRA]], pushdown=Pushdown(partial_mark="commentersPartial", record_types=["TICKET"]),
+            scan_cap=10, timeout_seconds=30)).keys]
+
+    assert await jira() == [g.rid("t3")]
+    await _mark_commenters_partial(g, {"t3": False})
+    assert await jira() == []
+
+
+def _writer_context(g: Graph) -> EntityAccessContext:
+    return EntityAccessContext(
+        org_id=g.org, user_key=g.nid("ann"), app_level_app_ids=frozenset(),
+        record_level_app_ids=frozenset(g.connectors.values()), record_group_ids=frozenset(),
+        app_names={key: c.value for c, key in g.connectors.items()},
+        app_types={key: c.value for c, key in g.connectors.items()},
+    )
+
+
+async def test_a_named_person_is_at_least_only_while_a_marked_record_they_could_count_is_readable(
+    seeded: Graph, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    g = seeded
+    monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset({ZENDESK, JIRA}))
+    for app in (g.connectors[ZENDESK], g.connectors[JIRA]):
+        await _set_node_state(g, app, commentersBackfilled=COMMENTERS_BACKFILL_VERSION)
+    context = _writer_context(g)
+    named = RecordQuery.model_validate({"where": [{"person": {"ids": [g.nid("bob")]}}]})
+    in_jira = RecordQuery.model_validate({"where": [{"person": {"role": "commenter", "ids": [g.nid("bob")]}},
+                                                    {"field": "source", "in": ["jira"]}]})
+    # The writers alone: a source in scope that does not write commenters keeps the line in the commenter role.
+    apps = sorted([g.connectors[ZENDESK], g.connectors[JIRA]])
+
+    async def note(query: RecordQuery) -> list[str]:
+        return await _commenters_not_all_read(g.graph, context, query, apps, deadline=clock.monotonic() + 30)
+
+    # Stamped, but no record holds a mark yet (an older build wrote them, or a path missed it): absent reads as true.
+    assert await note(named) == [COMMENTERS_NOT_ALL_READ]
+    assert await note(in_jira) == [COMMENTERS_NOT_ALL_READ]
+    # Every readable record whole: exact.
+    await _mark_commenters_partial(g, {"t1": False, "t3": False, "t4": False, "t5": False})
+    assert await note(named) == []
+    # Marked, but the asker cannot open it: nothing about it is said.
+    await _mark_commenters_partial(g, {"t2": True})
+    assert await note(named) == []
+    # A marked record the asker can open, in scope: at least.
+    await _mark_commenters_partial(g, {"t4": True})
+    assert await note(named) == [COMMENTERS_NOT_ALL_READ]
+    # Out of scope (another source): exact.
+    assert await note(in_jira) == []
+    # Before a writer's stamp is at this version: at least, with nothing marked.
+    await _mark_commenters_partial(g, {"t4": False})
+    await _set_node_state(g, g.connectors[JIRA], commentersBackfilled=COMMENTERS_BACKFILL_VERSION - 1)
+    assert await note(in_jira) == [COMMENTERS_NOT_ALL_READ]
+    # Another role never carries the line.
+    assignee = RecordQuery.model_validate({"where": [{"person": {"role": "assignee", "ids": [g.nid("bob")]}}]})
+    assert await note(assignee) == []
+
+
+@every_start
+async def test_a_mail_subject_is_read_from_the_mail_node_and_matched_whole_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    subject = "Quarterly Budget Review"
+
+    def mail(name: str, said: str | None, kind: RecordType = RecordType.MAIL) -> MailRecord:
+        return MailRecord(id=g.rid(name), org_id=g.org, external_record_id=g.rid(name), record_name=name,
+                          origin=OriginTypes.CONNECTOR, connector_name=JIRA, connector_id=g.app(JIRA), version=1,
+                          source_created_at=1, source_updated_at=1, extraction_status=ProgressStatus.COMPLETED.value,
+                          indexing_status=ProgressStatus.COMPLETED.value, record_group_id=g.gid("jira"),
+                          record_type=kind, subject=said)
+
+    names = {"mail-a": subject, "mail-b": subject.lower(), "mail-re": f"Re: {subject}", "mail-none": None}
+    await _add_to_jira(g, [mail("mail-a", subject), mail("mail-b", subject.lower(), RecordType.GROUP_MAIL),
+                           mail("mail-re", f"Re: {subject}"), mail("mail-none", None)], set(names))
+
+    rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(
+        g.org, [*(g.rid(n) for n in names), g.rid("t1")]), pushdown=Pushdown())
+    by_key = {r["_key"].removeprefix(f"{g.org}-"): r for r in rows}
+    # A mail written with no subject stores an empty one.
+    assert {n: by_key[n]["mail"]["subject"] for n in names} == {n: s or "" for n, s in names.items()}
+    assert by_key["t1"]["mail"] is None
+
+    async def told(*where: dict[str, Any]) -> tuple[Any, ...]:
+        r = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"where": list(where), "limit": 10}),
+                                   window=2, deadline_seconds=120)
+        return r.total, sorted(row["record_id"].removeprefix(f"{g.org}-") for row in r.rows), r.unknown
+
+    assert await told({"field": "subject", "in": [subject.upper()]}) == (2, ["mail-a", "mail-b"], {})
+    assert await told({"field": "subject", "in": ["budget"]}) == (0, [], {})
+    mails = {"field": "record_type", "in": ["MAIL", "GROUP_MAIL"]}
+    assert await told(mails, {"field": "subject", "missing": True}) == (1, ["mail-none"], {})
+
+
+_ANN_MAIL, _BOB_MAIL = "ann@acme.com", "bob@partner.example"
+_CUT_LIST = [f"p{i}@many.example" for i in range(MAIL_LIST_CUT_AT)]
+# The shared mail fields each seeded mail stores, set on its Mail node as a listed writer would write them.
+_MAIL_FIELDS: dict[str, dict[str, Any]] = {
+    "m-ann": {"fromAddress": _ANN_MAIL, "fromDomain": "acme.com", "toAddresses": [_BOB_MAIL], "ccAddresses": [],
+              "recipientDomains": ["partner.example"], "hasAttachments": True, "isDraft": False, "mailboxId": "mbx-1",
+              "threadId": "T1"},
+    "m-bob": {"fromAddress": _BOB_MAIL, "fromDomain": "partner.example", "toAddresses": [_ANN_MAIL], "ccAddresses": [],
+              "recipientDomains": ["acme.com"], "hasAttachments": False, "isDraft": True, "mailboxId": "mbx-2",
+              "threadId": "T1"},
+    "m-other": {"fromAddress": "zed@else.example", "fromDomain": "else.example", "toAddresses": [_ANN_MAIL],
+                "ccAddresses": [], "recipientDomains": ["acme.com"], "hasAttachments": False, "isDraft": False,
+                "mailboxId": "mbx-1", "threadId": "T3"},
+    "m-cut": {"fromAddress": "zed@else.example", "fromDomain": "else.example", "toAddresses": _CUT_LIST,
+              "ccAddresses": [], "recipientDomains": ["many.example"], "hasAttachments": False, "isDraft": False,
+              "mailboxId": "mbx-1", "threadId": "T2"},
+    "m-bare": {},  # stored before its connector wrote the fields
+    # Another mailbox, and no thread id: no thread, so unknown for any thread asked, not a miss of the mailbox.
+    "m-other-box": {"fromAddress": "zed@else.example", "fromDomain": "else.example", "toAddresses": [],
+                    "ccAddresses": [], "recipientDomains": [], "hasAttachments": False, "isDraft": False,
+                    "mailboxId": "mbx-9"},
+    # Its source gave no thread id: the writer stores an empty one, which is no thread.
+    "m-no-thread": {"fromAddress": "zed@else.example", "fromDomain": "else.example", "toAddresses": [],
+                    "ccAddresses": [], "recipientDomains": [], "hasAttachments": False, "isDraft": False,
+                    "mailboxId": "mbx-1"},
+    "m-gmail": {"fromAddress": _ANN_MAIL, "fromDomain": "acme.com", "toAddresses": [_BOB_MAIL], "ccAddresses": [],
+                "recipientDomains": ["partner.example"], "hasAttachments": True, "isDraft": False, "mailboxId": "mbx-3",
+                "threadId": "T1"},
+    # Matches every question below about bob, and ann cannot open it: never counted, never unknown.
+    "m-hidden": {"fromAddress": _BOB_MAIL, "fromDomain": "partner.example", "toAddresses": [_ANN_MAIL],
+                 "ccAddresses": [], "recipientDomains": ["acme.com"], "hasAttachments": True, "isDraft": True,
+                 "mailboxId": "mbx-1", "threadId": "T1"},
+}
+# A writer of the lists writes the partial mark beside them; m-bare, stored before its connector wrote any field, has none.
+_MAIL_FIELDS = {name: {**fields, "recipientsPartial": False} if fields else fields for name, fields in _MAIL_FIELDS.items()}
+
+
+async def _seed_mail_fields(g: Graph, fields_by_name: dict[str, dict[str, Any]] = _MAIL_FIELDS) -> None:
+    def mail(name: str) -> MailRecord:
+        connector = Connectors.GOOGLE_MAIL if name == "m-gmail" else JIRA
+        return MailRecord(id=g.rid(name), org_id=g.org, external_record_id=g.rid(name), record_name=name,
+                          origin=OriginTypes.CONNECTOR, connector_name=connector, connector_id=g.app(JIRA), version=1,
+                          source_created_at=1, source_updated_at=1, extraction_status=ProgressStatus.COMPLETED.value,
+                          indexing_status=ProgressStatus.COMPLETED.value, record_group_id=g.gid("jira"),
+                          record_type=RecordType.MAIL, subject=f"About {name}")
+
+    await _add_to_jira(g, [mail(n) for n in fields_by_name], {n for n in fields_by_name if n != "m-hidden"})
+    for name, fields in fields_by_name.items():
+        if fields:
+            assert await g.graph.update_node(g.rid(name), C.MAILS.value, dict(fields)) is not False
+
+
+async def _told(g: Graph, *where: dict[str, Any], **asked: Any) -> Any:  # noqa: ANN401 - the engine's result
+    return await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"where": list(where), "limit": 20, **asked}),
+                                  window=2, deadline_seconds=120)
+
+
+def _names(g: Graph, result: Any) -> list[str]:  # noqa: ANN401
+    return sorted(row["record_id"].removeprefix(f"{g.org}-") for row in result.rows)
+
+
+@every_start
+async def test_the_mail_fields_are_read_from_the_mail_node_and_pruned_as_the_evaluator_decides(seeded: Graph) -> None:
+    g = seeded
+    await _seed_mail_fields(g)
+    rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(
+        g.org, [g.rid(n) for n in _MAIL_FIELDS]), pushdown=Pushdown())
+    by_key = {r["_key"].removeprefix(f"{g.org}-"): r for r in rows}
+    for name, fields in _MAIL_FIELDS.items():
+        # A mail written with no thread id stores an empty one, which composes no thread.
+        part = {k: v for k, v in by_key[name]["mail"].items() if k != "subject" and v not in (None, "")}
+        assert part == fields, name
+    assert by_key["m-bare"]["mail"]["threadId"] in (None, "")
+
+    # A known miss leaves the scan; an unknown (nothing stored, a Gmail record, a list at the cut) stays.
+    keys, _ = await _scan(g, pushdown(RecordQuery.model_validate({"where": [{"field": "sender_domain", "in": ["Acme.com"]}]})))
+    kept = {k.id.removeprefix(f"{g.org}-") for k in keys}
+    assert {"m-ann", "m-bare", "m-gmail"} <= kept and not kept & {"m-bob", "m-other", "m-cut", "m-hidden"}
+    involving = {"any_of": [{"field": "sender_address", "in": [_BOB_MAIL]}, {"field": "recipient_address", "in": [_BOB_MAIL]}]}
+    keys, _ = await _scan(g, pushdown(RecordQuery.model_validate({"where": [involving]})))
+    kept = {k.id.removeprefix(f"{g.org}-") for k in keys}
+    assert {"m-ann", "m-bob", "m-cut", "m-bare", "m-gmail", "m-hidden"} <= kept and "m-other" not in kept
+    assert not kept & {"t1", "t3"}
+
+    told = await _told(g, {"field": "sender_domain", "in": ["ACME.com"]})
+    assert (told.total, _names(g, told), told.unknown) == (1, ["m-ann"], {"sender_domain": 2})
+    told = await _told(g, involving)
+    assert (told.total, _names(g, told)) == (2, ["m-ann", "m-bob"])
+    assert sum(told.unknown.values()) >= 3 and set(told.unknown) <= {"sender_address", "recipient_address"}
+    told = await _told(g, {"field": "recipient_address", "in": ["zed@unlisted.example"]})
+    assert told.total == 0 and told.unknown == {"recipient_address": 3}  # the cut list, the bare mail, Gmail
+    # A cut To list may hide a domain too, though recipientDomains is short: one reader says so for every store.
+    keys, _ = await _scan(g, pushdown(RecordQuery.model_validate({"where": [
+        {"field": "recipient_domain", "in": ["nowhere.example"]}]})))
+    kept = {k.id.removeprefix(f"{g.org}-") for k in keys}
+    assert {"m-cut", "m-bare", "m-gmail"} <= kept and not kept & {"m-ann", "m-bob", "m-other", "m-no-thread"}
+    told = await _told(g, {"field": "recipient_domain", "in": ["nowhere.example"]})
+    assert told.total == 0 and told.unknown == {"recipient_domain": 3}  # the cut list, the bare mail, Gmail
+    told = await _told(g, {"field": "has_attachment", "in": ["true"]})
+    assert (told.total, _names(g, told), told.unknown) == (1, ["m-ann"], {"has_attachment": 2})
+    keys, _ = await _scan(g, pushdown(RecordQuery.model_validate({"where": [{"field": "thread", "in": ["mbx-1:T1"]}]})))
+    kept = {k.id.removeprefix(f"{g.org}-") for k in keys}
+    assert {"m-ann", "m-no-thread", "m-other-box", "m-bare", "m-gmail"} <= kept and not kept & {"m-bob", "m-other", "m-cut"}
+    told = await _told(g, {"field": "thread", "in": ["mbx-1:T1"]})
+    assert (told.total, _names(g, told), told.unknown) == (1, ["m-ann"], {"thread": 4})
+    told = await _told(g, {"field": "record_type", "in": ["MAIL"]}, {"field": "content_state", "in": ["draft"]})
+    assert _names(g, told) == ["m-bob"]
+
+
+_LISTED = {"fromAddress": _ANN_MAIL, "fromDomain": "acme.com", "toAddresses": [_BOB_MAIL], "ccAddresses": [],
+           "recipientDomains": ["partner.example"], "hasAttachments": False, "isDraft": False, "mailboxId": "mbx-1",
+           "threadId": "T7"}
+# To or Cc named an entry that is not an address (marked), every entry parsed (clean), or the lists with no mark.
+_PARTIAL_MAILS: dict[str, dict[str, Any]] = {
+    "p-marked": {**_LISTED, "recipientsPartial": True},
+    "p-clean": {**_LISTED, "recipientsPartial": False},
+    "p-unmarked": dict(_LISTED),
+}
+
+
+@every_start
+async def test_a_mail_whose_recipients_were_partly_parsed_is_unknown_for_a_recipient_it_lacks_on_every_backend(
+        seeded: Graph) -> None:
+    g = seeded
+    await _seed_mail_fields(g, _PARTIAL_MAILS)
+    rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(
+        g.org, [g.rid(n) for n in _PARTIAL_MAILS]), pushdown=Pushdown())
+    marks = {r["_key"].removeprefix(f"{g.org}-"): r["mail"].get("recipientsPartial") for r in rows}
+    assert marks == {"p-marked": True, "p-clean": False, "p-unmarked": None}
+
+    for asked in ({"field": "recipient_address", "in": ["zed@unlisted.example"]},
+                  {"field": "recipient_domain", "in": ["nowhere.example"]}):
+        keys, _ = await _scan(g, pushdown(RecordQuery.model_validate({"where": [asked]})))
+        kept = {k.id.removeprefix(f"{g.org}-") for k in keys}
+        # Only the clean mail is a known miss; an unmarked list is read as partial, as a writer always writes the mark.
+        assert {"p-marked", "p-unmarked"} <= kept and "p-clean" not in kept, asked
+        told = await _told(g, asked)
+        assert told.total == 0 and told.unknown == {asked["field"]: 2}, asked
+    told = await _told(g, {"field": "recipient_address", "in": [_BOB_MAIL]})
+    assert (told.total, _names(g, told), told.unknown) == (3, sorted(_PARTIAL_MAILS), {})
+
+
+@every_start
+async def test_a_reader_of_a_recipients_copy_never_reaches_the_senders_bcc(seeded: Graph) -> None:
+    g = seeded
+    secret = "secret.person@hidden.example"
+
+    def mail(name: str, bcc: list[str]) -> MailRecord:
+        return MailRecord(id=g.rid(name), org_id=g.org, external_record_id=g.rid(name), record_name=name,
+                          origin=OriginTypes.CONNECTOR, connector_name=JIRA, connector_id=g.app(JIRA), version=1,
+                          source_created_at=1, source_updated_at=1, extraction_status=ProgressStatus.COMPLETED.value,
+                          indexing_status=ProgressStatus.COMPLETED.value, record_group_id=g.gid("jira"),
+                          record_type=RecordType.MAIL, subject="Offer", to_emails=[_BOB_MAIL], bcc_emails=bcc)
+
+    # The sender's copy holds Bcc and only its mailbox reads it; ann reads only the recipient's copy.
+    await _add_to_jira(g, [mail("m-sent", [secret]), mail("m-received", [])], {"m-received"})
+    fields = {"fromAddress": _ANN_MAIL, "fromDomain": "acme.com", "toAddresses": [_BOB_MAIL], "ccAddresses": [],
+              "recipientDomains": ["partner.example"], "hasAttachments": False, "isDraft": False, "mailboxId": "mbx-1",
+              "threadId": "T9", "recipientsPartial": False}
+    for name in ("m-sent", "m-received"):
+        await g.graph.update_node(g.rid(name), C.MAILS.value, dict(fields))
+
+    mails = {"field": "record_type", "in": ["MAIL"]}
+    answers = [
+        await _told(g, mails, {"field": "recipient_address", "in": [secret]}),
+        await _told(g, mails, {"field": "recipient_domain", "in": ["hidden.example"]}),
+        await _told(g, mails, group_by={"field": "recipient_domain"}),
+        await _told(g, mails, describe=["recipient_address", "recipient_domain", "MAIL"]),
+        await _told(g, mails),
+    ]
+    assert [a.total for a in answers[:2]] == [0, 0] and not answers[0].unknown and not answers[1].unknown
+    for answer in answers:
+        text = json.dumps(answer.model_dump(mode="json"), default=str).lower()
+        assert "secret.person" not in text and "hidden.example" not in text
+    assert _names(g, answers[4]) == ["m-received"]
+
+
+# What the Outlook connectors read of a mail, set on the record as they set it; the store gets it through the record's
+# own write, as a sync writes it.
+_OUTLOOK_READ: dict[str, Any] = {
+    "from_address": _ANN_MAIL, "from_domain": "acme.com", "to_addresses": [_BOB_MAIL], "cc_addresses": [],
+    "recipient_domains": ["partner.example"], "has_attachments": True, "is_draft": False, "received_at_timestamp": 1,
+    "mailbox_id": "mbx-1", "recipients_partial": False,
+}
+_OUTLOOK_ASKED = [
+    ("sender_address", "Ann <ANN@acme.com>", "zed@else.example"), ("sender_domain", "ACME.com", "else.example"),
+    ("recipient_address", _BOB_MAIL, "zed@else.example"), ("recipient_domain", "partner.example", "else.example"),
+    ("has_attachment", "true", "false"), ("thread", "mbx-1:T1", "mbx-1:T2"),
+]
+
+
+@every_start
+async def test_an_outlook_mail_answers_each_mail_field_from_its_own_write_and_an_older_one_is_unknown_on_every_backend(
+        seeded: Graph) -> None:
+    g = seeded
+
+    def mail(name: str, connector: Connectors, read: dict[str, Any]) -> MailRecord:
+        return MailRecord(id=g.rid(name), org_id=g.org, external_record_id=g.rid(name), record_name=name,
+                          origin=OriginTypes.CONNECTOR, connector_name=connector, connector_id=g.app(JIRA), version=1,
+                          source_created_at=1, source_updated_at=1, extraction_status=ProgressStatus.COMPLETED.value,
+                          indexing_status=ProgressStatus.COMPLETED.value, record_group_id=g.gid("jira"),
+                          record_type=RecordType.MAIL, subject="Offer", thread_id="T1", **read)
+
+    # o-old is the same mail as an earlier build stored it: no shared field. Gmail reads them but is no writer. The
+    # personal connector reads no mailbox id, so its mail has no thread key.
+    personal = {**_OUTLOOK_READ, "mailbox_id": None}
+    names = {"o-new": (Connectors.OUTLOOK, _OUTLOOK_READ), "o-personal": (Connectors.OUTLOOK_INDIVIDUAL, personal),
+             "o-old": (Connectors.OUTLOOK, {}), "o-gmail": (Connectors.GOOGLE_MAIL, _OUTLOOK_READ)}
+    await _add_to_jira(g, [mail(n, c, r) for n, (c, r) in names.items()], set(names))
+
+    rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(
+        g.org, [g.rid(n) for n in names]), pushdown=Pushdown())
+    stored = {r["_key"].removeprefix(f"{g.org}-"): {k for k, v in r["mail"].items() if v not in (None, "")} for r in rows}
+    written = {"fromAddress", "fromDomain", "toAddresses", "ccAddresses", "recipientDomains", "hasAttachments", "isDraft",
+               "mailboxId", "recipientsPartial"}
+    assert written <= stored["o-new"] and written - {"mailboxId"} == stored["o-personal"] & written
+    assert not written & stored["o-old"] and not written & stored["o-gmail"]
+
+    for name, asked, missed in _OUTLOOK_ASKED:
+        hits = ["o-new"] if name == "thread" else ["o-new", "o-personal"]
+        unknown = {name: 4 - len(hits)}
+        told = await _told(g, {"field": name, "in": [asked]})
+        assert (told.total, _names(g, told), told.unknown) == (len(hits), hits, unknown), name
+        told = await _told(g, {"field": name, "in": [missed]})
+        assert (told.total, told.unknown) == (0, unknown), name
+        told = await _told(g, {"field": name, "missing": True})
+        assert (told.total, told.unknown) == (0, unknown), name
+    mails = {"field": "record_type", "in": ["MAIL"]}
+    told = await _told(g, mails, {"field": "content_state", "in": ["current"]})
+    assert _names(g, told) == ["o-new", "o-personal"]
+    told = await _told(g, mails, {"field": "content_state", "in": ["draft"]})
+    assert told.total == 0
+    # The older mail and Gmail's hold no draft flag the query reads: their state is not known, so neither lacks it.
+    told = await _told(g, mails, {"field": "content_state", "missing": True})
+    assert (told.total, told.unknown) == (0, {"content_state": 2})
+    told = await _told(g, mails, {"field": "content_state", "missing": False})
+    assert (told.total, _names(g, told), told.unknown) == (2, ["o-new", "o-personal"], {"content_state": 2})
+
+
+# ------------------------------------------------- Linear "No priority" rewrite
+
+# Linear tickets as the connector stored them before "No priority" became no value: n0 holds UNKNOWN for priority 0,
+# n1 a mapped priority, n2 none at all; nph is a stub holding UNKNOWN. zu is a Zendesk ticket holding UNKNOWN, which the
+# rewrite must leave alone.
+NO_PRIORITY_SPECS: dict[str, Spec] = {
+    "n0": Spec("ticket", LINEAR, "linear", 3_600, 46_000, ticket=_ticket("OPEN", "Todo", "UNKNOWN")),
+    "n1": Spec("ticket", LINEAR, "linear", 3_700, 47_000, ticket=_ticket("OPEN", "Todo", "HIGH")),
+    "n2": Spec("ticket", LINEAR, "linear", 3_800, 48_000, ticket=_ticket("OPEN", "Todo", None)),
+    "nph": Spec("ticket", LINEAR, "linear", 3_900, 49_000, ticket=_ticket("OPEN", "Todo", "UNKNOWN"), placeholder=True),
+    "zu": Spec("ticket", ZENDESK, "child", 4_100, 51_000, ticket=_ticket("OPEN", "Open", "UNKNOWN")),
+    # A Zendesk ticket without a priority as the connector stores it now: no value.
+    "zn": Spec("ticket", ZENDESK, "child", 4_200, 52_000, ticket=_ticket("OPEN", "Open", None)),
+}
+
+
+class _FlagStore:
+    """The config keys the rewrite reads and writes, in memory."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, Any] = {}
+
+    async def get_config(self, key: str, default: Any = None, use_cache: bool = False, **_: Any) -> Any:  # noqa: ANN401
+        return self.values.get(key, default)
+
+    async def set_config(self, key: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
+        self.values[key] = value
+        return True
+
+
+async def _seed_no_priority(g: Graph) -> None:
+    await g.graph.batch_upsert_records([_record(g, name, spec) for name, spec in NO_PRIORITY_SPECS.items()])
+
+    def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
+                "createdAtTimestamp": 1, **attrs}
+
+    links = [(g.rid(n), g.gid(s.group or "")) for n, s in NO_PRIORITY_SPECS.items()]
+    await g.graph.batch_create_edges([edge(grp, C.RECORD_GROUPS.value, rec, C.RECORDS.value, relationshipType="PARENT_CHILD")
+                                      for rec, grp in links], C.NODE_RELATIONS.value)
+    await g.graph.batch_create_edges([edge(rec, C.RECORDS.value, grp, C.RECORD_GROUPS.value) for rec, grp in links],
+                                     C.BELONGS_TO.value)
+    await g.graph.batch_create_edges([edge(rec, C.RECORDS.value, grp, C.RECORD_GROUPS.value) for rec, grp in links],
+                                     C.INHERIT_PERMISSIONS.value)
+    await g.graph.batch_create_edges([
+        edge(g.nid("ann"), C.USERS.value, g.rid(n), C.RECORDS.value, type="USER", role="READER") for n in NO_PRIORITY_SPECS
+    ], C.PERMISSION.value)
+
+
+async def _priorities(g: Graph, *names: str) -> dict[str, Any]:
+    rows = await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, [g.rid(n) for n in names]), pushdown=Pushdown())
+    return {r["_key"].removeprefix(f"{g.org}-"): (r["ticket"] or {}).get("priority") for r in rows}
+
+
+async def _linear_issues(g: Graph, condition: dict[str, Any]) -> list[str]:
+    result = await run_record_query(g.graph, _work_context(g), RecordQuery.model_validate(
+        {"where": [{"field": "record_type", "in": ["issue"]}, condition], "limit": 50}), window=50)
+    return sorted(r["record_id"].removeprefix(f"{g.org}-") for r in result.rows)
+
+
+async def test_linear_no_priority_is_missing_after_the_rewrite_on_every_backend(seeded: Graph) -> None:
+    from app.migrations.linear_no_priority_migration import (
+        MIGRATION_FLAG_KEY,
+        run_linear_no_priority_rewrite,
+    )
+
+    g = seeded
+    await _seed_no_priority(g)
+    assert await _linear_issues(g, {"field": "priority", "in": ["UNKNOWN"]}) == ["n0"]
+
+    flags = _FlagStore()
+    result = await run_linear_no_priority_rewrite(g.graph, flags, logger)
+    assert result["success"] is True and result["cleared"] >= 2  # n0 and the stub; other orgs' Linear tickets may be cleared too
+    assert flags.values[MIGRATION_FLAG_KEY]["done"] is True
+
+    assert await _priorities(g, "n0", "n1", "n2", "nph", "zu") == {
+        "n0": None, "n1": "HIGH", "n2": None, "nph": None, "zu": "UNKNOWN"}
+    # w4 is a Linear ticket stored with no priority; the stub is never a result.
+    assert await _linear_issues(g, {"field": "priority", "missing": True}) == ["n0", "n2", "w4"]
+    assert await _linear_issues(g, {"field": "priority", "in": ["UNKNOWN"]}) == []
+
+    # Done once: a second start reads the mark and writes nothing.
+    assert await run_linear_no_priority_rewrite(g.graph, flags, logger) == {"success": True, "cleared": 0, "skipped": True}
+    # Idempotent without the mark too: nothing is left holding UNKNOWN.
+    again = await run_linear_no_priority_rewrite(g.graph, _FlagStore(), logger)
+    assert again["success"] is True
+    assert await _priorities(g, "n0", "zu") == {"n0": None, "zu": "UNKNOWN"}
+
+
+async def test_a_linear_priority_set_back_to_no_priority_is_cleared_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_no_priority(g)
+    # What the connector writes when an issue's priority goes from High (2) to No priority (0).
+    spec = NO_PRIORITY_SPECS["n1"]
+    cleared = Spec(spec.kind, spec.connector, spec.group, spec.created, spec.updated + 1,
+                   ticket={**(spec.ticket or {}), "priority": None})
+    await g.graph.batch_upsert_records([_record(g, "n1", cleared)])
+    assert await _priorities(g, "n1") == {"n1": None}
+    assert "n1" in await _linear_issues(g, {"field": "priority", "missing": True})
+
+
+async def test_a_zendesk_ticket_stored_with_unknown_priority_is_not_known_on_every_backend(seeded: Graph) -> None:
+    """Zendesk stored UNKNOWN for a ticket without a priority and now stores none: zn is missing a priority, zu (the
+    older form) is unknown for every priority condition, never a match, a miss or "none"."""
+    g = seeded
+    await _seed_no_priority(g)
+
+    async def run(*conditions: dict[str, Any], **query: Any) -> Any:  # noqa: ANN401
+        return await run_record_query(g.graph, _context(g), RecordQuery.model_validate(
+            {"where": [{"field": "source", "in": ["ZENDESK"]}, *conditions], "limit": 50, **query}), window=50)
+
+    def keys(result: Any) -> set[str]:  # noqa: ANN401
+        return {r["record_id"].removeprefix(f"{g.org}-") for r in result.rows}
+
+    missing = await run({"field": "priority", "missing": True})
+    assert keys(missing) == {"zn"} and missing.unknown == {"priority": 1}
+    present = await run({"field": "priority", "missing": False})
+    assert not keys(present) & {"zn", "zu"} and present.unknown == {"priority": 1}
+    for wanted in (["UNKNOWN"], ["LOW"]):
+        told = await run({"field": "priority", "in": wanted})
+        assert not keys(told) & {"zn", "zu"} and told.unknown == {"priority": 1}
+
+    grouped = await run(group_by={"field": "priority"})
+    assert "UNKNOWN" not in {grp.key for grp in grouped.groups}
+    assert [(grp.label, grp.count) for grp in grouped.unassigned] == [
+        ("(no priority)", 1), ("unknown (priority not stored)", 1)]

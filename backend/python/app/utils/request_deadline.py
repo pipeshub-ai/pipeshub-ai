@@ -16,6 +16,7 @@ caller that sets none (the chat path, indexing) keeps every limit as it was.
 from __future__ import annotations
 
 import contextlib
+import logging
 import math
 import os
 import time
@@ -26,11 +27,20 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 __all__ = [
-    "PersonWaiting", "deadline_after", "knowledge_hub_deadline_seconds", "person_waits", "request_deadline",
-    "search_deadline_seconds", "seconds_left", "source_answered",
+    "MAX_DEADLINE_SECONDS", "PersonWaiting", "code_graph_deadline_seconds", "deadline_after", "graph_view_deadline_seconds",
+    "knowledge_hub_deadline_seconds", "person_waits",
+    "request_deadline", "search_deadline_seconds", "seconds_left", "source_answered",
 ]
 
+logger = logging.getLogger(__name__)
+
 _DEADLINE: ContextVar[float | None] = ContextVar("request_deadline", default=None)
+
+# Every caller of these routes has stopped waiting long before (60 s for the MCP server and the code tools, 30 s for the
+# explorer relay, 120 s for the local-repos proxy). A larger value only breaks the stores: PostgreSQL's statement_timeout
+# overflows its int of ms past ~2.1e6 s and the Neo4j driver raises OverflowError on 1e308, so every read would fail.
+MAX_DEADLINE_SECONDS = 300.0
+_CLAMPED: set[str] = set()
 
 # Inside the MCP server's default 60 s, with room for the gateway to save the
 # search and send it on.
@@ -44,7 +54,7 @@ _DEFAULT_KNOWLEDGE_HUB_DEADLINE_SECONDS = 50.0
 
 def _deadline_from_env(name: str, default: float) -> float | None:
     """Seconds from ``name``; ``None`` (no deadline) when it is ``0`` or less. A value that isn't a finite number
-    (unreadable, ``nan``, ``inf``) gives ``default``."""
+    (unreadable, ``nan``, ``inf``) gives ``default``; one above ``MAX_DEADLINE_SECONDS`` gives that (logged once)."""
     raw = os.getenv(name, "").strip()
     if not raw:
         return default
@@ -54,7 +64,33 @@ def _deadline_from_env(name: str, default: float) -> float | None:
         return default
     if not math.isfinite(value):
         return default
+    if value > MAX_DEADLINE_SECONDS:
+        if name not in _CLAMPED:
+            _CLAMPED.add(name)
+            logger.warning("request_deadline.clamped", extra={"setting": name, "max_seconds": MAX_DEADLINE_SECONDS})
+        return MAX_DEADLINE_SECONDS
     return value if value > 0 else None
+
+
+# Inside the MCP server's 60 s wait for a code-graph tool (`TIMEOUT_MS` in backend/nodejs/apps/src/modules/mcp/
+# code-graph.tools.ts), with room for a cancelled PostgreSQL unit's rollback wait (`ABORT_TIMEOUT_S` in
+# app/core/db/uow.py, 5 s) and for the answer to travel back.
+_DEFAULT_CODE_GRAPH_DEADLINE_SECONDS = 45.0
+
+
+def code_graph_deadline_seconds() -> float | None:
+    """How long one code-graph HTTP call may wait on the graph store, from ``CODE_GRAPH_DEADLINE_SECONDS``."""
+    return _deadline_from_env("CODE_GRAPH_DEADLINE_SECONDS", _DEFAULT_CODE_GRAPH_DEADLINE_SECONDS)
+
+
+# Inside the 30 s the gateway's graph-explorer relay waits (`TIMEOUT_MS` in backend/nodejs/apps/src/modules/
+# enterprise_search/routes/graph-view.routes.ts), with room for a cancelled PostgreSQL unit's 5 s rollback wait.
+_DEFAULT_GRAPH_VIEW_DEADLINE_SECONDS = 20.0
+
+
+def graph_view_deadline_seconds() -> float | None:
+    """How long one graph-explorer read (``/graph/*``) may wait on the graph store, from ``GRAPH_VIEW_DEADLINE_SECONDS``."""
+    return _deadline_from_env("GRAPH_VIEW_DEADLINE_SECONDS", _DEFAULT_GRAPH_VIEW_DEADLINE_SECONDS)
 
 
 def search_deadline_seconds() -> float | None:

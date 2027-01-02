@@ -32,8 +32,10 @@ from .ops import (
     SymbolRef,
     _degrees,
     _key_of,
+    _path_scope_ready,
     _readable_blocks,
     _readable_only,
+    _repo_groups,
     _repo_matches,
     _unwrap,
     attach_file_paths,
@@ -142,44 +144,67 @@ def path_matches(path: str, pattern: str) -> bool:
 
 async def files_by_pattern(
     graph_provider: IGraphDBProvider, org_id: str, pattern: str, *, scan_limit: int | None = None,
+    connector_id: str | None = None, repo: str | None = None,
 ) -> tuple[dict[str, str], bool, dict[str, str | None]]:
     """``(record id -> path, scan_capped, record id -> commit)`` for the code files a glob, file or directory
     matches.
 
-    Matched against ``codeFiles``, one row per file. Neither connector nor
-    access is applied here: callers re-apply both, and note the commits of
-    only the files they keep.
+    Matched against ``codeFiles``, one row per file. Once the org's code files carry their scope (the
+    backfill's marker), ``connector_id`` (and ``repo``'s record groups) narrow the scan by the scope's own
+    index, so the cap counts this connector's files, not the org's. The scope only narrows: callers still
+    re-apply the connector, the repo and access, and note the commits of only the files they keep.
     """
     # Anchor the DB-side filter on the pattern's literal prefix so the index does
     # the work; the glob itself is applied in Python.
     prefix = pattern.split("*", 1)[0]
     scan_limit = scan_limit or _SELECT_SCAN_LIMIT
-    files = await graph_provider.get_nodes_by_field_prefix(
-        collection=_CODE_FILES,
-        field_name="filePath",
-        prefix=prefix,
-        filters={"orgId": org_id},
-        limit=scan_limit,
-        raise_on_error=True,
-        return_fields=["_key", "filePath", "commitSha"],
-    )
+
+    async def scan(filters: dict[str, Any], limit: int) -> list[dict]:
+        # One field list for every scan (the leftover window needs connectorId): the list is written into the Cypher text.
+        return [_unwrap(row) for row in await graph_provider.get_nodes_by_field_prefix(
+            collection=_CODE_FILES, field_name="filePath", prefix=prefix, filters=filters, limit=limit,
+            raise_on_error=True, return_fields=["_key", "filePath", "commitSha", "connectorId"],
+        ) or []]
+
+    if not (connector_id and await _path_scope_ready(graph_provider, org_id)):
+        files = await scan({"orgId": org_id}, scan_limit)
+        capped = len(files) >= scan_limit
+    else:
+        # One budget of scan_limit rows per call, as the org-wide scan had: each scope reads what is left of it.
+        files = []
+        for group in await _repo_groups(graph_provider, org_id, repo, connector_id) if repo else [None]:
+            if len(files) >= scan_limit:
+                break
+            files += await scan({"orgId": org_id, "connectorId": connector_id, **({"recordGroupId": group} if group else {})},
+                                scan_limit - len(files))
+        capped = len(files) >= scan_limit
+        if not capped:
+            # A row an older build wrote after the backfill settled has no connectorId, and no index can seek its absence on Neo4j:
+            # the rest of the budget reads the org's rows under the prefix, as the org-wide scan did, and keeps those without the scope.
+            # A full window that kept an unscoped row says such rows exist here and more may lie past it: cut short. One that kept none
+            # is not (it would mark every scan of a big org); shortcut: an unscoped row past such a window is missed, until the OQ-1
+            # follow-up (a bumped settled marker scopes what older replicas wrote) drops the window.
+            left = scan_limit - len(files)
+            window = await scan({"orgId": org_id}, left)
+            unscoped = [row for row in window if not row.get("connectorId")]
+            capped = bool(unscoped) and len(window) >= left
+            files += unscoped
     paths: dict[str, str] = {}
     commits: dict[str, str | None] = {}
-    for raw in files or []:
-        row = _unwrap(raw)
+    for row in files:
         key = row.get("_key") or row.get("id")
         path = row.get("filePath")
         if not key or not path or not path_matches(path, pattern):
             continue
         paths[key] = path
         commits[key] = row.get("commitSha")
-    return paths, len(files or []) >= scan_limit, commits
+    return paths, capped, commits
 
 
 async def _select_by_path(
-    graph_provider: IGraphDBProvider, org_id: str, pattern: str, connector_id: str
+    graph_provider: IGraphDBProvider, org_id: str, pattern: str, connector_id: str, access: RecordAccess,
 ) -> tuple[list[dict], bool]:
-    """Blocks of the files whose path matches a glob (or a literal prefix).
+    """Blocks of the readable files whose path matches a glob (or a literal prefix).
 
     Matched against ``codeFiles``, which holds one row per file, rather than
     against blocks, which hold ~30 copies of the same path. The scan limit
@@ -189,9 +214,15 @@ async def _select_by_path(
     caller counts what it got and would report a clean ``truncated: false``
     for a prefix that was cut short.
     """
-    paths, files_capped, _ = await files_by_pattern(graph_provider, org_id, pattern)
+    paths, files_capped, _ = await files_by_pattern(graph_provider, org_id, pattern, connector_id=connector_id)
+    # The sample below is drawn from files the caller can read, so files it cannot read never take its slots.
+    # shortcut: the codeFiles scan above still caps before this check, so unreadable files (this connector's, or the
+    # org's before the scope backfill) can fill it and set `scan_capped`; page it like `_readable_pages` once
+    # `get_nodes_by_field_prefix` takes an after-key.
+    readable = await access.readable(paths)
+    paths = {key: path for key, path in paths.items() if key in readable}
     if not paths:
-        return [], False
+        return [], files_capped
 
     # Bound the fan-out. Files are cheap to list, blocks are not: `backend/**`
     # matches thousands of files at ~30 blocks each, and an unbounded IN would
@@ -206,7 +237,7 @@ async def _select_by_path(
     out = []
     for raw in rows or []:
         row = _unwrap(raw)
-        # codeFiles carries no connectorId, so the repo scope is re-applied here.
+        # The scan's scope only narrows (and is absent before the backfill, or on an older build's row), so the connector is re-applied here.
         if row.get("orgId") != org_id or row.get("connectorId") != connector_id:
             continue
         row["filePath"] = paths.get(row.get("recordId"))
@@ -404,8 +435,9 @@ async def query_code_graph_impl(
             "to find a path first."
         )}
 
+    access = RecordAccess(graph_provider, org_id, user_id)
     matched, scan_capped = await _select_by_path(
-        graph_provider, org_id, select, connector_id
+        graph_provider, org_id, select, connector_id, access
     )
     how = "path"
 
@@ -418,7 +450,6 @@ async def query_code_graph_impl(
         names = await repo_names(graph_provider, org_id, (m.get("recordGroupId") for m in matched))
         matched = [m for m in matched if _repo_matches(repo, m.get("recordGroupId"), names)]
 
-    access = RecordAccess(graph_provider, org_id, user_id)
     # Readable first: the hidden-test count must not reveal unreadable files.
     matched = await _readable_only(access, matched)
 

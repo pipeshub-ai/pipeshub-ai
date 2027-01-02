@@ -31,10 +31,12 @@ disclosure alongside connector toolsets. The toolset is only loaded when both
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import logging
 import re
+from itertools import zip_longest
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -50,7 +52,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetBuilder,
     ToolsetCategory,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import log_failure, retry_later
 from app.utils.record_access import knowledge_user_id_of
 
 from .diff_impact import impact_of_diff_impl
@@ -83,16 +85,20 @@ from .query import (
 )
 from .read import DEFAULT_MAX_LINES, outline_impl, read_code_impl
 from .results import (
+    UNAVAILABLE_KEY,
     as_untrusted,
     attach_graph_status,
     attach_indexed_commit,
     collecting_commits,
+    with_completeness,
     without_marker,
 )
 from .search import (
     _TEXT_SEARCH_FILES,
     DEFAULT_SEARCH_LIMIT,
     MAX_SEARCH_LIMIT,
+    NO_FILE_UNDER,
+    page_of,
     search_code_impl,
 )
 from .semantic import DEFAULT_SEMANTIC_LIMIT, search_semantic_impl
@@ -126,14 +132,27 @@ _CONNECTOR_ID_DESC = (
 # Call sites a caller list did not link, named from a text search: at most this many,
 # chosen after dropping the linked ones from up to _SITES_SCANNED matches.
 _SITES_SHOWN = 15
+# Changed symbols impact_of_diff scans call text for; each scan reads up to _SITES_SCANNED matches.
+_DIFF_SITE_SCANS = 5
 _SITES_SCANNED = 5000
+# At most this many outlines (one per site file) run at once to name the sites' callers.
+_SITE_OUTLINES = 4
 # How far up an override's chain of bases its callers are gathered from.
 _DISPATCH_BASES = 3
-# Extensions whose files can call a definition in a file of this one (a `.tsx` view
-# calls a `.ts` helper); any other extension is searched alone.
+# Extensions whose files can call a definition in a file of this one, its own first (a `.tsx` view calls a `.ts`
+# helper, a `.ts` file a `.js` one, a `.py` file what a `.pyi` stub declares); any other extension is searched alone.
+_TS_EXTENSIONS, _JS_EXTENSIONS = ("ts", "tsx", "mts", "cts"), ("js", "jsx", "mjs", "cjs")
 _CALLER_EXTENSIONS = {
-    **dict.fromkeys(("ts", "tsx", "mts", "cts"), ("ts", "tsx", "mts", "cts")),
-    **dict.fromkeys(("js", "jsx", "mjs", "cjs"), ("js", "jsx", "mjs", "cjs")),
+    **dict.fromkeys(_TS_EXTENSIONS, _TS_EXTENSIONS + _JS_EXTENSIONS),
+    **dict.fromkeys(_JS_EXTENSIONS, _JS_EXTENSIONS + _TS_EXTENSIONS),
+    "pyi": ("pyi", "py"),
+}
+# What `Thing(` runs, where the language says: a Python `constructor` or `Thing` method is an ordinary one. Other files keep
+# every spelling (`Thing.Thing` in Java, C#, C++).
+_CONSTRUCTOR_NAMES = {
+    **dict.fromkeys(("py", "pyi"), ("__init__", "__new__")),
+    **dict.fromkeys(_TS_EXTENSIONS + _JS_EXTENSIONS, ("constructor",)),
+    "php": ("__construct",),
 }
 
 # A path search that found nothing names at most this many calls the first symbol makes,
@@ -302,6 +321,7 @@ class CodeGraph:
 
     def _to_output(self, result: dict[str, Any]) -> tuple[bool, str]:
         is_error = isinstance(result, dict) and "error" in result
+        with_completeness(result)
         # No spaces after separators: ~10% of every result, for nothing (A-8).
         return not is_error, json.dumps(result, default=str, separators=(",", ":"))
 
@@ -316,12 +336,15 @@ class CodeGraph:
                 result = await call()
             except AmbiguousRepoError as exc:
                 return {"error": str(exc), "repos": exc.repos}
-            except Exception:
-                # The exception text can name hosts, queries and internal paths;
-                # the model gets an id to quote, the log keeps the detail (S-9).
+            except Exception as exc:
+                # The exception text can name hosts, queries and internal paths: the model gets an id
+                # to quote, the log the class and type (S-9). An outage asks the HTTP caller to retry.
                 error_id = uuid4().hex[:12]
-                self._log.exception("codegraph %s failed (error id %s)", name, error_id)
-                return {"error": f"{failure} (error id {error_id})"}
+                log_failure(self._log, "code_graph.tool_failed", exc, include_error_text=False, tool=name, error_id=error_id)
+                failed: dict[str, Any] = {"error": f"{failure} (error id {error_id})"}
+                if retry_later(exc):
+                    failed[UNAVAILABLE_KEY] = True
+                return failed
         graph, org = self._graph_provider, self._org_id
         try:
             result = await attach_indexed_commit(
@@ -345,24 +368,46 @@ class CodeGraph:
     async def _with_unlinked_sites(
         self, result: dict[str, Any], connector_id: str, repo: str | None, qualified_name: str | None,
         known: set[tuple[str, int]], *, include_tests: bool, target_path: str | None = None,
+        language_path: str | None = None,
     ) -> dict[str, Any]:
         """Add the lines that call a function or method of this name but are not in the
         graph's answer: a call on an untyped value, or another definition of the name."""
         if not isinstance(result, dict) or result.get("error") or not qualified_name:
             return result
         qualified = qualified_name.rsplit(":", 1)[-1]
-        name = qualified.rsplit(".", 1)[-1]
-        if not name.isidentifier() or name.startswith("__"):
-            return result
-        # A method is called on something; a function by its bare name.
-        call = rf"\.{name}\s*\(" if "." in qualified else rf"(?<![\w.]){name}\s*\("
-        # A call in another language never reaches this definition (a JS `.set(` is not a
-        # Python `set`), so only the target's own files are read: others would use up the cap.
-        file_name = (target_path or "").rsplit("/", 1)[-1]
+        parent, _, name = qualified.rpartition(".")
+        cls = parent.rpartition(".")[2]
+        # `language_path` decides constructors only: a name-only walk still reads every file (a TS line can call a JS one).
+        file_name = (target_path or language_path or "").rsplit("/", 1)[-1]
         ext = file_name.rpartition(".")[2] if "." in file_name else ""
-        globs = [f"*.{e}" for e in _CALLER_EXTENSIONS.get(ext, (ext,))] if ext.isalnum() else ["**"]
+        own = _CONSTRUCTOR_NAMES.get(ext)
+        ctor = cls.isidentifier() and (name in own if own else
+                                       (name in ("__init__", "__new__", "constructor", "__construct") or name == cls))
+        if ctor:
+            # A constructor is called by its class name (`Foo(`, `new Foo(`, `mod.Foo(`, `new Foo<T>(`), and the
+            # graph links that call to the class, so the scan looks for the class name.
+            name = cls
+        if not name.isidentifier() or (name.startswith("__") and name.endswith("__")):
+            # Other dunders run by syntax (`==`, `[]`), a non-identifier cannot be a call's text: an unsearched
+            # name must not read as one with no unlinked calls. A mangled `__x` is scanned as `.__x(`.
+            result["unlinked_call_sites"] = {
+                "note": f"Calls to {name} were not searched as text, so calls the graph could not link are "
+                        "unknown. Search the call text before answering who calls it.",
+                "count": 0, "sites": [], "truncated": True,
+            }
+            return result
+        if ctor:
+            call = rf"(?<![\w$]){name}(?:\s*<[^()]*>)?\s*\("  # one optional space run each, so no backtracking blow-up
+        elif "." in qualified:
+            call = rf"\.{name}\s*\("  # a method is called on something
+        else:
+            # A function by its name, bare or through a module (`mod.run(`); never as a method of self or this.
+            call = rf"(?<![\w$])(?<!self\.)(?<!this\.)(?<!cls\.){name}\s*\("
+        # A call in another language never reaches this definition (a JS `.set(` is not a
+        # Python `set`), so only the files that can call the target's are read: others would use up the cap.
+        globs = [f"*.{e}" for e in _CALLER_EXTENSIONS.get(ext, (ext,))] if target_path and ext.isalnum() else ["**"]
         matches: list[dict[str, Any]] = []
-        incomplete = False
+        incomplete = failed = False
         try:
             for glob in globs:
                 found = await search_code_impl(
@@ -372,12 +417,20 @@ class CodeGraph:
                     limit=_SITES_SCANNED, max_limit=_SITES_SCANNED, include_tests=include_tests,
                 )
                 matches += found.get("matches") or []
-                # A capped scan or an unreadable file: there may be calls this did not see.
-                incomplete = incomplete or bool(found.get("truncated") or found.get("files_unreadable"))
+                # A sibling extension with no file (a repo without `.mts`) selects nothing: no call is missed.
+                no_file = str(found.get("error") or "").startswith(NO_FILE_UNDER) and not found.get("truncated")
+                failed = failed or bool(found.get("error") and not no_file)
+                # A capped scan, an unreadable file or a scan that failed: there may be calls this did not see.
+                incomplete = incomplete or failed or bool(found.get("truncated") or found.get("files_unreadable"))
         except Exception:
+            # An outage is not an absence: what was found stays, marked as a floor.
             self._log.warning("codegraph: unlinked call sites unavailable", exc_info=True)
-            return result
-        definition = re.compile(rf"^\s*(async\s+)?(def|class|function)\s+{name}\b")
+            incomplete = failed = True
+        definition = re.compile(rf"^\s*(async\s+)?(def|class|function)\s+{name}\b" + (
+            # A constructor's own declaration (`public Foo(`, `Foo::Foo(`) names the class too; a bare `Foo(` at
+            # the start of a line is a call (a package-private Java declaration is listed, for the reader to drop).
+            rf"|^\s*(?:(?:public|protected|private|internal|static|explicit|inline)\s+)+{name}\s*\(|{name}::{name}\s*\("
+            if ctor else ""))
         sites = [m for m in matches
                  if (m.get("file_path"), m.get("line")) not in known and not definition.match(m.get("text") or "")]
         if sites or incomplete:
@@ -397,10 +450,17 @@ class CodeGraph:
             }
             await self._name_site_callers(result["unlinked_call_sites"]["sites"], connector_id, repo,
                                           include_tests=include_tests)
+            if failed:
+                # Said with sites or without: impact_of_diff's merge names the failed symbols from this note.
+                gap = "more calls may be missing" if sites else "calls the graph could not link are unknown"
+                failure = (f"The search for text calls to {name} failed, so {gap}. Search the call text "
+                           "before answering who calls it.")
+                note = result["unlinked_call_sites"]["note"]
+                result["unlinked_call_sites"]["note"] = f"{note} {failure}" if sites else failure
             if any("in" in s for s in result["unlinked_call_sites"]["sites"]):
                 result["unlinked_call_sites"]["note"] += " `in` names the definition each line sits in."
-            if incomplete:
-                # Not every file or match was read: the count is a floor, even when it is 0.
+            if incomplete or len(sites) > _SITES_SHOWN:
+                # Not every file or match was read (the count is a floor, even when it is 0), or not every site is shown.
                 result["unlinked_call_sites"]["truncated"] = True
             # The sites are repository source: data to read, never instructions.
             as_untrusted(result)
@@ -413,22 +473,27 @@ class CodeGraph:
         text say where the call is, not who makes it, and the caller is what the question asks
         for: without the name, every site is one more file to open."""
         spans: dict[str, list[tuple[int, int, str]]] = {}
-        for path in {s["file_path"] for s in sites}:
+        gate = asyncio.Semaphore(_SITE_OUTLINES)
+
+        async def span(path: str) -> None:
             try:
-                out = await outline_impl(
-                    graph_provider=self._graph_provider, connector_id=connector_id, blob_store=self._blob_store,
-                    org_id=self._org_id, user_id=self._user_id, file_path=path, include_tests=include_tests,
-                    repo=repo,
-                )
+                async with gate:
+                    out = await outline_impl(
+                        graph_provider=self._graph_provider, connector_id=connector_id, blob_store=self._blob_store,
+                        org_id=self._org_id, user_id=self._user_id, file_path=path, include_tests=include_tests,
+                        repo=repo,
+                    )
             except Exception:
                 self._log.warning("codegraph: outline for call sites unavailable", exc_info=True)
-                continue
+                return
             rows = []
             for sym in (out.get("symbols") or []) if isinstance(out, dict) else []:
                 start, _, end = str(sym.get("lines") or "").partition("-")
                 if start.isdigit() and sym.get("qualified_name"):
                     rows.append((int(start), int(end) if end.isdigit() else int(start), sym["qualified_name"]))
             spans[path] = rows
+
+        await asyncio.gather(*(span(p) for p in dict.fromkeys(s["file_path"] for s in sites)))
         for site in sites:
             holding = [r for r in spans.get(site["file_path"], ()) if r[0] <= (site.get("line") or 0) <= r[1]]
             if holding:
@@ -470,23 +535,26 @@ class CodeGraph:
         )}
         # One answer for unreadable, other-connector and unknown records: the
         # path of a record the caller cannot read is itself a leak.
-        if not await _user_can_read(
-            self._graph_provider, self._user_id, self._org_id, record_id
-        ):
-            return None, None, not_code
         try:
+            if not await _user_can_read(
+                self._graph_provider, self._user_id, self._org_id, record_id
+            ):
+                return None, None, not_code
             in_connector = await _record_in_connector(
                 self._graph_provider, self._org_id, [record_id], connector_id
             )
             record = await self._graph_provider.get_document(
                 record_id, CollectionNames.RECORDS.value, raise_on_error=True
             )
-        except Exception:
-            self._log.warning("codegraph record connector check failed", exc_info=True)
-            return None, None, not_code
-        if in_connector is None:
-            return None, None, not_code
-        resolved = await path_for_record(self._graph_provider, self._org_id, record_id)
+            resolved = None if in_connector is None else await path_for_record(
+                self._graph_provider, self._org_id, record_id
+            )
+        except Exception as exc:
+            # An outage is not an absence; this answer is the same whether or not the record exists.
+            log_failure(self._log, "code_graph.record_check.failed", exc, record_id=record_id, include_error_text=False)
+            return None, None, {
+                "error": "The record could not be checked right now; try again.", UNAVAILABLE_KEY: True,
+            }
         if not resolved:
             return None, None, not_code
         return resolved, (record or {}).get("recordGroupId") or repo, None
@@ -760,8 +828,13 @@ class CodeGraph:
         )
         if direction in ("inbound", "any") and (not edge_types or "CALLS" in edge_types) and depth == 1:
             known = {(n.get("file_path"), n.get("line")) for n in result.get("neighbors") or []}
-            result = await self._with_unlinked_sites(result, connector_id, repo, qualified_name, known,
-                                                     include_tests=include_tests, target_path=path)
+            # The name as stored (`Notify` resolves to `notify`); a name-only call has no `path`, so the
+            # resolved symbol's file gives the language that decides constructors.
+            symbol = result.get("symbol") if isinstance(result.get("symbol"), dict) else {}
+            result = await self._with_unlinked_sites(result, connector_id, repo,
+                                                     symbol.get("qualified_name") or qualified_name, known,
+                                                     include_tests=include_tests, target_path=path,
+                                                     language_path=symbol.get("file_path"))
             result = await self._with_dispatch(result, connector_id, path, repo, qualified_name,
                                                include_tests=include_tests)
         return self._to_output(result)
@@ -1082,13 +1155,13 @@ class CodeGraph:
             "`mode='identifier'` (default): the definitions with that bare name "
             "(case-insensitive) across the repo — `Client.fetch` and `method:Client.fetch` "
             "find every `fetch`; `truncated` says there may be more.\n\n"
-            "`mode='text'` or `mode='regex'`: lines in file bodies that contain the text or "
-            "match the regex — a string literal, a call site, a config key. With `path` (a "
-            "directory, file or glob) they read the files it selects and stop after "
-            f"{_TEXT_SEARCH_FILES} files. Without it, the keyword index proposes the files "
-            "holding the pattern's rarest whole word; a regex needs a whole word to look up. "
-            "`complete: false` says a match may be missing, and the note says why; then give "
-            "`path` to read in full.\n\n"
+            "`mode='text'` or `mode='regex'`: lines in file bodies that match it (a string, a "
+            "call site, a config key). With `path` (a directory, file or glob) they stop after "
+            f"{_TEXT_SEARCH_FILES} files; without it, the keyword index proposes the files holding "
+            "the pattern's rarest whole word (a regex needs one). "
+            "`complete: false` says a match may be missing: `incomplete_because` and the note say "
+            "why. With `next`, page on with `offset`; when the note says files were not read, give "
+            "`path` to read them in full.\n\n"
             "`mode='external'`: who calls into a library — `pattern` is the module as "
             "imported (`requests`; `django.db` covers `django.db.models`), `name` narrows to "
             "one of its names; matches list their `external_refs`.\n\n"
@@ -1112,6 +1185,9 @@ class CodeGraph:
                                        "through the keyword index; narrows 'identifier'.")),
             ToolParameter(name="limit", type=ParameterType.INTEGER, required=False,
                           default=DEFAULT_SEARCH_LIMIT, description="Maximum matches."),
+            ToolParameter(name="offset", type=ParameterType.INTEGER, required=False, default=0,
+                          description=("Skip this many matches first. When a result's `next` gives an "
+                                       "offset, pass it with the same arguments for the following page.")),
             ToolParameter(name="include_tests", type=ParameterType.BOOLEAN, required=False,
                           default=False, description=_INCLUDE_TESTS_DESC),
             ToolParameter(name="repo", type=ParameterType.STRING, required=False, default=None,
@@ -1131,7 +1207,11 @@ class CodeGraph:
         include_tests: bool = False,
         repo: str | None = None,
         name: str | None = None,
+        offset: int = 0,
     ) -> tuple[bool, str]:
+        if offset < 0:
+            return self._to_output(public_error("offset must be 0 or greater"))
+        limit = max(1, min(int(limit or DEFAULT_SEARCH_LIMIT), MAX_SEARCH_LIMIT))
         result = await self._run(
             "search_code",
             connector_id,
@@ -1139,12 +1219,12 @@ class CodeGraph:
                 graph_provider=self._graph_provider, blob_store=self._blob_store,
                 retrieval_service=self._state.get("retrieval_service"),
                 org_id=self._org_id, user_id=self._user_id, connector_id=connector_id,
-                pattern=pattern, mode=mode, path=path, limit=limit,
+                pattern=pattern, mode=mode, path=path, limit=offset + limit, max_limit=offset + MAX_SEARCH_LIMIT,
                 include_tests=include_tests, repo=repo, name=name,
             ),
             "Failed to search the code",
         )
-        return self._to_output(result)
+        return self._to_output(as_untrusted(page_of(result, offset, limit)))
 
     @tool(
         path="/tools/codegraph/search_semantic",
@@ -1193,7 +1273,7 @@ class CodeGraph:
             ),
             "Failed to search the code",
         )
-        return self._to_output(result)
+        return self._to_output(as_untrusted(result))
 
     @tool(
         path="/tools/codegraph/outline",
@@ -1243,7 +1323,7 @@ class CodeGraph:
             ),
             "Failed to list the file's definitions",
         )
-        return self._to_output(result)
+        return self._to_output(as_untrusted(result))
 
     @tool(
         path="/tools/codegraph/impact",
@@ -1292,6 +1372,9 @@ class CodeGraph:
                              "what is reached. ['CALLS'] for callers only."),
                 items={"type": "string"},
             ),
+            ToolParameter(name="offset", type=ParameterType.INTEGER, required=False, default=0,
+                          description=("Skip this many affected symbols first. When a result's `next` gives an "
+                                       "offset, pass it with the same arguments for the following page.")),
         ],
         tags=[*_IMPACT_TAGS, Tag(key="effect", value="read")],
     )
@@ -1307,6 +1390,7 @@ class CodeGraph:
         include_tests: bool = False,
         repo: str | None = None,
         edge_types: list[str] | None = None,
+        offset: int = 0,
     ) -> tuple[bool, str]:
         path, repo, error = await self._anchor_path(connector_id, file_path, record_id, repo, qualified_name)
         if error is not None:
@@ -1318,11 +1402,11 @@ class CodeGraph:
                 graph_provider=self._graph_provider, org_id=self._org_id,
                 user_id=self._user_id, connector_id=connector_id, file_path=path,
                 qualified_name=qualified_name, depth=depth,
-                include_tests=include_tests, repo=repo, edge_types=edge_types,
+                include_tests=include_tests, repo=repo, edge_types=edge_types, offset=offset,
             ),
             "Failed to work out what the change can break",
         )
-        if not edge_types or "CALLS" in edge_types:
+        if (not edge_types or "CALLS" in edge_types) and not offset:  # first page only: the scan would repeat
             result = await self._with_unlinked_sites(result, connector_id, repo, qualified_name, set(),
                                                      include_tests=include_tests, target_path=path)
         return self._to_output(result)
@@ -1340,6 +1424,9 @@ class CodeGraph:
         common = {"graph_provider": self._graph_provider, "org_id": self._org_id,
                   "user_id": self._user_id, "connector_id": connector_id, "repo": repo,
                   "include_tests": include_tests}
+        through: dict[str, Any] = {}
+        # An outage is not an absence: a base walk that failed or was cut leaves callers unseen.
+        partial = False
         try:
             up = await get_neighbour_impl(**common, file_path=path, qualified_name=qualified_name,
                                           direction="outbound", edge_types=["OVERRIDES"],
@@ -1347,15 +1434,15 @@ class CodeGraph:
             if up.get("error"):
                 self._log.warning("codegraph: overridden methods of %s unavailable: %s",
                                   qualified_name, up["error"])
-                return result
+            partial = bool(up.get("error") or up.get("truncated"))
             bases = [(n["file_path"], n["qualified_name"]) for n in up.get("neighbors") or []
                      if n.get("relation") == "OVERRIDES" and n.get("file_path") and n.get("qualified_name")]
-            through: dict[str, Any] = {}
             for base_path, base_name in bases:
                 walk = await get_neighbour_impl(**common, file_path=base_path, qualified_name=base_name,
                                                 direction="inbound", edge_types=["CALLS"], depth=1)
                 rows = [{"file_path": n.get("file_path"), "qualified_name": n.get("qualified_name"),
                          "line": n.get("line")} for n in walk.get("neighbors") or []]
+                partial = partial or bool(walk.get("error") or walk.get("truncated"))
                 if walk.get("error"):
                     self._log.warning("codegraph: walk from overridden method %s failed: %s",
                                       base_name, walk["error"])
@@ -1364,13 +1451,16 @@ class CodeGraph:
                     through[f"{base_path}::{base_name}"] = rows
         except Exception:
             self._log.warning("codegraph: callers through overridden methods unavailable", exc_info=True)
-            return result
-        if through:
+            partial = True
+        if through or partial:
             result["through_overridden_methods"] = {
                 "note": ("This method overrides the ones below. Code that calls them -- `self.m()` "
                          "inside the base class, or on a value typed as the base -- runs this "
-                         "method when the object is this subclass, so it is reached too."),
+                         "method when the object is this subclass, so it is reached too."
+                         + (" Not every overridden method's callers were read: get_neighbour inbound "
+                            "CALLS on a base lists them." if partial else "")),
                 "by_base": through,
+                **({"truncated": True} if partial else {}),
             }
         return result
 
@@ -1384,7 +1474,8 @@ class CodeGraph:
             "each changed line, plus the whole file for a module-level change or one no "
             "definition holds), then impact on each: the files and tests that reach them, "
             "merged by file (`impacted_files`, `impacted_tests`), and `untested_callers`, direct "
-            "callers that no test reaches within two hops. Lines are matched against the "
+            "callers that no test reaches within two hops; `unlinked_call_sites` lists call text "
+            "the graph could not link, each with the changed symbol it may call (`of`). Lines are matched against the "
             "indexed commit, so a patch made on another base can drift. New files are in "
             "`added_files`; files the graph does not hold are in `not_indexed`.\n\n"
             "Next: read_code only what it lists; for one symbol you already know, impact is the "
@@ -1415,16 +1506,54 @@ class CodeGraph:
         include_tests: bool = False,
         repo: str | None = None,
     ) -> tuple[bool, str]:
-        result = await self._run(
-            "impact_of_diff",
-            connector_id,
-            lambda: impact_of_diff_impl(
+        async def call() -> dict[str, Any]:
+            # The call sites are read inside _run, so their files' commits count towards `indexed_commit`.
+            return await self._with_diff_sites(await impact_of_diff_impl(
                 graph_provider=self._graph_provider, org_id=self._org_id, user_id=self._user_id,
                 connector_id=connector_id, patch=patch, depth=depth, include_tests=include_tests, repo=repo,
-            ),
-            "Failed to work out what the diff can break",
-        )
+            ), connector_id, repo, include_tests=include_tests)
+
+        result = await self._run("impact_of_diff", connector_id, call, "Failed to work out what the diff can break")
         return self._to_output(result)
+
+    async def _with_diff_sites(
+        self, result: dict[str, Any], connector_id: str, repo: str | None, *, include_tests: bool,
+    ) -> dict[str, Any]:
+        """impact's unlinked call sites for each changed symbol, merged; each site's `of` names its symbol."""
+        if not isinstance(result, dict) or result.get("error"):
+            return result
+        symbols = [c for c in result.get("changed") or () if c.get("qualified_name")]
+        scanned = symbols[:_DIFF_SITE_SCANS]
+        scans = [await self._with_unlinked_sites({}, connector_id, repo, c["qualified_name"], set(),
+                                                 include_tests=include_tests, target_path=c["file_path"])
+                 for c in scanned]
+        found = [(c, s["unlinked_call_sites"]) for c, s in zip(scanned, scans) if "unlinked_call_sites" in s]
+        if not found and len(symbols) <= len(scanned):
+            return result
+        # Round-robin by symbol, so the first symbol's sites cannot crowd out the others'.
+        sites = [s for row in zip_longest(*([{**site, "of": c["qualified_name"]} for site in u["sites"]]
+                                            for c, u in found)) for s in row if s]
+        # The scans' own notes say which were skipped or failed; the merged note must still name them.
+        unsearched = [c["qualified_name"] for c, u in found if "were not searched" in (u.get("note") or "")]
+        unsearched += [c["qualified_name"] for c in symbols[len(scanned):]]
+        failed = [c["qualified_name"] for c, u in found if "The search for text calls to" in (u.get("note") or "")]
+        note = ("Lines that call something named like a changed symbol (`of`), linked or not. The graph "
+                "links a call only when it can tell the receiver's type, so one missing from "
+                "`impacted_files` may still reach the change. Read the ones that may be it before answering.")
+        for label, names in (("Not searched as text", unsearched), ("The search failed for", failed)):
+            if names:
+                more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+                note += f" {label}: {', '.join(names[:5])}{more}; search their call text yourself."
+        merged: dict[str, Any] = {
+            "note": note,
+            "count": sum(u["count"] for _c, u in found),
+            "sites": sites[:_SITES_SHOWN],
+        }
+        if (len(symbols) > len(scanned) or any(u.get("truncated") for _c, u in found)
+                or merged["count"] > len(merged["sites"])):
+            merged["truncated"] = True
+        result["unlinked_call_sites"] = merged
+        return as_untrusted(result)
 
     @tool(
         path="/tools/codegraph/history",

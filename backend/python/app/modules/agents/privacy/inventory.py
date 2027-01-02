@@ -81,6 +81,10 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
     "app/agents/agent_loop/usage_transport.py": Site(SiteClass.TRANSPORT, 2, "usage wrapper"),
     "app/agents/agent_loop/spend_callbacks.py": Site(SiteClass.TRANSPORT, 2, "spend callbacks wrapper"),
     "app/modules/agents/privacy/transport.py": Site(SiteClass.TRANSPORT, 2, "the label wrapper itself"),
+    "app/agents/agent_loop/server_lists.py": Site(
+        SiteClass.TRANSPORT, 2,
+        "the wrapper that writes lists into a reply, around the label wrapper; its rows are named by note_shown",
+    ),
     # Calls made inside a chat request outside its transports.
     "app/modules/named_entities/linking/verifier.py": Site(SiteClass.SCOPED, 1, "entity verifier, inside a tool"),
     "app/utils/pattern_match.py": Site(SiteClass.SCOPED, 1, "grep generation, inside the search tool"),
@@ -132,7 +136,7 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
         SiteClass.NOT_CHAT, 1, "test support: nothing in the product imports it",
     ),
     # The Linear API client's paginator is called `complete`.
-    "app/connectors/sources/linear/connector.py": Site(SiteClass.NOT_MODEL, 8, "Linear API pagination"),
+    "app/connectors/sources/linear/connector.py": Site(SiteClass.NOT_MODEL, 9, "Linear API pagination"),
     "app/ee/permission_sync/linear.py": Site(SiteClass.NOT_MODEL, 2, "Linear API pagination"),
     "app/connectors/sources/linear/source_reconciler.py": Site(SiteClass.NOT_MODEL, 1, "Linear API pagination"),
     "app/config/recover_main.py": Site(SiteClass.NOT_MODEL, 4, "completes a recovery audit record"),

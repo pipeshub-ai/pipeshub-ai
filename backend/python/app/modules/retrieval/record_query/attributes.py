@@ -15,11 +15,14 @@ A record's value for a key is one of three:
 
 - a value: the source's own (or a correction, or the best automatic extraction), canonical;
 - unknown: the key's values are still being read for its connector (its coverage is not ``indexed``), the values chunk
-  holding the key was read before the record last changed, a draft extraction, or a claim that is not a value of the
-  key's type; neither a match nor a miss, counted apart;
+  holding the key was read before the record last changed, a draft extraction, a value the source holds that could not
+  be read whole (``claims.unreadable``: a cut list, a group, a failed read), or a claim that is not a value of the key's
+  type; neither a match nor a miss, counted apart, and never ``missing``;
 - absent: the record's connector carries the key and the record holds no value for it (``missing``).
 
-A record of another connector is outside the key: never a match, never ``missing``.
+A record of another connector is outside the key: never a match, never ``missing``, never unknown. So is a record of
+the key's connector outside the scope the key names (``attribute_key_scope``: a Notion row of another data source, a Salesforce
+task for a case field, an issue of another repository).
 """
 
 from __future__ import annotations
@@ -35,14 +38,13 @@ from app.modules.attributes.canonical import Case, canonical_keyword, keyword_se
 from app.modules.attributes.claims import (
     EXTRACTED_ATTRIBUTES,
     SOURCE_ATTRIBUTES,
-    SOURCE_VERSION,
-    VALUES_AS_OF,
     ClaimsUnreadable,
     decode_map,
     strip_claims,
 )
 from app.modules.attributes.definition import (
     ANY_SOURCE,
+    Applies,
     AttributeDefinition,
     AttributeType,
     ClaimMethod,
@@ -53,7 +55,12 @@ from app.modules.attributes.resolver import (
     parse_extracted_claims,
     resolve,
 )
-from app.modules.attributes.values_pass import chunk_is_current
+from app.modules.attributes.source_refs import REF_TYPES
+from app.modules.attributes.values_pass import connector_stale
+from app.modules.retrieval.attribute_key_scope import (
+    applicability_subject,
+    in_key_scope,
+)
 from app.modules.retrieval.record_query.model import (
     FieldCondition,
     check_date_bound,
@@ -82,12 +89,26 @@ EXTRACTED = "attributesExtracted"
 #: Keys the record's own stored claims name with a value (the source's map, or an extraction's): the only evidence that a
 #: readable record holds the key. Unknown is not: a key not yet ``indexed`` is unknown on every record of its connector.
 NAMED = "attributesNamed"
+#: Bound keys that do not apply to the record: another connector's key, a type the key's connector writes no values on,
+#: a scope the key names that the record is outside, or a stored applicability context that rules it out. Left out of
+#: every condition on the key, with or without a negation, and counted as not applicable.
+NOT_APPLICABLE = "attributesNotApplicable"
+#: Keys in ``UNKNOWN`` only because the record holds no value and the key's contexts cannot say whether it applies (a
+#: dimension the row does not carry): the record lacks the key or the key does not apply to it, and either way it holds
+#: no value. ``evaluate.settle`` judges a condition under both readings and decides it when they agree.
+UNDECIDED = "attributesUndecided"
 #: Date keys whose value is a calendar date (the source wrote a bare ``YYYY-MM-DD``), not a time.
 CALENDAR = "attributesCalendar"
 _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 _KEYWORD_TYPES = (AttributeType.KEYWORD, AttributeType.ENUM, AttributeType.BOOL)
 _RANGE_TYPES = (AttributeType.NUMBER, AttributeType.DATE)
+#: Keys a grouping may name, when the definition is also facetable. A PERSON key groups by account, each group named
+#: only through ``attribute_refs``.
+_GROUPABLE = (*_KEYWORD_TYPES, AttributeType.PERSON)
+#: Keys whose condition words are kept as asked, for the conditions as applied: an enum's option ids and a PERSON or
+#: REFERENCE key's resolved ids name nothing the model asked in.
+_WORDS_KEPT = (AttributeType.ENUM, *REF_TYPES)
 
 
 class AttributeQueryError(ValueError):
@@ -177,13 +198,13 @@ def bind(query: RecordQuery, definitions: Mapping[str, AttributeDefinition]) -> 
     asked: dict[str, list[tuple[str, ...]]] = {}
     for cond in walk_conditions(query.where):
         if isinstance(cond, FieldCondition) and cond.attribute:
-            if cond.in_ is not None and bound[cond.field].type is AttributeType.ENUM:
+            if cond.in_ is not None and bound[cond.field].type in _WORDS_KEPT:
                 asked.setdefault(cond.field, []).append(tuple(cond.in_))
             _check_condition(cond, bound[cond.field])
     by = query.group_by
     if by is not None and is_attribute_key(by.field):
         d = bound[str(by.field)]
-        if d.type not in _KEYWORD_TYPES or not d.effective_capabilities.facetable:
+        if d.type not in _GROUPABLE or not d.effective_capabilities.facetable:
             raise AttributeQueryError(f"{d.label} ({d.type.value}) cannot be grouped by; group by a value attribute")
     if query.aggregate.op != "count" and is_attribute_key(query.aggregate.field):
         d = bound[str(query.aggregate.field)]
@@ -196,12 +217,31 @@ def bind(query: RecordQuery, definitions: Mapping[str, AttributeDefinition]) -> 
 #: asker can read. A deprecated definition's missing options were removed at the source.
 UNKNOWN_OPTION = "(unknown option)"
 REMOVED_OPTION = "(removed option)"
+#: How a PERSON value is shown when no person the asker may see is known for its account, and a REFERENCE value whose
+#: record the asker cannot open: never the stored id, which is the source's own and names nothing readable.
+UNNAMED_PERSON = "(a person not known here)"
+UNNAMED_RECORD = "(a record you cannot open)"
+
+
+class Named(str):
+    """A PERSON or REFERENCE value as ``attribute_refs`` named it: shown as it is, never read again as a stored form (a
+    readable record may be titled ``x:Launch``)."""
+
+    __slots__ = ()
 
 
 def shown_value(d: AttributeDefinition, value: Any) -> Any:  # noqa: ANN401 - a stored value, or a list of them
     """A stored value as an answer shows it: an enum option by its label (``AttributeDefinition.enum_label``), an
     option the definition does not list as ``UNKNOWN_OPTION``; any other type as stored. Only the values passed in are
-    looked up, so an answer reads the options of the values it shows and no others."""
+    looked up, so an answer reads the options of the values it shows and no others. A PERSON or REFERENCE value shows
+    as the name ``attribute_refs`` put in its place, and one still in its stored form as a fixed label."""
+    if d.type in REF_TYPES and value is not None:
+        if isinstance(value, (list, tuple, frozenset, set)):
+            return list(dict.fromkeys(shown_value(d, v) for v in value))
+        if isinstance(value, Named):
+            return value
+        # Not named (a path that named nothing): never the stored id, whatever it holds.
+        return UNNAMED_PERSON if d.type is AttributeType.PERSON else UNNAMED_RECORD
     if d.type is not AttributeType.ENUM or value is None:
         return value
     if isinstance(value, (list, tuple, frozenset, set)):
@@ -250,10 +290,30 @@ def with_shown_values(rows: Iterable[Mapping[str, Any]], key: str, d: AttributeD
     return out
 
 
+def with_identities(rows: Iterable[Mapping[str, Any]], key: str, identity: Mapping[str, str]) -> list[dict[str, Any]]:
+    """``rows`` with each of ``key``'s values replaced by who or what it names (``attribute_refs.identities``), for
+    counting by them: two values naming one person count a record once."""
+    out = []
+    for row in rows:
+        values = row.get(VALUES) or {}
+        value = values.get(key)
+        if value is None:
+            out.append(dict(row))
+            continue
+        items = value if isinstance(value, (list, tuple, set, frozenset)) else [value]
+        mapped = list(dict.fromkeys(identity.get(v, v) if isinstance(v, str) else v for v in items))
+        out.append({**row, VALUES: {**values, key: mapped if isinstance(value, (list, tuple, set, frozenset))
+                                    else mapped[0]}})
+    return out
+
+
 def _check_condition(cond: FieldCondition, d: AttributeDefinition) -> None:
     if not d.effective_capabilities.filterable:
         raise AttributeQueryError(f"{d.label} ({d.type.value}) is not a filter; pass its words in text.about")
     if cond.missing is not None:
+        return
+    if cond.in_ is not None and d.type in REF_TYPES:
+        # People or records, resolved to their stored forms at planning (``attribute_refs``), never compared as asked.
         return
     if cond.in_ is not None:
         if d.type not in _KEYWORD_TYPES:
@@ -295,17 +355,20 @@ def visible(definitions: Iterable[AttributeDefinition], readable_connectors: Ite
             if d.askable and (d.connector_id in readable or d.connector_id == ANY_SOURCE)}
 
 
-def _applies(d: AttributeDefinition, row: Mapping[str, Any]) -> bool:
+def _of_connector(d: AttributeDefinition, row: Mapping[str, Any]) -> bool:
     return d.connector_id == ANY_SOURCE or str(row.get("connectorId") or "") == d.connector_id
 
 
-def _chunk_stale(row: Mapping[str, Any], chunk: int) -> bool:
-    """Whether the record's values of ``chunk`` were read before the record last changed. A record whose claim map was
-    written with the record itself (no source version, no chunk stamps: a connector that keeps its map in the upsert)
-    holds the values of that write, so they are current."""
-    if row.get(SOURCE_VERSION) is None and not row.get(VALUES_AS_OF):
-        return False
-    return not chunk_is_current(row, chunk)
+def _in_scope(d: AttributeDefinition, row: Mapping[str, Any]) -> bool:
+    """Whether ``row``, a record of ``d``'s connector, is of a type the connector writes values on and inside the
+    narrower scope the key may name (a Notion key's data source, a Salesforce key's object, a repository;
+    ``attribute_key_scope``)."""
+    return d.connector_id == ANY_SOURCE or in_key_scope(d.connector_name, d.key, row)
+
+
+def _applicability(d: AttributeDefinition, row: Mapping[str, Any]) -> Applies:
+    """What ``d``'s stored contexts say of ``row``, judged from the definition and the row alone."""
+    return d.applies_to(applicability_subject(row)) if d.applicability else Applies.IN
 
 
 def _row_value(value: object) -> object:
@@ -339,21 +402,35 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
     found_extracted = found_extracted or {}
     content_rev = str(row.get("contentRev") or "")
     named: list[str] = []
+    outside: list[str] = []
+    undecided: list[str] = []
     for key, d in binding.definitions.items():
-        if not _applies(d, row):
+        if not _of_connector(d, row) or not _in_scope(d, row):
+            outside.append(key)
             continue
         claims = parse_extracted_claims(found_extracted, key)
-        if (stored or {}).get(key) is not None or claims:
+        holds = (stored or {}).get(key) is not None or bool(claims)
+        if holds:
             named.append(key)
         if source is None or not binding.answers(key):
             # A claim map that is not readable says nothing, and neither does one whose key's values are still being
-            # read for the connector: unknown, never absent.
+            # read for the connector (its contexts among them): unknown, never absent.
             unknown.append(key)
             continue
         resolution = resolve(
-            d, connector_value=source.get(key), connector_stale=_chunk_stale(row, binding.chunk(key)),
+            d, connector_value=source.get(key), connector_stale=connector_stale(row, d),
             extracted=claims, content_rev=content_rev,
         )
+        # A stored value decides; without one, the key's contexts may only narrow where it applies, and only on a
+        # record known to hold none: a stale or unread chunk may hold one now, so it stays unknown, as on any record.
+        verdict = Applies.IN if holds or resolution.state is not ResolvedState.ABSENT else _applicability(d, row)
+        if verdict is Applies.OUT:
+            outside.append(key)
+            continue
+        if verdict is Applies.UNKNOWN:
+            unknown.append(key)
+            undecided.append(key)
+            continue
         if resolution.state is ResolvedState.VALUE:
             values[key] = _row_value(resolution.value)
             if resolution.method is ClaimMethod.EXTRACTED:
@@ -365,7 +442,24 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
         else:
             absent.append(key)
     out[VALUES], out[UNKNOWN], out[ABSENT], out[EXTRACTED] = values, unknown, absent, extracted
-    out[CALENDAR], out[NAMED] = calendar, named
+    out[CALENDAR], out[NAMED], out[NOT_APPLICABLE], out[UNDECIDED] = calendar, named, outside, undecided
+    return out
+
+
+def undecided(row: Mapping[str, Any]) -> tuple[str, ...]:
+    """The keys ``row`` holds no value of whose contexts cannot say whether they apply to it (``UNDECIDED``)."""
+    return tuple(row.get(UNDECIDED) or ())
+
+
+def read_as(row: Mapping[str, Any], applying: Iterable[str], not_applying: Iterable[str]) -> dict[str, Any]:
+    """``row`` with undecided keys read one way: those in ``applying`` held by it with no value, those in
+    ``not_applying`` not applying to it."""
+    on, off = set(applying), set(not_applying)
+    out = dict(row)
+    out[UNKNOWN] = [k for k in row.get(UNKNOWN) or () if k not in on | off]
+    out[UNDECIDED] = [k for k in row.get(UNDECIDED) or () if k not in on | off]
+    out[ABSENT] = [*(row.get(ABSENT) or ()), *sorted(on)]
+    out[NOT_APPLICABLE] = [*(row.get(NOT_APPLICABLE) or ()), *sorted(off)]
     return out
 
 
@@ -390,6 +484,11 @@ def applies(row: Mapping[str, Any], key: str) -> bool:
     return key in (row.get(VALUES) or {}) or key in (row.get(ABSENT) or ()) or is_unknown(row, key)
 
 
+def not_applicable(row: Mapping[str, Any], key: str) -> bool:
+    """A record the key does not apply to (``NOT_APPLICABLE``): never a value, never missing, never unknown."""
+    return key in (row.get(NOT_APPLICABLE) or ())
+
+
 @dataclass
 class AttributeSummary:
     """One key over the matched records: how many hold a value, how many are unknown, the top values (keywords) or the
@@ -405,11 +504,14 @@ class AttributeSummary:
 
 def summarize(
     key: str, rows: Iterable[Mapping[str, Any]], *, top: int = MAX_ATTRIBUTE_VALUES,
-    definition: AttributeDefinition | None = None,
+    definition: AttributeDefinition | None = None, identity: Mapping[str, str] | None = None,
 ) -> AttributeSummary:
-    """``definition``: the key's, so its values are counted as shown (``shown_value``)."""
+    """``definition``: the key's, so its values are counted as shown (``shown_value``). ``identity``: a PERSON or
+    REFERENCE key's values by who or what they name (``with_identities``)."""
     if definition is not None and definition.type is AttributeType.ENUM:
         rows = with_shown_values(rows, key, definition)
+    if identity is not None:
+        rows = with_identities(rows, key, identity)
     out = AttributeSummary(key)
     counts: Counter[str] = Counter()
     numbers: list[float] = []
@@ -447,8 +549,9 @@ def relative_bounds(query: RecordQuery) -> bool:
 
 __all__ = [
     "CALENDAR", "is_bare_date", "is_calendar",
-    "ABSENT", "EXTRACTED", "MAX_ATTRIBUTE_VALUES", "NAMED", "UNKNOWN", "VALUES", "AttributeBinding", "AttributeQueryError",
+    "ABSENT", "EXTRACTED", "MAX_ATTRIBUTE_VALUES", "NAMED", "NOT_APPLICABLE", "UNKNOWN", "VALUES", "AttributeBinding", "AttributeQueryError",
     "AttributeSummary", "Route", "RouteReason", "UnknownAttribute", "applies", "bind", "is_unknown", "judged_words", "relative_bounds",
-    "needs_coverage", "resolve_row", "route", "summarize", "value_of", "visible",
-    "REMOVED_OPTION", "UNKNOWN_OPTION", "options_of", "shown_value", "with_shown_values",
+    "needs_coverage", "not_applicable", "resolve_row", "route", "summarize", "value_of", "visible",
+    "REMOVED_OPTION", "UNKNOWN_OPTION", "Named", "UNNAMED_PERSON", "UNNAMED_RECORD", "options_of", "shown_value",
+    "with_identities", "with_shown_values",
 ]

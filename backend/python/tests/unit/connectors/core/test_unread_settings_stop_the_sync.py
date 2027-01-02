@@ -91,6 +91,7 @@ def sync(request: pytest.FixtureRequest) -> Any:  # noqa: ANN401
     store = Store(SAVED)
     connector = cls(logging.getLogger("unread-settings"), AsyncMock(), MagicMock(), store, "conn-1", "team", "admin-1")
     connector.data_source = MagicMock()
+    connector.data_entities_processor.org_id = "org-1"  # a mock's str() would count as a call in _writes
     connector.drop_authenticator_link_if_listed = AsyncMock()
     connector.notify = connector.notify_and_wait = AsyncMock()
 
@@ -103,8 +104,10 @@ def sync(request: pytest.FixtureRequest) -> Any:  # noqa: ANN401
 
 
 def _writes(connector: Any) -> list[str]:  # noqa: ANN401
-    """What the run asked of the graph, except the reads and the gate it takes away before every run."""
-    return [name for name, _, _ in connector.data_entities_processor.mock_calls if name not in ("withdraw_team_app_edge",)]
+    """What the run asked of the graph, except the reads, whether it may sync access (a connector without a licence does
+    not, as this one), and the gate it takes away before every run."""
+    return [name for name, _, _ in connector.data_entities_processor.mock_calls
+            if name != "withdraw_team_app_edge" and not name.startswith("skips_permission_writes")]
 
 
 async def test_a_run_whose_settings_cannot_be_read_stops_and_says_so(sync: Any) -> None:  # noqa: ANN401

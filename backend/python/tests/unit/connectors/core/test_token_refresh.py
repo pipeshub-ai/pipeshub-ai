@@ -727,6 +727,28 @@ class TestBuildCompleteOAuthConfig:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("saved", ["shared app", "connector"])
+    @pytest.mark.parametrize(("directory", "segment"), [
+        ({"tenantId": "contoso-id"}, "contoso-id"), ({"tenant_id": "contoso-id"}, "contoso-id"), ({"tenantId": "", "tenant_id": "contoso-id"}, "common"),
+        ({"tenantId": "common"}, "common"), ({"tenantId": "Organizations"}, "common"), ({"tenantId": "consumers"}, "common"), ({}, "common"),
+    ])
+    async def test_a_microsoft_refresh_goes_to_the_directory_of_the_sign_in(self, saved, directory, segment) -> None:
+        """An app limited to one directory is refused at /common: the sign-in ended after an hour and never came back."""
+        login = "https://login.microsoftonline.com/{}/oauth2/v2.0/{}"
+        urls = {"authorizeUrl": login.format("common", "authorize"), "tokenUrl": login.format("common", "token")}
+        app = {"clientId": "cid", "clientSecret": "csec", **directory}
+        svc = _make_service()
+        svc._enrich_from_registry = MagicMock()
+        svc._fetch_shared_oauth_config = AsyncMock(return_value={**urls, "config": app} if saved == "shared app" else {})
+        # A connector linked to an app has no say in where the app's secret goes.
+        own = {"tenantId": "someone-elses-id"} if saved == "shared app" else {**urls, **app}
+        auth_config = {"oauthConfigId": "oid1", "connectorScope": "personal", **own}
+
+        result = await svc._build_complete_oauth_config("c1", "Outlook Personal", auth_config)
+        assert result["tokenUrl"] == login.format(segment, "token")
+        assert result["authorizeUrl"] == login.format(segment, "authorize")
+
+    @pytest.mark.asyncio
     async def test_fallback_to_auth_config(self):
         svc = _make_service()
         svc._fetch_shared_oauth_config = AsyncMock(return_value={})

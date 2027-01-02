@@ -380,10 +380,12 @@ class TestRefreshAllTokens:
 
 
 from app.connectors.core.base.token_service.oauth_service import (  # noqa: E402
+    OAuthToken,
     RefreshTokenInvalidError,
 )
 from app.connectors.core.base.token_service.token_refresh_service import (  # noqa: E402
     MAX_REFRESH_TOKEN_INVALID_FAILURES,
+    replacing,
 )
 from tests.support.config_double import bridge_cas  # noqa: E402
 
@@ -468,6 +470,42 @@ class TestConcurrentRefreshRace:
         assert not any(isinstance(r, Exception) for r in results), results
         # Nothing was counted against the connector, so it stays authenticated.
         assert svc._invalid_refresh_failures.get("conn-1", 0) == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("planned_first", [True, False])
+    async def test_a_kept_refresh_token_does_not_hide_an_earlier_refresh(self, planned_first: bool) -> None:
+        """Salesforce keeps it, and ends the access token before with each refresh: a second one would end the first's."""
+        svc, _cs, _ = _make_service()
+        store = {"credentials": {"access_token": "at0", "refresh_token": "rt0"}}
+        svc.configuration_service = self._rotating_config_service(store)
+        calls = []
+
+        async def _refresh(used_token: str, **_: object) -> OAuthToken:
+            calls.append(used_token)
+            await asyncio.sleep(0)  # force interleaving
+            return OAuthToken(f"at{len(calls)}", refresh_token="rt0", expires_in=3600)
+
+        async def planned() -> OAuthToken:
+            token, _ = await svc._refresh_token_immediately("conn-1", "gitlab", OAuthToken("at0", refresh_token="rt0"))
+            return token
+
+        async def after_a_401() -> OAuthToken:
+            with replacing("at0"):
+                return await svc.refresh_now("conn-1", "gitlab", "rt0")
+
+        refreshes = [planned, after_a_401, after_a_401, planned]
+        with patch(
+            "app.connectors.core.base.token_service.token_refresh_service.get_oauth_config",
+            return_value=MagicMock(),
+        ), patch(
+            "app.connectors.core.base.token_service.oauth_service.OAuthProvider",
+            return_value=MagicMock(refresh_access_token=_refresh, close=AsyncMock()),
+        ):
+            tokens = await asyncio.gather(*(refresh() for refresh in (refreshes if planned_first else refreshes[1:])))
+            assert ([token.access_token for token in tokens], calls) == (["at1"] * len(tokens), ["rt0"])
+
+            with replacing("at1"):  # the stored one: this one is refreshed
+                assert (await svc.refresh_now("conn-1", "gitlab", "rt0")).access_token == "at2"
 
     @pytest.mark.asyncio
     async def test_superseded_rejection_does_not_deactivate(self):

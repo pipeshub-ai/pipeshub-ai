@@ -52,6 +52,20 @@ _POINTERS = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
 _LINK_ENDS = ("records", _BLOCKS)  # a code link ends on a record (whole file) or a block (symbol)
 
 
+def _prefix_scope(collection: str, field_name: str, prefix: str, filters: dict | None, org: str, limit: int) -> tuple[str, str] | None:
+    """``(connector, record group or '')`` when ``graph.code_files_by_prefix`` answers this prefix read (code-file paths within a connector, and
+    maybe one record group, of the bound org), within the arguments it accepts; None for any other read."""
+    f = filters or {}
+    conn, group = f.get("connectorId"), f.get("recordGroupId", "-")
+    # The function reads the bound org only: a filter naming another org keeps the plain statement, which answers it with nothing.
+    if (collection, field_name) != ("codeFiles", "filePath") or not set(f) <= {"orgId", "connectorId", "recordGroupId"} \
+            or any(k == "orgId" and v != org for k, v in f.items()):
+        return None
+    if not (isinstance(conn, str) and 0 < len(conn) <= 200 and isinstance(group, str) and 0 < len(group) <= 200 and len(prefix) <= 4096 and 0 < limit <= 20000):
+        return None
+    return conn, "" if "recordGroupId" not in f else group
+
+
 def _filters(filters: dict | None, in_filters: dict | None = None) -> list:
     """The three parameters of the fixed filter predicate: equality keys, their JSON values, and the membership filters as one JSON object.
     Empty ones constrain nothing (a missing property equals null only through ``IS DISTINCT FROM``, as before)."""
@@ -413,16 +427,21 @@ class CodeGraphMixin(PgBase):
                                         transaction: str | None = None, *, raise_on_error: bool = False, return_fields: list[str] | None = None) -> list[dict]:
         org = current_org_id()
         keys, vals, ins = _filters(filters)
+        scope = _prefix_scope(collection, field_name, prefix, filters, org, limit)
         try:
-            if (collection, field_name) == ("codeFiles", "filePath"):      # the indexed form: the range the text_pattern_ops index serves
+            if scope is not None:
+                # graph_0060: a prefix within the connector (and record group), by its index; under row-level security a plain statement cannot seek it.
+                rows = await self._q(lambda tx: tx.fetch(
+                    "/* pipeshub:graph.code_files_by_prefix */ SELECT node_id, doc FROM graph.code_files_by_prefix($1, $2, $3, $4)", *scope, prefix, limit), transaction)
+            elif (collection, field_name) == ("codeFiles", "filePath"):      # the indexed form: the range the text_pattern_ops index serves
                 rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_nodes_by_field_prefix_path */ SELECT n.doc FROM graph.nodes n
                     WHERE n.org_id = $1 AND n.coll = $2 AND $3::text IS NOT NULL AND n.doc->>'filePath' ~>=~ $4::text AND n.doc->>'filePath' ~<~ ($4::text || chr(1114111))
-                    AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE n.doc->f.k IS DISTINCT FROM f.v::jsonb)
+                    AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE CASE WHEN f.v = 'null' THEN coalesce(n.doc->f.k, 'null'::jsonb) <> 'null'::jsonb ELSE n.doc->f.k IS DISTINCT FROM f.v::jsonb END)
                 AND NOT EXISTS (SELECT 1 FROM jsonb_each($8::jsonb) f WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(f.value) x WHERE x = n.doc->f.key)) LIMIT $5""", org, collection, _field(field_name), prefix, limit, keys, vals, ins), transaction)
             else:
                 rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_nodes_by_field_prefix */ SELECT n.doc FROM graph.nodes n
                     WHERE n.org_id = $1 AND n.coll = $2 AND n.doc->>$3 ~>=~ $4::text AND n.doc->>$3 ~<~ ($4::text || chr(1114111))
-                    AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE n.doc->f.k IS DISTINCT FROM f.v::jsonb)
+                    AND NOT EXISTS (SELECT 1 FROM unnest($6::text[], $7::text[]) f(k, v) WHERE CASE WHEN f.v = 'null' THEN coalesce(n.doc->f.k, 'null'::jsonb) <> 'null'::jsonb ELSE n.doc->f.k IS DISTINCT FROM f.v::jsonb END)
                 AND NOT EXISTS (SELECT 1 FROM jsonb_each($8::jsonb) f WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(f.value) x WHERE x = n.doc->f.key)) LIMIT $5""", org, collection, _field(field_name), prefix, limit, keys, vals, ins), transaction)
         except Exception as e:
             if raise_on_error:
@@ -657,7 +676,7 @@ class CodeGraphMixin(PgBase):
 
     async def find_blocks_by_external_ref_prefix(self, org_id: str, connector_id: str, prefixes: list[str], limit: int,
                                                  record_group_ids: list[str] | None = None, transaction: str | None = None, *,
-                                                 raise_on_error: bool = False) -> list[dict[str, Any]]:
+                                                 raise_on_error: bool = False, after_key: str | None = None) -> list[dict[str, Any]]:
         org = current_org_id()
         if not prefixes:
             return []
@@ -667,7 +686,8 @@ class CodeGraphMixin(PgBase):
                 AND ($5::text[] IS NULL OR n.doc->>'recordGroupId' = ANY($5::text[]))
                 AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(n.doc->'externalRefs') = 'array'
                     THEN n.doc->'externalRefs' END) r(v), unnest($6::text[]) p(v) WHERE starts_with(r.v, p.v))
-                ORDER BY n.id LIMIT $7""", org, _BLOCKS, org_id, connector_id, record_group_ids, prefixes, limit), transaction)
+                AND ($8::text IS NULL OR n.id > $8::text)
+                ORDER BY n.id LIMIT $7""", org, _BLOCKS, org_id, connector_id, record_group_ids, prefixes, limit, after_key), transaction)
         except Exception as e:
             if raise_on_error:
                 raise
@@ -921,6 +941,7 @@ class CodeGraphMixin(PgBase):
         self, org_id: str, *, after: Any, limit: int, older_than_ms: int, dry_run: bool,  # noqa: ANN401
     ) -> dict[str, Any]:
         """See ``IGraphDBProvider.delete_orphan_blocks``."""
+        org_id = current_org_id()       # refuses a system context, which would read any org's blocks through the jobs role
         after = after if isinstance(after, str) else ""
         page = await self._q(lambda tx: tx.fetch(ORPHAN_BLOCKS_PAGE_SQL, org_id, after, max(1, int(limit))), None)
         if not page:

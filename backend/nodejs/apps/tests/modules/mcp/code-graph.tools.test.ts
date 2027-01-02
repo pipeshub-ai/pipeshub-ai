@@ -64,11 +64,29 @@ describe('MCP code-graph tools', () => {
     expect(register().get('pipeshub_code_impact')!.config.description.startsWith('Use first')).to.equal(true)
   })
 
-  it('tells the agent to run impact before grep, in a short paragraph', () => {
-    const skill = CODE_GRAPH_INSTRUCTIONS.split('\n\n').find((p) => p.includes('before grep'))!
+  it('asks for a text search only where the result says the server search was cut', () => {
+    const tools = register()
+    for (const [name, { config }] of tools) {
+      expect(config.description, name).to.not.include('at each level')
+    }
+    for (const name of ['pipeshub_code_neighbours', 'pipeshub_code_impact', 'pipeshub_code_impact_of_diff']) {
+      const d: string = tools.get(name)!.config.description
+      expect(d, name).to.include('server also searches')
+      expect(d, name).to.include('only when `unlinked_call_sites.truncated` is true')
+    }
+    for (const name of ['pipeshub_code_path', 'pipeshub_code_entry_points']) {
+      expect(tools.get(name)!.config.description, name).to.not.include('server also searches')
+    }
+    expect(CODE_GRAPH_INSTRUCTIONS).to.not.include('`complete: false`')
+  })
+
+  it('tells the agent to run impact and grep only on truncated call sites or a non-call use, in a short paragraph', () => {
+    const skill = CODE_GRAPH_INSTRUCTIONS.split('\n\n').find((p) => p.includes('grep only if'))!
     expect(skill.length).to.be.below(600)
     expect(skill).to.include('call pipeshub_code_impact')
-    expect(skill).to.include('read only the files and')
+    expect(skill).to.include('read only what it lists')
+    expect(skill.replace(/\s+/g, ' ')).to.include('grep only if they are `truncated`')
+    expect(skill).to.include('used as a value') // call edges and the call-text scan see calls only
   })
 
   it('takes edge_types for impact, refuses an unknown one, and forwards it', async () => {
@@ -82,6 +100,22 @@ describe('MCP code-graph tools', () => {
     fetchStub.resolves(jsonResponse(200, {}))
     await tool.handler({ ...target, edge_types: ['CALLS'] })
     expect(JSON.parse(fetchStub.firstCall.args[1].body).edge_types).to.deep.equal(['CALLS'])
+  })
+
+  it('takes offset for impact and search, refuses a negative one, and forwards it', async () => {
+    for (const [name, args] of [
+      ['pipeshub_code_impact', { repo: 'x/y', file_path: 'a.py', qualified_name: 'function:a' }],
+      ['pipeshub_code_search', { repo: 'x/y', pattern: 'a' }],
+    ] as const) {
+      const tool = register().get(name)!
+      const schema = z.object(tool.config.inputSchema)
+      expect(schema.safeParse({ ...args, offset: 500 }).success, name).to.equal(true)
+      expect(schema.safeParse({ ...args, offset: -1 }).success, name).to.equal(false)
+      expect(schema.safeParse({ ...args, offset: 1.5 }).success, name).to.equal(false)
+      fetchStub.resolves(jsonResponse(200, {}))
+      await tool.handler({ ...args, offset: 500 })
+      expect(JSON.parse(fetchStub.lastCall.args[1].body).offset, name).to.equal(500)
+    }
   })
 
   it("forwards the caller's own token to the query service", async () => {

@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import sys
+import unicodedata
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Dict, List, Optional, TextIO, Tuple, TypeVar
@@ -39,7 +40,7 @@ from app.modules.parsers.plain_table_layout import (
     table_summary_lead,
 )
 from app.modules.parsers.text_decoding import decode_text
-from app.services.paid_calls.accessors import indexing_table_model, mode_is_private
+from app.services.paid_calls.accessors import mode_is_private
 from app.services.paid_calls.interface import TablePurpose
 from app.services.paid_calls.table_sites import table_call
 from app.services.parsing.interface import ParseResult
@@ -62,6 +63,7 @@ from app.utils.table_enrichment import (
     describe_row_dicts,
     fallback_table_summary,
     gather_or_cancel,
+    indexing_llm_or_none,
     stored_row_texts,
     tables_without_model,
     with_plain_table_summaries,
@@ -254,9 +256,8 @@ class CSVParser:
             # The org's mode, not the table-summary setting: a cloud org may turn table summaries off too.
             private = await mode_is_private()
             text = delimited_text(content, record_name.rsplit(".", 1)[-1] if "." in record_name else "csv", private=private)
-            llm = None
-            if not plain:
-                llm = await indexing_table_model(self.config_service)
+            # None when no model is set up too: the rows are indexed as plain text, as tables in documents are.
+            llm = None if plain else await indexing_llm_or_none(self.config_service, logger)
 
             if parse_pool.should_offload(len(content)):
                 tables = await self.read_tables_in_worker(text, record_name)
@@ -482,19 +483,18 @@ class CSVParser:
         if value.lower() in ("true", "false"):
             return value.lower() == "true"
 
-        # Try to convert to integer
-        try:
-            return int(value)
-        except ValueError:
-            pass
+        # A number only if it prints back as written: "007", "1.10" and "12E4" would not
+        for number in (int, float):
+            try:
+                parsed = number(value)
+            except ValueError:
+                continue
+            written = value.strip()
+            if not written.isascii():  # another script's digits: "१२००" is still 1200
+                written = "".join(str(unicodedata.decimal(c, c)) for c in written)
+            if str(parsed) == written and written not in ("nan", "inf", "-inf"):
+                return parsed
 
-        # Try to convert to float
-        try:
-            return float(value)
-        except ValueError:
-            pass
-
-        # Return as string if no other type matches
         return value
 
     def _count_empty_values(self, row: Dict[str, Any]) -> int:

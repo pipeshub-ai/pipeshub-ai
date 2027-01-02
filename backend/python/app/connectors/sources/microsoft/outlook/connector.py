@@ -1,5 +1,4 @@
 import base64
-import html
 import uuid
 from collections.abc import AsyncGenerator, Awaitable
 from datetime import datetime, timedelta, timezone
@@ -92,6 +91,7 @@ from app.connectors.sources.microsoft.common.content_type_utils import (
     attachment_metadata_from_graph,
 )
 from app.connectors.sources.microsoft.common.exchange_admin import ExchangeAdminClient, SharedMailbox
+from app.connectors.sources.microsoft.common.mail_metadata import with_searchable_headers
 from app.connectors.sources.microsoft.common.msgraph_client import (
     RecordUpdate,
     UserListing,
@@ -129,6 +129,7 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     graph_stream_error,
     iter_graph_stream,
     mail_author,
+    mail_core_fields,
     mail_sender,
     mail_sent_at,
     mail_thread_ref,
@@ -154,6 +155,7 @@ from app.models.entities import (
     RecordType,
     SourcePerson,
 )
+from app.models.mail_fields import RecipientParseTally, mailbox_id_or_none
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.microsoft.microsoft import (
@@ -418,6 +420,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         self.indexing_filters: FilterCollection = FilterCollection()
         # What this run skipped after errors, for its one summary notification.
         self._skipped: dict[str, int] = {"mailboxes": 0, "shared mailboxes": 0, "folders": 0, "groups": 0}
+        self._recipient_tally = RecipientParseTally()
 
 
     async def init(self) -> bool:
@@ -620,6 +623,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         """Run full Outlook sync - users, groups, emails and attachments."""
         self._exchange, self._exchange_access, self._user_mailbox_ids = None, False, set()
         self._member_ids, self._delegate_ids = {}, None
+        # Reset before anything that can fail: the finally logs this round's counts, never the last round's.
+        self._recipient_tally = RecipientParseTally()
         try:
             org_id = self.data_entities_processor.org_id
             self.logger.info("Starting Outlook sync...")
@@ -685,6 +690,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             await notify_sync_outcome(self, e, self._skipped)
             raise
         finally:
+            self._recipient_tally.log(self.logger, self.connector_id)
             if self._exchange is not None:
                 await self._exchange.close()
                 self._exchange = None
@@ -1666,6 +1672,10 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 is_parent=False,
                 internet_message_id='',
                 conversation_index='',
+                # Only what a post says plainly: Graph's post ``from`` and ``hasAttachments`` are not described as a
+                # message's are, so the sender and attachment fields stay unknown for group mail.
+                received_at_timestamp=datetime_to_epoch_ms(post.received_date_time),
+                mailbox_id=mailbox_id_or_none(group_id),
             )
 
             # Apply indexing filter
@@ -2652,16 +2662,19 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             message_count = 0
             mail_records = []  # Collect mail records for thread processing
             failed_ids: list[str] = []
-            removed_ids: list[str] = []
+            removed_ids: dict[str, None] = {}  # in order, without the mails a later page listed again
             new_delta_link = None
+            link_filtered = bool((sync_point or {}).get(OutlookSyncPointKeys.LINK_FILTERED, True))
             seen_ids: set[str] | None = None  # every mail id of a full read, failed ones included
-            async for result in self._get_all_messages_delta_external(user_id, folder_id, delta_link):
+            async for result in self._get_all_messages_delta_external(user_id, folder_id, delta_link, link_filtered=link_filtered):
                 message_count += len(result.messages)
                 new_delta_link = result.delta_link
+                link_filtered = result.link_filtered
                 if result.full_read:
                     seen_ids = (seen_ids or set()) | {m.id for m in result.messages if m.id}
                 page_records = []
                 for message in result.messages:
+                    removed_ids.pop(message.id, None)
                     record_updates, ok = await self._process_single_message(
                         org_id, user, message, folder_id, folder_name, metadata_read=metadata_read
                     )
@@ -2669,7 +2682,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         failed_ids.append(message.id)
                     for update in record_updates:
                         if update.is_deleted:
-                            removed_ids.append(update.external_record_id)
+                            removed_ids[update.external_record_id] = None
                         elif update.record:
                             page_records.append((update.record, update.new_permissions or []))
                             if update.record.record_type == RecordType.MAIL:
@@ -2681,6 +2694,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             sync_point_data = {
                 OutlookSyncPointKeys.DELTA_LINK: new_delta_link,
+                OutlookSyncPointKeys.LINK_FILTERED: link_filtered,
                 OutlookSyncPointKeys.METADATA_READ: metadata_read,
                 OutlookSyncPointKeys.LAST_SYNC_TIMESTAMP: get_epoch_timestamp_in_ms(),
                 OutlookSyncPointKeys.FOLDER_ID: folder_id,
@@ -2688,10 +2702,10 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             }
             if failed_ids:
                 await self._hold_back_folder_link(
-                    sync_point_key, sync_point, sync_point_data, folder_id, removed_ids, failed_ids,
+                    sync_point_key, sync_point, sync_point_data, folder_id, list(removed_ids), failed_ids,
                 )
             else:
-                await self._save_folder_link(sync_point_key, sync_point_data, folder_id, removed_ids)
+                await self._save_folder_link(sync_point_key, sync_point_data, folder_id, list(removed_ids))
             if seen_ids is not None:
                 await self._note_full_read(folder_id, seen_ids)
 
@@ -2705,7 +2719,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             raise
 
     async def _get_all_messages_delta_external(
-        self, user_id: str, folder_id: str, delta_link: str | None = None
+        self, user_id: str, folder_id: str, delta_link: str | None = None,
+        *, link_filtered: bool = True,
     ) -> AsyncGenerator[MessagesDeltaResult, None]:
         """Yield a folder's messages page by page using delta sync from external Outlook API.
 
@@ -2721,6 +2736,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             user_id: User identifier
             folder_id: Mail folder identifier
             delta_link: Previously saved deltaLink for incremental sync (optional)
+            link_filtered: Whether delta_link carries the Received Date filter
 
         Yields:
             MessagesDeltaResult with:
@@ -2736,6 +2752,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # receivedDateTime filter only supports 'ge' (greater than or equal)
             # For 'le' (IS_BEFORE), we apply client-side filtering after fetching
             filter_string = None
+            received_after_dt: datetime | None = None
             received_before_dt: datetime | None = None  # For client-side filtering
 
             received_date_filter = self.sync_filters.get(SyncFilterKey.RECEIVED_DATE)
@@ -2745,6 +2762,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 # API supports 'ge' (greater than or equal) - apply server-side
                 if received_after_iso:
                     filter_string = f"{OutlookODataFields.RECEIVED_DATE_TIME} ge {received_after_iso}Z"
+                    received_after_dt = datetime.strptime(received_after_iso, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
                     self.logger.debug(f"Applying received date filter (server-side): {filter_string}")
 
                 # API doesn't support 'le' - we'll filter client-side
@@ -2753,20 +2771,21 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     received_before_dt = datetime.strptime(received_before_iso, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
                     self.logger.debug(f"Will apply received date filter (client-side): receivedDateTime before {received_before_iso}")
 
-            def fetch_page(url: str | None, headers: dict[str, str] | None = None) -> Awaitable[object]:
+            def fetch_page(url: str | None, headers: dict[str, str] | None = None, *, filtered: bool = True) -> Awaitable[object]:
                 return self.external_outlook_client.users_user_mail_folders_mail_folder_messages_delta(
                     user_id=user_id,
                     mailFolder_id=folder_id,
                     continuation_url=url,
                     page_size=OutlookSyncConfig.MESSAGE_PAGE_SIZE,
-                    filter=filter_string,
+                    filter=filter_string if filtered else None,
                     select=OutlookAPIFields.MESSAGE_SELECT_FIELDS,
                     expand=list(source_metadata().mail_expand()) or None,
                     headers=headers,
                 )
 
-            async for page_messages, new_delta_link, full_read in read_delta_pages(
+            async for page_messages, new_delta_link, full_read, new_link_filtered in read_delta_pages(
                 fetch_page, delta_link, folder_id, self.logger, shared_mailbox=user_id in self._shared_mailbox_ids,
+                received_after=received_after_dt, is_stored=self._is_mail_stored, link_filtered=link_filtered,
             ):
                 messages = page_messages
                 # Apply client-side filtering for IS_BEFORE if needed
@@ -2802,7 +2821,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                             f"(filtered out {filtered_out} messages received after cutoff)"
                         )
 
-                yield MessagesDeltaResult(messages=messages, delta_link=new_delta_link, full_read=full_read)
+                yield MessagesDeltaResult(
+                    messages=messages, delta_link=new_delta_link, full_read=full_read, link_filtered=new_link_filtered,
+                )
 
         except Exception as e:
             # Raise, not an empty result: the folder counts as failed and keeps its link.
@@ -2843,7 +2864,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             # Process email with attachments
             email_update = await self._process_single_email_with_folder(
-                org_id, user.email, message, folder_id, folder_name, metadata_read=metadata_read
+                org_id, user.email, message, folder_id, folder_name, metadata_read=metadata_read,
+                mailbox_id=user.source_user_id, recipient_tally=self._recipient_tally,
             )
             if email_update and await self._nothing_to_write(email_update):
                 email_update = None  # and no attachment listing
@@ -2884,13 +2906,18 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         existing_record: Record | None = None,
         *,
         metadata_read: bool = False,
+        mailbox_id: str | None = None,
+        recipient_tally: RecipientParseTally | None = None,
     ) -> RecordUpdate | None:
         """Process a single email with folder information.
 
         Args:
             message: Pydantic Message object
             existing_record: Optional existing record to skip DB lookup (used during reindex)
+            recipient_tally: The sync round's count of recipient entries that are not addresses; a reindex,
+                which is no part of a round, passes none
             metadata_read: The read asked for the mail's source metadata; otherwise the record keeps what it holds
+            mailbox_id: The Graph object id of the user or shared mailbox the mail was read from
         """
         try:
             # message is a Pydantic Message object
@@ -2956,6 +2983,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 is_parent=False,
                 internet_message_id=message.internet_message_id or '',
                 conversation_index=normalize_conversation_index(message.conversation_index),
+                **mail_core_fields(message, mailbox_id, recipient_tally),
             )
 
             held = held_metadata(existing_record)
@@ -3250,39 +3278,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         )
 
     def _augment_email_html_with_metadata(self, email_body: str, record: MailRecord) -> str:
-        """Augment email HTML with searchable recipient metadata.
-
-        Prepends a hidden div containing email metadata (from, to, cc, bcc, subject)
-        to the HTML content. This makes recipient information searchable while keeping
-        the original email HTML intact and visually unaffected.
-
-        Args:
-            email_body: Original HTML content from email body
-            record: MailRecord containing metadata (from, to, cc, bcc, subject)
-
-        Returns:
-            HTML string with prepended metadata div
-        """
-        metadata_parts = {
-            "From": record.from_email,
-            "To": ", ".join(record.to_emails) if record.to_emails else None,
-            "CC": ", ".join(record.cc_emails) if record.cc_emails else None,
-            "BCC": ", ".join(record.bcc_emails) if record.bcc_emails else None,
-            "Subject": record.subject,
-        }
-
-        metadata_lines = [
-            f"{key}: {html.escape(value)}"
-            for key, value in metadata_parts.items()
-            if value
-        ]
-
-        if metadata_lines:
-            metadata_content = "<br>\n".join(metadata_lines)
-            metadata_div = f'<div style="display:none;" class="email-metadata">{metadata_content}</div>\n'
-            return metadata_div + email_body
-
-        return email_body
+        """The mail's HTML with its headers in a hidden block in front, so they are indexed with its text."""
+        return with_searchable_headers(email_body, record)
 
     async def stream_record(self, record: Record) -> StreamingResponse:
         """Stream record content (email or attachment)."""
@@ -4333,7 +4330,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             email_update = await self._process_single_email_with_folder(
                 org_id, user_email, message, folder_id, folder_name,
-                existing_record=record  # Pass record to skip DB lookup
+                existing_record=record,  # Pass record to skip DB lookup
+                mailbox_id=user_id,
             )
 
             if not email_update or not email_update.record:

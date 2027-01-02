@@ -47,8 +47,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _NO_KB_SENTINEL = "NO_KB_SELECTED"
-#: The current turn's readable attachments as virtual record ids, which chat
-#: mode also adds to ``filters["kb"]`` so search covers them.
+#: The current turn's readable attachments as virtual record ids. They are no sources: chat mode keeps them out of
+#: ``filters``, and the functions below leave out one that is named there all the same.
 ATTACHMENT_RECORD_IDS_KEY = "attachment_record_ids"
 
 
@@ -140,16 +140,15 @@ class KnowledgeScope:
 def browsable_app_ids(state: "ChatState", scope: KnowledgeScope) -> list[str]:
     """The scope's whole apps a listing may filter by connector id: connectors
     and knowledge bases alike, since a knowledge base is an app whose id is its
-    records' ``connectorId``. A chat-mode turn adds its attachments' virtual
-    record ids to ``kb``; they are not apps, and as a connector filter they
-    would hide everything."""
+    records' ``connectorId``. An attachment is no app, and as a connector filter
+    it would hide everything."""
     attached = set(state.get(ATTACHMENT_RECORD_IDS_KEY) or ())
     return [i for i in dict.fromkeys([*scope.app_ids, *scope.kb_ids]) if i not in attached]
 
 
 def selected_node_ids(state: "ChatState") -> list[str]:
     """Every node the turn's selection below app level names, whole apps and
-    collections included, without the attachments chat mode adds to ``kb``."""
+    collections included, without the turn's attachments."""
     filters = state.get("filters") or {}
     attached = set(state.get(ATTACHMENT_RECORD_IDS_KEY) or ())
     return list(dict.fromkeys(
@@ -160,7 +159,7 @@ def selected_node_ids(state: "ChatState") -> list[str]:
 
 def turn_picked_sources(state: "ChatState") -> bool:
     """Whether the turn is limited to sources the user picked (or a project's,
-    under ``strictScope``), not counting the attachments chat mode adds."""
+    under ``strictScope``), not counting the turn's attachments."""
     return _turn_picked_apps(state) is not None
 
 
@@ -184,7 +183,7 @@ def _navigation_is_limited(state: "Mapping[str, object]") -> bool:
 
 
 def _turn_picked_apps(state: "Mapping[str, object]") -> frozenset[str] | None:
-    """``_picked_apps`` without the attachments chat mode adds to ``kb``: they
+    """``_picked_apps`` without the turn's attachments: they
     are part of the question, and as picked apps they would hide every source.
     A project's strict scope keeps what it names."""
     filters = state.get("filters") or {}
@@ -543,7 +542,7 @@ async def ids_refused_by_turn_filters(
     if not ids or (turn_people_clauses(state) is None and turn_dates_of(state) is None):
         return set()
     inside = await ids_within_scope(state, graph_provider, user_key, org_id, ids, with_people=False)
-    shown = await _ids_not_in_hidden_apps(state, graph_provider, [i for i in ids if i in inside])
+    shown = await ids_not_in_hidden_apps(state, graph_provider, [i for i in ids if i in inside])
     readable = await ids_the_user_can_read(graph_provider, user_key, org_id, shown)
     caller_key = caller_key or await turn_caller_key(state, graph_provider, org_id)
     if caller_key == UNRESOLVED_CALLER:
@@ -571,10 +570,10 @@ async def turn_caller_key(
     return await resolve_user_key(graph_provider, caller, org_id) or UNRESOLVED_CALLER
 
 
-async def _ids_not_in_hidden_apps(
+async def ids_not_in_hidden_apps(
     state: "Mapping[str, object]", graph_provider: "IGraphDBProvider", record_ids: list[str],
 ) -> list[str]:
-    """``record_ids`` less the records of a switched-off demo app, which every browse treats as not there.
+    """``record_ids`` less a switched-off demo app and its records, which every browse treats as not there.
 
     Raises:
         PermissionVerificationUnavailableError: the records could not be read.
@@ -595,7 +594,7 @@ async def _ids_not_in_hidden_apps(
     except Exception as exc:
         raise PermissionVerificationUnavailableError() from exc
     out = {str(row.get("id")) for row in rows or [] if isinstance(row, dict) and row.get("connectorId") in hidden}
-    return [i for i in record_ids if i not in out]
+    return [i for i in record_ids if i not in out and i not in hidden]
 
 
 async def ids_the_user_can_read(

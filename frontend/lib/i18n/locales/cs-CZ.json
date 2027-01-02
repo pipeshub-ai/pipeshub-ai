@@ -241,6 +241,7 @@
     "uploadFailedDefault": "Nahrávání se nezdařilo",
     "uploadIncomplete": "Nahrávání nebylo dokončeno",
     "serverError": "Nahrávání se nezdařilo na straně serveru",
+    "pictureNeedsModel": "Obrázky lze číst jen pomocí modelu AI. Až bude připojen, nahrajte tento obrázek znovu.",
     "skippedFolderFailed": "Přeskočeno: vytvoření složky se nezdařilo",
     "genericFailureHint": "Nahrávání se nezdařilo. Zkuste to znovu nebo použijte podporovaný typ souboru.",
     "ariaFailed": "{{name}}, nahrávání se nezdařilo",
@@ -538,6 +539,20 @@
       "label": "Zdroj smazán",
       "hint": "Obsah byl odstraněn, protože byl smazán zdroj, ze kterého vznikl. Spusťte chat znovu a vytvořte ho znovu."
     }
+  },
+  "pins": {
+    "title": "Připnuté soubory a přehledy",
+    "seeAll": "Zobrazit vše",
+    "pin": "Připnout",
+    "unpin": "Odepnout",
+    "pinNamed": "Připnout: {{name}}",
+    "unpinNamed": "Odepnout: {{name}}",
+    "pinFailed": "Nepodařilo se připnout",
+    "unpinFailed": "Nepodařilo se odepnout",
+    "incomplete": "Některé připnuté položky se nepodařilo načíst. Zůstávají připnuté.",
+    "loadFailed": "Vaše připnuté položky se nepodařilo načíst",
+    "dashboard": "Přehled",
+    "file": "Soubor"
   },
   "notifications": {
     "title": "Oznámení",
@@ -1264,11 +1279,11 @@
       "sourceDeleted": "Tato odpověď je skrytá, protože asistent pro ni přečetl zdroj, který byl mezitím smazán. Zeptejte se znovu a dostanete odpověď z toho, co můžete otevřít teď.",
       "lostReader": "Tato odpověď je skrytá, protože použila zdroj, ke kterému nemáte přístup, například konektor nebo soubor, jehož sdílení se změnilo. Pokud ho potřebujete, požádejte správce.",
       "notTheirs": {
-        "personal": "Tato odpověď je skrytá, protože vznikla s přístupem osoby, která se ptala, a ten vy nemáte.",
+        "personal": "Tato odpověď je skrytá, protože vznikla s přístupem osoby, která se ptala, a ten vy nemáte. Položte otázku sami a dostanete odpověď z toho, co můžete otevřít.",
         "agent": "Tato odpověď je skrytá, protože použila agenta, kterého nemůžete používat.",
         "deleted": "Tato odpověď je skrytá, protože zdroj, který použila, byl smazán.",
         "stopped": "Osoba, která se ptala, tuto odpověď zastavila.",
-        "sourcesNotKnown": "Tuto odpověď nevidí všichni v tomto chatu, protože její zdroje nejsou známé."
+        "sourcesNotKnown": "Tuto odpověď nevidí všichni v tomto chatu, protože její zdroje nejsou známé. Položte otázku sami a dostanete odpověď z toho, co můžete otevřít."
       },
       "unconfirmed": "Nepodařilo se ověřit váš přístup ke zdrojům, které tato odpověď použila, proto je zatím skrytá. Zkuste to za chvíli znovu.",
       "askAgain": "Zeptat se znovu"
@@ -2693,6 +2708,17 @@
         "description": "PipesHub byl obnoven ze zálohy. Tento zdroj zůstane pro čtenáře zavřený, dokud váš program vše nepošle znovu. Potom požádejte správce vašeho serveru PipesHub, aby ho znovu otevřel.",
         "closedTitle": "Zdroj je uzavřen",
         "closedDescription": "Tento zdroj zůstane pro čtenáře zavřený, dokud váš program vše nepošle znovu. Potom požádejte správce vašeho serveru PipesHub, aby ho znovu otevřel."
+      },
+      "details": {
+        "title": "Podrobnosti",
+        "type": "Typ",
+        "typeValue": "Obsah posílá váš program"
+      },
+      "card": {
+        "noCredential": "Chybí přihlašovací údaj. Vytvořte ho, aby váš program mohl posílat obsah.",
+        "failed": "Záznamy, které se nepodařilo indexovat: {{count}}",
+        "open": "Spravovat {{name}}",
+        "records": "celkem {{total}}, indexováno {{indexed}}, čeká {{waiting}}, selhalo {{failed}}"
       }
     },
     "users": {
@@ -3784,6 +3810,13 @@
       },
       "modelPickerSelected": "Vybrané modely ({{count}})",
       "modelPickerSelectedHint": "Každý model se kontroluje a ukládá samostatně. Zde nastavte jeho název, délku kontextu a schopnosti.",
+      "defaultEffortPlatform": "Výchozí nastavení platformy",
+      "defaultEffortHint": "Použije se, když si ji chat nebo agent nezvolí. Modely bez tohoto nastavení ji ignorují.",
+      "customEffortOption": "Vlastní",
+      "customEffortLabel": "Vlastní míra uvažování",
+      "customEffortPlaceholder": "např. xhigh",
+      "customEffortHint": "Odešle se modelu přesně tak, jak je zadaná, a ověří se při uložení. Úroveň zvolená v chatu nebo u agenta má stále přednost.",
+      "customEffortInvalid": "Použijte až 32 písmen, číslic, teček, pomlček nebo podtržítek a začněte písmenem nebo číslicí. \"none\" použít nelze.",
       "modelPickerFieldFor": "{{field}} pro {{model}}",
       "modelPickerDefaultFor": "Nastavit {{model}} jako výchozí",
       "modelPickerRemoveFor": "Odebrat {{model}}",
@@ -4895,6 +4928,8 @@
         "message": "{{name}} je momentálně povolen. Aby bylo možné {{action}}, bude nejprve automaticky zakázán. Chcete pokračovat?",
         "messageNoName": "Tento konektor je momentálně povolen. Aby bylo možné {{action}}, bude nejprve automaticky zakázán. Chcete pokračovat?",
         "removeMessage": "{{name}} bude zakázán a smazán se všemi svými záznamy. Tuto akci nelze vrátit zpět.",
+        "restartMessage": "{{name}} je zapnutý. Aby se změny uložily, PipesHub ho na chvíli vypne a pak znovu zapne, čímž se spustí synchronizace s novým nastavením.",
+        "restartProceed": "Uložit a restartovat",
         "proceed": "Zakázat a pokračovat",
         "proceeding": "Zakazování...",
         "cancel": "Zrušit",
@@ -5426,6 +5461,17 @@
             "label": "Respektovat robots.txt",
             "help": "Přeskočit stránky, které web žádá crawlery nenavštěvovat ani neindexovat."
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "Kdo může vidět synchronizované stránky",
+            "help": "Jen lidé, kteří připojí svůj účet Notion: každý najde jen stránky, které z tohoto účtu sdílí, a kdo se nepřipojil, nenajde nic.\nČlenové pracovního prostoru Notion ve vaší organizaci: přiřazují se podle e-mailu, hosté Notion zahrnuti nejsou.\nPo změně se výsledky vyhledávání aktualizují při další synchronizaci. Po přepnutí jen na připojené lidi se některé stránky mohou hned přestat otevírat.",
+            "warning": "Každý, jehož e-mail odpovídá členovi tohoto pracovního prostoru Notion, bude moci prohledávat všechny stránky, které tento konektor synchronizuje, včetně stránek, které v Notion otevřít nemůže. Chcete-li tomu zabránit, zvolte Jen lidé, kteří připojí svůj účet Notion.",
+            "options": {
+              "workspace": "Členové pracovního prostoru Notion ve vaší organizaci",
+              "per_user": "Jen lidé, kteří připojí svůj účet Notion"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5447,7 +5493,12 @@
         "summaryOn": "{{label}} zapnuto",
         "summaryOff": "{{label}} vypnuto",
         "summaryValue": "{{label}}: {{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "Přístup"
+          }
+        }
       },
       "presets": {
         "title": "Vycházet z",
@@ -5510,6 +5561,10 @@
         "stopped": "Poslední synchronizace byla zastavena před dokončením",
         "partial": "Poslední synchronizace doběhla, ale nepokryla vše",
         "stoppedAfterFailure": "Poslední synchronizace byla zastavena. Ta předchozí selhala: {{reason}}",
+        "unpublished_one": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
+        "unpublished_few": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
+        "unpublished_many": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
+        "unpublished_other": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
         "approximate": "Tato synchronizace je příliš rozsáhlá na to, aby bylo možné každou položku přesně započítat, proto se počty nezobrazují.",
         "viewRecords": "Zobrazit záznamy",
         "run": {
@@ -5519,9 +5574,17 @@
           "content": "Čtení ze zdroje {{source}} · nalezeno: {{found, number}} · nové nebo změněné: {{changed, number}}",
           "finishing": "Dokončování: odebírá se to, co už zdroj {{source}} neobsahuje",
           "units": "Čtení ze zdroje {{source}} · {{unitName}}: {{done, number}} z {{total, number}} · nalezeno: {{found, number}}",
+          "unpublished": "nepublikováno: {{n, number}}",
+          "leftOut": "vyřazeno filtry: {{n, number}}",
           "ofTotal": "Čtení ze zdroje {{source}} · {{found, number}} z {{total, number}}",
           "throttled": "Pozastaveno: zdroj {{source}} požádal o zpomalení · pokračování přibližně {{time}}",
           "stalled": "Žádný postup za {{n, number}} min. Zdroj může být pomalý nebo nedostupný."
+        },
+        "leftOutBy": {
+          "folder": "vyřazeno filtrem složek: {{n, number}}",
+          "date": "vyřazeno filtrem data: {{n, number}}",
+          "extension": "vyřazeno filtrem přípony souboru: {{n, number}}",
+          "created_by": "vyřazeno filtrem „Created by“: {{n, number}}"
         },
         "indexing": {
           "left": "Zpřístupňování pro vyhledávání · zbývá: {{n, number}}",
@@ -5549,6 +5612,7 @@
           "changed": "Nové nebo změněné",
           "unchanged": "Beze změny",
           "removed": "Odebráno",
+          "unpublished": "Nepublikováno",
           "filtered": "Vyřazeno filtry",
           "failed": "Nelze indexovat"
         },
@@ -5583,7 +5647,19 @@
           "byType": "Podle typu",
           "showDetails": "Zobrazit podrobnosti",
           "hideDetails": "Skrýt podrobnosti",
-          "onHold": "Čeká: indexování pozastaveno"
+          "onHold": "Čeká: indexování pozastaveno",
+          "inProgress": {
+            "title": "Právě se indexuje",
+            "row": "Právě probíhá indexování"
+          },
+          "queued": {
+            "title": "Ve frontě",
+            "row": "Čekají, až na ně přijde řada"
+          },
+          "notSupported": "Nepodporováno",
+          "infoLabel": "Co zahrnuje „{{cell}}“",
+          "indexed": "Zaindexováno",
+          "indexingFailed": "Indexování selhalo"
         },
         "actions": {
           "syncNow": "Synchronizovat nyní",
@@ -5594,9 +5670,6 @@
           "showAll": "Zobrazit vše ({{n, number}})",
           "showFewer": "Zobrazit méně"
         },
-        "notIndexed": {
-          "title": "Neindexováno – kvůli nastavení nebo povaze obsahu"
-        },
         "status": {
           "FAILED": "Nelze indexovat",
           "ENABLE_MULTIMODAL_MODELS": "Vyžaduje model AI, který umí číst obrázky",
@@ -5605,7 +5678,8 @@
           "EMPTY": "Prázdné",
           "SKIPPED": "Přeskočeno",
           "PAUSED": "Pozastaveno",
-          "PASSWORD_PROTECTED": "Chráněno heslem"
+          "PASSWORD_PROTECTED": "Chráněno heslem",
+          "NOT_STARTED": "Nezahájeno"
         },
         "history": {
           "title": "Nedávné synchronizace",
@@ -5692,6 +5766,7 @@
         "recordHint": "Hledejte podle názvu, nebo vložte ID položky. Hledání ukazuje jen položky, které můžete otevřít.",
         "recordSearching": "Hledání...",
         "recordSearchFailed": "Hledání se nezdařilo. ID položky můžete i tak vložit.",
+        "recordNoneReadable": "Sami v tomto konektoru nemůžete nic otevřít, takže není z čeho vybírat. Obvykle to znamená, že váš vlastní účet ve zdroji není propojený. Chcete-li někoho zkontrolovat, požádejte osobu, která položku může otevřít, o její odkaz v PipesHubu a vložte sem ID položky z tohoto odkazu.",
         "recordNoMatches": "Neodpovídá nic, co můžete otevřít. ID položky můžete přesto vložit.",
         "recordMatches": "Nalezené položky",
         "check": "Zkontrolovat",
@@ -5797,9 +5872,17 @@
           "fix": "Řešení: udělte synchronizačnímu účtu v {{vendor}} oprávnění {{permission}} a poté zvolte Sync now.",
           "showAll": "Zobrazit dalších {{count}}",
           "warningNoContainer": "Některé položky jsou skryté, protože synchronizační účet nemůže přečíst jejich oprávnění.",
-          "rebuild": "Index oprávnění tohoto konektoru je nutné zcela znovu vytvořit. Do té doby vyhledávání kontroluje každý výsledek, takže kvůli tomu nic není skryto.",
+          "people_one": "{{count}} osobu z GitHubu se nepodařilo propojit, protože GitHub neukazuje její e-mailovou adresu. Z tohoto konektoru nevidí nic.",
+          "people_few": "{{count}} osoby z GitHubu se nepodařilo propojit, protože GitHub neukazuje jejich e-mailovou adresu. Z tohoto konektoru nevidí nic.",
+          "people_many": "{{count}} osoby z GitHubu se nepodařilo propojit, protože GitHub neukazuje jejich e-mailovou adresu. Z tohoto konektoru nevidí nic.",
+          "people_other": "{{count}} osob z GitHubu se nepodařilo propojit, protože GitHub neukazuje jejich e-mailovou adresu. Z tohoto konektoru nevidí nic.",
+          "peopleNames": "Jména na GitHubu: {{names}}",
+          "peopleNamesFirst": "Prvních {{shown}} jmen na GitHubu: {{names}}",
+          "peopleFix": "Řešení: ověřte doménu své firmy v organizaci na GitHubu a připojte se účtem vlastníka organizace. Nebo požádejte každou osobu, aby ve svém profilu na GitHubu zobrazila e-mailovou adresu; u externích spolupracovníků je to jediná možnost. Musí to být adresa, kterou používá v PipesHubu, a může trvat den, než se projeví.",
+          "peopleUnread": "Poslední synchronizace nedokázala načíst všechny osoby z GitHubu, takže mohou být nepropojené i další, které zde nejsou uvedeny. Příští synchronizace to zkusí znovu. Pokud toto upozornění přetrvá, připojte se účtem vlastníka organizace.",
           "unfinished": "Změna oprávnění neskončila čistě. Požádejte provozovatele PipesHub o kontrolu indexu oprávnění tohoto konektoru.",
           "stale": "Některé položky rychlejší vyhledávání nemohlo zkontrolovat, a jsou proto nalezeny klasickým vyhledáváním.",
+          "late": "Aktualizace oprávnění tohoto konektoru se nedokončily déle než den. U velmi velkého konektoru to může být normální. Jinak požádejte provozovatele PipesHub, aby zkontroloval, zda běží služba indexování.",
           "sweep": "Aktualizace oprávnění tohoto konektoru opakovaně selhávají. Požádejte provozovatele PipesHub o kontrolu jeho protokolů.",
           "other": "Na oprávnění tohoto konektoru se musí někdo podívat.",
           "unreadable": "Seznam složek čekajících na aktualizaci nelze přečíst. Požádejte provozovatele PipesHub o opětovné vytvoření indexu oprávnění tohoto konektoru. Vyhledávání mezitím kontroluje každý výsledek."
@@ -5818,13 +5901,20 @@
           "title": "Připojit váš účet k {{name}}",
           "description": "Vložte osobní přístupový token ze svého vlastního účtu {{source}}. PipesHub vám zobrazí jen stránky, které může otevřít váš účet.",
           "howTo": "Jak vytvořit osobní přístupový token",
+          "stepOpen": "Otevřete stránku svých tokenů v {{source}}",
+          "stepCreate": "Vyberte New token, zvolte oprávnění Notion API a platnost nejvýše jeden rok a token vytvořte.",
+          "stepPaste": "Zkopírujte token a vložte ho níže.",
+          "cannotCreate": "Nemůžete vytvořit token? V některých pracovních prostorech {{source}} to smějí jen vlastníci. Místo toho se můžete přihlásit.",
+          "signInInstead": "Přihlásit se přes {{source}}",
+          "useToken": "Použít token",
+          "useTokenHint": "Vidíte jen stránky, které jste vybrali v {{source}}. S osobním přístupovým tokenem uvidíte každou stránku, kterou můžete otevřít.",
           "tokenLabel": "Osobní přístupový token",
           "submitting": "Připojování…",
           "errorFallback": "Váš účet se nepodařilo připojit. Zkuste to znovu.",
-          "signInHint": "{{source}} nabízí jen stránky, ke kterým máte plný přístup. Podstránky vybrané stránky jsou zahrnuty, i nové. Chcete-li později přidat další stránky, přihlaste se znovu.",
           "signingIn": "Čeká se na {{source}}…",
           "signInFailed": "Přihlášení nebylo dokončeno. Zkuste to znovu.",
-          "popupBlocked": "Prohlížeč zablokoval přihlašovací okno. Povolte pro tento web vyskakovací okna a zkuste to znovu."
+          "popupBlocked": "Prohlížeč zablokoval přihlašovací okno. Povolte pro tento web vyskakovací okna a zkuste to znovu.",
+          "signInHintInApp": "{{source}} zobrazuje jen stránky, ke kterým máte plný přístup. Synchronizují se jen stránky, které vyberete, včetně podstránek, i těch přidaných později."
         },
         "admin": {
           "title": "Připojení uživatelé",
@@ -5880,22 +5970,21 @@
           "needReconnect_many": "{{count}} se musí znovu připojit",
           "needReconnect_other": "{{count}} se musí znovu připojit",
           "search": "Hledat lidi podle jména nebo e-mailu",
-          "inviteEveryoneHint": "Všichni, kdo se ještě nepřipojili",
           "inviteEveryone": "Pozvat všechny ({{count}})",
           "noMatches": "Nikdo neodpovídá „{{q}}“",
-          "nobody": "Zatím tu nikdo není. Lidé se zobrazí po další synchronizaci."
+          "nobody": "Zatím tu nikdo není. Lidé se zobrazí po další synchronizaci.",
+          "peopleList": "Lidé, kteří se mohou připojit"
         },
         "link": {
           "title": "Připojte svůj účet {{source}}",
           "forEmail": "pro {{email}}",
-          "continue": "Pokračovat do {{source}}",
           "loading": "Ověřujeme odkaz…",
           "alreadyConnected": "Váš účet {{source}} je už připojen.",
           "openApp": "Otevřít PipesHub",
           "expired": "Platnost tohoto odkazu vypršela nebo už byl použit. Požádejte administrátora o nový, nebo se připojte v PipesHub v části Vaše osobní konektory.",
           "optedOut": "Další připomínky k tomuto konektoru už nedostanete.",
           "error": "Něco se pokazilo. Zkuste to znovu za minutu.",
-          "noSignIn": "Tento konektor používá osobní přístupové tokeny. Otevřete PipesHub a v oznámení vyberte Připojit, kam vložíte svůj token.",
+          "noSignIn": "Tento konektor používá osobní přístupové tokeny. Otevřete PipesHub a vyberte Připojit, kam vložíte svůj token.",
           "done": "{{name}} je připojen. Vaše stránky se ve vyhledávání PipesHub objeví během několika minut.",
           "doneUnnamed": "Váš účet je připojen. Vaše stránky se ve vyhledávání PipesHub objeví během několika minut.",
           "failedTitle": "Připojení se nezdařilo",
@@ -5905,7 +5994,28 @@
           "rateLimited": "Příliš mnoho pokusů, zkuste to znovu za minutu.",
           "cancelled": "Přihlášení jste zrušili.",
           "signInFailed": "Přihlášení nebylo dokončeno. Zkuste to znovu."
-        }
+        },
+        "workspace": {
+          "noun": "pracovní prostor",
+          "connectorNoun": "konektor",
+          "tokenChooseNamed": "Vytvořte token v {{workspace}}.",
+          "tokenAskNamed": "Správce vám řekne, který pracovní prostor {{source}} používá {{name}}.",
+          "tokenChoose": "Vytvořte token v pracovním prostoru {{workspace}}.",
+          "tokenAsk": "Správce vám řekne, který pracovní prostor {{source}} používá konektor {{name}}."
+        },
+        "mine": {
+          "title": "Konektory, které potřebují váš účet",
+          "description": "Připojte svůj účet, abyste ve vyhledávání a chatu viděli, co tam můžete otevřít.",
+          "loadError": "Konektory, které potřebují váš účet, se nepodařilo načíst."
+        },
+        "disconnect": "Odpojit",
+        "disconnectWho": "Odpojit váš účet od {{name}}",
+        "disconnectDialog": {
+          "title": "Odpojit váš účet od {{name}}?",
+          "message": "Dokud se znovu nepřipojíte, neuvidíte výsledky z tohoto konektoru.",
+          "confirming": "Odpojování…"
+        },
+        "disconnected": "Odpojeno od {{name}}"
       },
       "indexPriorityNotice": "Upřednostnit indexování pro tento konektor",
       "indexPriorityNoticeEnterprise": "Priorita indexování je součástí edice Enterprise."
@@ -12931,7 +13041,11 @@
     },
     "member": {
       "title": "Nastavení pracovního prostoru není dokončené",
-      "body": "Požádejte správce pracovního prostoru, aby dokončil jeho nastavení."
+      "body": "Požádejte správce pracovního prostoru, aby dokončil jeho nastavení.",
+      "llm": {
+        "title": "Zatím není nastavený žádný model AI",
+        "body": "Požádejte správce pracovního prostoru, aby nějaký připojil. Jakmile bude připravený, můžete se zde zeptat."
+      }
     },
     "askAgain": "Zeptat se teď",
     "dismiss": "Zavřít"
@@ -13191,5 +13305,184 @@
     "upgradeFailed": "Aktualizace na {{latest}} selhala a nic nebylo vráceno zpět. Než se vrátíte k předchozí verzi, přečtěte si soubor .pipeshub-upgrade.log ve složce instalace: uvádí, která verze běžela a co se pokazilo.",
     "upgradeRefused": "Pomocník pro aktualizace na serveru aktualizaci na {{latest}} odmítl.",
     "requestFailed": "Aktualizaci se nepodařilo vyžádat. Zkuste to znovu, nebo místo toho spusťte příkaz pro aktualizaci."
+  },
+  "dashboards": {
+    "title": "Přehledy",
+    "files": "Soubory",
+    "views": "Soubory nebo přehledy",
+    "atLeast": "Nejméně {{value}}",
+    "atLeastShort": "≥ {{value}}",
+    "list": {
+      "searchPlaceholder": "Hledat přehledy",
+      "name": "Název",
+      "saved": "Naposledy uloženo",
+      "empty": "Zatím žádné přehledy",
+      "emptyHint": "Přehledy, které uložíte, se objeví zde.",
+      "noMatches": "Vašemu hledání neodpovídá žádný přehled",
+      "noMatchesHint": "Zkuste jiná slova.",
+      "loadFailed": "Vaše přehledy se nepodařilo načíst",
+      "loadFailedHint": "Zkontrolujte připojení a zkuste to znovu."
+    },
+    "delete": {
+      "title": "Smazat přehled?",
+      "message": "„{{name}}“ a jeho starší verze budou trvale smazány.",
+      "failed": "Přehled se nepodařilo smazat. Zkuste to znovu.",
+      "done": "Přehled smazán"
+    },
+    "unavailable": {
+      "title": "Přehledy zatím nejsou v tomto pracovním prostoru dostupné.",
+      "missing": "Co chybí:",
+      "switchedOff": "Přesné dotazy na záznamy jsou v Labs vypnuté.",
+      "store": "Úložiště znalostního grafu neumí odpovídat na dotazy na záznamy."
+    },
+    "card": {
+      "untitled": "Navržený přehled",
+      "show": "Zobrazit čísla",
+      "save": "Uložit přehled",
+      "saved": "Uloženo. Vidíte ho jen vy.",
+      "savedBefore": "Toto jste už uložili dříve.",
+      "open": "Otevřít přehled",
+      "failed": "Přehled se nepodařilo uložit. Zkuste to znovu.",
+      "changed": "Tento návrh už nelze použít. Požádejte o něj znovu.",
+      "tooMany": "Máte tolik přehledů, kolik si jedna osoba může ponechat. Chcete-li uložit další, jeden smažte.",
+      "gone": "Tento návrh byl odebrán, protože něco, co jmenoval, bylo smazáno. Požádejte o něj znovu."
+    },
+    "page": {
+      "back": "Všechny přehledy",
+      "options": "Možnosti tohoto přehledu",
+      "whose": "Zobrazuje se to, co můžete otevřít",
+      "checked": "Zkontrolováno {{when}}",
+      "auto": "Automatické obnovení",
+      "every": "Každých {{value}} min",
+      "off": "Jen když obnovím",
+      "refreshed": "Obnoveno.",
+      "refreshedPartly": "Obnoveno, ale některé dlaždice se nepodařilo zkontrolovat.",
+      "synced": "{{app}}: synchronizováno {{when}}",
+      "syncUnknown": "{{app}}: poslední synchronizace není známa",
+      "moreSources": "Další aplikace: {{value}}",
+      "timezone": "Dny se počítají v časovém pásmu {{zone}}.",
+      "narrowed": "Omezení aplikace, přes kterou jste přihlášeni, tato čísla zužuje.",
+      "denied": "Toto už nemůžete otevřít.",
+      "loadFailed": "Tento přehled se nepodařilo načíst",
+      "newer": "Tento přehled vyžaduje novější verzi {{productName}}."
+    },
+    "tile": {
+      "untitled": "Dlaždice",
+      "options": "Možnosti pro {{title}}",
+      "counts": "Co se zde počítá",
+      "hideCounts": "Skrýt, co se zde počítá",
+      "notDescribed": "Uložit to půjde, až bude u každé dlaždice uvedeno, co se v ní počítá.",
+      "asTable": "Zobrazit jako tabulku",
+      "asChart": "Zobrazit jako graf",
+      "asNumber": "Zobrazit jako číslo",
+      "narrow": "Přesné číslo získáte zúžením filtru.",
+      "unsettled": "Zdroj se právě znovu načítá, takže se to ještě může změnit.",
+      "nothing": "Nic neodpovídá.",
+      "noValues": "Žádné hodnoty",
+      "recordsCounted": "Započtené záznamy: {{value}}",
+      "unfinished": "Kontrola nebyla dokončena. Zkuste to znovu.",
+      "tooMany": "Příliš mnoho záznamů na dokončení kontroly. Zužte filtr.",
+      "foundSoFar": "Zatím nalezeno: {{value}}",
+      "undecided": "Některé záznamy nebylo možné posoudit, takže není jaké číslo ukázat.",
+      "undecidedCount": "Nebylo možné posoudit: {{value}}",
+      "nothingVisible": "Není zde nic, co byste mohli otevřít.",
+      "noAccount": "Nepodařilo se nám vás přiřadit k účtu v připojených aplikacích, takže pro vás nelze nic spočítat.",
+      "tooSlow": "Trvalo to příliš dlouho. Zkuste to znovu.",
+      "unavailable": "Nepodařilo se to načíst. Zkuste to znovu.",
+      "tooBroad": "Zahrnuje to příliš mnoho záznamů. Zužte filtr.",
+      "switchedOff": "Dotazy na záznamy jsou v tomto pracovním prostoru vypnuté.",
+      "people": "Počítání podle osob není v tomto pracovním prostoru povoleno.",
+      "store": "Tento pracovní prostor to zatím neumí spočítat.",
+      "folders": "Váš přístup je omezen na určité složky nebo soubory, takže to pro vás nelze spočítat.",
+      "collectionAndFolder": "Spojuje kolekci se složkou, projektem nebo prostorem. Nelze je počítat dohromady.",
+      "newer": "Tato dlaždice vyžaduje novější verzi {{productName}}.",
+      "hiddenPart": "Tato dlaždice používá něco, co nemůžete otevřít.",
+      "stale": "Obnovení se nezdařilo. Hodnoty z {{time}}.",
+      "withoutNumber": "Bez hodnoty pro {{field}}: {{value}} z {{total}}",
+      "lacking": "Nezapočteno, bez hodnoty pro {{field}}: {{value}}",
+      "neverCarried": "Nezapočteno, protože {{field}} se u nich neeviduje: {{value}}",
+      "archived": "Archivováno, nezapočteno: {{value}}",
+      "otherGroups": "Další skupiny, nezobrazeno: {{value}}",
+      "otherGroupsUnknown": "Skupin může být víc.",
+      "groupsCapped": "Bylo nalezeno velmi mnoho skupin, takže tyto nemusí být největší.",
+      "ungrouped": "V žádné skupině: {{value}}",
+      "older": "V dřívějších měsících: {{value}}",
+      "someRows": "Toto jsou některé z nich, bez určitého pořadí.",
+      "rowsShown": "{{shown}} z {{total}}",
+      "showMore": "Zobrazit další",
+      "moreFailed": "Další řádky se nepodařilo načíst. Zkuste to znovu.",
+      "noValue": "Bez hodnoty",
+      "unnamed": "Bez názvu"
+    },
+    "chart": {
+      "person": "Osoba",
+      "month": "Měsíc",
+      "records": "Záznamy",
+      "measure": "Ukazatel",
+      "value": "Hodnota",
+      "barSummary": "{{title}}. Sloupcový graf. Největší: {{label}}, {{value}}.",
+      "lineSummary": "{{title}}. Spojnicový graf, {{from}} až {{to}}. Poslední: {{value}}. Nejvyšší: {{highest}}, {{month}}.",
+      "lineSummarySoFar": "{{title}}. Spojnicový graf, {{from}} až {{to}}. Poslední: {{value}}."
+    },
+    "measures": {
+      "sum": "Součet: {{field}}",
+      "min": "Nejmenší: {{field}}",
+      "max": "Největší: {{field}}",
+      "avg": "Průměr: {{field}}"
+    },
+    "fields": {
+      "title": "Název",
+      "record_type": "Typ",
+      "status": "Stav",
+      "priority": "Priorita",
+      "state_category": "Fáze",
+      "deal_outcome": "Výsledek obchodu",
+      "source": "Aplikace",
+      "source_status": "Stav v aplikaci",
+      "item_type": "Typ položky",
+      "labels": "Štítky",
+      "component": "Komponenta",
+      "release": "Vydání",
+      "iteration": "Iterace",
+      "milestone": "Milník",
+      "project_status": "Stav projektu",
+      "health": "Kondice",
+      "created": "Vytvořeno",
+      "updated": "Aktualizováno",
+      "resolved": "Vyřešeno",
+      "due": "Termín",
+      "start_date": "Datum zahájení",
+      "target_date": "Cílové datum",
+      "completed": "Dokončeno",
+      "close_date": "Datum uzavření",
+      "points": "Body",
+      "progress": "Průběh",
+      "resolution_days": "Dny do vyřešení"
+    },
+    "values": {
+      "not_started": "Nezahájeno",
+      "in_progress": "Probíhá",
+      "open": "Otevřeno",
+      "done": "Hotovo",
+      "cancelled": "Zrušeno",
+      "new": "Nové",
+      "resolved": "Vyřešeno",
+      "closed": "Uzavřeno",
+      "reopened": "Znovu otevřeno",
+      "pending": "Čeká na vyřízení",
+      "waiting": "Čeká",
+      "blocked": "Blokováno",
+      "qa": "QA",
+      "unknown": "Neznámé",
+      "lowest": "Nejnižší",
+      "low": "Nízká",
+      "medium": "Střední",
+      "high": "Vysoká",
+      "highest": "Nejvyšší",
+      "critical": "Kritická",
+      "blocker": "Blokující",
+      "won": "Vyhráno",
+      "lost": "Prohráno"
+    }
   }
 }

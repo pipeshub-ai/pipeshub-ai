@@ -5,11 +5,13 @@ import { getConnectorsConfigRepository } from './connectors-config';
 import { getCitationVerificationReader } from './citation-verification';
 import { getConversationRepository } from './conversation';
 import { getCredentialRepository } from './credential';
+import { getDashboardRepository } from './dashboard';
 import { getDelegationRepository } from './delegation';
 import { getDocumentRepository } from './document';
 import { getGroupRepository } from './group';
 import { getIdentityPort } from './identity';
 import { getIdentityLookup } from './identity-lookup';
+import { getItemPinRepository } from './item-pin';
 import { getMailLogRepository } from './mail-log';
 import { getNotificationRepository } from './notification';
 import { getOAuthAppRepository } from './oauth-app';
@@ -37,10 +39,12 @@ export const REPOSITORIES: Record<string, () => unknown> = {
   'citation-verification': getCitationVerificationReader,
   conversation: getConversationRepository,
   credential: getCredentialRepository,
+  dashboard: getDashboardRepository,
   delegation: getDelegationRepository,
   document: getDocumentRepository,
   group: getGroupRepository,
   identity: getIdentityPort,
+  'item-pin': getItemPinRepository,
   'identity-lookup': getIdentityLookup,
   'mail-log': getMailLogRepository,
   notification: getNotificationRepository,

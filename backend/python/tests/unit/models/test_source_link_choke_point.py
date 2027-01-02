@@ -70,6 +70,10 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         PROJECTION,
         ("'webUrl'", "'webUrl'"),
     ),
+    ('utils/citations.py', '_cite_linked_sources'): (
+        SHAPED,
+        ("c['metadata'].get('webUrl')",),
+    ),
     ('utils/citations.py', '_source_words'): (
         SHAPED,
         ("metadata.get('webUrl')",),
@@ -89,6 +93,14 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     ('agents/actions/knowledge_graph/identifiers.py', 'resolve_canonical_ref'): (
         LOOKUP,
         ('RefKind.WEB_URL', 'RefKind.WEB_URL', 'RefKind.WEB_URL'),
+    ),
+    ('agents/actions/knowledge_graph/listing_citations.py', 'cite_listed_records'): (
+        VIEWER,
+        ("doc.get('webUrl')",),
+    ),
+    ('agents/agent_loop/respond.py', '_number_each_part'): (
+        SHAPED,
+        ("(c.get('metadata') or {}).get('webUrl')", "(citation.get('metadata') or {}).get('webUrl')"),
     ),
     ('agents/actions/knowledge_graph/navigator.py', 'GraphNavigator._enrich_rows_from_typed_records'): (
         STORED,
@@ -117,6 +129,10 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     ('agents/actions/knowledge_graph/resolver.py', 'RecordResolver._gated'): (
         SHAPED,
         ('match.web_url',),
+    ),
+    ('agents/actions/knowledge_graph/resolver.py', '_stored_address'): (
+        LOOKUP,
+        ("record.get('webUrl')", 'record.weburl'),
     ),
     ('agents/actions/knowledge_graph/views.py', '_render_match'): (
         SHAPED,

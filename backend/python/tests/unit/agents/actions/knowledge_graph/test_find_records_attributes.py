@@ -16,10 +16,12 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_attributes as ra
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.config.constants.arangodb import Connectors
+from app.models import entities
 from app.modules.agents.privacy.ledger import UNNAMED_STATE_KEY
 from app.modules.attributes import catalog_store as catalog_store_module
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
-from app.modules.attributes.claims import encode_map
+from app.modules.attributes.claims import Unreadable, encode_map, unreadable
 from app.modules.attributes.coverage import (
     BUILDING,
     INDEXED,
@@ -59,6 +61,13 @@ from tests.unit.modules.retrieval.test_record_query_attributes import (
     _definition,
     _row,
 )
+
+
+@pytest.fixture(autouse=True)
+def _jira_writes_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These questions ask about a Jira connector whose values are written: its keys answer only while it is listed."""
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
+
 
 RESTRICTED = _definition(f"{JIRA}/customfield_1", "Salary band", AttributeType.KEYWORD, visibility=Visibility.RESTRICTED)
 HIDDEN = _definition("hidden/customfield_2", "Codename", AttributeType.KEYWORD)
@@ -185,7 +194,6 @@ async def test_describe_of_a_key_counts_over_the_matches(world: dict[str, Any]) 
 @pytest.mark.parametrize("asked", [
     {"describe": ["severity"]},
     {"where": [{"field": SEVERITY, "in": ["high"]}]},  # the hint: the values that exist
-    {"where": [{"field": "priority", "in": ["HIGH"]}]},  # a total
     {"group_by": {"field": SEVERITY}},
     {"where": [{"field": SEVERITY, "from": 1}]},  # refused, by the field's label and type
 ])
@@ -590,17 +598,20 @@ async def test_hidden_holders_newer_than_a_readable_one_never_change_the_answer_
     assert await ask() == alone
 
 
+OLD_PROJECT = "5f2c1a0e-9d43-4b7e-8a61-0c3d2e4f6a7b"
+
+
 @pytest.mark.parametrize("hidden", [30, 1000])
 async def test_narrowing_the_question_finds_a_key_the_whole_scope_check_ran_out_of_time_for(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, hidden: int,
 ) -> None:
     context = EntityAccessContext(
         org_id="org", user_key="u", app_level_app_ids=frozenset(), record_level_app_ids=frozenset({JIRA, "zd"}),
-        record_group_ids=frozenset({"proj", "old"}), app_names={JIRA: "Jira", "zd": "Zendesk"},
+        record_group_ids=frozenset({"proj", OLD_PROJECT}), app_names={JIRA: "Jira", "zd": "Zendesk"},
     )
     monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=context))
     provider, ticks = world["provider"], _Ticks()
-    provider.rows[0] = {**_row(1, {UNHELD.key: "Tier 1"}, due=_day("2026-12-01")), "recordGroupId": "old",
+    provider.rows[0] = {**_row(1, {UNHELD.key: "Tier 1"}, due=_day("2026-12-01")), "recordGroupId": OLD_PROJECT,
                         "updatedAt": NOW - 10**9}
     _hidden_holders(world, hidden)
     scans = provider.get_record_query_candidates
@@ -617,7 +628,7 @@ async def test_narrowing_the_question_finds_a_key_the_whole_scope_check_ran_out_
     missing = {"field": UNHELD.key, "missing": True}
     with use_monotonic(ticks):
         whole = await _find(world, where=[missing], limit=0)
-        narrowed = await _find(world, where=[{"field": "container", "in": ["old"]}, missing], limit=0)
+        narrowed = await _find(world, where=[{"field": "container", "in": [OLD_PROJECT]}, missing], limit=0)
     assert whole == (False, ra.NOT_FOUND_IN_SCOPE_MSG.format(key=UNHELD.key))
     assert narrowed[0] and "Total: 0 matching records you can open (exact)" in narrowed[1].splitlines(), narrowed
 
@@ -890,6 +901,19 @@ async def test_a_key_whose_coverage_is_building_answers_unknown_not_missing(worl
             "match nor a miss.") in text
     ok, text = await _find(world, where=[{"field": POINTS, "missing": True}], limit=0)
     assert ok and text.splitlines()[0].startswith("Total: 15 ")  # an indexed key still answers absence
+
+
+async def test_an_aggregate_over_a_key_still_being_read_never_says_an_unknown_record_holds_a_value(
+    world: dict[str, Any],
+) -> None:
+    """A record unknown because its key's values pass has not finished may hold no value at all: the line about the
+    records left out of the figure must be true of it too, and name no cause beyond the fixed wording."""
+    _current(world)
+    world["coverage"]["states"] = {SEVERITY: INDEXED, POINTS: BUILDING}
+    ok, text = await _find(world, aggregate={"op": "sum", "field": POINTS}, limit=0)
+    [left_out] = [line for line in text.splitlines() if line.startswith("Not in the sum: ") and "not known" in line]
+    assert ok and left_out.endswith("; any value they hold is not in the sum."), left_out
+    assert "holds a value" not in text and "$unreadable" not in text
 
 
 async def test_a_key_with_no_coverage_document_is_unknown(world: dict[str, Any]) -> None:
@@ -1241,3 +1265,93 @@ async def test_an_unreadable_source_the_asker_cannot_open_is_not_told(stored: di
     assert 'No attribute named like "codename" on records you can open.' in text
     assert await _find(stored, where=[{"field": "hidden/c1", "in": ["x"]}]) == (
         False, str(attr.UnknownAttribute("hidden/c1")))
+
+
+# --- a value the source holds that could not be read whole ----------------------------------------------------------
+
+def _unreadable_points(world: dict[str, Any]) -> None:
+    """r005 holds story points the source could not give whole; r004 is not readable, r002 holds 5, r003 holds 8."""
+    world["provider"].rows[4]["sourceAttributes"] = encode_map({POINTS: unreadable(Unreadable.READ_FAILED)})
+
+
+@pytest.mark.parametrize("op_name", ["sum", "avg", "min", "max"])
+async def test_an_aggregate_over_an_unreadable_value_is_not_exact_and_never_says_the_record_lacks_it(
+    world: dict[str, Any], op_name: str,
+) -> None:
+    _unreadable_points(world)
+    ok, text = await _find(world, aggregate={"op": op_name, "field": POINTS}, limit=0)
+    lines = text.splitlines()
+    [figure] = [line for line in lines if line.startswith(f"{op_name} of Story points: ")]
+    assert ok and figure.endswith("(not exact)"), figure
+    assert (f"Not in the {op_name}: 1 matching records whose Story points is not known ({op.UNKNOWN_ATTRIBUTE_VALUE}); "
+            f"any value they hold is not in the {op_name}.") in lines
+    # The fourteen others hold none: those alone "do not carry" it.
+    assert f"Not in the {op_name}: 14 matching records do not carry Story points." in lines
+
+
+async def test_a_group_whose_aggregate_leaves_out_an_unreadable_value_is_not_exact(world: dict[str, Any]) -> None:
+    _unreadable_points(world)
+    world["provider"].rows[4]["sourceAttributes"] = encode_map(
+        {POINTS: unreadable(Unreadable.OVER_CAP), SEVERITY: "High"})
+    ok, text = await _find(world, aggregate={"op": "sum", "field": POINTS}, group_by={"field": SEVERITY}, limit=0)
+    [high] = [line for line in text.splitlines() if line.startswith("- High: ")]
+    assert ok and high == "- High: 3, sum 8, 1 with Story points not known (not exact)", high
+    [low] = [line for line in text.splitlines() if line.startswith("- Low: ")]
+    assert low == "- Low: 1, sum 8 (exact)", low
+
+
+async def test_records_whose_value_is_not_known_are_told_from_those_outside_the_key_by_their_own_types(world: dict[str, Any]) -> None:
+    """Grouped by the key: each line without a group counts, types and values its own records. A Jira file holds no
+    Jira field, whatever its stored claims say: it is outside the key, summed and lacking nothing, never ``(no <key>)``."""
+    rows = world["provider"].rows
+    rows[4]["recordType"] = rows[6]["recordType"] = "FILE"
+    rows[4]["sourceAttributes"] = encode_map({SEVERITY: unreadable(Unreadable.READ_FAILED), POINTS: 13})
+    rows[5]["sourceAttributes"] = encode_map({SEVERITY: unreadable(Unreadable.CUT), POINTS: unreadable(Unreadable.CUT)})
+    rows[6]["sourceAttributes"] = encode_map({POINTS: 2})
+    ok, text = await _find(world, group_by={"field": SEVERITY}, limit=0)
+    lines = text.splitlines()
+    assert ok and f"- ({SEVERITY} does not apply): 2 (exact): 2 FILE" in lines, text
+    assert f"- unknown ({SEVERITY} not read): 1 (exact): 1 TICKET" in lines
+    assert not any(line.startswith(f"- (no {SEVERITY})") for line in lines)
+    ok, text = await _find(world, aggregate={"op": "sum", "field": POINTS}, group_by={"field": SEVERITY}, limit=0)
+    lines = text.splitlines()
+    assert ok and f"- ({SEVERITY} does not apply): 2 (exact): 2 FILE" in lines, text
+    assert f"- unknown ({SEVERITY} not read): 1, 1 with Story points not known (not exact): 1 TICKET" in lines
+
+
+async def test_an_unknown_value_of_a_key_that_answers_never_names_one_cause_or_promises_a_later_answer(
+    world: dict[str, Any],
+) -> None:
+    _unreadable_points(world)
+    ok, text = await _find(world, where=[{"field": POINTS, "from": 1}], limit=0)
+    line = f"Not counted: 1 records whose Story points is not known ({op.UNKNOWN_ATTRIBUTE_VALUE}): neither a match nor a miss."
+    assert ok and line in text.splitlines(), text
+    assert "not known yet" not in text and "read_failed" not in text and "$unreadable" not in text
+
+
+async def test_a_pruned_key_condition_says_records_outside_the_key_are_not_counted(world: dict[str, Any]) -> None:
+    """A value condition lets the store skip every record whose stored claims lack the key, so the Jira files it does not
+    apply to are never read: the answer says they are not counted rather than giving a short count or none. ``missing:
+    true`` prunes nothing, and counts them."""
+    rows = world["provider"].rows
+    rows[4]["recordType"] = rows[6]["recordType"] = "FILE"
+    ok, text = await _find(world, where=[{"field": SEVERITY, "in": ["High"]}], limit=0)
+    assert ok and "Not counted: records an attribute does not apply to (their type, or where they are filed), for " \
+                  "Severity; only records whose stored values name it were read." in text, text
+    assert "does not apply to the record" not in text
+    ok, text = await _find(world, where=[{"field": SEVERITY, "missing": True}], limit=0)
+    assert ok and "Not matched, because the attribute does not apply to the record (its type, or where it is filed): " \
+                  "2 records for Severity." in text, text
+    assert "Not counted: records an attribute does not apply to" not in text
+
+
+async def test_after_one_keys_prune_no_other_keys_not_applicable_count_is_given_as_whole(world: dict[str, Any]) -> None:
+    """``Severity in High`` prunes records without Severity; the Jira files Story points does not apply to go with them,
+    so a Story points count beside it would be short: both keys are said to be not counted."""
+    rows = world["provider"].rows
+    rows[4]["recordType"] = rows[6]["recordType"] = "FILE"
+    ok, text = await _find(world, where=[{"field": SEVERITY, "in": ["High"]}, {"field": POINTS, "missing": True}],
+                           limit=0)
+    assert ok and "Not counted: records an attribute does not apply to (their type, or where they are filed), for " \
+                  "Story points, Severity; only records whose stored values name it were read." in text, text
+    assert "does not apply to the record" not in text

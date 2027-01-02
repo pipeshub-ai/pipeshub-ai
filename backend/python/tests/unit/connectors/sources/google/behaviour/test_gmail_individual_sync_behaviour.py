@@ -300,6 +300,31 @@ async def test_an_expired_history_id_falls_back_to_a_full_sync(mail: Harness) ->
     assert mail.mail_ids() == {"early", "in-the-gap"}
 
 
+async def test_reading_and_starring_mail_writes_its_labels_and_indexes_nothing(mail: Harness) -> None:
+    mail.gmail.deliver(ME, "m1", sender=FRIEND)
+    await mail.sync()
+    batches, metadata = len(mail.records.new_record_batches), len(mail.records.metadata_updates)
+
+    mail.gmail.remove_labels(ME, "m1", "UNREAD")
+    mail.gmail.add_labels(ME, "m1", "STARRED")
+    await mail.sync()
+
+    assert sorted(mail.records.records["m1"].label_ids) == ["INBOX", "STARRED"]
+    assert (len(mail.records.new_record_batches), len(mail.records.metadata_updates)) == (batches, metadata)
+    assert mail.checkpoint() == str(mail.gmail.current_history_id(ME))
+
+
+async def test_labels_changed_while_history_expired_are_written_by_the_full_read(mail: Harness) -> None:
+    mail.gmail.deliver(ME, "m1", sender=FRIEND)
+    await mail.sync()
+    mail.gmail.add_labels(ME, "m1", "STARRED")
+    mail.gmail.expire_history_before_now(ME)
+
+    await mail.sync()
+
+    assert "STARRED" in mail.records.records["m1"].label_ids
+
+
 async def test_a_database_failure_saving_new_mail_keeps_the_history_id(mail: Harness) -> None:
     await mail.sync()
     checkpoint = mail.checkpoint()

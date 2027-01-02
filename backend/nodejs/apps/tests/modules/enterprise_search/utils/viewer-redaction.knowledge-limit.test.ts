@@ -130,6 +130,13 @@ describe("what a token limited to some knowledge reads of its owner's past", () 
     expect((await read({ sourcesRead: { recordIds: ['q'], complete: true } })).content).to.equal('HERON')
   })
 
+  it('judges an answer whose figures only rest on records by those records', async () => {
+    readable('q')
+    const rests = (id: string) => ({ sourcesRead: { recordIds: [id], tallied: [id], complete: true } })
+    expect((await read(rests('q'))).content).to.equal('HERON')
+    expect((await read(rests('r'))).answerHidden).to.not.equal(undefined)
+  })
+
   it('leaves a session, and a token with no limit, as before', async () => {
     readable()
     expect((await read({}, null)).content).to.equal('HERON')

@@ -11,6 +11,7 @@ import ast
 import inspect
 import logging
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -292,9 +293,9 @@ async def test_values_wait_for_the_record_schema_switch(monkeypatch: pytest.Monk
     await labels.load([repo], complete=True)
     payload = {"labels": [_label(11, "bug")]}
 
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
     assert labels.values(repo, payload) is None
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB}))
     assert labels.values(repo, payload) == {f"{CONNECTOR}/{KIND}:901": ["11"]}
     # A repository whose labels were not read this run leaves what its issues hold.
     assert labels.values(make_repo(repo_id=999, name="other"), payload) is None
@@ -303,6 +304,18 @@ async def test_values_wait_for_the_record_schema_switch(monkeypatch: pytest.Monk
     assert SOURCE.plain_value("bug") is None
     labels.reset()
     assert labels.values(repo, payload) is None
+
+
+async def test_every_other_connector_on_the_writers_list_leaves_github_labels_unwritten(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    c = _connector()
+    c.runtime.ds_call = _labels_by_repo({"api": ok_response([_label(11, "bug")])})
+    labels = LabelAttributes(c)
+    repo = make_repo(repo_id=901, name="api")
+    await labels.load([repo], complete=True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset(Connectors) - {Connectors.GITHUB})
+    assert labels.values(repo, {"labels": [_label(11, "bug")]}) is None
+    assert not labels.values_owed(repo, {"labels": ["bug"]})
 
 
 @pytest.mark.parametrize(("hides_by_grants", "visibility"), [
@@ -359,7 +372,7 @@ def _listed_issue(number: int, labels: list[dict[str, Any]]) -> SimpleNamespace:
 
 
 async def test_the_first_issue_page_of_a_run_reads_the_labels_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB}))
     c = _connector()
     repos = [make_repo(repo_id=901, name="api"), make_repo(repo_id=902, name="web")]
     c.projects.last_scope = (repos, True)
@@ -381,7 +394,7 @@ async def test_the_first_issue_page_of_a_run_reads_the_labels_once(monkeypatch: 
 
 
 async def test_a_label_pass_that_raises_does_not_stop_the_issues(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB}))
     c = _connector()
     c.projects.last_scope = ([make_repo(repo_id=901, name="api")], True)
     c.label_attributes = LabelAttributes(c)
@@ -394,7 +407,7 @@ async def test_a_label_pass_that_raises_does_not_stop_the_issues(monkeypatch: py
 
 
 async def test_an_issue_record_carries_its_label_values_with_no_extra_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB}))
     c = _connector()
     repo = make_repo(repo_id=901, name="api")
     c.runtime.ds_call = _labels_by_repo({"api": ok_response([_label(11, "bug"), _label(12, "P1")])})
@@ -411,13 +424,23 @@ async def test_an_issue_record_carries_its_label_values_with_no_extra_request(mo
     c.runtime.ds_call.assert_not_awaited()
 
 
-async def test_without_a_pass_an_issue_keeps_what_it_holds(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+@pytest.mark.parametrize(("clock", "held"), [
+    # The upsert writes the map: None leaves what is stored.
+    (False, None),
+    # The claim writer owns the map: the upsert records this read's version and no claim follows, so the values read
+    # as unknown until a pass writes them.
+    (True, {}),
+])
+async def test_without_a_pass_an_issue_keeps_what_it_holds(
+    monkeypatch: pytest.MonkeyPatch, clock: bool, held: dict | None,
+) -> None:
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB}))
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", clock)
     c = _connector()
     c.label_attributes = LabelAttributes(c)
     update = await GitHubPersonalIssuesSync(c)._process_issue_to_ticket(
         make_repo(repo_id=901, name="api"), _listed_issue(5, [_label(12, "P1")]))
-    assert update.record.source_attributes is None
+    assert update.record.source_attributes == held
 
 
 async def test_the_personal_scope_is_kept_for_the_label_pass() -> None:
@@ -506,7 +529,7 @@ def test_each_override_still_overrides_a_base_method_of_the_same_shape(subclass:
 
 
 async def test_the_base_issue_page_builds_its_tickets_through_the_override(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB}))
     c = _connector()
     repo = make_repo(repo_id=901, name="api")
     c.runtime.ds_call = _labels_by_repo({"api": ok_response([_label(11, "bug"), _label(12, "P1")])})
@@ -525,7 +548,7 @@ async def test_the_base_issue_page_builds_its_tickets_through_the_override(monke
 async def test_a_run_reads_the_labels_of_the_scope_it_resolved_before_its_first_issue_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB}))
     c = _connector()
     c.scope = "personal"
     c.sync_filters = None
@@ -617,7 +640,7 @@ async def test_an_empty_page_with_a_next_link_reads_on() -> None:
 async def test_a_run_whose_scope_is_empty_replaces_the_catalog_only_when_the_scope_is_complete(
     monkeypatch: pytest.MonkeyPatch, complete: bool, kept: bool,
 ) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB}))
     c = _connector()
     c.scope = "personal"
     c.sync_filters = None
@@ -640,7 +663,7 @@ async def test_a_run_whose_scope_is_empty_replaces_the_catalog_only_when_the_sco
 
 
 async def test_the_label_pass_spends_no_call_while_values_are_not_written(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
     c = _connector()
     c.projects.last_scope = ([make_repo(repo_id=901, name="api")], True)
     c.label_attributes = LabelAttributes(c)
@@ -658,7 +681,7 @@ async def test_the_label_pass_spends_no_call_while_values_are_not_written(monkey
 async def test_the_label_pass_waits_when_the_account_cannot_pay_for_it_beside_what_sync_owes(
     monkeypatch: pytest.MonkeyPatch, outstanding: int, runs: bool,
 ) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB}))
     c = _connector()
     repos = [make_repo(repo_id=901, name="api"), make_repo(repo_id=902, name="web")]
     c.projects.last_scope = (repos, True)
@@ -720,11 +743,14 @@ def _stored(c: MagicMock) -> dict[str, Any]:
     (False, failed_response("boom", 502), False),
     (True, ok_response([_label(11, "bug")]), False),
 ])
+@pytest.mark.parametrize("clock", [False, True], ids=["map_written_by_the_upsert", "claims"])
 async def test_an_issue_stored_without_the_values_it_owes_keeps_the_watermark(
-    monkeypatch: pytest.MonkeyPatch, writes: bool, labels_page: Any, held: bool,  # noqa: ANN401
+    monkeypatch: pytest.MonkeyPatch, writes: bool, labels_page: Any, held: bool, clock: bool,  # noqa: ANN401
 ) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", writes)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB} if writes else ()))
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", clock)
     c = _connector()
+    c.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock()
     repo = make_repo(repo_id=901, name="api")
     sync = _sweep(c, repo, [_listed_issue(5, [_label(11, "bug")])], labels_page)
 
@@ -736,7 +762,7 @@ async def test_an_issue_stored_without_the_values_it_owes_keeps_the_watermark(
 
 
 async def test_an_issue_whose_labels_cannot_be_read_keeps_the_watermark(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB}))
     c = _connector()
     repo = make_repo(repo_id=901, name="api")
     issue = _listed_issue(5, [_label(11, "bug")])
@@ -748,7 +774,7 @@ async def test_an_issue_whose_labels_cannot_be_read_keeps_the_watermark(monkeypa
 
 
 async def test_a_repository_past_the_fetched_window_owes_no_values(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB}))
     c = _connector()
     repo = make_repo(repo_id=901, name="api")
     sync = _sweep(c, repo, [_listed_issue(5, [_label(11, "bug")])], ok_response([_label(11, "bug")]))
@@ -824,7 +850,7 @@ async def test_a_deferred_pass_is_logged_once_per_run_with_its_counts(
 
 @pytest.fixture()
 def claims_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB}))
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
 
 
@@ -870,7 +896,9 @@ async def test_a_claim_write_that_fails_reads_the_batch_again(claims_on: None) -
     ({}, cov.INDEXED),
     # A sweep from a watermark reads only the issues changed since: the older ones' values were never read.
     ({"last_sync_time": 1}, cov.BUILDING),
-    ({"listing_resume_page": 3}, cov.BUILDING),
+    ({"last_sync_time": 1, "listing_resume_page": 3}, cov.BUILDING),
+    # Reading on from a place a sweep with no watermark saved still lists every issue.
+    ({"listing_resume_page": 3}, cov.INDEXED),
 ])
 async def test_the_keys_are_indexed_only_after_every_fetched_repository_was_listed_whole(
     claims_on: None, monkeypatch: pytest.MonkeyPatch, checkpoint: dict, state: str,
@@ -1044,6 +1072,30 @@ async def test_a_reindexed_issue_gets_its_label_values_after_its_upsert(claims_o
     (_, chunk, keys, reads), _ = write.await_args
     assert (chunk, keys) == (1, [f"{CONNECTOR}/{KIND}:901"])
     assert [r.values for r in reads] == [{f"{CONNECTOR}/{KIND}:901": ["12"]}]
+
+
+async def test_a_reindexed_issue_is_stamped_with_the_pass_it_was_read_under_not_one_a_sync_saved_since(
+    claims_on: None,
+) -> None:
+    c = _connector()
+    connector, record = _reindexing(c)
+    await _with_labels(connector)
+    read_under = connector.label_attributes.found
+    assert read_under is not None
+
+    def sync_starts(_: object) -> None:
+        # A sync that starts during the upsert resets the pass and saves a catalog that raised the generation.
+        connector.label_attributes.reset()
+        connector.label_attributes.found = replace(read_under, read_gen=read_under.read_gen + 7, fetched={})
+
+    c.data_entities_processor.on_new_records = AsyncMock(side_effect=sync_starts)
+    write = c.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock()
+
+    await connector.reindex_records([record])
+
+    (_, chunk, keys, reads), _ = write.await_args
+    assert (chunk, keys) == (1, [f"{CONNECTOR}/{KIND}:901"])
+    assert [(r.values, r.read_gen) for r in reads] == [({f"{CONNECTOR}/{KIND}:901": ["12"]}, read_under.read_gen)]
 
 
 async def test_a_reindex_whose_values_cannot_be_written_reports_it(claims_on: None) -> None:

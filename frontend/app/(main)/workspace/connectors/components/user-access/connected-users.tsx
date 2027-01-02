@@ -20,7 +20,6 @@ import type {
   UserAccessRosterStatus,
 } from '../../types';
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
-import { Fold } from '@/app/components/ui/fold';
 
 const STATUS_COLOR: Record<UserAccessRosterStatus, React.ComponentProps<typeof Badge>['color']> = {
   connected: 'jade',
@@ -45,54 +44,33 @@ const personKey = (p: UserAccessRosterPerson) => p.userId ?? p.sourceUserId ?? p
 
 /**
  * Admin view of a team connector in per-user mode: the admin's own connection, how many people
- * connected, and one search box that opens a paged list of people to invite, remind or remove,
- * with "Invite everyone" at its top. Mount it only for such a connector (`isPerUserAccess`): for any other the roster
+ * connected with "Invite all" beside it, and a searchable, paged list of people to invite, remind
+ * or remove, those who need something first (the server's order). Mount it only for such a connector (`isPerUserAccess`): for any other the roster
  * answers 404, and this renders nothing.
  */
-export function ConnectedUsers({
-  connectorId,
-  container,
-}: {
+export function ConnectedUsers(props: {
   connectorId: string;
   /** Portal host from the drawer, so the confirmation stacks above it. */
   container?: HTMLElement | null;
 }) {
+  // Keyed, so another connector starts with its own empty list and search.
+  return <Roster key={props.connectorId} {...props} />;
+}
+
+function Roster({ connectorId, container }: React.ComponentProps<typeof ConnectedUsers>) {
   const { t } = useTranslation();
   const headingId = useId();
-  const listId = useId();
   const addToast = useToastStore((s) => s.addToast);
   // Counts and member-list date; null: not loaded, or not a per-user connector.
   const [summary, setSummary] = useState<Pick<UserAccessRoster, 'counts' | 'membersUpdatedAt'> | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
-  const [open, setOpen] = useState(false);
   // 'all' or the userId being invited.
   const [inviting, setInviting] = useState<string | null>(null);
   const [removing, setRemoving] = useState<UserAccessRosterPerson | null>(null);
   const [removeBusy, setRemoveBusy] = useState(false);
   const reloadTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
-  const pickerRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    setSummary(null);
-    setOpen(false);
-  }, [connectorId]);
   useEffect(() => () => reloadTimers.current.forEach(clearTimeout), []);
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const roster = await ConnectorsApi.getUserAccessRoster(connectorId, { limit: 1 });
-        if (!cancelled) setSummary({ counts: roster.counts, membersUpdatedAt: roster.membersUpdatedAt });
-      } catch {
-        // 404 means workspace mode; the interceptor already reported anything else.
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [connectorId, reloadKey]);
 
   const fetcher = useCallback(
     async (q: string | undefined, page: number, limit: number) => {
@@ -102,31 +80,11 @@ export function ConnectedUsers({
     },
     [connectorId]
   );
-  const people = usePaginatedList<UserAccessRosterPerson>({
-    fetcher,
-    limit: PAGE_SIZE,
-    enabled: open && summary !== null,
-  });
-  const { search, setSearch, reset } = people;
-  // Reopening starts from the first page with an empty search (the hook's initial fetch ignores `search`).
-  useEffect(() => {
-    if (!open) reset();
-  }, [open, reset]);
-
-  // Close the list on a click outside it (a dialog it opened is outside too, but keeps it open).
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as Element | null;
-      if (pickerRef.current?.contains(target) || target?.closest?.('.rt-BaseDialogOverlay')) return;
-      setOpen(false);
-    };
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [open]);
+  // The first page carries the summary too, so opening reads the roster once.
+  const people = usePaginatedList<UserAccessRosterPerson>({ fetcher, limit: PAGE_SIZE });
+  const { search, setSearch } = people;
 
   const reload = useCallback(() => {
-    setReloadKey((k) => k + 1);
     setSearch(search); // refetch the open list, same search, from the first page
   }, [search, setSearch]);
 
@@ -284,95 +242,82 @@ export function ConnectedUsers({
             <Text size="2" weight="medium">
               {t('workspace.connectors.userAccess.admin.yourAccount')}
             </Text>
-            <ConnectAccountAction connectorId={connectorId} />
+            {/* Connecting takes that source account off the list below. */}
+            <ConnectAccountAction connectorId={connectorId} onConnected={reload} />
+          </Flex>
+
+          <Flex align="center" justify="between" gap="3" wrap="wrap">
+            <Flex direction="column" gap="1">
+              <Text size="2" weight="medium">
+                {t('workspace.connectors.userAccess.admin.connectedOf', { connected: counts.connected ?? 0, total: everyone })}
+                {counts.needs_reconnect
+                  ? ` · ${t('workspace.connectors.userAccess.admin.needReconnect', { count: counts.needs_reconnect })}`
+                  : ''}
+              </Text>
+              <Text size="1" color="gray">
+                {summary.membersUpdatedAt
+                  ? t('workspace.connectors.userAccess.admin.membersUpdated', { time: formatRelativeTime(summary.membersUpdatedAt) })
+                  : t('workspace.connectors.userAccess.admin.membersPending')}
+              </Text>
+            </Flex>
+            {/* Hidden while searching: it invites everyone, not the matches. */}
+            {!search.trim() ? (
+              <LoadingButton
+                size="1"
+                disabled={canInviteAll === 0 || inviting !== null}
+                loading={inviting === 'all'}
+                onClick={() => void invite('all', { all: true })}
+              >
+                {t('workspace.connectors.userAccess.admin.inviteEveryone', { count: canInviteAll })}
+              </LoadingButton>
+            ) : null}
           </Flex>
 
           <Flex direction="column" gap="1">
-            <Text size="2" weight="medium">
-              {t('workspace.connectors.userAccess.admin.connectedOf', { connected: counts.connected ?? 0, total: everyone })}
-              {counts.needs_reconnect
-                ? ` · ${t('workspace.connectors.userAccess.admin.needReconnect', { count: counts.needs_reconnect })}`
-                : ''}
-            </Text>
-            <Text size="1" color="gray">
-              {summary.membersUpdatedAt
-                ? t('workspace.connectors.userAccess.admin.membersUpdated', { time: formatRelativeTime(summary.membersUpdatedAt) })
-                : t('workspace.connectors.userAccess.admin.membersPending')}
-            </Text>
-          </Flex>
-
-          <Box ref={pickerRef} onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}>
             <TextField.Root
               size="2"
-              role="combobox"
-              aria-expanded={open}
-              aria-controls={listId}
               aria-label={t('workspace.connectors.userAccess.admin.search')}
               placeholder={t('workspace.connectors.userAccess.admin.search')}
               value={search}
-              onFocus={() => setOpen(true)}
-              onClick={() => setOpen(true)}
-              onChange={(e) => {
-                setOpen(true);
-                setSearch(e.target.value);
-              }}
+              onChange={(e) => setSearch(e.target.value)}
             >
               <TextField.Slot>
                 <MaterialIcon name="person_search" size={16} color="var(--slate-11)" />
               </TextField.Slot>
             </TextField.Root>
-            <Fold open={open}>
-              <Box
-                id={listId}
-                mt="1"
-                style={{
-                  border: '1px solid var(--olive-4)',
-                  borderRadius: 'var(--radius-3)',
-                  background: 'var(--color-panel-solid)',
-                  overflow: 'hidden',
-                }}
-              >
-                {!search.trim() ? (
-                  <Flex
-                    align="center"
-                    justify="between"
-                    gap="3"
-                    style={{ padding: 'var(--space-2) var(--space-3)', borderBottom: '1px solid var(--olive-4)' }}
-                  >
-                    <Text size="2" color="gray">
-                      {t('workspace.connectors.userAccess.admin.inviteEveryoneHint')}
-                    </Text>
-                    <LoadingButton
-                      size="1"
-                      disabled={canInviteAll === 0 || inviting !== null}
-                      loading={inviting === 'all'}
-                      onClick={() => void invite('all', { all: true })}
-                    >
-                      {t('workspace.connectors.userAccess.admin.inviteEveryone', { count: canInviteAll })}
-                    </LoadingButton>
-                  </Flex>
-                ) : null}
-                <Box ref={listRef} onScroll={onScroll} style={{ maxHeight: 320, overflowY: 'auto' }}>
-                  {people.isLoading && people.items.length === 0 ? (
-                    <ListSkeleton variant="two-line" count={4} style={{ padding: 'var(--space-2) 0' }} />
-                  ) : people.items.length === 0 ? (
-                    <Text as="p" size="2" color="gray" style={{ padding: 'var(--space-3)' }}>
-                      {search.trim()
-                        ? t('workspace.connectors.userAccess.admin.noMatches', { q: search.trim() })
-                        : t('workspace.connectors.userAccess.admin.nobody')}
-                    </Text>
-                  ) : (
-                    <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>{people.items.map(row)}</ul>
-                  )}
-                  {people.isLoadingMore ? (
-                    <Flex justify="center" p="2">
-                      <Spinner size={12} />
-                    </Flex>
-                  ) : null}
-                </Box>
-              </Box>
-            </Fold>
-          </Box>
+            <Box
+              ref={listRef}
+              onScroll={onScroll}
+              className="no-scrollbar"
+              role="region"
+              tabIndex={0}
+              aria-label={t('workspace.connectors.userAccess.admin.peopleList')}
+              style={{
+                maxHeight: 320,
+                overflowY: 'auto',
+                border: '1px solid var(--olive-4)',
+                borderRadius: 'var(--radius-3)',
+                background: 'var(--color-panel-solid)',
+              }}
+            >
+              {people.isLoading && people.items.length === 0 ? (
+                <ListSkeleton variant="two-line" count={4} style={{ padding: 'var(--space-2) 0' }} />
+              ) : people.items.length === 0 ? (
+                <Text as="p" size="2" color="gray" style={{ padding: 'var(--space-3)' }}>
+                  {search.trim()
+                    ? t('workspace.connectors.userAccess.admin.noMatches', { q: search.trim() })
+                    : t('workspace.connectors.userAccess.admin.nobody')}
+                </Text>
+              ) : (
+                <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>{people.items.map(row)}</ul>
+              )}
+              {people.isLoadingMore ? (
+                <Flex justify="center" p="2">
+                  <Spinner size={12} />
+                </Flex>
+              ) : null}
+            </Box>
+          </Flex>
         </Flex>
         <ConfirmationDialog
           container={container}

@@ -239,6 +239,7 @@
     "uploadFailedDefault": "Caricamento non riuscito",
     "uploadIncomplete": "Caricamento incompleto",
     "serverError": "Caricamento non riuscito sul server",
+    "pictureNeedsModel": "Per leggere le immagini serve un modello di IA. Quando ne sarà collegato uno, carica di nuovo questa immagine.",
     "skippedFolderFailed": "Ignorato: creazione della cartella non riuscita",
     "genericFailureHint": "Caricamento non riuscito. Riprova o usa un tipo di file supportato.",
     "ariaFailed": "{{name}}, caricamento non riuscito",
@@ -528,6 +529,20 @@
       "label": "Fonte eliminata",
       "hint": "Il suo contenuto è stato rimosso perché una fonte da cui proveniva è stata eliminata. Esegui di nuovo la chat per ricrearlo."
     }
+  },
+  "pins": {
+    "title": "File e dashboard fissati",
+    "seeAll": "Mostra tutto",
+    "pin": "Fissa",
+    "unpin": "Rimuovi dai fissati",
+    "pinNamed": "Fissa {{name}}",
+    "unpinNamed": "Rimuovi {{name}} dai fissati",
+    "pinFailed": "Impossibile fissare",
+    "unpinFailed": "Impossibile rimuovere dai fissati",
+    "incomplete": "Impossibile caricare alcuni elementi fissati. Restano fissati.",
+    "loadFailed": "Impossibile caricare gli elementi fissati",
+    "dashboard": "Dashboard",
+    "file": "File"
   },
   "notifications": {
     "title": "Notifiche",
@@ -1247,11 +1262,11 @@
       "sourceDeleted": "Questa risposta è nascosta perché l'assistente ha letto per darla una fonte che nel frattempo è stata eliminata. Chiedi di nuovo per ottenere una risposta da ciò che puoi aprire ora.",
       "lostReader": "Questa risposta è nascosta perché ha usato una fonte a cui non hai accesso, ad esempio un connettore o un file la cui condivisione è cambiata. Chiedi al tuo amministratore se ti serve.",
       "notTheirs": {
-        "personal": "Questa risposta è nascosta perché è stata generata con l'accesso della persona che ha chiesto, che tu non hai.",
+        "personal": "Questa risposta è nascosta perché è stata generata con l'accesso della persona che ha chiesto, che tu non hai. Fai tu la domanda per ottenere una risposta da ciò che puoi aprire.",
         "agent": "Questa risposta è nascosta perché ha usato un agente che non puoi usare.",
         "deleted": "Questa risposta è nascosta perché una fonte che ha usato è stata eliminata.",
         "stopped": "La persona che ha chiesto ha interrotto questa risposta.",
-        "sourcesNotKnown": "Non tutti in questa chat possono vedere questa risposta, perché le sue fonti non sono note."
+        "sourcesNotKnown": "Non tutti in questa chat possono vedere questa risposta, perché le sue fonti non sono note. Fai tu la domanda per ottenere una risposta da ciò che puoi aprire."
       },
       "unconfirmed": "Non è stato possibile verificare il tuo accesso alle fonti usate da questa risposta, quindi per ora è nascosta. Riprova tra un momento.",
       "askAgain": "Chiedi di nuovo"
@@ -2645,6 +2660,17 @@
         "description": "PipesHub è stato ripristinato da un backup. Questa origine resta chiusa ai lettori finché il programma non ha inviato di nuovo tutto. Poi chiedi a chi gestisce il server PipesHub di riaprirla.",
         "closedTitle": "Origine chiusa",
         "closedDescription": "Questa origine resta chiusa ai lettori finché il programma non ha inviato di nuovo tutto. Poi chiedi a chi gestisce il server PipesHub di riaprirla."
+      },
+      "details": {
+        "title": "Dettagli",
+        "type": "Tipo",
+        "typeValue": "Il contenuto viene inviato dal tuo programma"
+      },
+      "card": {
+        "noCredential": "Nessuna credenziale. Creane una perché il tuo programma possa inviare contenuti.",
+        "failed": "Record non indicizzabili: {{count}}",
+        "open": "Gestisci {{name}}",
+        "records": "{{total}} in totale, {{indexed}} indicizzati, {{waiting}} in attesa, {{failed}} non riusciti"
       }
     },
     "users": {
@@ -3772,6 +3798,13 @@
       },
       "modelPickerSelected": "Modelli selezionati ({{count}})",
       "modelPickerSelectedHint": "Ogni modello viene verificato e salvato singolarmente. Imposta qui il nome, la lunghezza del contesto e le funzionalità.",
+      "defaultEffortPlatform": "Predefinito della piattaforma",
+      "defaultEffortHint": "Usato quando una chat o un agente non ne sceglie uno. I modelli senza questa impostazione lo ignorano.",
+      "customEffortOption": "Personalizzato",
+      "customEffortLabel": "Livello di ragionamento personalizzato",
+      "customEffortPlaceholder": "ad es. xhigh",
+      "customEffortHint": "Inviato al modello esattamente come digitato e verificato al salvataggio. Un livello scelto in una chat o in un agente ha comunque la precedenza.",
+      "customEffortInvalid": "Usa fino a 32 lettere, cifre, punti, trattini o trattini bassi, iniziando con una lettera o una cifra. \"none\" non può essere usato.",
       "modelPickerFieldFor": "{{field}} per {{model}}",
       "modelPickerDefaultFor": "Imposta {{model}} come predefinito",
       "modelPickerRemoveFor": "Rimuovi {{model}}",
@@ -4826,6 +4859,8 @@
         "title": "Il connettore è attualmente attivo",
         "message": "{{name}} è attualmente attivo. Per {{action}}, verrà prima disattivato automaticamente. Vuoi procedere?",
         "messageNoName": "Questo connettore è attualmente attivo. Per {{action}}, verrà prima disattivato automaticamente. Vuoi procedere?",
+        "restartMessage": "{{name}} è attivo. Per salvare le modifiche, PipesHub lo disattiva per un momento e poi lo riattiva, avviando una sincronizzazione con le nuove impostazioni.",
+        "restartProceed": "Salva e riavvia",
         "removeMessage": "{{name}} verrà disattivato ed eliminato con tutti i suoi record. L'operazione non può essere annullata.",
         "proceed": "Disattiva e procedi",
         "proceeding": "Disattivazione...",
@@ -5360,6 +5395,17 @@
             "label": "Rispetta robots.txt",
             "help": "Salta le pagine che il sito chiede ai crawler di non visitare o indicizzare."
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "Chi può vedere le pagine sincronizzate",
+            "help": "Solo le persone che collegano il proprio account Notion: ognuno trova solo le pagine che condivide da quell'account, e chi non lo ha collegato non trova nulla.\nMembri del workspace Notion nella tua organizzazione: abbinati tramite email, gli ospiti di Notion non sono inclusi.\nDopo una modifica, i risultati di ricerca si aggiornano alla sincronizzazione successiva. Passando alle sole persone collegate, alcune pagine potrebbero non aprirsi più subito.",
+            "warning": "Chiunque abbia un'email che corrisponde a un membro di questo workspace Notion potrà cercare in ogni pagina sincronizzata da questo connettore, comprese le pagine che non può aprire in Notion. Per evitarlo, scegli Solo le persone che collegano il proprio account Notion.",
+            "options": {
+              "workspace": "Membri del workspace Notion nella tua organizzazione",
+              "per_user": "Solo le persone che collegano il proprio account Notion"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5381,7 +5427,12 @@
         "summaryOn": "{{label}} attivo",
         "summaryOff": "{{label}} disattivato",
         "summaryValue": "{{label}}: {{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "Accesso"
+          }
+        }
       },
       "presets": {
         "title": "Parti da",
@@ -5444,6 +5495,9 @@
         "stopped": "Ultima sincronizzazione interrotta prima del termine",
         "partial": "Ultima sincronizzazione terminata, ma non ha coperto tutto",
         "stoppedAfterFailure": "Ultima sincronizzazione interrotta. Quella precedente non è riuscita: {{reason}}",
+        "unpublished_one": "All'ultima lettura completa, {{count, number}} file o pagina è stato escluso perché non è pubblicato in SharePoint. Per aggiungerlo, pubblicalo lì oppure attiva “Include unpublished files” nei filtri.",
+        "unpublished_many": "All'ultima lettura completa, {{count, number}} file e pagine sono stati esclusi perché non sono pubblicati in SharePoint. Per aggiungerli, pubblicali lì oppure attiva “Include unpublished files” nei filtri.",
+        "unpublished_other": "All'ultima lettura completa, {{count, number}} file e pagine sono stati esclusi perché non sono pubblicati in SharePoint. Per aggiungerli, pubblicali lì oppure attiva “Include unpublished files” nei filtri.",
         "approximate": "Questa sincronizzazione è troppo grande per contare con esattezza ogni elemento, quindi i conteggi non vengono mostrati.",
         "viewRecords": "Visualizza record",
         "run": {
@@ -5453,9 +5507,17 @@
           "content": "Lettura da {{source}} · {{found, number}} trovati · {{changed, number}} nuovi o modificati",
           "finishing": "Completamento: rimozione di ciò che {{source}} non contiene più",
           "units": "Lettura da {{source}} · {{unitName}}: {{done, number}} di {{total, number}} · {{found, number}} trovati",
+          "unpublished": "{{n, number}} non pubblicati",
+          "leftOut": "{{n, number}} esclusi dai filtri",
           "ofTotal": "Lettura da {{source}} · {{found, number}} di {{total, number}}",
           "throttled": "In pausa: {{source}} ha chiesto di rallentare · riprende circa {{time}}",
           "stalled": "Nessun avanzamento da {{n, number}} min. La fonte potrebbe essere lenta o irraggiungibile."
+        },
+        "leftOutBy": {
+          "folder": "{{n, number}} esclusi dal filtro per cartella",
+          "date": "{{n, number}} esclusi da un filtro per data",
+          "extension": "{{n, number}} esclusi dal filtro per estensione di file",
+          "created_by": "{{n, number}} esclusi dal filtro “Created by”"
         },
         "indexing": {
           "left": "Indicizzazione in corso · {{n, number}} rimanenti",
@@ -5483,6 +5545,7 @@
           "changed": "Nuovi o modificati",
           "unchanged": "Invariati",
           "removed": "Rimossi",
+          "unpublished": "Non pubblicati",
           "filtered": "Esclusi dai filtri",
           "failed": "Non indicizzabili"
         },
@@ -5517,7 +5580,19 @@
           "byType": "Per tipo",
           "showDetails": "Mostra dettagli",
           "hideDetails": "Nascondi dettagli",
-          "onHold": "In attesa: indicizzazione in pausa"
+          "onHold": "In attesa: indicizzazione in pausa",
+          "inProgress": {
+            "title": "In indicizzazione ora",
+            "row": "In indicizzazione in questo momento"
+          },
+          "queued": {
+            "title": "In coda",
+            "row": "In attesa del proprio turno per l'indicizzazione"
+          },
+          "notSupported": "Non supportato",
+          "infoLabel": "Cosa include «{{cell}}»",
+          "indexed": "Indicizzato",
+          "indexingFailed": "Indicizzazione non riuscita"
         },
         "actions": {
           "syncNow": "Sincronizza ora",
@@ -5528,9 +5603,6 @@
           "showAll": "Mostra tutti ({{n, number}})",
           "showFewer": "Mostra meno"
         },
-        "notIndexed": {
-          "title": "Non indicizzati, per impostazione o per natura"
-        },
         "status": {
           "FAILED": "Non indicizzabili",
           "ENABLE_MULTIMODAL_MODELS": "Serve un modello AI che legga le immagini",
@@ -5539,7 +5611,8 @@
           "EMPTY": "Vuoto",
           "SKIPPED": "Saltato",
           "PAUSED": "In pausa",
-          "PASSWORD_PROTECTED": "Protetto da password"
+          "PASSWORD_PROTECTED": "Protetto da password",
+          "NOT_STARTED": "Non avviato"
         },
         "history": {
           "title": "Sincronizzazioni recenti",
@@ -5626,6 +5699,7 @@
         "recordHint": "Cerca per nome o incolla l'ID di un elemento. La ricerca mostra solo gli elementi che puoi aprire.",
         "recordSearching": "Ricerca in corso...",
         "recordSearchFailed": "La ricerca non ha funzionato. Puoi comunque incollare l'ID di un elemento.",
+        "recordNoneReadable": "Tu non puoi aprire nulla in questo connettore, quindi non ci sono elementi tra cui scegliere. Di solito significa che il tuo account nell'origine non è collegato. Per controllare qualcuno, chiedi a una persona che può aprire l'elemento il suo link in PipesHub e incolla qui l'ID dell'elemento contenuto in quel link.",
         "recordNoMatches": "Nessun elemento che puoi aprire corrisponde. Puoi comunque incollare l'ID di un elemento.",
         "recordMatches": "Elementi corrispondenti",
         "check": "Verifica",
@@ -5730,9 +5804,16 @@
           "fix": "Soluzione: concedi all'account di sincronizzazione {{permission}} in {{vendor}}, poi scegli Sync now.",
           "showAll": "Mostra altri {{count}}",
           "warningNoContainer": "Alcuni elementi sono nascosti perché l'account di sincronizzazione non può leggerne le autorizzazioni.",
-          "rebuild": "L'indice delle autorizzazioni di questo connettore deve essere ricostruito completamente. Fino ad allora la ricerca verifica ogni risultato, quindi nulla viene nascosto.",
+          "people_one": "Non è stato possibile collegare {{count}} persona di GitHub, perché GitHub non mostra il suo indirizzo email. Non vede nulla di questo connettore.",
+          "people_many": "Non è stato possibile collegare {{count}} di persone di GitHub, perché GitHub non mostra il loro indirizzo email. Non vedono nulla di questo connettore.",
+          "people_other": "Non è stato possibile collegare {{count}} persone di GitHub, perché GitHub non mostra il loro indirizzo email. Non vedono nulla di questo connettore.",
+          "peopleNames": "Nomi su GitHub: {{names}}",
+          "peopleNamesFirst": "I primi {{shown}} nomi su GitHub: {{names}}",
+          "peopleFix": "Soluzione: verifica il dominio della tua azienda nell'organizzazione GitHub e connettiti con l'account di un proprietario dell'organizzazione. Oppure chiedi a ogni persona di mostrare un indirizzo email nel proprio profilo GitHub; per i collaboratori esterni è l'unico modo. Deve essere l'indirizzo che usa in PipesHub, e può volerci un giorno prima che venga rilevato.",
+          "peopleUnread": "L'ultima sincronizzazione non è riuscita a leggere tutte le persone di GitHub, quindi altre potrebbero non essere collegate senza essere indicate qui. La prossima sincronizzazione riprova. Se questo avviso rimane, connettiti con l'account di un proprietario dell'organizzazione.",
           "unfinished": "Una modifica alle autorizzazioni non è stata completata correttamente. Chiedi a chi gestisce PipesHub di controllare l'indice delle autorizzazioni di questo connettore.",
           "stale": "Alcuni elementi non sono stati verificati dalla ricerca più veloce e vengono trovati invece dalla ricerca classica.",
+          "late": "Gli aggiornamenti delle autorizzazioni di questo connettore non sono terminati da oltre un giorno. Per un connettore molto grande può essere normale. Altrimenti, chiedi a chi gestisce PipesHub di controllare che il servizio di indicizzazione sia in esecuzione.",
           "sweep": "Gli aggiornamenti delle autorizzazioni continuano a non riuscire per questo connettore. Chiedi a chi gestisce PipesHub di controllarne i log.",
           "other": "Qualcosa nelle autorizzazioni di questo connettore deve essere controllato da una persona.",
           "unreadable": "Impossibile leggere l'elenco delle cartelle in attesa di aggiornamento. Chiedi a chi gestisce PipesHub di ricostruire l'indice delle autorizzazioni di questo connettore. Nel frattempo la ricerca verifica ogni risultato."
@@ -5751,13 +5832,20 @@
           "title": "Collega il tuo account a {{name}}",
           "description": "Incolla un token di accesso personale del tuo account {{source}}. PipesHub ti mostrerà solo le pagine che il tuo account può aprire.",
           "howTo": "Come creare un token di accesso personale",
+          "stepOpen": "Apri la pagina dei tuoi token di {{source}}",
+          "stepCreate": "Seleziona New token, scegli la funzionalità Notion API e una scadenza massima di un anno, poi crealo.",
+          "stepPaste": "Copia il token e incollalo qui sotto.",
+          "cannotCreate": "Non puoi creare un token? In alcuni spazi di lavoro di {{source}} possono farlo solo i proprietari. In alternativa puoi accedere.",
+          "signInInstead": "Accedi invece con {{source}}",
+          "useToken": "Usa invece un token",
+          "useTokenHint": "Vedi solo le pagine che hai scelto in {{source}}. Con un token di accesso personale vedi tutte le pagine che puoi aprire.",
           "tokenLabel": "Token di accesso personale",
           "submitting": "Connessione…",
           "errorFallback": "Impossibile collegare il tuo account. Riprova.",
-          "signInHint": "{{source}} elenca solo le pagine a cui hai accesso completo. Le sottopagine di una pagina scelta sono incluse, anche quelle nuove. Per aggiungere altre pagine in seguito, accedi di nuovo.",
           "signingIn": "In attesa di {{source}}…",
           "signInFailed": "L'accesso non è stato completato. Riprova.",
-          "popupBlocked": "Il browser ha bloccato la finestra di accesso. Consenti i pop-up per questo sito e riprova."
+          "popupBlocked": "Il browser ha bloccato la finestra di accesso. Consenti i pop-up per questo sito e riprova.",
+          "signInHintInApp": "{{source}} elenca solo le pagine a cui hai accesso completo. Vengono sincronizzate solo le pagine che scegli, con le relative sottopagine, comprese quelle aggiunte in seguito."
         },
         "admin": {
           "title": "Utenti connessi",
@@ -5809,22 +5897,21 @@
           "needReconnect_other": "{{count}} devono riconnettersi",
           "needReconnect_many": "{{count}} devono riconnettersi",
           "search": "Cerca persone per nome o email",
-          "inviteEveryoneHint": "Tutti quelli che non si sono ancora connessi",
           "inviteEveryone": "Invita tutti ({{count}})",
           "noMatches": "Nessuno corrisponde a “{{q}}”",
-          "nobody": "Ancora nessuno da mostrare. Le persone appaiono dopo la prossima sincronizzazione."
+          "nobody": "Ancora nessuno da mostrare. Le persone appaiono dopo la prossima sincronizzazione.",
+          "peopleList": "Persone che possono collegarsi"
         },
         "link": {
           "title": "Collega il tuo account {{source}}",
           "forEmail": "per {{email}}",
-          "continue": "Continua su {{source}}",
           "loading": "Verifica del link…",
           "alreadyConnected": "Il tuo account {{source}} è già collegato.",
           "openApp": "Apri PipesHub",
           "expired": "Questo link è scaduto o è già stato usato. Chiedine uno nuovo all'amministratore oppure connettiti da I tuoi connettori in PipesHub.",
           "optedOut": "Non riceverai altri promemoria per questo connettore.",
           "error": "Si è verificato un errore. Riprova tra un minuto.",
-          "noSignIn": "Questo connettore usa token di accesso personali. Apri PipesHub e seleziona Connetti nella notifica per incollare il tuo.",
+          "noSignIn": "Questo connettore usa token di accesso personali. Apri PipesHub e seleziona Connetti per incollare il tuo.",
           "done": "{{name}} è connesso. Le tue pagine appariranno nella ricerca di PipesHub tra pochi minuti.",
           "doneUnnamed": "Il tuo account è connesso. Le tue pagine appariranno nella ricerca di PipesHub tra pochi minuti.",
           "failedTitle": "Impossibile connettersi",
@@ -5834,7 +5921,28 @@
           "rateLimited": "Troppi tentativi, riprova tra un minuto.",
           "cancelled": "Hai annullato l'accesso.",
           "signInFailed": "L'accesso non è stato completato. Riprova."
-        }
+        },
+        "workspace": {
+          "noun": "spazio di lavoro",
+          "connectorNoun": "connettore",
+          "tokenChooseNamed": "Crea il token in {{workspace}}.",
+          "tokenAskNamed": "Il tuo amministratore può dirti quale spazio di lavoro {{source}} usa {{name}}.",
+          "tokenChoose": "Crea il token nello spazio di lavoro {{workspace}}.",
+          "tokenAsk": "Il tuo amministratore può dirti quale spazio di lavoro {{source}} usa il connettore {{name}}."
+        },
+        "mine": {
+          "title": "Connettori che richiedono il tuo account",
+          "description": "Collega il tuo account per vedere in ricerca e chat ciò che puoi aprire lì.",
+          "loadError": "Non è stato possibile caricare i connettori che richiedono il tuo account."
+        },
+        "disconnect": "Scollega",
+        "disconnectWho": "Scollega il tuo account da {{name}}",
+        "disconnectDialog": {
+          "title": "Scollegare il tuo account da {{name}}?",
+          "message": "Non vedrai più i risultati di questo connettore finché non ti ricolleghi.",
+          "confirming": "Scollegamento…"
+        },
+        "disconnected": "Scollegato da {{name}}"
       },
       "indexPriorityNotice": "Dai priorità all'indicizzazione di questo connettore",
       "indexPriorityNoticeEnterprise": "La priorità di indicizzazione fa parte della Enterprise Edition."
@@ -12719,7 +12827,11 @@
     },
     "member": {
       "title": "La configurazione dello spazio di lavoro non è completa",
-      "body": "Chiedi all'amministratore dello spazio di lavoro di completare la configurazione."
+      "body": "Chiedi all'amministratore dello spazio di lavoro di completare la configurazione.",
+      "llm": {
+        "title": "Nessun modello AI è ancora configurato",
+        "body": "Chiedi all'amministratore dello spazio di lavoro di collegarne uno. Potrai fare la tua domanda qui appena sarà pronto."
+      }
     },
     "askAgain": "Chiedi ora",
     "dismiss": "Chiudi"
@@ -12979,5 +13091,184 @@
     "upgradeFailed": "L'aggiornamento alla {{latest}} non è riuscito e non è stato annullato nulla. Prima di tornare indietro, leggi .pipeshub-upgrade.log nella cartella di installazione: indica la versione in esecuzione e cosa non ha funzionato.",
     "upgradeRefused": "L'assistente di aggiornamento sul server ha rifiutato l'aggiornamento alla {{latest}}.",
     "requestFailed": "Non è stato possibile richiedere l'aggiornamento. Riprova, oppure esegui il comando di aggiornamento."
+  },
+  "dashboards": {
+    "title": "Dashboard",
+    "files": "File",
+    "views": "File o dashboard",
+    "atLeast": "Almeno {{value}}",
+    "atLeastShort": "≥ {{value}}",
+    "list": {
+      "searchPlaceholder": "Cerca dashboard",
+      "name": "Titolo",
+      "saved": "Ultimo salvataggio",
+      "empty": "Ancora nessuna dashboard",
+      "emptyHint": "Le dashboard che salvi appariranno qui.",
+      "noMatches": "Nessuna dashboard corrisponde alla ricerca",
+      "noMatchesHint": "Prova con altre parole.",
+      "loadFailed": "Impossibile caricare le tue dashboard",
+      "loadFailedHint": "Controlla la connessione e riprova."
+    },
+    "delete": {
+      "title": "Eliminare la dashboard?",
+      "message": "\"{{name}}\" e le sue versioni precedenti verranno eliminate definitivamente.",
+      "failed": "Impossibile eliminare la dashboard. Riprova.",
+      "done": "Dashboard eliminata"
+    },
+    "unavailable": {
+      "title": "Le dashboard non sono ancora disponibili in questo spazio di lavoro.",
+      "missing": "Che cosa manca:",
+      "switchedOff": "Le query esatte sui record sono disattivate in Labs.",
+      "store": "L'archivio del grafo della conoscenza non può rispondere alle query sui record."
+    },
+    "card": {
+      "untitled": "Dashboard suggerita",
+      "show": "Mostra i numeri",
+      "save": "Salva dashboard",
+      "saved": "Salvata. Solo tu puoi vederla.",
+      "savedBefore": "L'hai già salvata in precedenza.",
+      "open": "Apri dashboard",
+      "failed": "Non è stato possibile salvare la dashboard. Riprova.",
+      "changed": "Questo suggerimento non può più essere usato. Chiedilo di nuovo.",
+      "tooMany": "Hai tante dashboard quante ne può conservare una persona. Eliminane una per salvarne un'altra.",
+      "gone": "Questo suggerimento è stato rimosso perché qualcosa che nominava è stato eliminato. Chiedilo di nuovo."
+    },
+    "page": {
+      "back": "Tutte le dashboard",
+      "options": "Opzioni di questa dashboard",
+      "whose": "Mostra ciò che puoi aprire",
+      "checked": "Controllato {{when}}",
+      "auto": "Aggiornamento automatico",
+      "every": "Ogni {{value}} min",
+      "off": "Solo quando aggiorno io",
+      "refreshed": "Aggiornato.",
+      "refreshedPartly": "Aggiornato, ma alcuni riquadri non sono stati controllati.",
+      "synced": "{{app}} sincronizzato {{when}}",
+      "syncUnknown": "{{app}}: ultima sincronizzazione non nota",
+      "moreSources": "Altre app: {{value}}",
+      "timezone": "I giorni sono contati nel fuso orario {{zone}}.",
+      "narrowed": "Un limite dell'app con cui hai effettuato l'accesso riduce questi numeri.",
+      "denied": "Non puoi più aprire questo elemento.",
+      "loadFailed": "Impossibile caricare questa dashboard",
+      "newer": "Questa dashboard richiede una versione più recente di {{productName}}."
+    },
+    "tile": {
+      "untitled": "Riquadro",
+      "options": "Opzioni per {{title}}",
+      "counts": "Che cosa conta",
+      "hideCounts": "Nascondi che cosa conta",
+      "notDescribed": "Si potrà salvare quando ogni riquadro indicherà che cosa conta.",
+      "asTable": "Mostra come tabella",
+      "asChart": "Mostra come grafico",
+      "asNumber": "Mostra come numero",
+      "narrow": "Restringi il filtro per avere un numero esatto.",
+      "unsettled": "Una fonte è in fase di rilettura, quindi questo valore può ancora cambiare.",
+      "nothing": "Nessuna corrispondenza.",
+      "noValues": "Nessun valore",
+      "recordsCounted": "Record contati: {{value}}",
+      "unfinished": "Controllo non terminato. Riprova.",
+      "tooMany": "Troppi record per terminare il controllo. Restringi il filtro.",
+      "foundSoFar": "Trovati finora: {{value}}",
+      "undecided": "Non è stato possibile valutare alcuni record, quindi non c'è un numero da mostrare.",
+      "undecidedCount": "Non valutabili: {{value}}",
+      "nothingVisible": "Qui non c'è nulla che tu possa aprire.",
+      "noAccount": "Non siamo riusciti ad associarti a un account nelle app collegate, quindi non è possibile contare nulla per te.",
+      "tooSlow": "Ci è voluto troppo tempo. Riprova.",
+      "unavailable": "Lettura non riuscita. Riprova.",
+      "tooBroad": "Comprende troppi record. Restringi il filtro.",
+      "switchedOff": "Le query sui record sono disattivate in questo spazio di lavoro.",
+      "people": "Il conteggio per persona non è consentito in questo spazio di lavoro.",
+      "store": "Questo spazio di lavoro non può ancora contarlo.",
+      "folders": "Il tuo accesso è limitato a determinate cartelle o file, quindi non è possibile contarlo per te.",
+      "collectionAndFolder": "Questo combina una raccolta con una cartella, un progetto o uno spazio. Non si possono contare insieme.",
+      "newer": "Questo riquadro richiede una versione più recente di {{productName}}.",
+      "hiddenPart": "Questo riquadro usa qualcosa che non puoi aprire.",
+      "stale": "Aggiornamento non riuscito. Valori delle {{time}}.",
+      "withoutNumber": "Nessun valore per {{field}}: {{value}} di {{total}}",
+      "lacking": "Non contati, senza un valore per {{field}}: {{value}}",
+      "neverCarried": "Non contati, perché {{field}} non è previsto per loro: {{value}}",
+      "archived": "Archiviati, non contati: {{value}}",
+      "otherGroups": "Altri gruppi, non mostrati: {{value}}",
+      "otherGroupsUnknown": "Potrebbero esserci altri gruppi.",
+      "groupsCapped": "Sono stati trovati moltissimi gruppi, quindi questi potrebbero non essere i più grandi.",
+      "ungrouped": "In nessun gruppo: {{value}}",
+      "older": "Nei mesi precedenti: {{value}}",
+      "someRows": "Questi sono alcuni di essi, senza un ordine particolare.",
+      "rowsShown": "{{shown}} di {{total}}",
+      "showMore": "Mostra altro",
+      "moreFailed": "Non è stato possibile leggere le righe successive. Riprova.",
+      "noValue": "Nessun valore",
+      "unnamed": "Senza nome"
+    },
+    "chart": {
+      "person": "Persona",
+      "month": "Mese",
+      "records": "Record",
+      "measure": "Misura",
+      "value": "Valore",
+      "barSummary": "{{title}}. Grafico a barre. Il più grande: {{label}}, {{value}}.",
+      "lineSummary": "{{title}}. Grafico a linee, da {{from}} a {{to}}. Ultimo: {{value}}. Massimo: {{highest}} in {{month}}.",
+      "lineSummarySoFar": "{{title}}. Grafico a linee, da {{from}} a {{to}}. Ultimo: {{value}}."
+    },
+    "measures": {
+      "sum": "Somma: {{field}}",
+      "min": "Minimo: {{field}}",
+      "max": "Massimo: {{field}}",
+      "avg": "Media: {{field}}"
+    },
+    "fields": {
+      "title": "Titolo",
+      "record_type": "Tipo",
+      "status": "Stato",
+      "priority": "Priorità",
+      "state_category": "Fase",
+      "deal_outcome": "Esito della trattativa",
+      "source": "App",
+      "source_status": "Stato nell'app",
+      "item_type": "Tipo di elemento",
+      "labels": "Etichette",
+      "component": "Componente",
+      "release": "Release",
+      "iteration": "Iterazione",
+      "milestone": "Traguardo",
+      "project_status": "Stato del progetto",
+      "health": "Salute",
+      "created": "Creato",
+      "updated": "Aggiornato",
+      "resolved": "Risolto",
+      "due": "Scadenza",
+      "start_date": "Data di inizio",
+      "target_date": "Data prevista",
+      "completed": "Completato",
+      "close_date": "Data di chiusura",
+      "points": "Punti",
+      "progress": "Avanzamento",
+      "resolution_days": "Giorni per la risoluzione"
+    },
+    "values": {
+      "not_started": "Non iniziato",
+      "in_progress": "In corso",
+      "open": "Aperto",
+      "done": "Fatto",
+      "cancelled": "Annullato",
+      "new": "Nuovo",
+      "resolved": "Risolto",
+      "closed": "Chiuso",
+      "reopened": "Riaperto",
+      "pending": "In sospeso",
+      "waiting": "In attesa",
+      "blocked": "Bloccato",
+      "qa": "QA",
+      "unknown": "Sconosciuto",
+      "lowest": "Molto bassa",
+      "low": "Bassa",
+      "medium": "Media",
+      "high": "Alta",
+      "highest": "Molto alta",
+      "critical": "Critica",
+      "blocker": "Bloccante",
+      "won": "Vinta",
+      "lost": "Persa"
+    }
   }
 }

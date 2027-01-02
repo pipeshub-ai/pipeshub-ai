@@ -67,6 +67,7 @@ class Answer:
     access: str | None = None
     error: str | None = None  # "any": refused, with whatever code
     loose: bool = False  # "applied" and "unchanged" are both right
+    warnings: frozenset = frozenset()  # the groups an access change names that are not there
 
 
 @dataclass
@@ -228,6 +229,9 @@ class Source:
         if state == "deleting":
             return Answer(loose=True) if p.remove_only else Answer(error="entity_deleting")
         if state in ("deleted", "swept"):
+            # A deleted group's id is used up: the grants made to it are still there.
+            if p.entity == "group" and not p.remove_only:
+                return Answer(error="group_id_retired")
             return self._bring_back(key, node, p)
         if state == "undefined":
             if p.remove_only:
@@ -273,6 +277,8 @@ class Source:
             if access == "applied" or missing:
                 p = replace(p, body=UNSET)
             else:
+                if access == "unchanged" and p.access.version > node.access.version:  # the higher version is remembered
+                    node.access, node.list_known = p.access, node.list_known or node.complete
                 return Answer("stale", access, "stale_version")
         return self._write(key, p, content, access)
 
@@ -394,6 +400,7 @@ class Source:
         moved = (container, parent) != (node.container, node.parent)
         if p.access.rule == node.access.rule and node.complete and not moved:
             node.access = p.access  # nothing to take away, and the higher version is remembered
+            node.list_known = True  # also after an edit: this is the whole list, and it is what is stored
             return Answer(loose=True)
         if key[0] == "item" and container != node.container:
             for child in self.nodes.values():  # those that still name the old container
@@ -435,13 +442,18 @@ class Source:
         wider_place = follows is not None and follows != old.follows
         return bool(new_groups) or wider_place or (old.linked_combine == "all" and wanted.combine == "any")
 
+    def _not_there(self, grants: frozenset[Grant]) -> frozenset[str]:
+        gone = ("undefined", "deleted", "swept")
+        return frozenset(
+            g[1] for g in grants if g[0] == "group" and getattr(self.nodes.get(("group", g[1])), "state", "undefined") in gone)
+
     def edit(self, e: Edit) -> Answer:
         key = (e.entity, e.id)
         node = self.nodes.get(key)
         if node is None or node.state != "live":
             return Answer(error="not_live")
         if node.last_edit == (e.version, e.base, e.add, e.remove) and e.version == node.access.version:
-            return Answer(access="unchanged", loose=node.edit_unsure)
+            return Answer(access="unchanged", loose=node.edit_unsure, warnings=self._not_there(e.add))
         if e.base != node.access.version:
             return Answer(access="conflict", error="base_version_mismatch")
         if key in self.removing:
@@ -450,6 +462,7 @@ class Source:
             return Answer(error="nothing_to_remove")
         if self.removing and any(g[0] in ("group", "org") for g in e.add - node.linked):
             return Answer(error="access_applying")
+        warnings = self._not_there(e.add)
         for grant in e.add:
             if grant[0] == "group":
                 self.nodes.setdefault(("group", grant[1]), Node("undefined"))
@@ -459,7 +472,7 @@ class Source:
         node.last_edit = (e.version, e.base, e.add, e.remove)
         node.edit_unsure = False
         node.list_known = False
-        return Answer(access="applied")
+        return Answer(access="applied", warnings=warnings)
 
     def uses_all(self) -> bool:
         return any(n.state == "live" and "all" in (n.access.combine, n.linked_combine) for n in self.nodes.values())

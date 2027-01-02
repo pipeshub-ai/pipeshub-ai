@@ -135,6 +135,7 @@ from app.config.redaction import REDACTED_PLACEHOLDER
 from app.config.replace_unreadable import replacement_allowed
 from app.connectors.api.connector_stats_cache import connector_stats
 from app.connectors.api.linked_items import OpenIds, with_openable_links
+from app.connectors.api.padded_stream import pad_while_built
 from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
@@ -156,6 +157,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     PersonalConnectorCapUnavailableError,
 )
 from app.connectors.core.base.error.stream_errors import (
+    STREAM_PADDED_HEADER,
     connection_failure,
     internal_service_status,
     not_downloadable,
@@ -169,6 +171,10 @@ from app.connectors.core.base.token_service.oauth_service import (
     OAuthStoreUnavailableError,
     OAuthToken,
     read_oauth_config,
+)
+from app.connectors.core.base.user_access import (
+    forget_workspace_name,
+    save_workspace_name,
 )
 from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.core.constants import (
@@ -234,6 +240,14 @@ from app.connectors.core.sync.sync_runner import (
     stale_sync_after_ms,
     stop_was_requested,
     write_app_status,
+)
+from app.connectors.services.access_mode_change import (
+    ACCESS_MODE_WORKSPACE,
+    keep_access_mode,
+    new_connector_mode,
+    opened_to_workspace,
+    show_unstated_mode,
+    tell_of_workspace_access,
 )
 from app.connectors.services.connector_delete_request import (
     REQUEST_WAIT_SECONDS,
@@ -439,7 +453,7 @@ from app.utils.request_context import current_request_id
 from app.utils.request_deadline import PersonWaiting, person_waits
 from app.utils.retry import retry_async
 from app.utils.spool import SpoolFull, SpoolHandle
-from app.utils.store_deadline import limit_statements_from_here
+from app.utils.store_deadline import limit_statements_from_here, store_deadline
 from app.utils.streaming import create_stream_record_response, start_streaming_response
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -962,6 +976,15 @@ async def _invoke_connector_stream(
         err = to_stream_error(e, connector=connector_display)
         _log_by_answer(err, "Error streaming record %s from %s: %s", record.id, connector_display, str(e))
         raise err from e
+
+
+async def _unpadded_connector_stream(
+    connector_obj: BaseConnector, record: Record, user_id: str | None,
+) -> Response | StreamingResponse | None:
+    response = await _invoke_connector_stream(connector_obj, record, user_id)
+    if isinstance(response, Response):  # only pad_while_built may say a body is padded
+        del response.headers[STREAM_PADDED_HEADER]
+    return response
 
 
 _NOT_MODIFIED = 304
@@ -2531,6 +2554,8 @@ async def stream_record_internal(
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
     config_service: ConfigurationService = Depends(Provide[ConnectorAppContainer.config_service]),
     claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONNECTOR_SIGNED_URL)),
+    *,
+    allowPadding: bool = False,
 ) -> dict | StreamingResponse | None:
     """Stream a record's bytes to the indexing service.
 
@@ -2625,9 +2650,17 @@ async def stream_record_internal(
             raise HTTPException(HttpStatusCode.CONFLICT.value, e.detail, headers=e.headers) from e
 
         with streaming_for_indexing(), account_scope(getattr(connector_obj, "rate_budget", None)):
-            return await _invoke_connector_stream(
-                connector_obj, record, token_user_id
-            )
+            work = _unpadded_connector_stream(connector_obj, record, token_user_id)
+            # Padding is spaces before the body: only for JSON blocks, never a file's bytes, and only for a caller that asked.
+            if (
+                allowPadding
+                and getattr(connector_obj, "pads_slow_streams", False) is True
+                and record.record_type in (RecordType.WEBPAGE, RecordType.DATASOURCE)
+            ):
+                return await pad_while_built(
+                    request, work, connector_id=connector_id, record_id=record.id, logger=logger,
+                )
+            return await work
 
     except HTTPException:
         raise
@@ -6681,6 +6714,13 @@ async def create_connector_instance(
             _require_filter_sections_are_objects(config.get("filters"), connector_type)
             _settle_filter_rows(config, None, connector_type)      # every row must be one the run can read
 
+        # Before the instance exists, so a refused mode leaves nothing behind. ``configured``: what the request
+        # itself brought, the default mode aside.
+        configured = bool(config)
+        mode = None
+        if isinstance(config, dict):
+            mode = new_connector_mode(metadata, config)
+
         # ============================================================
         # 8. Create Connector Instance in Database
         # ============================================================
@@ -6799,6 +6839,12 @@ async def create_connector_instance(
                 raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=detail) from failure
             raise
 
+        if mode == ACCESS_MODE_WORKSPACE:
+            await tell_of_workspace_access(
+                container, {"type": connector_type, "name": instance_name, "scope": scope},
+                connector_id=connector_id, actor_id=user_id, org_id=org_id,
+            )
+
         # ============================================================
         # 10. Return Success Response
         # ============================================================
@@ -6822,7 +6868,7 @@ async def create_connector_instance(
                 "scope": scope,
                 "createdBy": user_id,
                 "isAuthenticated": False,
-                "isConfigured": bool(config)
+                "isConfigured": configured
             },
             "message": "Connector instance created successfully."
         }
@@ -6893,6 +6939,14 @@ async def unbind_push_credential(
     ))
 
 
+# Bounds the connector's two graph reads (its document and its app->org edge) so a hung store answers 503 + Retry-After
+# before Node's sync-toggle pre-read (CONNECTOR_TOGGLE_READ_TIMEOUT_MS, 15 s) gives up with its 504. On PostgreSQL the
+# cancelled unit waits ABORT_TIMEOUT_S (5 s) for its rollback, so a hung store answers at about 13 s: 2 s margin.
+# shortcut: a second copy of code_graph's deadline guard with no env knob; fold it into a shared deadline helper with an
+# env knob once one exists.
+_VIEW_READ_S = 8.0
+
+
 @router.get("/api/v1/connectors/{connector_id}", dependencies=[Depends(require_scopes(
     OAuthScopes.CONNECTOR_READ,
     OAuthScopes.KB_WRITE,
@@ -6934,12 +6988,25 @@ async def get_connector_instance(
                 detail="User not authenticated"
             )
 
-        connector = await connector_registry.get_connector_instance_for_view(
-            connector_id=connector_id,
-            user_id=user_id,
-            org_id=org_id,
-            is_admin=is_admin
-        )
+        guard = asyncio.timeout(_VIEW_READ_S)
+        try:
+            # The store's own limit ends a second after the guard: a store-side timeout is a plain error the registry reads as
+            # "no connector", which would answer 404 for an outage.
+            with store_deadline(time.monotonic() + _VIEW_READ_S + 1.0):
+                async with guard:
+                    connector = await connector_registry.get_connector_instance_for_view(
+                        connector_id=connector_id,
+                        user_id=user_id,
+                        org_id=org_id,
+                        is_admin=is_admin
+                    )
+        except TimeoutError as exc:
+            if not guard.expired():
+                raise  # a step's own timeout, not this bound
+            log_failure(logger, "connector.graph_deadline_exceeded", exc, include_error_text=False,
+                        level=logging.WARNING, deadline_s=_VIEW_READ_S)
+            raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=DATABASE_UNREACHABLE,
+                                headers={"Retry-After": "5"}) from None
 
         if not connector:
             logger.info(f"Connector instance {connector_id} not found or access denied")
@@ -7064,6 +7131,7 @@ async def get_connector_instance_config(
         config = _config_for_response(
             config, await _secret_auth_field_names(connector_registry, connector_type)
         )
+        config = show_unstated_mode(await connector_registry.get_connector_metadata(connector_type), config)
 
         # Clean auth section in config (remove redundant OAuth fields that aren't needed)
         if OAuthConfigKeys.AUTH in config:
@@ -7596,6 +7664,8 @@ async def update_connector_instance_auth_config(
             _require_secrets_entered_again(
                 new_config.get(OAuthConfigKeys.AUTH), await _required_secret_auth_fields(connector_registry, connector_type, auth_type)
             )
+            # The stored mode cannot be read: the replacement starts as a new connector does.
+            new_connector_mode(await connector_registry.get_connector_metadata(connector_type), new_config)
 
         # Save configuration
         if not await _save_if_unchanged(config_service, config_path, existing_config, new_config):
@@ -7604,6 +7674,7 @@ async def update_connector_instance_auth_config(
                 detail=action_failed("save this connector's sign-in details"),
             )
         config_saved = True
+        await forget_workspace_name(config_service, connector_id)
         logger.info(f"Updated auth config for instance {connector_id}")
         await _store_config_action_items(request, connector_type, connector_id, _auth_section(cast(object, new_config)), logger)
 
@@ -7752,6 +7823,7 @@ async def update_connector_instance_filters_sync_config(
                 if key in body["filters"]:
                     new_config["filters"][key] = body["filters"][key]
 
+        keep_access_mode(existing_config, new_config, body)
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
         _settle_filter_rows(new_config, existing_config, instance.get("type"))
         if isinstance((body.get("filters") or {}).get("sync"), dict):
@@ -7780,8 +7852,10 @@ async def update_connector_instance_filters_sync_config(
                 connector_registry, connector_id, user_id, org_id, is_admin, logger, indexing_changed=indexing_changed,
             )
         # Save configuration
-        await _save_if_unchanged(config_service, config_path, existing_config, new_config)
+        saved = await _save_if_unchanged(config_service, config_path, existing_config, new_config)
         logger.info(f"Updated filters-sync config for instance {connector_id}")
+        if saved and opened_to_workspace(existing_config, new_config):
+            await tell_of_workspace_access(container, instance, connector_id=connector_id, actor_id=user_id, org_id=org_id)
 
         if needs_full_resync:
             logger.info(f"Sync filters changed for connector {connector_id}; marking pendingFullSync")
@@ -7987,6 +8061,11 @@ async def update_connector_instance_config(
                 connector_type, _auth_section(cast(object, body)), _auth_section(cast(object, existing_config)),
                 instance.get("authType"), scope=instance.get("scope"),
             )
+        keep_access_mode(existing_config, new_config, body)
+        replaced_mode = None
+        if replacing:
+            # The stored mode cannot be read: the replacement starts as a new connector does.
+            replaced_mode = new_connector_mode(await connector_registry.get_connector_metadata(connector_type), new_config)
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
         _settle_filter_rows(new_config, existing_config, instance.get("type"))
         if isinstance((body.get("filters") or {}).get("sync"), dict):
@@ -8249,6 +8328,11 @@ async def update_connector_instance_config(
                 detail=action_failed("save this connector's settings")
             )
         logger.info(f"Updated config for instance {connector_id}")
+        if auth_credentials_changed:
+            await forget_workspace_name(config_service, connector_id)
+        # An unreadable config may have held either mode, so naming the workspace over it is announced.
+        if opened_to_workspace(existing_config, new_config) or replaced_mode == ACCESS_MODE_WORKSPACE:
+            await tell_of_workspace_access(container, instance, connector_id=connector_id, actor_id=user_id, org_id=org_id)
         if auth_updated:
             await _store_config_action_items(request, connector_type, connector_id, _auth_section(cast(object, new_config)), logger)
 
@@ -9406,6 +9490,10 @@ async def handle_oauth_callback(
         # The provider's token fields (scopes, uid, account_id, team_id) stay off the logs: this route serves every
         # connector and can't tell an opaque id from a login.
         add_request_log_fields(request, has_refresh_token=bool(token.refresh_token))
+        # Kept for people who later connect their own account and must pick this workspace (Notion only names it here).
+        await save_workspace_name(
+            config_service, connector_id, getattr(token, "workspace_id", None), getattr(token, "workspace_name", None)
+        )
 
         # ============================================================
         # 6. Post-Processing: Cache, Token Refresh, Status Update
@@ -10030,14 +10118,9 @@ async def get_filter_field_options(
         exclude_paths = [
             p for p in (exclude_context_group_path or []) if p and str(p).strip()
         ]
-        if scope_paths:
-            setattr(connector, "_request_filter_context_group_paths", scope_paths)
-        if exclude_paths:
-            setattr(
-                connector,
-                "_request_filter_context_exclude_group_paths",
-                exclude_paths,
-            )
+        # On the shared connector, yet read back only by this request (BaseConnector), so with none as well.
+        setattr(connector, "_request_filter_context_group_paths", scope_paths)
+        setattr(connector, "_request_filter_context_exclude_group_paths", exclude_paths)
         wanted = list(dict.fromkeys(v for v in (ids or []) if v and v.strip()))
         if len(wanted) > MAX_FILTER_LABEL_IDS:
             raise HTTPException(
@@ -10066,16 +10149,6 @@ async def get_filter_field_options(
                 raise
             _log_mapped_failure(logger, "connector.filter_options_failed", e, mapped, connector_id=connector_id)
             raise mapped from e
-        finally:
-            if scope_paths:
-                with contextlib.suppress(AttributeError):
-                    delattr(connector, "_request_filter_context_group_paths")
-            if exclude_paths:
-                with contextlib.suppress(AttributeError):
-                    delattr(
-                        connector,
-                        "_request_filter_context_exclude_group_paths",
-                    )
 
         # Return response as dictionary for JSON serialization
         return response.to_dict()

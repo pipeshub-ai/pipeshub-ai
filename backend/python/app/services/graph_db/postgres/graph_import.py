@@ -2,7 +2,8 @@
 
 A copy writes what the source holds. ``batch_upsert_nodes`` is the application's write and is wrong for it: on ``records`` it drops a carried
 ``incarnationId`` (and mints a new one when ``RECORD_INCARNATION_WRITE`` is on) and leaves ``isDeleted`` and the trash state of an existing
-record alone, and on every collection it merges, so a field the source removed stays.
+record alone, and on every collection it merges, so a field the source removed stays. The store-set ``attrRev`` and ``changedAt`` of a
+record are copied too, never set by the target's trigger.
 """
 from __future__ import annotations
 
@@ -24,6 +25,10 @@ _NOT_JSONB = "a value PostgreSQL cannot store (NaN, Infinity, U+0000 or an unpai
 _IMPORT_NODES = """/* pipeshub:graph.import_nodes */ INSERT INTO graph.nodes (org_id, coll, id, doc)
     SELECT $1, $2, x.id, x.doc FROM jsonb_to_recordset($3::jsonb) AS x(id text, doc jsonb)
     ON CONFLICT (org_id, coll, id) DO UPDATE SET doc = EXCLUDED.doc WHERE graph.nodes.doc IS DISTINCT FROM EXCLUDED.doc"""
+# The copy carries the source's attrRev and changedAt: with the store-clock switch on the record trigger (graph_0046) would set them
+# afresh on every copied record, and on its record again for every copied type row, so a re-copy would rewrite every record and verify
+# would find each one changed. For this transaction only; the unit started with the switch as the code says.
+_AS_STORED = "/* pipeshub:graph.import_nodes_as_stored */ SELECT set_config('pipeshub.attr_rev_write', 'off', true)"
 # Readers find a sync point by its syncPointKey (the first by id), so a second row of one key decides which point a connector resumes from.
 _HELD_POINTS = """/* pipeshub:graph.import_nodes_held_points */ SELECT id, doc->>'syncPointKey' AS point FROM graph.nodes
     WHERE org_id = $1 AND coll = 'syncPoints' AND doc->>'syncPointKey' = ANY($2::text[])"""
@@ -98,6 +103,7 @@ class GraphImportMixin:
             if kept := sorted(set(docs) - set(clash)):
                 # by id, as the record writer locks: two writes of overlapping keys cannot wait on each other
                 payload = "[" + ",".join(f'{{"id": {_j(k)}, "doc": {docs[k]}}}' for k in kept) + "]"
+                await tx.execute(_AS_STORED)
                 await tx.execute(_IMPORT_NODES, org, collection, payload)
             return clash
         refused += [ImportRefusal(collection, k, _ONE_POINT_ONE_ROW) for k in await self._q(go, transaction, write=True)]

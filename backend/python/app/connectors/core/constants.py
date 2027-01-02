@@ -131,6 +131,13 @@ class ConnectorStateKeys:
     # When a switch-off for revoked credentials turned the connector off and its appDisabled event and owner notice are still
     # owed. Written with isActive false, removed once both are out; the refresh scan delivers one older than its lease.
     SWITCH_OFF_NOTICE_PENDING_AT = "switchOffNoticePendingAt"
+    # True once a sync left out the records only apps posted (a bot-message filter off). While set, an answer on who
+    # posted is not exact. Cleared, with the bound below, by a full sync with the filter on that read every conversation
+    # from strictly before the bound (Slack's ``oldest`` is exclusive).
+    APP_MESSAGES_SKIPPED = "appMessagesSkipped"
+    # Epoch ms: the earliest conversation start (a thread's first message, else the message) of any app-only message a
+    # sync left with no record. Only lowered while the mark is set; absent under a set mark, no such message was left out.
+    APP_MESSAGES_SKIPPED_FROM = "appMessagesSkippedFrom"
     PENDING_FULL_SYNC = "pendingFullSync"
     # When a filter save narrowed what the connector syncs; the next full sync may delete more than usual.
     SCOPE_CHANGED_AT = "scopeChangedAt"
@@ -160,6 +167,9 @@ class ConnectorStateKeys:
     # Failed runs in a row; a succeeded run sets 0, a stopped or skipped one leaves it.
     FAILED_SYNCS_IN_A_ROW = "failedSyncsInARow"
     ACTION_ITEMS = "actionItems"
+    # What the last sync could not read or match of who may see the content (JSON text). Names people, so only
+    # ``GET /connectors/{id}/permissions/status`` (admins) answers it; ``actionItems`` goes to every member.
+    PERMISSION_WARNINGS = "permissionWarnings"
     ACCESS_LIMIT_KEPT = "accessLimitKept"
     ACCESS_LIMIT_HELD_BY = "accessLimitHeldBy"
     # app.connectors.core.sync.sync_progress: the running sync's live view, the
@@ -198,13 +208,13 @@ CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO = (
 )
 
 
-# Notion's API exposes no per-page sharing, so CONNECTOR_EMAIL_IDENTITY_INFO's
-# promise of per-user access rules cannot hold for it.
+# Shown on the connector type's page and during setup, where connectors of both access modes meet, so it
+# has to be true for each. CONNECTOR_EMAIL_IDENTITY_INFO's promise cannot hold: Notion's API has no sharing.
 CONNECTOR_NOTION_TEAM_ACCESS_INFO = (
-    "Important: Anything this connector syncs becomes searchable by everyone in your "
-    "Notion workspace. Notion's API does not expose per-page sharing, so access cannot be "
-    "restricted to the people a page is shared with. Use the Notion Personal connector if you "
-    "want your pages searchable only by you."
+    "Who can search what this connector syncs: only people who connect their own Notion account (the "
+    "default for a new connector), or Notion workspace members in your organization (matched by email). "
+    "Each person who connects finds only the pages they share from that account. You choose which when you "
+    "configure the connector. To keep pages only you can search, use the Notion Personal connector."
 )
 
 

@@ -43,7 +43,7 @@ READ_AT = 1_766_000_000_000
 
 @pytest.fixture(params=["neo4j", "postgres", "arango"])
 async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[object, str]]:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
     async with store_with_claims(request.param, monkeypatch) as store:
         yield store
 
@@ -63,7 +63,7 @@ async def _write_world(provider: object, org: str, case: ConformanceCase, world:
     found = case.kit.definitions(definitions)
     ids = [str(uuid.uuid4()) for _ in records]
     await provider.batch_upsert_records([_ticket(org, case, key) for key in ids])
-    reads = [ChunkRead(key, case.kit.values(r, found.fetched), READ_AT) for key, r in zip(ids, records, strict=True)]
+    reads = [ChunkRead(key, case.kit.values(r, found.fetched), READ_AT, found.read_gen) for key, r in zip(ids, records, strict=True)]
     written = await case.kit.write_first_chunk(GraphDataStore(logger, provider), found.fetched.values(), reads, logger)
     assert written
     nodes = [await provider.get_document(key, RECORDS) for key in ids]

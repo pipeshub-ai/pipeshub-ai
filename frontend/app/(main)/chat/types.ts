@@ -44,6 +44,9 @@ export type ResponseTab = "answer" | "sources" | "citation";
  */
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "max";
 
+/** What a model runs with when a chat chooses nothing: a level, or an effort typed by the admin, which is no level even when it reads like one. */
+export type ModelEffort = ReasoningEffort | { custom: string };
+
 /**
  * Effective reasoning effort applied by the backend (`_reasoning_effort_kwargs`
  * in `backend/python/app/utils/aimodels.py`) when neither the user, the agent
@@ -66,6 +69,13 @@ export function normalizeReasoningEffort(
   value: ReasoningEffort | null,
 ): ReasoningEffort | null {
   return value === "none" ? REASONING_MANDATORY_FALLBACK_EFFORT : value;
+}
+
+export function modelEffort(
+  model: Pick<AvailableLlmModel, 'defaultReasoningEffort' | 'customReasoningEffort'>,
+): ModelEffort | null {
+  const level = normalizeReasoningEffort(model.defaultReasoningEffort ?? null);
+  return level ?? (model.customReasoningEffort ? { custom: model.customReasoningEffort } : null);
 }
 
 // Inline citation for display within answer text
@@ -1530,6 +1540,7 @@ export interface CitationApiResponse {
       connectorId?: string;
       connectorInstanceName?: string;
       recordType: string;
+      blockType?: string;
       webUrl?: string;
       mimeType: string;
       pageNum?: number[];
@@ -1659,7 +1670,10 @@ export interface MessagePart {
    * engine run as its timeline shows it, made in the chat from the `engine_task` frames, never saved (CTL-4);
    * `engine_file`: one file it created, changed or deleted, made the same way (`file`).
    */
-  type: "text" | "reasoning" | "tool_call" | "sub_agent" | "user_input" | "engine_task" | "approval" | "plan" | "notice" | "engine_command" | "engine_file" | "slash_command" | "mcp_sign_in" | "context_compacted" | "engine_repo";
+  type: "text" | "reasoning" | "tool_call" | "sub_agent" | "user_input" | "engine_task" | "approval" | "plan" | "notice" | "engine_command" | "engine_file" | "slash_command" | "mcp_sign_in" | "context_compacted" | "engine_repo" | "dashboard_proposal";
+  /** `dashboard_proposal`: a dashboard suggested to the asker, who alone is given it. Drawn as a card under the answer. */
+  proposalId?: string;
+  definition?: Record<string, unknown>;
   /** `engine_repo`: an engine run's repository work in plain words (WP-26), made like `engine_command`. */
   repo?: RepoActivity;
   /** `engine_file`: the file and its diff, when the run saved one. */
@@ -2177,6 +2191,8 @@ export interface AvailableLlmModel {
   modelFriendlyName: string;
   /** The model's own effort, used when the request sets no reasoningEffort and the agent has no default. Absent when nothing valid is stored; a legacy `none` is shown as Low. */
   defaultReasoningEffort?: ReasoningEffort;
+  /** An effort the admin typed for the model, in place of `defaultReasoningEffort`. */
+  customReasoningEffort?: string;
   /** `local`: a self-hosted model. It thinks only when an effort is chosen; with none, thinking is off. */
   locality?: 'local';
 }

@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAX_FILE_BYTES = 5 * 1024 * 1024
 HASH_CHUNK = 1024 * 1024
 
-# Gitignore syntax, applied after .gitignore files, so a user pattern wins.
+# Gitignore syntax, the first layer: .gitignore files and then user patterns are applied after it, so either wins.
 DEFAULT_IGNORES = [
     ".git/", ".hg/", ".svn/", "node_modules/", "venv/", ".venv/", "env/", "__pycache__/",
     ".tox/", ".mypy_cache/", ".pytest_cache/", ".ruff_cache/", ".idea/", ".vscode/",

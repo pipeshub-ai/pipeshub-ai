@@ -153,7 +153,7 @@ SALESFORCE = ConformanceCase(
 NOTION = ConformanceCase(
     name="notion", source=NOTION_SOURCE, definitions=notion_world.DEFINITIONS, records=notion_world.ROWS,
     attribute_ids=notion_world.ATTRIBUTE_IDS, renamed=notion_world.renamed, twin=notion_world.twin,
-    hidden=notion_world.HIDDEN, connector_id="notion-workspace-1", connector_name="NOTION",
+    hidden=notion_world.HIDDEN, connector_id="notion-workspace-1", connector_name="NOTION", every_field_restricted=True,
 )
 
 ZENDESK = ConformanceCase(

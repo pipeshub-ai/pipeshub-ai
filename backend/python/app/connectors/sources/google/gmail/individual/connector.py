@@ -81,6 +81,7 @@ from app.connectors.sources.google.common.gmail_call_policy import GmailCallPoli
 from app.connectors.sources.google.common.gmail_drive_links import keep_placeholder
 from app.connectors.sources.google.common.gmail_endpoint import gmail_api_base_url
 from app.connectors.sources.google.common.gmail_errors import classify
+from app.connectors.sources.google.common.gmail_mail_fields import gmail_core_fields
 from app.connectors.sources.google.common.gmail_mailbox_sync import (
     GmailMailboxApi,
     GmailMailboxSync,
@@ -115,6 +116,7 @@ from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.sources.external.google.gmail.gmail import GoogleGmailDataSource
 from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import temp_path_for
+from app.utils.mail_address import split_address_header
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -450,13 +452,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
         Returns:
             List of email addresses
         """
-        if not email_string:
-            return []
-
-        # Split by comma and clean up
-        emails = [email.strip() for email in email_string.split(',')]
-        # Filter out empty strings
-        return [email for email in emails if email]
+        # Not a plain comma split: a quoted display name holds commas ("Doe, John" <j@x.com>).
+        return split_address_header(email_string)
 
     def _extract_email_from_header(self, email_header: str) -> str:
         """
@@ -589,6 +586,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 cc_emails=cc_emails,
                 bcc_emails=bcc_emails,
                 internet_message_id=internet_message_id,
+                # This sync does not read the account's Google id, and an address is never a mailbox id.
+                **gmail_core_fields(message, parsed_headers, None),
             )
 
             # App-level: the creator passes the gate. A message inherits from its

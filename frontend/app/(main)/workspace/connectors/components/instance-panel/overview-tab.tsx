@@ -9,6 +9,7 @@ import { ConnectorOverviewExtras, useAccessCheckKeys, useShowConnectedUsers } fr
 import { useConnectorsStore } from '../../store';
 import { ConnectorsApi } from '../../api';
 import { fetchInstanceStats } from '../../utils/fetch-instance-stats';
+import { recordsHref } from '../../utils/records-link';
 import { useToastStore } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { runConnectorResync, stopConnectorSync } from '../../utils/connector-sync-actions';
@@ -102,18 +103,9 @@ export function OverviewTab({
       const connectorId = instance._key;
       if (!connectorId) return;
 
-      // Build URL with filter params (URL is source of truth)
-      const params = new URLSearchParams();
-      params.set('view', 'all-records');
-      params.set('connectorIds', connectorId);
-      if (indexingStatuses && indexingStatuses.length > 0) {
-        params.set('indexingStatus', indexingStatuses.join(','));
-      }
-      if (expected) params.set('expected', String(expected));
-
       // Close the panel and navigate
       closeInstancePanel();
-      router.push(`/knowledge-base?${params.toString()}`);
+      router.push(recordsHref(connectorId, indexingStatuses, expected));
     },
     [instance._key, closeInstancePanel, router]
   );

@@ -272,8 +272,9 @@ const RECONCILE_RETRY_WAITS_MS = [0, 5_000, 30_000];
  * an answer rather than a dropped connection. A timed-out toggle is not retried: the connector
  * service may still be writing it. */
 export const CONNECTOR_TOGGLE_TIMEOUT_MS = 60_000;
-/** The read a sync toggle makes before it; a plain lookup, so far shorter than the toggle. */
-export const CONNECTOR_TOGGLE_READ_TIMEOUT_MS = 10_000;
+/** The read a sync toggle makes before it. Above the connector service's 8 s bound on that read plus PostgreSQL's 5 s
+ * rollback wait, so a hung store answers with its 503 + Retry-After, not this timeout's 504. */
+export const CONNECTOR_TOGGLE_READ_TIMEOUT_MS = 15_000;
 
 const fireConnectorScheduleReconcile = (
   scheduler: CrawlingSchedulerService,
@@ -2058,10 +2059,6 @@ export const getConnectorProgress =
         'Connector not found',
       );
     } catch (error: unknown) {
-      logger.error('Error getting connector progress', {
-        connectorId: req.params.connectorId,
-        error,
-      });
       next(handleBackendError(error, 'get connector progress'));
       return;
     }

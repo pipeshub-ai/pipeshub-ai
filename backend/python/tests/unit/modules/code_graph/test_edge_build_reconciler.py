@@ -9,6 +9,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.core import org_context
 from app.modules.code_graph import edge_build_reconciler
 from app.modules.code_graph.build_state import sync_point_key_for
+from app.modules.code_graph.version import EDGE_RULES_VERSION
 from tests.support.log_capture import assert_text_free, logged_line
 from tests.unit.modules.code_graph.sync_point_fakes import FakeSyncPoints
 
@@ -198,7 +199,7 @@ async def test_a_repo_without_a_recent_full_build_is_owed_one() -> None:
     points = FakeSyncPoints()
     for key, extra in [
         ("old", {"lastEdgeBuildAt": 5, "lastFullEdgeBuildAt": NOW_MS - 8 * day}),
-        ("recent", {"lastEdgeBuildAt": 5, "lastFullEdgeBuildAt": NOW_MS - day}),
+        ("recent", {"lastEdgeBuildAt": 5, "lastFullEdgeBuildAt": NOW_MS - day, "edgeBuildVersion": EDGE_RULES_VERSION}),
         ("never-full", {"lastEdgeBuildAt": 5}),
         ("never-built", {}),
         ("already-owed", {"lastEdgeBuildAt": 5, "edgeBuildPending": True}),
@@ -269,13 +270,14 @@ async def test_an_indexed_repo_without_a_build_state_is_owed_one_once() -> None:
         "syncPointKey": sync_point_key_for("built"), "orgId": "org-1", "connectorId": "c-1",
         "syncDataPointType": "codeEdgeBuild", "lastEdgeBuildAt": 5}
 
-    assert await edge_build_reconciler.request_missing_builds(graph, MagicMock(), now_ms=STALE_MS) == 1
-    assert set(graph.points) == {sync_point_key_for("built"), sync_point_key_for("lost")}
+    # A group still indexing is owed too: its build's deferral is what notices a file that never finishes (CG03).
+    assert await edge_build_reconciler.request_missing_builds(graph, MagicMock(), now_ms=STALE_MS) == 2
+    assert set(graph.points) == {sync_point_key_for("built"), sync_point_key_for("lost"), sync_point_key_for("indexing")}
     assert await edge_build_reconciler.request_missing_builds(graph, MagicMock(), now_ms=STALE_MS) == 0
 
     service = _event_service()
     await edge_build_reconciler.reconcile_once(graph, service, MagicMock(), now_ms=NOW_MS)
-    service.start_build.assert_awaited_once_with("org-1", "c-1", "lost")
+    assert sorted(c.args for c in service.start_build.await_args_list) == [("org-1", "c-1", "indexing"), ("org-1", "c-1", "lost")]
 
 
 @pytest.mark.asyncio
@@ -297,6 +299,7 @@ async def test_the_sweep_loop_survives_a_failed_sweep_and_stops_when_cancelled(m
     monkeypatch.setattr(edge_build_reconciler, "request_due_full_rebuilds", AsyncMock(return_value=0))
     missing = AsyncMock(return_value=0)
     monkeypatch.setattr(edge_build_reconciler, "request_missing_builds", missing)
+    monkeypatch.setattr(edge_build_reconciler, "request_held_builds", AsyncMock(return_value=0))
     log = logging.getLogger("edge-reconcile-test")
 
     with caplog.at_level(logging.WARNING, logger=log.name), pytest.raises(asyncio.CancelledError):

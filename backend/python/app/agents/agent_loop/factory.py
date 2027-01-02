@@ -81,6 +81,7 @@ from app.agent_loop_lib.transport.opik_tracing import (
 )
 from app.agent_loop_lib.transport.prompt_cache import CacheScope, PromptCacheSettings
 from app.agent_loop_lib.transport.registry import TransportRegistry
+from app.agents.actions.dashboards.tools import register_dashboard_tools
 from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
 from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
 from app.agents.agent_loop import parked_turn
@@ -135,6 +136,7 @@ from app.agents.agent_loop.hooks import (
     sync_visible_tools_for_prompt,
 )
 from app.agents.agent_loop.hooks.attachment_resolver import default_message_budget
+from app.agents.agent_loop.hooks.code_graph_unlock import CODE_GRAPH_TOOLSET
 from app.agents.agent_loop.hooks.context_reduction import report_context_reduction
 from app.agents.agent_loop.hooks.flow_guard import build_legacy_flow_guard
 from app.agents.agent_loop.hooks.progressive_tools import (
@@ -224,6 +226,7 @@ from app.agents.agent_loop.sandbox_bridge import (
     sandbox_network_enabled,
 )
 from app.agents.agent_loop.schedule_tool import register_schedule_tool
+from app.agents.agent_loop.server_lists import open_server_lists, with_server_lists
 from app.agents.agent_loop.skills.labelled_manager import RequestSkillManager
 from app.agents.agent_loop.skills.provenance import RequestSkillProvenance
 from app.agents.agent_loop.skills_wiring import (
@@ -316,27 +319,14 @@ _DOMAIN_SHARED_NAV_TOOL_NAMES: frozenset[str] = frozenset({
 
 # Code structure is cross-cutting: the exploring agent is where code questions
 # land, and routing them back through the parent costs a turn and loses the
-# child's context. The full codegraph set ships as shared so a search that
-# unlocks the toolset can walk edges and read symbols without another
-# delegation.
+# child's context. Every loaded codegraph tool ships as shared (read from the
+# registry, so a new tool cannot be left off) so a search that unlocks the
+# toolset can walk edges and read symbols without another delegation.
 #
 # SHARED, never claimed. `plan_domain_agents` claiming is exclusive, so listing
-# these on a definition would take them OFF the parent -- flipping
-# `surfaces.code_graph` to False and deleting the tool's own entry from the
-# parent's source list. Shared names never enter `claimed`, which is the same
-# mechanism `_DOMAIN_SHARED_NAV_TOOL_NAMES` relies on.
-_DOMAIN_SHARED_CODE_TOOL_NAMES: frozenset[str] = frozenset({
-    "codegraph__query_code_graph",
-    "codegraph__get_neighbour",
-    "codegraph__read_code",
-    "codegraph__find_symbol_path",
-    "codegraph__search_code",
-    "codegraph__outline",
-    "codegraph__impact",
-    "codegraph__impact_of_diff",
-    "codegraph__history",
-    "codegraph__entry_points",
-})
+# these on a definition would take them OFF the parent, deleting the tool's own
+# entry from the parent's source list. Shared names never enter `claimed`, which
+# is the same mechanism `_DOMAIN_SHARED_NAV_TOOL_NAMES` relies on.
 # The named-entity and typed-value tools, SHARED with the exploration child
 # (`reads_entities`) the same way: the child explores "documents over $50k" or
 # "everything naming Acme" with them, and the parent keeps them. Filtered
@@ -649,17 +639,26 @@ class PipesHubAgentFactory:
         )
         # And each call's prompt is observed for the answer's label.
         label_ledger = current_ledger()
+        # The long lists the server writes into this run's answer. Not in a Private mode, which keeps only citations of
+        # what the model was shown, and not where the answer is a tool call's argument.
+        from app.agent_loop_lib.tools.builtin.planning.final_answer import (
+            final_answer_enabled,
+        )
+
+        server_lists = (
+            open_server_lists(context.tool_state) if not chat_profile.private and not final_answer_enabled() else None
+        )
         transport_registry = TransportRegistry()
         # Outside usage reporting: a call an interceptor answers reaches no provider, and is reported to the usage sink
         # as its own row (the interceptor's label, the usage its response carries). With none installed
         # `with_model_call_interceptor` returns the factory it is given.
         transport_registry.register(
             "langchain",
-            with_ledger(with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
+            with_server_lists(with_ledger(with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
                 lambda: _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)),
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink, model_calls=model_calls), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
+            ), usage_sink, model_calls=model_calls), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger), server_lists, context.cancellation_token),
         )
         # Same model as "langchain" above, reached through the provider's own
         # SDK instead. LangChain builds an AIMessageChunk per streamed token and
@@ -701,11 +700,11 @@ class PipesHubAgentFactory:
 
         transport_registry.register(
             DIRECT_TRANSPORT,
-            with_ledger(with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
+            with_server_lists(with_ledger(with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
                 _direct_or_langchain,
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink, model_calls=model_calls), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
+            ), usage_sink, model_calls=model_calls), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink), label_ledger), server_lists, context.cancellation_token),
         )
 
         # Gate on the SAME resolution the legacy LangGraph path uses
@@ -842,6 +841,7 @@ class PipesHubAgentFactory:
         )
         tool_registry.register_tool(RetrieveArtifactContentTool(store=artifact_store))
         _ = await register_schedule_tool(tool_registry, context)
+        await register_dashboard_tools(tool_registry, context)
         _register_final_answer_if_enabled(tool_registry)
         if skill_manager is not None:
             register_skill_preloading(hooks, skill_manager)
@@ -1052,7 +1052,7 @@ class PipesHubAgentFactory:
                     (DOMAIN_SHARED_SKILL_TOOL_NAMES if skill_manager is not None else frozenset())
                     | _DOMAIN_SHARED_NAV_TOOL_NAMES
                 ),
-                code_tool_names=_DOMAIN_SHARED_CODE_TOOL_NAMES,
+                code_tool_names=frozenset(tool_registry.tools_in_toolset(CODE_GRAPH_TOOLSET) or ()),
                 entity_tool_names=frozenset(
                     _initial_entity_tool_grant(list(_DOMAIN_SHARED_ENTITY_TOOL_NAMES), context)
                 ),

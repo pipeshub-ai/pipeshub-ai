@@ -196,7 +196,7 @@ async def test_the_listing_is_quoted_even_when_a_search_holds_the_same_record() 
     )
     listed, summary = citations
     assert listed["content"] == "Created 2026-10-26"
-    assert listed["metadata"]["webUrl"] == summary_ref_url
+    assert listed["metadata"]["webUrl"] == "https://wiki.example/r1"
     assert summary["content"] == "Checklist for the OSS release bug bash."
 
 
@@ -268,3 +268,155 @@ async def test_a_provider_without_async_lookups_still_cites_the_listed_record() 
 
     assert set(refs) == {"r1"}
     assert "connectorInstanceName" not in state["tool_records"][0]
+
+
+async def _cited(state: dict, graph: AsyncMock, record_id: str = "r1") -> dict:
+    """The one citation of an answer that cites a listed record by its Citation ID."""
+    refs = await cite_listed_records(state, graph, "org", {record_id: "Created 2026-10-26"})
+    _, citations = normalize_citations_and_chunks(
+        f"It was created on Oct 26 [source]({refs[record_id]}).", [], state["tool_records"],
+        ref_to_url=state["citation_ref_mapper"].ref_to_url,
+    )
+    assert len(citations) == 1
+    return citations[0]["metadata"]
+
+
+@pytest.mark.asyncio
+async def test_a_listed_records_citation_opens_the_record_at_its_source() -> None:
+    meta = await _cited(_state(), _graph(_doc("r1", "Page")))
+    assert meta["webUrl"] == "https://wiki.example/r1"
+    assert meta["hideWeburl"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [
+    pytest.param({"hideWeburl": True}, id="the record hides its link"),
+    pytest.param({"connectorName": "ONEDRIVE"}, id="its name is not its app's"),
+    pytest.param({"connectorId": ""}, id="its app is not known"),
+])
+async def test_a_withheld_source_address_is_not_in_the_citation(changed: dict) -> None:
+    meta = await _cited(_state(), _graph({**_doc("r1", "Page"), **changed}))
+    assert "wiki.example" not in str(meta)
+    assert (meta["webUrl"], meta["hideWeburl"]) == ("/record/r1", True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["", None, "/record/r1", "javascript:alert(1)", "file:///srv/plan.md", 7])
+async def test_a_record_without_a_web_address_is_cited_by_its_page(stored: object) -> None:
+    meta = await _cited(_state(), _graph({**_doc("r1", "Page"), "webUrl": stored}))
+    assert meta["webUrl"] == f"{FRONTEND}/record/r1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("email", "opens"), [
+    ("ana@example.com", "https://mail.google.com/mail?authuser=ana@example.com#all/m1"),
+    # Never the placeholder itself.
+    ("", f"{FRONTEND}/record/r1"),
+])
+async def test_a_shared_mailbox_link_opens_as_the_person_who_asked(email: str, opens: str) -> None:
+    graph = _graph({
+        **_doc("r1", "Re: launch"), "recordType": "MAIL", "connectorName": "GMAIL WORKSPACE", "connectorId": "mail-1",
+        "webUrl": "https://mail.google.com/mail?authuser={user.email}#all/m1",
+    })
+    graph.get_document.side_effect = lambda key, coll, *a, **k: (
+        {"_key": key, "type": "Gmail Workspace"} if coll == "apps" and key == "mail-1" else None)
+    assert (await _cited(_state(user_email=email), graph))["webUrl"] == opens
+
+
+async def _held(*docs: dict) -> dict:
+    """A turn whose tools listed ``docs``: they are the records the answer may be told by."""
+    state = _state()
+    await cite_listed_records(state, _graph(*docs), "org", {d["_key"]: "Created 2026-10-26" for d in docs})
+    return state
+
+
+def _answer(text: str, state: dict, held: dict | None = None) -> tuple[str, list[dict]]:
+    return normalize_citations_and_chunks(
+        text, [], state["tool_records"], ref_to_url=state["citation_ref_mapper"].ref_to_url,
+        virtual_record_id_to_result=held,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_record_the_answer_links_at_its_source_is_cited_and_the_link_stays() -> None:
+    state = await _held(_doc("r1", "Plan"), _doc("r2", "Budget"), _doc("r3", "Not linked"))
+    written = "| [Budget](https://wiki.example/r2) | [Plan](https://wiki.example/r1) | [Plan](https://wiki.example/r1) |"
+    text, citations = _answer(written, state)
+    assert text == written
+    assert [(c["chunkIndex"], c["metadata"]["recordId"], c["metadata"]["webUrl"]) for c in citations] == [
+        (1, "r2", "https://wiki.example/r2"), (2, "r1", "https://wiki.example/r1"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_linked_records_come_after_the_numbered_citations_and_never_twice() -> None:
+    state = await _held(_doc("r1", "Plan"), _doc("r2", "Budget"))
+    ref = state["citation_ref_mapper"].get_or_create_ref(f"{FRONTEND}/record/r1?cited=listing")
+    text, citations = _answer(
+        f"[Budget](https://wiki.example/r2), [Plan](https://wiki.example/r1) is older [source]({ref}).", state,
+    )
+    assert "is older [1](" in text
+    assert [(c["chunkIndex"], c["metadata"]["recordId"]) for c in citations] == [(1, "r1"), (2, "r2")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("link", [
+    "https://wiki.example/r1?d=q3-revenue", "https://wiki.example/r1#d=q3-revenue", "https://wiki.example/r1/q3-revenue",
+    "https://wiki.example/q3-revenue", "https://r1.wiki.example/r1", "http://wiki.example/r1", "https://wiki.example/R1",
+    "https://user:q3@wiki.example/r1", "https://wiki.example/r1#:~:text=q3-revenue",
+])
+async def test_an_address_the_answer_made_up_cites_nothing(link: str) -> None:
+    written = f"See [the plan]({link})."
+    assert _answer(written, await _held(_doc("r1", "Plan"))) == (written, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [{"hideWeburl": True}, {"connectorName": "ONEDRIVE"}, {"connectorId": ""}])
+async def test_a_link_to_a_withheld_address_cites_nothing(changed: dict) -> None:
+    written = "See [the plan](https://wiki.example/r1)."
+    assert _answer(written, await _held({**_doc("r1", "Plan"), **changed})) == (written, [])
+
+
+@pytest.mark.asyncio
+async def test_a_record_the_turn_does_not_hold_is_not_cited_by_its_address() -> None:
+    written = "See [the plan](https://wiki.example/r9)."
+    assert _answer(written, await _held(_doc("r1", "Plan"))) == (written, [])
+
+
+@pytest.mark.asyncio
+async def test_a_record_the_turn_read_is_cited_by_its_address_with_its_own_summary() -> None:
+    state = await _held(_doc("r1", "Plan"))
+    read = {
+        "id": "r2", "virtual_record_id": "v2", "record_name": "Budget", "connector_name": "CONFLUENCE",
+        "connector_id": "conf-1", "weburl": "https://wiki.example/r2", "semantic_metadata": {"summary": "The 2027 budget."},
+    }
+    _, citations = _answer("See [the budget](https://wiki.example/r2).", state, {"v2": read})
+    assert [(c["content"], c["metadata"]["webUrl"]) for c in citations] == [("The 2027 budget.", "https://wiki.example/r2")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("app_type", "name", "link", "given"), [
+    ("Jira", "JIRA", "https://acme.atlassian.net/browse/KAN-1", True),
+    ("Linear", "LINEAR", "https://linear.app/acme/issue/ENG-1/task", True),
+    ("Github Teams", "GITHUB TEAMS", "https://github.com/acme/widgets/blob/main/a.py", True),
+    # Their links spell folders or parent groups the reader may not see.
+    ("GitLab", "GITLAB", "https://gitlab.example/secret-group/app/-/blob/main/a.py", False),
+    ("SharePoint Online", "SHAREPOINT ONLINE", "https://acme.sharepoint.com/sites/secret/a.docx", False),
+    ("OneDrive", "ONEDRIVE", "https://acme-my.sharepoint.com/personal/secret/a.docx", False),
+    ("Dropbox", "DROPBOX", "https://www.dropbox.com/home/secret/a.docx", False),
+    ("BookStack", "BOOKSTACK", "https://books.example/books/secret/page/a", False),
+])
+async def test_only_a_source_that_keeps_its_links_gives_its_address(
+    app_type: str, name: str, link: str, given: bool,
+) -> None:
+    app = f"app-{name}"
+    graph = _graph({**_doc("r1", "Item"), "connectorName": name, "connectorId": app, "webUrl": link})
+    graph.get_document.side_effect = lambda key, coll, *a, **k: (
+        {"_key": key, "type": app_type} if coll == "apps" and key == app else None)
+    state = _state()
+    meta = await _cited(state, graph)
+    assert (meta["webUrl"], meta["hideWeburl"]) == ((link, False) if given else ("/record/r1", True))
+    # A link the answer writes itself adds the record as a source only for one that gives its address.
+    _, linked = normalize_citations_and_chunks(f"See [it]({link}).", [], state["tool_records"], ref_to_url={})
+    assert [c["metadata"]["webUrl"] for c in linked] == ([link] if given else [])
+    assert "secret" not in str([meta, linked])

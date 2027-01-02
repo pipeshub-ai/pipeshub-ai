@@ -373,6 +373,36 @@ def is_images_without_address_note(value: object) -> bool:
     return value == _IMAGES_WITHOUT_ADDRESS_NOTE
 
 
+_UNSUPPORTED_CONTENT_PREFIX = "Some content on this page is of a type "
+_UNSUPPORTED_CONTENT_SUFFIX = "'s API does not provide, so it is missing from search and chat."
+
+
+def unsupported_content_note(source: str) -> str:
+    """The note on a page of which ``source`` ("Notion") does not hand over some content."""
+    return f"{_UNSUPPORTED_CONTENT_PREFIX}{source}{_UNSUPPORTED_CONTENT_SUFFIX} Open the page in {source} to see it."
+
+
+def is_unsupported_content_note(value: object) -> bool:
+    return (
+        isinstance(value, str) and value.startswith(_UNSUPPORTED_CONTENT_PREFIX) and _UNSUPPORTED_CONTENT_SUFFIX in value
+    )
+
+
+_UNREAD_PICTURES_NOTE = (
+    "Some pictures or charts in this file could not be read, so they are missing from search and chat. "
+    "To include them, insert them in the file again as PNG or JPEG pictures."
+)
+
+
+def unread_pictures_note() -> str:
+    """The note on a Word file's record when some of its pictures could not be read; a clean re-parse clears it."""
+    return _UNREAD_PICTURES_NOTE
+
+
+def is_unread_pictures_note(value: object) -> bool:
+    return value == _UNREAD_PICTURES_NOTE
+
+
 def is_unreadable_pages_note(value: object) -> bool:
     return isinstance(value, str) and value.endswith(_UNREADABLE_PAGES_SUFFIX)
 
@@ -1059,6 +1089,14 @@ def _llm_not_configured(exc: BaseException) -> bool:
     return isinstance(exc, LLMNotConfiguredError)
 
 
+def _llm_unavailable(exc: BaseException) -> bool:
+    try:
+        from app.utils.llm import LLMUnavailableError
+    except ImportError:  # pragma: no cover - llm.py always ships with the indexer
+        return False
+    return isinstance(exc, LLMUnavailableError)
+
+
 def _store_outage(chain: list[BaseException]) -> bool:
     return any(
         _from(e, _STORE_MODULES) or isinstance(e, (ServiceCallError, ConnectionError))
@@ -1216,6 +1254,8 @@ def _reason(exc: BaseException | None) -> str:
             return TEMPORARY_PROBLEM
         if http:
             return _ai_message(model, _provider_code(chain[http[0]:]))
+        if any(_llm_unavailable(e) for e in chain):  # the model's fault, never the file's
+            return TEMPORARY_PROBLEM
         file_problem = _file_problem(chain)
         if file_problem:
             return file_problem

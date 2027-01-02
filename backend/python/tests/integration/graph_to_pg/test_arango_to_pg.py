@@ -21,6 +21,7 @@ import aiohttp
 import asyncpg
 import pytest
 
+from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes
 from app.core.db import DbConfig, KernelDB
 from app.core.org_context import for_org
 from app.migrations.graph_to_pg import oracle, stage
@@ -30,7 +31,8 @@ from app.migrations.graph_to_pg.model import EDGE, NODE
 from app.migrations.graph_to_pg.ports import Stream
 from app.migrations.graph_to_pg.readers.arango import ArangoReader
 from app.migrations.graph_to_pg.stage import Stores
-from app.models.entities import Org
+from app.models.entities import Org, RecordType, TicketRecord
+from app.services.graph_db import attr_rev
 from app.services.graph_db.arango.connector_delete import DELETE_NOTES
 from app.services.graph_db.postgres.kg import bootstrap
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
@@ -227,6 +229,23 @@ async def test_a_copied_world_is_equal_and_grants_the_same_access_before_and_aft
     await rig.mode("default")                                               # the source left read-only mode: the copy proves nothing any more
     code, report = await rig.run(capsys, "verify")
     assert code == 3 and report["source_writable"] is True
+
+
+async def test_a_copy_right_after_a_record_was_deleted_goes_through(rig: Rig, capsys) -> None:
+    """With the store clock on, every delete leaves a ``recordValues`` tombstone that the TTL index removes minutes later. It
+    holds no values, so it is not a row the copy would lose: a copy started in those minutes goes through."""
+    assert attr_rev.ATTR_REV_WRITE
+    doomed = str(uuid.uuid4())
+    with for_org(rig.org, job=TEST_JOB):
+        await rig.arango.batch_upsert_records([TicketRecord(
+            id=doomed, org_id=rig.org, record_name="gone", record_type=RecordType.TICKET, external_record_id=f"gone-{doomed}",
+            version=1, origin=OriginTypes.CONNECTOR, connector_name=Connectors.JIRA, connector_id=f"{rig.org}-app-gone")])
+        await rig.arango.delete_nodes_and_edges([doomed], CollectionNames.RECORDS.value)
+    held = await rig.aql("FOR v IN @@c RETURN v", {"@c": attr_rev.RECORD_VALUES})
+    assert [v["_key"] for v in held if "goneAt" in v] == [doomed]
+    await _copy(rig, capsys)
+    code, report = await rig.run(capsys, "verify")
+    assert code == 0 and report["unexplained"] == 0, report
 
 
 async def test_link_references_are_copied_as_the_postgresql_link_writer_keeps_them(rig: Rig, capsys) -> None:
@@ -508,6 +527,25 @@ async def test_pages_read_every_key_once_where_byte_and_language_order_differ(ri
     code, report = await rig.run(capsys, "preflight")       # a collection the copy has no mapping for stops it
     assert code == 1 and report["error"] == "UnknownShape" and coll in report["detail"]
     assert await client.delete_collection(coll)
+
+
+async def test_links_to_categories_are_copied_after_them_and_one_to_a_lost_category_is_refused_alone(rig: Rig, capsys) -> None:
+    records = await rig.aql("FOR r IN records SORT r._key LIMIT 5 RETURN r._id")
+    now = 1_700_000_000_000
+    for coll, edges in (("topics", "belongsToTopic"), ("languages", "belongsToLanguage")):      # both links sort before their nodes
+        await rig.aql("INSERT {_key: 'kept', name: 'Kept'} INTO @@c", {"@c": coll})
+        await rig.aql("FOR r IN @r INSERT {_from: r, _to: @t, createdAtTimestamp: @n} INTO @@e",
+                      {"r": records, "t": f"{coll}/kept", "n": now, "@e": edges})
+    await rig.aql("INSERT {_from: @r, _to: 'topics/lost', createdAtTimestamp: @n} INTO belongsToTopic", {"r": records[0], "n": now})
+    await rig.mode("readonly")
+    code, report = await rig.run(capsys, "bulk", "--offline")
+    assert code == 3 and report["refused"] == report["unaccepted"] == 1, report
+    [row] = report["refused_rows"]
+    assert "topics" in row["row"] and "lost" in row["row"] and "not in PostgreSQL" in row["refused_because"]
+    code, report = await rig.run(capsys, "verify")
+    assert code == 3 and [(json.loads(d["row"])[1], d["diff"]) for d in report["diffs"]] == [("belongsToTopic", "missing")], report
+    assert report["collections"]["edge:belongsToLanguage"] == {"source": 5, "target": 5}
+    assert report["collections"]["edge:belongsToTopic"] == {"source": 6, "target": 5}
 
 
 async def test_a_row_postgres_refuses_stops_the_copy_unless_accepted(rig: Rig, capsys, tmp_path) -> None:

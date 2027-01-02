@@ -32,7 +32,7 @@ if str(_ROOT) not in sys.path:
 
 from connector_lifecycle import RESOURCE_NAME, create_connector_and_await_sync  # noqa: E402
 from connectors.azure_blob.azure_blob_storage_helper import AzureBlobStorageHelper  # noqa: E402
-from connectors.azure_blob.conftest import azure_blob_connector_config  # noqa: E402
+from connectors.azure_blob.conftest import azure_blob_connector_config, connector_scope  # noqa: E402
 from helper.graph_provider import GraphProviderProtocol  # noqa: E402
 from helper.graph_provider_utils import (  # noqa: E402
     wait_for_sync_completion,
@@ -60,7 +60,7 @@ async def azure_connector(
     *,
     filters: dict,
     expected_records: int,
-    scope: str = "personal",
+    scope: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """A synced connector, deleted afterwards."""
     state: dict[str, Any] = {}
@@ -73,7 +73,7 @@ async def azure_connector(
             connector_name=f"azure-blob-edge-{uuid.uuid4().hex[:8]}",
             connector_config={**azure_blob_connector_config(), "filters": filters},
             expected_records=expected_records,
-            scope=scope,
+            scope=scope or connector_scope(),
         )
         yield state
     finally:

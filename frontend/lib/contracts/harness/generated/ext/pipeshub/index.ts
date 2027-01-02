@@ -11,6 +11,7 @@ import { pipeshubCitationsRecordedEventSchema } from './events/x-pipeshub-citati
 import { pipeshubCommandExpandedEventSchema } from './events/x-pipeshub-command-expanded';
 import { pipeshubCommandFinishedEventSchema } from './events/x-pipeshub-command-finished';
 import { pipeshubContextCompactedEventSchema } from './events/x-pipeshub-context-compacted';
+import { pipeshubDashboardProposedEventSchema } from './events/x-pipeshub-dashboard-proposed';
 import { pipeshubEngineProgressEventSchema } from './events/x-pipeshub-engine-progress';
 import { pipeshubGoalPresentedEventSchema } from './events/x-pipeshub-goal-presented';
 import { pipeshubHistoryLabelledEventSchema } from './events/x-pipeshub-history-labelled';
@@ -72,6 +73,7 @@ export { pipeshubCitationsRecordedEventSchema } from './events/x-pipeshub-citati
 export { pipeshubCommandExpandedEventSchema } from './events/x-pipeshub-command-expanded';
 export { pipeshubCommandFinishedEventSchema } from './events/x-pipeshub-command-finished';
 export { pipeshubContextCompactedEventSchema } from './events/x-pipeshub-context-compacted';
+export { pipeshubDashboardProposedEventSchema } from './events/x-pipeshub-dashboard-proposed';
 export { pipeshubEngineProgressEventSchema } from './events/x-pipeshub-engine-progress';
 export { pipeshubGoalPresentedEventSchema } from './events/x-pipeshub-goal-presented';
 export { pipeshubHistoryLabelledEventSchema } from './events/x-pipeshub-history-labelled';
@@ -139,6 +141,7 @@ export type { PipeshubCitationsRecordedEvent } from './events/x-pipeshub-citatio
 export type { PipeshubCommandExpandedEvent } from './events/x-pipeshub-command-expanded';
 export type { PipeshubCommandFinishedEvent } from './events/x-pipeshub-command-finished';
 export type { PipeshubContextCompactedEvent } from './events/x-pipeshub-context-compacted';
+export type { PipeshubDashboardProposedEvent } from './events/x-pipeshub-dashboard-proposed';
 export type { PipeshubEngineProgressEvent } from './events/x-pipeshub-engine-progress';
 export type { PipeshubGoalPresentedEvent } from './events/x-pipeshub-goal-presented';
 export type { PipeshubHistoryLabelledEvent } from './events/x-pipeshub-history-labelled';
@@ -184,6 +187,7 @@ export const EVENT_WRITERS: Readonly<Record<string, readonly EventWriter[]>> = O
   "x.pipeshub.command.expanded": Object.freeze(["node"]) as readonly EventWriter[],
   "x.pipeshub.command.finished": Object.freeze(["worker"]) as readonly EventWriter[],
   "x.pipeshub.context.compacted": Object.freeze(["worker"]) as readonly EventWriter[],
+  "x.pipeshub.dashboard.proposed": Object.freeze(["worker"]) as readonly EventWriter[],
   "x.pipeshub.engine.progress": Object.freeze(["worker"]) as readonly EventWriter[],
   "x.pipeshub.goal.presented": Object.freeze(["worker"]) as readonly EventWriter[],
   "x.pipeshub.history.labelled": Object.freeze(["node"]) as readonly EventWriter[],
@@ -218,6 +222,7 @@ export const EVENT_SCHEMAS: Readonly<Record<string, ZodTypeAny>> = Object.freeze
   "x.pipeshub.command.expanded": pipeshubCommandExpandedEventSchema,
   "x.pipeshub.command.finished": pipeshubCommandFinishedEventSchema,
   "x.pipeshub.context.compacted": pipeshubContextCompactedEventSchema,
+  "x.pipeshub.dashboard.proposed": pipeshubDashboardProposedEventSchema,
   "x.pipeshub.engine.progress": pipeshubEngineProgressEventSchema,
   "x.pipeshub.goal.presented": pipeshubGoalPresentedEventSchema,
   "x.pipeshub.history.labelled": pipeshubHistoryLabelledEventSchema,

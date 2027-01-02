@@ -1632,17 +1632,20 @@ class GoogleDriveWorkspacePermissionsMixin:
 
     async def _park_holder_recheck(
         self, file_id: str, reader_email: str | None, *, changed_drive: bool = False, groups: Collection[str] = (),
+        given: Collection[str] = (),
     ) -> None:
         """List an item whose holders' check failed (see `_process_drive_item` and `_drop_reporters_grant`), with the
         reader the check left out, so the retry asks the same people. A failed write raises, so the item or the change
         that found it fails and is read again. With ``changed_drive`` the retry keeps only the grants Drive confirms: the
         item is stored where it is now, and nothing else says they are of another drive, so a full sync keeps the list.
         ``groups``: those whose grant such an item loses before all their people have answered. No grant names these
-        people any more, so the retry finds them through the group.
+        people any more, so the retry finds them through the group. ``given``: those who get a grant of their own while it
+        is not known whether a group that stays holds them.
 
         shortcut: one list for the connector, read and rewritten whole; split it if it ever holds many thousands."""
         entry = f"{file_id}:{(reader_email or '').lower()}{':moved' if changed_drive else ''}"  # Drive ids never contain ":"
-        await self._change_owed_checks(owed={entry}, groups={f"{file_id}:{group_id}" for group_id in groups})
+        await self._change_owed_checks(
+            owed={entry}, groups={f"{file_id}:{group_id}" for group_id in groups}, given={f"{file_id}:{email}" for email in given})
 
     def _list_stored_by_sync(self, file_id: str) -> object | None:
         """The sync, if any, whose notes say that it read this file's list and stored it."""
@@ -1669,13 +1672,13 @@ class GoogleDriveWorkspacePermissionsMixin:
     @retry_on_deadlock()
     async def _change_owed_checks(
         self, *, owed: set[str] | None = None, answered: set[str] | None = None, unless_synced: bool = True,
-        groups: Collection[str] = (),
+        groups: Collection[str] = (), given: Collection[str] = (),
     ) -> None:
         """Every write of the list, on what it holds now: a check that came to be owed meanwhile stays on it. None
         leaves it while no access is written: what was answered, or read, is then not in the stored grants, and what is
         ``owed`` in place of the answered ones is not added beside them. A re-index and a sync may write it from two
-        processes, so it is locked before it is read. ``groups`` ("file:group") stay as long as a check of their file
-        after a move does."""
+        processes, so it is locked before it is read. ``groups`` ("file:group") and ``given`` ("file:person") stay as long
+        as a check of their file after a move does."""
         if answered and await self._copies_no_source_access():
             answered = owed = None
         async with self._holder_recheck_lock:
@@ -1691,10 +1694,15 @@ class GoogleDriveWorkspacePermissionsMixin:
                 def changed(stored: dict) -> dict:
                     items = sorted({*others(stored), *refused.values(), *(owed or ())} - (answered or set()))
                     moved = {x.partition(":")[0] for x in items if x.endswith(":moved")}
-                    lost = {*(str(x) for x in stored.get("groups") or []), *groups}
+
+                    def kept(name: str, new: Collection[str]) -> list[str]:
+                        known = {*(str(x) for x in stored.get(name) or []), *new}
+                        return sorted(x for x in known if x.partition(":")[0] in moved)
+
                     return {
                         "items": items,
-                        "groups": sorted(x for x in lost if x.partition(":")[0] in moved),
+                        "groups": kept("groups", groups),
+                        "given": kept("given", given),
                         "keepOnFullSync": True,
                     }
 
@@ -1892,7 +1900,13 @@ class GoogleDriveWorkspacePermissionsMixin:
             else:
                 # A group the directory will not list cannot be asked about; its grant stays, as for a stored record
                 # whose group members cannot be read (`_another_synced_user_can_open`).
-                own, more = await self._synced_group_members(group_id) or set(), set()
+                try:
+                    own, more = await self._synced_group_members(group_id) or set(), set()
+                except ReindexSuperseded:
+                    raise
+                except Exception as e:
+                    failure = failure or e
+                    continue
 
             def pool_of(people: set[str]) -> list[str]:
                 return sorted(e for e in people if e in by_email and e in synced and e != (skip_email or "").lower())
@@ -1952,10 +1966,10 @@ class GoogleDriveWorkspacePermissionsMixin:
         leaves out who met the item. The failure is raised all the same, so the item is asked about again, and with it the
         people of each group that goes here: they are listed before it does, and a check listed anew leaves ``answered``."""
 
-        async def before_losing(groups: Collection[str]) -> None:
+        async def before_losing(groups: Collection[str], given: Collection[str] = ()) -> None:
             if answered:
                 answered.discard(f"{record.external_record_id}:{(met_by or '').lower()}:moved")
-            await self._park_holder_recheck(record.external_record_id, met_by, changed_drive=True, groups=groups)
+            await self._park_holder_recheck(record.external_record_id, met_by, changed_drive=True, groups=groups, given=given)
 
         try:
             await self._settle_stored_grants(
@@ -1975,7 +1989,7 @@ class GoogleDriveWorkspacePermissionsMixin:
 
     async def _settle_stored_grants(
         self, record: Record, *, reader: str | None = None, moved: bool = False, owed_to: str | None = None,
-        lost_groups: Collection[str] = (), before_losing: Callable[[Collection[str]], Awaitable[None]] | None = None,
+        lost_groups: Collection[str] = (), before_losing: Callable[..., Awaitable[None]] | None = None,
         answered: set[str] | None = None,
     ) -> bool:
         """Replace an item's stored grants by those Drive confirms now, by asking everyone they name or reach. Returns
@@ -1984,7 +1998,9 @@ class GoogleDriveWorkspacePermissionsMixin:
         A few of a group's people opening the item does not show that the group still grants it: the group may have been
         replaced at the source by shares to most of them. So a group keeps its grant only when every person in it was
         asked and opens the item. Otherwise it goes, and each of its people who opens the item gets a read grant of
-        their own. A person's own grant stays, with its role, only when they open the item. Someone who cannot be asked
+        their own. A person's own grant stays, with its role, only when they open the item. With ``moved`` a group whose
+        list gives an error stays as it is stored; the rest is settled, and then that error raises. A grant given to somebody
+        meanwhile is noted with the item's check: once the list is known, it goes where the group holds them. Someone who cannot be asked
         (outside the synced users, or refused by Google) confirms nothing. ``reader`` just read the
         item. A check that fails for another reason raises, so the item is checked again. So does an item nobody opens
         while someone was refused or a group's people are unknown: that is no "it is gone". Before it raises, only
@@ -2010,14 +2026,29 @@ class GoogleDriveWorkspacePermissionsMixin:
         person_roles, group_roles = await processor.get_roles_on_record(record.id)
         # Per group: everyone it holds; None when that is not known.
         people: dict[str, set[str] | None] = {}
+        held: dict[str, Exception] = {}  # groups whose list gave an error: they stay as they are stored
         for group_id in group_roles:
             if _is_audience_group(group_id):
                 own, more = self._audience_people(group_id)
                 people[group_id] = {*own, *more}
             else:
-                await self._synced_group_members(group_id)
-                people[group_id] = self._group_people.get(group_id)
+                try:
+                    await self._synced_group_members(group_id)
+                    people[group_id] = self._group_people.get(group_id)
+                except ReindexSuperseded:
+                    raise
+                except Exception as e:
+                    if not moved:
+                        raise
+                    held[group_id], people[group_id] = e, None
         named = {(h.email or "").lower() for h in holders} | set(person_roles)
+        own_grants = set(person_roles)
+        if moved:
+            # A grant given while a group's people were not known is decided anew: beside the group it would outlast it.
+            listed = await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}
+            for file_id, _, email in (str(x).partition(":") for x in listed.get("given") or []):
+                if file_id == record.external_record_id:
+                    person_roles.pop(email, None)
         known_people = named.union(*(p for p in people.values() if p))
         counted = known_people | ({owed_to} if owed_to else set())
         everyone = set(counted)
@@ -2075,7 +2106,13 @@ class GoogleDriveWorkspacePermissionsMixin:
                     answered.difference_update(owed)
                 await self._change_owed_checks(owed=owed)
 
-        async def give_read(keep: list[str]) -> None:
+        async def note_given(given: Collection[str], staying: Collection[str]) -> None:
+            # Listed before it is written, so a run that stops in between leaves no such grant unnoted.
+            if given and before_losing and any(people[g] is None for g in staying):
+                await before_losing((), given)
+
+        async def give_read(keep: list[str], staying: Collection[str]) -> None:
+            await note_given(keep, staying)
             try:
                 await processor.add_permission_to_record(record, [
                     Permission(email=e, external_id=self._listed_id(e), type=PermissionType.READ, entity_type=EntityType.USER)
@@ -2109,11 +2146,11 @@ class GoogleDriveWorkspacePermissionsMixin:
                 if group_id in going:
                     # Who opens the item keeps it when the group goes.
                     if keep := sorted((members & opened) - set(person_roles) - through_others):
-                        changes.append(partial(give_read, keep))
+                        changes.append(partial(give_read, keep, people.keys() - going))
                     changes.append(partial(
                         processor.delete_group_permission_from_record, record.id, group_id, record.connector_id))
             if found := sorted(opened - known_people):
-                changes.append(partial(give_read, found))
+                changes.append(partial(give_read, found, people.keys() - going))
             # One that fails stops no other, and hides nothing: the caller raises why it could not settle.
             for change in changes:
                 try:
@@ -2152,8 +2189,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                 await drop_answered()
                 raise
 
-        kept_groups = {g for g, members in people.items() if members and members <= opened}
-        through_groups = set().union(*(people[g] for g in kept_groups))
+        kept_groups = {g for g, members in people.items() if g in held or (members and members <= opened)}
+        through_groups = set().union(*(people[g] or () for g in kept_groups))
         confirmed = [
             *(Permission(external_id=g, email=g, type=PermissionType(group_roles[g]), entity_type=EntityType.GROUP)
               for g in sorted(kept_groups)),
@@ -2161,14 +2198,15 @@ class GoogleDriveWorkspacePermissionsMixin:
                          entity_type=EntityType.USER)
               for e in sorted(opened) if e in person_roles or e not in through_groups),
         ]
+        await note_given(opened - person_roles.keys() - through_groups, kept_groups)
         # ``owed_to`` may still hold the grant that was to go: its removal failed in an earlier run.
         unanswered = unlisted or "unavailable" in {
-            state for e, state in states.items() if e not in known_people or e == owed_to in person_roles}
-        if before_losing and (lost_failure or unloaded or unanswered):
+            state for e, state in states.items() if e not in known_people or e == owed_to in own_grants}
+        if before_losing and (held or lost_failure or unloaded or unanswered):
             # This raises below, and the next try finds what goes here stored no more.
             if going := group_roles.keys() - kept_groups:
                 await before_losing(going)
-            await owe_grants(e for e in person_roles if states.get(e) == "unavailable")
+            await owe_grants(e for e in own_grants if states.get(e) == "unavailable")
         try:
             await processor.replace_record_grants(record, confirmed)
         except ReindexSuperseded:
@@ -2179,8 +2217,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             raise
         if gone := (len(group_roles) - len(kept_groups)) + len(set(person_roles) - opened):
             self.logger.debug(f"{gone} stored grant(s) on {record.record_name} were not confirmed and were removed")
-        if lost_failure:
-            raise lost_failure
+        if held or lost_failure:
+            raise next(iter(held.values()), lost_failure)
         if unloaded:  # our own write failed in this run
             raise _RemovalUndecided(f"Whether a member of a group {record.record_name} lost can open it is unknown")
         if unanswered:

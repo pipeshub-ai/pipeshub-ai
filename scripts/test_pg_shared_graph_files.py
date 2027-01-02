@@ -48,6 +48,12 @@ class DiscoveryTest(unittest.TestCase):
             self.assertNotIn(f"tests/integration/graph_db/{name}", self.files)
             self.assertTrue(sg.has_postgres_case((PYTHON / sg.SUITE / name).read_text()), f"{name} has no PostgreSQL case to run elsewhere")
 
+    def test_it_leaves_out_a_suite_against_the_connectors_simulator(self) -> None:
+        gate = "tests/integration/graph_db/test_commenters_simulator_gate.py"
+        self.assertTrue(sg.has_postgres_case((PYTHON / gate).read_text()))
+        self.assertNotIn(gate, self.files)
+        self.assertFalse([f for f in self.files if sg.SIMULATOR.search((PYTHON / f).read_text())])
+
     def test_a_local_run_takes_the_files_that_only_have_a_shard_of_their_own(self) -> None:
         script = ROOT / "scripts/pg_shared_graph_files.py"
         local = subprocess.run([sys.executable, str(script), "--local"], cwd=PYTHON, capture_output=True, text=True, check=True).stdout.split()

@@ -37,6 +37,7 @@ from app.modules.retrieval.record_query.evaluate import field_value, stored_valu
 from app.modules.retrieval.record_types import (
     CONTENT_TYPES,
     DEAL_TYPES,
+    FILE_TYPES,
     PROJECT_TYPES,
     RECORD_TYPES,
     TICKET_TYPES,
@@ -65,6 +66,7 @@ def test_record_type_sets_are_the_ones_the_query_has_always_used() -> None:
     assert TICKET_TYPES == {"TICKET", "CASE"}
     assert PROJECT_TYPES == {"PROJECT", "RELEASE", "ITERATION"}
     assert DEAL_TYPES == {"DEAL"}
+    assert FILE_TYPES == {"FILE"}
     assert WORK_ITEM_TYPES == TICKET_TYPES | PROJECT_TYPES | {"PULL_REQUEST"}
     assert CONTENT_TYPES == {
         "FILE", "WEBPAGE", "LINK", "CODE_FILE", "DATABASE", "DATASOURCE", "CONFLUENCE_PAGE", "CONFLUENCE_BLOGPOST",
@@ -83,6 +85,7 @@ def test_fields_and_the_folder_walk_read_the_registry_sets() -> None:
     assert FIELDS["status"].record_types is TICKET_TYPES
     assert FIELDS["health"].record_types is PROJECT_TYPES
     assert FIELDS["amount"].record_types is DEAL_TYPES
+    assert FIELDS["extension"].record_types is FILE_TYPES
     assert FIELDS["state_category"].record_types is WORK_ITEM_TYPES
     assert inside.CONTENT_RECORD_TYPES is CONTENT_TYPES
 
@@ -124,15 +127,31 @@ def _stored_fields() -> list[str]:
             if f.store is Store.RECORD or f.store in ROW_SECTIONS]
 
 
-@pytest.mark.parametrize("name", _stored_fields())
+# Read from more than one stored property, or not as stored (``evaluate._COMPOSED_MAIL``); tested with the mail fields.
+_COMPOSED = frozenset({"recipient_address", "has_attachment", "thread"})
+# A flag read inverted: is_folder is TRUE where the file node stores isFile false.
+_INVERTED = frozenset({"is_folder"})
+
+
+@pytest.mark.parametrize("name", [n for n in _stored_fields() if n not in _COMPOSED])
 def test_field_value_reads_the_row_where_the_registry_says(name: str) -> None:
     spec = FIELDS.get(name) or INTERNAL_FIELDS[name]
-    value = ["a", "", None] if spec.multi else 7
+    # A flag reads only a stored boolean, as TRUE or FALSE.
+    value = ["a", "", None] if spec.multi else True if spec.flag else 7
     row = {spec.row_name: value} if spec.store is Store.RECORD else {ROW_SECTIONS[spec.store]: {spec.row_name: value}}
+    if spec.record_types is not None:
+        row["recordType"] = sorted(spec.record_types)[0]
     assert stored_value(row, spec) == value
     if name != "close_date":  # read as a calendar date, below
-        assert field_value(row, name) == (["a"] if spec.multi else 7)
+        flag = "FALSE" if name in _INVERTED else "TRUE"
+        assert field_value(row, name) == (["a"] if spec.multi else flag if spec.flag else 7)
     assert field_value({}, name) is None
+
+
+def test_the_fields_read_apart_are_those_the_evaluator_composes() -> None:
+    from app.modules.retrieval.record_query import evaluate
+
+    assert set(evaluate._COMPOSED_MAIL) == _COMPOSED
 
 
 def test_a_close_date_is_read_as_its_day() -> None:

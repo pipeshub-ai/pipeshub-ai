@@ -286,6 +286,9 @@ class MockTransactionStore:
 
     # -- records ---
 
+    async def flush_scope_generation(self) -> None:
+        """No structure counters here."""
+
     async def lock_stored_records(self, records: list[Record], org_id: str, *, also: object = ()) -> None:
         """Nothing to lock: one writer at a time writes to this store."""
 
@@ -1018,8 +1021,8 @@ class MockDataStoreProvider:
     async def transaction(self, explicit: bool | None = None):
         yield MockTransactionStore(self._store)
 
-    async def execute_in_transaction(self, func, *args, **kwargs):
-        async with self.transaction() as tx:
+    async def execute_in_transaction(self, func, *args, explicit: bool | None = None, **kwargs):
+        async with self.transaction(explicit=explicit) as tx:
             return await func(tx, *args, **kwargs)
 
     async def get_existing_record_keys(self, record_ids):

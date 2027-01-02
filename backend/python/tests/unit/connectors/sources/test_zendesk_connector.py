@@ -497,6 +497,19 @@ class TestTicketToRecord:
     async def test_returns_none_without_id(self, zendesk_connector) -> None:
         assert await zendesk_connector._ticket_to_record({"subject": "no id"}) is None
 
+    @pytest.mark.parametrize(("sent", "stored"), [
+        (None, None), ("", None), ("low", "LOW"), ("normal", "MEDIUM"), ("high", "HIGH"), ("urgent", "HIGHEST"),
+    ])
+    async def test_priority_as_stored_today(self, zendesk_connector, sent, stored) -> None:
+        """Zendesk's priority is optional (null when unset): a ticket without one stores no value, as every other source
+        stores no priority, so it counts under ``priority missing: true``, never as UNKNOWN."""
+        result = await zendesk_connector._ticket_to_record({
+            "id": 556, "subject": "s", "group_id": 7, "requester_id": 10, "status": "open", "priority": sent,
+            "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",
+        })
+        assert result is not None
+        assert result[0].to_arango_record()["priority"] == stored
+
     async def test_org_grant_attached_when_zendesk_shares_tickets(self, zendesk_connector) -> None:
         """Only when Zendesk shares the org's tickets may the grant be written."""
         zendesk_connector._org_id_to_data = {"21": {"id": 21, "shared_tickets": True}}

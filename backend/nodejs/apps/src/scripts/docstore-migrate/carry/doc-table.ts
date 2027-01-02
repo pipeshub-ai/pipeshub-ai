@@ -72,6 +72,11 @@ export interface DocTableSpec {
   deployment?: true;
   /** The table has no `region` column (deployment plumbing). */
   noRegion?: true;
+  /** The documents carry `region` (their model is a `harnessModel`) and the table has neither a `doc` nor a column of its own for it:
+   * the `region` column, or without one the region this tool runs in, is the document's. */
+  regionStamped?: true;
+  /** Document paths no column gets, because the application works them out again after the move (listed). */
+  notKept?: string[];
   /** Read in `_id` order (an identity column of the table numbers rows in the order they are inserted, as MongoDB's ids did). */
   ordered?: true;
   /** The key columns after `org_id`, in primary-key order. */
@@ -198,6 +203,9 @@ const columnOwns = (spec: DocTableSpec, path: string | undefined): boolean =>
   path !== '_id' &&
   (!spec.doc || spec.doc.omit.includes(path));
 
+// `REGION_PATH` of the harness's Mongoose schemas, which this folder may not import (mongo-seam-ratchet.test.ts)
+const REGION_PATH = 'region';
+
 /** A row's organisation as the key map and the compare name it. */
 const rowOrg = (spec: DocTableSpec, row: Record<string, unknown>): string =>
   spec.deployment ? DEPLOYMENT : String(row.org_id);
@@ -243,6 +251,20 @@ export class DocTable {
           `${this.spec.collection}: absent ${c.path} read as ${JSON.stringify(c.absentAs)}`,
         );
       }
+    const { collection, regionStamped, noRegion } = this.spec;
+    for (const path of this.spec.notKept ?? [])
+      if (hasPath(d, path)) {
+        deletePath(d, path);
+        note(`${collection}: ${path} is not carried`);
+      }
+    if (regionStamped && (noRegion || !hasPath(d, REGION_PATH))) {
+      const region = JSON.stringify(rowRegion());
+      if (!hasPath(d, REGION_PATH))
+        note(`${collection}: absent ${REGION_PATH} read as ${region}`);
+      else if (getPath(d, REGION_PATH) !== rowRegion())
+        note(`${collection}: ${REGION_PATH} is not carried, read as ${region}`);
+      setPath(d, REGION_PATH, rowRegion());
+    }
     return d;
   }
 
@@ -266,6 +288,8 @@ export class DocTable {
       // a column the store writes null into (never leaves out) gives back null
       else if (columnOwns(this.spec, c.path) && c.absentAs === null)
         setPath(d, c.path, null);
+    if (this.spec.regionStamped)
+      setPath(d, REGION_PATH, this.spec.noRegion ? rowRegion() : row.region);
     for (const [path, f] of Object.entries(this.spec.derived ?? {})) {
       const v = f(d);
       if (v !== undefined) setPath(d, path, v);
@@ -277,7 +301,7 @@ export class DocTable {
     return rowKey(this.spec.key.map((c) => fromColumn(c, row[c.col])));
   }
 
-  /** The row a document becomes, as the statement's parameters (`doc` and json columns as JSON text), without the region. */
+  /** The row a document becomes, as the statement's parameters (`doc` and json columns as JSON text). */
   rowOf(src: SourceDoc): Row {
     const s = this.spec;
     if (s.idCol && src.oid)
@@ -294,6 +318,9 @@ export class DocTable {
       if (s.doc.idAs) setPath(doc, s.doc.idAs, src.id);
       row.doc = docParam(doc);
     }
+    if (!s.noRegion)
+      row.region =
+        (s.regionStamped ? src.doc[REGION_PATH] : undefined) ?? rowRegion();
     return row;
   }
 
@@ -321,7 +348,7 @@ export class DocTable {
     const entries: KeyEntry[] = [];
     for (const src of docs) {
       const row = this.rowOf(src);
-      const values = cols.map((c) => (c === 'region' ? rowRegion() : row[c]));
+      const values = cols.map((c) => row[c]);
       await k.query(
         fill(
           '/* pipeshub:migrate.carry_write */ INSERT INTO @{T} (@{C}) VALUES (@{V}) ON CONFLICT (@{K}) DO @{U}',
@@ -478,8 +505,7 @@ export class DocTable {
     const changed = docs.filter(
       (d) => held.get(sourceKey(d)) !== digest(d.doc),
     );
-    for (let i = 0; i < changed.length; i += 500)
-      await mongo.replace(s.collection, changed.slice(i, i + 500));
+    const inTheWay = await mongo.replace(s.collection, changed, docs);
     const keep = new Set(docs.map(sourceKey));
     const gone: Array<{ id: string; oid: boolean }> = [];
     for (const key of held.keys())
@@ -489,7 +515,7 @@ export class DocTable {
     return {
       written: changed.length,
       unchanged: docs.length - changed.length,
-      removed,
+      removed: inTheWay + removed,
     };
   }
 

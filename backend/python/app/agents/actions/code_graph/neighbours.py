@@ -26,6 +26,8 @@ from .ops import (
     _readable_blocks,
     _readable_kinds,
     _readable_neighbour_rows,
+    _readable_only,
+    _readable_pages,
     _records_for_path,
     _repo_matches,
     attach_file_paths,
@@ -302,8 +304,11 @@ async def _resolve_anchors_by_name(
     org_id: str,
     qualified_name: str,
     connector_id: str,
-) -> list[dict[str, Any]]:
-    """Blocks whose own name matches ``qualified_name``, anywhere in one repo.
+    access: RecordAccess,
+) -> tuple[list[dict[str, Any]], bool, bool]:
+    """Readable blocks whose own name matches ``qualified_name``, anywhere in one repo: ``(rows, over,
+    incomplete)``, over when more readable blocks of that name exist than the cap keeps, incomplete
+    when the lookup stopped before reading every block of that name.
 
     The address rule everywhere else is "copy, do not compose", which leaves a
     caller holding a name but no file with nothing to call: every supplier of
@@ -318,27 +323,36 @@ async def _resolve_anchors_by_name(
     """
     name = _bare_name(qualified_name)
     if not name:
-        return []
+        return [], False, False
     folded = name.lower()
     # Exact and indexed first: the text search below caps an unordered scan of
     # partial matches, so a common name lost its exact hits past the cap (SC-6).
-    rows = await graph_provider.get_documents_paginated(
-        collection=_BLOCKS,
-        limit=_NAME_CANDIDATE_LIMIT,
-        filters={"orgId": org_id, "connectorId": connector_id, "nameFolded": folded},
-        sort_field="_key",
-        raise_on_error=True,
-    )
+    async def read(after: str | None, n: int) -> list[dict[str, Any]]:
+        return await graph_provider.get_documents_paginated(
+            collection=_BLOCKS,
+            limit=n,
+            filters={"orgId": org_id, "connectorId": connector_id, "nameFolded": folded},
+            sort_field="_key",
+            after_key=after,
+            raise_on_error=True,
+        ) or []
+
+    # Filtered before the cap, so symbols the caller cannot read take no candidate slot.
+    rows, over, incomplete = await _readable_pages(read, access, _NAME_CANDIDATE_LIMIT)
     if not rows:
         # Blocks projected before nameFolded existed, until the backfill has run.
-        rows = await graph_provider.search_nodes_by_field_terms(
+        # shortcut: this scan has no keyset, so unreadable rows can still take slots under its cap; it only runs until the backfill has.
+        raw = await graph_provider.search_nodes_by_field_terms(
             collection=_BLOCKS,
             field_name="name",
             terms=[name],
             filters={"orgId": org_id, "connectorId": connector_id},
             limit=_NAME_CANDIDATE_LIMIT,
             raise_on_error=True,
-        )
+        ) or []
+        # A full page may have left a match out, before or after the access check.
+        incomplete = len(raw) >= _NAME_CANDIDATE_LIMIT
+        rows = await _readable_only(access, raw)
 
     # The text search scores partial matches, and a walk anchored on a symbol
     # the caller did not name is worse than admitting the name did not resolve.
@@ -351,7 +365,7 @@ async def _resolve_anchors_by_name(
     exact = [row for row in matches if row.get("qualifiedName") == qualified_name]
     resolved = exact or matches
     await attach_file_paths(graph_provider, org_id, resolved)
-    return resolved
+    return resolved, over, incomplete
 
 
 # Neighbours worth walking next (class of a method, heritage). CALLS rows are
@@ -679,12 +693,20 @@ async def get_neighbour_impl(
     }
     by_name = not file_path
     access = RecordAccess(graph_provider, org_id, user_id)
+    name_over = name_incomplete = False
     if by_name:
-        anchors = await _resolve_anchors_by_name(graph_provider, org_id, qualified_name, connector_id)
+        anchors, name_over, name_incomplete = await _resolve_anchors_by_name(graph_provider, org_id, qualified_name, connector_id,
+                                                                  access)
     else:
         anchors, file_path = await _resolve_anchors(
             graph_provider, org_id, file_path, qualified_name, connector_id, repo=repo, access=access,
         )
+    if by_name and (name_over or name_incomplete):
+        # The lookup did not read every symbol of that name, so "none" may be wrong; no count, as it may include hidden ones.
+        empty = {**empty, "truncated": True,
+                 "note": (f"The lookup of '{qualified_name}' did not read every symbol of that name, so a match may be "
+                          "missing. Call get_neighbour again with the `file_path` and `qualified_name` of the one you "
+                          "mean.")}
     if not anchors:
         return empty
 
@@ -695,11 +717,24 @@ async def get_neighbour_impl(
         anchors = [a for a in anchors if _repo_matches(repo, a.get("recordGroupId"), names)]
     if not anchors:
         return empty
-    if by_name and len(anchors) > 1:
-        return await _name_candidates(
+    if by_name and (len(anchors) > 1 or name_over or name_incomplete):
+        out = await _name_candidates(
             graph_provider, anchors, relations, qualified_name, direction,
             connector_id, org_id, include_tests=include_tests, access=access,
         )
+        if name_over:
+            # The cap kept only some readable symbols of that name; the one exact match kept may not be the only one.
+            out["truncated"] = True
+            out["note"] = (f"There are more symbols of that name than one answer lists, so others may match "
+                           f"'{qualified_name}' and nothing was walked. Call get_neighbour again with the "
+                           "`file_path` and `qualified_name` of the one you mean.")
+        elif name_incomplete:
+            # A lone match from a lookup that stopped early may not be the only one: walking it would answer for a guess.
+            out["truncated"] = True
+            out["note"] = (f"The lookup of '{qualified_name}' stopped before reading every symbol of that name, so "
+                           "others may match and nothing was walked. Call get_neighbour again with the `file_path` "
+                           "and `qualified_name` of the one you mean.")
+        return out
     found = await walk_neighbours(
         graph_provider, org_id, user_id, anchors, relations=relations, direction=direction,
         depth=depth if walk else 0, connector_id=connector_id, include_tests=include_tests, access=access,
@@ -899,6 +934,7 @@ async def impact_impl(
     include_tests: bool = False,
     repo: str | None = None,
     edge_types: list[str] | None = None,
+    offset: int = 0,
 ) -> dict[str, Any]:
     """What reaches a symbol, transitively, grouped by the file it is in (A-9).
 
@@ -921,11 +957,12 @@ async def impact_impl(
             graph_provider=graph_provider, connector_id=connector_id, org_id=org_id,
             user_id=user_id, file_path=file_path, qualified_name=qualified_name,
             direction="inbound", edge_types=relations or IMPACT_RELATIONS, depth=depth,
-            limit=_IMPACT_ROWS, include_tests=tests, repo=repo, max_depth=MAX_IMPACT_DEPTH,
+            limit=_IMPACT_ROWS, offset=offset, include_tests=tests, repo=repo, max_depth=MAX_IMPACT_DEPTH,
             override_bases=True, with_importers=importers, walk=bool(relations), keep_hidden=not tests,
         )
 
-    walk = await walk_with(tests=include_tests, importers=with_importers)
+    # Importers and the test walk belong to the first page: on later pages they would repeat.
+    walk = await walk_with(tests=include_tests, importers=with_importers and not offset)
     importers, test_importers, omitted = walk.pop("_importers", None) or ([], [], 0)
     hidden_rows = walk.pop("_hidden_rows", None)
     if "error" in walk or "neighbors" not in walk:
@@ -942,7 +979,9 @@ async def impact_impl(
     files = _by_file(walk["neighbors"])
     out.update({"impacted_files": _with_importers(files, importers),
                 "impacted_symbols": sum(len(f["symbols"]) for f in files)})
-    if not include_tests and walk.get("hidden_tests"):
+    if walk["total"] > offset + _IMPACT_ROWS:
+        out["next"] = page_note(offset, offset + len(walk["neighbors"]), walk["total"], "affected symbols")
+    if not include_tests and walk.get("hidden_tests") and not offset:
         # The tests a change reaches are the ones to run: listed apart, not just counted,
         # so "what breaks" needs no second call.
         shown = {(n.get("file_path"), n.get("qualified_name")) for n in walk["neighbors"]}
@@ -969,9 +1008,9 @@ async def impact_impl(
     return out
 
 
-def page_note(offset: int, shown_to: int, total: int) -> str:
-    """Where a page of neighbours stops and the offset that continues it (the route rewrites it after a cut)."""
-    return (f"Showing neighbours {offset + 1}-{shown_to} of {total}. Continue "
+def page_note(offset: int, shown_to: int, total: int, what: str = "neighbours") -> str:
+    """Where a page of *what* stops and the offset that continues it (the route rewrites it after a cut)."""
+    return (f"Showing {what} {offset + 1}-{shown_to} of {total}. Continue "
             f"with offset={shown_to} (same arguments) for the rest.")
 
 

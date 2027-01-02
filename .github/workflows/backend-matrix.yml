@@ -71,6 +71,11 @@ on:
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
       - 'backend/python/app/connectors/sources/google/drive/team/**'
       - 'backend/python/app/connectors/sources/dropbox/**'
+      # test_file_connector_fields_real_backends.py syncs through the Box, Dropbox and Drive team connectors; these are the
+      # other in-tree modules they import (Drive's people, fields and mime/extension helpers among them)
+      - 'backend/python/app/connectors/sources/box/**'
+      - 'backend/python/app/connectors/sources/google/common/**'
+      - 'backend/python/app/connectors/sources/google/drive/utils/**'
       # The re-index saves that are refused once a sync has run (tests/integration/graph_db/*reindex_after_sync*).
       - 'backend/python/app/connectors/sources/atlassian/confluence_cloud/**'
       - 'backend/python/app/ee/permission_sync/google_drive_workspace.py'
@@ -175,11 +180,16 @@ on:
       # Where real-graph tests live.
       - 'backend/python/tests/integration/*.py'
       - 'backend/python/tests/integration/graph_db/**'
+      # The per-person Notion cases on the graph stores run this connector.
+      - 'backend/python/app/connectors/sources/notion/**'
+      - 'backend/python/app/connectors/core/base/user_access.py'
       # The cleanup contract (tests/cleanup_contract) and the cleanup code it reaches outside services/graph_db and vector_db.
       - 'backend/python/tests/cleanup_contract/**'
       - 'backend/python/app/connectors/services/trash_purge.py'
       - 'backend/python/app/connectors/services/ungranted_records.py'
       - 'backend/python/app/connectors/core/sync/full_sync_delete.py'
+      # The check of the person roles after a sync graph_db/test_role_checks_real_backends.py runs on the stores
+      - 'backend/python/app/connectors/core/sync/role_checks.py'
       - 'backend/python/app/services/janitor/**'
       - 'backend/python/app/services/principal_lifecycle/**'
       # Where every suite above finds its backend, and the contracts the
@@ -205,8 +215,18 @@ on:
       # graph_db/test_restricted_page_search_real_backends.py runs the search under people on the stores
       - 'backend/python/app/modules/retrieval/retrieval_service.py'
       - 'backend/python/app/modules/retrieval/allowed_scope.py'
+      # graph_db/test_attached_file_real_backends.py runs a turn's real set-up, with a file attached and without, and its searches
+      - 'backend/python/app/agents/chat_modes/setup.py'
+      - 'backend/python/app/harness/assembly/chat.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/scope.py'
       # graph_db/test_record_filter_{oracle,driver}_real_backends.py run the record-filter engine and both its drivers
       - 'backend/python/app/modules/retrieval/record_filter/**'
+      # graph_db/test_dashboard_tiles_real_backends.py answers the tiles of dashboards on the stores, over the worlds of the unit tests
+      - 'backend/python/app/modules/dashboards/**'
+      # graph_db/test_report_access_real_backends.py keeps their reports in the artifact registry and asks who may open one
+      - 'backend/python/app/services/artifact_registry/**'
+      - 'backend/python/tests/unit/modules/dashboards/*.py'
+      - 'backend/python/tests/unit/modules/retrieval/record_query_reference/*.py'
       # graph_db/test_search_under_filters_e2e_real_backends.py runs search, grep and titles end to end
       - 'backend/python/app/agents/actions/knowledge_graph/ops/search.py'
       - 'backend/python/app/modules/retrieval/title_hits.py'
@@ -314,6 +334,7 @@ on:
       - 'backend/python/tests/unit/connectors/attributes/zendesk_world.py'
       - 'backend/python/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py'
       - 'backend/python/tests/unit/services/graph_db/attr_rev_writers.py'
+      - 'backend/python/tests/unit/connectors/sources/microsoft/source_accounts_stub.py'
       - 'backend/python/tests/unit/migrations/test_gitlab_system_notes_requeue.py'
       - 'backend/python/tests/unit/modules/entity_resolution/conftest.py'
       - 'backend/python/tests/unit/modules/indexing/test_entity_index_rebuild.py'
@@ -324,6 +345,8 @@ on:
       - 'backend/python/tests/unit/modules/retrieval/test_record_query_attributes.py'
       - 'backend/python/tests/unit/modules/retrieval/record_query_reference/**'
       - 'backend/python/tests/unit/modules/dashboards/**'
+      # graph_db/test_dashboards_e2e_seed_real_backends.py runs the seed of the dashboards journeys on the stores
+      - 'deployment/e2e/seed_dashboards.py'
       - 'backend/python/tests/permissions/test_explain.py'
       - 'backend/python/tests/permissions/test_record_index_parity.py'
       - 'backend/python/tests/permissions/test_stamp_graph_stores.py'
@@ -819,6 +842,7 @@ jobs:
           IMAGE: pgvector/pgvector:0.8.7-pg17-bookworm@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
         run: |
           set -euo pipefail
+          .github/scripts/docker_pull_retry.sh "$IMAGE"
           docker run -d --name pg-kv-it -p 127.0.0.1:5442:5432 -e POSTGRES_HOST_AUTH_METHOD=trust "$IMAGE"
           for _ in $(seq 1 60); do pg_isready -h 127.0.0.1 -p 5442 -U postgres && break; sleep 1; done
           python -m venv "$RUNNER_TEMP/migrate-venv"
@@ -834,6 +858,8 @@ jobs:
         run: |
           files=()
           for f in $COMPOSE; do files+=(-f "$f"); done
+          # shellcheck disable=SC2086
+          "$GITHUB_WORKSPACE/.github/scripts/docker_pull_retry.sh" --compose $COMPOSE -- $SERVICES
           # shellcheck disable=SC2086
           docker compose "${files[@]}" up -d --wait --wait-timeout 300 $SERVICES
 
@@ -853,6 +879,8 @@ jobs:
           # The people filter's generated worlds: 3 per pull request, 200 fresh ones each night.
           # A stress test skips unless asked for, and a skip fails the next step: test_people_lookup_real_backends.py::test_broad_prefix_at_scale is one.
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
+          # The same for the tiles of dashboards: 50 worlds per pull request, 600 fresh ones each night.
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export DASHBOARD_WORLDS=600 DASHBOARD_SEED="$GITHUB_RUN_ID"; fi
           # The boot-resume long legs (marker resume_gate) run only in the gate_only legs, on the nightly schedule and by hand: no
           # other leg selects them, so none is held to their length.
           MARKS="integration and not redis_restart and not stress and not resume_gate"

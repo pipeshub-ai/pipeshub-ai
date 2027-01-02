@@ -23,6 +23,7 @@ import os
 import random
 from dataclasses import dataclass, field
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs
 
 import httpx
@@ -337,6 +338,8 @@ def build_connector(source: Source, monkeypatch: pytest.MonkeyPatch) -> connecto
     c.logger = logging.getLogger("test.sharepoint.draft_worlds")
     c.rate_limiter = AsyncLimiter(100000, 1)
     c.connector_name = "SharePoint Online"
+    c.connector_id = "conn-worlds"
+    c.config_service = SimpleNamespace(get_config=AsyncMock(return_value={}))  # "Include unpublished files" was never saved
     c.client = gsc
     c.msgraph_client = MSGraphClient("SharePoint Online", "conn-worlds", gsc, c.logger)
     c.msgraph_client.rate_limiter = AsyncLimiter(100000, 1)

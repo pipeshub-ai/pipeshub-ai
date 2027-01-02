@@ -10,8 +10,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.config.constants.arangodb import Connectors
 from app.connectors.sources.custom_source import attributes as schema
 from app.connectors.sources.custom_source import contract
+from app.models import entities
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.coverage import INDEXED, CoverageStore
 from app.modules.attributes.definition import AttributeType
@@ -104,6 +106,12 @@ async def test_a_declared_attribute_answers_as_one_that_does_not_exist(ask: Call
     assert not [t for t in TOLD if t in text and t not in named]
 
 
+@pytest.fixture
+def jira_writes_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
+
+
+@pytest.mark.usefixtures("jira_writes_values")
 async def test_the_attributes_of_other_sources_still_answer(ask: Callable) -> None:
     ok, text = await ask(True, where=[{"field": SEVERITY, "in": ["High"]}])
     assert ok and text.startswith("Total: 1 ")

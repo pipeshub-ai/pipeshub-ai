@@ -13,7 +13,7 @@ Use it for a system PipesHub has no connector for, such as an in-house CRM, wiki
 ## 1. Create a source
 
 1. An administrator turns on **Custom sources** in the workspace settings under **Labs** (`ENABLE_CUSTOM_SOURCES`, off by default). Until it is on, creating a source is answered with `Connector type 'Custom Source' not found in registry`.
-2. The administrator opens **Custom sources** on the **Connectors** page of the workspace settings, chooses **New source** and gives it a name.
+2. The administrator finds the **Custom sources** card on the **Connectors** page of the workspace settings, chooses **Set up** and gives the source a name.
 3. On the page of the source, **Create credential** shows the **client ID** and **client secret**. The secret is shown once. If you lose it, choose **Renew**: the old one stops working at once.
 
 A credential works for one source only.
@@ -83,9 +83,19 @@ Sending the same content again does not index it again. If an item failed to ind
 - `combine` is needed when something is inherited. `any`: the inherited readers or those in `grants`. `all`: only people who are in both. `all` works only where `capabilities.combineAll` is true.
 - An address without an account waits (warning `email_pending`). Its access starts after the person has joined and PipesHub has checked the account.
 - An address that was used before, or whose account was removed or suspended, waits for an administrator, who confirms it under **People on hold**. Entries sent before that are not handed over. When `resendNeeded` in an answer is above 0, `GET /problems` lists them as `resend_needed`: send those again with their whole access.
-- Groups and organization-wide access are refused where `capabilities` does not offer them.
+- Organization-wide access is refused where `capabilities` does not offer it.
 
-**Left out is not `null`.** A field you leave out keeps what is stored. `null` empties it, for the fields that allow it. When you move an item or folder, send its `access` too.
+**Groups** (`POST /groups`, where `capabilities.groups` is true)
+- A group is sent with its whole member list, and a grant names it: `{"type": "group", "id": "sales"}`.
+- **Do not delete a group that may come back. Send it with no members**: that takes everybody out, and sending the members again undoes it.
+- A deleted group's id is used up (`group_id_retired`). Send the group under a new id, and send the access that named it again with the new id. An entry that still names the old id gets the warning `group_not_defined`.
+- **A group that is deleted and made again at your source needs a new id here, even when PipesHub was never told of the deletion**: delete the old one and use a new id. Sent under the old id it is an ordinary member update, and the new members read everything granted to the old group.
+- A group or an item holds at most 1,000. A change call that would go past it applies nothing (`too_many_grants`): send its removals on their own. For more readers use groups, several if needed.
+- `restoreOf` never works for a group.
+- A folder list past 1,000 cannot be replaced by a shorter one or deleted (`not_supported_yet`). Take people off with `/access/changes` until it is under 1,000, then send it again.
+- Start sending groups only when every PipesHub server runs a version that offers them.
+
+**Left out is not `null`.** Every entry to `/items` needs `id`, `version` and `title`, every folder entry `id`, `version` and `name`, and every group entry `id`, `version`, `name` and `members` (the whole list), also when only one thing changes. Any other field you leave out keeps what is stored. `null` empties it, for the fields that allow it. When you move an item or folder, send its `access` too.
 
 **An entry with an `error` was not saved, or not all of it.** `content` or `access` next to the error says `applied` for a part that was saved. If you take somebody's access away and the entry is refused, that person can still read the item. Keep the entry and send it again.
 
@@ -145,11 +155,15 @@ A request takes up to 100 entries, 10,000 grants and 8 MB, or 1 MB for `/items/a
 | --- | --- |
 | `408`, `429`, `500`, `502`, `503`, `504`, no answer | Wait (`Retry-After` if there is one), then send the same request again |
 | `401` | Get a new token, then send again. If the new token is answered `401` too, stop and ask your administrator: custom sources may be switched off |
+| `402` | Keep everything that was refused and send it again once pushes are taken, removals first |
 | Other `4xx` | Mend the request. Sending it again changes nothing |
 | `200`, an entry with `error.retryable: true` | Send only that entry again, after a pause |
 | `200`, an entry with `error.retryable: false` | Mend that entry; `error.code` says what is wrong |
+| `200`, an entry with `source_paused` | Do not drop it: after the source is resumed, send the entry as it is then |
 
-If the refusal is `source_paused`, an administrator paused the source. It then takes no removals either. What was sent before stays readable. Keep your changes and send them once it is resumed.
+**A paused source** (`source_paused`) takes only what takes access away: a delete, `remove` in `/access/changes`, and a whole list or group that only got shorter. It answers `200` with a result for every entry, so read each one; anything that would add or change is refused and nothing of it is saved. Uploads and the schema are refused as a whole request. What was sent before stays readable.
+
+While it is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version (`error.details.currentAccessVersion`) and a `version` higher than everything you hold back. After it is resumed, send the list as it is then, without whoever was removed, with a higher version. Do not send an old list again under a new number: it can bring a removed reader back.
 
 After PipesHub is restored from a backup, a source is closed to its readers and its credential no longer works. An administrator creates a new credential, your program sends every entry again in full and repeats its deletions, and then the person who runs the server reopens the source. When you send again after a restore, name `container` and `parent` in each item and `parent` in each folder, with `null` where there is none. Send every group and parent you name too, or stop naming it.
 

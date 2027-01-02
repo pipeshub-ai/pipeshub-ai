@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from http import HTTPStatus
 from io import BytesIO
-from logging import Logger
+from logging import WARNING, Logger
 from pathlib import PurePosixPath
 from typing import AsyncGenerator, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, unquote, urldefrag, urljoin, urlparse, urlunparse
@@ -135,7 +135,7 @@ from app.modules.parsers.image_parser.image_parser import ImageParser
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.utils.api_call import make_api_call
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import log_failure, log_skipped_part
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
 from app.utils.streaming import create_stream_record_response
@@ -2287,8 +2287,9 @@ class WebConnector(BaseConnector):
                         and self._pages_left()
                     ):
                         queue.append((link, depth + 1, final_url))
-            except Exception:
-                pass
+            except Exception as e:
+                # Pages only this one links to may be missed.
+                log_failure(self.logger, "web.links_unreadable", e, level=WARNING, page_url=final_url)
 
         if "noindex" in directives:
             self._noindex_skipped += 1
@@ -3514,7 +3515,10 @@ class WebConnector(BaseConnector):
             if self.respect_robots_txt and "nofollow" in [r.lower() for r in anchor.get("rel") or []]:
                 continue
             # "/guide#install" is a link to /guide; a bare "#top" resolves to this page.
-            absolute_url = self._fetch_url(urljoin(base_url, anchor["href"]))
+            try:
+                absolute_url = self._fetch_url(urljoin(base_url, anchor["href"]))
+            except ValueError:  # "http://[your-server]/": one malformed link must not cost the page its others
+                continue
             if self._is_valid_url(absolute_url, base_url):
                 links.append(absolute_url)
         return links
@@ -3976,7 +3980,10 @@ class WebConnector(BaseConnector):
             return None
         for link in links.find_all("link", href=True):
             if "canonical" in [r.lower() for r in link.get("rel") or []]:
-                canonical = self._fetch_url(urljoin(page_url, link["href"]))
+                try:
+                    canonical = self._fetch_url(urljoin(page_url, link["href"]))
+                except ValueError:
+                    return None
                 return canonical if is_same_page(canonical, page_url) else None
         return None
 

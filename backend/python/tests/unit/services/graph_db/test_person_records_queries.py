@@ -83,7 +83,7 @@ class TestPersonQueryRef:
             EntityRelations.ASSIGNED_TO, EntityRelations.REPORTED_BY, EntityRelations.CREATED_BY,
             EntityRelations.LEAD_BY, EntityRelations.AUTHORED_BY, EntityRelations.OWNED_BY,
             EntityRelations.REVIEWED_BY, EntityRelations.LAST_MODIFIED_BY, EntityRelations.ADDRESSED_TO,
-            EntityRelations.SHARED_WITH,
+            EntityRelations.SHARED_WITH, EntityRelations.COMMENTED_BY,
         }
         assert {r.value for r in written} == set(PERSON_EDGES_TO_USER)
 

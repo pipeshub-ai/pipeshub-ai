@@ -67,6 +67,23 @@ async def test_the_taxonomy_mode_takes_no_people_or_organisations(engine: AsyncM
     engine.assert_not_called()
 
 
+async def test_describing_a_record_type_alone_reads_no_graph(engine: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(side_effect=EntityAccessError("down")))
+    ok, text = await op.execute_find_records(_state(), describe=["MAIL"])
+    assert (ok, text) == (True, op.type_fields_guide("MAIL"))
+    engine.assert_not_called()
+
+
+@pytest.mark.parametrize("args", [
+    {"describe": ["MAIL", "status"]}, {"describe": ["MAIL"], "limit": 5},
+    {"describe": ["MAIL"], "where": [{"field": "record_type", "in": ["MAIL"]}]},
+    {"describe": ["MAIL"], "group_by": {"field": "status"}},
+])
+async def test_a_type_described_beside_a_question_of_records_runs_the_query(engine: AsyncMock, args: dict) -> None:
+    await op.execute_find_records(_state(), **args)
+    engine.assert_called_once()
+
+
 async def test_a_failed_lookup_is_an_error_not_zero(engine: AsyncMock) -> None:
     engine.side_effect = EntityAccessError("down")
     ok, text = await op.execute_find_records(_state())
@@ -181,6 +198,23 @@ async def test_a_stopped_scan_labels_every_aggregate_and_group_approximate(engin
     assert len(figures) == 4
     assert all("approximate" in line for line in figures), figures
     assert "exact" not in text.replace("(approximate", "")
+
+
+async def test_a_size_question_past_the_scan_cap_says_at_least_and_labels_the_sum_approximate(engine: AsyncMock) -> None:
+    engine.return_value = RecordQueryResult(total=20000, approximate=True, stopped="limit", value=5_000_000.0)
+    _, text = await op.execute_find_records(
+        _state(), where=[{"field": "size_bytes", "from": 1_000_000}], aggregate={"op": "sum", "field": "size"}, limit=0,
+    )
+    assert text.startswith("Total: at least 20000")
+    assert "sum of size_bytes: 5,000,000 (approximate)" in text
+
+
+async def test_an_aggregate_says_apart_records_without_the_field_and_those_not_known(engine: AsyncMock) -> None:
+    engine.return_value = RecordQueryResult(total=5, value=40.0, value_missing=2, value_unknown=1)
+    _, text = await op.execute_find_records(_state(), aggregate={"op": "avg", "field": "size_bytes"}, limit=0)
+    assert "avg of size_bytes: 40 (not exact)" in text
+    assert "Not in the avg: 2 matching records do not carry size_bytes." in text
+    assert "Not in the avg: 1 matching records whose size_bytes is not known; any value they hold is not in the avg." in text
 
 
 class _Shown(LabelLedger):

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { isChatRailPath } from '../chat-rail-routes';
 
 describe('isChatRailPath: the pages that share one chat rail', () => {
-  it.each(['/chat', '/chat/', '/agents', '/agents/', '/artifacts', '/artifacts/'])('%s shows the chat rail', (path) => {
+  it.each(['/chat', '/chat/', '/agents', '/agents/', '/artifacts', '/artifacts/', '/dashboards', '/dashboards/'])('%s shows the chat rail', (path) => {
     expect(isChatRailPath(path)).toBe(true);
   });
 

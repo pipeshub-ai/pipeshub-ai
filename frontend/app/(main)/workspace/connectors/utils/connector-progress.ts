@@ -151,6 +151,27 @@ function minutesSince(timestamp: number, now: number): number {
   return Math.max(1, Math.round((now - timestamp) / 60000));
 }
 
+/** What a run left out, told apart: a file that is not published at the source was left out by no filter. */
+export function leftOutCounts(run: SyncRun): { byFilters: number; unpublished: number } {
+  const unpublished = run.filteredByReason?.unpublished ?? 0;
+  return { byFilters: run.counts.filtered - unpublished, unpublished };
+}
+
+const FILTER_REASONS = new Set(['folder', 'date', 'extension', 'created_by']);
+
+/** What a run left out and which filter did it, biggest first: "6,589 left out by a date filter". */
+export function leftOutByReason(t: TFunction, run: SyncRun): string[] {
+  // Past the size where each file can be told apart, one may be counted twice.
+  if (run.approximate) return [];
+  return Object.entries(run.filteredByReason ?? {})
+    .filter(([, n]) => n > 0)
+    .sort(([, a], [, b]) => b - a)
+    .map(([reason, n]) =>
+      reason === 'unpublished' ? t(`${K}.run.unpublished`, { n })
+        : FILTER_REASONS.has(reason) ? t(`${K}.leftOutBy.${reason}`, { n })
+          : t(`${K}.run.leftOut`, { n }));
+}
+
 /** What the run is doing, in one line. */
 function describeRun(t: TFunction, run: SyncRun, source: string, now: number): ProgressLine {
   if (run.throttledUntil) {
@@ -175,7 +196,11 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
       moving: true,
     };
   }
-  if (run.unit && run.unit.total) {
+  // One site says nothing until it is finished, and what the filters leave out is work too: both looked stuck for hours.
+  const { byFilters, unpublished } = leftOutCounts(run);
+  const leftOut = (byFilters > 0 ? ` · ${t(`${K}.run.leftOut`, { n: byFilters })}` : '')
+    + (unpublished > 0 ? ` · ${t(`${K}.run.unpublished`, { n: unpublished })}` : '');
+  if (run.unit && run.unit.total && (run.unit.total > 1 || run.unit.done > 0)) {
     return {
       tone: 'busy',
       text: t(`${K}.run.units`, {
@@ -185,7 +210,7 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
         done: run.unit.done,
         total: run.unit.total,
         found: counts.found,
-      }),
+      }) + leftOut,
       percent: clampPercent(run.unit.done, run.unit.total),
       moving: true,
     };
@@ -203,7 +228,7 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
     run.phase === 'people' ? 'people'
       : run.phase === 'containers' ? 'containers'
         : run.phase === 'finishing' ? 'finishing'
-          : counts.found > 0 ? 'content'
+          : counts.found > 0 || leftOut ? 'content'
             : 'starting';
   return {
     tone: 'busy',
@@ -212,7 +237,7 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
       found: counts.found,
       changed: counts.new + counts.changed,
       containers: counts.containers,
-    }),
+    }) + leftOut,
     percent: null,
     moving: true,
   };

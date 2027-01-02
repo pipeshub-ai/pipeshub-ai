@@ -4564,6 +4564,95 @@
    ]
   },
   {
+   "method": "GET",
+   "path": "/api/v1/dashboards",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requirePerson",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/dashboards",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/dashboards/:dashboardId",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/dashboards/:dashboardId",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requirePerson",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/dashboards/:dashboardId",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/dashboards/:dashboardId/results",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requirePerson",
+    "requireScopes",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/dashboards/capabilities",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requirePerson",
+    "requireScopes",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/dashboards/preview",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requirePerson",
+    "requireScopes",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
    "method": "POST",
    "path": "/api/v1/data-explorer/graph/expand",
    "middleware": [
@@ -6759,6 +6848,37 @@
     "requireSessionAuth",
     "<anonymous>",
     "refuseServiceAccountCaller"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/pins",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/pins/:kind/:id",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/pins/:kind/:id",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson",
+    "validateRequest"
    ]
   },
   {

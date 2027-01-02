@@ -13,8 +13,10 @@ its fields must not enter those.
 from __future__ import annotations
 
 from enum import Enum
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import Connectors
 from app.models.entities import RecordType
 
 if TYPE_CHECKING:
@@ -43,8 +45,7 @@ CARRIED_FIELDS: dict[str, Mapping[str, Carries]] = {t.value: carried for t, carr
     RecordType.PROJECT: _STATE_ONLY,
     RecordType.RELEASE: _STATE_ONLY,
     RecordType.ITERATION: _STATE_ONLY,
-    # Its labels are stored and not read.
-    RecordType.PULL_REQUEST: {**_STATE_ONLY, "labels": _UNDECIDED},
+    RecordType.PULL_REQUEST: {**_STATE_ONLY, "labels": _YES},
     # Its closed and won flags are stored and not read as a state.
     RecordType.DEAL: {**_NOTHING, "state_category": _UNDECIDED},
     # The source's labels are stored and not read.
@@ -77,20 +78,76 @@ CARRIED_FIELDS: dict[str, Mapping[str, Carries]] = {t.value: carried for t, carr
     RecordType.OTHERS: _NOTHING_SAID,
 }.items()}
 
+# The connectors whose pull requests store the source's milestone: both GitHub connectors share one pull request writer. A
+# merge request stores none (GitLab), though its source may have one: the milestone of another connector's pull request
+# is not known, never empty.
+PULL_REQUEST_MILESTONE_CONNECTORS: frozenset[str] = frozenset({Connectors.GITHUB.value, Connectors.GITHUB_TEAMS.value})
+
+# The connectors whose Confluence pages and blog posts store the source's labels on their Webpage node
+# (app.models.page_labels). Outside it a page's labels are never carried, stored or not, so taking a connector out stops
+# every answer from them; in it, a page with none stored is not known, never "no labels". A connector joins only once its
+# writer and backfill have run.
+PAGE_LABEL_CONNECTORS: frozenset[str] = frozenset()
+PAGE_LABEL_TYPES: frozenset[str] = frozenset({RecordType.CONFLUENCE_PAGE.value, RecordType.CONFLUENCE_BLOGPOST.value})
+
+
+def reads_page_labels(row: Mapping[str, Any]) -> bool:
+    """Whether ``row``'s labels are read from its Webpage node: a page or blog post of a connector that stores them, with
+    no ticket or pull request node (whose labels win)."""
+    return (not row.get("ticket") and not row.get("pullRequest") and str(row.get("recordType")) in PAGE_LABEL_TYPES
+            and str(row.get("connectorName")) in PAGE_LABEL_CONNECTORS)
+
+
+# A core field, by name, to the connectors that store it for every record of the field's types, so that a record of
+# theirs holding none has none. A record of any other connector that holds none may have one: it is not known, never
+# empty. A field not named here is judged by the field alone. A connector joins a set in its own reviewed change, and only
+# once every record it stored before is known to be written again with the field: a ticket an older build stored holds
+# none whatever its source says.
+CORE_FIELD_WRITERS: Mapping[str, frozenset[str]] = MappingProxyType({
+    # Each one stores the source's due date on every ticket it writes, or none where the source has none. Zendesk's
+    # tickets stored before it did are not known to be written again; Salesforce stores none on a case; a custom source
+    # item's fields are what its pusher sent, and one left out says nothing. JIRA PERSONAL is the name Jira Cloud personal
+    # tickets synced before its rename still carry.
+    "due": frozenset(c.value for c in (
+        Connectors.JIRA, Connectors.JIRA_PERSONAL, Connectors.JIRA_CLOUD_PERSONAL, Connectors.JIRA_DATA_CENTER, Connectors.JIRA_DATA_CENTER_PERSONAL,
+        Connectors.GITLAB, Connectors.GITLAB_PERSONAL, Connectors.LINEAR,
+    )),
+})
+
+_PULL_REQUEST_HOLDS = frozenset(n for n, said in CARRIED_FIELDS[RecordType.PULL_REQUEST.value].items() if said is _YES)
+
 # A field held beside another one, by the name the table knows.
 _HELD_WITH = {"iteration_id": "iteration"}
 
 
 def carries(name: str, row: Mapping[str, Any]) -> Carries | None:
     """Whether ``row`` can hold the field ``name``; None for a field the table does not speak of. A record that holds a
-    ticket node carries every field, one with a project or pull request node its state, whatever its type. A record
-    without a type, or of one the table does not list, is undecided."""
+    ticket node carries every field, one with a project node its state, one with a pull request node its state and
+    labels, whatever its type, and a page of a connector in ``PAGE_LABEL_CONNECTORS`` its labels. A record without a type, or of one the table does not list, is undecided."""
     name = _HELD_WITH.get(name, name)
     if name not in _NOTHING:
         return None
-    if row.get("ticket") or (name == "state_category" and (row.get("project") or row.get("pullRequest"))):
+    if row.get("ticket") or (name == "state_category" and row.get("project")) or (
+            name in _PULL_REQUEST_HOLDS and row.get("pullRequest")) or (name == "labels" and reads_page_labels(row)):
         return Carries.YES
     return CARRIED_FIELDS.get(str(row.get("recordType")), _NOTHING_SAID)[name]
 
 
-__all__ = ["CARRIED_FIELDS", "Carries", "carries"]
+def unwritten_by_connector(name: str, connector_name: object) -> bool:
+    """Whether a record of ``connector_name`` that holds no value for the core field ``name`` may have one because its
+    connector is not known to store the field (``CORE_FIELD_WRITERS``). False for a field the table does not name."""
+    writers = CORE_FIELD_WRITERS.get(name)
+    return writers is not None and str(connector_name or "") not in writers
+
+
+__all__ = [
+    "CARRIED_FIELDS",
+    "CORE_FIELD_WRITERS",
+    "PAGE_LABEL_CONNECTORS",
+    "PAGE_LABEL_TYPES",
+    "PULL_REQUEST_MILESTONE_CONNECTORS",
+    "Carries",
+    "carries",
+    "reads_page_labels",
+    "unwritten_by_connector",
+]

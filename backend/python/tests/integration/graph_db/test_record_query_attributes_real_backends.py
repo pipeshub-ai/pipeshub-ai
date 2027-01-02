@@ -34,9 +34,23 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
-from app.models.entities import RecordType, TicketRecord
+from app.connectors.sources.github.issue_labels import (
+    attribute_kit_for as github_kit_for,
+)
+from app.connectors.sources.github.issue_labels import (
+    issue_record,
+    repository_definition,
+)
+from app.connectors.sources.notion.property_attributes import attribute_kit_for
+from app.models.entities import (
+    CommentRecord,
+    FileRecord,
+    RecordType,
+    TicketRecord,
+    WebpageRecord,
+)
 from app.models.work_state import state_category_of
-from app.modules.attributes.claims import encode_map
+from app.modules.attributes.claims import Unreadable, encode_map, unreadable
 from app.modules.attributes.coverage import BUILDING, INDEXED
 from app.modules.attributes.definition import (
     AttributeDefinition,
@@ -59,6 +73,7 @@ from tests.integration.real_graph import (
     connect_neo4j,
     connect_postgres,
 )
+from tests.unit.connectors.attributes import notion_world
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -234,7 +249,8 @@ async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
                   C.USER_APP_RELATION.value, C.INHERIT_PERMISSIONS.value):
         await aql(f"FOR e IN {edges} FILTER CONTAINS(e._from, @org) OR CONTAINS(e._to, @org) REMOVE e IN {edges}",
                   {"org": org})
-    for docs in (C.RECORDS.value, C.TICKETS.value, C.USERS.value, C.APPS.value):
+    for docs in (C.RECORDS.value, C.TICKETS.value, C.WEBPAGES.value, C.FILES.value, C.COMMENTS.value, C.USERS.value,
+                 C.APPS.value):
         await aql(f"FOR d IN {docs} FILTER STARTS_WITH(d._key, @org) REMOVE d IN {docs}", {"org": org})
 
 
@@ -396,6 +412,22 @@ async def test_a_current_record_that_holds_another_value_is_still_pruned(seeded:
                                                                {"field": g.key(SHIP), "missing": False}]}]})
     # c no longer holds Teams, and its stamp is current: it holds neither key.
     assert g.rid("c") not in await _candidates(g, either, _binding(g, TEAMS, SHIP))
+
+
+async def test_a_current_record_holding_an_unreadable_value_is_kept_for_any_asked_value_and_counted_unknown(
+    seeded: Graph,
+) -> None:
+    g = seeded
+    # c is read at its current version, and the source gave neither key whole: no asked value is a known miss for it.
+    await _set_claims(g, g.rid("c"), {"sourceVersion": 100, "valuesAsOf": encode_map({"1": 100}), "sourceAttributes": encode_map(
+        {g.key(SEV): unreadable(Unreadable.READ_FAILED), g.key(TEAMS): unreadable(Unreadable.OVER_CAP)})})
+    for field_id, value in ((SEV, "High"), (TEAMS, "Core"), (TEAMS, "Nobody")):
+        query = RecordQuery.model_validate({"where": [{"field": g.key(field_id), "in": [value]}]})
+        assert g.rid("c") in await _candidates(g, query, _binding(g, field_id)), (field_id, value)
+    query, binding, result = await _run(g, {"where": [{"field": g.key(SEV), "in": ["High"]}], "limit": 50}, SEV)
+    # a, b, g and i hold High; c (the marker), the stale d and the unread h are unknown, never a miss.
+    assert {r["record_id"] for r in result.rows} == {g.rid(n) for n in "abgi"} == await _reference(g, query, binding)
+    assert (result.total, result.unknown) == (4, {g.key(SEV): 3})
 
 
 async def _run_bound(g: Graph, raw: dict[str, Any], binding: attr.AttributeBinding) -> Any:  # noqa: ANN401
@@ -579,3 +611,166 @@ async def test_enum_options_are_counted_and_shown_by_label_never_by_stored_id(se
     matched = await run_record_query(g.graph, _context(g), by_label, attributes=binding, anchor=TimeAnchor(NOW),
                                      window=3, people_and_companies=True)
     assert {r["record_id"] for r in matched.rows} == {g.rid(n) for n in "ab"}
+
+
+# ---------------------------------------------------------------- a key narrower than its connector
+
+
+async def _seed_notion(g: Graph) -> tuple[str, dict[str, AttributeDefinition]]:
+    """A Notion workspace of Ann's with the world's rows: three of the Tasks data source (one with no Stage), one of
+    Deals and a page that is no row. Each row's parent at the source is its data source, as the connector stores it."""
+    app, ann = f"{g.org}-app-notion", f"{g.org}-ann"
+    kit = attribute_kit_for(app, Connectors.NOTION.value)
+    found = kit.definitions(notion_world.DEFINITIONS)
+    await g.graph.batch_upsert_nodes([{"id": app, "orgId": g.org, "name": "Notion", "type": "NOTION", "appGroup": "Notion",
+                                       "scope": "team", "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}],
+                                     C.APPS.value)
+    await g.graph.batch_create_edges([_edge(ann, C.USERS.value, app, C.APPS.value, syncState="COMPLETED",
+                                            lastSyncUpdate=1)], C.USER_APP_RELATION.value)
+    names = ("n-shipped", "n-retired", "n-empty", "n-deal", "n-page")
+    pages = dict(zip(names, notion_world.ROWS, strict=True))
+    await g.graph.batch_upsert_records([WebpageRecord(
+        id=g.rid(name), org_id=g.org, external_record_id=g.rid(name), record_name=name, origin=OriginTypes.CONNECTOR,
+        connector_name=Connectors.NOTION, connector_id=app, version=1, source_created_at=NOW - DAY,
+        source_updated_at=NOW - i * 1000, weburl=f"https://www.notion.so/{name}", record_type=RecordType.WEBPAGE,
+        indexing_status=ProgressStatus.COMPLETED.value, extraction_status=ProgressStatus.COMPLETED.value,
+        parent_external_record_id=(page.get("parent") or {}).get("data_source_id") or (page.get("parent") or {}).get("page_id"),
+    ) for i, (name, page) in enumerate(pages.items())])
+    for name, page in pages.items():
+        values = kit.values(page, found.fetched)
+        await _set_claims(g, g.rid(name), {"sourceAttributes": encode_map(values) if values else None})
+    await g.graph.batch_create_edges([_edge(app, C.APPS.value, g.rid(n), C.RECORDS.value, relationshipType="PARENT_CHILD")
+                                      for n in names], C.NODE_RELATIONS.value)
+    await g.graph.batch_create_edges([_edge(g.rid(n), C.RECORDS.value, app, C.APPS.value) for n in names],
+                                     C.BELONGS_TO.value)
+    await g.graph.batch_create_edges([_edge(ann, C.USERS.value, g.rid(n), C.RECORDS.value, type="USER", role="READER")
+                                      for n in names], C.PERMISSION.value)
+    return app, {d.key: d for d in found.definitions}
+
+
+async def test_a_notion_key_is_missing_only_on_the_rows_of_its_own_data_source(seeded: Graph) -> None:
+    """The Tasks Stage is a key of Tasks: the Deals row (whose Stage is another key) and the page that is no row are in
+    neither ``missing: true`` nor ``missing: false``, and not unknown while the key is read. A Jira key, which names no
+    narrower scope, is missing on every Jira record that holds no value, as before."""
+    g = seeded
+    app, defs = await _seed_notion(g)
+    context = dataclasses.replace(_context(g), record_level_app_ids=frozenset({*g.apps.values(), app}))
+    tasks_stage = f"{app}/{notion_world.ref(notion_world.DS_TASKS, 'St%3Ag')}"
+    deals_stage = f"{app}/{notion_world.ref(notion_world.DS_DEALS, 'St%3Ag')}"
+
+    async def ask(cond: dict[str, Any], *, answered: bool = True) -> tuple[set[str], dict[str, int]]:
+        binding = attr.AttributeBinding(defs, frozenset(defs) if answered else frozenset())
+        query = RecordQuery.model_validate({"where": [cond], "limit": 50})
+        result = await run_record_query(g.graph, context, query, attributes=binding, anchor=TimeAnchor(NOW), window=3,
+                                        people_and_companies=True)
+        return {r["record_id"].removeprefix(f"{g.org}-") for r in result.rows}, dict(result.unknown)
+
+    assert await ask({"field": tasks_stage, "missing": True}) == ({"n-empty"}, {})
+    assert await ask({"field": tasks_stage, "missing": False}) == ({"n-shipped", "n-retired"}, {})
+    assert await ask({"field": deals_stage, "missing": True}) == (set(), {})
+    assert await ask({"field": deals_stage, "missing": False}) == ({"n-deal"}, {})
+    assert await ask({"field": tasks_stage, "missing": True}, answered=False) == (set(), {tasks_stage: 3})
+    # Jira's key: the readable Jira tickets with no Severity are missing it, whatever their parent.
+    _, binding, result = await _run(g, {"where": [{"field": g.key(SEV), "missing": True}], "limit": 50}, SEV)
+    # f holds no value; d (read before it changed) and h (never read) are unknown; z is Zendesk's, outside the key.
+    assert {r["record_id"] for r in result.rows} == {g.rid("f")}
+    assert result.unknown == {g.key(SEV): 2}
+
+
+async def _seed_github(g: Graph) -> tuple[str, dict[str, AttributeDefinition]]:
+    """A GitHub connector of Ann's with two repositories' labels: in acme/web one issue labelled ``bug`` and one with no
+    label; in acme/api two issues with no label. Each issue's group at the source is its repository's work items, as
+    the connector stores it."""
+    app, ann = f"{g.org}-app-github", f"{g.org}-ann"
+    kit = github_kit_for(app, Connectors.GITHUB.value)
+    found = kit.definitions([repository_definition(101, "acme/web", [{"id": 7, "name": "bug"}], shown_to_every_reader=True),
+                             repository_definition(202, "acme/api", [{"id": 8, "name": "docs"}], shown_to_every_reader=True)])
+    await g.graph.batch_upsert_nodes([{"id": app, "orgId": g.org, "name": "GitHub", "type": "GITHUB", "appGroup": "GitHub",
+                                       "scope": "team", "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}],
+                                     C.APPS.value)
+    await g.graph.batch_create_edges([_edge(ann, C.USERS.value, app, C.APPS.value, syncState="COMPLETED",
+                                            lastSyncUpdate=1)], C.USER_APP_RELATION.value)
+    issues = {"gh-web-bug": (101, [{"id": 7, "name": "bug"}]), "gh-web-none": (101, []), "gh-api-1": (202, []),
+              "gh-api-2": (202, [])}
+    await g.graph.batch_upsert_records([TicketRecord(
+        id=g.rid(name), org_id=g.org, external_record_id=g.rid(name), record_name=name, origin=OriginTypes.CONNECTOR,
+        connector_name=Connectors.GITHUB, connector_id=app, version=1, source_created_at=NOW - DAY,
+        source_updated_at=NOW - i * 1000, weburl=f"https://example.test/{name}", record_type=RecordType.TICKET,
+        indexing_status=ProgressStatus.COMPLETED.value, extraction_status=ProgressStatus.COMPLETED.value,
+        external_record_group_id=f"{repo}-work-items", status="OPEN", source_status="open",
+    ) for i, (name, (repo, _)) in enumerate(issues.items())])
+    for name, (repo, labels) in issues.items():
+        values = kit.values(issue_record(repo, {"labels": labels}), found.fetched)
+        await _set_claims(g, g.rid(name), {"sourceAttributes": encode_map(values) if values else None})
+    await g.graph.batch_create_edges([_edge(app, C.APPS.value, g.rid(n), C.RECORDS.value, relationshipType="PARENT_CHILD")
+                                      for n in issues], C.NODE_RELATIONS.value)
+    await g.graph.batch_create_edges([_edge(g.rid(n), C.RECORDS.value, app, C.APPS.value) for n in issues],
+                                     C.BELONGS_TO.value)
+    await g.graph.batch_create_edges([_edge(ann, C.USERS.value, g.rid(n), C.RECORDS.value, type="USER", role="READER")
+                                      for n in issues], C.PERMISSION.value)
+    return app, {d.key: d for d in found.definitions}
+
+
+async def test_a_github_label_key_is_missing_only_on_the_issues_of_its_own_repository(seeded: Graph) -> None:
+    """acme/web's labels are a key of acme/web: acme/api's issues are in neither ``missing: true`` nor
+    ``missing: false``, and not unknown while the key is read."""
+    g = seeded
+    app, defs = await _seed_github(g)
+    context = dataclasses.replace(_context(g), record_level_app_ids=frozenset({*g.apps.values(), app}))
+    (web,) = [k for k, d in defs.items() if d.label == "Labels (acme/web)"]
+
+    async def ask(cond: dict[str, Any], *, answered: bool = True) -> tuple[set[str], dict[str, int]]:
+        binding = attr.AttributeBinding(defs, frozenset(defs) if answered else frozenset())
+        query = RecordQuery.model_validate({"where": [cond], "limit": 50})
+        result = await run_record_query(g.graph, context, query, attributes=binding, anchor=TimeAnchor(NOW), window=3,
+                                        people_and_companies=True)
+        return {r["record_id"].removeprefix(f"{g.org}-") for r in result.rows}, dict(result.unknown)
+
+    assert await ask({"field": web, "missing": True}) == ({"gh-web-none"}, {})
+    assert await ask({"field": web, "missing": False}) == ({"gh-web-bug"}, {})
+    assert await ask({"field": web, "missing": True}, answered=False) == (set(), {web: 2})
+
+
+# ---------------------------------------------------------------- a record type its connector writes no values on
+
+
+async def _seed_jira_file_and_comment(g: Graph) -> None:
+    """An attachment and a comment of the Jira site, readable by Ann, holding no field values: Jira writes values on its
+    tickets alone."""
+    app, ann = g.apps["jira"], f"{g.org}-ann"
+    common = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_name": Connectors.JIRA, "connector_id": app,
+              "version": 1, "source_created_at": NOW - DAY, "source_updated_at": NOW - DAY,
+              "indexing_status": ProgressStatus.COMPLETED.value, "extraction_status": ProgressStatus.COMPLETED.value}
+    await g.graph.batch_upsert_records([
+        FileRecord(id=g.rid("jfile"), external_record_id=g.rid("jfile"), record_name="spec.pdf",
+                   record_type=RecordType.FILE, is_file=True, extension="pdf", weburl="https://example.test/jfile",
+                   **common),
+        CommentRecord(id=g.rid("jcomment"), external_record_id=g.rid("jcomment"), record_name="a comment",
+                      record_type=RecordType.COMMENT, author_source_id="acct-1", weburl="https://example.test/jcomment",
+                      **common),
+    ])
+    names = ("jfile", "jcomment")
+    await g.graph.batch_create_edges([_edge(app, C.APPS.value, g.rid(n), C.RECORDS.value, relationshipType="PARENT_CHILD")
+                                      for n in names], C.NODE_RELATIONS.value)
+    await g.graph.batch_create_edges([_edge(g.rid(n), C.RECORDS.value, app, C.APPS.value) for n in names],
+                                     C.BELONGS_TO.value)
+    await g.graph.batch_create_edges([_edge(ann, C.USERS.value, g.rid(n), C.RECORDS.value, type="USER", role="READER")
+                                      for n in names], C.PERMISSION.value)
+
+
+async def test_a_jira_file_or_comment_neither_holds_nor_lacks_a_jira_key(seeded: Graph) -> None:
+    """The attachment and the comment are in neither ``missing: true`` nor ``missing: false``, not unknown, and grouped
+    apart from the tickets without a value; the tickets are as before."""
+    g = seeded
+    await _seed_jira_file_and_comment(g)
+    _, _, missing = await _run(g, {"where": [{"field": g.key(SEV), "missing": True}], "limit": 50}, SEV)
+    # f holds no value; d (read before it changed) and h (never read) are unknown; z is Zendesk's, outside the key.
+    assert {r["record_id"] for r in missing.rows} == {g.rid("f")}
+    assert missing.unknown == {g.key(SEV): 2}
+    _, _, held = await _run(g, {"where": [{"field": g.key(SEV), "missing": False}], "limit": 50}, SEV)
+    assert not {g.rid("jfile"), g.rid("jcomment")} & {r["record_id"] for r in held.rows}
+    _, _, grouped = await _run(g, {"where": [{"field": "source", "in": ["JIRA"]}], "group_by": {"field": g.key(SEV)},
+                                   "limit": 50}, SEV)
+    lines = {u.label: u.count for u in grouped.unassigned}
+    assert lines[f"({g.key(SEV)} does not apply)"] == 2
+    assert lines[f"(no {g.key(SEV)})"] == 1

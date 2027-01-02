@@ -191,7 +191,10 @@ class TestDrupalWikiSimFailure:
         outcome = await w.sync(full=True)
         w.clear_faults()
         assert not succeeded(outcome), "a full sync whose page listing failed after two windows reported success"
-        await w.assert_kept_not_overshared(before, "after a full sync that failed midway")
+        # Spaces are read in another order each sync. The small one may be read to its end before the fault, and then its
+        # deleted page is rightly gone. Page 109's takes more windows than the fault lets through, so it must stay.
+        await w.assert_kept_not_overshared(
+            before, "after a full sync that failed midway", deleted=frozenset({"page:303"}))
         assert succeeded(await w.sync(full=True))
         await w.assert_matches_source("after the clean full sync")
 

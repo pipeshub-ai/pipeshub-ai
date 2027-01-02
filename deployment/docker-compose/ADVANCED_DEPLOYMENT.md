@@ -154,12 +154,80 @@ Asked with `PIPESHUB_STORES` for stores one of these does not keep, the
 installer stops and changes nothing.
 
 The difference between slim and full is the bundled embedding model and the message broker
-(Redis Streams for slim, Kafka for full). ArangoDB and etcd are opt-in — choose
-them at the prompts or via `PIPESHUB_GRAPH_DB` / `PIPESHUB_KV_STORE`.
+(Redis Streams for slim, Kafka for full). etcd is opt-in: choose it at the prompts or
+with `PIPESHUB_KV_STORE`.
 
 **Slim** uses no extra broker or KV-store containers (Redis handles both).  
 **Full** pre-bakes the [BAAI/bge-large-en-v1.5](https://huggingface.co/BAAI/bge-large-en-v1.5) embedding model so the first query does not stall waiting for a download.
 **Eval** is slim without the sandbox image pull and without the Slack bot process.
+
+### ArangoDB is being retired
+
+PipesHub plans to remove ArangoDB as a graph database in 3.0. PostgreSQL holds the graph of a new install.
+
+| | |
+|---|---|
+| **A new install** | The installer no longer offers ArangoDB. `PIPESHUB_GRAPH_DB=arango` still works for scripts that set it, and prints this notice. |
+| **An install on ArangoDB** | Keeps working on every 2.x release. It gets fixes for security, permissions and data loss, and no new features. |
+| **What to do** | Move to PostgreSQL before 3.0, with the command below. Do not switch `DATA_STORE` yourself: the graph holds your records and who may see them, and changing the setting copies nothing. |
+| **Kubernetes** | The Helm chart cannot put the graph on PostgreSQL yet, so a release on ArangoDB has nowhere to move until it can. |
+
+#### Move an ArangoDB install to PostgreSQL
+
+One command moves the documents (MongoDB) and the graph (ArangoDB) of a Docker Compose install. Search vectors, settings
+and uploaded files stay where they are. Upgrade to the latest 2.x release first, with its deployment files: see
+[Upgrading an existing Compose install](#upgrading-an-existing-compose-install). An install pinned to a release needs
+`--version X.Y.Z` to leave it (keep the `-slim` ending if `IMAGE_TAG` in `.env` has one).
+
+```bash
+cd deployment/docker-compose                   # one-line installs: the install folder, ./pipeshub unless you chose another
+scripts/move-arangodb-to-postgres.sh --check   # can this install move? PipesHub keeps running
+scripts/move-arangodb-to-postgres.sh           # the move
+```
+
+An install made with the one-line installer does not have these scripts. Copy the folder `deployment/docker-compose/scripts`
+of the release you run from the [repository](https://github.com/pipeshub-ai/pipeshub-ai/tags) into the install folder first,
+over the `scripts` folder that is there.
+
+**What to expect**
+
+- `--check` reads everything and moves nothing. It does start PostgreSQL beside your databases, adds its passwords to `.env`,
+  and leaves both there for the move.
+- PipesHub is unavailable from the moment you confirm until the command ends. The time depends on how much you have
+  indexed. The backup is often the longest part, because it includes several GB of downloaded model files. Do not upgrade or
+  start PipesHub meanwhile.
+- The backup is not encrypted, and it holds your settings and passwords. If you have just made one yourself, `--no-backup`
+  skips it; going back after the move then means restoring yours.
+- You need free disk space for the backup and for a second copy of your documents and graph.
+- Back up first what the command's backup leaves out: stores you run outside this Compose project (an external Qdrant, for
+  example), your own Compose files and custom CA files. See [What is in a backup](BACKUP.md#what-is-in-a-backup).
+- The command checks again, stops the application, backs up the project's volumes and `.env`, copies, compares every row, and checks that
+  a sample of 50 people can open the same records as before. Only then does PipesHub start on PostgreSQL.
+- Everyone has to sign in again afterwards.
+
+**If it stops partway**, it says what happened and whether PipesHub is running. Run the same command again to go on, even
+after a closed terminal or a restart. If the disk filled up, free some space first. Until the comparison has passed nothing
+is switched, so you can also go back to how it was:
+
+```bash
+scripts/move-arangodb-to-postgres.sh --back
+```
+
+**After it succeeds**, sign in, search for something you know and open it. The old data stays in the volumes
+`<project>_mongodb_data` and `<project>_arango_data`: delete them only when you are sure. From the first start on PostgreSQL,
+what people add is only there, so going back then means restoring the backup ([BACKUP.md](BACKUP.md)) and losing what came
+after it. After such a restore run `./install.sh --no-pull`: it starts MongoDB and ArangoDB again, which the move had taken out.
+
+**What it refuses**, before the application stops and with no data moved: an install with custom sources, with a connector deletion under way, with an
+external MongoDB, with a Compose file of your own that sets `DATA_STORE` or `DOC_STORE`, or with anything in the documents or the graph that PostgreSQL would not hold exactly. `--check` names what
+is in the way. One case shows only during the copy: a link to a category, topic or language that no longer exists. The command
+names it: go back with `--back`, delete that link in ArangoDB, and run the command again.
+
+If you installed PipesHub with `sudo`, run this command with `sudo` as well.
+
+The command reads the install from `.env` alone. If you set `PIPESHUB_ENV_FILE`, `PIPESHUB_PROJECT`, `COMPOSE_PROJECT_NAME`,
+`PIPESHUB_COMPOSE_OVERRIDES` or `COMPOSE_FILE` in your shell, it stops and asks you to unset it. Put the project name
+(`COMPOSE_PROJECT_NAME`) and the extra files (`PIPESHUB_COMPOSE_OVERRIDES`) in `.env` first.
 
 ---
 
@@ -170,8 +238,8 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | Variable | Values | Default |
 |----------|--------|---------|
 | `PIPESHUB_DEPLOY_TYPE` | `full` \| `slim` \| `eval` | interactive |
-| `PIPESHUB_STORES` | `postgres` (documents and graph on PostgreSQL, Qdrant, Redis) \| `classic` (MongoDB and Neo4j or ArangoDB) | `postgres` for a new install, `classic` for eval, offline bundles and releases before 2.0 ([details](#deployment-types-slim-vs-full-vs-eval)); an existing `.env` keeps its stores |
-| `PIPESHUB_GRAPH_DB` | `arango` \| `neo4j` (setting it picks `classic`) | per deploy type |
+| `PIPESHUB_STORES` | `postgres` (documents and graph on PostgreSQL, Qdrant, Redis) \| `classic` (MongoDB and Neo4j) | `postgres` for a new install, `classic` for eval, offline bundles and releases before 2.0 ([details](#deployment-types-slim-vs-full-vs-eval)); an existing `.env` keeps its stores |
+| `PIPESHUB_GRAPH_DB` | `neo4j` \| `arango` (setting it picks `classic`; `arango` is [being retired](#arangodb-is-being-retired)) | per deploy type |
 | `PIPESHUB_BROKER` | `kafka` \| `redis` | per deploy type |
 | `PIPESHUB_KV_STORE` | `etcd` \| `redis` | per deploy type |
 | `PIPESHUB_VERSION` | image tag, e.g. `latest`, `slim`, `0.7.0` | `latest` / `local` |
@@ -188,6 +256,18 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | `TELEMETRY_COLLECTION_FLAG` | `true` \| `false` — product metrics/event collection in every service; `false` turns all telemetry code off | empty: on |
 | `UPDATE_CHECK` | `off` turns off the daily check for a newer release (admins' update notice); it sends no data about the install. `install.sh` does not save it: add `UPDATE_CHECK=off` to `.env`, or to the `PIPESHUB_ENV_EXTRA` file on a first install | empty: on |
 | `PIPESHUB_UPDATE_HELPER` | `off` skips the [one-click upgrade helper](#one-click-upgrades-from-the-update-notice) and removes one already set up; `UPDATE_CHECK=off` does the same | empty: set up where supported |
+
+The stores' own usage reporting is off in every Compose file, whatever `TELEMETRY_COLLECTION_FLAG` says: Qdrant
+(`QDRANT__TELEMETRY_DISABLED=true`), Neo4j (`NEO4J_dbms_usage__report_enabled=false`, `NEO4J_client_allow__telemetry=false`),
+ArangoDB (`arangod --server.telemetrics-api=false`) and mongosh: scripted runs such as the healthcheck skip it in
+any Docker container, and the MongoDB service in `docker-compose.yml` (and every file that extends it) writes
+`/etc/mongosh.conf` with `forceDisableTelemetry: true` so an interactive shell reports nothing either. Redis has none. To turn one back on, override the variable or command in a Compose
+override file. `tests/store_telemetry_test.py` checks every Compose file.
+
+Next.js reports nothing either. The image builds the dashboard with `next build` and the hot-reload container runs
+`next dev`; both set `NEXT_TELEMETRY_DISABLED=1`, so building an image sends no usage data to Vercel. The installed app
+serves the built pages from the Node service and runs no Next.js process. `scripts/test_next_telemetry.py` checks every
+Dockerfile stage and script that runs Next.js.
 
 ### App container memory
 
@@ -714,6 +794,8 @@ docker compose -p pipeshub-ai up -d --build
 
 ### Full (ArangoDB, Kafka, etcd)
 
+For an install that already runs ArangoDB, which is [being retired](#arangodb-is-being-retired).
+
 ```bash
 DATA_STORE=arangodb KV_STORE_TYPE=etcd MESSAGE_BROKER=kafka \
 COMPOSE_PROFILES=graph-arango,kv-etcd,broker-kafka,sandbox,sandbox-broker \
@@ -743,7 +825,7 @@ docker compose -p pipeshub-ai exec -T pipeshub-ai bash
 
 | Profile | Service started | When to use |
 |---------|----------------|-------------|
-| `graph-arango` | ArangoDB | `DATA_STORE=arangodb` |
+| `graph-arango` | ArangoDB ([being retired](#arangodb-is-being-retired)) | `DATA_STORE=arangodb` |
 | `graph-neo4j` | Neo4j | `DATA_STORE=neo4j` |
 | `kv-etcd` | etcd | `KV_STORE_TYPE=etcd` |
 | `broker-kafka` | Kafka + Zookeeper | `MESSAGE_BROKER=kafka` |
@@ -1343,6 +1425,9 @@ To erase the data, set `JANITOR_ORG_PURGE_DRY_RUN=false` in `.env` and run `dock
 hour and erases every organization that was deleted longer ago than the waiting period, including ones deleted before you
 set this. What it erased cannot be restored.
 
+To be sure that nothing is erased, set it to `true`. Left blank, the task follows the switch stored in the app (`orgPurge`
+in `dataRetention`, see below).
+
 The waiting period is 30 days and also applies to other deleted items. To change it (1 to 3650 days), read the settings
 with `GET /api/v1/configurationManager/platform/settings`, change `softDeleteGraceDays` in `dataRetention`, and send the
 whole `dataRetention` back with `POST` to the same path: a value you leave out of it goes back to its default.
@@ -1400,6 +1485,28 @@ may make `MAX_REQUESTS_PER_MINUTE` requests a minute to `/mcp`; the API calls a
 tool makes on its behalf are not counted again. An address is limited only on
 requests with an invalid or expired token, so many users behind one address
 (an office, or a hosted AI client) do not share a limit.
+
+A code tool (`/api/v1/code-graph/*`) whose graph store stops answering (a hung,
+not a failed, Neo4j, ArangoDB or PostgreSQL) answers 503 with `Retry-After: 5`
+after `CODE_GRAPH_DEADLINE_SECONDS` (45 by default, `0` turns it off). On a
+hung PostgreSQL the answer can come up to about 5 s later, while the cancelled
+statement is rolled back. Keep the setting under 55 s, so the 503 reaches the
+MCP server and the web app's code tools before they stop waiting at 60 s. The
+web app's repository list (`/repos`) stops waiting at 15 s, so with a setting above
+that (the default included) it shows its own timeout error instead of the 503.
+Compose does not pass it on: set it in the query service's `environment:`.
+
+The graph explorer (`/api/v1/graph/*`) answers the same way after
+`GRAPH_VIEW_DEADLINE_SECONDS` (20 by default, `0` turns it off), with its own
+503 "Graph unavailable." and `Retry-After: 5`. A hung PostgreSQL can again add
+about 5 s. Keep the setting at most 24 s, so the 503 reaches the gateway's
+explorer relay before it stops waiting at 30 s. The local-repos reads
+(`GET /api/v1/local-repos` and `GET /api/v1/local-repos/{key}`, in the
+connectors service) use `CODE_GRAPH_DEADLINE_SECONDS` and answer their
+`graph_unavailable` 503; their writes are never cut. As above, Compose passes
+neither on: set them in the query and connectors services' `environment:`.
+A value above 300 is read as 300 (logged once): larger store-side limits
+overflow the PostgreSQL and Neo4j drivers and every read would fail.
 
 `/mcp` accepts OAuth access tokens and personal access tokens, not web session
 tokens. A client that sends the RFC 8707 `resource` parameter (this instance's

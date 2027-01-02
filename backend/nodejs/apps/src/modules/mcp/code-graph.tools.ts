@@ -56,16 +56,16 @@ export const CODE_GRAPH_INSTRUCTIONS = `
 
 ## Code repositories
 
-For code in this caller's repositories use the \`pipeshub_code_*\` tools,
+For code in this caller's repos use \`pipeshub_code_*\` tools,
 not \`pipeshub_search\`: \`pipeshub_code_repos\` gives \`repo\`;
 \`pipeshub_code_semantic_search\` (by behaviour) or \`pipeshub_code_search\`
 (by name; gives its address); then \`pipeshub_code_neighbours\`,
 \`pipeshub_code_path\`, \`pipeshub_code_outline\`, \`pipeshub_code_read\`.
 
-For who calls X or what breaks if X changes, call pipeshub_code_impact
-(\`pipeshub_code_impact_of_diff\` for a diff) before grep, then
-read only the files and symbols it lists, and its \`unlinked_call_sites\`
-that may be X.
+For who calls X or what changing X breaks, call pipeshub_code_impact
+(or \`pipeshub_code_impact_of_diff\`), read only what it lists and
+its \`unlinked_call_sites\` that may be X; grep only if they are
+\`truncated\` or X is used as a value.
 `;
 
 const repo = z
@@ -187,12 +187,13 @@ function renderRead(data: Record<string, unknown>): string | undefined {
 }
 
 // A non-empty list can be incomplete too: agents took a short caller list as the whole answer.
-const COVERAGE =
-  "Calls are edges only when the receiver's type is known from the code, so a " +
-  'caller list, impact set or path can be incomplete where values are untyped, ' +
-  'passed in, or dispatched dynamically. For every-caller, impact or ' +
-  'does-A-reach-B questions, also search the call text (pipeshub_code_search, ' +
-  '`mode: "text"`, e.g. `.name(`) at each level before answering.';
+// The server already searches the call text where it says so; a blanket "grep each level" made
+// agents repeat that search on every answer.
+const NOT_EDGES =
+  'A call on an untyped or dynamically dispatched value is not an edge';
+const SEARCH_AGAIN =
+  'read the ones that may be this symbol; search the text yourself only when ' +
+  '`unlinked_call_sites.truncated` is true or the result has `coverage`.';
 
 // The query service writes its guidance with the in-product agent's tool
 // names; over MCP those tools have other names, which an agent cannot call.
@@ -407,7 +408,7 @@ export function registerCodeGraphToolDefinitions(
           .describe(
             'Keep only these kinds, e.g. ["class","function","method"].',
           ),
-        limit: z.number().int().min(1).max(500).optional(),
+        limit: z.number().int().min(1).max(200).optional(),
         include_tests: includeTests,
       },
       annotations: READ_ONLY,
@@ -427,7 +428,10 @@ export function registerCodeGraphToolDefinitions(
         'a renamed import is followed. Outbound, a call to an interface or base method also ' +
         'lists what implements it (`of`: the method called), constructed classes first. ' +
         'Next: pipeshub_code_neighbours on a row, or ' +
-        `pipeshub_code_read for a body. ${COVERAGE}`,
+        `pipeshub_code_read for a body. ${NOT_EDGES}: ` +
+        'for an inbound or `any` walk of one `qualified_name` at depth 1, the server also searches the call text for its name and ' +
+        'lists what it could not link in `unlinked_call_sites`: ' +
+        `${SEARCH_AGAIN} Outbound, deeper or whole-file walks are not searched.`,
       inputSchema: {
         repo,
         file_path: filePath,
@@ -509,7 +513,10 @@ export function registerCodeGraphToolDefinitions(
         'Use when you hold both ends and ask how symbol A reaches symbol B in one repo. ' +
         'Returns the path hop by hop with a sentence per hop; if only B reaches A, that path ' +
         'comes back with `reversed: true`. Edges across languages or over HTTP are not in ' +
-        `the graph. Next: pipeshub_code_read the hops you cite. ${COVERAGE}`,
+        'the graph. Next: pipeshub_code_read the hops you cite. Calls on untyped values are ' +
+        'not edges: when no path is found, `unlinked_call_sites` lists the text calls to B the ' +
+        'graph could not link; read them before saying A does not reach B, and search the text ' +
+        'yourself when it is `truncated`.',
       inputSchema: {
         repo: repoRequired,
         file_path_a: z.string().min(1),
@@ -546,8 +553,9 @@ export function registerCodeGraphToolDefinitions(
         'lines in file bodies (a string, a call site, a config key). With a repo-relative ' +
         '`path` they read at most 1000 files under it; without it, the keyword index ' +
         "proposes the files holding the pattern's rarest whole word (a regex needs one). " +
-        '`complete: false` says a match may be missing, and the note says why; then give ' +
-        '`path` to read in full. `mode: "external"` lists who calls into a library: ' +
+        '`complete: false` says a match may be missing: `incomplete_because` and the note ' +
+        'say why. With `next`, page on with `offset`; when the note says files were not ' +
+        'read, give `path` to read them in full. `mode: "external"` lists who calls into a library: ' +
         '`pattern` is the module as code imports it (`requests`, `django.db`, `node:fs`), ' +
         '`name` narrows to one of its names. Returns addresses. Next: pipeshub_code_read ' +
         'reads one; pipeshub_code_neighbours or pipeshub_code_impact walks from one. For ' +
@@ -578,6 +586,12 @@ export function registerCodeGraphToolDefinitions(
             'Directory, file or glob to search. Optional for text and regex.',
           ),
         limit: z.number().int().min(1).max(200).optional(),
+        offset: z
+          .number()
+          .check(integerCheck())
+          .min(0)
+          .default(0)
+          .meta({ type: 'integer' }),
         include_tests: includeTests,
       },
       annotations: READ_ONLY,
@@ -648,7 +662,11 @@ export function registerCodeGraphToolDefinitions(
         'code apart in `impacted_tests` (`include_tests: true` merges it into `impacted_files`); ' +
         '`edge_types: ["CALLS"]` follows calls only. Reads of a property or getter are not ' +
         'followed: a changed `@property` or `get` accessor lists none of the code that reads ' +
-        `it. Next: pipeshub_code_read only what it lists. ${COVERAGE}`,
+        `it. Next: pipeshub_code_read only what it lists. ${NOT_EDGES}: ` +
+        "with `qualified_name`, the server also searches the call text for its name and lists the symbol's direct " +
+        'callers it could not link in `unlinked_call_sites`: ' +
+        `${SEARCH_AGAIN} For a caller further up, pipeshub_code_neighbours inbound on it adds ` +
+        'its own; a whole-file impact is not searched.',
       inputSchema: {
         repo,
         file_path: filePath,
@@ -662,6 +680,12 @@ export function registerCodeGraphToolDefinitions(
           .optional()
           .describe('Hops back, default 2.'),
         edge_types: impactEdgeTypes,
+        offset: z
+          .number()
+          .check(integerCheck())
+          .min(0)
+          .default(0)
+          .meta({ type: 'integer' }),
         include_tests: includeTests,
       },
       annotations: READ_ONLY,
@@ -677,9 +701,12 @@ export function registerCodeGraphToolDefinitions(
         'what it can break, in one call. Returns the symbols it changes (`changed`, plus the ' +
         'whole file for a module-level change), the files and tests that reach them ' +
         '(`impacted_files`, `impacted_tests`), and `untested_callers`, direct callers no test ' +
-        'reaches. Lines are matched against the indexed commit, so a patch on another base ' +
+        'reaches; `unlinked_call_sites` lists call text the graph could not link, each with ' +
+        'the changed symbol it may call (`of`). Lines are matched against the indexed commit, so a patch on another base ' +
         'can drift. Next: pipeshub_code_read only what it lists; for one symbol, ' +
-        `pipeshub_code_impact is the same walk. ${COVERAGE}`,
+        'pipeshub_code_impact is the same walk. The server also searches the call text for the ' +
+        "first 5 changed symbols' direct callers: search the text yourself only when " +
+        '`unlinked_call_sites.truncated` is true or the result has `coverage`.',
       inputSchema: {
         repo: repoRequired,
         // The query service's MAX_PATCH_CHARS.
@@ -739,7 +766,9 @@ export function registerCodeGraphToolDefinitions(
         'Python, JavaScript, TypeScript, Java, Go, C#, PHP, Rust, C and C++ calls are resolved ' +
         'through imports; other languages are matched by name. ' +
         'Uncalled means no indexed call from a file you can read. ' +
-        `Next: pipeshub_code_outline or pipeshub_code_read an entry point. ${COVERAGE}`,
+        'Next: pipeshub_code_outline or pipeshub_code_read an entry point. A function called ' +
+        'only through an untyped value or by name can be listed: pipeshub_code_search ' +
+        '`mode: "text"` on its name before calling it unused.',
       inputSchema: {
         repo: repoRequired,
         limit: z.number().int().min(1).max(200).optional(),

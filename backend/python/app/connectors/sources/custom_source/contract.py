@@ -122,7 +122,7 @@ ENTRY_CODES: dict[str, bool] = {
             "invalid_entry", "duplicate_id", "version_out_of_range", "item_deleted",
             "stale_version", "stale_access_version", "version_conflict", "access_conflict",
             "base_version_mismatch", "kind_conflict", "has_children", "too_many_grants",
-            "too_many_items", "groups_not_supported", "org_grants_not_supported",
+            "too_many_items", "groups_not_supported", "group_id_retired", "source_paused", "org_grants_not_supported",
             "access_required", "restore_incomplete", "nothing_to_remove", "attribute_invalid",
             "content_ref_invalid", "content_missing", "upload_not_found", "size_mismatch",
             "type_not_allowed", "file_too_large", "not_uploaded", "not_supported_yet", "text_too_large",
@@ -133,10 +133,10 @@ ENTRY_CODES: dict[str, bool] = {
     **dict.fromkeys(("not_processed", "access_applying", "entity_deleting", "too_many_uploads"), True),
 }
 
-WARNING_CODES: tuple[str, ...] = ("parent_not_defined", "email_pending", "repeated_large_list")
+WARNING_CODES: tuple[str, ...] = ("parent_not_defined", "group_not_defined", "email_pending")
 
-#: Codes of ``/problems`` that no refused entry or warning carries.
-PROBLEM_CODES: tuple[str, ...] = ("indexing_failed", "hash_mismatch", "unresolved", "resend_needed")
+#: Every code ``/problems`` answers.
+PROBLEM_CODES: tuple[str, ...] = ("indexing_failed", "unresolved", "resend_needed", "parent_in_other_container")
 
 #: File name endings ``/uploads`` takes: types that can be indexed and have a type of their own to be stored as.
 #: Not those LibreOffice converts to index or to preview (doc, ppt, pptx, xls, rtf, odt), nor PipesHub's own tables.

@@ -13,6 +13,8 @@ import type { ConnectorInstance, ConnectorConfig } from '../../types';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { PermissionFilterSetting } from './permission-freshness';
 import { RecordsWhenOffSection } from './records-when-off-section';
+import { shownAccessMode } from '../../utils/user-access-mode';
+import { WorkspaceAccessValue, WorkspaceAccessWarning } from '../user-access/workspace-access-warning';
 
 // ========================================
 // Props
@@ -45,6 +47,7 @@ export function SettingsTab({
   const syncStrategy = getSyncStrategyLabel(t, config ?? undefined) ?? t('workspace.connectors.syncStrategies.MANUAL');
   const syncInterval = getSyncIntervalLabel(t, config ?? undefined);
   const isScheduled = config?.config?.sync?.selectedStrategy === 'SCHEDULED';
+  const accessMode = shownAccessMode(instance, config);
 
   const creator = useUserDirectoryEntry(instance.createdBy);
   const creatorNameFromDirectory = creator?.name?.trim() || null;
@@ -143,6 +146,24 @@ export function SettingsTab({
           />
         </Flex>
       </SectionCard>
+
+      {accessMode ? (
+        <SectionCard title={t('workspace.connectors.fieldGroups.notion.access.title')}>
+          <InfoRow
+            label={t('workspace.connectors.fields.notion.accessMode.label')}
+            value={
+              accessMode === 'workspace' ? (
+                <WorkspaceAccessValue />
+              ) : (
+                <Text size="2" style={{ color: 'var(--gray-12)' }}>
+                  {t(`workspace.connectors.fields.notion.accessMode.options.${accessMode}`)}
+                </Text>
+              )
+            }
+          />
+          {accessMode === 'workspace' ? <WorkspaceAccessWarning /> : null}
+        </SectionCard>
+      ) : null}
 
       {/* ── Created by ── */}
       <SectionCard title={t('workspace.connectors.settingsTab.createdBySection')}>

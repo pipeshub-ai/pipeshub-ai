@@ -20,6 +20,11 @@ import {
   ruleLayer,
 } from '../domain/interactions';
 import { JournalEvent } from '../domain/journal';
+import {
+  DASHBOARD_PROPOSED,
+  proposalIn,
+  type DashboardProposal,
+} from '../domain/dashboard-proposals';
 import { startsAction } from '../domain/started-actions';
 import { displaySafe } from '../domain/display-safe';
 import { jobTitle } from '../domain/job-brief';
@@ -557,6 +562,8 @@ export interface Timeline {
   command?: CommandView;
   /** What the person's `/compact` did before the run's first turn (SLASH2 C2); absent: none was asked. */
   compacted?: CompactedView;
+  /** The dashboards the run suggested, in the order it did: its asker's alone. */
+  proposals: DashboardProposal[];
   /**
    * WP-63: the run's reach to the outside through the egress proxy, in
    * journal order: each allowed website request and each refused one, as a
@@ -968,6 +975,7 @@ export class TimelineBuilder {
       tasks: [],
       currentTaskId: null,
       notices: [],
+      proposals: [],
     };
   }
 
@@ -999,6 +1007,12 @@ export class TimelineBuilder {
     return typeof artifactId === 'string' && artifactId !== ''
       ? this.timeline.artifacts.find((view) => view.artifactId === artifactId)
       : undefined;
+  }
+
+  /** A dashboard the run suggested. One whose definition went with a deleted record says nothing any more. */
+  private proposed(data: Record<string, unknown>): void {
+    const proposal = proposalIn(data);
+    if (proposal !== undefined) this.timeline.proposals.push(proposal);
   }
 
   /** One view per artifact: a later presentation replaces it where it stands (U1). */
@@ -1247,6 +1261,9 @@ export class TimelineBuilder {
             ),
           ),
         });
+        return;
+      case DASHBOARD_PROPOSED:
+        this.proposed(data);
         return;
       case 'x.pipeshub.artifact.presented':
         this.presented(artifactView(data));

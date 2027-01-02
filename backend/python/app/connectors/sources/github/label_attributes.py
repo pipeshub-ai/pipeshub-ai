@@ -14,7 +14,16 @@ pass waited for, so those issues are stored with their values unknown and the ke
 With the claim writer on, an issue's upsert records only the version it was read at, and its values are written after
 it as chunk 1 claims. An issue whose values could not be told stores an empty map, so its version moves past its claims
 and its values read as unknown, never as the ones it held. The keys read ``indexed`` only after a run that listed every
-fetched repository from its first issue and wrote every claim.
+fetched repository from its first issue and wrote every claim, in that run or an earlier one (``LISTED_WHOLE``).
+
+A save that retypes keys (a catalog renumbered after its history was lost: label keys are always many-valued enums)
+leaves every value stored under the old number unknown, and a listing from a watermark never reaches an issue that did
+not change. So before that save each retyped repository is marked owed (``REREAD_OWED``, in its issues checkpoint). A
+sweep in a run that read the labels drops an owed repository's watermark and saved place and the mark together, so it
+lists every issue; one in a run without labels leaves both, so a waiting pass never makes a run re-list a repository.
+A sweep from the first issue in such a run stores issues without values, so it marks the repository owed itself. A
+place saved with no watermark is therefore always one a run with labels left, and a sweep that reads on from it still
+lists every issue.
 """
 
 from __future__ import annotations
@@ -24,10 +33,15 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.attributes.kit import DefinitionsPass, DefinitionsUnreadable
+from app.connectors.core.attributes.type_gen_floor import type_gen_floor
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.sources.github import issue_labels
+from app.connectors.sources.github_teams.common.utils import resume_fields_to_clear
+from app.connectors.sources.github_teams.issues import IssuesSync
+from app.connectors.sources.github_teams.models import GitHubLiterals
 from app.models import entities
 from app.models.entities import TicketRecord
+from app.modules.attributes import keys as attribute_keys
 from app.modules.attributes.values_pass import ChunkRead
 from app.utils import error_class
 from app.utils.logging_fields import log_event
@@ -40,6 +54,13 @@ if TYPE_CHECKING:
     from app.sources.external.github.github_async import GhObject
 
 
+#: In a repository's issues checkpoint: its issues must be listed from the first one by a run that reads the labels.
+REREAD_OWED = "labels_reread_owed"
+#: In a repository's issues checkpoint: a sweep listed every issue with its values since the mark above was last met.
+LISTED_WHOLE = "labels_listed_whole"
+_WORK_ITEMS = "-work-items"
+
+
 class _BudgetSpent(Exception):
     """A further page of labels would spend a call GitHub sync already owes on the account."""
 
@@ -48,6 +69,10 @@ class LabelAttributes:
     def __init__(self, connector: Any) -> None:  # noqa: ANN401
         self.c = connector
         self._reindexed: dict[str, TicketRecord] = {}  # changed issues a reindex is storing, by external id
+        # The pass each issue's values were read under, until its claims are written: a sync that starts meanwhile
+        # replaces ``found``, and a claim stamped with its generation would pass a read made before a retype as current.
+        # Not cleared by ``reset``, which is that sync starting.
+        self._read_under: dict[str, DefinitionsPass] = {}
         self.reset()
 
     def reset(self) -> None:
@@ -59,7 +84,12 @@ class LabelAttributes:
         # Repositories whose issues this run listed whole (from the first issue, not from a watermark or a saved
         # place) and stored with their values; coverage needs every fetched one.
         self.listed_whole: set[str] = set()
+        # Repositories an earlier run listed whole (``LISTED_WHOLE``) whose sweep this run completed.
+        self.covered: set[str] = set()
+        # Issues groups whose owe this run met by dropping the watermark: their sweep lists from the first issue.
+        self.owe_met: set[str] = set()
         self.claims_unwritten = False
+        self.claim_write_failures = 0  # counted, so a sweep can tell a failure of its own from another repository's
         self._unvalued: set[str] = set()  # issues stored this run without their values (claim writer only)
 
     def kit(self) -> AttributeKit:
@@ -92,7 +122,9 @@ class LabelAttributes:
                 repo.id, str(getattr(repo, "full_name", "") or ""), labels, shown_to_every_reader=shown,
             ))
         try:
-            found = await self.kit().register(self.c.config_service, self.c.data_entities_processor.org_id, definitions)
+            found = await self.kit().register(self.c.config_service, self.c.data_entities_processor.org_id, definitions,
+                                              floor=type_gen_floor(self.c.data_entities_processor.data_store_provider, self.c.connector_id, self.c.data_entities_processor.org_id),
+                                              before_retype=self._owe_retyped_values if self.claims_on() else None)
         except Exception as e:
             error_class.log_failure(self.c.logger, "github.labels.register_failed", e, include_error_text=False,
                                     connector_id=self.c.connector_id, repos=len(definitions))
@@ -102,6 +134,56 @@ class LabelAttributes:
                       connector_id=self.c.connector_id, definitions=len(found.definitions),
                       left_out=found.left_out, refused=found.refused)
         self.found = found
+
+    async def _owe_retyped_values(self, keys: frozenset[str]) -> None:
+        """Before the save that retypes ``keys``: each one's repository is listed from its first issue at its next
+        sweep. Stored in its issues checkpoint, so a run cut off after this still owes it; a write that fails fails the
+        save, and the next pass sees the change again."""
+        repo_ids = sorted({attribute_keys.parse_key(k).parts[-1] for k in keys})
+        for repo_id in repo_ids:
+            await self.c.record_sync_point.update_sync_point(
+                IssuesSync._checkpoint_key(f"{repo_id}{_WORK_ITEMS}"), {REREAD_OWED: True, LISTED_WHOLE: None})
+        log_event(self.c.logger, "github.labels.reread_owed", connector_id=self.c.connector_id, repos=len(repo_ids))
+
+    async def sweep_checkpoint(self, group_id: str, checkpoint: dict[str, Any]) -> dict[str, Any]:
+        """The issues checkpoint a sweep starts from, after meeting or noting what the repository is owed (see the
+        module docstring). A write that fails raises, so the sweep does not run on a mark it could not keep."""
+        if not group_id.endswith(_WORK_ITEMS) or not entities.writes_values(self.c.connector_name) or not self.claims_on():
+            return checkpoint
+        if self.found is None:
+            if checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is not None or checkpoint.get(REREAD_OWED):
+                return checkpoint
+            change: dict[str, Any] = {REREAD_OWED: True, LISTED_WHOLE: None}
+        elif not checkpoint.get(REREAD_OWED):
+            return checkpoint
+        elif group_id.removesuffix(_WORK_ITEMS) in self.found.fetched:
+            change = {REREAD_OWED: None, LISTED_WHOLE: None, GitHubLiterals.LAST_SYNC_TIME.value: None,
+                      **resume_fields_to_clear(None)}
+        else:
+            change = {REREAD_OWED: None}  # past the fetched window: no read of its issues writes its values
+        await self.c.record_sync_point.update_sync_point(IssuesSync._checkpoint_key(group_id), change)
+        if GitHubLiterals.LAST_SYNC_TIME.value in change:
+            self.owe_met.add(group_id)
+            log_event(self.c.logger, "github.labels.reread_started", connector_id=self.c.connector_id,
+                      repo_id=group_id.removesuffix(_WORK_ITEMS))
+        return {**checkpoint, **change}
+
+    async def sweep_done(self, repo: GhObject, checkpoint: dict[str, Any], *, from_first: bool,
+                         claims_written: bool) -> None:
+        """A sweep of ``repo`` that started from ``checkpoint`` completed: listed from the first issue with this run's
+        values and every claim of its own written (``claims_written``; another repository's failure is not its), it is
+        marked listed whole; one that only read on from a watermark counts if an earlier sweep was."""
+        if self.found is None or not self.claims_on():
+            return
+        repo_id = str(repo.id)
+        if not from_first:
+            if checkpoint.get(LISTED_WHOLE):
+                self.covered.add(repo_id)
+            return
+        self.listed_whole.add(repo_id)
+        if claims_written and not checkpoint.get(LISTED_WHOLE):
+            await self.c.record_sync_point.update_sync_point(
+                IssuesSync._checkpoint_key(f"{repo_id}{_WORK_ITEMS}"), {LISTED_WHOLE: True})
 
     async def affordable(self, repos: Iterable[GhObject]) -> bool:
         """Whether the account can pay for one page of labels per repository without spending the calls GitHub sync
@@ -148,7 +230,7 @@ class LabelAttributes:
     def values(self, repo: GhObject, issue_payload: Mapping[str, Any]) -> dict[str, Any] | None:
         """An issue's label values by catalog key; None leaves what the record holds (nothing read this run, or the
         repository past the fetched window)."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE or self.found is None:
+        if not entities.writes_values(self.c.connector_name) or self.found is None:
             return None
         definition = self.found.fetched.get(str(repo.id))
         if definition is None or not issue_labels.labels_readable(issue_payload):
@@ -161,7 +243,7 @@ class LabelAttributes:
         repository is fetched and its labels cannot be read. A repository past the fetched window owes nothing: no
         read of its issues would write its values. Nor does a pass that waited for budget: re-listing every repository
         next run would spend the budget it waited for."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(self.c.connector_name):
             return False
         if self.found is None:
             return not self.deferred
@@ -174,11 +256,16 @@ class LabelAttributes:
             return False
 
     def set_values(self, repo: GhObject, issue_payload: Mapping[str, Any], ticket: TicketRecord) -> None:
+        found = self.found
         values = self.values(repo, issue_payload)
-        if values is None and entities.writes_claims(ticket.connector_name):
+        claims = entities.writes_claims(ticket.connector_name)
+        self._read_under.pop(ticket.external_record_id, None)
+        if values is None and claims:
             # The upsert then records this read's version and no claim follows: the values read as unknown.
             values = {}
             self._unvalued.add(ticket.external_record_id)
+        elif values is not None and claims and found is not None:
+            self._read_under[ticket.external_record_id] = found
         ticket.source_attributes = values
 
     async def write_claims(self, records: Iterable[Record]) -> bool:
@@ -188,15 +275,24 @@ class LabelAttributes:
                    and entities.writes_claims(r.connector_name)]
         read = [t for t in tickets if t.external_record_id not in self._unvalued]
         self._unvalued.difference_update(t.external_record_id for t in tickets)
-        if not read or self.found is None:
-            return True
-        written = await self.kit().write_first_chunk(
-            self.c.data_entities_processor.data_store_provider, self.found.fetched.values(),
-            [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or t.source_updated_at or 0)) for t in read],
-            self.c.logger,
-        )
+        # Each issue with the keys and generation of the pass its values were read under, never the current one.
+        by_pass: dict[int, tuple[DefinitionsPass, list[TicketRecord]]] = {}
+        for ticket in read:
+            found = self._read_under.pop(ticket.external_record_id, None)
+            if found is not None:
+                by_pass.setdefault(id(found), (found, []))[1].append(ticket)
+        written = True
+        for found, batch in by_pass.values():
+            if not await self.kit().write_first_chunk(
+                self.c.data_entities_processor.data_store_provider, found.fetched.values(),
+                [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or t.source_updated_at or 0),
+                           found.read_gen) for t in batch],
+                self.c.logger,
+            ):
+                written = False
         if not written:
             self.claims_unwritten = True
+            self.claim_write_failures += 1
         return written
 
     def await_reindex(self, ticket: Record) -> None:
@@ -209,11 +305,12 @@ class LabelAttributes:
         return [t for t in found if t is not None]
 
     async def record_coverage(self) -> None:
-        """Chunk 1's keys are ``indexed`` once this run listed every fetched repository whole and wrote every claim;
-        otherwise a key not read stays out of ``indexed``. Nothing is recorded without this run's definitions."""
+        """Chunk 1's keys are ``indexed`` once every fetched repository was listed whole, in this run or an earlier
+        one since its last retype, and this run wrote every claim; otherwise a key not read stays out of ``indexed``.
+        Nothing is recorded without this run's definitions."""
         if self.found is None or not self.claims_on():
             return
-        complete = not self.claims_unwritten and set(self.found.fetched) <= self.listed_whole
+        complete = not self.claims_unwritten and set(self.found.fetched) <= self.listed_whole | self.covered
         await self.kit().record_coverage(
             self.c.config_service, self.c.data_entities_processor.org_id, self.found.definitions,
             self.found.fetched.values(), complete=complete, log=self.c.logger,

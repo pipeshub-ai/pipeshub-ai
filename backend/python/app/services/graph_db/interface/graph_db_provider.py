@@ -2395,7 +2395,7 @@ class IGraphDBProvider(ABC):
         raise_on_error: bool = False,
         return_fields: list[str] | None = None,
     ) -> list[dict]:
-        """Get nodes whose field starts with a prefix; only *return_fields* when given."""
+        """Get nodes whose field starts with a prefix; only *return_fields* when given. A filter value of None matches a field that is absent or null."""
         pass
 
     @abstractmethod
@@ -2481,10 +2481,12 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
+        after_key: str | None = None,
     ) -> list[dict[str, Any]]:
         """The connector's code blocks (in *record_group_ids*, when given) with an ``externalRefs`` entry
         (``specifier:name``) starting with any of *prefixes*, in ``_key`` order, at most *limit*, each with its
-        ``externalRefs``. The groups filter before the limit applies."""
+        ``externalRefs``. The groups filter before the limit applies. *after_key* is a keyset cursor: only
+        blocks whose key sorts strictly after it, in the same order."""
         pass
 
     @abstractmethod
@@ -4221,11 +4223,11 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None
     ) -> Optional['Record']:
         """
-        Get record by Jira issue key (e.g., PROJ-123) by searching weburl pattern.
+        Get the ticket a Jira or Linear key (e.g., PROJ-123) names, by the key in its weburl.
 
         Args:
             connector_id: Connector ID
-            issue_key: Jira issue key (e.g., "PROJ-123")
+            issue_key: Jira or Linear issue key (e.g., "PROJ-123")
             transaction: Optional transaction ID
 
         Returns:
@@ -4624,7 +4626,7 @@ class IGraphDBProvider(ABC):
         self, record_group_id: str, connector_id: str, org_id: str, record_type: str, limit: int,
     ) -> list[str]:
         """Up to ``limit`` ids of live records of ``record_type`` filed directly in a record group: a sample for an access check, in no
-        particular order. An override raises on a failed read rather than answering ``[]``.
+        particular order. It raises on a failed read rather than answering ``[]``, as every override must.
 
         This default samples the first ``limit`` direct records of any type (``get_records_by_record_group``, raising on a failed
         read so a caller never takes an outage for "no readable record") and keeps the ones of ``record_type``. PostgreSQL
@@ -5393,8 +5395,11 @@ class IGraphDBProvider(ABC):
         self,
         record_id: str,
         transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict | None:
-        """Get parent folder/kb info for a record."""
+        """Get parent folder/kb info for a record; None at the root. A failed read answers None too, unless
+        ``raise_on_error``."""
         pass
 
     @abstractmethod
@@ -5528,6 +5533,22 @@ class IGraphDBProvider(ABC):
         store and query failures must propagate rather than return ``None``.
         """
         pass
+
+    async def get_artifact_details(self, user_id: str, org_id: str, artifact_ids: Sequence[str]) -> list[dict]:
+        """``get_artifact_detail`` for each of ``artifact_ids``, in no order, one that it hides left out. Neo4j and
+        PostgreSQL read them in one statement, however many there are, and of two edges of the user give the OWNER's row.
+        ArangoDB keeps this body, a read for each. A failed read raises."""
+        found = [await self.get_artifact_detail(user_id, org_id, artifact_id) for artifact_id in dict.fromkeys(artifact_ids)]
+        return [row for row in found if row]
+
+    async def get_record_grants(self, record_ids: Sequence[str], transaction: str | None = None) -> dict[str, list[dict]]:
+        """The permission edges onto each of these records, as ``get_edges_to_node`` gives them; a record without any may be
+        left out. In one statement on Neo4j and PostgreSQL; ArangoDB keeps this body, a read for each. A failed read raises."""
+        return {
+            record_id: await self.get_edges_to_node(
+                f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.PERMISSION.value, transaction, raise_on_error=True)
+            for record_id in dict.fromkeys(record_ids)
+        }
 
     # ==================== Group Operations ====================
 
@@ -5705,6 +5726,26 @@ class IGraphDBProvider(ABC):
     async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
         """The persons of ``org_id`` stored under one of ``source_keys`` (exact keys), in the row shape of
         :meth:`get_people_by_source_key_range`. A failed read raises."""
+        pass
+
+    @abstractmethod
+    async def get_connector_accounts(
+        self, org_id: str, connector_id: str, *, node_ids: list[str] | None = None,
+        source_ids: list[str] | None = None, source_keys: list[str] | None = None,
+    ) -> list[dict[str, str]]:
+        """The accounts of ``connector_id`` that people of ``org_id`` hold, matched by the person or by the account:
+
+        - a membership: each ``userAppRelation`` to the connector's app that carries a ``sourceUserId``, from a user of
+          the org (as :meth:`get_user_by_source_id` reads one) or from a person of the org (an external collaborator,
+          as :meth:`ensure_app_membership` writes one), for a node in ``node_ids`` or a ``sourceUserId`` in
+          ``source_ids``: ``{"collection": "users" or "person", "id", "sourceUserId"}``;
+        - an outsider's key: each person of the org in ``node_ids``, or stored under one of ``source_keys`` (exact
+          keys), with its ``sourceKey``: ``{"collection": "person", "id", "sourceKey"}``. Which keys are this
+          connector's is the caller's to say (``connectors.core.interfaces.connector.identity``).
+
+        Bounded by what is asked: one read of each side, never one per id. Nothing asked reads nothing. A failed read
+        raises: an account read as "nobody" would turn a record that names the person into a miss.
+        """
         pass
 
     @abstractmethod
@@ -11616,7 +11657,8 @@ class IGraphDBProvider(ABC):
         Each row is a dict:
           ``_key``, ``externalRecordId`` (the source's id), ``recordName``,
           ``recordType``, ``connectorName``,
-          ``connectorId``, ``recordGroupId``, ``webUrl``, ``createdAt``
+          ``connectorId``, ``recordGroupId``, ``externalParentId`` (the parent's id at
+          the source), ``externalGroupId`` (the record group's id at the source), ``webUrl``, ``createdAt``
           (``sourceCreatedAtTimestamp``), ``updatedAt``
           (``sourceLastModifiedTimestamp``), ``version``, ``sourceAttributes``
           (the JSON text of the source's own fields, ``Record.source_attributes``);
@@ -11629,9 +11671,11 @@ class IGraphDBProvider(ABC):
           startAt, targetAt, completedAt, stateCategory}`` from the Project
           node (the dates its ``startDateTimestamp``,
           ``targetDateTimestamp``, ``completedAtTimestamp``), or None;
-          ``pullRequest``: ``{status, stateCategory}`` from the pull request
-          node, or None; a missing ``stateCategory`` is read from the status
-          as ``pull_request_state_category`` reads it;
+          ``pullRequest``: ``{status, stateCategory, labels, milestone,
+          closedAt, mergedAt}`` from the pull request node (the dates its
+          ``closedAtTimestamp``, ``mergedAtTimestamp``), or None; a missing
+          ``stateCategory`` is read from the status as
+          ``pull_request_state_category`` reads it;
           ``deal``: ``{amount, closeDate, isWon, isClosed}`` from the Deals
           node, or None;
           ``people``: ``[{role, id, collection, name, email}]``, one per person edge, ``role``
@@ -11643,6 +11687,15 @@ class IGraphDBProvider(ABC):
           direction, ``relation`` the link's ``relationshipType``;
           ``extractionStatus``, ``indexingStatus``, ``virtualRecordId``,
           ``contentRev``, ``mimeType`` as stored;
+          ``commenterCount`` as stored (None when the record has none), and
+          ``commenterEdges``, the number of the record's ``COMMENTED_BY``
+          edges to a person of the org, counted in the store (``people`` is
+          capped, so it is never counted from there);
+          ``authorsPartial`` as stored (None when the record has none: read
+          as true, a chat record's authors may be a lower bound);
+          ``assigneeStated``, whether the Ticket or pull request node names an
+          assignee (a name, an email or a source id), linked by an edge or not;
+          None for a record with neither node: nothing says it names nobody;
           ``entities``: ``[{type, id}]``, the entities of ``pushdown`` of a
           ``CLASSIFIED_ENTITY_TYPES`` type the record links to, since the
           scan also passes records not classified yet.
@@ -11666,6 +11719,18 @@ class IGraphDBProvider(ABC):
         removes one. Before that, and whenever the stored version is not the
         current one (a connector completed under other edge types), the value
         is None (not known); a connector with no node is left out.
+        """
+        pass
+
+    @abstractmethod
+    async def get_commenter_backfill_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """The commenter backfill version each connector in ``app_ids`` stored on its node once the backfill passed
+        every record (``data_processor/commenters.py``, ``commentersBackfilled``), or None for one that has stored none.
+        A connector with no node in ``org_id`` is left out. Connector-level metadata only, filtered by ``orgId`` in the
+        store.
+
+        Raises:
+            Exception: on any query failure. The caller reads a failure as not stamped, which only adds a note.
         """
         pass
 
@@ -11717,6 +11782,35 @@ class IGraphDBProvider(ABC):
         only add pairs, each as a write of its own that never replaces
         another's, and the cursor is written only by the claim's owner and
         only forward."""
+        pass
+
+    @abstractmethod
+    async def backfill_chat_authors(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+        """One page of the chat-author backfill (``chat_authors``): the connector's next ``limit`` records by id after
+        the cursor its node keeps. Each ``MESSAGE`` record among them that has no ``AUTHORED_BY`` edge to a user or
+        person gets one to each user with an ``INVOLVED_IN`` edge to it, as the connector's writer would write it
+        (origin INFERRED, ``source`` the connector, ``sourceTimestamp`` the record's source created time); a record that
+        has an author edge is left as it is. The pair ``MESSAGE:AUTHORED_BY`` is noted on the connector before the
+        edges. One unit of work per page: a record is copied whole or not at all, and the cursor moves in the same
+        unit; the page that comes back short writes ``chatAuthorsVersion`` there too. No call to the source.
+
+        Returns True when the connector is stamped (True too for a connector with no node), False when more pages
+        remain, and None when another process holds the backfill (a claim with an owner and a time limit on the
+        connector node): ask again later. A failed page raises and leaves the cursor where it was.
+        """
+        pass
+
+    @abstractmethod
+    async def chat_records_unmarked(self, org_id: str, app_id: str) -> bool:
+        """Whether a ``MESSAGE`` record of the connector has no ``authorsPartial`` (stored before a write marked it):
+        stops at the first one. The chat-author backfill stamps ``CHAT_AUTHORS_VERSION`` only when none is left. Raises on
+        a failed read."""
+        pass
+
+    @abstractmethod
+    async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """``{app id: chatAuthorsVersion}`` of the connectors of ``org_id`` among ``app_ids`` (None where it is not
+        written); a connector with no node is left out. Raises on a failed read."""
         pass
 
     @abstractmethod
@@ -11965,12 +12059,17 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> frozenset[str]:
         """Replace the record's ``entityRelations`` edges of ``origin`` to nodes of
         ``to_collections`` with *edges*. A failed write must leave the old edges,
         even with no transaction, or a caller that logs the failure and commits.
         Old edges whose ``edgeType`` is in *keep_edge_types* are not deleted;
         new edges of those types are still written.
+
+        Returns the ``_to`` of each edge to a ``person`` node that was removed
+        after the caller looked it up and that the record is saved without
+        (empty when every one was linked): a caller that counts or marks what it
+        linked counts only the rest.
         """
 
     #: True where a failed write fails its whole transaction, so a caller never retries one record's write alone and may
@@ -11985,13 +12084,17 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> dict[str, frozenset[str]]:
         """``replace_record_entity_relations`` for each record of *edges_by_record*, with the same collections, origin
-        and kept types. One call per record here; a store may write them together."""
+        and kept types; by record, the people each is saved without (records with none left out). One call per
+        record here; a store may write them together."""
+        gone: dict[str, frozenset[str]] = {}
         for record_id, edges in edges_by_record.items():
-            await self.replace_record_entity_relations(
+            if missing := await self.replace_record_entity_relations(
                 record_id, to_collections, origin, edges, transaction, keep_edge_types=keep_edge_types,
-            )
+            ):
+                gone[record_id] = frozenset(missing)
+        return gone
 
     @abstractmethod
     async def get_organization_record_reach(

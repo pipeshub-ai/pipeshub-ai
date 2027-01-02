@@ -130,6 +130,7 @@ from app.modules.parsers.text.source_text import (
 )
 from app.modules.parsers.text_decoding import decode_text
 from app.modules.parsers.unaddressed_images import unaddressed_images_note
+from app.modules.parsers.unread_pictures import note_for_unread_pictures
 from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows, indexing_mode
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.record_metadata.projection import (
@@ -143,7 +144,10 @@ from app.modules.transformers.document_extraction import mark_generated
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.transformer import SYMBOLS_ONLY, TransformContext
 from app.services.docling.client import DoclingClient
-from app.services.graph_db.common.record_visibility import indexed_copy_fields
+from app.services.graph_db.common.record_visibility import (
+    PENDING_VIRTUAL_RECORD_ID,
+    indexed_copy_fields,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.config import (
     IndexingEvent,
@@ -163,6 +167,7 @@ from app.services.parsing.text_fallback import (
     note_parse,
     read_text,
     record_text_fallback,
+    take_unsupported_content_note,
 )
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
@@ -178,6 +183,8 @@ from app.utils.libreoffice_convert import (
     convert_with_libreoffice,
 )
 from app.utils.llm import (
+    MODEL_NOT_STARTED,
+    LLMNotConfiguredError,
     LLMUnavailableError,
     ModelNotAllowedError,
     get_embedding_model_config,
@@ -325,6 +332,22 @@ class Processor:
         return await get_llm_for_role(
             self.config_service, role, reasoning_effort=reasoning_effort, sdk_retries=sdk_retries,
         )
+
+    async def _table_llm_or_none(self) -> Any | None:  # noqa: ANN401
+        """The model a spreadsheet's tables are summarised with, or None when no model is set up: the rows are then
+        indexed as plain text. A model that cannot be built or settings that cannot be read still raise."""
+        try:
+            llm, _ = await self._get_llm_for_role(
+                "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+            )
+        except LLMNotConfiguredError:
+            self.logger.info("No AI model is set up: the spreadsheet is indexed with plain row text")
+            return None
+        except (IndexingError, LLMUnavailableError):
+            raise
+        except Exception as exc:
+            raise LLMUnavailableError(MODEL_NOT_STARTED) from exc
+        return llm
 
     def _pipeline(self) -> IndexingPipeline:
         return IndexingPipeline(
@@ -1099,7 +1122,10 @@ class Processor:
 
             # Phase 2: Create blocks (involves LLM calls for tables)
             block_containers = await processor.create_blocks(conv_res)
+            pictures_note = note_for_unread_pictures(block_containers, conv_res)
             conv_res = None
+            if pictures_note:
+                await self._note_unreadable_pages(recordId, [], note=pictures_note)
 
             record = await self.graph_provider.get_document(
                 recordId, CollectionNames.RECORDS.value, raise_on_error=True
@@ -1169,6 +1195,7 @@ class Processor:
 
         # Convert dict to BlocksContainer
         block_containers = BlocksContainer(**blocks_dict)
+        unsupported_note = take_unsupported_content_note(block_containers)
 
         # Read before the groups are processed: the record's own push marker
         # decides whether a remote image may be fetched. A failed read raises,
@@ -1188,6 +1215,8 @@ class Processor:
         )
         if push_origin:
             assert_images_inline(block_containers)
+        if unsupported_note:
+            await self._note_unreadable_pages(recordId, [], note=unsupported_note)
 
         # Signal parsing complete after blocks are processed
         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -1791,9 +1820,7 @@ class Processor:
             # An org whose AI mode turns table summaries off indexes plain rows, with no model built or called.
             llm = None
             if await indexing_allows(TABLE_LLM, orgId):
-                llm, _ = await self._get_llm_for_role(
-                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-                )
+                llm = await self._table_llm_or_none()
             parser = cast(ExcelParser, self.parsers[ExtensionTypes.XLSX.value])
             if not excel_binary and spool_handle is None:
                 self.logger.debug(f"No Excel binary found for record: {recordId}")
@@ -1914,9 +1941,7 @@ class Processor:
             # indexes plain rows, with no model built or called.
             llm = None
             if await indexing_allows(TABLE_LLM):
-                llm, _ = await self._get_llm_for_role(
-                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-                )
+                llm = await self._table_llm_or_none()
 
             # A large file is read, and its tables found, in a parse worker
             # process: both steps hold the GIL, so a thread would not free the loop.
@@ -2223,15 +2248,16 @@ class Processor:
     async def process_msg_document(
         self, recordName: str, recordId: str, version: int, source: str, orgId: str, msg_binary: bytes | str,
         virtual_record_id: str, event_type: str | None = None, prev_virtual_record_id: str | None = None,
-        extension: str = "msg",
+        extension: str = "msg", *, redact_secrets: bool = False,
     ) -> AsyncGenerator[PipelineEvent, None]:
-        """A mail file (.msg or .eml), read as the HTML page of its headers, body and attachment list."""
+        """A mail file (.msg or .eml), read as the HTML page of its headers, body and attachment list. ``redact_secrets``
+        masks secrets in the decoded text, which the scan of the file's bytes cannot see."""
         content = msg_binary.encode("utf-8") if isinstance(msg_binary, str) else bytes(msg_binary)
         note_parse(extension)
         try:
             # A damaged file raises UnreadableFileError, which comes back from the worker intact.
             html = await asyncio.to_thread(
-                parse_pool.run_blocking, MAIL_TO_HTML[extension], content,
+                parse_pool.run_blocking, MAIL_TO_HTML[extension], content, redact_secrets,
                 label=recordName, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
             )
         except UnreadableFileError as unreadable:
@@ -2507,7 +2533,26 @@ class Processor:
         # A store-only run never touched the code graph or what is stored, so it has nothing to take back.
         if not store_only_active():
             await self._drop_code_blocks(record_id)
-            await self._release_skipped_content(org_id, record_id, virtual_record_id)
+            swap = keep_old_copy.current_swap(record_id, virtual_record_id) if virtual_record_id else None
+            if swap is None:
+                await self._release_skipped_content(org_id, record_id, virtual_record_id)
+            else:
+                # Refused after a replacement copy was started: the record still names the old copy, and the running record
+                # holds the pending one. The pending field goes first (so no holder keeps that copy), then both copies go.
+                cleared = await self.graph_provider.update_node_fields_if_match(
+                    record_id, CollectionNames.RECORDS.value, {}, {PENDING_VIRTUAL_RECORD_ID: swap.new_vrid},
+                    unset=[PENDING_VIRTUAL_RECORD_ID],
+                )
+                if not cleared:
+                    raise IndexingError(
+                        "The record changed while its refused replacement copy was being released; the event is retried",
+                        details={"record_id": record_id},
+                    )
+                keep_old_copy.end_swap()
+                try:
+                    await self._release_skipped_content(org_id, record_id, swap.old_vrid)
+                finally:  # a failed old-copy release must not keep the refused new copy
+                    await self.indexing_pipeline.release_abandoned_virtual_record(org_id, swap.new_vrid)
         await self._mark_record(record_id, ProgressStatus.FILE_TYPE_NOT_SUPPORTED, reason=reason)
         note(outcome="skipped", reason="code_file_skipped")
         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))

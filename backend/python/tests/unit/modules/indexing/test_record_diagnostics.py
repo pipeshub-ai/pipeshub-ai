@@ -617,6 +617,7 @@ class TestTheCountRuleOfEveryRevisionWriter:
             ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._clear_membership_pending"): (2, "match conditions of a reason-only write"),
             ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._repair_membership_after_give_up"): (1, "a match condition of a reason-only write"),
             ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._undo_pending_reason"): (1, "a match condition of a reason-only write"),
+            ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._index_from_blob"): (1, "a match condition of a status-only write"),
             ("models/record_metadata.py", "<module>"): (1, "a field list"),
             ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.drop_indexed_copies"): (1, "cleared together with the page count, as the record leaves its copy"),
             ("modules/artifacts/retention.py", "_held_revs"): (1, "a read"),

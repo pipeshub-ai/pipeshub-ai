@@ -10,6 +10,7 @@ Gone from Notion and removed: really gone.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
@@ -236,6 +237,16 @@ class FakeStore(DataSourceEntitiesProcessor):
     async def on_record_content_update(self, record: Record, permissions: list[Any] | None = None) -> None:
         self.indexed.append(record.external_record_id)
         self._write(record)
+
+    async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool:
+        """A revision written alone, as the re-check writes one: no save, no indexing."""
+        by_id = self.by_id()
+        for node in nodes:
+            record = by_id.get(node["_key"])
+            if record is None:
+                return False
+            record.external_revision_id = node["externalRevisionId"]
+        return True
 
     async def on_record_deleted(self, record_id: str) -> None:
         for ext, record in list(self.records.items()):
@@ -505,6 +516,8 @@ class TestStoredButNotRewritten:
         await _full_sync(conn, store)
 
         assert conn.full_sync_coverage().complete is True
+        assert conn.full_sync_coverage().read_failed is False
+        assert "skipped" not in (conn.last_sync_summary or {})
 
     @pytest.mark.asyncio
     async def test_a_legacy_database_container_whose_retire_fails_stays_linked(self) -> None:
@@ -521,7 +534,12 @@ class TestStoredButNotRewritten:
         with patch.object(type(conn), "_get_database_parent_ref", parent_ref):
             unlinked = await _full_sync(conn, store)
 
-        assert conn.full_sync_coverage().complete is True
+        coverage = conn.full_sync_coverage()
+        assert coverage.complete is True
+        # The failed retire is still a read failure: the run is shown as partial, with its reason.
+        assert coverage.read_failed is True
+        assert conn.last_sync_summary == {
+            "skipped": "Removing some Notion databases that no longer exist failed; the next sync tries again."}
         wrongly, gone = _removed(store, notion, before, unlinked)
         assert gone == ["gone-page"]
         assert wrongly == []
@@ -618,10 +636,104 @@ def _new_page(notion: FakeNotion, edited: str = T3) -> None:
     notion.blocks["new"].append({"object": "block", "id": "toggle", "type": "toggle", "has_children": True})
 
 
+class TestAnswersThatCannotBeRead:
+    """A comments, block children or search answer that is not a JSON object is a failed read, not an empty one."""
+
+    @pytest.mark.asyncio
+    async def test_comments_that_are_not_json_are_a_failed_read_and_keep_the_stored_comment_files(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["home"]["last_edited_time"] = T3
+        stored = store.records["home"].external_revision_id
+        answer = _Response()
+        answer.data = MagicMock(json=MagicMock(side_effect=json.JSONDecodeError("Expecting value", "<html>", 0)))
+        comments_of = notion.retrieve_comments
+
+        async def not_json_for_home(block_id: str, **kw: object) -> _Response:
+            return answer if block_id == "home" else await comments_of(block_id, **kw)
+
+        with patch.object(notion, "retrieve_comments", not_json_for_home):
+            await _next_sync(conn, store)
+
+        assert conn.full_sync_coverage().read_failed is True
+        assert conn._failed_pages == {"home"}
+        assert store.records["home"].external_revision_id == stored
+        assert "ca_c-home_home.pdf" in store.records
+        assert store.deleted == []
+
+        await _next_sync(conn, store)
+
+        assert conn.full_sync_coverage().read_failed is False
+        assert store.records["home"].external_revision_id != stored
+        assert "ca_c-home_home.pdf" in store.records
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["retrieve_comments", "retrieve_block_children"])
+    async def test_an_answer_that_is_not_an_object_is_a_failed_read_and_keeps_the_stored_files(self, method: str) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["home"]["last_edited_time"] = T3
+        stored = store.records["home"].external_revision_id
+        read = getattr(notion, method)
+
+        async def not_an_object_for_home(block_id: str, **kw: object) -> _Response:
+            return _Response("not a dict") if block_id == "home" else await read(block_id, **kw)
+
+        with patch.object(notion, method, not_an_object_for_home):
+            await _next_sync(conn, store)
+
+        assert conn.full_sync_coverage().read_failed is True
+        assert conn._failed_pages == {"home"}
+        assert store.records["home"].external_revision_id == stored
+        assert {"blk-home", "ca_c-home_home.pdf"} <= set(store.records)
+        assert store.deleted == []
+
+    @pytest.mark.asyncio
+    async def test_a_search_answer_that_is_not_an_object_is_a_failed_read_and_holds_the_checkpoint(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["home"]["last_edited_time"] = T3
+        search = notion.search
+
+        async def not_an_object_for_the_walk(request_body: dict[str, Any]) -> _Response:
+            # Only the walk from the checkpoint sorts; the reconcile listing answers as usual.
+            walk = "sort" in request_body and request_body["filter"]["value"] == "page"
+            return _Response("not a dict") if walk else await search(request_body)
+
+        with patch.object(notion, "search", not_an_object_for_the_walk):
+            await _next_sync(conn, store)
+
+        assert conn.full_sync_coverage().read_failed is True
+        assert conn.last_sync_summary == {"skipped": "Notion's list of changed pages stopped before the end."}
+        assert _page_checkpoint(conn) == T2
+        assert store.deleted == []
+
+    @pytest.mark.asyncio
+    async def test_a_new_page_whose_comments_are_not_an_object_is_not_saved_without_them(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        _new_page(notion)
+        comments_of = notion.retrieve_comments
+
+        async def not_an_object_for_new(block_id: str, **kw: object) -> _Response:
+            return _Response("not a dict") if block_id == "new" else await comments_of(block_id, **kw)
+
+        with patch.object(notion, "retrieve_comments", not_an_object_for_new):
+            await _next_sync(conn, store)
+
+        assert "new" not in store.records
+        assert conn._failed_pages == {"new"}
+        assert _page_checkpoint(conn) == T2
+
+        await _next_sync(conn, store)
+
+        assert "new" in store.records
+
+
 class TestNewPageNotionWillNotShowInFull:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("part", [("blocks", "toggle", 404), ("blocks", "toggle", 403), ("blocks", "toggle", 400),
-                                      ("blocks", "new", 400), ("comments", "toggle", 400)])
+                                      ("blocks", "new", 400), ("comments", "new", 400)])
     async def test_it_is_saved_and_the_checkpoint_held(self, part: tuple[str, str, int]) -> None:
         notion = _workspace()
         conn, store = await _synced_past_t1(notion)
@@ -687,7 +799,7 @@ class TestNewPageNotionWillNotShowInFull:
         notion.failures.clear()
         await _next_sync(conn, store)
         assert sorted(store.indexed) == ["blk-new", "new"]
-        assert store.records["new"].external_revision_id == T3
+        assert store.records["new"].external_revision_id == f"{T3}|comments:none"
         assert conn._failed_pages == set()
 
         await _next_sync(conn, store)

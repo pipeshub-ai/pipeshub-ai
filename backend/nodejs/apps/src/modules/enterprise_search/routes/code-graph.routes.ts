@@ -69,6 +69,7 @@ const codeToolSchemas = {
       mode: z.enum(['identifier', 'text', 'regex']).optional(),
       path: z.string().max(1000).optional(),
       limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().min(0).optional(),
     }),
   }),
   '/semantic-search': z.object({
@@ -98,6 +99,7 @@ const codeToolSchemas = {
     body: z.object({
       ...repoFields,
       select: z.string().min(1).max(1000),
+      // Above 200 the Python route returns 200 rows with `truncated` (clamp, not refuse).
       limit: z.number().int().min(1).max(500).optional(),
     }),
   }),

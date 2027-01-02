@@ -185,7 +185,15 @@ async def test_the_gallery_lists_the_visible_artifacts_the_user_holds_a_grant_on
         assert await w.p.get_artifact_detail("me", w.org, gone) is None
     with other_org():
         assert await w.p.get_artifact_detail("me", w.org, "mine") is None
+        assert await w.p.get_artifact_details("me", w.org, ["mine"]) == []
+        assert await w.p.get_record_grants(["mine"]) == {}
         assert (await w.p.list_accessible_artifacts("me", w.org, 0, 10, None, None, None, None, None, "name", "asc"))[0] == []
+    asked = ["mine", "shared", "yours", "tool", "dead", "nope", "mine"]                                      # many at once are what each is alone
+    alone = [r for i in dict.fromkeys(asked) if (r := await w.p.get_artifact_detail("me", w.org, i))]
+    assert sorted(await w.p.get_artifact_details("me", w.org, asked), key=lambda r: r["id"]) == sorted(alone, key=lambda r: r["id"])
+    grants = await w.p.get_record_grants(asked)
+    for i in asked:
+        assert grants.get(i, []) == await w.p.get_edges_to_node(f"records/{i}", "permission", raise_on_error=True)
     await w.p.delete_edges_from("me", "users", "permission")                                              # revoked, then granted again
     assert await w.p.get_artifact_detail("me", w.org, "mine") is None
     await w.edge("permission", ("users", "me"), ("records", "mine"), type="USER", role="READER")
@@ -355,7 +363,7 @@ async def test_the_hub_app_goes_with_its_edges_unless_something_still_points_at_
 NAMES = sorted(n for n, f in vars(KbListingsMixin).items() if not n.startswith("__") and callable(f) and n != "_children")
 CALLS = {
     "get_kb_children": ("k", 0, 1), "get_folder_children": ("k", "f", 0, 1),
-    "list_accessible_artifacts": ("u", "o", 0, 1, None, None, None, None, None, "name", "asc"), "get_artifact_detail": ("u", "o", "a"),
+    "list_accessible_artifacts": ("u", "o", 0, 1, None, None, None, None, None, "name", "asc"), "get_artifact_detail": ("u", "o", "a"), "get_artifact_details": ("u", "o", ["a"]),
     "get_template": ("t", "u"), "clone_agent_template": ("t",), "delete_kb_hub_app": ("o",),
     "get_all_agent_templates": ("u",), "update_agent_template": ("t", {"name": "n"}, "u"), "delete_agent_template": ("t", "u"), "_template_owned": ("t", "u", None),
 }

@@ -163,11 +163,11 @@ def test_a_group_holds_25_entries_or_5000_grants() -> None:
     assert [len(g) for g in writer._groups(work)] == [2, 2, 1]
 
 
-def _storing(refused: Exception) -> tuple[writer.Writer, list]:
+def _storing(refused: Exception, *, apps: list | None = None) -> tuple[writer.Writer, list]:
     """A writer whose storage takes no body, and one item with text beside one without."""
     @asynccontextmanager
     async def transaction(*, explicit: bool | None = None):  # noqa: ANN202
-        yield MagicMock()
+        yield MagicMock(get_nodes_by_field_in=AsyncMock(return_value=apps or []))
 
     made = writer.Writer.__new__(writer.Writer)
     made._store, made._rows = MagicMock(transaction=transaction), MagicMock(read_rows=AsyncMock(return_value={}))
@@ -186,6 +186,16 @@ async def test_a_body_storage_cannot_keep_is_refused_for_its_entry_only() -> Non
     await made._store_content(IngestContext("o1", "s1", "u", "c", "r", frozenset()), group, uploads)
 
     assert list(uploads.values()) == [Problem("not_supported_yet", False, {"message": "Use S3."})]
+
+
+async def test_no_body_is_stored_for_a_paused_source() -> None:
+    made, group = _storing(AssertionError("stored"), apps=[{"orgId": "o1", "isActive": False}])
+    uploads: dict = {}
+
+    await made._store_content(IngestContext("o1", "s1", "u", "c", "r", frozenset()), group, uploads)
+
+    assert list(uploads.values()) == [Problem("source_paused", False)]
+    made._content.store_inline.assert_not_awaited()
 
 
 async def test_a_busy_storage_still_refuses_the_request() -> None:

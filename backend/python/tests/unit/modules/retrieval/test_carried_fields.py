@@ -84,6 +84,7 @@ def test_a_model_of_its_own_is_read_for_the_types_that_store_something_like_a_fi
 @pytest.mark.parametrize(("node", "name", "said"), [
     ("ticket", "labels", Carries.YES), ("ticket", "iteration", Carries.YES), ("ticket", "state_category", Carries.YES),
     ("project", "state_category", Carries.YES), ("pullRequest", "state_category", Carries.YES),
+    ("pullRequest", "labels", Carries.YES), ("pullRequest", "component", Carries.NEVER),
     ("project", "labels", Carries.NEVER), ("deal", "state_category", Carries.NEVER),
 ])
 def test_a_record_that_holds_the_node_carries_its_fields_whatever_its_type(node: str, name: str, said: Carries) -> None:

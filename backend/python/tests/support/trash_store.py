@@ -29,6 +29,7 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_store.data_store import TransactionStore
 from app.models.entities import (
     AppUser,
     AppUserGroup,
@@ -38,6 +39,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.modules.indexing import derived_data
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
@@ -50,6 +52,8 @@ from app.services.graph_db.common.utils import (
     restore_items,
     soft_delete_result,
 )
+from app.services.graph_db.conditions import EdgeSpec
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.unit.connectors.sources.test_connector_workflow_integration import (
     MockDataStoreProvider,
     MockNeo4jProvider,
@@ -57,7 +61,7 @@ from tests.unit.connectors.sources.test_connector_workflow_integration import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Collection, Iterator
 
 __all__ = ["LIVE", "TRASH", "RestoredItemContract", "Source", "TrashStore", "TrashWorld"]
 
@@ -67,6 +71,8 @@ RECORDS = CollectionNames.RECORDS.value
 GROUPS = CollectionNames.RECORD_GROUPS.value
 USERS = CollectionNames.USERS.value
 PERMISSION = CollectionNames.PERMISSION.value
+# The values (amounts, dates) indexing read out of a text, by record id.
+VALUES_READ_OUT = "values read out"
 
 
 class TrashStore(MockTransactionStore):
@@ -93,6 +99,14 @@ class TrashStore(MockTransactionStore):
             if type(record) is not Record:
                 self._s.upsert_node(RECORD_TYPE_COLLECTION_MAPPING[record.record_type.value], record.to_arango_record())
             self._s.written.append(record.external_record_id)
+
+    async def get_record_group_grantees(self, connector_id: str, groups: list[str]) -> dict[str, list[str]]:
+        found = {}
+        for key, row in self._s.collections.get("recordGroups", {}).items():
+            if row["connectorId"] == connector_id and row["externalGroupId"] in groups:
+                holders = [edge["_from"].partition("/") for edge in self._s.get_edges_to_node(f"recordGroups/{key}", "permission")]
+                found[row["externalGroupId"]] = [person for kind, _, person in holders if kind == "users"]
+        return {group: people for group, people in found.items() if people}
 
     # --- the trash --------------------------------------------------------------------------------------------
 
@@ -147,6 +161,31 @@ class TrashStore(MockTransactionStore):
                 if self._s.get_edges_from_node(f"{RECORDS}/{i}", CollectionNames.BELONGS_TO.value)
                 or any(edge.get("relationshipType") in (RecordRelations.PARENT_CHILD.value, RecordRelations.ATTACHMENT.value)
                        for edge in self._s.get_edges_to_node(f"{RECORDS}/{i}", CollectionNames.NODE_RELATIONS.value))]
+
+    async def keys_with_edges(
+        self, collection: str, keys: list[str], *, match: tuple[EdgeSpec, ...] = (EdgeSpec(),),
+        ignore: tuple[EdgeSpec, ...] = (), transaction: str | None = None,
+    ) -> set[str]:
+        return {key for key, _, seen in self._edges_around(collection, keys)
+                if any(s.matches(*seen) for s in match) and not any(s.matches(*seen) for s in ignore)}
+
+    async def edge_neighbors(
+        self, collection: str, keys: list[str], *, match: EdgeSpec, transaction: str | None = None,
+    ) -> dict[str, list[str]]:
+        found: dict[str, list[str]] = {}
+        for key, other, seen in self._edges_around(collection, keys):
+            if match.matches(*seen):
+                found.setdefault(key, []).append(other)
+        return found
+
+    def _edges_around(self, collection: str, keys: list[str]) -> Iterator[tuple[str, str, tuple[str, str, str, str | None]]]:
+        """Each edge of these nodes, with the node at its other end and what ``EdgeSpec.matches`` asks about it."""
+        asked = {f"{collection}/{key}": key for key in keys if self._s.get_node(collection, key) is not None}
+        for name, edges in self._s.edges.items():
+            for edge in edges:
+                for direction, node, other in (("out", edge["_from"], edge["_to"]), ("in", edge["_to"], edge["_from"])):
+                    if node in asked:
+                        yield asked[node], other, (name, direction, other.partition("/")[0], edge.get("relationshipType"))
 
     async def get_records_by_status(
         self, org_id: str, connector_id: str, status_filters: list[str] | None, limit: int | None = None,
@@ -292,8 +331,14 @@ class TrashStore(MockTransactionStore):
         held = [r["id"] for r in await self.get_user_granted_records(connector_id, user_id)]
         return sum(self._s.delete_edge(PERMISSION, user_id, USERS, record_id, RECORDS) for record_id in held)
 
+    async def remove_authenticated_as(self, connector_id: str) -> bool:
+        return False      # nobody here signed the connector in as another person's account
+
     async def get_app_users(self, org_id: str, connector_id: str, *, raise_on_error: bool = False) -> list[AppUser]:
-        return await super().get_app_users(org_id, connector_id)
+        """Active is who has an account, as every store answers: a connector links the others too."""
+        accounts = {user.email for user in await self.get_users(org_id)}
+        return [person.model_copy(update={"is_active": person.email in accounts})
+                for person in await super().get_app_users(org_id, connector_id)]
 
     async def get_app_user_by_email(self, email: str, connector_id: str, **_: object) -> AppUser | None:
         users = self._s.collections.get(USERS, {}).values()
@@ -316,6 +361,25 @@ class TrashStore(MockTransactionStore):
         self._s.edges[collection] += found
         return gone
 
+    replace_records_entity_relations = TransactionStore.replace_records_entity_relations
+
+    async def drop_derived_data(self, record_ids: Collection[str]) -> None:
+        await derived_data.drop(self, record_ids, "")
+
+    async def clear_named_entity_persist_retry(self, *_: object) -> bool:
+        return False      # nobody here retries
+
+    async def replace_named_entity_values(self, record_id: str, docs: list[dict], transaction: str | None = None) -> None:
+        self._s.collections.setdefault(VALUES_READ_OUT, {})[record_id] = docs
+
+    async def delete_edges_by_source_keys(
+        self, source_keys: list[str], edge_collection: str, filters: dict[str, Any] | None = None, transaction: str | None = None,
+    ) -> int:
+        edges = self._s.edges.get(edge_collection, [])
+        kept = [e for e in edges if e["_from"] not in source_keys or any(e.get(k) != v for k, v in (filters or {}).items())]
+        self._s.edges[edge_collection] = kept
+        return len(edges) - len(kept)
+
     async def delete_nodes_and_edges(self, keys: list[str], collection: str) -> None:
         gone = {f"{collection}/{key}" for key in keys}
         for name, edges in self._s.edges.items():
@@ -333,7 +397,11 @@ class TrashStore(MockTransactionStore):
         return dict(stored) if stored is not None else None
 
     async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
-        self._s.sync_points.setdefault(key, {}).update(data)
+        """Every write says when it was, and a None clears a property, as in every store."""
+        point = self._s.sync_points.setdefault(key, {})
+        point.update(data, updatedAtTimestamp=get_epoch_timestamp_in_ms())
+        for name in [name for name, value in point.items() if value is None]:
+            del point[name]
 
     async def create_sync_point_if_absent(self, key: str, data: dict[str, Any]) -> bool:
         if key in self._s.sync_points:

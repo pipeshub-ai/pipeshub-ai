@@ -19,15 +19,21 @@ import pytest
 from app.schema.arango.documents import (
     AGENT_SKILLS_SCHEMA_GENERATION,
     APP_SCHEMA_GENERATION,
+    MAIL_SCHEMA_GENERATION,
+    MESSAGE_SCHEMA_GENERATION,
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
     USER_SCHEMA_GENERATION,
+    WEBPAGE_SCHEMA_GENERATION,
     agent_skill_versions_schema,
     agent_skills_schema,
     app_schema,
+    mail_record_schema,
+    message_record_schema,
     record_group_schema,
     record_schema,
     user_schema,
+    webpage_record_schema,
 )
 from app.services.graph_db.arango.record_schema_guard import (
     generation_of_schema,
@@ -81,6 +87,9 @@ PINNED = {
     24: "edddba1fe138fe81cae83495ed14ef0a84cf8d3a3c9a81ef22a216bc83a38151",  # + contentState
     25: "d63eef6d1bd5401a14626fd75b9763eb2b45aad163fdd38a78518e5bbf91cce7",  # + CUSTOM SOURCE connectorName
     26: "07218bcee9231afec2e8d0a3150fbe4734eac0f004f9f097c90ae1828b0b9013",  # + rebuildClaimToken
+    27: "98ac9f8f889fbf5dd29171e14a97b09ec302643582e6b689b067ff3d4a6c6a0f",  # + commenterCount
+    28: "3e801d313effc7a848d8b0a981416fa7a1faaec838e369f998332f23371e5ad4",  # + commentersPartial
+    29: "dfb4c260f055ef00563c2830dbe58c969ff58b418a71a64c7b722f7b04e71406",  # + authorsPartial
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -92,6 +101,7 @@ RECORD_GROUPS_PINNED = {
     # here only; 4 is above both.
     4: "7748e9c7d68b5c7e8db83c7d18ef1208ed57f7458307d139ef1929ea778ccf65",  # 3 + sourceAttributes, attrRev, changedAt (group subjects)
     5: "f071595bd793614ba9c9800663995b4e92e172ff1f1cf5421a506bb91c2af301",  # + CONTAINER groupType, CUSTOM SOURCE connectorName
+    6: "912ca3920d4140ed4f953d65dd4e90e92cc34a64feae08d3207a55138db8200e",  # + channelType, channelSharing
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
@@ -135,6 +145,22 @@ APPS_PINNED = {
     19: "775998681be994d9a97d899cea30b7859cec488af3c3c0327632899608598fb1",  # + accessLimitKept
     20: "f2d5a3f30aa713dcd2ae67f2d148832a408d1330ae03411c71a813369d794dc7",  # + accessLimitHeldBy
     21: "6dd2e2e0048bac3b0182bec5a2c3ed4d5cb8c215784b4cf19f11826def1628c8",  # + accessLimit NONE, the custom source's fields, accessCheckPending
+    22: "17bb4fcbb5d93c357d3c06279514930abdb414959b45423232435d443392ea4d",  # + commentersBackfilled
+    23: "7551cd75354b554d17c7ebdcc048cf1c7dbf22682c85a646c79cfafb3facab9b",  # + chatAuthorsCursor, chatAuthorsClaim, chatAuthorsClaimUntil, chatAuthorsVersion
+    24: "8d37e7f29bc77611df6bb394398951709d8ea5a0e96d6da660d08d8ec5b010ca",  # + permissionWarnings
+    25: "cbc5485bb318d12903a7fa78181577bfc72bb6df2a11fe961977875323dc6c60",  # + scopeCurrentAt
+    26: "d7c95961d1f0057d595170c87d9cd7e45119369ef7b7da7dd216ee2689b6280c",  # + appMessagesSkipped
+    27: "10bfa89d6bfc519591066d9566ea7718b34ca33973aa8ba73d54255ed4356b95",  # + appMessagesSkippedFrom
+}
+# Change webpage_record_schema's rule -> bump WEBPAGE_SCHEMA_GENERATION, then pin the new hash here.
+WEBPAGES_PINNED = {
+    1: "b61d7a05836840333bb0b838f812425dd97a3733439d30a81f445219d6195b9e",  # + labels
+}
+# Change message_record_schema's rule -> bump MESSAGE_SCHEMA_GENERATION, then pin the new hash here.
+MESSAGES_PINNED = {
+    1: "8bee417d8ffda7d5a258db46cf62e6d714c0ef1571c818dcdb7d8e1b6130b917",  # + hasAttachments, hasLinks, hasEdits, inThread
+    2: "f975a9a9fe379dfa9f1ac3f51f68dfcef1b9d77e3e67d8a8c624887fca8c8a02",  # + writerKind, appIds, appNames
+    3: "e1336c4f4ebc858bb33ca9d6c71d3197800efed6383d5c7b96e1103ac04ca852",  # + writerKind, appIds, appNames null where not told
 }
 
 
@@ -182,6 +208,29 @@ def test_only_the_records_schema_message_is_a_narrowing() -> None:
     assert is_record_schema_error('{"errorNum":1620,"errorMessage":"Document does not match the record schema."}')
     assert not is_record_schema_error('{"errorNum":1620,"errorMessage":"Document does not match the file record schema."}')
     assert not is_record_schema_error('{"errorNum":1200,"errorMessage":"Document does not match the record schema."}')
+
+
+def test_the_messages_rule_hash_is_pinned_to_its_generation() -> None:
+    assert MESSAGE_SCHEMA_GENERATION in MESSAGES_PINNED, "a new generation needs its rule hash pinned here"
+    assert _hash(message_record_schema) == MESSAGES_PINNED[MESSAGE_SCHEMA_GENERATION], (
+        "message_record_schema changed: raise MESSAGE_SCHEMA_GENERATION and pin the new hash in this file"
+    )
+    assert generation_of_schema(message_record_schema) == MESSAGE_SCHEMA_GENERATION
+
+
+def test_the_webpages_rule_hash_is_pinned_to_its_generation() -> None:
+    assert WEBPAGE_SCHEMA_GENERATION in WEBPAGES_PINNED, "a new generation needs its rule hash pinned here"
+    assert _hash(webpage_record_schema) == WEBPAGES_PINNED[WEBPAGE_SCHEMA_GENERATION], (
+        "webpage_record_schema changed: raise WEBPAGE_SCHEMA_GENERATION and pin the new hash in this file"
+    )
+    assert generation_of_schema(webpage_record_schema) == WEBPAGE_SCHEMA_GENERATION
+
+
+def test_the_chat_flags_are_booleans_that_are_never_null() -> None:
+    """Absent is unknown; a stored null would read as neither, so the schema refuses it."""
+    props = message_record_schema["rule"]["properties"]
+    for name in ("hasAttachments", "hasLinks", "hasEdits"):
+        assert props[name] == {"type": "boolean"}, name
 
 
 def test_the_record_groups_rule_hash_is_pinned_to_its_generation() -> None:
@@ -241,6 +290,27 @@ def test_the_agent_skills_rule_hashes_are_pinned_to_their_generation(
     assert generation_of_schema(schema) == AGENT_SKILLS_SCHEMA_GENERATION
 
 
+# Change mail_record_schema's rule (MAIL_RECIPIENTS_STORED_MAX included) -> bump MAIL_SCHEMA_GENERATION, then pin the new hash here.
+MAILS_PINNED = {
+    1: "0c7f7e79bd226b5b37e062303df7d7fe1340323b79ed30c10c851268c0b66fec",  # the address fields, the mailbox id, the attachment flag
+    2: "13e24aeec268938480425f66a7bf1c376636126c04749fde72e296385c5a1747",  # + isRead, flagStatus, importance, attachmentNames, listId, recipientsPartial
+}
+
+
+def test_the_mails_rule_hash_is_pinned_to_its_generation() -> None:
+    assert MAIL_SCHEMA_GENERATION in MAILS_PINNED, "a new generation needs its rule hash pinned here"
+    assert _hash(mail_record_schema) == MAILS_PINNED[MAIL_SCHEMA_GENERATION], (
+        "mail_record_schema changed: raise MAIL_SCHEMA_GENERATION and pin the new hash in this file"
+    )
+    assert generation_of_schema(mail_record_schema) == MAIL_SCHEMA_GENERATION
+
+
+def test_a_change_to_the_stored_recipient_cap_fails_the_mails_pin() -> None:
+    changed = copy.deepcopy(mail_record_schema)
+    changed["rule"]["properties"]["toAddresses"]["maxItems"] += 1
+    assert _hash(changed) != MAILS_PINNED[MAIL_SCHEMA_GENERATION]
+
+
 # The ledger is the append-only record of every pin that has shipped. The pin tables above must agree with it, so a
 # merge that swaps an old pin's hash for a new rule's hash has to edit a ledger line too, which review can see; CI
 # (check_schema_ledger_append_only.py) fails a PR that changes a line the base branch already has.
@@ -252,6 +322,9 @@ _LEDGER_TABLES = (
     "users",
     "agent_skills",
     "agent_skill_versions",
+    "mails",
+    "messages",
+    "webpages",
 )
 _LEDGER_LINE = re.compile(
     rf"({'|'.join(_LEDGER_TABLES)}) ([1-9][0-9]*) ([0-9a-f]{{64}})"
@@ -307,6 +380,9 @@ _TABLES = {
     "users": USERS_PINNED,
     "agent_skills": AGENT_SKILLS_PINNED,
     "agent_skill_versions": AGENT_SKILL_VERSIONS_PINNED,
+    "mails": MAILS_PINNED,
+    "messages": MESSAGES_PINNED,
+    "webpages": WEBPAGES_PINNED,
 }
 _H1, _H2, _H3 = "1" * 64, "2" * 64, "3" * 64
 _SYNTHETIC = f"# a comment\n\nrecords 1 {_H1}\nrecords 2 {_H2}\napps 1 {_H3}\n"
