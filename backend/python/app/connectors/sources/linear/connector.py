@@ -3229,6 +3229,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         if full_project_data is None or full_project_data.get("trashed"):
             return []
 
+        if not self._project_teams(full_project_data, scope):
+            return []
         existing_record = await self.data_entities_processor.get_record_by_external_id(
             connector_id=self.connector_id,
             external_record_id=project_id
@@ -3237,7 +3239,6 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         team_id = self._project_home(full_project_data, scope, stored_home)
         if not team_id:
             return []
-
 
         # Transform project to ProjectRecord FIRST (without BlocksContainer - created only during streaming)
         project_record = self._transform_to_project_record(

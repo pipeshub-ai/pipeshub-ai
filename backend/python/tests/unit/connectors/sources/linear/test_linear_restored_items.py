@@ -406,16 +406,18 @@ async def test_one_restored_into_another_team_is_filed_there(world: LinearWorld)
 @pytest.mark.parametrize("gone", ["deleted", "hidden"])
 async def test_a_project_stays_with_its_other_team_when_its_home_team_goes(world: LinearWorld, gone: str) -> None:
     """Everything filed under a team is removed with it, also a project another synced team still has."""
-    home, ops = world.ws.team("HOME", members=[world.me]), world.ws.team("OPS", members=[world.me])
+    # A new project is filed under its first synced team by id.
+    home, ops = sorted((world.ws.team("HOME", members=[world.me]), world.ws.team("OPS", members=[world.me])),
+                       key=lambda t: t.id)
     project, ids = _full_project(world)
-    project.teams, project.lead = [home, ops], home
+    project.teams = [home, ops]
     await world.sync()
     assert world.trash.row(project.id)["externalGroupId"] == home.id
     await world.index()
 
     if gone == "deleted":
         world.ws.teams.remove(home)
-        project.teams, project.lead = [ops], None
+        project.teams = [ops]
     else:
         home.visibility, home.members = "private", []
     await world.sync()
@@ -426,6 +428,23 @@ async def test_a_project_stays_with_its_other_team_when_its_home_team_goes(world
     await world.index()
     await world.sync()
     assert await world.index() == [] and world.calls("project") == 0
+
+
+async def test_a_project_keeps_its_team_when_a_team_that_sorts_first_joins_it(world: LinearWorld) -> None:
+    """Linear names no lead team for a project, so the stored home is kept: a re-sync does not move a project, and
+    everything under it, to another team."""
+    first, second = sorted((world.ws.team("A", members=[world.me]), world.ws.team("B", members=[world.me])),
+                           key=lambda t: t.id)
+    project, ids = _full_project(world)
+    project.teams = [second]
+    await world.sync()
+    assert {world.trash.row(i)["externalGroupId"] for i in ids} == {second.id}
+
+    project.teams, project.updated_at = [first, second], world.ws.tick()
+    for _ in range(2):
+        await world.sync()
+        assert {world.trash.where(i) for i in ids} == {LIVE}
+        assert {world.trash.row(i)["externalGroupId"] for i in ids} == {second.id}
 
 
 async def test_a_project_left_with_a_team_outside_the_sync_stays_away(world: LinearWorld) -> None:
