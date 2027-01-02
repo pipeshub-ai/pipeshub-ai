@@ -7,12 +7,15 @@ cursors carry, and what happens when one connector fails or access changes
 between pages.
 """
 
+import ast
 import asyncio
+import inspect
 from collections import Counter
 from typing import TYPE_CHECKING
 
 import pytest
 
+from app.connectors.sources.localKB.handlers import kh_search
 from app.connectors.sources.localKB.handlers.kh_merge import key_for
 from app.connectors.sources.localKB.handlers.kh_search import search_page
 from app.exceptions.graph_db_exceptions import (
@@ -677,3 +680,11 @@ def test_one_connector_refusing_fails_the_page_as_itself_not_as_a_group(error) -
     provider = RefusingProvider({"big": [row("b1", "B")], "small": [row("s1", "S")]}, error)
     with pytest.raises(type(error)):
         asyncio.run(_search(provider, limit=10))
+
+
+def test_the_refusals_are_picked_by_type_which_a_compiled_build_accepts_too() -> None:
+    """`ExceptionGroup.subgroup` on Python 3.12 refuses a callable that is no plain Python function, as every function of a
+    compiled module is: the page then failed with a TypeError in place of its message."""
+    picks = [n.args[0] for n in ast.walk(ast.parse(inspect.getsource(kh_search)))
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "subgroup"]
+    assert picks and all(isinstance(p, ast.Tuple) for p in picks)
