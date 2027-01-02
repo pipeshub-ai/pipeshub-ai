@@ -158,3 +158,22 @@ async def test_a_page_whose_cleared_mark_could_not_be_written_is_not_counted_rea
     assert connector.full_sync_coverage().read_failed is True
     connector._report_incomplete_reasons()
     assert connector.last_sync_summary["blockCommentsPending"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_person_with_nothing_owed_leaves_the_next_person_the_runs_budget() -> None:
+    """Each person's pass runs the owed pass and then the re-check, which writes when it ran. The budget is planned
+    from the last run's time at the first pass, even one with nothing owed, not from the time this run wrote."""
+    from unittest.mock import patch
+
+    now = 10**12
+    connector = _bare({"after": "", "at": now - 60 * _MINUTE})
+    reads = _reads(connector)
+    with patch("app.connectors.sources.notion.connector.get_epoch_timestamp_in_ms", return_value=now):
+        live, stored = _world(("done", "2026-01-01T00:00:00.000Z", False))
+        await connector._read_owed_block_comments(live, stored)
+        await connector._recheck_page_comments(live, connector._read_page_ids(stored))
+        assert connector.pages_sync_point.point["at"] == now
+        live, stored = _world(("owed", "2026-01-01T00:00:00.000Z", True))
+        await connector._read_owed_block_comments(live, stored)
+    assert reads == ["done", "owed"]
