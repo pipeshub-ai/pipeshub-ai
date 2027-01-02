@@ -71,12 +71,20 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_World]:
     monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GOOGLE_DRIVE_WORKSPACE}))
     point_google_at(monkeypatch, SIM)
     http = httpx.AsyncClient(base_url=SIM, timeout=60)
-    people = [p for p in (await http.get("/_sim/google/users")).json() if p["active"] and not p["is_admin"]]
-    owner, outsider = people[0]["email"], people[1]["email"]
-    r = await http.get("/drive/v3/files", headers={"Authorization": f"Bearer sim:{owner}"},
-                       params={"q": "'me' in owners and trashed = false", "fields": "files(id, mimeType)"})
-    assert r.status_code == 200, r.text[:300]
-    file_id = next(f["id"] for f in r.json()["files"] if f["mimeType"] != "application/vnd.google-apps.folder")
+    people = [p["email"] for p in (await http.get("/_sim/google/users")).json() if p["active"] and not p["is_admin"]]
+    # A file two people can read: the label is shown to the first and not to the second.
+    seen: dict[str, set[str]] = {}
+    owner = outsider = file_id = ""
+    for person in people[:12]:
+        seen[person] = await _readable_files(http, person)
+        for other, files in seen.items():
+            common = sorted(files & seen[person]) if other != person else []
+            if common:
+                owner, outsider, file_id = other, person, common[0]
+                break
+        if file_id:
+            break
+    assert file_id, "no file two of the simulator's people can read"
     label_id = f"lbl-it-{uuid.uuid4().hex[:8]}"
     r = await http.post("/_sim/google/labels", json={"label": _label(label_id), "readers": [owner]})
     assert r.status_code == 200, r.text[:300]
@@ -86,6 +94,21 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_World]:
     yield _World(http, owner, outsider, label_id, file_id)
     await http.post(f"/_sim/google/files/{file_id}/labels", json={"label_id": label_id, "remove": True})
     await http.aclose()
+
+
+async def _readable_files(http: httpx.AsyncClient, person: str) -> set[str]:
+    files: set[str] = set()
+    token = ""
+    while True:
+        r = await http.get("/drive/v3/files", headers={"Authorization": f"Bearer sim:{person}"},
+                           params={"q": "trashed = false", "pageSize": 1000, "pageToken": token,
+                                   "fields": "nextPageToken, files(id, mimeType)"})
+        assert r.status_code == 200, r.text[:300]
+        body = r.json()
+        files |= {f["id"] for f in body["files"] if f["mimeType"] != "application/vnd.google-apps.folder"}
+        token = body.get("nextPageToken") or ""
+        if not token:
+            return files
 
 
 def _sync(admin: str) -> DriveLabelSync:
