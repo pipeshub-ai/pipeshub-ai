@@ -39,6 +39,8 @@ const NEEDS_ATTENTION = new Set(['FAILED', 'ENABLE_MULTIMODAL_MODELS']);
 // The four Records cells split every status between them, so they add up to the total and each click
 // opens exactly the records its number counts.
 const BEING_INDEXED: IndexingStatus[] = ['QUEUED', 'IN_PROGRESS'];
+// Not started and paused records count as not indexed, yet they still get indexed without another sync.
+const UNFINISHED: IndexingStatus[] = ['NOT_STARTED', 'PAUSED', ...BEING_INDEXED];
 const NOT_INDEXED: IndexingStatus[] = [
   'NOT_STARTED', 'PAUSED', 'EMPTY', 'FILE_TYPE_NOT_SUPPORTED', 'PASSWORD_PROTECTED', 'AUTO_INDEX_OFF', 'SKIPPED', 'ENABLE_MULTIMODAL_MODELS',
 ];
@@ -254,22 +256,24 @@ export function ConnectorOverview({
   const failed = countOf(['FAILED']);
   const notIndexed = countOf(NOT_INDEXED);
   // The line sits right above the cells and is read at another moment, from another count: left alone it gives
-  // a different backlog than the cell under it. What depends on the backlog follows it: the progress answer's
-  // estimate is for its own backlog, so the time is worked out again from the speed it measured.
+  // a different backlog than the cells under it. It counts every unfinished record, as the progress answer does,
+  // so it never says "up to date" over records still to index. Its estimate is for its own backlog, so the time
+  // is worked out again from the speed the answer measured.
   const inProgress = byStatus.IN_PROGRESS ?? 0;
+  const unfinished = countOf(UNFINISHED);
   const indexingShown = indexing && records
     ? {
         ...indexing,
-        waiting: backlog - inProgress,
+        waiting: unfinished - inProgress,
         inProgress,
         failed,
         etaSeconds: indexing.etaSeconds != null && indexing.perMinute > 0
-          ? Math.round((backlog / indexing.perMinute) * 60)
+          ? Math.round((unfinished / indexing.perMinute) * 60)
           : null,
-        waitingInLine: backlog > 0 && inProgress === 0 && indexing.indexedRecently === 0,
+        waitingInLine: unfinished > 0 && inProgress === 0 && indexing.indexedRecently === 0,
       }
     : indexing;
-  const onHold = Boolean(indexingShown?.onHold) && backlog > 0;
+  const onHold = Boolean(indexingShown?.onHold) && unfinished > 0;
   const lineView = view && indexingShown ? { ...view, indexing: indexingShown } : view;
 
   const byReason = stats?.byReason ?? [];
@@ -279,6 +283,11 @@ export function ConnectorOverview({
     attentionGroups = [{ indexingStatus: 'FAILED', reason: null, count: records.failed }];
   }
   const notIndexedGroups = byReason.filter((g) => NOT_INDEXED.includes(g.indexingStatus as IndexingStatus));
+  // The stats group no reason for NOT_STARTED, so its row comes from the count.
+  const notStarted = byStatus.NOT_STARTED ?? 0;
+  if (notStarted > 0 && !notIndexedGroups.some((g) => g.indexingStatus === 'NOT_STARTED')) {
+    notIndexedGroups.push({ indexingStatus: 'NOT_STARTED', reason: null, count: notStarted });
+  }
   const stages = [
     { status: 'IN_PROGRESS' as const, count: inProgress, title: t(`${K}.records.inProgress.title`), text: t(`${K}.records.inProgress.row`) },
     { status: 'QUEUED' as const, count: byStatus.QUEUED ?? 0, title: t(`${K}.records.queued.title`), text: t(`${K}.records.queued.row`) },

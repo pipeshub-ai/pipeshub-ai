@@ -163,8 +163,8 @@ describe('OverviewTab: record status', () => {
   });
 
   it('splits what is being indexed into indexing now and queued under the details, each opening its own records', () => {
+    // The stats group no reason for NOT_STARTED, so its row must come from the count alone.
     const data = stats({ COMPLETED: 5, IN_PROGRESS: 3, QUEUED: 7, NOT_STARTED: 2 });
-    data.byReason = [{ indexingStatus: 'NOT_STARTED', reason: null, count: 2 }];
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
     const records = section('Records');
     expect(records.queryByText('Indexing now')).toBeNull();
@@ -182,6 +182,27 @@ describe('OverviewTab: record status', () => {
     expect(open('Indexing now')).toContain('indexingStatus=IN_PROGRESS&expected=3');
     expect(open('Queued')).toContain('indexingStatus=QUEUED&expected=7');
     expect(records.getByText('Not started')).toBeTruthy();
+  });
+
+  it('does not call the connector up to date while records it has not started on are left', async () => {
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 4, inProgress: 0, failed: 0, indexedRecently: 9, perMinute: 0, etaSeconds: null, waitingInLine: false } })
+    );
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5, NOT_STARTED: 4 })} />);
+    expect(await screen.findByText('Making searchable · 4 left')).toBeTruthy();
+    expect(screen.queryByText(/^Up to date/)).toBeNull();
+    showDetails();
+    const notStarted = within(section('Records').getByText('Not started').parentElement!);
+    expect(notStarted.getByText('4')).toBeTruthy();
+  });
+
+  it('counts paused records in the paused line and label', async () => {
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 3, inProgress: 0, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: true, onHold: true } })
+    );
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5, PAUSED: 3 })} />);
+    expect(await screen.findByText(/3 waiting\. Indexing is paused/)).toBeTruthy();
+    expect(section('Records').getByText('Waiting: indexing is paused')).toBeTruthy();
   });
 
   it('leaves out an empty stage, and offers the details for a backlog alone', () => {
