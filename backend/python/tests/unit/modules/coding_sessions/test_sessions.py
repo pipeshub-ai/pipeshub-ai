@@ -363,6 +363,21 @@ def test_a_quoted_secret_of_several_words_at_the_cut_never_reaches_a_record(line
     assert "Start" in stored and "correct" not in stored
 
 
+def test_a_page_too_long_for_one_whole_line_does_not_keep_its_older_text() -> None:
+    older, page = "<p>Older</p>", "<b>Final</b>" + " x" * (transcript.MAX_MARKUP // 2)
+    log = Log().user("Publish")
+    for content in (older, page):
+        log.tool("Artifact", {"title": "Report", "content": content}, "https://claude.ai/code/artifact/a1")
+    (artifact,) = read_session(log.lines).artifacts.values()
+    assert artifact.text == transcript.NO_WHOLE_LINE
+
+    session = read_session(Log().user("Publish").lines)
+    for content in (older, page):
+        attach_file(session, "/w/shop/report.html", content)
+    (artifact,) = session.artifacts.values()
+    assert artifact.text == transcript.NO_WHOLE_LINE
+
+
 def test_a_plan_changed_and_changed_back_is_the_last_one_written() -> None:
     log = Log().user("Plan it")
     for plan in ("# First", "# Second", "# First"):

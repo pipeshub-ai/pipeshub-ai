@@ -30,6 +30,8 @@ MAX_ERROR = 1_500
 MAX_ARTIFACT = 400_000
 #: How much of a page is parsed. Markup is longer than its text, so this is well above MAX_ARTIFACT.
 MAX_MARKUP = 2_000_000
+#: The text of a cut page that has no whole line: without one, the page's older text would stay as if it were the last.
+NO_WHOLE_LINE = "(This page is too long to be read, so its text is left out.)"
 #: The branch is repeated in every artifact's record.
 MAX_BRANCH = 300
 #: How far into a page or an output a title or an address is looked for, which bounds those searches.
@@ -198,7 +200,7 @@ def html_text(html: str) -> str:
     lines = (" ".join(line.split()) for line in text.splitlines())
     text = "\n".join(line for line in lines if line)
     # Looked for in the text the redaction gets: a marker's spaces may be other characters before this.
-    return _without_open_key_block(text) if cut else text
+    return (_without_open_key_block(text) or NO_WHOLE_LINE) if cut else text
 
 
 def _millis(value: object) -> int:
