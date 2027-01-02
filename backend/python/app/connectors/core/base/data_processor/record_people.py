@@ -106,22 +106,38 @@ PARTIAL_ROLE_WRITERS: frozenset[tuple[str, str, EntityRelations]] = frozenset({
     # the direct shares are not told when a parent's sharing could not be read (``drive_people.drive_shared_with``).
     *((connector.value, RecordType.FILE.value, edge)
       for connector in (Connectors.GOOGLE_DRIVE, Connectors.GOOGLE_DRIVE_WORKSPACE) for edge in (
-        EntityRelations.AUTHORED_BY, EntityRelations.LAST_MODIFIED_BY, EntityRelations.OWNED_BY,
-        EntityRelations.SHARED_WITH)),
+        EntityRelations.LAST_MODIFIED_BY, EntityRelations.OWNED_BY, EntityRelations.SHARED_WITH)),
     # Box lists an item's collaborations only on a whole read made with a licence key.
     (Connectors.BOX.value, RecordType.FILE.value, EntityRelations.SHARED_WITH),
 })
 
 # The record query's line for a total that names a person in one of a connector's ``PARTIAL_ROLE_WRITERS`` roles: such a
 # record with no edge may be that person's, so the total is not exact. One fixed line per connector.
-_DRIVE_PARTLY = ("not exact: Google Drive does not give every person's address, so a file's owner, author, last editor or "
-                 "the people it was shared with are not always known")
+_DRIVE_PARTLY = ("not exact: Google Drive does not give every person's address, so a file's owner, last editor or the "
+                 "people it was shared with are not always known")
 PARTIAL_ROLE_NOTES: dict[str, str] = {
     Connectors.DROPBOX.value: "not exact: Dropbox does not say who last changed a file outside a shared folder",
     Connectors.GOOGLE_DRIVE.value: _DRIVE_PARTLY,
     Connectors.GOOGLE_DRIVE_WORKSPACE.value: _DRIVE_PARTLY,
     Connectors.BOX.value: "not exact: Box does not always say whom a file was shared with directly",
 }
+
+# (connector, record type, edge) a connector never tells, though an older build of it wrote the edge. Such an edge stays
+# on a record not synced since (the next sync's replace removes it), so it is not read: the record query rows leave it
+# out (``record_query_rows.drop_untold_people``) and the record query reads the role as not carried, never "nobody".
+UNTOLD_ROLES: frozenset[tuple[str, str, EntityRelations]] = frozenset({
+    # Drive's File has no creator field and ownership can be transferred, so the single owner is not the author.
+    *((connector.value, RecordType.FILE.value, EntityRelations.AUTHORED_BY)
+      for connector in (Connectors.GOOGLE_DRIVE, Connectors.GOOGLE_DRIVE_WORKSPACE)),
+})
+
+
+def role_told(connector: object, record_type: object, edge: object) -> bool:
+    """Whether ``connector`` may name someone in ``edge`` on a record of ``record_type`` (not in ``UNTOLD_ROLES``)."""
+    return (_value(connector), _value(record_type), _value(edge)) not in _UNTOLD
+
+
+_UNTOLD = frozenset((connector, kind, edge.value) for connector, kind, edge in UNTOLD_ROLES)
 
 # Edge types added with this module. During a rolling deploy an older pod can
 # restore an ArangoDB schema whose edge-type enum lacks them; these edges are

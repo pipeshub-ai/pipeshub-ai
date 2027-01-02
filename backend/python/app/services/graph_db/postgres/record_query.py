@@ -77,6 +77,7 @@ from app.services.graph_db.common.record_query_rows import (
     WalkEdge,
     bounded_walk,
     classified_entities,
+    drop_untold_people,
     mail_lists_guarded,
     matches_nothing,
     page_label_prune_for,
@@ -862,7 +863,7 @@ class RecordQueryMixin(PgBase):
             if facts.get("parents"):
                 row["parentIds"] = list(r["parents"])
             rows.append(row)
-        return rows
+        return drop_untold_people(rows)
 
     # ---- role carriers ----------------------------------------------------------------------------------------------------------------------------------
     @functools.cached_property

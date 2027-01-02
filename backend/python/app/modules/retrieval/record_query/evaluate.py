@@ -29,7 +29,10 @@ from app.connectors.core.base.data_processor.commenters import (
     comment_record_types,
 )
 from app.connectors.core.base.data_processor.partial_marks import AUTHORS_PARTIAL_FIELD
-from app.connectors.core.base.data_processor.record_people import PARTIAL_ROLE_WRITERS
+from app.connectors.core.base.data_processor.record_people import (
+    PARTIAL_ROLE_WRITERS,
+    role_told,
+)
 from app.connectors.core.base.data_processor.stated_assignees import states_assignees
 from app.models.content_state import ContentState
 from app.models.entities import pull_request_state_category
@@ -107,7 +110,7 @@ from app.services.graph_db.common.record_query_rows import (
 from app.utils.time_conversion import utc_day, utc_month
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping
+    from collections.abc import Collection, Iterable, Iterator, Mapping
 
     from app.modules.retrieval.record_query.model import Condition, RecordQuery
 
@@ -885,7 +888,7 @@ def _person(
     if not recall or (one_person_role and len({p["id"] for p in in_role}) == 1):
         return Verdict(False)
     carried = row.get(ROLE_CARRIERS)
-    if carried is not None and not any(f"{row.get('recordType')}:{edge}" in carried for edge in edges):
+    if carried is not None and not _carries(row, carried, edges):
         # No record of this type from this connector ever has the role: a missed edge is impossible.
         return Verdict(False)
     if nobody_is_known and carried is not None and not in_role and row.get(ASSIGNEE_STATED_ROW_KEY) is False:
@@ -904,11 +907,20 @@ def partly_written(row: Row, edges: Iterable[str]) -> bool:
 _PARTIAL = frozenset((connector, kind, edge.value) for connector, kind, edge in PARTIAL_ROLE_WRITERS)
 
 
+def _carries(row: Row, carried: Collection[str], edges: Iterable[str]) -> bool:
+    """Whether ``row``'s connector writes one of ``edges`` for its record type: in its ``ROLE_CARRIERS`` pairs, and not a
+    role it never tells (``role_told``), whose pair stale edges of an older build can still put there."""
+    kind, connector = row.get("recordType"), row.get("connectorName")
+    return any(f"{kind}:{edge}" in carried and role_told(connector, kind, edge) for edge in edges)
+
+
 def edge_may_be_untold(row: Row, edges: Iterable[str]) -> bool:
     """Whether no edge of ``edges`` on ``row`` never says that nobody holds the role, whatever roles its connector turns
-    out to write: a chat record's writer can lack one (``writers_may_lack_edges``), and a source may tell a role on some
-    records only (``partly_written``)."""
-    return writers_may_lack_edges(edges, row.get("recordType"), row.get("connectorName")) or partly_written(row, edges)
+    out to write: a chat record's writer can lack one (``writers_may_lack_edges``), a source may tell a role on some
+    records only (``partly_written``), and some never tell it (``role_told``)."""
+    kind, connector = row.get("recordType"), row.get("connectorName")
+    return (writers_may_lack_edges(edges, kind, connector) or partly_written(row, edges)
+            or not all(role_told(connector, kind, e) for e in edges))
 
 
 def _roles_linked(row: Row) -> set[str]:
@@ -937,7 +949,7 @@ def _role_held(row: Row, edges: set[str], role: str, *, missing: bool) -> Verdic
         # a connector may tell a role on some records only: no edge here is not "nobody".
         return Verdict(None, frozenset({role}))
     carried = row.get(ROLE_CARRIERS)
-    if carried is None or not any(f"{row.get('recordType')}:{edge}" in carried for edge in edges):
+    if carried is None or not _carries(row, carried, edges):
         return Verdict(None, frozenset({role}))
     return Verdict(missing)
 

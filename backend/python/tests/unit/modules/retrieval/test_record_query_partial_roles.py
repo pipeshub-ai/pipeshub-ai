@@ -164,6 +164,15 @@ def test_an_author_edge_an_older_build_left_on_a_drive_file_is_not_read(connecto
     assert [p["role"] for p in rows[0]["people"]] == [EntityRelations.OWNED_BY.value]
 
 
+def test_a_drive_file_is_not_said_to_wait_for_the_check_of_its_author() -> None:
+    """The check which roles a source writes never decides a role it does not tell."""
+    query = RecordQuery.model_validate({"where": [_nobody("author")]})
+    rows = [_file(c.value) for c in (*_DRIVES, Connectors.BOX)]
+    for row in rows:
+        del row[ROLE_CARRIERS]
+    assert [engine._roles_unchecked(query, [row], {}) for row in rows] == [{}, {}, {"author": 1}]
+
+
 def test_an_author_edge_of_another_source_is_read() -> None:
     from app.services.graph_db.common.record_query_rows import drop_untold_people
 

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from app.config.constants.arangodb import ProgressStatus
+from app.connectors.core.base.data_processor.record_people import role_told
 from app.models.page_labels import labels_fresh_after
 from app.modules.retrieval import carried_fields
 from app.modules.retrieval.record_fields import (
@@ -20,6 +21,18 @@ from app.utils.not_indexed import is_index_pending
 
 if TYPE_CHECKING:
     from app.modules.retrieval.record_query.pushdown import Pushdown
+
+def drop_untold_people(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``rows`` without the person edges of a role their connector never tells for their record type
+    (``record_people.UNTOLD_ROLES``): an older build wrote them, and a record not synced since still has them. Every store
+    passes its rows through this, so no reader of a row takes such an edge for the role."""
+    for row in rows:
+        people = row.get("people")
+        if people:
+            connector, kind = row.get("connectorName"), row.get("recordType")
+            row["people"] = [p for p in people if role_told(connector, kind, p.get("role"))]
+    return rows
+
 
 # The Ticket list properties a pushed ``lists`` entry may name; any other is
 # refused, since the name is written into the query text. Spelled out, not

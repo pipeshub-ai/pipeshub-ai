@@ -1,4 +1,4 @@
-"""Map Drive v3 `owners` / `lastModifyingUser` / permissions to the record's people fields."""
+"""Map Drive v3 `owners` / `lastModifyingUser` / permissions to the record's people fields. Drive names no author."""
 
 from typing import NamedTuple
 
@@ -27,7 +27,9 @@ def permission_is_direct(permission: dict) -> bool | None:
 
 
 class DriveFilePeople(NamedTuple):
-    authored_by: SourcePerson | None
+    """The people Drive names on a file. No author: the File resource has no creator field, and ownership can be
+    transferred (``permissions.create`` with ``transferOwnership``), so the owner is who holds the file now."""
+
     last_modified_by: SourcePerson | None
     owners: list[SourcePerson]
 
@@ -64,11 +66,7 @@ def _emails_by_id(permissions: list[dict] | None) -> dict[str, str]:
 def drive_file_people(metadata: dict, permissions: list[dict] | None = None) -> DriveFilePeople:
     emails = _emails_by_id(permissions)
     owners = [p for p in (_drive_user_to_person(u, emails) for u in metadata.get("owners") or []) if p]
-    # Drive has no creator field; in My Drive the single owner is the creator.
-    # Shared-drive items are owned by the drive, so they get no author.
-    authored_by = owners[0] if len(owners) == 1 and not metadata.get("driveId") else None
     return DriveFilePeople(
-        authored_by=authored_by,
         last_modified_by=_drive_user_to_person(metadata.get("lastModifyingUser"), emails),
         owners=owners,
     )
@@ -89,7 +87,8 @@ def set_drive_people(record: Record, people: DriveFilePeople) -> None:
             return None
         return person
 
-    record.authored_by = addressed(people.authored_by, EntityRelations.AUTHORED_BY)
+    # Not unknown either: a sync clears the author edge an older build wrote (``record_people.UNTOLD_ROLES``).
+    record.authored_by = None
     record.last_modified_by = addressed(people.last_modified_by, EntityRelations.LAST_MODIFIED_BY)
     if any(not owner.email for owner in people.owners):
         unknown.append(EntityRelations.OWNED_BY.value)

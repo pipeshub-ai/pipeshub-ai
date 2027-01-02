@@ -312,6 +312,7 @@ from app.services.graph_db.common.record_query_rows import (
     WalkEdge,
     bounded_walk,
     classified_entities,
+    drop_untold_people,
     mail_lists_guarded,
     matches_nothing,
     page_label_prune_for,
@@ -32468,7 +32469,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             },
             **({"timeout": timeout_seconds} if timeout_seconds is not None else {}),
         )
-        return [dict(r["row"]) for r in rows or []]
+        return drop_untold_people([dict(r["row"]) for r in rows or []])
 
     # ------------------------------------------------------------------
     # Taxonomy entity resolution (per-org canonical nodes)

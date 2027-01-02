@@ -1693,7 +1693,7 @@ It is a bounded hybrid search beside the engine
   (`Record.people_unknown` keeps the stored ones). `PARTIAL_ROLE_WRITERS` in
   `record_people.py` lists those `(connector, record type, edge)`: Dropbox
   `FILE` last editor (told only inside a shared folder), Google Drive `FILE`
-  author, last editor, owner and direct shares (a person without an address,
+  last editor, owner and direct shares (a person without an address,
   a parent whose sharing could not be read), and Box `FILE` direct shares
   (collaborations read only on a whole read with a licence key). Box's last
   editor is not in it: Box leaves it untold only on a record read back from
@@ -1706,6 +1706,19 @@ It is a bounded hybrid search beside the engine
   under `any_of` or `not` leaves the line); its rows are not unknown, since
   nothing stored says which records the source did not tell. A stored
   per-record list of untold roles would make both exact.
+- **Roles a source never tells** (`UNTOLD_ROLES` in `record_people.py`): a
+  `(connector, record type, edge)` an older build of the connector wrote and
+  the current one does not, because the source has no such field. Google
+  Drive `FILE` author is one: Drive's File has no creator field and ownership
+  can be transferred, so the single owner is not the author. A record not
+  synced since keeps the old edge (the next sync's replace removes it), and
+  the connector's role carriers may still list the pair. So every store's
+  `get_record_query_rows` leaves such edges out of `people`
+  (`record_query_rows.drop_untold_people`), and the evaluator reads the pair
+  as not carried (`role_told`): a named person never matches, and "nobody" or
+  "someone holds r" is unknown. The store's own person pushdown still reads
+  the edge, so such a record with an old edge is dropped from a "nobody holds
+  r" scan instead of being counted unknown; it is right again once synced.
 - **Sources that tell of every assignee** (`stated_assignees.py` in
   `connectors/core/base/data_processor/`). In a source where nobody is
   assigned to anything no record carries the role, and its role carriers say
