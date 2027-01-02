@@ -1701,7 +1701,8 @@ class TestASyncThatBreaks:
 
     @pytest.mark.parametrize("answer", [DOWN, TOO_SLOW])
     @pytest.mark.parametrize(("unread", "opened"), [
-        ("Account", set()), ("Product2", {DEAL, CASE}), ("Opportunity", {CASE}), ("Case", {DEAL}), ("Task", {DEAL, CASE}),
+        ("Account", set()), ("Product2", {DEAL, CASE}), ("Opportunity", {CASE}), ("Case", {DEAL}),
+        ("Task", set()),  # deals and cases ask which calls were logged on them
         *dict.fromkeys(("EntityDefinition", "PricebookEntry", "OpportunityLineItem"), {DEAL, CASE, TASK}).items(),
     ])
     async def test_shows_nobody_new_what_is_hidden_from_them_since(
@@ -1731,7 +1732,7 @@ class TestASyncThatBreaks:
         await world.sync()
         for record in (DEAL, CASE, TASK):
             assert "cy" in world.opens(record)
-            assert world.read_again(record)
+            assert world.trash.indexed_again(record), "by its step, or as soon as the old text was taken out of search"
 
     async def test_for_good_at_the_products_opens_what_waits_for_them_to_who_may(self, world: _World) -> None:
         """They would wait for good as well."""

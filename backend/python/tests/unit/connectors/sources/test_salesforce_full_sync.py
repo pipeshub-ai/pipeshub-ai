@@ -251,8 +251,14 @@ class TestWhatChanged:
         if to in SPOKEN_OF:
             assert all(words in indexed.found(to) for words in says)
         indexed.settle()
+
+        # The call went in the minutes that this one reads again, and nobody can tell that the text was made after that.
         await indexed.full_sync()
-        assert indexed.sent_again() == [], "once"
+        assert set(indexed.sent_again()) <= {DEAL}
+        await indexed.index()
+        indexed.settle()
+        await indexed.full_sync()
+        assert indexed.sent_again() == [], "not with every full sync"
 
     async def test_a_post_that_came_and_went_without_a_trace(self, indexed: _World) -> None:
         """A sync that did not get to the end of the deals had it in the text. No list names it any more."""
