@@ -3736,14 +3736,13 @@ async def test_a_mails_own_state_answers_from_its_mail_node_and_an_absent_one_is
         [{"_key": g.rid(n), "threadId": "T1", "isParent": False, **state} for n, state in states.items() if state],
         C.MAILS.value)
 
-    for name, hit, miss in (("is_read", "FALSE", "TRUE"), ("flag_status", "FLAGGED", "COMPLETE"),
-                            ("importance", "HIGH", "NORMAL")):
-        told = await _told(g, {"field": name, "in": [hit]})
-        assert (_names(g, told), told.unknown) == (["s-unread"], {name: 2}), name
-        told = await _told(g, {"field": name, "in": [miss]})
-        assert (told.total, told.unknown) == (0, {name: 2}), name
-    told = await _told(g, {"field": "flag_status", "in": ["NONE"]})
-    assert (_names(g, told), told.unknown) == (["s-read"], {"flag_status": 2})
+    # Each value asked: the mails that hold it, and the older and Gmail mails unknown, never a miss.
+    for name, asked, hits in (("is_read", "FALSE", ["s-unread"]), ("is_read", "TRUE", ["s-read"]),
+                              ("flag_status", "FLAGGED", ["s-unread"]), ("flag_status", "NONE", ["s-read"]),
+                              ("flag_status", "COMPLETE", []), ("importance", "HIGH", ["s-unread"]),
+                              ("importance", "LOW", ["s-read"]), ("importance", "NORMAL", [])):
+        told = await _told(g, {"field": name, "in": [asked]})
+        assert (_names(g, told), told.unknown) == (hits, {name: 2}), (name, asked)
     # A whole breakdown says which mails are not known, never counts them as unread.
     told = await _told(g, group_by={"field": "is_read"})
     assert sorted((grp.key, grp.count) for grp in told.groups) == [("FALSE", 1), ("TRUE", 1)]
