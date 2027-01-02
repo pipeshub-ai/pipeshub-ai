@@ -486,9 +486,20 @@ async def test_a_label_pass_and_a_sweep_from_the_first_issue_make_a_total_exact(
     tickets = []
     for name in ("a", "b", "c"):
         ticket = _ticket(w, name)
+        # A newer read than the claims the world seeded: those go stale with this upsert, so only a claim this pass
+        # writes can make the chunk current again.
+        ticket.source_version = ticket.source_updated_at = VERSION + 1
         labels.set_values(repo, {"labels": _labels(101, ISSUES[name][1])}, ticket)
         tickets.append(ticket)
+    await w.graph.batch_upsert_records(tickets)
+    for ticket in tickets:
+        stored = await w.graph.get_document(ticket.id, C.RECORDS.value)
+        assert stored is not None and not chunk_is_current(stored, 1), ticket.id
     assert await labels.write_claims(tickets)
+    for name, ticket in zip(("a", "b", "c"), tickets, strict=True):
+        stored = await w.graph.get_document(ticket.id, C.RECORDS.value)
+        assert stored is not None and chunk_is_current(stored, 1), name
+        assert decode_map(stored, SOURCE_ATTRIBUTES) == {key: sorted(str(i) for i in ISSUES[name][1])}, name
     run = _asker(w, monkeypatch, config)
 
     ok, text = await run(where=[{"field": key, "in": ["bug"]}], limit=0)
