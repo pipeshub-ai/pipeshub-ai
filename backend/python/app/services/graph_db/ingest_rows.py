@@ -252,6 +252,10 @@ class IngestRows(Protocol):
         still ``expect``. False, with nothing written, when it is not or the source has no such upload."""
         ...
 
+    async def list_sessions(self, tx: str, org_id: str, connector_id: str) -> list[SessionRow]:
+        """Every kept session of the source, in any state. A caller that changes one holds the source's lock."""
+        ...
+
     async def lock_session(self, tx: str, org_id: str, connector_id: str) -> SessionRow | None:
         """Lock and read the source's open session; None when none is open."""
         ...

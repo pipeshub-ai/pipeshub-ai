@@ -79,7 +79,7 @@ async def drain(
         locked = await tx.lock_ingest_rows(org_id, connector_id, [RowKey(r.id, r.entity, r.external_id) for r in seen])
         await tx.touch_ingest_source(org_id, connector_id, {})
         # One deleted meanwhile came back empty.
-        if gone := [r.id for r in locked.values() if r.state == "undefined" and r.version is None and r.expires_at is None]:
+        if gone := [r.id for r in locked.values() if r.state == "undefined" and r.version is None and r.expires_at is None and r.session is None]:
             await tx.delete_ingest_rows(org_id, connector_id, gone)
         marked = [r for r in locked.values() if r.old_text]
         await hide_items(tx, org_id, connector_id, [r.id for r in marked])

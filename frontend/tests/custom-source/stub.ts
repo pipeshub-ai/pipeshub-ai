@@ -17,6 +17,8 @@ export interface Server {
   closed: string | false;
   /** The address on hold that waits for a confirmation. */
   heldEmail?: string;
+  /** A full sync that waits for an admin, or one that failed. */
+  fullSync?: 'held' | 'failed';
   /** What confirming answers. */
   confirmResult?: 'applied' | 'checking';
   sources: Record<string, unknown>[];
@@ -116,6 +118,14 @@ export async function stub(page: Page, over: Partial<Server> = {}): Promise<Serv
       if (rest?.startsWith('/ingest-admin/credentials/')) {
         server.credentials = [];
         return route.fulfill({ status: 204 });
+      }
+      if (rest === '/ingest-admin/full-sync') {
+        const hold = { holdId: 'h-1', reason: 'too_many_deletes', notSeen: { items: 240, containers: 3, groups: 1 } };
+        return answer(route, { held: server.fullSync === 'held' ? { hold } : null, failed: server.fullSync === 'failed' ? {} : null });
+      }
+      if (rest === '/ingest-admin/full-sync/h-1/decision') {
+        server.fullSync = undefined;
+        return answer(route, {});
       }
       if (rest === '/ingest-admin/problems') {
         return answer(route, {

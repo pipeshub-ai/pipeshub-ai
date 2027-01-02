@@ -105,6 +105,29 @@ for (const theme of ['light', 'dark'] as const) {
         );
       });
 
+      test('a full sync waits for a decision, and one that failed is said', async ({ page }) => {
+        const server = await stub(page, { fullSync: 'held' });
+        await page.goto(`${SOURCE_PAGE}&sourceId=src-1`);
+        const held = page.getByTestId('custom-source-held-sync');
+        await expect(held).toContainText('A full sync is waiting for you');
+        await held.scrollIntoViewIfNeeded();
+        await shot(page, '8-held-sync');
+        await held.getByRole('button', { name: 'Approve removal' }).click();
+        const question = page.getByRole('alertdialog');
+        await expect(question).toBeVisible();
+        await shot(page, '8b-approve-removal');
+        await question.getByRole('button', { name: 'Approve removal' }).click();
+        await expect(held).toHaveCount(0);
+        expect(server.writes).toContain('POST /api/v1/connectors/src-1/ingest-admin/full-sync/h-1/decision');
+
+        server.fullSync = 'failed';
+        await page.reload();
+        const failed = page.getByTestId('custom-source-failed-sync');
+        await expect(failed).toBeVisible();
+        await failed.scrollIntoViewIfNeeded();
+        await shot(page, '8c-failed-sync');
+      });
+
       test('the keyboard goes through one source from top to bottom, and into a question', async ({ page }) => {
         await stub(page, { closed: 'restore', credentials: [{ clientId: 'cl_7Qd2', createdAt: '2026-12-23T09:00:00Z', lastUsedAt: null }] });
         await page.goto(`${SOURCE_PAGE}&sourceId=src-1`);

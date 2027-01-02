@@ -2640,6 +2640,25 @@
         "description": "Voci che richiedono attenzione",
         "none": "Nessun problema."
       },
+      "fullSync": {
+        "failedTitle": "L'ultima sincronizzazione completa non è riuscita",
+        "failedText": "PipesHub non è riuscito a rimuovere tutto ciò che non è stato inviato e si è fermato. Avvia una nuova sincronizzazione completa dal tuo programma.",
+        "title": "Una sincronizzazione completa è in attesa",
+        "source_empty": "Di almeno un tipo non è stato inviato nulla, quindi PipesHub non ha rimosso nulla.",
+        "counts_mismatch": "Quanto ricevuto non corrisponde al conteggio del tuo programma, quindi alcune voci potrebbero non essere riuscite. PipesHub non ha rimosso nulla.",
+        "too_many_deletes": "La sincronizzazione completa ha omesso una parte insolitamente grande della fonte. PipesHub non ha rimosso nulla.",
+        "notSent": "Non inviati: elementi {{items}}, cartelle {{containers}}, gruppi {{groups}}.",
+        "badIds": "Questi ID non possono essere salvati: {{ids}}",
+        "keep": "Non rimuovere",
+        "remove": "Approva rimozione",
+        "confirmTitle": "Rimuovere ciò che non è stato inviato?",
+        "confirmMessage": "Gli elementi e le cartelle vuote non inviati vengono eliminati. I gruppi e le cartelle che contengono ancora qualcosa restano, ma non danno accesso a nessuno finché non vengono inviati di nuovo. Le eliminazioni non si possono annullare.",
+        "approvedToast": "Rimozione approvata",
+        "rejectedToast": "Non verrà rimosso nulla",
+        "changed": "Ciò che attende una decisione è cambiato. Controlla e decidi di nuovo.",
+        "failed": "Impossibile salvare la decisione",
+        "decideLater": "Potrai decidere dopo l'attivazione delle fonti personalizzate in Labs."
+      },
       "held": {
         "title": "Persone in sospeso",
         "description": "Indirizzi con accesso in attesa. Un indirizzo va confermato se è già stato usato o se qualcuno ha rimosso o sospeso il suo account, anche se l'operazione non è stata completata.",

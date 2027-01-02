@@ -2618,6 +2618,25 @@
         "description": "Entradas que requieren atención",
         "none": "No hay problemas."
       },
+      "fullSync": {
+        "failedTitle": "La última sincronización completa falló",
+        "failedText": "PipesHub no pudo terminar de eliminar lo que no se envió y se detuvo. Inicie una nueva sincronización completa desde su programa.",
+        "title": "Una sincronización completa espera su decisión",
+        "source_empty": "No se envió nada de al menos un tipo, así que PipesHub no ha eliminado nada.",
+        "counts_mismatch": "Lo recibido no coincide con el recuento de su programa, así que puede que algunas entradas hayan fallado. PipesHub no ha eliminado nada.",
+        "too_many_deletes": "La sincronización completa omitió una parte inusualmente grande de la fuente. PipesHub no ha eliminado nada.",
+        "notSent": "No enviado: elementos {{items}}, carpetas {{containers}}, grupos {{groups}}.",
+        "badIds": "Estos identificadores no se pueden guardar: {{ids}}",
+        "keep": "No eliminar",
+        "remove": "Aprobar eliminación",
+        "confirmTitle": "¿Eliminar lo que no se envió?",
+        "confirmMessage": "Se eliminan los elementos y las carpetas vacías que no se enviaron. Los grupos y las carpetas que aún contienen algo se conservan, pero no dan acceso a nadie hasta que se envíen de nuevo. Las eliminaciones no se pueden deshacer.",
+        "approvedToast": "Eliminación aprobada",
+        "rejectedToast": "No se eliminará nada",
+        "changed": "Lo que espera una decisión ha cambiado. Revíselo y decida de nuevo.",
+        "failed": "No se pudo guardar su decisión",
+        "decideLater": "Podrá decidir cuando las fuentes personalizadas estén activadas en Labs."
+      },
       "held": {
         "title": "Personas en espera",
         "description": "Direcciones cuyo acceso está pendiente. Una dirección necesita confirmación si ya se usó antes o si alguien eliminó o suspendió su cuenta, aunque no se completara.",

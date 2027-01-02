@@ -29,6 +29,7 @@ import { CUSTOM_SOURCE_TYPE } from './api';
 import { CreateSourceDialog } from './create-source-dialog';
 import { CredentialSection } from './credential-section';
 import { HeldPeopleSection } from './held-people-section';
+import { FullSyncSection } from './full-sync-section';
 import { ReopenSection, useReopenState } from './reopen-section';
 import { ReadFailed } from './shared';
 import { ProblemsSection, SourceStatus } from './source-status';
@@ -285,6 +286,7 @@ function SourceDetail({
             </Callout.Root>
           ) : null}
           <SourceStatus sourceId={sourceId} />
+          <FullSyncSection sourceId={sourceId} readOnly={!enabled} />
           {/* Off, the server still lists and revokes: an admin must be able to stop a leaked secret. */}
           <CredentialSection sourceId={sourceId} readOnly={!enabled} />
           <ProblemsSection sourceId={sourceId} />

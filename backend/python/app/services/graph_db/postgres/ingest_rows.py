@@ -513,6 +513,13 @@ class PostgresIngestRows:
 
     # ---- sessions ----------------------------------------------------------------------------------------------------
 
+    async def list_sessions(self, tx: str, org_id: str, connector_id: str) -> list[SessionRow]:
+        org = _scope(org_id, connector_id)
+        found = await self._in(tx, lambda t: t.fetch(f"""/* pipeshub:ingest.list_sessions */ SELECT {', '.join(_SESSION_COLS)}
+            FROM ingest.ingest_sessions WHERE org_id = $1 AND connector_id = $2 ORDER BY round, session_id""",
+                                                     org, connector_id))
+        return [_session(r) for r in found]
+
     async def lock_session(self, tx: str, org_id: str, connector_id: str) -> SessionRow | None:
         org = _scope(org_id, connector_id)
         r = await self._in(tx, lambda t: t.fetchrow(_LOCK_SESSION, org, connector_id))

@@ -38,6 +38,8 @@ export const ADMIN_ROUTES = [
   ['post', '/explain'],
   ['post', '/reopen'],
   ['post', '/held-emails/confirm'],
+  ['get', '/full-sync'],
+  ['post', '/full-sync/:holdId/decision'],
   ['post', '/credentials/:clientId/revoke-and-close'],
 ] as const;
 
@@ -55,6 +57,7 @@ const sourceParams = z.object({
   params: z.object({
     connectorId: z.string().regex(CONNECTOR_ID),
     clientId: z.string().optional(),
+    holdId: z.string().optional(),
   }),
 });
 
@@ -62,6 +65,7 @@ const CHANGES = new Set([
   'put /settings',
   'post /reopen',
   'post /held-emails/confirm',
+  'post /full-sync/:holdId/decision',
 ]);
 
 export function createAdminRouter(deps: AdminDeps): Router {

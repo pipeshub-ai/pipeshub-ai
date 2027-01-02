@@ -80,6 +80,7 @@ class MemoryWriter:
             **capabilities,
         }
         self.round = 0
+        self.left: set[Key] = set()  # what the last full sync could not close
         self.sessions: dict[str, int] = {}
         self.accounts: dict[str, str] = {}
         self.released: set[str] = set()
@@ -119,17 +120,29 @@ class MemoryWriter:
         key = (target.entity, target.external_id)
         decision = rules.decide_delete(self._claim(key), target, self.now, self.facts(Change(*key)))
         self._save(key, decision, None)
-        if decision.writes and decision.writes.remove and not decision.writes.needs_job:
+        if decision.writes and decision.writes.remove == "close" and decision.writes.needs_job and not self.jobs_run:
+            self.left.add(key)  # there is no job for it: the writer refuses, and the full sync counts it as left
+        elif decision.writes and decision.writes.remove == "close":
+            # The row and what is filed under it stay; nobody reads through it.
+            links = self.links.setdefault(key, Links())
+            links.grants, links.follows = frozenset(), None
+        elif decision.writes and decision.writes.remove and not decision.writes.needs_job:
             self._gone(key)
         return decision
 
     def sweep(self, session: str) -> set[Key]:
-        gone = set()
+        gone, self.left = set(), set()
         order = ("item", "container", "group")
-        for key in sorted(self.rows, key=lambda k: (order.index(k[0]), k)):
-            decision = self._delete(DeleteTarget(*key, sweep_round=self.sessions[session]))
-            if decision.writes and decision.writes.remove:
-                gone.add(key)
+        changed = True
+        while changed:  # a container closed for what it held may be empty on the next pass
+            changed = False
+            for key in sorted(self.rows, key=lambda k: (order.index(k[0]), k)):
+                decision = self._delete(DeleteTarget(*key, sweep_round=self.sessions[session]))
+                writes = decision.writes
+                if writes and writes.remove and not (writes.remove == "close" and writes.needs_job and not self.jobs_run):
+                    self.left.discard(key)  # empty by now: it went the ordinary way
+                    gone.add(key)
+                    changed = True
         return gone
 
     def open_sync(self, name: str) -> None:
@@ -230,7 +243,7 @@ class MemoryWriter:
 
     def _save(self, key: Key, decision: Decision, change: Change | None) -> None:
         writes = decision.writes
-        if writes is None:
+        if writes is None or (writes.remove == "close" and writes.needs_job and not self.jobs_run):
             return
         assert self.jobs_run or not writes.needs_job, f"{key} needs a job, and there are none"
         container, parent = self.place(key)

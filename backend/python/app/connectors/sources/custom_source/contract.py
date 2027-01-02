@@ -106,6 +106,9 @@ REQUEST_CODES: dict[str, tuple[int, bool]] = {
     "body_timeout": (408, True),
     "source_paused": (409, False),
     "source_deleting": (409, False),
+    "session_open": (409, True),
+    "session_closed": (409, False),
+    "hold_changed": (409, False),
     "not_supported_yet": (409, False),
     "settings_changed": (412, False),
     "body_too_large": (413, False),
@@ -133,10 +136,12 @@ ENTRY_CODES: dict[str, bool] = {
     **dict.fromkeys(("not_processed", "access_applying", "entity_deleting", "too_many_uploads"), True),
 }
 
-WARNING_CODES: tuple[str, ...] = ("parent_not_defined", "group_not_defined", "email_pending")
+WARNING_CODES: tuple[str, ...] = ("parent_not_defined", "group_not_defined", "email_pending", "not_in_sync")
 
 #: Every code ``/problems`` answers.
-PROBLEM_CODES: tuple[str, ...] = ("indexing_failed", "unresolved", "resend_needed", "parent_in_other_container")
+PROBLEM_CODES: tuple[str, ...] = (
+    "indexing_failed", "unresolved", "resend_needed", "not_removed", "not_in_sync", "parent_in_other_container",
+)
 
 #: File name endings ``/uploads`` takes: types that can be indexed and have a type of their own to be stored as.
 #: Not those LibreOffice converts to index or to preview (doc, ppt, pptx, xls, rtf, odt), nor PipesHub's own tables.
@@ -151,7 +156,6 @@ FILE_TYPES: tuple[str, ...] = tuple(
 #: Names a later version may use. Until then ``extra="forbid"`` refuses each one by name.
 RESERVED_FIELDS: tuple[str, ...] = (
     "count", "deleteHold", "deny", "grantsRef", "holdId", "membersRef", "orgGrants",
-    "session", "syncId",
 )
 
 # The same expressions as in the OpenAPI file. A surrogate is refused here too.
@@ -554,16 +558,44 @@ UploadId = Annotated[str, Field(min_length=1, max_length=256)]
 Entries = Annotated[list[Any], Field(max_length=LIMITS["itemsPerRequest"], fail_fast=True)]
 
 
+#: The full sync a push belongs to.
+SessionId = Annotated[str, Field(min_length=1, max_length=64)]
+
+
 class GroupsRequest(_Model):
+    session: SessionId = None
     groups: Entries
 
 
 class ContainersRequest(_Model):
+    session: SessionId = None
     containers: Entries
 
 
 class ItemsRequest(_Model):
+    session: SessionId = None
     items: Entries
+
+
+class SessionRequest(_Model):
+    syncId: Annotated[str, Field(min_length=1, max_length=256)]
+
+
+_Count = Annotated[StrictInt, Field(ge=0, le=MAX_SAFE_INTEGER)]
+
+
+class SessionCounts(_Model):
+    groups: _Count
+    containers: _Count
+    items: _Count
+
+
+class FullSyncDecisionRequest(_Model):
+    decision: Literal["approve", "reject"]
+
+
+class SessionCompleteRequest(_Model):
+    counts: SessionCounts
 
 
 class AccessChangesRequest(_Model):

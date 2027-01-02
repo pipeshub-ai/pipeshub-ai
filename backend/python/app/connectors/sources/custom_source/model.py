@@ -363,7 +363,7 @@ class Writes:
     # Store the body and index it again.
     body: bool = False
     access: AccessWrite | None = None
-    remove: Literal["delete", "sweep", "cascade"] | None = None
+    remove: Literal["delete", "sweep", "cascade", "close"] | None = None
     # Too large for one transaction: a background job has to finish it.
     needs_job: bool = False
     # Children of this item that sit in another container lose the inherit link

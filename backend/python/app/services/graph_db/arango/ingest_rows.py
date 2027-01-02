@@ -508,6 +508,14 @@ class ArangoIngestRows:
         )
         return bool(moved)
 
+    async def list_sessions(self, tx: str, org_id: str, connector_id: str) -> list[SessionRow]:
+        self._check_tx(tx, org_id, connector_id)
+        docs = await self._aql(
+            f"FOR d IN {SESSIONS} FILTER d.orgId == @org AND d.connectorId == @connector SORT d.round, d._key RETURN d",
+            {"org": org_id, "connector": connector_id}, tx,
+        )
+        return [_from_doc(SessionRow, d) for d in docs]
+
     async def lock_session(self, tx: str, org_id: str, connector_id: str) -> SessionRow | None:
         self._check_tx(tx, org_id, connector_id)
         docs = await self._aql(

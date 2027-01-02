@@ -492,6 +492,15 @@ class Neo4jIngestRows:
 
     # --- sessions ------------------------------------------------------------------------------------------------
 
+    async def list_sessions(self, tx: str, org_id: str, connector_id: str) -> list[SessionRow]:
+        self._in_tx(tx, org_id, connector_id)
+        found = await self._run(
+            fill("""MATCH (n:<<sessions>>) WHERE n.orgId = $org AND n.connectorId = $connector
+            RETURN properties(n) AS p ORDER BY n.round, n.id""", sessions=known_label(SESSIONS)),
+            tx, org=org_id, connector=connector_id,
+        )
+        return [_row(SessionRow, r["p"]) for r in found]
+
     async def lock_session(self, tx: str, org_id: str, connector_id: str) -> SessionRow | None:
         self._in_tx(tx, org_id, connector_id)
         found = await self._run(

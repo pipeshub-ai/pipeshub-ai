@@ -26,6 +26,14 @@ export interface IngestProblem {
   at: string;
 }
 
+/** A full sync that waits for an admin: nothing of it has been removed. */
+export interface HeldSync {
+  holdId: string;
+  reason: string;
+  notSeen: { items: number; containers: number; groups: number };
+  badIds?: string[];
+}
+
 export interface HeldEmail {
   email: string;
   /** The account that had this address was removed or changed it: nobody gets its access until an admin confirms. */
@@ -87,6 +95,20 @@ export const CustomSourceApi = {
 
   problems: (sourceId: string, cursor: string | null) =>
     page<IngestProblem>(`${admin(sourceId)}/problems`, 'problems', cursor),
+
+  /** The full sync that waits for an admin, and whether the last one failed. */
+  async fullSync(sourceId: string): Promise<{ hold: HeldSync | null; failed: boolean }> {
+    const { data } = await apiClient.get<{ held?: { hold?: HeldSync } | null; failed?: object | null }>(
+      `${admin(sourceId)}/full-sync`,
+      QUIET,
+    );
+    const hold = data?.held?.hold;
+    return { hold: hold?.holdId && hold.notSeen ? hold : null, failed: !!data?.failed };
+  },
+
+  async decideHeldSync(sourceId: string, holdId: string, decision: 'approve' | 'reject'): Promise<void> {
+    await apiClient.post(`${admin(sourceId)}/full-sync/${encodeURIComponent(holdId)}/decision`, { decision }, QUIET);
+  },
 
   heldEmails: (sourceId: string, cursor: string | null) =>
     page<HeldEmail>(`${admin(sourceId)}/held-emails`, 'heldEmails', cursor),

@@ -65,6 +65,10 @@ export const INGEST_ROUTES: ReadonlyArray<
   ['post', '/items/access', 'urgent'],
   ['post', '/access/changes', 'urgent'],
   ['post', '/delete', 'urgent'],
+  ['post', '/sessions', 'normal'],
+  ['get', '/sessions/:sessionId', 'read'],
+  ['post', '/sessions/:sessionId/complete', 'normal'],
+  ['post', '/sessions/:sessionId/abort', 'normal'],
   ['post', '/uploads', 'upload'],
   ['post', '/uploads/complete', 'upload'],
   ['post', '/uploads/abort', 'normal'],
@@ -80,6 +84,9 @@ const SMALL_BODIES = new Set([
   '/schema',
   '/uploads/complete',
   '/uploads/abort',
+  '/sessions',
+  '/sessions/:sessionId/complete',
+  '/sessions/:sessionId/abort',
 ]);
 
 /**
@@ -252,6 +259,7 @@ export function createIngestDoor(options: IngestDoorOptions): Router {
             timeoutMs:
               routeClass === 'urgent' ? timings.urgentBodyMs : timings.bodyMs,
             signal: clientGone,
+            bodyOptional: sub === '/sessions/:sessionId/abort',
           }));
         }
 
@@ -260,7 +268,10 @@ export function createIngestDoor(options: IngestDoorOptions): Router {
           await relay(req, res, {
             method: method.toUpperCase(),
             url:
-              `${options.connectorUrl()}/api/v1/connectors/${connectorId}/ingest${sub}` +
+              `${options.connectorUrl()}/api/v1/connectors/${connectorId}/ingest${sub.replace(
+                ':sessionId',
+                encodeURIComponent(req.params.sessionId ?? '').replace(/%3A/g, ':'),
+              )}` +
               (query < 0 ? '' : req.originalUrl.slice(query)),
             body,
             clientGone,

@@ -160,6 +160,8 @@ NAMED: dict[int, tuple[str, ...]] = {
         "tests/integration/graph_db/test_changed_file_own_copy_real_backends.py",  # 116 / 139
         "tests/integration/graph_db/test_cleanup_contract_real_backends.py",  # 75 / 30
         "tests/integration/graph_db/test_confluence_cloud_recreated_account_real_backends.py",  # not measured
+        "tests/integration/graph_db/test_custom_source_full_sync.py",
+        "tests/integration/graph_db/test_custom_source_full_sync_writers.py",  # not measured
         "tests/integration/graph_db/test_custom_source_locks.py",  # 30 / 21
         "tests/integration/graph_db/test_custom_source_person_changes.py",  # not measured
         "tests/integration/graph_db/test_custom_source_writer.py",  # 83 / 124

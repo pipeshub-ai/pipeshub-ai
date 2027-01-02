@@ -14,9 +14,10 @@ from collections import Counter
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from app import edition_services
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
-from app.connectors.sources.custom_source import graph_writes, rules, watch
+from app.connectors.sources.custom_source import graph_writes, rules, sweep, watch
 from app.connectors.sources.custom_source.content import (
     GRACE_MS,
     Content,
@@ -24,6 +25,7 @@ from app.connectors.sources.custom_source.content import (
 )
 from app.connectors.sources.custom_source.contract import LIMITS
 from app.connectors.sources.custom_source.doors import doors_for
+from app.connectors.sources.custom_source.model import IngestContext
 from app.connectors.sources.custom_source.push_addresses import asker
 from app.connectors.sources.custom_source.upload_storage import (
     StorageElsewhere,
@@ -45,13 +47,13 @@ if TYPE_CHECKING:
 _UPLOADS_PAGE = 200
 _ROWS_PAGE = 1_000
 # The events go before the rows: an expired row is forgotten with what it still owes.
-_PHASES = ("uploads", "events", "rows", "doors")
+_PHASES = ("uploads", "events", "rows", "doors", "sessions")
 _EVENTS_PAGE = 100
 #: One batch's time for events, and the most one source may take of it.
 _EVENTS_SECONDS = 60.0
 _SOURCE_SECONDS = 20.0
 #: Orgs and kinds looked at in one batch while there is nothing to do in them.
-_STEPS = 100
+_STEPS = 125
 _DAY_MS = LIMITS["uploadSeconds"] * 1000
 #: How long a row whose file could not be deleted waits, so that the rows behind it are reached.
 RETRY_MS = 60 * 60 * 1000
@@ -114,6 +116,8 @@ class CustomSourceCleanupTask:
                     counts, next_key = await self._uploads(ctx, org)
                 elif phase == "events":
                     counts, next_key = await self._events(ctx, org, after)
+                elif phase == "sessions":
+                    counts, next_key = await self._sessions(ctx, org, after)
                 elif phase == "doors":
                     counts, next_key = await self._settle_doors(ctx, org, after)
                 else:
@@ -123,6 +127,29 @@ class CustomSourceCleanupTask:
             if cursor is None or counts["processed"]:
                 break
         return BatchResult(**totals, more=cursor is not None, cursor=cursor or {})
+
+    async def _sessions(self, ctx: JanitorContext, org: str, after: str | None) -> tuple[dict[str, int], str | None]:
+        """Idle full syncs end, completed ones are carried on, and old ones are forgotten."""
+        _, rows, store = self._built(ctx)
+        page = await rows.page_expired_sessions(org, ctx.now_ms, after, _EVENTS_PAGE)
+        counts = {"processed": len(page.rows), "failed": 0}
+        if ctx.dry_run or not page.rows:
+            return counts, page.next
+        capabilities = await edition_services.custom_source_edition().capabilities(org)
+        for session in page.rows:
+            source = IngestContext(org, session.connector_id, "cleanup", "", self.name, capabilities)
+            try:
+                if session.state == "open":
+                    await sweep.expire(await self._sender(ctx), source, session.session_id)
+                elif session.counts.get("step") == "sweeping":
+                    await sweep.run(await self._sender(ctx), source, session.session_id)
+                else:
+                    async with store.transaction(explicit=True) as tx:
+                        await rows.delete_sessions(tx.txn, org, [session.session_id], ctx.now_ms)
+            except Exception:
+                counts["failed"] += 1
+                ctx.logger.warning("%s: a full sync is left for later", self.name, exc_info=True)
+        return counts, page.next
 
     async def _settle_doors(self, ctx: JanitorContext, org: str, after: str | None) -> tuple[dict[str, int], str | None]:
         """Accounts that joined or were confirmed get what is listed for them; see ``doors``."""

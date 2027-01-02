@@ -87,6 +87,12 @@ describe('custom source push contract', () => {
       [
         `GET ${base}`,
         ...['groups', 'containers', 'items', 'items/access', 'access/changes', 'delete', 'uploads', 'uploads/complete', 'uploads/abort', 'status'].map((p) => `POST ${base}/${p}`),
+        `POST ${base}/sessions`,
+        `GET ${base}/sessions/{sessionId}`,
+        `POST ${base}/sessions/{sessionId}/complete`,
+        `POST ${base}/sessions/{sessionId}/abort`,
+        `GET ${admin}/full-sync`,
+        `POST ${admin}/full-sync/{holdId}/decision`,
         `GET ${base}/problems`,
         `GET ${base}/schema`,
         `PUT ${base}/schema`,

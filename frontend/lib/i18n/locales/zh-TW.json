@@ -2571,6 +2571,25 @@
         "description": "需要處理的項目",
         "none": "沒有問題。"
       },
+      "fullSync": {
+        "failedTitle": "上次完整同步失敗",
+        "failedText": "PipesHub 未能完成移除未傳送的內容，已停止。請從您的程式發起新的完整同步。",
+        "title": "有一次完整同步等待您處理",
+        "source_empty": "至少有一類內容完全沒有傳送，因此 PipesHub 未刪除任何內容。",
+        "counts_mismatch": "收到的數量與您的程式提供的數量不一致，部分項目可能傳送失敗。PipesHub 未刪除任何內容。",
+        "too_many_deletes": "此次完整同步缺少該來源中異常大的一部分。PipesHub 未刪除任何內容。",
+        "notSent": "未傳送：項目 {{items}}，資料夾 {{containers}}，群組 {{groups}}。",
+        "badIds": "以下 ID 無法儲存：{{ids}}",
+        "keep": "不移除",
+        "remove": "核准移除",
+        "confirmTitle": "移除未傳送的內容？",
+        "confirmMessage": "未傳送的項目和空資料夾將被刪除。群組以及仍包含內容的資料夾會保留，但在重新傳送之前不給任何人存取權。刪除無法復原。",
+        "approvedToast": "已核准移除",
+        "rejectedToast": "不會移除任何內容",
+        "changed": "等待決定的內容已變更。請查看後重新決定。",
+        "failed": "無法儲存您的決定",
+        "decideLater": "在 Labs 中開啟自訂來源後即可決定。"
+      },
       "held": {
         "title": "保留中的人員",
         "description": "存取權限尚待生效的地址。如果某個地址以前使用過，或者有人移除或停用過其帳戶（即使未完成），則需要確認。",

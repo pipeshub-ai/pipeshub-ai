@@ -92,6 +92,7 @@ class Node:
     last_edit: tuple | None = None
     edit_unsure: bool = False  # a push came after it, and a job may have found nothing to change
     moving: bool = False  # too much below it: the new place opens when a job has checked it
+    closed: bool = False  # a full sync did not name it: nobody reads through it until it is sent again
 
 
 class Source:
@@ -262,6 +263,12 @@ class Source:
                 node.complete and node.list_known
             ):
                 access = "stale"  # there is no whole list to compare it with, so its age decides
+        if node.closed and p.access is not UNSET:
+            # Nothing is stored, so only the age of the list counts: the same version is written again.
+            if p.access.version < node.access.version:
+                access = "stale"
+            else:
+                access = "unchanged" if p.access.rule == node.access.rule else "applied"
         if "conflict" in (content, access):
             error = "version_conflict" if content == "conflict" else "access_conflict"
             return Answer("conflict", "conflict", error)
@@ -334,7 +341,7 @@ class Source:
         follows = None if above_missing else above
         if old.state == "live" and not listed:  # no list was taken, so none is written
             grants = old.linked
-            if access == "stale" and (container, parent) == (old.container, old.parent):
+            if old.closed or (access == "stale" and (container, parent) == (old.container, old.parent)):
                 follows = old.follows
         if self.removing and self._gives_new_access(key, old, p, content, grants, follows, wanted):
             return Answer(error="access_applying")
@@ -368,6 +375,7 @@ class Source:
             list_known=old.list_known or access in ("applied", "unchanged"),
             last_edit=None if access == "applied" else old.last_edit,
             edit_unsure=old.edit_unsure,
+            closed=old.closed and not listed,
         )
         error = None
         if content == "stale" or access == "stale":
@@ -458,6 +466,8 @@ class Source:
             return Answer(access="conflict", error="base_version_mismatch")
         if key in self.removing:
             return Answer(error="access_applying")
+        if e.add and node.closed:
+            return Answer(error="base_version_mismatch")
         if not e.remove <= node.linked:
             return Answer(error="nothing_to_remove")
         if self.removing and any(g[0] in ("group", "org") for g in e.add - node.linked):
@@ -559,15 +569,25 @@ class Source:
     def unseen(self, session: int) -> set[Key]:
         return {k for k, n in self.nodes.items() if n.state == "live" and n.round < session}
 
-    def sweep(self, session: int) -> set[Key]:
-        """Take away what the full sync did not name. A container that still has live items stays."""
+    def sweep(self, session: int, left: frozenset[Key] | set[Key] = frozenset()) -> set[Key]:
+        """Take away what the full sync did not name. A group, and a container that still holds something, stay and
+        are closed: nobody reads through them."""
         gone: set[Key] = set()
-        for key in sorted(self.unseen(session), key=lambda k: ("item", "container", "group").index(k[0])):
-            if key[0] == "container" and any(child[0] == "item" for child in self.children(key)):
-                continue
-            self._remove(key, "swept", self.nodes[key].version)
-            self.nodes[key].swept_round = session
-            gone.add(key)
+        order = ("item", "container", "group")
+        changed = True
+        while changed:
+            changed = False
+            for key in sorted(self.unseen(session), key=lambda k: (order.index(k[0]), k)):
+                node = self.nodes[key]
+                if key[0] == "group" or (key[0] == "container" and self.children(key)):
+                    if node.closed or key in left:
+                        continue
+                    node.linked, node.follows, node.closed = frozenset(), None, True
+                else:
+                    self._remove(key, "swept", node.version)
+                    node.swept_round = session
+                gone.add(key)
+                changed = True
         return gone
 
     # -- people ------------------------------------------------------------------------------------------------------

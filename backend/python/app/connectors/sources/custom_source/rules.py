@@ -60,6 +60,12 @@ _GONE = ("deleting", "deleted", "swept")
 _RUNNING = ("removing", "adding")
 # Why an entry is unresolved when it is its place, not its grants.
 _PLACE_REASONS = ("parent_missing", "parent_in_other_container", "container_missing")
+#: A group or container that a full sync did not find: nobody reads through it until it is sent again.
+NOT_IN_SYNC = "not_in_sync"
+#: How long an open full sync waits for its next push.
+SESSION_IDLE_MS = 24 * 60 * 60 * 1000
+#: An entry a full sync did not find and could not remove.
+NOT_REMOVED = "not_removed"
 
 
 # ---------------------------------------------------------------- ids, values
@@ -191,6 +197,8 @@ def _stamped(row: LedgerRow, change: Change, facts: Facts) -> LedgerRow:
         row,
         round=row.round if facts.round is None else facts.round,
         session=change.session or row.session,
+        # Sent again: no longer among what a full sync could not remove.
+        problem=None if row.problem == NOT_REMOVED else row.problem,
     )
 
 
@@ -687,6 +695,17 @@ def _names_stored_place(change: Change, row: LedgerRow, incoming: str) -> bool:
     return all(named[i] and named[i] == stored[i] for i in places)
 
 
+def is_closed(row: LedgerRow) -> bool:
+    """A full sync took away who may read through it. Only its whole access list gives that back."""
+    return row.state == "live" and row.last_error == NOT_IN_SYNC
+
+
+def stays_closed(row: LedgerRow, *, gives_access: bool) -> bool:
+    """Closed, and nothing stored gives anybody access: a full sync has nothing to do and does not count it. The mark
+    alone does not say it, so what is stored (a grant, a waiting address, an inherit link) is looked at."""
+    return is_closed(row) and not gives_access
+
+
 def _decide_update(row: LedgerRow, change: Change, facts: Facts, now_ms: int) -> Decision:
     entity = change.entity
     access = None if change.access is UNSET else change.access
@@ -707,7 +726,13 @@ def _decide_update(row: LedgerRow, change: Change, facts: Facts, now_ms: int) ->
     dropped = False
     if access:
         own, dropped = _own_grants(access, facts)
-        if row.access_digest or access.version != row.access_version:
+        if is_closed(row):
+            # Nothing is stored, so the digest of what was says nothing: the same version is written again.
+            if access.version < (row.access_version or 0):
+                permissions = "stale"
+            else:
+                permissions = "unchanged" if incoming.access == row.access_digest else "applied"
+        elif row.access_digest or access.version != row.access_version:
             same = incoming.access == row.access_digest
             permissions = _compare(access.version, row.access_version, same=same)
         elif access.list_ref:
@@ -876,7 +901,7 @@ def _decide_update(row: LedgerRow, change: Change, facts: Facts, now_ms: int) ->
     waits_for_org = row.last_error == "org_grant_not_allowed" \
         and permissions not in ("applied", "applying", "unchanged")
     # A move is relinked even when the access sent with it is old.
-    relink = current and (moved or (
+    relink = current and not is_closed(row) and (moved or (
         permissions != "stale" and not waits_for_org
         and (reason is not None) != (row.access_state == "unresolved")
     ))
@@ -946,7 +971,10 @@ def _decide_update(row: LedgerRow, change: Change, facts: Facts, now_ms: int) ->
         needs_job=by_job or check_only or large_move,
         cut_children=entity == "item" and moved_container,
     )
-    return Decision(content, permissions, writes, error, _warnings(change, facts, parent, new=False))
+    warnings = _warnings(change, facts, parent, new=False)
+    if is_closed(row) and access is None:
+        warnings = (*warnings, Warn(NOT_IN_SYNC, change.external_id))
+    return Decision(content, permissions, writes, error, warnings)
 
 
 def _decide_removals(
@@ -1093,6 +1121,9 @@ def decide_access_change(
         if change.version == row.access_version:
             return refuse(_refuse("version_conflict", **current), "conflict")
         return refuse(_refuse("stale_access_version", **current), "stale")
+    if add and is_closed(row):
+        # Its action is "send the whole list instead of a change".
+        return refuse(_refuse("base_version_mismatch", **current), "conflict")
     if remove - stored:
         return refuse(_refuse("nothing_to_remove", field="remove"))
     dropped = Grant("org") in add and not facts.org_grants_allowed
@@ -1159,9 +1190,19 @@ def decide_delete(row: LedgerRow, target: DeleteTarget, now_ms: int, facts: Fact
         emptying |= {"list_job": "removing", "job_target": "empty"}
 
     if target.sweep_round is not None:
-        kept = target.entity == "container" and facts.has_items
-        if row.state != "live" or row.round >= target.sweep_round or kept:
+        if row.state != "live" or row.round >= target.sweep_round:
             return Decision("unchanged")
+        # A group, and a container that still holds something, stay: only who may read through them goes.
+        if target.entity == "group" or (target.entity == "container" and facts.has_children):
+            if stays_closed(row, gives_access=bool(facts.stored_grants) or facts.stored_inherit_from != "none"):
+                return Decision("unchanged")
+            # Unresolved with its digests kept: the same list sent again is written again, an older one stays refused.
+            after = replace(
+                _remembered(row, facts), access_state="unresolved", last_error=NOT_IN_SYNC,
+                pending_inherit_from=None, pending_combine=None,
+            )
+            writes = _finish(row, after, now_ms, remove="close", needs_job=long_list)
+            return Decision("applying" if long_list else "applied", writes=writes)
         after = replace(
             _remembered(row, facts), state="swept", swept_round=target.sweep_round,
             delete_version=max(row.version or 0, row.delete_version or 0), **closed,

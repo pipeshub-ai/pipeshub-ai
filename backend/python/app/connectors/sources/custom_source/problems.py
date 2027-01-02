@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from app import edition_services
 from app.config.constants.arangodb import UNSEARCHABLE_STATUSES, ProgressStatus
-from app.connectors.sources.custom_source import contract, graph_writes
+from app.connectors.sources.custom_source import contract, graph_writes, rules
 
 if TYPE_CHECKING:
     from app.connectors.sources.custom_source.model import LedgerRow
@@ -75,6 +75,8 @@ ENTRY_MESSAGES: dict[str, str] = {
 PROBLEM_MESSAGES: dict[str, str] = {
     "indexing_failed": "The item could not be indexed.",
     "hash_mismatch": "The file received does not have the sha256 you sent. Upload it again.",
+    "not_in_sync": "The last full sync did not include this, so nobody reads through it. Send it again to open it.",
+    "not_removed": "The last full sync did not include this, and it is too large to remove at once. It is still here.",
     "unresolved": "Its access could not be applied in full.",
     "group_not_defined": "A group it names has not been sent, or was deleted: nobody reads it through that group.",
     "parent_not_defined": "Its parent has not been sent yet.",
@@ -175,7 +177,7 @@ def _code(row: LedgerRow, *, unsearchable: bool) -> str | None:
     if row.problem in PROBLEM_MESSAGES:
         return row.problem
     if row.access_state == "unresolved":
-        return row.last_error if row.last_error in contract.ENTRY_CODES else "unresolved"
+        return row.last_error if row.last_error in contract.ENTRY_CODES or row.last_error == rules.NOT_IN_SYNC else "unresolved"
     return "indexing_failed" if unsearchable and row.state == "live" else None
 
 

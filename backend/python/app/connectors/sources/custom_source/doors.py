@@ -162,7 +162,7 @@ class Doors:
         keys = [RowKey(r.id, r.entity, r.external_id) for r in found.values()]
         rows = await tx.lock_ingest_rows(org_id, connector_id, keys) if keys else {}
         # One that was deleted meanwhile came back empty.
-        if fresh := [r.id for r in rows.values() if r.state == "undefined" and r.version is None and r.expires_at is None]:
+        if fresh := [r.id for r in rows.values() if r.state == "undefined" and r.version is None and r.expires_at is None and r.session is None]:
             await tx.delete_ingest_rows(org_id, connector_id, fresh)
         await tx.touch_ingest_source(org_id, connector_id, {})
         return {r.id: r for r in rows.values() if r.state == "live"}

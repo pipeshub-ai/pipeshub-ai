@@ -12,7 +12,7 @@ import json
 import re
 import threading
 import time
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -56,6 +56,7 @@ from app.services.graph_db.ingest_rows import DetailsRow, Page
 from tests.support.eventually import until
 from tests.support.openapi_spec import openapi_spec
 from tests.support.schema_config import SchemaConfig
+from tests.unit.connectors.sources.custom_source.test_sweep import Store, own_app
 
 REAL_BIND = credentials.bind
 
@@ -175,6 +176,12 @@ class Writer:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
         self.answer = None
+        # No full sync is kept: what ``GET /`` reads where there can be one.
+        self.rows = SimpleNamespace(list_sessions=AsyncMock(return_value=[]))
+
+    @asynccontextmanager
+    async def writing(self):  # noqa: ANN201
+        yield SimpleNamespace(txn="tx")
 
     async def _write(self, method, ctx, changes, deadline) -> list:
         self.calls.append((method, ctx, list(changes), deadline))
@@ -1123,6 +1130,7 @@ async def test_the_example_of_a_source_has_the_capabilities_of_a_new_one(world: 
     assert said.pop("uploads") is True and answered.pop("uploads") is False
     # Whether there are groups is the one thing that depends on what runs: the example shows a source without them.
     assert said.pop("groups") is False and answered.pop("groups") is ("groups" in granted)
+    assert said.pop("fullSync") is False and answered.pop("fullSync") is ("fullSync" in granted)
     assert said == answered
 
 
@@ -1229,7 +1237,7 @@ def test_every_code_has_its_words_and_no_other_does() -> None:
     assert set(router.ENTRY_MESSAGES) == set(contract.ENTRY_CODES)
     assert set(router.problems.PROBLEM_MESSAGES) == {
         "indexing_failed", "hash_mismatch", "unresolved", "resend_needed",
-        "parent_not_defined", "group_not_defined", "repeated_large_list",
+        "parent_not_defined", "group_not_defined", "repeated_large_list", "not_in_sync", "not_removed",
     }
     assert set(contract.PROBLEM_CODES) <= set(router.problems.PROBLEM_MESSAGES) | set(router.ENTRY_MESSAGES)
 
@@ -1365,7 +1373,56 @@ SIGNED_MS = 1_782_793_800_000
 
 @pytest.mark.parametrize("path", ["/sessions", "/sessions/s-1/complete", "/sessions/s-1/abort"])
 async def test_a_full_sync_is_said_not_to_be_offered(world: World, path: str) -> None:
-    assert reason(await world.post(path, {"syncId": "nightly"})) == (404, "not_offered")
+    body = {"counts": {"items": 0, "containers": 0, "groups": 0}} if path.endswith("complete") else {"syncId": "nightly"}
+    assert reason(await world.post(path, body)) == (404, "not_offered")
+
+
+async def test_a_push_cannot_name_a_full_sync_where_none_is_offered(world: World) -> None:
+    answer = await world.post("/items", {"session": "s-1", "items": [{"id": "a", "version": 1, "title": "t"}]})
+    assert reason(answer) == (404, "not_offered")
+    assert world.writer.calls == []
+
+
+async def test_what_was_sent_and_not_saved_is_noted_for_the_full_sync(world: World) -> None:
+    noted: list[tuple] = []
+
+    async def seen_in_session(ctx: IngestContext, session: str, keys: list, bad: list) -> None:
+        noted.append((ctx.connector_id, session, list(keys), list(bad)))
+
+    world.writer.seen_in_session = seen_in_session
+    world.context = replace(world.context, capabilities=frozenset({"fullSync"}))
+    answer = await world.post("/items", {"session": "s-1", "items": [
+        {"id": "good", "version": 1, "title": "t"}, {"id": "bad", "version": "x"}, {"id": "a ", "version": 1, "title": "t"},
+    ]})
+
+    assert answer.status_code == 200, answer.text
+    [(_, _, changes, _)] = world.writer.calls
+    assert [(c.external_id, c.session) for c in changes] == [("good", "s-1")]
+    assert noted == [(SOURCE, "s-1", [("item", "bad")], ["'a '"])]
+
+
+async def test_the_routes_of_a_full_sync(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = Store()
+    store.source()
+    connectors_main.app.state.custom_source_writer = store  # the fixture takes it away again
+    monkeypatch.setattr(router.sweep, "_own_app", own_app)
+    world.context = replace(world.context, capabilities=frozenset({"fullSync"}))
+
+    opened = await world.post("/sessions", {"syncId": "nightly"})
+    assert opened.status_code == 201, opened.text
+    matches_spec("IngestSession", opened.json())
+    session = opened.json()["sessionId"]
+    assert opened.headers["location"].endswith(f"/sessions/{session}")
+    again = await world.post("/sessions", {"syncId": "nightly"})
+    assert (again.status_code, again.json()["sessionId"]) == (200, session)
+    second = await world.post("/sessions", {"syncId": "other"})
+    assert reason(second) == (409, "session_open") and second.headers["retry-after"] == "30"
+    assert (await world.send("GET", f"/sessions/{session}")).json()["state"] == "open"
+    assert reason(await world.send("GET", "/sessions/unknown")) == (404, "not_found")
+    gone = await world.post(f"/sessions/{session}/abort", {})
+    assert gone.json()["state"] == "aborted"
+    late = await world.post(f"/sessions/{session}/complete", {"counts": {"items": 0, "containers": 0, "groups": 0}})
+    assert reason(late) == (409, "session_closed")
 
 
 async def test_more_entries_than_a_request_holds_names_the_limit(world: World) -> None:

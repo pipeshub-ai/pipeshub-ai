@@ -2570,6 +2570,25 @@
         "description": "Einträge, die Aufmerksamkeit erfordern",
         "none": "Keine Probleme."
       },
+      "fullSync": {
+        "failedTitle": "Die letzte vollständige Synchronisierung ist fehlgeschlagen",
+        "failedText": "PipesHub konnte das Entfernen des nicht Gesendeten nicht abschließen und hat abgebrochen. Starten Sie in Ihrem Programm eine neue vollständige Synchronisierung.",
+        "title": "Eine vollständige Synchronisierung wartet auf Sie",
+        "source_empty": "Von mindestens einer Art wurde nichts gesendet, daher hat PipesHub nichts entfernt.",
+        "counts_mismatch": "Das Empfangene passt nicht zur Anzahl Ihres Programms, einige Einträge sind also vielleicht fehlgeschlagen. PipesHub hat nichts entfernt.",
+        "too_many_deletes": "Die vollständige Synchronisierung hat einen ungewöhnlich großen Teil der Quelle ausgelassen. PipesHub hat nichts entfernt.",
+        "notSent": "Nicht gesendet: Elemente {{items}}, Ordner {{containers}}, Gruppen {{groups}}.",
+        "badIds": "Diese IDs können nicht gespeichert werden: {{ids}}",
+        "keep": "Nicht entfernen",
+        "remove": "Entfernen genehmigen",
+        "confirmTitle": "Nicht Gesendetes entfernen?",
+        "confirmMessage": "Nicht gesendete Elemente und leere Ordner werden gelöscht. Gruppen und Ordner, die noch etwas enthalten, bleiben, geben aber niemandem Zugriff, bis sie erneut gesendet werden. Löschungen lassen sich nicht rückgängig machen.",
+        "approvedToast": "Entfernen genehmigt",
+        "rejectedToast": "Nichts wird entfernt",
+        "changed": "Was auf eine Entscheidung wartet, hat sich geändert. Prüfen Sie es und entscheiden Sie erneut.",
+        "failed": "Ihre Entscheidung konnte nicht gespeichert werden",
+        "decideLater": "Sie können entscheiden, sobald benutzerdefinierte Quellen in Labs aktiviert sind."
+      },
       "held": {
         "title": "Zurückgehaltene Personen",
         "description": "Adressen, deren Zugriff noch aussteht. Eine Adresse muss bestätigt werden, wenn sie bereits früher verwendet wurde oder wenn jemand ihr Konto entfernt oder gesperrt hat, auch wenn das nicht abgeschlossen wurde.",
