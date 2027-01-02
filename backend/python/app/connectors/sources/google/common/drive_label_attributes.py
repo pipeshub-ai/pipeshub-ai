@@ -152,13 +152,14 @@ def label_ids(fetched: Iterable[str]) -> list[str]:
     """The label ids ``fetched`` field refs belong to, once each in first-seen order: what ``includeLabels`` names."""
     out: dict[str, None] = {}
     for ref in fetched:
-        label_id = _label_of(ref)
+        label_id = label_of(ref)
         if label_id:
             out[label_id] = None
     return list(out)
 
 
-def _label_of(ref: str) -> str:
+def label_of(ref: str) -> str:
+    """The label id a field ref belongs to; empty for one that does not parse."""
     part = ref.partition(PART_SEPARATOR)[0]
     try:
         return decode_part(part)
@@ -292,7 +293,7 @@ class DriveLabelAttributeSource(AttributeSource):
                     continue
                 out[ref] = _field_value(field, many=ref in many) if isinstance(field, dict) else Unreadable.READ_FAILED
         for ref in readable:
-            if ref not in out and (any_unread or _label_of(ref) in unread_labels):
+            if ref not in out and (any_unread or label_of(ref) in unread_labels):
                 out[ref] = Unreadable.READ_FAILED
         return out
 
@@ -323,6 +324,7 @@ __all__ = [
     "attribute_kit_for",
     "label_definitions",
     "label_ids",
+    "label_of",
     "readable_fields",
     "with_read_fields",
 ]
