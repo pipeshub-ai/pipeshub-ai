@@ -25493,8 +25493,8 @@ components:
       description: |
         How long leftover data is kept, deployment-wide, and switches for each background clean-up (janitor) task.
         Every key is optional; a missing key takes its default. GET returns every key with its default filled in.
-        A save replaces the stored value as a whole, except that a save without `tasks` keeps the stored task
-        switches. A stored value outside the bounds (edited by hand) is clamped by the readers.
+        A save replaces the stored value as a whole, except `tasks`, which merges by task name: a task not sent keeps
+        its stored switches, and a task sent as `{}` is back on its defaults. A stored value outside the bounds (edited by hand) is clamped by the readers.
       properties:
         softDeleteGraceDays: { type: integer, minimum: 1, maximum: 3650, default: 30, description: Days a soft-deleted item can be restored before it is purged }
         userActivitiesDays: { type: integer, minimum: 31, maximum: 3650, default: 180, description: Days of sign-in history kept (above the 30-day refresh token lifetime) }
@@ -25543,8 +25543,10 @@ components:
         tasks:
           type: object
           description: |
-            Per-task switches by task name (camelCase, matching `^[a-z][A-Za-z0-9]{1,63}$`); a task not listed
-            uses its own defaults
+            Per-task switches by task name (camelCase, matching `^[a-z][A-Za-z0-9]{1,63}$`); a task with no stored
+            switches uses its own defaults. A save merges by task name: a task not sent keeps its stored switches,
+            so send `{}` for each task to put back on its defaults. A `JANITOR_<TASK>_DRY_RUN` environment
+            variable still wins over both the stored switch and the default
           additionalProperties:
             type: object
             additionalProperties: false
@@ -25568,7 +25570,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [name, service, enabled, dryRun, lastRunAt, lastFinishedAt, lastOutcome, lastCounts, consecutiveFailures, nextAt, cursor]
+            required: [name, service, enabled, dryRun, lastRunAt, lastFinishedAt, lastOutcome, lastCounts, consecutiveFailures, nextAt]
             properties:
               name: { type: string, example: heartbeat }
               service: { type: string, enum: [python, node], description: The service that runs the task }
@@ -25594,10 +25596,6 @@ components:
                   failed: { type: integer }
               consecutiveFailures: { type: integer }
               nextAt: { type: integer, nullable: true, description: 'Earliest start of the next run, ms since the epoch (a failing task backs off); null when the task runs on its interval' }
-              cursor:
-                type: object
-                additionalProperties: true
-                description: Where the next run resumes, as the task stores it (for example the organization and the last id it reached); empty once a pass has finished
               backlog: { type: integer, description: Items the task reported still waiting }
 
     AgentHarnessPlatformSettings:
@@ -101262,8 +101260,8 @@ paths:
 
         `agentHarness` is optional; when omitted the stored value is kept.
 
-        `dataRetention` is optional; when sent it replaces the stored value as a whole, when omitted the stored
-        value is kept. A value outside its bounds, or an unknown key, is refused with 400.
+        `dataRetention` is optional; when sent it replaces the stored value as a whole, except `tasks`, which merges by
+        task name (a task sent as `{}` is back on its defaults); when omitted the stored value is kept. A value outside its bounds, or an unknown key, is refused with 400.
 
         **Overrides (UX1):** `featureFlags` holds the flags the admin changed. A flag set to its
         release default follows that default from then on; a flag not sent keeps its stored choice.
@@ -101507,7 +101505,6 @@ paths:
                     lastCounts: { processed: 1, deleted: 0, skipped: 0, failed: 0 }
                     consecutiveFailures: 0
                     nextAt: null
-                    cursor: {}
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':
