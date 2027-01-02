@@ -466,6 +466,28 @@ def test_charts_past_the_document_budget_keep_their_picture_without_text_and_dia
     assert logged_line(caplog.records, logging.WARNING, "drawing_text.budget_spent").drawing_count == kept
 
 
+def test_the_whole_title_docling_adds_as_a_caption_spends_the_document_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+
+    from app.modules.parsers.pptx import chart_smartart
+
+    title = "LONGTITLE " + "x" * 4_000
+    deck = Presentation()
+    for n in range(3):
+        data = CategoryChartData()
+        data.categories = ["KCAT"]
+        data.add_series("KSER", (n,))
+        chart = _chart(_slide(deck, f"Slide {n}").shapes, "COLUMN_CLUSTERED", data)
+        chart.has_title = True
+        chart.chart_title.text_frame.text = title
+    # More than the text this reader adds for the three charts, less than one whole title.
+    monkeypatch.setattr(chart_smartart, "MAX_DOCUMENT_DRAWING_CHARS", 3_000)
+    container = _blocks(_save(deck))
+    assert [sum("x" * 4_000 in str(b.data) for b in container.blocks if b.citation_metadata.slide_number == n)
+            for n in (1, 2, 3)] == [1, 0, 0]
+
+
 def test_a_broken_diagram_frame_is_skipped_and_the_rest_is_kept(
     smartart_blocks: BlocksContainer, caplog: pytest.LogCaptureFixture
 ) -> None:

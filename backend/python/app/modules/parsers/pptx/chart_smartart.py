@@ -130,12 +130,15 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
             except Exception as exc:  # a malformed frame (position, or an item Docling refuses) skips this chart only
                 logger.warning("pptx.chart_picture_skipped", extra={"slide_number": slide_ind + 1, "error_type": type(exc).__name__})
             return
+        texts_before = len(doc.texts)
         try:
             super()._handle_chart(shape, parent_slide, slide_ind, doc, slide_size)
         except MemoryError:
             raise
         except Exception as exc:  # Docling cannot classify or tabulate every chart; that never fails the deck
             logger.warning("pptx.chart_picture_skipped", extra={"slide_number": slide_ind + 1, "error_type": type(exc).__name__})
+        # Docling adds the chart's whole title as the picture's caption, which ``chart_text`` cuts short.
+        self._chart_budget.add_text([item.text for item in doc.texts[texts_before:]])
         try:
             chart = shape.chart
             self._chart_budget.add_part(chart.element)
@@ -205,7 +208,8 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
             root = etree.fromstring(slide.part.related_part(rel_id).blob, _XML_PARSER)
             self._diagram_budget.add_part(root)
             lines, total, cut = diagram_lines(root)
-            self._diagram_budget.add_text(lines)
+            text = "\n".join(lines)
+            self._diagram_budget.add_text([text])
         except MemoryError:
             raise
         except Exception as exc:  # a missing or malformed data part skips this diagram only
@@ -217,7 +221,7 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
                 "pptx.diagram_text_capped",
                 extra={"slide_number": slide_number, "node_count": total, "kept_count": len(lines), "cut_count": cut},
             )
-        return "\n".join(lines) or None
+        return text or None
 
 
 # -- charts ------------------------------------------------------------------------------------------------------------
