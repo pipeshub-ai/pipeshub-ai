@@ -13,7 +13,7 @@ from app.connectors.sources.notion.connector import NotionConnector
 from app.connectors.sources.notion.per_user import acting_as
 from app.models.entities import RecordType
 from tests.unit.connectors.sources.test_notion_per_user_access import _connection
-from tests.unit.connectors.sources.test_notion_sync_cost import _bare
+from tests.unit.connectors.sources.test_notion_sync_cost import _bare, _SyncPoint
 
 _MINUTE = 60 * 1000
 
@@ -155,6 +155,7 @@ async def test_a_page_whose_cleared_mark_could_not_be_written_is_not_counted_rea
     stored = _known(f"{_EDITED}|comments:none|bc:owed")
     connector.data_entities_processor.get_record_by_external_id.return_value = stored
     connector.data_entities_processor.batch_update_nodes = _Records(fails=True).batch_update_nodes
+    connector.pages_sync_point = _SyncPoint()
     connector._owed_budget = 1000
     await connector._read_owed_block_comments({_PAGE: _page()}, {_PAGE: stored})
     assert _PAGE not in connector._comments_saved
@@ -251,6 +252,7 @@ async def test_a_page_this_run_read_in_full_is_not_counted_owed_from_the_listing
     connector.data_entities_processor.get_record_by_external_id.return_value = snapshot
     rows = await connector._records_for_search_object(_page(), "page")
     assert "bc:owed" not in rows[0][0].external_revision_id
+    connector.pages_sync_point = _SyncPoint()
     connector._owed_budget = 0
     await connector._read_owed_block_comments({_PAGE: _page()}, {_PAGE: snapshot})
     connector._report_incomplete_reasons()
@@ -271,3 +273,24 @@ async def test_a_page_whose_owed_read_was_refused_waits_behind_the_pages_never_t
     }
     await connector._read_owed_block_comments({i: {"id": i} for i in stored}, stored)
     assert reads == ["older"]
+
+
+@pytest.mark.asyncio
+async def test_a_page_whose_owed_read_failed_waits_behind_the_others_next_run() -> None:
+    """A failed read leaves the revision as it was. Kept in the re-check's point, the page goes last next run: read
+    first every run, a page that always fails would spend every run's budget."""
+    connector = _bare()
+    reads = _reads(connector, cost=100, fail=frozenset({"newest"}))
+    live, stored = _world(("newest", "2026-03-01T00:00:00.000Z", True), ("older", "2026-01-01T00:00:00.000Z", True))
+    for _ in range(2):
+        connector._forget_last_run()
+        connector._owed_budget = 100
+        await connector._read_owed_block_comments(live, stored)
+    assert reads == ["newest", "older"]
+    assert connector.pages_sync_point.point["owed_failed"] == ["newest"]
+    connector._forget_last_run()
+    connector._owed_budget = 100
+    reads = _reads(connector, cost=100)  # it reads now
+    await connector._read_owed_block_comments(live, {"newest": stored["newest"]})
+    assert reads == ["newest"]
+    assert connector.pages_sync_point.point["owed_failed"] == []
