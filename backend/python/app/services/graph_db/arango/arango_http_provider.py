@@ -28477,7 +28477,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         }},
                         "file": fl == null ? null : {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}},
                         "message": mg == null ? null : {{inThread: mg.inThread, hasAttachments: mg.hasAttachments,
-                                                         hasLinks: mg.hasLinks, hasEdits: mg.hasEdits}},
+                                                         hasLinks: mg.hasLinks, hasEdits: mg.hasEdits,
+                                                         writerKind: mg.writerKind, appIds: mg.appIds,
+                                                         appNames: mg.appNames}},
                         // A ternary, not AND: AQL runs a subquery under AND for every row, and the false branch is lazy from 3.12.1.
                         "attachedFile": (r.recordType IN @attached_file_types) ? LENGTH(FOR af, ae IN 1..1 OUTBOUND r {CollectionNames.NODE_RELATIONS.value}
                             FILTER ae.relationshipType IN @attached_relations AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", af)
@@ -31994,7 +31996,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
     async def get_record_parent_info(
         self,
         record_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, Any] | None:
         """
         Get the current parent information for a record.
@@ -32034,6 +32038,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             )
             return result[0] if result and result[0] else None
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_record_parent_info")
             return None
@@ -34023,7 +34029,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     name: a.name,
                     type: a.type,
                     permissionModel: a.permissionModel,
-                    accessLimit: a.accessLimit
+                    accessLimit: a.accessLimit,
+                    appMessagesSkipped: a.appMessagesSkipped
                 }}
         )
 

@@ -82,6 +82,11 @@ on:
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
       - 'backend/python/app/connectors/sources/google/drive/team/**'
       - 'backend/python/app/connectors/sources/dropbox/**'
+      # test_file_connector_fields_real_backends.py syncs through the Box, Dropbox and Drive team connectors; these are the
+      # other in-tree modules they import (Drive's people, fields and mime/extension helpers among them)
+      - 'backend/python/app/connectors/sources/box/**'
+      - 'backend/python/app/connectors/sources/google/common/**'
+      - 'backend/python/app/connectors/sources/google/drive/utils/**'
       - 'backend/python/app/schema/**'
       - 'backend/python/app/modules/code_graph/**'
       - 'backend/python/app/modules/indexing/vector_membership_backfill.py'
@@ -195,6 +200,8 @@ on:
       - 'backend/python/app/harness/knowledge/read_gate.py'
       - 'backend/python/app/modules/retrieval/people_filter.py'
       - 'backend/python/tests/unit/modules/retrieval/people_*.py'
+      # test_file_connector_fields_real_backends.py: the file connectors' builders need the source-account stand-in
+      - 'backend/python/tests/unit/connectors/sources/microsoft/source_accounts_stub.py'
       - 'backend/python/app/modules/retrieval/person_roles.py'
       - 'backend/python/app/modules/retrieval/entity_permissions.py'
       - 'backend/python/tests/integration/test_duplicate_copies_found_by_real_search_e2e.py'
@@ -273,6 +280,12 @@ on:
       - 'backend/python/tests/integration/graph_db/authenticator_link_support.py'
       # The Notion case postgres/test_authenticator_link_pg.py runs too.
       - 'backend/python/tests/integration/graph_db/test_notion_back_to_workspace_real_backends.py'
+      # The Notion cases postgres/test_notion_per_person_loss_pg.py and test_notion_stored_titles_pg.py run.
+      - 'backend/python/tests/integration/graph_db/test_notion_per_person_loss_real_backends.py'
+      - 'backend/python/tests/integration/graph_db/test_notion_stored_titles_real_backends.py'
+      # The per-person Notion cases on the graph stores run this connector.
+      - 'backend/python/app/connectors/sources/notion/**'
+      - 'backend/python/app/connectors/core/base/user_access.py'
       # Who opens a file made in a chat (postgres/test_artifact_source_access_pg.py): its cases, what they ask, and their storage.
       - 'backend/python/tests/integration/graph_db/artifact_source_access_support.py'
       - 'backend/python/tests/unit/services/artifact_registry/fakes.py'
@@ -569,7 +582,10 @@ jobs:
           sel=("${files[@]}" -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/shared.collected" "${sel[@]}"
           python -m pytest "${sel[@]}" --timeout=600 -rs --durations=20 --junitxml="$RUNNER_TEMP/shared-junit.xml"
-          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/shared-junit.xml" --collected "$RUNNER_TEMP/shared.collected"
+          # The Dropbox editor kept after an account the team list does not name changed the file is a strict xfail: only its last
+          # assertion fails, so it ran; a skip of it still fails.
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/shared-junit.xml" --collected "$RUNNER_TEMP/shared.collected" \
+            --allow-xfail 'test_file_connector_fields_real_backends::test_dropbox_editor_who_is_no_longer_named_does_not_match_as_exact'
 
       # The custom source suites' PostgreSQL cases; their Neo4j and ArangoDB cases run in backend-matrix's graph jobs.
       - name: PostgreSQL custom source suites

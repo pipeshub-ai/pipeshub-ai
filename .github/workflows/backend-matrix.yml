@@ -71,6 +71,11 @@ on:
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
       - 'backend/python/app/connectors/sources/google/drive/team/**'
       - 'backend/python/app/connectors/sources/dropbox/**'
+      # test_file_connector_fields_real_backends.py syncs through the Box, Dropbox and Drive team connectors; these are the
+      # other in-tree modules they import (Drive's people, fields and mime/extension helpers among them)
+      - 'backend/python/app/connectors/sources/box/**'
+      - 'backend/python/app/connectors/sources/google/common/**'
+      - 'backend/python/app/connectors/sources/google/drive/utils/**'
       # The re-index saves that are refused once a sync has run (tests/integration/graph_db/*reindex_after_sync*).
       - 'backend/python/app/connectors/sources/atlassian/confluence_cloud/**'
       - 'backend/python/app/ee/permission_sync/google_drive_workspace.py'
@@ -175,6 +180,9 @@ on:
       # Where real-graph tests live.
       - 'backend/python/tests/integration/*.py'
       - 'backend/python/tests/integration/graph_db/**'
+      # The per-person Notion cases on the graph stores run this connector.
+      - 'backend/python/app/connectors/sources/notion/**'
+      - 'backend/python/app/connectors/core/base/user_access.py'
       # The cleanup contract (tests/cleanup_contract) and the cleanup code it reaches outside services/graph_db and vector_db.
       - 'backend/python/tests/cleanup_contract/**'
       - 'backend/python/app/connectors/services/trash_purge.py'
@@ -326,6 +334,7 @@ on:
       - 'backend/python/tests/unit/connectors/attributes/zendesk_world.py'
       - 'backend/python/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py'
       - 'backend/python/tests/unit/services/graph_db/attr_rev_writers.py'
+      - 'backend/python/tests/unit/connectors/sources/microsoft/source_accounts_stub.py'
       - 'backend/python/tests/unit/migrations/test_gitlab_system_notes_requeue.py'
       - 'backend/python/tests/unit/modules/entity_resolution/conftest.py'
       - 'backend/python/tests/unit/modules/indexing/test_entity_index_rebuild.py'

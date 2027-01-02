@@ -17,6 +17,7 @@ import { ChatSidebarFooter, chatSlots } from '@/config';
 import { ChatSidebarHeader } from './header';
 import { StaticNavSection } from './static-nav-section';
 import { ChatSections } from './chat-sections';
+import { PinnedItemsSection } from './pinned-items-section';
 import { MoreChatsSidebar } from './more-chats-sidebar';
 import { AgentScopedChatSidebar } from './agent-scoped-chat-sidebar';
 import { AgentMoreChatsSidebar } from './agent-more-chats-sidebar';
@@ -245,7 +246,10 @@ function ChatSidebarRoot() {
         ) : opening ? (
           <RailOpening focusRef={neutralRef} />
         ) : (
-          <ChatSections onOpenMoreChats={toggleMoreChatsPanel} />
+          <>
+            <PinnedItemsSection />
+            <ChatSections onOpenMoreChats={toggleMoreChatsPanel} />
+          </>
         )}
       </div>
     </SidebarBase>

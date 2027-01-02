@@ -2730,11 +2730,12 @@ class TestOtherPagesTitles:
                    "created_by": {"id": "n-1"}}
         notion = _Workspace({"page": [_paragraph("p", _typed("Text"))]}, {"page": [comment], "p": [comment]})
         connector = _reader(notion)
+        revision = f"{_EDITED}|comments:0123456789abcdef"  # the page's read found comments
         if cached:
             _, comments = await connector._fetch_page_attachments_and_comments("page")
-            connector._sync_comments["page"] = (_EDITED, comments)
+            connector._sync_comments["page"] = (revision, comments)
             notion.api.retrieve_comments.reset_mock()
-        body = json.dumps(await _streamed(connector))
+        body = json.dumps(await _streamed(connector, revision))
         assert cached is not bool(notion.api.retrieve_comments.await_count)
         assert "another page" in body and _SECRET not in body
 

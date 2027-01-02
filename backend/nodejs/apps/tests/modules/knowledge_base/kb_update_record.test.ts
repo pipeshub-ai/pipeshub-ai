@@ -243,6 +243,16 @@ describe('updateRecord: a new file storage refuses', () => {
       expect(written[0]).to.include(NEW_BYTES)
     })
 
+    it('puts the old bytes back after a 503 that says nothing was saved', async () => {
+      const written = storageWithFlatDocument()
+      execute.onThirdCall().resolves({ statusCode: 503, headers: { 'x-nothing-saved': 'true' }, data: { detail: 'Try again.' } } as any)
+
+      await run()
+
+      expect(written).to.have.length(2)
+      expect(written[1]).to.include(OLD_BYTES)
+    })
+
     // The connector saves before it can fail with a 5xx, and a lost answer says nothing, so the update may have
     // been saved with the new bytes.
     it('keeps the new bytes when the connector answers a 5xx', async () => {

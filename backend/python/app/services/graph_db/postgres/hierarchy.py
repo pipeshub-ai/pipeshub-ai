@@ -418,7 +418,7 @@ class HierarchyMixin(PgBase):
             WHERE d.id <> $2 AND d.doc->>'virtualRecordId' IS NOT NULL""", current_org_id(), record_id, list(CANONICAL_PARENT_RELATION_TYPES), transaction=transaction)
         return [r["v"] for r in rows]
 
-    async def get_record_parent_info(self, record_id: str, transaction: str | None = None) -> dict | None:
+    async def get_record_parent_info(self, record_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         """``{id, type}`` of a record's hierarchy parent (``"record"`` or ``"recordGroup"``; a record over a group), None at the root."""
         org = current_org_id()
         try:
@@ -427,6 +427,8 @@ class HierarchyMixin(PgBase):
                 ORDER BY (e.from_coll = 'records') DESC, e.from_id LIMIT 1""", org, record_id, transaction=transaction)
             return {"id": rows[0]["id"], "type": "recordGroup" if rows[0]["coll"] == "recordGroups" else "record"} if rows else None
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_record_parent_info")
             return None

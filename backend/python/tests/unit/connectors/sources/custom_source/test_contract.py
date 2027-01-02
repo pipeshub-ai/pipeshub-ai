@@ -149,9 +149,7 @@ def test_contract_equals_openapi_limits_and_codes() -> None:
     assert tuple(spec["x-ingest-reserved-fields"]) == contract.RESERVED_FIELDS
     assert sorted(spec["x-ingest-file-types"]) == sorted(contract.FILE_TYPES)  # their order says nothing
     problem_codes = _schemas()["IngestProblem"]["properties"]["code"]["x-extensible-enum"]
-    # one address may be named by every item, so a pending address is not a problem per item
-    warnings = [w for w in contract.WARNING_CODES if w != "email_pending"]
-    assert problem_codes == [*contract.PROBLEM_CODES, *warnings, *contract.ENTRY_CODES]
+    assert problem_codes == list(contract.PROBLEM_CODES)
 
 
 #: The Node API answers these itself.

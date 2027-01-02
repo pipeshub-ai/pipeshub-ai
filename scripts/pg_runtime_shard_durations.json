@@ -4395,6 +4395,8 @@
   "tests/integration/graph_db/postgres/test_named_entity_writes.py::test_two_first_failures_of_a_record_both_count": 0.05,
   "tests/integration/graph_db/postgres/test_named_entity_writes.py::test_values_replace_inside_a_callers_transaction_and_roll_back_with_it": 0.09,
   "tests/integration/graph_db/postgres/test_named_entity_writes.py::test_values_replace_the_records_rows_whole_and_touch_no_other_record": 0.08,
+  "tests/integration/graph_db/postgres/test_notion_per_person_loss_pg.py::test_each_person_keeps_only_what_their_own_account_shows": 4.0,
+  "tests/integration/graph_db/postgres/test_notion_stored_titles_pg.py::test_a_stub_named_after_a_private_page_is_hidden": 1.5,
   "tests/integration/graph_db/postgres/test_operator_scripts.py::test_explain_reads_the_repo_under_its_org": 0.07,
   "tests/integration/graph_db/postgres/test_operator_scripts.py::test_list_for_one_org_shows_only_its_repos": 0.06,
   "tests/integration/graph_db/postgres/test_operator_scripts.py::test_list_without_an_org_shows_every_orgs_repos": 0.23,
