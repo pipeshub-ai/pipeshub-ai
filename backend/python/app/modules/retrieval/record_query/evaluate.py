@@ -695,6 +695,8 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         inner = evaluate(cond.not_, row, recall=recall)
         return Verdict(None if inner.value is None else not inner.value, inner.unknown_fields, included=inner.absent)
     parts = [evaluate(c, row, recall=recall) for c in (cond.all_of if isinstance(cond, AllOf) else cond.any_of)]
+    if not isinstance(cond, AllOf):
+        parts = _without_branches_outside_their_keys(parts)
     unknown = frozenset().union(*(p.unknown_fields for p in parts if p.value is None))
     decisive = False if isinstance(cond, AllOf) else True
     if any(p.value is decisive for p in parts):
@@ -710,6 +712,21 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
     if decisive:
         return Verdict(False, absent=frozenset().union(*(p.absent for p in parts)) if all(p.absent for p in parts) else frozenset())
     return Verdict(True, included=frozenset().union(*(p.included for p in parts)))
+
+
+def _without_branches_outside_their_keys(parts: list[Verdict]) -> list[Verdict]:
+    """An ``any_of``'s branches with a branch whose attribute keys all do not apply to the record read as no match, while
+    another branch does apply: the record is judged by the keys it is in, so ``not(any_of(a, b))`` over two scopes' keys
+    matches each scope's records that its own branch misses. With no branch applying the record stays outside."""
+    outside = [p.value is None and bool(p.unknown_fields) and all(_outside_key(f) for f in p.unknown_fields) for p in parts]
+    if not any(outside) or all(outside):
+        return parts
+    return [Verdict(False) if out else p for p, out in zip(parts, outside, strict=True)]
+
+
+def _outside_key(name: str) -> bool:
+    """An attribute key the record is outside of, as ``_attribute`` marks it; a core field its type never carries is not."""
+    return name.startswith(_NEVER_CARRIED) and is_attribute_key(name.removeprefix(_NEVER_CARRIED))
 
 
 # Set on a recall row: the exact ``RECORD_TYPE:EDGE_TYPE`` pairs its connector's

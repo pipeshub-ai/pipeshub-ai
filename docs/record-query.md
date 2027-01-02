@@ -1081,7 +1081,11 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   and the answer counts it as a record the attribute does not apply to
   (`never_carried`, the key's own line), or, when an attribute prune kept the
   scan from reading such records, says they are not counted (below); grouped by the key it is
-  `(<key> does not apply)`, never `(no <key>)`. Inside that floor a definition
+  `(<key> does not apply)`, never `(no <key>)`. Inside an `any_of`, a branch
+  on a key the record is outside of is no match while another branch applies
+  to it, so `not(any_of(...))` over two data sources' keys judges each row by
+  its own data source's branch; a record outside every branch stays out.
+  Inside that floor a definition
   may narrow further with stored applicability contexts
   (`AttributeDefinition.applicability`), judged against the row alone
   (`attribute_key_scope.applicability_subject`: its connector and record
