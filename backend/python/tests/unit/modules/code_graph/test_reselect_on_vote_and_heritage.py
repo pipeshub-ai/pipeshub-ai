@@ -1,10 +1,15 @@
 """An incremental build leaves the graph a full build would when a repo-wide Go module vote, a go.mod, or a class's
 heritage (base list, Ruby include/extend, Go embedding) changes in a file other files' edges depend on: on each build
 path (in process, partitioned, bounded), with the vote kept on the sync point between builds."""
+from collections.abc import Iterator
+
 import pytest
 
 from app.modules.code_graph import bounded_build
-from app.modules.code_graph.block_projection import changed_heritage
+from app.modules.code_graph.block_projection import (
+    changed_heritage,
+    drop_code_file_blocks,
+)
 from app.modules.code_graph.bounded_build import build_repo_edges
 from app.modules.code_graph.build_budget import BuildBudget
 from app.modules.code_graph.build_state import BuildStateStore, sync_point_key_for
@@ -29,6 +34,12 @@ def _edges(graph) -> set[tuple[str, str, str]]:
 
 
 VOTE: dict = {}
+
+
+@pytest.fixture(autouse=True)
+def _clear_vote() -> Iterator[None]:
+    yield
+    VOTE.clear()
 
 
 async def _full(graph) -> None:
@@ -182,7 +193,12 @@ PY_GP = {
     "sb": ("app/sub.py", b"from app.svc import Service\n\n\nclass Sub(Service):\n    pass\n"),
     "us": ("app/use.py", b"from app.sub import Sub\n\n\ndef run():\n    return Sub().ping()\n"),
 }
+PY_IMPORT_SWAP = {**PY_SAMENAME, "sv": ("pkg/svc.py", b"from pkg.base1 import Base\n\n\nclass Service(Base):\n    pass\n")}
+PY_ALIAS = {**PY, "sv": ("pkg/svc.py", b"from pkg.base1 import Base1 as Left\nfrom pkg.base2 import Base2 as Right\n\n\n"
+                                       b"class Service(Left):\n    pass\n")}
 PY_EDITS = {
+    "python-import-only-swap": (PY_IMPORT_SWAP, "sv", "pkg/svc.py", (b"pkg.base1", b"pkg.base2")),
+    "python-aliased-base": (PY_ALIAS, "sv", "pkg/svc.py", (b"Service(Left)", b"Service(Right)")),
     "python-base-order": (PY_MI_SUB, "sv", "pkg/svc.py", (b"S(A, B)", b"S(B, A)")),
     "python-same-name-base-other-module": (PY_SAMENAME, "sv", "pkg/svc.py", (b"base1.Base", b"base2.Base")),
     "python-grandparent-other-folder": (PY_GP, "sv", "app/svc.py", (b"Service(Base1)", b"Service(Base2)")),
@@ -468,8 +484,9 @@ async def test_a_build_holding_the_go_files_reports_the_stored_vote(graph, index
 
 # ---- the marks projection writes ----------------------------------------------------------------------------------
 
-def _block(key, *bases, context=None) -> dict:
-    return {"_key": key, "pendingEdges": [{"relation": "INHERITS", "toName": b, "context": context} for b in bases]}
+def _block(key, *bases, context=None, type_args=None, bound=None) -> dict:
+    return {"_key": key, "pendingEdges": [{"relation": "INHERITS", "toName": b, "context": context, "typeArgs": type_args,
+                                           "boundTo": bound} for b in bases]}
 
 
 def test_heritage_marks_only_a_changed_base_list() -> None:
@@ -480,6 +497,18 @@ def test_heritage_marks_only_a_changed_base_list() -> None:
     assert changed_heritage([_block(None, "A"), _block(None, "B")], ()) == {"heritage-changed:A", "heritage-changed:B"}
     assert changed_heritage([_block("c", "A", "B")], [_block("c", "B", "A")]) == {"heritage-changed:A", "heritage-changed:B"}
     assert changed_heritage((), [_block("c", "A")]) == set()                                # a first projection
+    assert changed_heritage([_block("c", "A")], [_block("c", "A", type_args=1)]) == {"heritage-changed:A"}  # C# arity
+    # Only the import binding the base's name moved; an aliased base also marks its declared name.
+    assert changed_heritage([_block("c", "A", bound=["m1", "A"])], [_block("c", "A", bound=["m2", "A"])]) == {"heritage-changed:A"}
+    assert changed_heritage([_block("c", "L", bound=["m", "A"])], [_block("c", "R", bound=["m", "B"])]) == {
+        "heritage-changed:L", "heritage-changed:A", "heritage-changed:R", "heritage-changed:B"}
+
+
+@pytest.mark.asyncio
+async def test_dropping_a_files_blocks_marks_its_bases(graph, index_file) -> None:
+    await index_file("sv", "pkg/svc.py", PY["sv"][1], "python")
+    await drop_code_file_blocks(graph, "sv")
+    assert "heritage-changed:Base1" in graph.changed_names["sv"]["changedNames"]
 
 
 @pytest.mark.asyncio
