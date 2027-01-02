@@ -391,6 +391,12 @@ class Verdict:
 _NEVER_CARRIED = "never_carried:"
 
 
+def _outside_attribute(row: Row, name: object) -> bool:
+    """Whether ``name`` is an attribute key ``row`` is outside of (another connector's, or outside the scope the key
+    names): neither a value of it, nor missing it, nor unknown, wherever the key is read."""
+    return is_attribute_key(name) and not attr.applies(row, str(name))
+
+
 def _attribute(cond: FieldCondition, row: Row) -> Verdict:
     """A condition on an attribute key. A record the key does not apply to (another connector's, or one outside the
     scope the key names) is left out, negated or not; an applicable record without a value is ``missing`` and a miss
@@ -398,7 +404,7 @@ def _attribute(cond: FieldCondition, row: Row) -> Verdict:
     key = cond.field
     if attr.is_unknown(row, key):
         return Verdict(None, frozenset({key}))
-    if not attr.applies(row, key):
+    if _outside_attribute(row, key):
         # Out of the condition whether it is negated or not, like a field the record's type never carries (``settle``):
         # a plain miss would turn into a match under a ``not``.
         return Verdict(None, frozenset({_NEVER_CARRIED + key}))
@@ -958,9 +964,8 @@ def aggregate_value(query: RecordQuery, rows: list[Row]) -> AggregateValue:
         # An added aggregate is the extension's value (``extension_value``), not one number here.
         return AggregateValue(None)
     name = str(query.aggregate.field)
-    if is_attribute_key(name):
-        # A record outside the key neither holds a value of it nor lacks one: it is in neither count.
-        rows = [r for r in rows if attr.applies(r, name)]
+    # A record outside an attribute key neither holds a value of it nor lacks one: it is in neither count.
+    rows = [r for r in rows if not _outside_attribute(r, name)]
     read = [r for r in rows if not _aggregate_unknown(name, r)]
     known = [float(v) for v in (field_value(r, name) for r in read) if v is not None]
     missing, unknown = len(read) - len(known), len(rows) - len(read)
@@ -1183,8 +1188,7 @@ def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
     out: dict[str, list[Row]] = {NO_VALUE: [], NAMED_ONLY: [], VALUE_UNKNOWN: [], NOT_KEPT: []}
     for row in rows:
         if not _group_keys(query, row):
-            if is_attribute_key(by.field) and not attr.applies(row, str(by.field)):
-                # Outside the key (another connector, a type or scope that never holds it): not one without a value.
+            if _outside_attribute(row, by.field):
                 out[NOT_KEPT].append(row)
                 continue
             # A record whose value is not known (a chat record with no author edge, commenters not all read) is not one
