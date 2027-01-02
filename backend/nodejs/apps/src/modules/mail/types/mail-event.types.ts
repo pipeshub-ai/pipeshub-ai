@@ -89,7 +89,8 @@ export type MailSendResult =
       // The template refused the data: the sender's request is at fault, not the mail server.
       invalidTemplateData?: true;
     } & MailFailure)
-  // Deadline fired while SMTP may still be in flight — retrying risks a duplicate.
+  // The deadline fired while SMTP may still be in flight, or the connection was lost once the message was handed over:
+  // the mail may have been taken, and another try risks a duplicate.
   | ({ status: 'indeterminate' } & MailFailure)
   // Not attempted: the SMTP server kept failing to connect and is cooling down.
   | ({ status: 'unavailable'; problem: 'unreachable' } & MailFailure);

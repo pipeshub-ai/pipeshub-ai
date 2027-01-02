@@ -8,9 +8,9 @@ export const BACKGROUND_MAIL_RETRY_DELAYS_MS: readonly number[] = [
 ];
 
 /**
- * The mail route's 503: a temporary refusal, a lost connection or settings it could not read just then. Its 502 too, but
- * only the one that says the mail server was not reached: that message never left. Every other 502 (a refused login or
- * message, a proxy's own) is final.
+ * The mail route's 503: a temporary refusal, a connection lost before the message was handed over, or settings it could
+ * not read just then. Its 502 too, but only the one that says the mail server was not reached: that message never left.
+ * Every other 502 (a refused login or message, a proxy's own) is final.
  */
 const isTemporaryMailFailure = (error: unknown): boolean => {
   if (!axios.isAxiosError<{ error?: { message?: string } }>(error)) {

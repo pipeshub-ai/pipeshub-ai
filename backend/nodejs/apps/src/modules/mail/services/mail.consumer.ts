@@ -402,8 +402,8 @@ export class MailConsumer {
         return;
       }
 
-      // indeterminate: the original send may still complete, so a retry could
-      // duplicate it. unavailable: the server is cooling down after repeated
+      // indeterminate: the original send may still complete, or the server may have
+      // taken the mail before the connection was lost, so a retry could duplicate it. unavailable: the server is cooling down after repeated
       // connection failures; the retry ladder would only stall the partition.
       if (
         result.status === 'indeterminate' ||
