@@ -4319,6 +4319,43 @@ class TestPageLabels:
         return [q for q in search.queries if "order by created" in q.get("cql", "") and q.get("cql", "").startswith(kind)]
 
     @pytest.mark.usefixtures("writing")
+    async def test_an_api_token_pass_past_its_time_in_the_sync_leaves_the_rest_for_the_next(
+        self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """No quota bounds a pass over an API token, so a long one would hold the sync up: past its time it stops, and
+        the next sync reads on from the cursor."""
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("20", "21"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        self._listing(search, v1_page("20"), v1_page("21"))
+        monkeypatch.setattr(page_labels, "PAGE_LABELS_WRITE", False)
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        monkeypatch.setattr(page_labels, "PAGE_LABELS_WRITE", True)
+        search.by_created = {
+            None: search_page([labelled(v1_page("20"), "ops")], cursor="c1"),
+            "c1": search_page([labelled(v1_page("21"), "x")]),
+        }
+        now = [0.0]
+
+        async def token_pacer() -> ApiTokenPacer:
+            return ApiTokenPacer()
+        monkeypatch.setattr(connector, "_labels_pacer", token_pacer)
+
+        def slow(request: httpx.Request) -> httpx.Response:
+            # Each page listing request of the pass takes an hour.
+            if AtlassianApiStub.query(request).get("cql", "").startswith("type=page"):
+                now[0] += 60 * 60
+            return search(request)
+        api.on("GET", f"{V1}/content/search", slow)
+        with clock.use_monotonic(lambda: now[0]):
+            await connector._rotate_page_labels(["ENG"])
+
+        assert [q.get("cursor") for q in self._rotation_reads(search)] == [None], "stopped after its time"
+        key = next(k for k in checkpoints.sync_points if "labels_rotation" in k and "CONFLUENCE_PAGE" in k)
+        assert checkpoints.sync_points[key]["cursor"]
+
+    @pytest.mark.usefixtures("writing")
     async def test_the_pass_reads_archived_pages_again_as_the_sync_stores_them(self, api, db, checkpoints, search) -> None:
         """The sync keeps archived pages the account can see, so their labels go stale unless the pass lists them too."""
         api.on("GET", f"{V2}/spaces/77/pages", in_space())
