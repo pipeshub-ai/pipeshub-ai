@@ -80,15 +80,16 @@ _BUILT_IN_TYPES: dict[str, tuple[AttributeType, Cardinality]] = {
     # (https://developer.atlassian.com/platform/teams/components/team-field-in-jira-rest-api).
     "com.atlassian.teams:rm-teams-custom-field-team": (AttributeType.KEYWORD, Cardinality.ONE),
 }
-#: Any other custom type (Jira Software's, an app's) is typed by ``schema.type`` as before, and only as a number, a
-#: date, an option or a string: never a person, a version or a group.
+#: Any other custom type (Jira Software's, an app's) is typed by ``schema.type``, and only as a number, a date, an option
+#: or a string: never a person, a version or a group. These are the types a Forge custom field declares
+#: (https://developer.atlassian.com/platform/forge/manifest-reference/modules/jira-custom-field/) plus ``option``, which
+#: the REST v3 spec's field examples show; ``option-with-child`` has no official source, so such a field is left out.
 _SCALAR_TYPES: dict[str, AttributeType] = {
     "number": AttributeType.NUMBER,
     "date": AttributeType.DATE,
     "datetime": AttributeType.DATE,
     "string": AttributeType.KEYWORD,
     "option": AttributeType.KEYWORD,
-    "option-with-child": AttributeType.KEYWORD,
 }
 _ARRAY_ITEMS: dict[str, AttributeType] = {"option": AttributeType.KEYWORD, "string": AttributeType.KEYWORD}
 #: Custom type namespaces of Jira's own fields: the built-in types, Jira Software's and the Team field. Jira shows their
