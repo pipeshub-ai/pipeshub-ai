@@ -11,6 +11,7 @@ import json
 from collections import Counter
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -309,7 +310,7 @@ async def test_a_refused_comments_read_removes_no_stored_file(recheck: bool) -> 
     connector = _workspace(notion)
     notion.comment_status["b1"] = 403
     pruned: list = []
-    connector._prune_removed_files = lambda page, current: _append(pruned, page)
+    connector._prune_removed_files = lambda page, current, **_: _append(pruned, page)
     # The re-check reads a page as stored; a sync reads one edited since.
     stored = SimpleNamespace(**{**vars(_stored(_EDITED if recheck else "2025-12-01T00:00:00.000Z")),
                                 "parent_external_record_id": None})
@@ -521,12 +522,60 @@ async def test_an_owed_page_whose_blocks_carry_none_only_loses_its_mark(page_com
 
 @pytest.mark.asyncio
 async def test_an_owed_page_keeps_its_mark_when_clearing_it_fails() -> None:
+    """Not read: the re-check reads it again, the run counts it owed, and a full sync keeps it linked."""
     connector = _workspace(_Notion(blocks=3))
     stored = _known(f"{_EDITED}|comments:none|bc:owed")
-    connector.data_entities_processor.get_record_by_external_id.return_value = stored
-    connector.data_entities_processor.batch_update_nodes = _Records(fails=True).batch_update_nodes
-    assert await connector._records_for_search_object(_page(), "page", recheck_comments=True) is None
+    processor = connector.data_entities_processor
+    processor.get_record_by_external_id.return_value = stored
+    processor.batch_update_nodes = _Records(fails=True).batch_update_nodes
+    processor.full_sync_running.return_value = True
+    assert await connector._records_for_search_object(_page(), "page", recheck_comments=True) == []
     assert stored.external_revision_id == f"{_EDITED}|comments:none|bc:owed"
+    assert _PAGE in connector._block_comments_deferred
+    kept = [i for call in processor.note_kept_records.call_args_list for i in call.args[1]]
+    assert "r-1" in kept
+
+
+@pytest.mark.asyncio
+async def test_an_owed_page_a_refused_re_check_left_unknown_streams_the_comments_it_could_read() -> None:
+    """The re-check read b1's comment and was refused b2's: the page still owes them, and its stream keeps b1's."""
+    notion = _Notion(blocks=4, comments={"b1": ["readable note"]})
+    notion.comment_status["b2"] = 403
+    connector = _workspace(notion)
+    connector.data_entities_processor.batch_update_nodes = _Records().batch_update_nodes
+    connector.data_entities_processor.get_record_by_external_id.return_value = _known(
+        f"{_EDITED}|comments:none|bc:owed")
+    rows = await connector._records_for_search_object(_page(), "page", recheck_comments=True)
+    revision = rows[0][0].external_revision_id
+    assert _owes_block_comments(revision)
+    connector._sync_comments.clear()
+    notion.requests.clear()
+    assert "readable note" in await _stream(connector, revision)
+    assert notion.requests["comments"] == 5
+
+
+def _file(record_id: str, external_id: str) -> SimpleNamespace:
+    return SimpleNamespace(id=record_id, external_record_id=external_id, record_type=RecordType.FILE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stored", "deleted"), [
+    # Owed: its read skips the blocks' comments, so a comment attachment a re-check saved is not gone.
+    ("2025-12-01T00:00:00.000Z|bc:owed", ["f-body"]),
+    # Read in full: both are gone from the page.
+    ("2025-12-01T00:00:00.000Z", ["f-comment", "f-body"]),
+])
+async def test_an_edited_owed_page_keeps_the_comment_attachments_it_did_not_read(stored: str, deleted: list) -> None:
+    connector = _workspace(_Notion(blocks=3))
+    processor = connector.data_entities_processor
+    processor.get_record_by_external_id.return_value = _known(stored)
+    processor.get_records_by_parent.return_value = [_file("f-comment", "ca_c-b1-0_plan.pdf"), _file("f-body", "b9")]
+    processor.on_record_deleted = AsyncMock()
+    processor.full_sync_running.return_value = True
+    await _sync(connector)
+    assert [call.args[0] for call in processor.on_record_deleted.await_args_list] == deleted
+    kept = [i for call in processor.note_kept_records.call_args_list for i in call.args[1]]
+    assert ("f-comment" in kept) == ("f-comment" not in deleted)
 
 
 @pytest.mark.asyncio
