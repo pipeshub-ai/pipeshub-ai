@@ -27,7 +27,7 @@ interface InlineEditableNameProps {
   /** Renaming is off for a reason other than permission (the connector is being removed): no edit icon, and the reason is announced. */
   disabledReason?: string;
   /** After a saved rename, for a caller that reads the name from somewhere other than the connectors store. */
-  onRenamed?: () => void;
+  onRenamed?: (name: string) => void;
 }
 
 export function InlineEditableName({

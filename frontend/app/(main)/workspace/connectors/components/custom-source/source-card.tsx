@@ -26,7 +26,7 @@ export function SourceCard({
 }: {
   source: Connector;
   onOpen: () => void;
-  onRenamed: () => void;
+  onRenamed: (name: string) => void;
 }) {
   const canRename = useUserPermission('configureConnector');
   const { t } = useTranslation();

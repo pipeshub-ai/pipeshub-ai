@@ -16,7 +16,7 @@ const INPUT_PADDING_BUFFER = 24;
 interface UseInlineRenameOptions {
   connectorId: string;
   currentName: string;
-  onRenamed?: () => void;
+  onRenamed?: (name: string) => void;
 }
 
 export function useInlineRename({ connectorId, currentName, onRenamed }: UseInlineRenameOptions) {
@@ -101,7 +101,7 @@ export function useInlineRename({ connectorId, currentName, onRenamed }: UseInli
         refusedValueRef.current = null;
         setRenameError(null);
         renameConnectorInstance(connectorId, trimmed);
-        onRenamed?.();
+        onRenamed?.(trimmed);
         addToast({
           variant: 'success',
           title: t('workspace.connectors.settingsTab.renameSuccess'),

@@ -75,6 +75,9 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
   });
   const sources = data?.connectors?.filter((c) => c.type === CUSTOM_SOURCE_TYPE);
   const source = sources?.find((c) => c._key === sourceId);
+  // Shown at once, so the old name does not come back when the list cannot be read again.
+  const renamed = (id: string, name: string) =>
+    void mutate((old) => old && { ...old, connectors: old.connectors?.map((c) => (c._key === id ? { ...c, name } : c)) });
   const back = sourceId ? customSourceHref() : LIST_PATH;
   const nothingHere = !enabled && sources?.length === 0 && !isValidating;
   useEffect(() => {
@@ -143,7 +146,7 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
                   key={item._key}
                   source={item}
                   onOpen={() => router.push(customSourceHref(item._key))}
-                  onRenamed={() => void mutate()}
+                  onRenamed={(name) => renamed(item._key as string, name)}
                 />
               ))}
             </Flex>
@@ -162,6 +165,7 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
           source={source}
           enabled={enabled}
           onChanged={mutate}
+          onRenamed={(name) => renamed(sourceId, name)}
           // Off, with no other source left, there is no list to go to.
           onRemoved={() =>
             router.replace(enabled || sources.some((s) => s._key !== source._key) ? customSourceHref() : LIST_PATH)
@@ -185,11 +189,13 @@ function SourceDetail({
   source,
   enabled,
   onChanged,
+  onRenamed,
   onRemoved,
 }: {
   source: Connector;
   enabled: boolean;
   onChanged: () => Promise<unknown>;
+  onRenamed: (name: string) => void;
   onRemoved: () => void;
 }) {
   const { t } = useTranslation();
@@ -245,7 +251,7 @@ function SourceDetail({
               fontSize="var(--font-size-4)"
               locked={!canRename}
               disabledReason={deleting ? t('workspace.connectors.instanceCard.removing') : undefined}
-              onRenamed={() => void onChanged()}
+              onRenamed={onRenamed}
             />
           </Heading>
           <StateBadge source={source} />

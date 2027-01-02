@@ -21,8 +21,10 @@ vi.mock('@/lib/hooks/use-user-directory-entry', () => ({
 }));
 
 import { CustomSourcePage } from '../custom-source-page';
+import { formatDate } from '@/lib/utils/formatters';
 import { listsFewerThanOverview, parseAllRecordsParams, parseOverviewCount } from '@/app/(main)/knowledge-base/url-params';
 
+const MADE = Date.UTC(2026, 10, 3, 12);
 const USED = Date.UTC(2026, 11, 20, 9, 30);
 let credentials: unknown[];
 let counts: Record<string, unknown>;
@@ -36,7 +38,7 @@ beforeEach(() => {
   http.get.mockReset();
   http.get.mockImplementation(async (url: string) => {
     if (url === '/api/v1/connectors')
-      return { data: { connectors: [source({ createdBy: 'u1', createdAtTimestamp: Date.UTC(2026, 10, 3, 12) })] } };
+      return { data: { connectors: [source({ createdBy: 'u1', createdAtTimestamp: MADE })] } };
     if (url.endsWith('/credentials')) return { data: { credentials } };
     if (url.endsWith('/progress')) return { data: { data: { recordCounts: counts } } };
     if (url.endsWith('/settings')) return { data: { reopenNeeded: false } };
@@ -58,7 +60,7 @@ describe('a custom source card', () => {
     list();
     const c = within(await card());
     expect(await c.findByText('Ada Admin')).toBeTruthy();
-    expect(c.getByText(/Nov 3, 2026|3 Nov 2026/)).toBeTruthy();
+    expect(c.getByText(formatDate(MADE))).toBeTruthy();
     expect(await c.findByText('9 total, 5 indexed, 2 waiting, 1 failed')).toBeTruthy();
     expect(c.getByRole('button', { name: 'Action needed' })).toBeTruthy();
   });
@@ -99,6 +101,22 @@ describe('a custom source card', () => {
     fireEvent.keyDown(c.getByRole('textbox'), { key: 'Enter' });
     await waitFor(() => expect(c.queryByRole('textbox')).toBeNull());
     expect(document.activeElement).toBe(name());
+  });
+
+  it('shows the saved name even when the list cannot be read again', async () => {
+    http.put.mockResolvedValue({ data: {} });
+    list();
+    const c = within(await card());
+    fireEvent.click(c.getByText('CRM notes'));
+    fireEvent.change(c.getByRole('textbox'), { target: { value: 'Tickets' } });
+    const answer = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/connectors') throw new Error('down');
+      return answer(url);
+    });
+    fireEvent.keyDown(c.getByRole('textbox'), { key: 'Enter' });
+    await waitFor(() => expect(c.queryByRole('textbox')).toBeNull());
+    expect(await c.findByRole('button', { name: 'Tickets' })).toBeTruthy();
   });
 
   it('leaves the focus alone when the name is saved by going elsewhere', async () => {
