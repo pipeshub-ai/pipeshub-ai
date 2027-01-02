@@ -474,14 +474,14 @@ class TestScanBatchSize:
         store = _make_store()
         counts = self._recording(store)
         await store.list_keys_in_directory("/services/mcp/instances/")
-        assert counts and counts[0] >= 1000
+        assert counts and counts[0] >= 5000
 
     @pytest.mark.asyncio
     async def test_listing_every_key_reads_keys_in_large_batches(self) -> None:
         store = _make_store()
         counts = self._recording(store)
         await store.get_all_keys()
-        assert counts and counts[0] >= 1000
+        assert counts and counts[0] >= 5000
 
 
 class TestListKeysInDirectory:

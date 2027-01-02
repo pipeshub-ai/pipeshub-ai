@@ -34,8 +34,10 @@ _GLOB_SPECIAL = re.compile(r"([\\*?\[\]])")
 
 # Keys SCAN examines per round trip. SCAN walks the whole database whatever MATCH is, and
 # Redis' default of 10 made every directory listing one round trip per 10 keys in it, which
-# took seconds on a shared Redis.
-_SCAN_COUNT = 1000
+# took seconds on a shared Redis. Each round trip also waits for a turn of the event loop: with
+# 377,000 keys and turns of 5 ms, 1,000 a trip took 6 s and 5,000 took 1.3 s. One call of 5,000
+# holds Redis for 1 to 3 ms; much more would keep its other clients waiting.
+_SCAN_COUNT = 5000
 _CLOSE_ELSEWHERE_TIMEOUT_S = 5.0  # for a client that another thread's event loop has to close
 
 # Compare-and-set in one round trip. ARGV[3] = "1" means "only if the key is absent". KEEPTTL: a swap
