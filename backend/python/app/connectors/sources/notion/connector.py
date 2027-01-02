@@ -2676,10 +2676,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             i for i in sorted(owed, key=lambda i: (owed[i], i), reverse=True)
             if i in live and self._recheck_tries[i] < self._COMMENT_RECHECK_TRIES_PER_RUN
         ]
-        if not todo:
-            return
+        # Planned at the run's first pass, with or without pages to read: each pass's re-check writes when it ran, and
+        # a budget planned after that would be planned from this run's own time, nothing.
         if self._owed_budget is None:
             self._owed_budget = await self._owed_request_budget()
+        if not todo:
+            return
         # A person's token may lack "Read comments": it would read every block as having none.
         if active_connection() is not None and not await self._token_reads_comments(todo[0]):
             return
