@@ -3721,6 +3721,11 @@ async def test_an_outlook_mail_answers_each_mail_field_from_its_own_write_and_an
     assert _names(g, told) == ["o-new", "o-personal"]
     told = await _told(g, mails, {"field": "content_state", "in": ["draft"]})
     assert told.total == 0
+    # The older mail holds no draft flag the query reads: its state is not known, so it neither lacks nor holds one.
+    told = await _told(g, mails, {"field": "content_state", "missing": True})
+    assert (told.total, told.unknown) == (0, {"content_state": 1})
+    told = await _told(g, mails, {"field": "content_state", "missing": False})
+    assert (told.total, _names(g, told), told.unknown) == (2, ["o-new", "o-personal"], {"content_state": 1})
 
 
 # What the Gmail connectors read of a mail (``gmail_core_fields``), set on the record as they set it. The team
@@ -3775,11 +3780,11 @@ async def test_a_gmail_mail_answers_each_mail_field_from_its_own_write_and_an_ol
     # Gmail always stored the subject, so the older mail answers it too.
     told = await _told(g, {"field": "subject", "in": ["Offer"]})
     assert (told.total, told.unknown) == (3, {})
-    # The older mail and Gmail's hold no draft flag the query reads: their state is not known, so neither lacks it.
+    # The older mail holds no draft flag: its state is not known, so it neither lacks nor holds one.
     told = await _told(g, mails, {"field": "content_state", "missing": True})
-    assert (told.total, told.unknown) == (0, {"content_state": 2})
+    assert (told.total, told.unknown) == (0, {"content_state": 1})
     told = await _told(g, mails, {"field": "content_state", "missing": False})
-    assert (told.total, _names(g, told), told.unknown) == (2, ["o-new", "o-personal"], {"content_state": 2})
+    assert (told.total, _names(g, told), told.unknown) == (2, ["g-personal", "g-team"], {"content_state": 1})
 
 
 # ------------------------------------------------- Linear "No priority" rewrite
