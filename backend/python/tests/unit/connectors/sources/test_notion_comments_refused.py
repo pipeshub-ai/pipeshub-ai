@@ -444,6 +444,25 @@ async def test_a_revision_stored_while_the_page_is_read_is_marked_too(moves: int
     assert world.search("ann", SAID) == [PAGE]
 
 
+async def test_row_values_the_owed_pass_could_not_store_are_reported_and_the_sync_goes_on() -> None:
+    world = World("ann", pages=3)
+    world.conn._owed_request_budget = AsyncMock(return_value=0)
+    await world.sync()
+    del world.conn._owed_request_budget
+    save = world.conn._save_content_records
+
+    async def unstored(rows: list) -> bool:
+        await save(rows)
+        return False
+
+    with patch.object(world.conn, "_save_content_records", unstored):
+        await world.sync()
+
+    assert world.conn.full_sync_coverage().read_failed is True
+    assert "row values could not be stored" in world.conn.last_sync_summary["skipped"]
+    assert world.search("ann", SAID) == [PAGE]
+
+
 def _notices(world: World) -> list[str]:
     return [c.kwargs["message"] for c in world.conn.notify.await_args_list if "couldn't read some comments" in c.kwargs["title"]]
 
