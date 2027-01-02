@@ -1765,7 +1765,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                     )
                 elif record is not None and changed_drive and file_id not in self._notes.sharing_read:  # its grants are the list read
                     await self._settle_moved_item(
-                        record, met_by=reader_email or None, owed_to=owed_to,
+                        record, met_by=reader_email or None, owed_to=owed_to, answered=answered,
                         lost_groups=() if owed_to else lost_groups.get(file_id, ()))  # the check listed with them asks their people
                 if not not_stored:
                     answered.add(entry)
@@ -1773,7 +1773,6 @@ class GoogleDriveWorkspacePermissionsMixin:
                 self.logger.warning(f"Still not known who can open item {file_id}: {_failure_summary(e)}")
                 # These only ever add a grant, so they need not wait for good: a read of the item's list gives it too.
                 if owed_to or isinstance(e, _LostGroupUndecided):
-                    answered.discard(f"{file_id}::moved")  # this try may have listed it anew, with a group that went
                     answered.add(entry)
                     if runs + 1 < MAX_HELD_RUNS:
                         again.add(f"{file_id}:{OWED_GRANT}{runs + 1}{OWED_GRANT}{owed_to or ''}:moved")
@@ -1943,14 +1942,16 @@ class GoogleDriveWorkspacePermissionsMixin:
 
     async def _settle_moved_item(
         self, record: Record, *, reader: str | None = None, met_by: str | None = None, owed_to: str | None = None,
-        lost_groups: Collection[str] = (),
+        lost_groups: Collection[str] = (), answered: set[str] | None = None,
     ) -> None:
         """`_settle_stored_grants` for an item that changed drive. Where that fails, for any reason, what Drive answers
         still takes grants away as for an item that stayed: at once by the answers there are, then by a plain check, which
         leaves out who met the item. The failure is raised all the same, so the item is asked about again, and with it the
-        people of each group that goes here: they are listed before it does."""
+        people of each group that goes here: they are listed before it does, and a check listed anew leaves ``answered``."""
 
         async def before_losing(groups: Collection[str]) -> None:
+            if answered:
+                answered.discard(f"{record.external_record_id}:{(met_by or '').lower()}:moved")
             await self._park_holder_recheck(record.external_record_id, met_by, changed_drive=True, groups=groups)
 
         try:

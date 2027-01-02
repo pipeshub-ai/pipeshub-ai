@@ -37,7 +37,7 @@ from app.connectors.sources.google.drive.team.connector import (
 )
 from app.ee.permission_sync import google_drive_workspace
 from app.models.entities import Record, User
-from app.models.permission import EntityType, PermissionType
+from app.models.permission import EntityType, Permission, PermissionType
 
 TEAM, DAVE, ZOE = "team@example.com", "dave@example.com", "zoe@example.com"
 
@@ -1467,25 +1467,28 @@ async def test_a_check_owed_while_the_others_are_asked_again_is_kept(drives: Wor
 
 
 @pytest.mark.parametrize("answer", ["never comes", "comes in the third run"])
-@pytest.mark.parametrize("waited", [1, 2])
+@pytest.mark.parametrize("second", [("=1=",), ("=2=",), (f"=1={DAVE}",), (f"=0={ZOE}",), ("=1=", f"=0={ZOE}")], ids="+".join)
 @pytest.mark.parametrize("first", ["", ALICE])
 async def test_an_answer_that_may_never_come_is_waited_for_as_long_when_the_item_is_listed_twice(
-    drives: Workspace, first: str, waited: int, answer: str,
+    drives: Workspace, first: str, second: tuple[str, ...], answer: str,
 ) -> None:
-    """Dave opens the file, and Drive refuses to say so. It is on the list as just moved and as waited for before."""
+    """Dave opens the file, and Drive refuses to say so, or whether Zoe does. It is on the list as just moved and as waited
+    for before, for all its people or for one of them."""
     ws = drives  # noqa: F811
-    ws.world.add_user(DAVE)
-    ws.records.active_users.append(User(id="u-dave", email=DAVE, is_active=True))
+    for email in (DAVE, ZOE):
+        ws.world.add_user(email)
+        ws.records.active_users.append(User(id=f"u-{email}", email=email, is_active=True))
     ws.world.add_group(TEAM, [CAROL, DAVE])
     ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
     await ws.sync()
     _to(ws, "f", "sd-2", "sd-2", perms=[reader(DAVE)])
     for change in ws.world.log:
         change.affected.discard(DAVE)
-    ws.http.fail("GET", "/drive/v3/files/f", 403, "domainPolicy", when=lambda r: r.identity == DAVE)
+    ws.http.fail("GET", "/drive/v3/files/f", 403, "domainPolicy", when=lambda r: r.identity in (DAVE, ZOE))
     await ws.connector._park_holder_recheck("f", first, changed_drive=True, groups=[TEAM])
-    await ws.connector._park_holder_recheck("f", f"={waited}=", changed_drive=True)
-    assert set(_owed(ws)) == {f"f:{first}:moved", f"f:={waited}=:moved"}
+    for entry in second:
+        await ws.connector._park_holder_recheck("f", entry, changed_drive=True)
+    assert set(_owed(ws)) == {f"f:{entry}:moved" for entry in (first, *second)}
     runs = 0
     while _owed(ws) and runs <= 2 * MAX_HELD_RUNS:
         runs += 1
@@ -1493,7 +1496,44 @@ async def test_an_answer_that_may_never_come_is_waited_for_as_long_when_the_item
             ws.http.clear_faults()
         await ws.sync()
     assert runs == (MAX_HELD_RUNS if answer == "never comes" else 3)
-    assert (DAVE in _people(ws, "f")) == (answer != "never comes") and CAROL not in _people(ws, "f")
+    assert (DAVE in _people(ws, "f")) == (answer != "never comes") and not {CAROL, ZOE} & _people(ws, "f")
+
+
+async def test_a_check_listed_anew_for_a_group_that_goes_stays_though_it_was_answered_before(
+    drives: Workspace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dave opens the file, and his answer is missing in the first run. Another group comes back to the file after the check for
+    all, and goes in the check for Zoe alone, so the next run asks its people."""
+    ws, other = drives, "other@example.com"  # noqa: F811
+    for email in (DAVE, ZOE):
+        ws.world.add_user(email)
+        ws.records.active_users.append(User(id=f"u-{email}", email=email, is_active=True))
+    ws.world.add_group(TEAM, [DAVE])
+    ws.world.add_group(other, [CAROL, DAVE])
+    ws.world.add_item("f", "f.txt", parent="private", owner=BOB)
+    await ws.sync()
+    _to(ws, "f", "sd-2", "sd-2", perms=[reader(DAVE)])
+    for change in ws.world.log:
+        change.affected.discard(DAVE)
+    await ws.sync()
+    ws.http.fail("GET", "/drive/v3/files/f", 403, "domainPolicy", when=lambda r: r.identity in (DAVE, ZOE))
+    await ws.connector._park_holder_recheck("f", "", changed_drive=True, groups=[TEAM])
+    await ws.connector._park_holder_recheck("f", f"=0={ZOE}", changed_drive=True)
+    settle = type(ws.connector)._settle_moved_item
+
+    async def with_other(self: object, record: Record, **kwargs: object) -> None:
+        if kwargs.get("owed_to"):
+            ws.records.permissions["f"].append(
+                Permission(external_id=other, email=other, type=PermissionType.READ, entity_type=EntityType.GROUP))
+        await settle(self, record, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(ws.connector), "_settle_moved_item", with_other)
+        await ws.sync()
+    assert other not in _groups(ws, "f") and "f::moved" in _owed(ws)
+    ws.http.clear_faults()
+    await ws.sync()
+    assert DAVE in _people(ws, "f") and CAROL not in _people(ws, "f") and not _owed(ws)
 
 
 async def _moved_with_a_check_owed(ws: Workspace, perms: list) -> None:  # noqa: F811
