@@ -55,7 +55,8 @@ _BY_EMAIL = {
     "owner.email": EntityRelations.ASSIGNED_TO.value, "contact.email": EntityRelations.REPORTED_BY.value,
     "createdby.email": EntityRelations.CREATED_BY.value,
 }
-_LINKS_TO_PEOPLE = {"Case": _BY_EMAIL, "Task": _BY_EMAIL}
+_BY_ID = {"createdbyid": EntityRelations.CREATED_BY.value, "lastmodifiedbyid": EntityRelations.LAST_MODIFIED_BY.value}
+_LINKS_TO_PEOPLE = {"Opportunity": _BY_ID, "Case": {**_BY_EMAIL, **_BY_ID}, "Task": {**_BY_EMAIL, **_BY_ID}}
 _CASE_WITHOUT_SUBJECT = re.compile(r"Case \S*\d\S*")      # a number the org writes in its own way, as CS-0012
 
 
