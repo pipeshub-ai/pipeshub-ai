@@ -3357,13 +3357,17 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             return
         read = written = 0
         try:
+            # Before the read: a large site's read spends the pass, and its units are the ones to size.
+            await self._size_label_units(units, pacer)
             for unit in rotation_order(units):
                 if pacer.stopped:
                     break
                 space_key = unit.space_key
                 try:
+                    # Read again: the read writes its progress back whole, so it starts from the one holding the count.
+                    point = await self.pages_sync_point.read_sync_point(unit.key) or {}
                     pages, stored = await self._rotate_page_labels_of(
-                        space_key, RecordType(unit.record_type), unit.key, dict(unit.point), pacer)
+                        space_key, RecordType(unit.record_type), unit.key, point, pacer)
                     read, written = read + pages, written + stored
                 except AtlassianQuotaExhausted:
                     raise
@@ -3372,7 +3376,6 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     log_skipped_part(self.logger, e, f"Could not read the labels of space {space_key}: {e}")
                     self._note_problem(f"Space {space_key}: couldn't read some page labels; the next sync goes on",
                                        unread=False)
-            await self._size_label_units(units, pacer)
         finally:
             await pacer.close()
         await self._end_labels_pass(units, pacer, read, written)
@@ -3536,11 +3539,11 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 break
             if not next_url:
                 # The pass ended: the next one starts at the next sync, from the first page created.
-                # A count sized this pass only: the next one is sized by this pass's pages.
+                # A count sized this pass only: the next one is sized by this pass's pages. The write merges into the
+                # stored point, so the count is written empty, as the cursor is.
                 await self.pages_sync_point.update_sync_point(key, {
-                    **{k: v for k, v in point.items() if k not in ("sizedPages", "sizings")}, "cursor": "",
-                    "passStartedAt": "", "passPages": 0, "lastPassStartedAt": started,
-                    "lastPassEndedAt": clock.now_ms(), "lastPassPages": pass_pages})
+                    **point, "cursor": "", "passStartedAt": "", "passPages": 0, "lastPassStartedAt": started,
+                    "lastPassEndedAt": clock.now_ms(), "lastPassPages": pass_pages, "sizedPages": "", "sizings": ""})
                 break
             await self.pages_sync_point.update_sync_point(
                 key, {**point, "cursor": next_cursor, "passStartedAt": started, "passPages": pass_pages})
