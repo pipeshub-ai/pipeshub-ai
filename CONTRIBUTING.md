@@ -293,8 +293,8 @@ Other editions are built on this repository. They plug in only through the files
 working default here. Keep that default working, and do not add edition-specific logic anywhere else. The
 signatures are a public API: change one only in a pull request that updates the default and its tests with it.
 
-One exception: three paid features may live in this repository, permission sync's readers, the licence check and SAML
-single sign-on. Their code goes in named `ee/` directories and files (listed under the edition guard below), and shared
+One exception: four paid features may live in this repository, permission sync's readers, the licence check, SAML
+single sign-on, and sharing dashboards and their reports. Their code goes in named `ee/` directories and files (listed under the edition guard below), and shared
 code may import from those and no other `ee/` path.
 A separate maintainer decision (#7449) keeps the licence admin page (`frontend/app/(main)/workspace/license/`) in the shared frontend rather than under
 `ee/`: its key entry and, once they are added, in-product screens to start a trial, buy a key and handle the return
@@ -332,11 +332,15 @@ Docs cover this repository's code only, and only as reference: design, decisions
 tracking (status boards, work logs, evidence captures, work-package records, research and review notes) is kept
 outside this repository, as is an edition's own design notes; nothing adds marked rows here for a test to skip.
 
-Those three paid features, each in its own named `ee/` paths, are turned on by a licence key:
+Those four paid features, each in its own named `ee/` paths, are turned on by a licence key:
 permission sync's readers (`backend/python/app/ee/permission_sync/`, tests in
 `backend/python/tests/unit/ee/permission_sync/`), the licence check (`backend/nodejs/apps/src/ee/modules/license/`,
-tests in `backend/nodejs/apps/tests/ee/modules/license/`) and SAML single sign-on, which works only while the key
-covers the feature `sso`. SAML shares its directories with other editions' code, so the guard admits its files one by
+tests in `backend/nodejs/apps/tests/ee/modules/license/`), sharing dashboards and their reports, where
+giving somebody read access, and using it, works only while the key covers the feature `dashboardSharing`, and taking it
+back always works (`backend/nodejs/apps/src/ee/modules/dashboard-sharing/`, tests in
+`backend/nodejs/apps/tests/ee/modules/dashboard-sharing/`; for the reports `backend/python/app/ee/dashboard_sharing/`, tests in
+`backend/python/tests/unit/ee/dashboard_sharing/`; and `frontend/ee/app/(main)/dashboards/`), and SAML single sign-on,
+which works only while the key covers the feature `sso`. SAML shares its directories with other editions' code, so the guard admits its files one by
 one: `saml.controller.ts`, `saml.routes.ts`, `samlDesktopHandoff.service.ts` and `passport.adapter.ts` under
 `backend/nodejs/apps/src/ee/modules/auth/`, their tests under `backend/nodejs/apps/ee/tests/modules/auth/`, and
 `frontend/ee/app/(main)/workspace/authentication/components/forms/xml-upload-field.tsx`; it admits two SAML-only
