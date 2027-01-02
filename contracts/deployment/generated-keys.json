@@ -12,6 +12,11 @@
       "why": "one-time claim with an expiry"
     },
     {
+      "file": "backend/python/app/agents/mcp/tool_cache.py",
+      "key": "path",
+      "why": "a cached tool list with an expiry, not made at start"
+    },
+    {
       "file": "backend/python/app/agents/openapi/store.py",
       "key": "get_oauth_state_claim_path(state)",
       "why": "one-time claim with an expiry"

@@ -207,7 +207,11 @@ from app.services.messaging.dependency_outage import (
     OUTAGE_SINCE_FIELD,
     DependencyUnavailableRequeue,
 )
-from app.services.messaging.download_stall import DownloadStalledRequeue
+from app.services.messaging.download_stall import (
+    DownloadStalledRequeue,
+    first_answer_wait_s,
+    long_wait_for,
+)
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
@@ -4147,14 +4151,19 @@ class RecordEventHandler(BaseEventService):
                     too_large: str | None = None
                     # A connector may pad a slow answer to keep it alive; a waiting reader keeps the short limit.
                     padding = "" if resuming_enrichment or parse_now else "?allowPadding=true"
+                    source_connector = payload.get("connectorName") or (record or {}).get("connectorName")
                     try:
-                        with stage("download"):
+                        with stage("download"), long_wait_for(
+                            connector_id, source_connector, reader_waiting=bool(resuming_enrichment or parse_now),
+                        ) as long_wait:
                             response = await make_api_call(
                                 route=f"{connector_url}/api/v1/internal/stream/record/{record_id}{padding}", token=token,
                                 max_bytes=download_limit, spool_body=True,
                                 size_hint=known_size if isinstance(known_size, int) and known_size > 0 else None,
                                 # A repository's file is indexed as its own lines: never as the JSON it parses to.
-                                raw_body=is_repository_connector(payload.get("connectorName") or (record or {}).get("connectorName")),
+                                raw_body=is_repository_connector(source_connector),
+                                first_answer_s=first_answer_wait_s if long_wait else None,
+                                wait_longer=long_wait.claim if long_wait else None,
                             )
                     except SpoolFull as full:
                         raise SpoolFullRequeue(

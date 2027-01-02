@@ -81263,6 +81263,13 @@ paths:
         Treat breadcrumb entries as labels, not as nodes guaranteed to be
         navigable.
 
+        A `nodeId` that passes the access check can still be refused by the
+        listing itself, which answers `404` ("Node not found") instead of an
+        empty view: for example an item below a record group that hides its
+        children from browsing, or a node that is deleted, or that the caller
+        loses access to, while the request runs. Handle both answers as
+        "nothing to open here".
+
         **A connected app with a limit:** the opened record's `context_block`, and each row's
         `context_summary`, names nothing
         outside the limit beside the record. Its `External Parent ID` reads
@@ -81404,7 +81411,8 @@ paths:
           description: |
             Successful operation. A node that does not exist or is not
             accessible returns an empty view (null `current`, empty `rows`)
-            rather than an error.
+            rather than an error. A node the listing itself refuses is
+            answered `404` instead.
           content:
             application/json:
               schema:
@@ -81441,7 +81449,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: The authenticated user could not be resolved
+          description: |
+            Nothing can be listed for this request (`HTTP_NOT_FOUND`):
+            - "Node not found": `nodeId` passed the access check but the
+              listing refused it, for example because it is below a record
+              group that hides its children from browsing, or because it was
+              deleted or the caller lost access to it while the request ran.
+            - "User not found": the authenticated user could not be resolved.
           content:
             application/json:
               schema:
