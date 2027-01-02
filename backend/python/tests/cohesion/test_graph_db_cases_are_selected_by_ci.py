@@ -56,6 +56,7 @@ NOT_SELECTED: dict[str, str] = {
     "test_people_lookup_real_backends.py::test_broad_prefix_at_scale": "a stress case, by hand",
     "test_commenters_simulator_gate.py": "by hand, against the connectors simulator (rtest-remote.sh --sim), which no job serves",
     "test_joint_connector_simulator.py": "by hand, against the connectors simulator (rtest-remote.sh --sim), which no job serves",
+    "test_zendesk_ticket_values_simulator.py": "by hand, against the connectors simulator (rtest-remote.sh --sim), which no job serves",
 }
 
 
