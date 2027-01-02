@@ -263,6 +263,7 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/attributes/cases.py",
     f"{PYTHON}/tests/unit/connectors/attributes/conformance.py",
     f"{PYTHON}/tests/unit/connectors/attributes/fakes.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/drive_labels_world.py",
     f"{PYTHON}/tests/unit/connectors/attributes/github_world.py",
     f"{PYTHON}/tests/unit/connectors/attributes/notion_world.py",
     f"{PYTHON}/tests/unit/connectors/attributes/salesforce_world.py",
