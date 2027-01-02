@@ -144,6 +144,13 @@ class TestLookupValues:
         assert out == dict.fromkeys(("7001", "7002", "7004"), Unreadable.READ_FAILED)
         assert unread is True
 
+    def test_an_organization_no_page_sideloaded_is_named_from_the_listed_organizations(self) -> None:
+        names = _names(organization_name={"88": "Partner Org"}.get)
+        out, unread = lookup_values(_ticket(**{"7002": 88}), TARGETS, names)
+        assert out == {"7002": "Partner Org"} and unread is False
+        builtin, _ = builtin_values({"id": 1, "organization_id": 88}, names)
+        assert builtin["organization"] == "Partner Org"
+
     def test_an_unset_lookup_is_left_as_zendesk_gives_it(self) -> None:
         out, unread = lookup_values(_ticket(**{"7001": None, "7004": [], "7003": ""}), TARGETS, _names())
         assert out == {} and unread is False

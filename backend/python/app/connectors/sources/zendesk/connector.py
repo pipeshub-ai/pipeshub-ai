@@ -1105,7 +1105,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             organizations=self._sideloaded_names["organizations"], brands=self._sideloaded_names["brands"],
             forms=self._sideloaded_names["ticket_forms"], metric_sets=self._sideloaded_metric_sets,
             user_name=self._user_name, group_name=self._group_name, agent_statuses=self._custom_status_agent_labels,
+            organization_name=self._organization_name,
         )
+
+    def _organization_name(self, organization_id: object) -> str | None:
+        return str((self._org_id_to_data.get(str(organization_id)) or {}).get("name") or "").strip() or None
 
     def _user_name(self, user_id: object) -> str | None:
         return str(self._user_data(user_id).get("name") or "").strip() or None

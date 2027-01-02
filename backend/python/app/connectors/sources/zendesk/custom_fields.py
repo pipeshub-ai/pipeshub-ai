@@ -178,11 +178,17 @@ class TicketNames:
     metric_sets: Mapping[str, Mapping[str, Any]]
     user_name: Callable[[object], str | None] = _no_name
     group_name: Callable[[object], str | None] = _no_name
+    # An organization the pages did not sideload, named from the organizations the sync listed.
+    organization_name: Callable[[object], str | None] = _no_name
     agent_statuses: Mapping[str, str] = field(default_factory=dict)
 
 
 def _named(raw_id: object, names: Mapping[str, str]) -> str | None:
     return names.get(str(raw_id)) if raw_id is not None else None
+
+
+def _organization(raw_id: object, names: TicketNames) -> str | None:
+    return _named(raw_id, names.organizations) or (names.organization_name(raw_id) if raw_id is not None else None)
 
 
 def builtin_values(ticket: Mapping[str, Any], names: TicketNames) -> tuple[dict[str, Any], frozenset[str]]:
@@ -213,7 +219,7 @@ def builtin_values(ticket: Mapping[str, Any], names: TicketNames) -> tuple[dict[
                                     ("ticket_form", ticket.get("ticket_form_id"), names.forms)):
         if raw_id is None:
             continue
-        name = _named(raw_id, table)
+        name = _organization(raw_id, names) if field_id == "organization" else _named(raw_id, table)
         if name:
             out[field_id] = name
         else:
@@ -301,7 +307,7 @@ def lookup_values(ticket: Mapping[str, Any], targets: Mapping[str, str],
             name_of = names.user_name
         else:
             def name_of(raw_id: object) -> str | None:
-                return _named(raw_id, names.organizations)
+                return _organization(raw_id, names)
         if isinstance(value, list):
             named = _names(value, name_of)
         else:
