@@ -4431,6 +4431,42 @@ class TestArchivedPagesOnTheIncrementalPermissionPaths:
         assert "11" in db.records and db.records["11"].id in db.kept_records
         assert connector.full_sync_coverage().complete is False, "the page's filter membership is not known"
 
+    @pytest.mark.parametrize("next_sync", ["archived-search-finds-nothing", "listing-incomplete"])
+    async def test_a_filtered_out_archived_page_in_the_trash_stays_there_through_the_next_full_sync(
+        self, api, db, checkpoints, search, next_sync: str,
+    ) -> None:
+        """Soft deleted by one full sync, it is still listed as archived by the next. Only the recovery of what is not
+        stored may take it out of the trash, and the filters still leave it out: neither the archived keep list nor the
+        read of its access again may save it back."""
+        db.soft_delete = True
+        connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
+        self._exclude(connector, "11")
+        checkpoints.sync_points.clear()
+        db.full_sync = True
+        await connector._sync_spaces_content([ENG])
+        assert in_connector_trash(db.records["11"])
+
+        checkpoints.sync_points.clear()
+        db.kept_records.clear()
+        if next_sync == "archived-search-finds-nothing":
+            real = search.__call__
+
+            def lagging(request: httpx.Request) -> httpx.Response:
+                if "archived" in AtlassianApiStub.query(request).get("cqlcontext", ""):
+                    return json_response(search_page([]))
+                return real(request)
+            api.on("GET", f"{V1}/content/search", lagging)
+        else:
+            # The listing's next link points back at the page it came from, so the listing ends incomplete.
+            search.by_cursor = {
+                None: search_page([with_read_restriction(v1_page("10"))], cursor="C2"),
+                "C2": search_page([], cursor="C2"),
+            }
+        await connector._sync_spaces_content([ENG])
+
+        assert in_connector_trash(db.records["11"]), "the next full sync leaves it in the trash"
+        assert db.records["11"].id not in db.kept_records, "a record in the trash is not kept as a live one"
+
     async def test_a_full_sync_keeps_an_archived_page_the_filters_admit(self, api, db, checkpoints, search) -> None:
         connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
         self._exclude(connector, "99")

@@ -26,6 +26,7 @@ from app.connectors.core.base.data_processor.source_accounts import SourceAccoun
 from app.models.permission import EntityType
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
+    in_connector_trash,
     matches_visibility,
 )
 from tests.support.in_memory_config import InMemoryConfigService
@@ -291,7 +292,13 @@ class FakeRecordsDb:
 
     async def on_new_records(self, records_with_permissions: list[tuple[Any, list[Any]]]) -> None:
         self.record_batches.append([rec for rec, _ in records_with_permissions])
-        for record, permissions in records_with_permissions:
+        for saved, permissions in records_with_permissions:
+            record = saved
+            if in_connector_trash(self.records.get(saved.external_record_id)):
+                # As the processor's _trash_outcome: a save brings back what the connector trashed, even a row that
+                # was read back from the trash and still says it is deleted.
+                record = saved.model_copy(
+                    update={"is_deleted": False, "deleted_at": None, "delete_source": None, "delete_batch_id": None})
             self.records[record.external_record_id] = record
             self.record_permissions[record.external_record_id] = list(permissions)
             # A lookup failure fails the build; the close of the failed record is read back after its write.
