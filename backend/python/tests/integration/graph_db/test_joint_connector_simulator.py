@@ -497,8 +497,15 @@ async def test_notion_people_and_relation_values_from_a_synced_row(org: Org, mon
     await org.setup([(u["person"]["email"], u.get("name") or "") for u in users
                      if u.get("type") == "person" and (u.get("person") or {}).get("email")])
     owner = next(u["id"] for u in users if u.get("type") == "person")
-    found = await sim.call("POST", "/v1/search", {"filter": {"property": "object", "value": "page"}, "page_size": 100})
-    parent = next(p for p in found["results"] if (p.get("parent") or {}).get("type") in ("workspace", "teamspace"))
+    pages, cursor = [], None
+    while True:
+        found = await sim.call("POST", "/v1/search", {"filter": {"property": "object", "value": "page"}, "page_size": 100,
+                                                      **({"start_cursor": cursor} if cursor else {})})
+        pages += found["results"]
+        if not found.get("has_more"):
+            break
+        cursor = found["next_cursor"]
+    parent = next(p for p in pages if (p.get("parent") or {}).get("type") in ("workspace", "teamspace"))
     db = await sim.call("POST", "/v1/databases", {
         "parent": {"type": "page_id", "page_id": parent["id"]}, "title": [{"text": {"content": "Joint tasks"}}],
         "initial_data_source": {"properties": {"Name": {"title": {}}, "Owner": {"people": {}}}}})
