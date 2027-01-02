@@ -214,6 +214,12 @@ async def test_a_file_put_in_the_place_of_a_readable_one_is_not_read(records: Pa
     assert re.findall(r"record_(\S+)\.json", out) == [vrid(2)]
 
 
+def test_a_link_with_a_records_name_is_not_listed(records: Path) -> None:
+    (records / f"record_{vrid(9)}.json").symlink_to(stored(records, SECRET))
+    (records / "linked").symlink_to(records.parent)
+    assert sorted(v for _path, v in ss._list_stored_files(str(records))) == [vrid(i) for i in (*READABLE, SECRET)]
+
+
 async def test_a_path_out_of_the_connector_is_not_followed(records: Path) -> None:
     (records.parent / "c2").mkdir()
     (records.parent / "c2" / f"record_{vrid(9)}.json").write_text("secret alpha")
