@@ -2234,7 +2234,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             )
 
         # Whatever must be ready before a sync or a consumer runs (registered at import time).
-        await run_before_consumers("connectors", app_container)
+        try:
+            await run_before_consumers("connectors", app_container)
+        except Exception as e:
+            # As for the coordinator above: raising here would leave /health at 200 with nothing consumed.
+            logger.critical(f"A step before the consumers failed: {error_text(e)}", exc_info=True)
+            app.state.startup_error = "a step before the consumers failed"
+            return
 
         # Refreshes OAuth tokens, so it has to land before connector init() runs
         # against credentials that expired during downtime.

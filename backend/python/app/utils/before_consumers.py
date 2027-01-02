@@ -3,7 +3,9 @@
 A service's lifespan calls ``run_before_consumers(<service>, container)`` right before it
 starts its consumers, so a step registered here (at import time, before the lifespan runs)
 is done before the first message is taken. A step that cannot finish yet waits inside the
-call: the consumers start only after it returns. One that raises stops the lifespan.
+call: the consumers start only after it returns. One that raises keeps
+the consumers from starting: indexing and query fail their start, and connectors, which starts
+its consumers in the background, reports unhealthy.
 """
 
 from collections.abc import Awaitable, Callable
