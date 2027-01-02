@@ -8,7 +8,8 @@ connector therefore reads each channel's pins whole, in turn, and writes them to
   ``"<thread_ts>:<ts>"`` for a thread reply (a reply also sent to the channel is stored both ways);
 - ``pinsReadAt``: when the request that read them was sent, in epoch milliseconds.
 
-The two are written and removed together. A channel with more pins than ``CHANNEL_PINS_STORED_MAX`` stores neither.
+The two are written together. A channel with more pins than ``CHANNEL_PINS_STORED_MAX`` is written with no entries
+and a read time the freshness window never admits, so its records read not known.
 
 A record's ``pinned`` is TRUE when an entry falls in its range of messages, FALSE when none does and the channel's pins
 were read within ``CHANNEL_PINS_FRESH_MS`` and after the record's last message, and not known otherwise: a channel never
@@ -27,9 +28,10 @@ if TYPE_CHECKING:
 
 CHANNEL_PINS_PROPERTY = "pinnedMessages"
 CHANNEL_PINS_READ_AT_PROPERTY = "pinsReadAt"
-# A channel's pins beyond this count are not stored: the writer leaves both properties absent.
+# This store's bound, not Slack's (pins.list states no limit and no paging): a channel with more stores none.
 CHANNEL_PINS_STORED_MAX = 200
-# A Slack ts is at most a ten-digit second, a dot and six digits; a thread entry is two of them.
+# This store's bound on one entry, not Slack's: room for two ts values of the form Slack's own examples show
+# ("1358878755.000001", https://docs.slack.dev/reference/events/message/message_changed, read 2027-01-02) and a colon.
 CHANNEL_PIN_MAX_LENGTH = 40
 # A stored list read longer ago than this is not exact: it neither matches nor excludes. The connector reads every
 # channel's pins again in a pass that aims well inside it.
