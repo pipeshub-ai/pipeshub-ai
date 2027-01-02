@@ -1133,7 +1133,9 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   and a GitHub label key (`<connector id>/labels:<repository id>`) only to an
   issue whose group at the source (the row's `externalGroupId`) is that
   repository's work items (`KEYS_SCOPED_BY_REPOSITORY`). Jira, Zendesk and
-  Linear keys name no narrower scope: `KEYS_CONNECTOR_WIDE` pins each with the
+  Linear keys name no narrower scope, nor does a Drive label key
+  (`<connector id>/<label id>:<field id>`: any file can carry any label, and
+  it applies to FILE records only): `KEYS_CONNECTOR_WIDE` pins each with the
   reason, and a guard fails on a value-writing connector in no such table.
   Such a record, and a record of another connector, is in no condition on the
   key, negated or not (`missing`, `in` and a range alike: the evaluator leaves

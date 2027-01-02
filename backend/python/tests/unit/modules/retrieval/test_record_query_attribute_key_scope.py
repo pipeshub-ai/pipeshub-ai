@@ -332,11 +332,14 @@ def test_a_salesforce_key_applies_only_to_records_of_its_object() -> None:
 
 
 def test_every_source_whose_field_ids_are_unique_only_per_kind_names_how_a_record_is_in_a_kind() -> None:
-    """A source whose field id needs its kind (``field_ids_per_kind``) has keys narrower than its connector: the table
-    must say which records are in the kind, or a record of another kind reads as missing the key."""
+    """A source whose field id needs its kind (``field_ids_per_kind``) may have keys narrower than its connector: the
+    table must say which records are in the kind, or a record of another kind reads as missing the key. A kind that is
+    no container (a Drive label, which any file can carry) is pinned connector wide instead."""
     per_kind = [p for p in SOURCES.rglob("*.py") if re.search(r"^\s*field_ids_per_kind = True", p.read_text(encoding="utf-8"), re.M)]
-    assert [str(p.relative_to(SOURCES)) for p in per_kind] == ["notion/property_attributes.py"]
+    assert sorted(str(p.relative_to(SOURCES)) for p in per_kind) == [
+        "google/common/drive_label_attributes.py", "notion/property_attributes.py"]
     assert {Connectors.NOTION.value, Connectors.NOTION_PERSONAL.value} <= KEYS_SCOPED_BY_PARENT
+    assert {Connectors.GOOGLE_DRIVE.value, Connectors.GOOGLE_DRIVE_WORKSPACE.value} <= set(KEYS_CONNECTOR_WIDE)
 
 
 @pytest.mark.parametrize("name", sorted({*KEYS_SCOPED_BY_PARENT, *KEYS_SCOPED_BY_OBJECT, *KEY_RECORD_TYPES,

@@ -10,6 +10,9 @@ from app.connectors.sources.atlassian.jira.custom_attributes import (
     SOURCE as JIRA_SOURCE,
 )
 from app.connectors.sources.github.issue_labels import SOURCE as GITHUB_SOURCE
+from app.connectors.sources.google.common.drive_label_attributes import (
+    SOURCE as DRIVE_LABELS_SOURCE,
+)
 from app.connectors.sources.linear.label_groups import (
     GUEST,
     MEMBER,
@@ -22,6 +25,7 @@ from app.connectors.sources.notion.property_attributes import (
 from app.connectors.sources.salesforce.custom_fields import SOURCE as SALESFORCE_SOURCE
 from app.connectors.sources.zendesk.custom_fields import SOURCE as ZENDESK_SOURCE
 from tests.unit.connectors.attributes import (
+    drive_labels_world,
     github_world,
     notion_world,
     salesforce_world,
@@ -156,6 +160,13 @@ NOTION = ConformanceCase(
     hidden=notion_world.HIDDEN, connector_id="notion-workspace-1", connector_name="NOTION", every_field_restricted=True,
 )
 
+DRIVE_LABELS = ConformanceCase(
+    name="drive_labels", source=DRIVE_LABELS_SOURCE, definitions=drive_labels_world.DEFINITIONS,
+    records=drive_labels_world.FILES, attribute_ids=drive_labels_world.ATTRIBUTE_IDS,
+    renamed=drive_labels_world.renamed, twin=drive_labels_world.twin, hidden=drive_labels_world.HIDDEN,
+    connector_id="drive-1", connector_name="DRIVE WORKSPACE", every_field_restricted=True,
+)
+
 ZENDESK = ConformanceCase(
     name="zendesk", source=ZENDESK_SOURCE, definitions=zendesk_world.TICKET_FIELDS, records=zendesk_world.TICKETS,
     attribute_ids=zendesk_world.ATTRIBUTE_IDS, renamed=zendesk_world.renamed, twin=zendesk_world.twin,
@@ -170,5 +181,6 @@ CASES: dict[str, ConformanceCase] = {
     "SalesforceAttributeSource": SALESFORCE,
     "NotionAttributeSource": NOTION,
     "ZendeskAttributeSource": ZENDESK,
+    "DriveLabelAttributeSource": DRIVE_LABELS,
     "FakeTicketsSource": fake_case(),
 }
