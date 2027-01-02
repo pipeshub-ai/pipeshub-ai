@@ -302,6 +302,10 @@ _XARGS_OPTION_RE = re.compile(
 )
 
 
+# What may be added to a command so that it reads through a view's links (``_LINK_RULES``).
+_LINK_FLAGS = ("-L", "-R")
+
+
 def _xargs_option_error(parts: list[str], index: int) -> str | None:
     """Refuse an option of the xargs at ``parts[index]`` that is not on the list, before its sub-command is looked for."""
     sub_index = _find_xargs_sub_binary(parts, index)
@@ -309,6 +313,14 @@ def _xargs_option_error(parts: list[str], index: int) -> str | None:
     while i < (len(parts) if sub_index is None else sub_index):
         if _XARGS_OPTION_RE.fullmatch(parts[i]) is None:
             return f"Error: the xargs option '{parts[i]}' is not allowed."
+        replace = (
+            parts[i + 1] if parts[i] == "-I" and i + 1 < len(parts)
+            else parts[i][2:] if parts[i].startswith(("-I", "-i"))
+            else parts[i].partition("=")[2]
+        )
+        if parts[i].startswith(("-I", "-i", "--replace=")) and replace and any(replace in flag for flag in _LINK_FLAGS):
+            # xargs puts the path in every place of it, also in the options a search needs.
+            return f"Error: '{replace}' cannot be the xargs replace string here. Use one like '{{}}'."
         i += 2 if parts[i] in _XARGS_VALUE_FLAGS else 1
     return None
 
@@ -1345,7 +1357,7 @@ def _view_of(view_dir: str, sources: list[tuple[str, str, list[tuple[str, str]]]
 class _LinkRule:
     """How a binary is made to treat a view's symbolic links as the files they stand for."""
 
-    flag: str  # makes it follow links
+    flag: str  # makes it follow links; -L or -R (``_LINK_FLAGS``)
     # What would undo that, or print where a link leads: taken out, as on the files themselves it changes nothing.
     undo: frozenset[str]
     short_values: str  # short options that take a value
@@ -1391,7 +1403,7 @@ _LINK_RULES = {
         " separator= special-files uncompress uncompress-noreport version",
     ),
     "rg": _LinkRule(
-        "--follow", frozenset({"--no-follow", "--hyperlink-format"}), "ABCEMTdefgjmrt",
+        "-L", frozenset({"--no-follow", "--hyperlink-format"}), "ABCEMTdefgjmrt",
         "after-context= before-context= color= colors= context= context-separator= dfa-size-limit= encoding= engine="
         " field-context-separator= field-match-separator= file= generate= glob= hostname-bin= hyperlink-format= iglob= ignore-file="
         " max-columns= max-count= max-depth= max-filesize= maxdepth= no-follow path-separator= pre= pre-glob= regex-size-limit="
@@ -1440,10 +1452,7 @@ def _following_links(tokens: list[str]) -> list[str]:
     """A stage for a run in a view: the same command, which there gives what it would give on the files themselves."""
     if tokens[0] == "xargs":
         sub = _find_xargs_sub_binary(tokens, 0)
-        if sub is None:
-            return tokens
-        own, command = _with_safe_replace_string(tokens[:sub], tokens[sub:])
-        return [*own, *_following_links(command)]
+        return tokens if sub is None else [*tokens[:sub], *_following_links(tokens[sub:])]
     rule = _LINK_RULES.get(os.path.basename(tokens[0]))
     if rule is None:
         return tokens
@@ -1451,38 +1460,6 @@ def _following_links(tokens: list[str]) -> list[str]:
     if rule is _GREP_LINK_RULE and not any(_walks_folders(name, value) for name, value in options):
         return tokens
     return [tokens[0], rule.flag, *kept]
-
-
-def _with_safe_replace_string(own: list[str], command: list[str]) -> tuple[list[str], list[str]]:
-    """The same xargs (*own* up to its *command*) with another replace string when the one of ``-I`` is part of a flag that
-    ``_following_links`` adds: xargs puts the path in every place of it, so ``-I L`` would make ``-L`` a wrong option."""
-    replace, kept, places, i = "", [own[0]], [], 1
-    while i < len(own):
-        arg = own[i]
-        width = 2 if arg in _XARGS_VALUE_FLAGS else 1
-        given = own[i + 1] if arg == "-I" and i + 1 < len(own) else arg[2:] if arg.startswith(("-I", "-i")) else None
-        if arg.partition("=")[0] == "--replace":
-            given = arg.partition("=")[2]
-        if given is None:
-            kept += own[i:i + width]
-            # After it, these turn the replacing off again; only "-n 1" does not.
-            number = own[i + 1] if arg == "-n" and i + 1 < len(own) else arg.removeprefix("-n").removeprefix("--max-args=")
-            one_each = arg.startswith(("-n", "--max-args")) and number.lstrip("0") == "1"
-            if arg.startswith(("-L", "-l", "--max-lines", "-n", "--max-args")) and not one_each:
-                replace = ""
-        else:
-            replace = given or "{}"  # of several the last one counts
-            places.append(len(kept) + 1)
-            kept += ["-I", replace]
-        i += width
-    if not replace or not any(replace in rule.flag for rule in _LINK_RULES.values()):
-        return own, command
-    other = "{file}"
-    while any(other in arg for arg in command):
-        other = f"{{{other}}}"
-    for place in places:
-        kept[place] = other
-    return kept, [command[0], *(arg.replace(replace, other) for arg in command[1:])]  # xargs leaves the name as it is
 
 
 def _walks_folders(name: str, value: str) -> bool:

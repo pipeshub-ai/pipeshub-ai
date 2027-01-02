@@ -268,7 +268,7 @@ COMMANDS = [
     "grep --di recurse -l alpha .", "grep --di=rec -l alpha .", "grep -l alpha . --dir recurse", "grep -ld recurse alpha .",
     "grep --exclude -- -rl alpha .", "grep -rl -d skip alpha .",
     "ls -lRH .", "ls -lR . -H", "ls -lR --dereference-command-line .", "ls -lR --dereference-command-line-s .", "ls -lR -I -- .", "ls -lR --ignore -- .",
-    "find . -type f | xargs -I l -n 2 ls -l", "find . -type d | xargs -I L ls -l L", "find . -type d | xargs -IL find L -type f", "find . -type d | xargs -I R grep -rl alpha R",
+    "find . -type f | xargs -I l -n 2 ls -l", "find . -type f | xargs -I l -n +1 ls -l", "find . -type d | xargs -I FILE grep -rl alpha FILE",
     "find . -type f | xargs -I f rg -l alpha f", "find . -type d | xargs -I{{}} find {{}} -type f",
     "ls -lR . -I", "ls -lR . --hide", "find . -type d | xargs ls -lH", "file -h {first}", "file --no-d {first}", "file -F -- {first}",
 ]
@@ -301,7 +301,6 @@ async def test_a_command_gives_what_it_gives_on_the_files_themselves(records: Pa
     "ls -lR -I -- .", "ls -lRH .", "ls -lR . --hide", "ls -lR . -I", "ls --hyperlink=always -R .", "ls -R --hyp .", "ls -lR --deref-command-line .",
     "ls -lH {folder}", "find . -type d | xargs ls -lH", "file -h {first}", "rg --color always --hyperlink-format default -l alpha .",
     "rg --color=always --hyperlink-format=file://{{host}}{{path}} alpha .", "rg --no-follow --files .",
-    "find . -type d | xargs -I L ls -lR L",
 ])
 async def test_no_option_shows_where_a_file_is_stored(
     records: Path, monkeypatch: pytest.MonkeyPatch, command: str, held: bool,
@@ -319,11 +318,11 @@ async def test_no_option_shows_where_a_file_is_stored(
 
 
 @pytest.mark.parametrize(("command", "becomes"), [
-    ("rg --no-follow -l x .", "rg --follow -l x ."),
-    ("rg --no-foll x .", "rg --follow --no-foll x ."),  # ripgrep takes whole names only, and says so
-    ("rg -e --no-follow .", "rg --follow -e --no-follow ."),
-    ("rg -l x -- --no-follow", "rg --follow -l x -- --no-follow"),
-    ("rg --hyperlink-format default x .", "rg --follow x ."),
+    ("rg --no-follow -l x .", "rg -L -l x ."),
+    ("rg --no-foll x .", "rg -L --no-foll x ."),  # ripgrep takes whole names only, and says so
+    ("rg -e --no-follow .", "rg -L -e --no-follow ."),
+    ("rg -l x -- --no-follow", "rg -L -l x -- --no-follow"),
+    ("rg --hyperlink-format default x .", "rg -L x ."),
     ("ls -lHR .", "ls -L -lR ."),
     ("ls -H .", "ls -L ."),
     ("ls -IH .", "ls -L -IH ."),
@@ -331,26 +330,33 @@ async def test_no_option_shows_where_a_file_is_stored(
     ("ls --h .", "ls -L --h ."),  # ambiguous: ls refuses it
     ("file -bh a", "file -L -b a"),
     ("file -F -h a", "file -L -F -h a"),
-    ("xargs -0 rg --no-follow x", "xargs -0 rg --follow x"),
+    ("xargs -0 rg --no-follow x", "xargs -0 rg -L x"),
     ("wc -l a", "wc -l a"),
     ("xargs -I {} ls {}", "xargs -I {} ls -L {}"),
-    ("xargs -0 -I L ls -l L/x", "xargs -0 -I {file} ls -L -l {file}/x"),
-    ("xargs -IL find L -name {file}", "xargs -I {{file}} find -L {{file}} -name {file}"),
-    ("xargs --replace=R -r -- grep -r x R", "xargs -I {file} -r -- grep -R -r x {file}"),
-    ("xargs -I FILE grep x FILE", "xargs -I FILE grep x FILE"),
-    ("xargs -I x -IR -n 1 grep -r a R", "xargs -I {file} -I {file} -n 1 grep -R -r a {file}"),
-    ("xargs -I f rg -l f x", "xargs -I {file} rg --follow -l {file} x"),
-    ("xargs -I l xargs -I l ls l", "xargs -I {file} xargs -I {file} {file}s {file}"),
-    ("xargs -I l -n 2 ls -l", "xargs -I l -n 2 ls -L -l"),
-    ("xargs -I l -L 2 ls -l", "xargs -I l -L 2 ls -L -l"),
-    ("xargs -I L -n two ls L", "xargs -I L -n two ls -L L"),
-    ("xargs -I L -n01 ls L", "xargs -I {file} -n01 ls -L {file}"),
-    ("xargs -I L -l2 ls L", "xargs -I L -l2 ls -L L"),
-    ("xargs -n 2 -I L --max-args=1 ls L", "xargs -n 2 -I {file} --max-args=1 ls -L {file}"),
-    ("xargs -iL xargs ls L", "xargs -I {file} xargs ls -L {file}"),
+    ("xargs -I FILE grep -r x FILE", "xargs -I FILE grep -R -r x FILE"),
+    ("xargs -I f rg -l f x", "xargs -I f rg -L -l f x"),
+    ("xargs -I x xargs ls x", "xargs -I x xargs ls -L x"),
 ])
 def test_what_would_undo_following_a_link_is_taken_out(command: str, becomes: str) -> None:
     assert ss._following_links(command.split()) == becomes.split()
+
+
+@pytest.mark.parametrize("replace", ["L", "-L", "R", "-R", "-"])
+@pytest.mark.parametrize("option", ["-I {}", "-I{}", "--replace={}", "-i{}", "-I x -I {}", "-0 -I {} -n 1", "-I {} -n +1", "-n 2 xargs -I {}"])
+def test_an_xargs_replace_string_that_is_part_of_an_added_option_is_refused(option: str, replace: str) -> None:
+    """xargs would put the path into that option; whether it replaces at all depends on options of its own."""
+    ok, why = ss._validate_command(f"find . -type d | xargs {option.format(replace)} ls -l x")
+    assert not ok
+    assert "replace string" in why or (option == "-i{}" and replace.startswith("-"))
+
+
+@pytest.mark.parametrize("option", ["-I {}", "-I% -n 1", "-I FILE", "-I f", "-i", "--replace=X", "-IL1", "-L 1", "-n 1"])
+def test_other_replace_strings_stay(option: str) -> None:
+    assert ss._validate_command(f"find . -type d | xargs {option} ls -l x") == (True, "")
+
+
+def test_every_added_option_is_one_the_xargs_check_knows() -> None:
+    assert {rule.flag for rule in ss._LINK_RULES.values()} == set(ss._LINK_FLAGS)
 
 
 @pytest.mark.parametrize("command", [
