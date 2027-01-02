@@ -199,6 +199,12 @@ class TestAStoredListOlderThanThirtyDaysIsNotKnown:
         only_pages = RecordQuery.model_validate(query)
         assert engine.page_labels_not_known_note(only_pages, STALE_ROWS) is None
 
+    def test_an_answer_that_describes_labels_says_how_old_they_are_and_how_many_pages_had_none_to_take(self) -> None:
+        query = RecordQuery.model_validate({"describe": ["labels"], "limit": 0})
+        assert engine.page_labels_read_note(query, STALE_ROWS) == "page labels as read on or after 2026-12-16"
+        assert engine.page_labels_not_known_note(query, STALE_ROWS) == (
+            "3 pages: label list older than 30 days or never read")
+
     def test_a_grouping_by_labels_counts_the_pages_it_puts_under_unknown(self) -> None:
         query = RecordQuery.model_validate({"group_by": {"field": "labels"}})
         assert engine.page_labels_not_known_note(query, STALE_ROWS) == (
