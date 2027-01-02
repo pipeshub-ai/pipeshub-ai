@@ -3,11 +3,17 @@ from __future__ import annotations
 
 import json
 import random
+import re
+from typing import TYPE_CHECKING
 
 import pytest
 
+from app.modules.coding_sessions import redact
 from app.modules.coding_sessions.redact import redact_text
 from tests.support.cpu_budget import thread_cpu
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 SECRET = "hunter2hunter2"
 
@@ -56,6 +62,55 @@ def test_a_secret_header_of_curl_is_removed_whatever_its_value(header: str) -> N
 def test_an_unusual_user_does_not_hide_the_password(word: str) -> None:
     for command in ("curl -u {} host", "curl --proxy-user {} https://x.test", 'curl "-u "{} host', "curl -u{} host"):
         assert SECRET not in redact_text(command.replace("{}", word.replace("{}", SECRET), 1))
+
+
+@pytest.mark.parametrize("empty", ["-H Accept:", "-H X-Api-Key:", "-H ''", '-H "Accept:"', "-A ''", "-A", "-e ''", "-b ''", "-b", "-u ''", "-u", "-H Accept: -H Foo:", "--header=Accept:", "'-H' Accept:"])
+def test_an_option_without_a_value_does_not_hide_the_next_one(empty: str) -> None:
+    for user in ("-uapp:{}", "-u app:{}", "--user=app:{}", "'-uapp:{}'", '"-u app:a\\" {}"', "-H X-Api-Key:{}", "-HX-Api-Key:{}"):
+        assert SECRET not in redact_text(f"curl {empty} {user.format(SECRET)} https://x.test")
+
+
+def _patterns() -> list[tuple[re.Pattern[str], bool]]:
+    """Every pattern of the module, and whether it is looked for anywhere in a text or only tried at one place."""
+    found, todo = [], [(name, value) for name, value in vars(redact).items() if not name.startswith("__")]
+    while todo:
+        name, value = todo.pop()
+        if isinstance(value, re.Pattern):
+            found.append((value, name in {"_PAT", "_AUTH_HEADER", "_BEARER", "_INLINE", "_FLAG", "_COLON", "_CURL_USER", "_CURL_HEADER", "_QUOTE", "_LIKE_AN_OPTION"}))
+        elif isinstance(value, (list, tuple, dict)):
+            todo += [(name, inner) for inner in (value.values() if isinstance(value, dict) else value)]
+    return found
+
+
+def _hard_texts(length: int) -> Iterator[str]:
+    """Runs of each kind of character and of pairs of them, behind what each pattern starts with."""
+    kinds = [" ", "\t", "\n", "\\", '"', "'", "`", "$", "(", ")", "-", ":", "=", ",", ";", "a", "u", "1", "/", "«", "»", "[", "{"]
+    starts = ["", "-u ", '"-u a:', "-u 'a", "'-H Foo:", "-H X-Api-Key: ", '"', "password: ", "token=", "--token ", "authorization: bearer ", "«REDACTED:", "$'"]
+    units = [*kinds, *(a + b for a in kinds for b in (" ", "\\", '"', "-", ":", "a") if a != b), "-u ", "-u=", "-H a:", '\\"-u a:', "\\\\\\\"-", "token", "password:", "-'u'"]
+    for start in starts:
+        for unit in units:
+            yield start + unit * (length // len(unit))
+
+
+def test_every_pattern_reads_hard_texts_in_linear_time() -> None:
+    """What reads a run of characters again for each of them takes seconds for one of these texts, not milliseconds."""
+    texts = list(_hard_texts(6_000))
+    for pattern, anywhere in _patterns():
+        for text in texts:
+            with thread_cpu() as cpu:
+                for start in (0, 3, 3_000):
+                    pattern.match(text, start)
+                if anywhere:
+                    for _ in pattern.finditer(text):
+                        pass
+            assert cpu.seconds < 0.3, (pattern.pattern, text[:30])
+
+
+def test_hard_texts_are_cleaned_in_linear_time() -> None:
+    for text in _hard_texts(6_000):
+        with thread_cpu() as cpu:
+            redact_text("curl " + text)
+        assert cpu.seconds < 0.3, text[:30]
 
 
 def test_a_coded_colon_is_a_colon() -> None:

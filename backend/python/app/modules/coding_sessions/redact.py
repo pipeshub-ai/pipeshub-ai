@@ -74,13 +74,15 @@ _KEPT = rf"""(?:(\\*["'])(?:(?!:){_QUOTED})+\1|(?:(?!:){_BARE})+|\\*"(?:[\w.@\-]
 _CURL_VALUES = [tuple(re.compile(value + end) for value in (_KEPT, _USER, _HEADER)) for end in (r"(?=[\s;|&)]|$)", r"(?=\s*[,)\]])")]
 # The value when a quote before the option holds both, as in `"-u user:two words"`, up to that quote.
 _IN_QUOTES = {
-    q: re.compile(rf"""(?:((?:([\w\-]+)|(?:(?!:){_QUOTED}){{0,200}}):[ \t]*)((?:{_REFERENCE}|{_QUOTED})+)|(?:(?!:){_QUOTED})*)(?=\\*{q}(?:[\s;|&),\]}}.]|$))""")
+    q: re.compile(rf"""(?:((?:([\w\-]+)|(?:(?!:){_QUOTED}){{0,200}}):[ \t]*)(?![ \t])((?:{_REFERENCE}|{_QUOTED})+)|(?:(?!:){_QUOTED})*)(?=(\\*){q}(?:[\s;|&),\]}}.]|$))""")
     for q in ('"', "'", "`")
 }
 _SECRET_HEADER = re.compile(rf"(?i){_NAME}|cookie|x-auth|x-access|authorization|signature|-key$")
-_LIKE_AN_OPTION = re.compile(r"[\s=,;&(\[{]-")
+_LIKE_AN_OPTION = re.compile(r"(?:^|[\s=,;&(\[{])-")
+_EMPTY_HEADER = re.compile(r"[\w\-]{1,200}:[ \t]+(?=-)")  # `-H Accept: -u user:password`: the next option begins
 _DONE = re.compile(r"[^:«]{0,200}(?::[ \t]{0,8})?«REDACTED:curl-")  # nothing but words, maybe a name, and then what an earlier cleaning put
 _MAX_LINES = 10
+_MAX_VALUE = 1000  # what is not plain within this is not plain, so that no pattern reads a long text for each option
 _LINE = re.compile(r"(?:[^\\\n]+|\\+(?:\r?\n|[^\n]?))*")  # lines continued with a backslash are one, in a string with more
 # Up to a line break that is in no quotes. A quote that is never closed goes to the end of the text.
 _QUOTED_LINE = re.compile(r"""(?:[^\\'"$\n]+|(?:\\\\)+(?:\\?\r?\n)?|\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*(?:'|\Z)|'[^']*(?:'|\Z)|"(?:[^"\\]|\\[\s\S])*(?:"|\Z)|\$|\\\Z)*""")
@@ -111,18 +113,23 @@ def _rest_of_command(text: str, at: int) -> int:
 def _curl_value(text: str, option: re.Match[str]) -> tuple[bool, str, str, int]:
     """What stands after an option of curl: whether it is kept, else what is kept before and after the mark, and its end."""
     at, is_user, before = option.end(), option.re is _CURL_USER, text[option.start() - 1:option.start()]
+    limit = min(len(text), at + _MAX_VALUE)
     if before in _IN_QUOTES and not text.count(before, option.start(), at) % 2:
-        value = _IN_QUOTES[before].match(text, at)
+        value, opening = _IN_QUOTES[before].match(text, at, limit), text[max(0, option.start() - 65):option.start() - 1]
+        if value and len(value.group(4)) != len(opening) - len(opening.rstrip("\\")):
+            value = None  # `"-u user:a\" b"`: that quote is a character, and the value goes on
         name, secret, closing = (value.group(2), value.group(3), "") if value else ("", "", "")
         reference = secret and re.fullmatch(_REFERENCE, secret)
+    elif not is_user and (empty := _EMPTY_HEADER.match(text, at)):
+        return True, "", "", empty.end()
     else:
         passed, user, header = _CURL_VALUES[bool(option.group(1))]
-        if value := passed.match(text, at):
+        if (value := passed.match(text, at, limit)) and (value.end() < limit or limit == len(text)):
             return True, "", "", value.end()
-        value = (user if is_user else header).match(text, at)
+        value = (user if is_user else header).match(text, at, limit)
         name, secret, closing = ("" if is_user else value.group(3), value.group(0)[len(value.group(1)):], value.group(2) or "") if value else ("", "", "")
         reference = value and value.group(3 if is_user else 4)
-    if not value:
+    if not value or value.end() == limit < len(text):
         return False, "", "", _rest_of_command(text, at)
     other = not is_user and name and not _SECRET_HEADER.search(name) and not _LIKE_AN_OPTION.search(secret)
     # A reference, a placeholder or a mark is kept, but `'…'` holds no reference; and a header with another name.
