@@ -330,6 +330,7 @@ on:
       - 'backend/python/tests/unit/connectors/attributes/cases.py'
       - 'backend/python/tests/unit/connectors/attributes/conformance.py'
       - 'backend/python/tests/unit/connectors/attributes/fakes.py'
+      - 'backend/python/tests/unit/connectors/attributes/drive_labels_world.py'
       - 'backend/python/tests/unit/connectors/attributes/github_world.py'
       - 'backend/python/tests/unit/connectors/attributes/notion_world.py'
       - 'backend/python/tests/unit/connectors/attributes/salesforce_world.py'
