@@ -31,7 +31,7 @@ vi.mock('@/config', async (importOriginal) => {
 
 const { useAuthStore } = await import('@/lib/store/auth-store');
 const { useChatStore } = await import('../store');
-const { streamMessageForSlot, streamRegenerateForSlot } = await import('../streaming');
+const { followDurableRunInSlot, streamMessageForSlot, streamRegenerateForSlot } = await import('../streaming');
 const { ChatSections } = await import('../sidebar/chat-sections');
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -159,6 +159,16 @@ describe('a question in a chat past the newest five', () => {
     });
     await answering();
 
+    expect(useChatStore.getState().conversationsVersion).toBe(before + 1);
+  });
+
+  it('leads them, or has them read again, when a command starts a run', async () => {
+    const before = useChatStore.getState().conversationsVersion;
+    void followDurableRunInSlot(openChat('c7'), undefined, 'c7', 'run-1', '/run ls');
+    expect(useChatStore.getState().conversations[0].id).toBe('c7');
+    expect(useChatStore.getState().conversationsVersion).toBe(before);
+
+    void followDurableRunInSlot(openChat('from-more'), undefined, 'from-more', 'run-2', '/run ls');
     expect(useChatStore.getState().conversationsVersion).toBe(before + 1);
   });
 

@@ -2911,6 +2911,7 @@ export async function streamRegenerateForSlot(
     ...planStreamCallbacks(slotId, () => slotIsOnRun(slotId, streamRunId)),
     onAskUserQuestion: (data: SSEAskUserQuestionEvent) => {
       if (!slotIsOnRun(slotId, streamRunId) || !isShowableAskUserQuestion(data)) return;
+      listOnceSaved();
       ignoreChunks = true;
       if (flushTimer !== null) { clearTimeout(flushTimer); flushTimer = null; }
       accumulatedContent = '';
@@ -3640,6 +3641,8 @@ export async function followDurableRunInSlot(
   const messages = [...fresh.messages];
   if (question !== undefined) {
     leadRail(sessionId);
+    // The run was admitted before this, so its question is saved.
+    railCatchUp(slotId)();
     messages.push({
       role: 'user',
       content: [{ type: 'text', text: question }],
