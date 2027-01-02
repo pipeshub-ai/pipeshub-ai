@@ -254,7 +254,8 @@ CYCLE_DATE_BOUNDS: dict[SyncFilterKey, tuple[str, str, str]] = {
 }
 
 # Linear's workflow state types (issues) and project status types, which every
-# workspace shares whatever it names its states.
+# workspace shares whatever it names its states. WorkflowState.type is one of
+# these seven (Linear's SDL); Issue.canceledAt is set for canceled and duplicate alike.
 ISSUE_STATE_CATEGORIES: dict[str, StateCategory] = {
     "triage": StateCategory.NOT_STARTED,
     "backlog": StateCategory.NOT_STARTED,
@@ -262,7 +263,21 @@ ISSUE_STATE_CATEGORIES: dict[str, StateCategory] = {
     "started": StateCategory.IN_PROGRESS,
     "completed": StateCategory.DONE,
     "canceled": StateCategory.CANCELLED,
+    "duplicate": StateCategory.CANCELLED,
 }
+# The status of an issue whose state name no status rule knows. Kept here, not in the
+# shared defaults, so another source's status named "Triage" or "Duplicate" is not read as Linear's.
+ISSUE_STATE_STATUSES: dict[str, Status] = {
+    "triage": Status.NEW,
+    "backlog": Status.NEW,
+    "unstarted": Status.NEW,
+    "started": Status.IN_PROGRESS,
+    "completed": Status.DONE,
+    "canceled": Status.CANCELLED,
+    "duplicate": Status.CANCELLED,
+}
+# IssueRelationType's deprecated ``similar``: issues linked that way still return it.
+ISSUE_RELATION_TYPES: dict[str, RecordRelations] = {"similar": RecordRelations.RELATED}
 PROJECT_STATE_CATEGORIES: dict[str, StateCategory] = {
     "backlog": StateCategory.NOT_STARTED,
     "planned": StateCategory.NOT_STARTED,
@@ -2050,6 +2065,14 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return True
         return team_id in synced_team_ids and self._team_visibility.get(team_id) == "public"
 
+    def _issue_status(self, state: dict[str, Any]) -> Status | str | None:
+        """The state's name when a status rule knows it ("In Review"), else what its type means."""
+        status = self.value_mapper.map_status(state.get("name"))
+        if status and not isinstance(status, Status):
+            state_type = state.get("type")
+            status = ISSUE_STATE_STATUSES.get(state_type or "") or self.value_mapper.map_status(state_type)
+        return status
+
     def _build_ancestor_stub(
         self, issue_data: dict[str, Any], stub: Record, *, describe: bool = True
     ) -> Record | None:
@@ -2087,10 +2110,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         # team must go with its title and status once it is not.
         priority = issue_priority(issue_data, stub) if describe else None
 
-        state = issue_data.get("state") or {}
-        status = self.value_mapper.map_status(state.get("name"))
-        if status and not isinstance(status, Status):
-            status = self.value_mapper.map_status(state.get("type"))
+        status = self._issue_status(issue_data.get("state") or {})
 
         parent_external_id = parent_issue_id(issue_data)
 
@@ -4399,12 +4419,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         state_name = state.get("name") if state else None
         state_type = state.get("type") if state else None
 
-        # Try custom state name first (e.g., "new", "In Review")
-        status = self.value_mapper.map_status(state_name)
-
-        # If state_name didn't map to enum, try state_type (backlog, started, etc.)
-        if status and not isinstance(status, Status):
-            status = self.value_mapper.map_status(state_type)
+        status = self._issue_status(state or {})
 
         # Type extraction from labels with fallback logic
         labels = issue_data.get("labels", {})
@@ -4525,7 +4540,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 continue
 
             # Map Linear type to RecordRelations enum using standard utility
-            mapped_relation_type = map_relationship_type(relation_type)
+            mapped_relation_type = map_relationship_type(relation_type, ISSUE_RELATION_TYPES)
 
             # Only create record if we got a valid RecordRelations enum (not a string)
             if isinstance(mapped_relation_type, RecordRelations):
