@@ -40,6 +40,24 @@ def page_label_prune() -> tuple[list[str], list[str], int] | None:
     return sorted(connectors), sorted(carried_fields.PAGE_LABEL_TYPES), labels_fresh_after()
 
 
+def page_label_prune_for(pushed: Pushdown) -> tuple[list[str], list[str], int] | None:
+    """``page_label_prune`` when ``pushed`` can drop a page by its labels, else None: it pushes a ``labels`` list entry
+    (only ``labels in [...]`` is pushed; ``missing`` and the ones under a ``not`` or an ``any_of`` stay in the evaluator),
+    and its pushed sources and record types, where it names any, let a page of a connector that stores labels through.
+    Every store decides its page prune with this, and the answer dates its labels by it."""
+    if not any(entry.get("property") == "labels" for entry in pushed.get("lists", [])):
+        return None
+    pages = page_label_prune()
+    if pages is None:
+        return None
+    sources, kinds = pushed.get("sources"), pushed.get("record_types")
+    if sources is not None and not {str(s).upper() for s in sources} & {c.upper() for c in pages[0]}:
+        return None
+    if kinds is not None and not {str(k).upper() for k in kinds} & {t.upper() for t in pages[1]}:
+        return None
+    return pages
+
+
 # The Mail node properties a pushed ``mail`` entry may name, each with whether it holds a list. Spelled out, as the
 # list properties are, so the query-text guard can prove the name closed; a unit test keeps it equal to the pushdown's.
 PUSHED_MAIL_PROPERTIES: dict[str, bool] = {
@@ -74,7 +92,7 @@ CLASSIFICATION_FAILED: tuple[str, ...] = (ProgressStatus.FAILED.value,)
 CLASSIFICATION_UNDECIDED: tuple[str, ...] = CLASSIFICATION_PENDING + CLASSIFICATION_FAILED
 
 __all__ = [
-    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "PUSHED_MAIL_PROPERTIES", "PUSHED_MAIL_TEXT", "page_label_prune", "pushed_list_property", "pushed_mail_properties", "pushed_mail_held", "mail_lists_guarded", "ORGANIZATION_EDGES", "PERSON_EDGES",
+    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "PUSHED_MAIL_PROPERTIES", "PUSHED_MAIL_TEXT", "page_label_prune", "page_label_prune_for", "pushed_list_property", "pushed_mail_properties", "pushed_mail_held", "mail_lists_guarded", "ORGANIZATION_EDGES", "PERSON_EDGES",
     "WALK_EDGES_PER_NODE", "WALK_PARENTS_PER_RECORD", "CandidateKey", "RecordCandidates", "Seed", "WalkEdge",
     "bounded_walk", "walk_levels", "with_walked_records", "classification_failed", "classification_pending", "classified_entities", "has_searchable_text", "matches_nothing", "never_has_text",
     "record_query_seed",

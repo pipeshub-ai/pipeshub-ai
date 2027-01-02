@@ -314,7 +314,7 @@ from app.services.graph_db.common.record_query_rows import (
     classified_entities,
     mail_lists_guarded,
     matches_nothing,
-    page_label_prune,
+    page_label_prune_for,
     pushed_list_property,
     pushed_mail_held,
     pushed_mail_properties,
@@ -32134,7 +32134,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             )
         lists = pushed.get("lists", [])
         page = ""
-        if any(entry.get("property") == "labels" for entry in lists) and (pages := page_label_prune()) is not None:
+        if (pages := page_label_prune_for(pushed)) is not None:
             # A page's labels, where its connector stores them and it has no ticket or pull request node (whose labels win).
             params["page_label_connectors"], params["page_label_types"], params["page_labels_fresh_after"] = pages
             page = (" OR (t:Webpage AND rec.connectorName IN $page_label_connectors AND rec.recordType IN $page_label_types"

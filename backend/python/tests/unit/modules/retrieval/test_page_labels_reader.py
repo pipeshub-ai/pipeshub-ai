@@ -219,6 +219,18 @@ class TestAStoredListOlderThanThirtyDaysIsNotKnown:
         assert engine.page_labels_read_note(query, [STALE_ROWS[0]]) == f"page labels as read on or after {bound}"
         assert engine.page_labels_read_note(query, []) == f"page labels as read on or after {bound}"
 
+    def test_a_labels_condition_the_store_does_not_prune_on_says_no_bound_it_did_not_use(self) -> None:
+        """Only a pushed ``labels in [...]`` that can reach a page drops one: ``missing`` is decided in the evaluator, and a
+        pushed record type with no page type scans no page."""
+        missing = RecordQuery.model_validate({"where": [{"field": "labels", "missing": True}]})
+        assert engine.page_labels_read_note(missing, STALE_ROWS[1:4]) is None
+        tickets = RecordQuery.model_validate(
+            {"where": [{"field": "labels", "in": ["ops"]}, {"field": "record_type", "in": ["TICKET"]}]})
+        assert engine.page_labels_read_note(tickets, []) is None
+        other_source = RecordQuery.model_validate({"where": [{"field": "labels", "in": ["ops"]}, {"field": "source", "in": ["JIRA"]}]})
+        assert engine.page_labels_read_note(other_source, []) is None
+        assert engine.page_labels_read_note(missing, [STALE_ROWS[0]]) == f"page labels as read on or after {utc_day(FRESH)}"
+
     def test_a_grouping_the_store_cannot_prune_says_the_oldest_read_it_took(self) -> None:
         grouped = RecordQuery.model_validate({"group_by": {"field": "labels"}})
         assert engine.page_labels_read_note(grouped, [STALE_ROWS[0], STALE_ROWS[4]]) == (

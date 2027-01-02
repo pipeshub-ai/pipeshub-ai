@@ -161,7 +161,7 @@ from app.services.graph_db.common.record_query_rows import (
     classification_pending,
     has_searchable_text,
     never_has_text,
-    page_label_prune,
+    page_label_prune_for,
 )
 from app.services.graph_db.common.record_query_rows import (
     matches_nothing as matches_nothing_pushed,
@@ -278,17 +278,18 @@ def _shows_labels(query: RecordQuery) -> bool:
     return (query.group_by is not None and query.group_by.field == "labels") or "labels" in query.describe
 
 
-def page_labels_read_note(query: RecordQuery, rows: Iterable[Row]) -> str | None:
+def page_labels_read_note(query: RecordQuery, rows: Iterable[Row], pushed: Pushdown | None = None) -> str | None:
     """``policy.PAGE_LABELS_READ_SINCE`` when the query names ``labels``, else None.
 
-    With a labels condition the store may drop pages on (``page_label_prune``), the answer rests on pages it never sees,
+    When the query's pushdown (``pushed``, else ``pushdown(query)``) lets the store drop pages by their labels
+    (``page_label_prune_for``), the answer rests on pages it never sees,
     read at any time within the bound, and some may be records the asker cannot open: the day is the bound itself
     (``labels_fresh_after``), said even when every page was dropped, never the oldest read among those. Otherwise every
     page the answer rests on was admitted: the day is the oldest read among the lists it took as exact, and None when it
     took none (a stale or unstamped list is not taken: it is not known)."""
     if not _names_labels(query):
         return None
-    if _labels_condition(query) and page_label_prune() is not None:
+    if page_label_prune_for(pushdown(query) if pushed is None else pushed) is not None:
         return policy.PAGE_LABELS_READ_SINCE.format(day=utc_day(labels_fresh_after()))
     stamps = [stamp for row in rows if carried_fields.reads_page_labels(row)
               and isinstance((row.get(PAGE_ROW_SECTION) or {}).get(PAGE_LABELS_PROPERTY), list)
@@ -570,7 +571,7 @@ async def _run_record_query(
     result.connector_ids, result.resolved_query = connector_ids, query
     _count_where(query, admitted_rows, result.matched_ids)
     result.notes = [*_notes(query, walk, approximate=result.approximate), *refs.notes]
-    if read_since := page_labels_read_note(query, admitted_rows):
+    if read_since := page_labels_read_note(query, admitted_rows, pushed):
         result.notes.append(read_since)
     if not_known := page_labels_not_known_note(query, admitted_rows):
         result.notes.append(not_known)
