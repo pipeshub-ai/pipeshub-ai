@@ -6,6 +6,7 @@ import { refused, renderWithCache } from './fixtures';
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), delete: vi.fn() }));
 vi.mock('@/lib/api', () => ({ apiClient: http }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
 import { isFallingBehind, ProblemsSection, SourceStatus } from '../source-status';
 

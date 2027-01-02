@@ -272,6 +272,18 @@ def install_phase_gate(kernel: "HookRegistry") -> None:
     kernel.on(HookEvent.PRE_TOOL_USE).use(_phase_gate())
 
 
+def _own_chat_tools() -> frozenset[str]:
+    """What a delegated child never holds, whatever list the spawning call names. ADR-SCH-03 D1: a schedule is a person's,
+    made in their own chat. So is a suggested dashboard. The toolsets' names stand beside their tools': the registry
+    expands one into all of its tools."""
+    from app.agents.actions.dashboards.tools import TOOL_IDS as DASHBOARD_TOOLS
+    from app.agents.actions.dashboards.tools import TOOLSET as DASHBOARDS_TOOLSET
+    from app.schedules.arguments import SCHEDULE_TOOL_NAMES
+    from app.schedules.toolset import SCHEDULES_TOOLSET
+
+    return frozenset({*SCHEDULE_TOOL_NAMES, SCHEDULES_TOOLSET, *DASHBOARD_TOOLS, DASHBOARDS_TOOLSET})
+
+
 def domain_spec_factory(
     *,
     provider: str,
@@ -293,15 +305,17 @@ def domain_spec_factory(
     child's tools with what the loop would grant it mid-run (R4: its list is
     fixed at its first request)."""
 
-    from app.schedules.arguments import SCHEDULE_TOOL_NAMES
+    withheld = _own_chat_tools()
 
     def _factory(role_name: str, **overrides: Any) -> AgentSpec:  # noqa: ANN401
-        tool_names = overrides["tool_names"] if "tool_names" in overrides else default_tool_names
+        asked = overrides["tool_names"] if "tool_names" in overrides else default_tool_names
+        tool_names = [name for name in asked if name not in withheld]
+        # A list of none means every registered tool: not where that would bring in those withheld, nor for a call that
+        # named only them. Such a child has the pool.
+        if not tool_names and (asked or not withheld.isdisjoint(default_tool_names)):
+            tool_names = [name for name in default_tool_names if name not in withheld]
         if grant is not None and tool_names:
-            tool_names = grant(list(tool_names))
-        # ADR-SCH-03 D1: a schedule is a person's, made in their own chat; a delegated child never holds the tools,
-        # whatever list the spawning call names.
-        tool_names = [name for name in tool_names if name not in SCHEDULE_TOOL_NAMES]
+            tool_names = [name for name in grant(tool_names) if name not in withheld]
         model = overrides.get("model") or model_name
         return AgentSpec(
             name=f"pipeshub-subagent-{role_name}",
@@ -349,8 +363,9 @@ def _domain_overview(agent: "Agent") -> str:
     max_shown_per_domain = 12
     agent_lines: list[str] = []
     groups: dict[str, list[str]] = {}
+    never_a_childs = {*COORDINATION_TOOL_NAMES, *COORDINATOR_MEMORY_TOOLS, *_own_chat_tools()}
     for name in registry.names():
-        if name in COORDINATION_TOOL_NAMES or name in COORDINATOR_MEMORY_TOOLS:
+        if name in never_a_childs:
             continue
         # Never suggest a UI-only tool (e.g. ask_user_question) as
         # something a spawned step's `tool_names` could reference —

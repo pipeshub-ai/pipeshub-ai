@@ -1048,6 +1048,7 @@ describe('agent-harness projection: RunStreamService', () => {
       await settle();
     };
     const WORDS = /You get 25|paid leave a year/;
+    const SUGGESTED = { proposalId: 'dpr_1', definition: { schemaVersion: 1, title: 'MARK-title' } };
 
     for (const [wait, when] of [[2400, '3 s'], [59_400, 'a minute']] as const) {
       it(`read and never cited, lost 0.6 s after a check passed: no word goes out ${when} after the result, nor in the closing state`, async () => {
@@ -2502,8 +2503,26 @@ describe('agent-harness projection: RunStreamService', () => {
       });
     }
 
+    for (const isClosed of [false, true]) {
+      it(`a dashboard suggested right after a result waits for its own check: ${isClosed ? 'closed since, it is not told' : 'open, it is'}`, async () => {
+        const world = reading();
+        const at = world.journal.events.findIndex((e) => e.seq === READ + 1);
+        world.journal.events[at] = { ...world.journal.events[at]!, type: 'x.pipeshub.dashboard.proposed', data: SUGGESTED };
+        const { sink } = open(world);
+        world.commit(READ);
+        await later(1200);
+        if (isClosed) closed = ['rec-read'];
+        const asked = world.openNow.callCount;
+        world.commit(READ + 1);
+        await later(100);
+        expect(world.openNow.callCount - asked).to.equal(1);
+        expect(sink.body.includes('MARK-title')).to.equal(!isClosed);
+      });
+    }
+
     for (const [type, data] of [
       ['task.updated', { taskId: 't-1', status: 'in_progress' }],
+      ['x.pipeshub.dashboard.proposed', SUGGESTED],
       ['x.pipeshub.engine.progress', { tool: 'code_task', taskId: 't-1', kind: 'command', text: 'ls', data: { callId: 'c-1' } }],
     ] as const) {
       it(`${type} between a result and the words does not use up their check`, async () => {

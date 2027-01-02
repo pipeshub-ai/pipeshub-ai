@@ -11,7 +11,7 @@ import random
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 import httpx
 import pytest
@@ -617,11 +617,12 @@ class TestSpaces:
         self, connector: DrupalWikiConnector, processor: MagicMock
     ) -> None:
         # SpaceExcerptDTO.id may be null (spec). Stored 13 may be the row without an id, so it
-        # stays; 91, which the listing names as the trash, still goes.
+        # stays; 91, which the listing names and the filter leaves out, still goes.
+        connector._get_space_id_filters = MagicMock(return_value=(set(), {"91"}))
         connector.data_source.list_spaces = AsyncMock(return_value=response(spring_page([
             {"id": 12, "name": "Team", "type": "BASIC", "accessStatus": "AUTHENTICATED"},
             {"id": None, "name": "Other", "type": "BASIC", "accessStatus": "AUTHENTICATED"},
-            {"id": 91, "name": "Trash", "type": "TRASH", "accessStatus": "AUTHENTICATED"},
+            {"id": 91, "name": "Archive", "type": "BASIC", "accessStatus": "AUTHENTICATED"},
         ])))
         processor.get_nodes_by_filters = AsyncMock(return_value=[
             {"externalGroupId": "12"}, {"externalGroupId": "13"}, {"externalGroupId": "91"},
@@ -669,10 +670,7 @@ class TestSpaces:
         assert permissions == []
 
     @pytest.mark.asyncio
-    async def test_only_content_spaces_are_synced(self, connector: DrupalWikiConnector) -> None:
-        # The trash is read only by two system roles (node 460) and a personal workspace
-        # only by its owner (node 226), whom the API does not name; system and news-draft
-        # spaces have no documented readers. Selecting one does not sync it either.
+    async def test_every_space_type_is_synced(self, connector: DrupalWikiConnector) -> None:
         connector.data_source.list_spaces = AsyncMock(return_value=response(spring_page([
             {"id": 1, "name": "Workspace", "type": "USERSPACE", "accessStatus": "PRIVATE"},
             {"id": 2, "name": "Trash", "type": "TRASH", "accessStatus": "AUTHENTICATED"},
@@ -685,22 +683,47 @@ class TestSpaces:
             {"id": 9, "name": "News", "type": "CORPORATENEWS", "accessStatus": "AUTHENTICATED"},
             {"id": 10, "name": "Odd", "accessStatus": "AUTHENTICATED"},
         ])))
-        connector.sync_filters = FilterCollection(filters=[Filter(
-            key="space_ids", type=FilterType.LIST, operator=MultiselectOperator.IN, value=["1", "2", "3", "7", "8", "9"],
-        )])
 
-        spaces = await connector._sync_spaces()
+        assert set(await connector._sync_spaces()) == set(range(1, 11))
 
-        assert set(spaces) == {3, 7, 8, 9}
+        connector._get_space_id_filters = MagicMock(return_value=({"1", "2", "3"}, set()))
+        assert set(await connector._sync_spaces()) == {1, 2, 3}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", ["AUTHENTICATED", "ANONYMOUS", "PRIVATE", None])
+    async def test_a_personal_space_and_the_trash_are_never_open_to_everyone(
+        self, connector: DrupalWikiConnector, processor: MagicMock, status: str | None
+    ) -> None:
+        # Nodes 226 and 460: a personal space is its owner's, the trash its administrators'. System and news-draft spaces
+        # are as open as the wiki says.
+        connector._enabled_emails = {"owner@example.com"}
+        connector.graphql.get_space_members = AsyncMock(
+            return_value={"users": [{"email": "owner@example.com"}], "groups": []}
+        )
+        types = ("USERSPACE", "DESKTOP", "TRASH", "SYSTEMSPACE", "CORPORATENEWSDRAFTS")
+        connector.data_source.list_spaces = AsyncMock(return_value=response(spring_page([
+            {"id": i, "name": kind.title(), "type": kind, "accessStatus": status} for i, kind in enumerate(types, 1)
+        ])))
+
+        await connector._sync_spaces()
+
+        readers = {
+            group.external_group_id: [(p.entity_type, p.email) for p in permissions]
+            for group, permissions in processor.on_new_record_groups.await_args.args[0]
+        }
+        owner, everyone = [(EntityType.USER, "owner@example.com")], [(EntityType.ORG, None)]
+        as_the_wiki_says = everyone if status in ("AUTHENTICATED", "ANONYMOUS") else owner
+        assert readers == {"1": owner, "2": owner, "3": owner, "4": as_the_wiki_says, "5": as_the_wiki_says}
+        # A page shared into one of them is not opened to everyone either.
+        assert {connector._space_status[i] for i in (1, 2, 3)} == {"PRIVATE"}
 
     @pytest.mark.asyncio
     async def test_a_space_the_listing_no_longer_returns_is_removed_with_its_pages(
         self, connector: DrupalWikiConnector, processor: MagicMock
     ) -> None:
-        # Deleting a space deletes its content (node 505). A stored trash space from an
-        # older version goes too, and so does a space the filter leaves out: the grants an
-        # earlier sync wrote on it (every role holder of a protected space) would otherwise
-        # stay with its pages.
+        # Deleting a space deletes its content (node 505). A space the filter leaves out goes
+        # too: the grants an earlier sync wrote on it (every role holder of a protected space)
+        # would otherwise stay with its pages.
         connector.data_source.list_spaces = AsyncMock(return_value=response(spring_page([
             {"id": 3, "name": "Team", "type": "BASIC", "accessStatus": "AUTHENTICATED"},
             {"id": 4, "name": "Other", "type": "BASIC", "accessStatus": "AUTHENTICATED"},
@@ -824,6 +847,62 @@ class TestChangedPages:
 
         assert [key for key, _ in page_checkpoint_writes(connector)] == ["WEBPAGE/space_pages/12"]
         assert connector._failures
+
+    @staticmethod
+    def wiki_refusing_the_pages_of_13(connector: DrupalWikiConnector) -> None:
+        connector.data_source.list_pages = AsyncMock(side_effect=lambda space_id, **_: (
+            response(status=403) if space_id == 13 else response(spring_page([page_payload(1, space_id=12)]))
+        ))
+        connector.data_source.list_attachments = AsyncMock(return_value=response([]))
+        connector._token_reads_the_wiki = AsyncMock(return_value=True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("space_type", ["DESKTOP", "USERSPACE", "TRASH"])
+    async def test_a_private_space_whose_pages_are_refused_is_a_warning_not_a_failure(
+        self, connector: DrupalWikiConnector, space_type: str
+    ) -> None:
+        # A token can list its user's own desktop without being allowed to read its pages.
+        self.wiki_refusing_the_pages_of_13(connector)
+
+        await connector._sync_pages({12: {"id": 12, "type": "BASIC"},
+                                     13: {"id": 13, "name": "Desk", "type": space_type}})
+
+        assert connector._failures == []
+        assert connector._space_problem_lines() == [
+            "Drupal Wiki refused to list the pages of 'Desk' (personal spaces or the trash) to this token, so they are "
+            "not synced."
+        ]
+        assert connector.full_sync_coverage().complete is True
+        assert [key for key, _ in page_checkpoint_writes(connector)] == ["WEBPAGE/space_pages/12"]
+
+    @pytest.mark.asyncio
+    async def test_what_is_stored_of_a_private_space_stays_when_its_pages_are_refused(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        # The run does not fail for it, so a full sync goes on to remove whatever was not noted as seen or kept.
+        self.wiki_refusing_the_pages_of_13(connector)
+        processor.get_records_in_record_group = AsyncMock(side_effect=lambda _c, space, *_a, **_k: (
+            [stored_record(5, space_id=13), attachment_record(88, page_id=5), stored_record(6, space_id=13)]
+            if space == "13" else []
+        ))
+
+        await connector._sync_pages({12: {"id": 12, "type": "BASIC"}, 13: {"id": 13, "type": "DESKTOP"}})
+
+        assert [c.args for c in processor.note_kept_records.call_args_list] == [
+            ("conn-1", ["internal-5", "internal-att-88", "internal-6"]),
+        ]
+        processor.delete_record_by_external_id.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_content_space_whose_pages_are_refused_still_fails_the_run(
+        self, connector: DrupalWikiConnector
+    ) -> None:
+        self.wiki_refusing_the_pages_of_13(connector)
+
+        await connector._sync_pages({12: {"id": 12, "type": "BASIC"}, 13: {"id": 13, "name": "Team", "type": "BASIC"}})
+
+        assert connector._failures
+        assert connector.full_sync_coverage().complete is False
 
     @pytest.mark.asyncio
     async def test_a_stored_page_older_than_the_checkpoint_is_not_written_again(
@@ -958,6 +1037,51 @@ class TestMovesAndDeletions:
         await connector._sync_pages({12: {"id": 12}})
 
         assert calls.mock_calls == [call.detach([subpage.id]), call.delete("conn-1", "page:2")]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tree_refused", [True, False])
+    async def test_a_page_deleted_into_the_trash_leaves_its_place_and_its_subpages(
+        self, connector: DrupalWikiConnector, processor: MagicMock, tree_refused: bool
+    ) -> None:
+        # Page 2 hung under 1 and has the subpages 3, which stays in space 12, and 4, already in the trash with it. Left
+        # under it, 3 would hang in the trash.
+        self.wiki(connector, processor, {12: [page_payload(1), page_payload(3)], 91: [page_payload(2, space_id=91)]},
+                  {12: [1, 2, 3]})
+        processor.get_record_by_external_id = AsyncMock(return_value=stored_record(2, parent="page:1"))
+        processor.get_records_by_parent = AsyncMock(
+            side_effect=lambda _c, parent, record_type=None, **_k: (
+                [stored_record(3), stored_record(4, space_id=91)]
+                if (parent, record_type) == ("page:2", RecordType.WEBPAGE.value) else []
+            )
+        )
+        if tree_refused:
+            connector.graphql.get_space_tree = AsyncMock(side_effect=refused("SpaceContentStructure"))
+        calls = MagicMock()
+        calls.attach_mock(processor.on_records_detached_from_parent, "detach")
+        calls.attach_mock(processor.on_new_records, "save")
+
+        await connector._sync_pages({12: {"id": 12, "type": "BASIC"}, 91: {"id": 91, "type": "TRASH"}})
+
+        # Before the page is stored in the trash, while the page above it is still known. The trash is read first here.
+        assert calls.mock_calls[:2] == [call.detach(["internal-3"]), call.save(ANY)]
+        [(page, _)] = processor.on_new_records.await_args_list[0].args[0]
+        assert (page.external_record_id, page.external_record_group_id) == ("page:2", "91")
+        assert page.parent_external_record_id is None
+        processor.delete_record_by_external_id.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_page_already_stored_in_the_trash_keeps_its_place_there(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        self.wiki(connector, processor, {91: [page_payload(2, space_id=91)]}, {91: [2]})
+        processor.get_record_by_external_id = AsyncMock(return_value=stored_record(2, space_id=91, parent="page:4"))
+        connector.graphql.get_space_tree = AsyncMock(side_effect=refused("SpaceContentStructure"))
+
+        await connector._sync_pages({91: {"id": 91, "type": "TRASH"}})
+
+        [(page, _)] = processor.on_new_records.await_args.args[0]
+        assert page.parent_external_record_id == "page:4"
+        processor.on_records_detached_from_parent.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_page_moved_where_this_run_did_not_write_it_is_removed(
@@ -1216,6 +1340,73 @@ class TestMovesAndDeletions:
         await connector._sync_pages({13: {"id": 13}, 12: {"id": 12}})
 
         assert [c.args for c in processor.delete_record_by_external_id.await_args_list] == [("conn-1", "attachment:89")]
+
+    @pytest.mark.parametrize(("attachments", "owed_after"), [
+        (response(status=500), [2]),  # they come back when the next run gets the list
+        (response([]), []),  # the wiki leaves it out, though it still gives it by its id
+    ], ids=["list failed", "not in the list"])
+    @pytest.mark.asyncio
+    async def test_an_attachment_of_a_trashed_page_does_not_stay_in_the_space_the_page_was_in(
+        self, connector: DrupalWikiConnector, processor: MagicMock, attachments: MagicMock, owed_after: list
+    ) -> None:
+        # The readers of space 12 could go on reading 88 there. 90 is in the trash already.
+        self.wiki(connector, processor, {12: [], 91: [page_payload(2, space_id=91)]}, {12: [2]})
+        checkpoints = self.remembered(connector)
+        trashed = attachment_record(90, page_id=2)
+        trashed.external_record_group_id = "91"
+        processor.get_records_by_parent = AsyncMock(side_effect=lambda _c, parent, record_type=None, **_k: (
+            [attachment_record(88, page_id=2), trashed]
+            if (parent, record_type) == ("page:2", RecordType.FILE.value) else []
+        ))
+        connector.data_source.list_attachments = AsyncMock(return_value=attachments)
+        connector.data_source.get_attachment = AsyncMock(side_effect=lambda a: response({"id": a}))
+
+        await connector._sync_pages({12: {"id": 12, "type": "BASIC"}, 91: {"id": 91, "type": "TRASH"}})
+
+        assert [c.args for c in processor.delete_record_by_external_id.await_args_list] == [("conn-1", "attachment:88")]
+        assert checkpoints["owed/space/all"] == {"pages": owed_after}
+
+    @pytest.mark.parametrize(("listed_by", "removed"), [(2, [("conn-1", "attachment:88")]), (4, [])])
+    @pytest.mark.asyncio
+    async def test_an_attachment_of_a_page_trashed_during_the_sync_stays_only_if_another_page_lists_it(
+        self, connector: DrupalWikiConnector, processor: MagicMock, listed_by: int, removed: list
+    ) -> None:
+        # Space 12 is read first and lists page 2. It is trashed before the trash is read, where the wiki lists no
+        # attachment with it. 88 was listed in space 12: with page 2 itself, or with page 4, where it moved to.
+        self.wiki(connector, processor, {
+            12: [page_payload(2), page_payload(4)], 91: [page_payload(3, space_id=91), page_payload(2, space_id=91)],
+        }, {91: [3]})
+        connector._reading_order = AsyncMock(return_value=[12, 91])
+        processor.get_records_by_parent = AsyncMock(side_effect=lambda _c, parent, record_type=None, **_k: (
+            [attachment_record(88, page_id=2)] if (parent, record_type) == ("page:2", RecordType.FILE.value) else []
+        ))
+        rows = {listed_by: [{"id": 88, "fileName": "a.pdf", "lastModified": 1000}]}
+        connector.data_source.list_attachments = AsyncMock(
+            side_effect=lambda page_id, **_k: response(rows.pop(page_id, []))  # once: not any more in the trash
+        )
+        connector.data_source.get_attachment = AsyncMock(side_effect=lambda a: response({"id": a}))
+
+        await connector._sync_pages({12: {"id": 12, "type": "BASIC"}, 91: {"id": 91, "type": "TRASH"}})
+
+        assert [c.args for c in processor.delete_record_by_external_id.await_args_list] == removed
+
+    @pytest.mark.asyncio
+    async def test_the_attachments_a_trashed_page_is_listed_with_go_along_with_it(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        self.wiki(connector, processor, {12: [], 91: [page_payload(2, space_id=91)]}, {12: [2]})
+        processor.get_records_by_parent = AsyncMock(side_effect=lambda _c, parent, record_type=None, **_k: (
+            [attachment_record(88, page_id=2)] if (parent, record_type) == ("page:2", RecordType.FILE.value) else []
+        ))
+        connector.data_source.list_attachments = AsyncMock(return_value=response([
+            {"id": 88, "fileName": "a.pdf", "lastModified": 1000},
+        ]))
+
+        await connector._sync_pages({12: {"id": 12, "type": "BASIC"}, 91: {"id": 91, "type": "TRASH"}})
+
+        written = [(r.external_record_id, r.external_record_group_id) for r, _ in processor.on_new_records.await_args.args[0]]
+        assert written == [("page:2", "91"), ("attachment:88", "91")]
+        processor.delete_record_by_external_id.assert_not_awaited()
 
     @pytest.mark.parametrize(("lookup", "owed_after"), [
         (response(status=500), [2]),  # not confirmed: still owed
@@ -1667,8 +1858,7 @@ class TestFilterOptions:
 
         connector.data_source.list_spaces.assert_awaited_once_with(search=None, page=1, size=10)
         assert result.success is True
-        # Only a space the sync can sync is offered: chosen alone, the trash would sync nothing.
-        assert [option.id for option in result.options] == ["3"]
+        assert [option.id for option in result.options] == ["3", "4"]
         assert result.has_more is True
 
     @pytest.mark.asyncio
@@ -3386,6 +3576,37 @@ class TestSharedPages:
         assert (kept.external_record_id, kept.access_rule.value, kept.inherit_permissions) == ("page:1", "OPEN", False)
         assert [f for f in connector._failures if "page 1" in f]
 
+    @pytest.mark.parametrize(("open_space", "protected_space", "expected"), [
+        ([], [PAGE], ("OPEN", False, ["alice@example.com", "7"])),  # the org-wide grant of the ended share goes
+        ([PAGE], [PAGE], ("OPEN", False, [None])),
+        ([], [], ("STRICT", True, [])),
+        (response(status=500), [PAGE], None),  # it may still share the page: kept as stored, and reported
+    ], ids=["protected", "open", "nowhere", "open space unread"])
+    @pytest.mark.asyncio
+    async def test_a_full_sync_refused_a_private_spaces_list_decides_its_shared_pages_by_the_other_lists(
+        self, connector: DrupalWikiConnector, processor: MagicMock, open_space: object, protected_space: list,
+        expected: tuple | None,
+    ) -> None:
+        # Page 1 lives in a desktop whose list the wiki refuses. It is stored with grants of its own, and the full sync
+        # cleared the memory of which share they came from.
+        alice = Permission(external_id=None, email="alice@example.com", type=PermissionType.READ, entity_type=EntityType.USER)
+        group7 = Permission(external_id="7", email=None, type=PermissionType.READ, entity_type=EntityType.GROUP)
+        self.wiki(
+            connector, processor, {12: response(status=403), 13: open_space, 14: protected_space, 15: []},
+            settled=(), stored_open=True,
+        )
+        connector._space_grants = {12: [alice], 13: [ORG_GRANT], 14: [group7], 15: []}
+        connector._token_reads_the_wiki = AsyncMock(return_value=True)
+
+        await connector._sync_pages({**self.SPACES, 12: {"id": 12, "type": "DESKTOP"}})
+
+        written = [
+            (c.args[0].access_rule.value, c.args[0].inherit_permissions, [g.email or g.external_id for g in c.args[1]])
+            for c in processor.on_updated_record_permissions.await_args_list
+        ]
+        assert written == ([expected] if expected else [])
+        assert bool([f for f in connector._failures if "page 1" in f]) is (expected is None)
+
     @pytest.mark.asyncio
     async def test_a_kept_page_keeps_the_inherit_edge_it_is_stored_with(
         self, connector: DrupalWikiConnector, processor: MagicMock
@@ -4631,8 +4852,7 @@ class TestTheLogSaysWhy:
         lines = self.lines(caplog)
         for line in (
             "Drupal Wiki sync starts. Its filters: space_ids in ['12', '13', '77']",
-            "Drupal Wiki lists 3 space(s) to PipesHub. Left out by the Spaces filter: 14 'Notes'. Never synced, because they are "
-            "no content spaces: none",
+            "Drupal Wiki lists 3 space(s) to PipesHub. Left out by the Spaces filter: 14 'Notes'",
             "Drupal Wiki does not list 1 space(s) of the Spaces filter to this token, so they are not synced: 77. What to do: "
             "Make the token's user a member of these spaces, or take them out of the Spaces filter",
             "Drupal Wiki: 1 of the 2 space(s) have nothing stored yet (new, empty or never finished). They are read first",
@@ -4680,31 +4900,53 @@ class TestTheLogSaysWhy:
         await run_that_reads_only_part(connector)
 
         assert ("Drupal Wiki lists 1 space(s) to PipesHub, and maybe more: the list could not be read in full. Left out by "
-                "the Spaces filter: none. Never synced, because they are no content spaces: none") in self.lines(caplog)
+                "the Spaces filter: none") in self.lines(caplog)
         # The page tree a wiki refuses for good is a problem to tell of, but it leaves no page out.
         assert "finished after 0 s, but could not read everything" in caplog.text
         assert self.lines(caplog)[-1].startswith("Drupal Wiki sync, limit of this wiki: Could not read the page structure of 'Team'")
         assert "live in spaces that are not synced" not in caplog.text
 
     @pytest.mark.asyncio
-    async def test_a_space_that_is_never_synced_is_logged_by_its_type_instead_of_its_name(
+    async def test_a_private_space_is_logged_by_its_type_instead_of_its_name(
         self, connector: DrupalWikiConnector, processor: MagicMock, caplog: pytest.LogCaptureFixture
     ) -> None:
         # The name of a personal one can be its owner's, and no person's name goes into the log.
         caplog.set_level(logging.INFO)
         wiki_listing(connector, {"id": 12, "name": "Team", **self.OPEN}, {"id": 13, "name": "Jane Doe", "type": "DESKTOP"},
-                     {"id": 14, "name": "Bin", "type": "TRASH"})
+                     {"id": 14, "name": "John Roe", "type": "USERSPACE"})
         connector.data_source.list_pages = AsyncMock(return_value=response(spring_page([page_payload(7, space_id=14)])))
-        processor.get_nodes_by_filters = AsyncMock(return_value=[{"externalGroupId": "13"}])
+        processor.get_nodes_by_filters = AsyncMock(return_value=[{"externalGroupId": "14"}])
 
-        await run_with_no_filters(connector)
+        await self.run_with_spaces_filter(connector, "12", "13")
 
         lines = self.lines(caplog)
-        assert ("Drupal Wiki lists 3 space(s) to PipesHub. Left out by the Spaces filter: none. Never synced, because they are no "
-                "content spaces: 13 (desktop), 14 (trash)") in lines
-        assert "Removing the Drupal Wiki space 13 (desktop) with its pages from PipesHub: only content spaces are synced" in lines
-        assert "The spaces they live in: 14 (trash) never synced. What to do: " in caplog.text
-        assert_not_logged(caplog.records, "Jane Doe")
+        assert "Drupal Wiki lists 3 space(s) to PipesHub. Left out by the Spaces filter: 14 (userspace)" in lines
+        assert ("Removing the Drupal Wiki space 14 (userspace) with its pages from PipesHub: the Spaces filter leaves it out"
+                ) in lines
+        assert "The spaces they live in: 14 (userspace) left out by the Spaces filter. What to do: " in caplog.text
+        assert_not_logged(caplog.records, "Jane Doe", "John Roe")
+
+    @pytest.mark.asyncio
+    async def test_the_problems_of_a_private_space_are_logged_without_its_name(
+        self, connector: DrupalWikiConnector, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # The notification names the space, as the admin knows it.
+        caplog.set_level(logging.INFO)
+        wiki_listing(connector, {"id": 13, "name": "Jane Doe", "type": "DESKTOP"}, {"id": 14, "name": "John Roe", "type": "USERSPACE"})
+        connector.graphql.get_space_members = AsyncMock(side_effect=refused("RoleMemberManagerData"))
+        connector.graphql.get_space_tree = AsyncMock(side_effect=DrupalWikiGraphQLTransientError("502"))
+        connector.data_source.list_pages = AsyncMock(return_value=response(status=403))
+
+        await run_that_reads_only_part(connector)
+
+        ends = self.lines(caplog)[-4:]
+        assert any(line.startswith("Drupal Wiki sync, lasting problem: Drupal Wiki refused to list the members of the protected "
+                                   "spaces 13 (desktop), 14 (userspace), so") for line in ends), ends
+        assert any(line.startswith("Drupal Wiki sync, limit of this wiki: Drupal Wiki refused to list the pages of 13 (desktop), "
+                                   "14 (userspace) (personal spaces or the trash) to this token") for line in ends), ends
+        assert "Could not read the page structure of the Drupal Wiki space 13 (desktop), so" in caplog.text
+        assert_not_logged(caplog.records, "Jane Doe", "John Roe")
+        assert "'Jane Doe'" in connector.notify.await_args.kwargs["message"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("cause", "why"), [

@@ -20,8 +20,6 @@ export interface JanitorTaskStatus {
   consecutiveFailures: number;
   /** When the next run may start, ms since the epoch (a failing task backs off); null: on its interval. */
   nextAt: number | null;
-  /** Where the next run resumes; empty once a pass finished. */
-  cursor: Record<string, unknown>;
   backlog?: number;
 }
 
@@ -43,8 +41,9 @@ async function taskNames(
 }
 
 /**
- * Every janitor task's last run and where its next one resumes, from the saved states of both services. The attempt
- * ledgers stay out: they name the items that failed. The endpoint is for admins of the install.
+ * Every janitor task's last run, from the saved states of both services. The cursors
+ * and attempt ledgers stay out: they name orgs and items (record ids, graph keys, symbol names), and a multi-org build
+ * shows this to one org's admins. The endpoint is for admins of the install.
  */
 export async function readJanitorStatus(
   kv: Pick<JanitorKv, 'get' | 'listKeysInDirectory'>,
@@ -76,7 +75,6 @@ export async function readJanitorStatus(
       },
       consecutiveFailures: s.consecutiveFailures,
       nextAt: s.nextAt,
-      cursor: s.cursor,
       ...(s.backlog !== null ? { backlog: s.backlog } : {}),
     });
   }

@@ -178,14 +178,19 @@ async def test_t20_purge_between_signing_and_fetching(
 async def test_t20_control_the_mapped_document_is_the_one_that_failed(
     blob: BlobStorage, graph: MappingGraph, size_known: bool
 ) -> None:
-    """Same document after the re-lookup: the original error, never a "document gone"."""
+    """Same document after the re-lookup: an object 404 is "document gone" (as local storage answers), a 403 (which an
+    expired signature also gives) the original error."""
     vrid = str(uuid.uuid4())
     old_id, old_size = await _store(blob, vrid, "old")
     held = _map(graph, vrid, old_id, old_size if size_known else None)
     await _retire_after_signing(blob, graph, vrid, old_id, (old_id, old_size))
     graph.reads = 0
 
-    with pytest.raises(SignedUrlReadError):
+    with pytest.raises((SignedUrlReadError, StorageDocumentNotFoundError)) as raised:
         await blob.get_record_from_storage(vrid, ORG_ID, lookup_result=held)
+
+    signed = raised.value if isinstance(raised.value, SignedUrlReadError) else raised.value.__cause__
+    assert isinstance(signed, SignedUrlReadError)
+    assert isinstance(raised.value, StorageDocumentNotFoundError) == (signed.http_status == 404)
 
     assert graph.reads == 1

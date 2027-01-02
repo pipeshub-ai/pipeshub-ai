@@ -261,6 +261,22 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         expect(await open(ada, d._id)).to.deep.equal(d);
       });
 
+      it('of many ids, gives the summaries of exactly those that would open', async () => {
+        const [mine, second, his, gone] = [await make(ada, 'Mine'), await make(ada, 'Second'), await make(bob, 'His'), await make(ada, 'Gone')];
+        const shared = await share(his, bob, ada, eve);
+        await repo.remove(ada, gone._id);
+        const all = [mine._id, second._id, shared._id, gone._id, fx().newId(), 'nope'];
+        const elsewhere = { orgId: fx().newId(), userId: ada.userId };
+        for (const viewer of [ada, bob, eve, elsewhere, { orgId, userId: 'nobody' }, { orgId: 'none', userId: ada.userId }]) {
+          const opens = await Promise.all(all.map((id) => open(viewer, id)));
+          const found = await repo.findOpenableSummaries(viewer, all);
+          expect(found.map((d) => d._id).sort()).to.deep.equal(opens.flatMap((d) => (d ? [d._id] : [])).sort());
+        }
+        const [summary] = await repo.findOpenableSummaries(ada, [second._id]);
+        expect(summary).to.deep.equal((await repo.list(ada, { skip: 0, limit: 10, search: 'Second' })).rows[0]);
+        expect(await repo.findOpenableSummaries(ada, [])).to.deep.equal([]);
+      });
+
       it('somebody it is shared with cannot open, change or see it yet', async () => {
         const d = await share(await make(), ada, bob);
         expect(await open(bob, d._id)).to.equal(null);
@@ -351,7 +367,7 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         const answers = await Promise.all(Array.from({ length: 8 }, (_, n) => repo.create({ owner: ada, definition: definition(`late ${String(n)}`) })));
         expect(answers.filter((a) => a === 'too-many')).to.have.length(7);
         expect(await count(ada)).to.equal(MAX_DASHBOARDS);
-        expect(await repo.create({ owner: ada, definition: definition('First'), repeatKey: 'k1' }), 'sent again, it is still answered').to.deep.equal(first);
+        expect(await repo.create({ owner: ada, definition: definition('First'), repeatKey: 'k1' }), 'sent again, it is still answered').to.deep.equal({ ...first, repeated: true });
         expect(await repo.create({ owner: ada, definition: definition('x'), repeatKey: 'k2' })).to.equal('too-many');
         await repo.remove(ada, first._id);
         await make(ada, 'in its place');
@@ -370,12 +386,13 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
       it('makes one dashboard, however often and however quickly it is sent', async () => {
         const answers = await Promise.all(Array.from({ length: 6 }, () => repo.create({ owner: ada, definition: definition('Once'), repeatKey: 'k1' })));
         expect(new Set(answers.map((a) => dashboardOf(a)._id)).size).to.equal(1);
+        expect(answers.filter((a) => typeof a !== 'string' && !a.repeated), 'one of them made it, and the others say so').to.have.length(1);
         expect((await repo.list(ada, { skip: 0, limit: 10 })).total).to.equal(1);
       });
 
       it('gives the dashboard as it is now, and is refused for another definition', async () => {
         const saved = await share(await save(await make(ada, 'First', 'k1'), ada, 'Changed since'), ada, bob);
-        expect(await repo.create({ owner: ada, definition: definition('First'), repeatKey: 'k1' })).to.deep.equal(saved);
+        expect(await repo.create({ owner: ada, definition: definition('First'), repeatKey: 'k1' })).to.deep.equal({ ...saved, repeated: true });
         expect(await repo.create({ owner: ada, definition: definition('Other'), repeatKey: 'k1' })).to.equal('key-reused');
         expect(await titles(ada)).to.deep.equal(['Changed since']);
       });

@@ -533,6 +533,26 @@ async def test_a_full_pass_cut_by_its_page_budget_is_not_taken_as_done(monkeypat
     assert len(await writer.read(ORG, [f"r{i}" for i in range(5)])) == 5
 
 
+async def test_an_index_emptied_during_an_unfinished_first_pass_starts_that_pass_again(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A first pass cut by its page budget has saved a cursor and no watermark yet. If the index is emptied then, the
+    next run starts the pass from the first record, rather than reading on past the records it had already written."""
+    monkeypatch.setattr(projector_module, "MAX_FULL_PASS_PAGES_PER_RUN", 2)
+    graph, writer, state, _, projector = _rig(page_size=1)
+    ids = [f"r{i}" for i in range(5)]
+    for rid in ids:
+        graph.put(rid, CONN, bump=False, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    held = await state.load(ORG, CONN, STORE)
+    assert held.get("watermark") is None and held["full"]["after"] == "r1"
+
+    await writer.purge(ORG, CONN)
+    for _ in range(4):
+        await projector.run_connector(ORG, CONN)
+    assert (await state.load(ORG, CONN, STORE))["watermark"] is not None
+    assert sorted(await writer.read(ORG, ids)) == ids
+
+
 # ---- org binding, gates -------------------------------------------------------------------------------------------------
 
 
@@ -1589,3 +1609,30 @@ async def test_a_round_reads_each_scope_once() -> None:
     await projector.run_org(ORG, connectors)
     assert sorted(pointers) == sorted(f"/services/attributeCatalog/v2/{ORG}/{slug}/pointer"
                                       for slug in (*connectors, "any", "@org")), pointers
+
+
+async def test_after_the_switch_was_off_only_an_emptied_index_brings_back_what_changed_or_was_deleted_meanwhile() -> None:
+    """With the switch off, Neo4j and PostgreSQL neither move a changed record's ``attrRev`` nor log a delete. Clearing
+    the projector's watermarks starts a full pass, but it writes the changed record at the fence its document already
+    holds (skipped as superseded) and never visits the deleted one, so both documents stay as they were. Removing the
+    connector's documents from the index does bring both back: the projector reads an emptied index as a reset and
+    projects every record still in the graph, and nothing else."""
+    graph, writer, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("before"))
+    graph.put("r2", CONN, **_claims("gone"))
+    await projector.run_connector(ORG, CONN)
+    assert set(await _docs(writer, "r1", "r2")) == {"r1", "r2"}
+
+    graph.put("r1", CONN, bump=False, **_claims("after"))  # written while the switch was off
+    graph.records.pop("r2")  # deleted while the switch was off: no deletion log row
+    graph.rv.pop("r2", None)
+
+    await state.clear(ORG, CONN, STORE)
+    await projector.run_connector(ORG, CONN)
+    docs = await _docs(writer, "r1", "r2")
+    assert f"{TEAM.key}=before" in docs["r1"]["attr_kw"] and "r2" in docs, "clearing the watermarks is not enough"
+
+    await writer.purge(ORG, CONN)
+    await projector.run_connector(ORG, CONN)
+    docs = await _docs(writer, "r1", "r2")
+    assert set(docs) == {"r1"} and f"{TEAM.key}=after" in docs["r1"]["attr_kw"]

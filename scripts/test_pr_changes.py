@@ -81,6 +81,16 @@ class TestDecisions(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue({"node_unit", "python_unit"} <= runs(path))
 
+    def test_the_node_files_that_name_the_dashboard_tools_run_the_python_test_that_compares_them(self) -> None:
+        # tests/unit/harness/test_dashboards_tools.py reads the names Node keeps a suggested dashboard private by.
+        triggers = _workflow("unit-test.yml")[True]["pull_request"]["paths"]
+        self.assertIn("backend/nodejs/apps/src/**", triggers)
+        for name in ("domain/dashboard-proposals.ts", "domain/node-capabilities.ts", "projection/frames.ts"):
+            with self.subTest(name=name):
+                path = f"backend/nodejs/apps/src/modules/agent-harness/{name}"
+                self.assertTrue((ROOT / path).is_file())
+                self.assertTrue({"node_unit", "python_unit"} <= runs(path))
+
     def test_the_local_mount_path_tables_run_both_the_node_and_the_python_reader(self) -> None:
         # local-mount-path.test.ts (Node) and test_storage_search_mount_root.py (Python) read the same two tables.
         for name in ("local-mount-path.cases.json", "local-mount-path.generated.json"):
@@ -251,6 +261,18 @@ class TestNothingTheOldTriggersCoveredIsDropped(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertIn("node_unit", runs(path))
+
+    def test_what_the_janitor_switch_test_reads_runs_the_python_unit_tests(self) -> None:
+        for path in (
+            "deployment/docker-compose/ADVANCED_DEPLOYMENT.md",
+            "deployment/docker-compose/env.template",
+            "deployment/docker-compose/docker-compose.prod-legacy.yml",
+            "deployment/docker-compose/beta/docker-compose.build.neo4j.slim.yml",
+            "deployment/docker-compose/hot-reload/docker-compose.dev.neo4j.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertIn("python_unit", runs(path))
+                self.assertTrue(pc.matches(path, self._paths("unit-test.yml")))
 
     def test_storage_backends_triggers_on_what_its_mongo_conversation_contract_imports(self) -> None:
         itest = ROOT / "backend/nodejs/apps/tests/stores/mongo-conversation.itest.ts"
@@ -943,6 +965,19 @@ def _shards_executing_each_file() -> dict[Path, set[str]]:
 
 class TestLoadtestJob(unittest.TestCase):
     """The load-test harness's tests run on a pull request that changes the harness."""
+
+    def test_installer_macos_output(self) -> None:
+        for path in ("install.sh", "deployment/docker-compose/install.sh", "deployment/docker-compose/docker-compose.yml",
+                     "deployment/docker-compose/tests/installer_day2_test.sh",
+                     "deployment/docker-compose/tests/roomy_mac.sh",
+                     "deployment/docker-compose/scripts/pipeshub-compose.sh", ".github/workflows/main.yml"):
+            self.assertIn("installer_macos", runs(path), path)
+        for path in ("deployment/helm/pipeshub-ai/values.yaml", "deployment/docker-compose/tests/pg_fault_soak_guard_test.sh",
+                     "backend/python/app/main.py"):
+            self.assertNotIn("installer_macos", runs(path), path)
+        jobs = yaml.safe_load((ROOT / ".github/workflows/main.yml").read_text(encoding="utf-8"))["jobs"]
+        self.assertEqual(jobs["changes"]["outputs"]["installer_macos"], "${{ steps.changes.outputs.installer_macos }}")
+        self.assertIn("needs.changes.outputs.installer_macos == 'true'", jobs["installer-macos"]["if"])
 
     def test_loadtest_output(self) -> None:
         self.assertIn("loadtest", runs("loadtest/lt/soak.py"))

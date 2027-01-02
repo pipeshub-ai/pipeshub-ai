@@ -42,6 +42,7 @@ from app.utils.pattern_match import (
     validate_grep_command,
     validate_pattern_match_command,
 )
+from harness_core.testing.virtual_time import on_virtual_time
 from tests.support.loop_clock import virtual_loop_time
 
 
@@ -3742,6 +3743,7 @@ class TestRunPatternMatchWithLlmGrep:
         assert grep_cancelled.is_set()
 
     @pytest.mark.asyncio
+    @on_virtual_time
     async def test_keyword_fallback_runs_inside_the_same_budget(self):
         # The fallback must not get a fresh per-connector timeout of its own.
         fallback_cancelled = asyncio.Event()

@@ -14,6 +14,7 @@ from app.harness.contracts.generated.pipeshub.events.x_pipeshub_citations_record
 from app.harness.contracts.generated.pipeshub.events.x_pipeshub_command_expanded import PipeshubCommandExpandedEvent
 from app.harness.contracts.generated.pipeshub.events.x_pipeshub_command_finished import PipeshubCommandFinishedEvent
 from app.harness.contracts.generated.pipeshub.events.x_pipeshub_context_compacted import PipeshubContextCompactedEvent
+from app.harness.contracts.generated.pipeshub.events.x_pipeshub_dashboard_proposed import PipeshubDashboardProposedEvent
 from app.harness.contracts.generated.pipeshub.events.x_pipeshub_engine_progress import PipeshubEngineProgressEvent
 from app.harness.contracts.generated.pipeshub.events.x_pipeshub_goal_presented import PipeshubGoalPresentedEvent
 from app.harness.contracts.generated.pipeshub.events.x_pipeshub_history_labelled import PipeshubHistoryLabelledEvent
@@ -52,6 +53,7 @@ EVENT_WRITERS: Mapping[str, frozenset[str]] = MappingProxyType({
     "x.pipeshub.command.expanded": frozenset({"node"}),
     "x.pipeshub.command.finished": frozenset({"worker"}),
     "x.pipeshub.context.compacted": frozenset({"worker"}),
+    "x.pipeshub.dashboard.proposed": frozenset({"worker"}),
     "x.pipeshub.engine.progress": frozenset({"worker"}),
     "x.pipeshub.goal.presented": frozenset({"worker"}),
     "x.pipeshub.history.labelled": frozenset({"node"}),
@@ -86,6 +88,7 @@ EVENT_MODELS: Mapping[str, type[BaseModel]] = MappingProxyType({
     "x.pipeshub.command.expanded": PipeshubCommandExpandedEvent,
     "x.pipeshub.command.finished": PipeshubCommandFinishedEvent,
     "x.pipeshub.context.compacted": PipeshubContextCompactedEvent,
+    "x.pipeshub.dashboard.proposed": PipeshubDashboardProposedEvent,
     "x.pipeshub.engine.progress": PipeshubEngineProgressEvent,
     "x.pipeshub.goal.presented": PipeshubGoalPresentedEvent,
     "x.pipeshub.history.labelled": PipeshubHistoryLabelledEvent,

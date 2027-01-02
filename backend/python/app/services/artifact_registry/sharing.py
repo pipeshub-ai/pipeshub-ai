@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from app.config.constants.arangodb import CollectionNames
+from app.models.entities import ArtifactType
 from app.services.cache.invalidation_hooks import notify_principals_changed
 from app.services.notification.notification_service import event_is_live
 from app.services.notification.types import (
@@ -34,8 +35,9 @@ from .access import (
     reader_edge,
 )
 from .gallery import ArtifactDisplayPolicy
+from .lineage import parse_provenance
 from .models import Actor
-from .source_access import neutral_name, shown_names
+from .source_access import neutral_name, shown_names, withheld_versions
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -107,6 +109,7 @@ class ArtifactSharingService:
         artifact_name, current = await self._authorize(actor, artifact_id)
         await self._refuse_withheld(actor, artifact_id)
         targets = await self._resolve_targets(actor, user_ids)
+        await self._refuse_a_report_not_all_can_open(actor, artifact_id, list(targets))
         now = get_epoch_timestamp_in_ms()
         edges: list[dict[str, Any]] = []
         refreshed: list[dict[str, Any]] = []
@@ -280,6 +283,24 @@ class ArtifactSharingService:
         """An owner who may open no version of the file, for what it was made from, is told it is not there; taking a
         share back and deleting it stay theirs."""
         _ = await self._access.authorize_version(actor, artifact_id)
+
+    async def _refuse_a_report_not_all_can_open(self, actor: Actor, artifact_id: str, user_ids: list[str]) -> None:
+        """A report of a dashboard is shared only with people who can open it now; otherwise with none of them, and
+        only its owner is told. One sent to somebody who can't would tell them that there are such records."""
+        artifact_doc: dict[str, Any] = await self._graph.get_document(
+            artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True,
+        ) or {}
+        if artifact_doc.get("artifactType") != ArtifactType.DASHBOARD_SNAPSHOT.value:
+            return
+        if any(entry.source_record_ids is None for entry in parse_provenance(artifact_id, artifact_doc.get("provenance"))):
+            raise InvalidShareTargetError("This report is for you only: a part of it is empty, incomplete, too large or about records that are not in it")
+        for user_id in user_ids:
+            reader = Actor(org_id=actor.org_id, user_id=user_id)
+            closed = await withheld_versions(self._graph, reader, [{**artifact_doc, "id": artifact_id}])
+            if 1 in closed.get(artifact_id, ()):
+                raise InvalidShareTargetError(
+                    "Not everyone you chose can open all records in this report, so it was shared with nobody"
+                )
 
     async def _resolve_targets(self, actor: Actor, user_ids: list[str]) -> dict[str, str]:
         """Auth ``userId`` -> graph user key for each target other than the actor, in the actor's org (a person in

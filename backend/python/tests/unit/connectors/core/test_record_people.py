@@ -49,6 +49,8 @@ def _store() -> MagicMock:
         side_effect=lambda sid, connector_id, **_: SimpleNamespace(id=SOURCE_MEMBERS[sid]) if sid in SOURCE_MEMBERS else None,
     )
     store.replace_record_entity_relations = AsyncMock()
+    # A chat record's authorsPartial is written beside its author edges.
+    store.batch_update_nodes = AsyncMock(return_value=True)
     return store
 
 

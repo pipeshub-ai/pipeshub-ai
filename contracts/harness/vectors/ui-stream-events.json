@@ -423,6 +423,45 @@
           "runId": "run-1"
         }
       },
+      "dashboard_proposed": {
+        "description": "A dashboard the run suggests to its person (`x.pipeshub.dashboard.proposed`), who may save it. Its asker's alone: no other audience is sent it. With `dashboardId` and `baseVersion` it changes a dashboard they have.",
+        "example": {
+          "type": "CUSTOM",
+          "name": "dashboard_proposed",
+          "runId": "run-1",
+          "value": {
+            "proposalId": "dpr_0123456789abcdef0123456789abcdef",
+            "definition": {
+              "schemaVersion": 1,
+              "title": "My tickets",
+              "layout": "grid",
+              "timezone": "viewer",
+              "weekStartsOn": "monday",
+              "refreshSeconds": 300,
+              "queries": {
+                "q": {
+                  "where": [
+                    {
+                      "field": "record_type",
+                      "in": [
+                        "TICKET"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "tiles": [
+                {
+                  "type": "number",
+                  "title": "Tickets",
+                  "width": "third",
+                  "query": "q"
+                }
+              ]
+            }
+          }
+        }
+      },
       "message_discarded": {
         "description": "A model call failed mid-stream; the text it streamed is withdrawn.",
         "example": {

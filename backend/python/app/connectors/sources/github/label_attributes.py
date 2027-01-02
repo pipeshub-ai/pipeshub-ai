@@ -148,7 +148,7 @@ class LabelAttributes:
     async def sweep_checkpoint(self, group_id: str, checkpoint: dict[str, Any]) -> dict[str, Any]:
         """The issues checkpoint a sweep starts from, after meeting or noting what the repository is owed (see the
         module docstring). A write that fails raises, so the sweep does not run on a mark it could not keep."""
-        if not group_id.endswith(_WORK_ITEMS) or not entities.SOURCE_ATTRIBUTES_WRITE or not self.claims_on():
+        if not group_id.endswith(_WORK_ITEMS) or not entities.writes_values(self.c.connector_name) or not self.claims_on():
             return checkpoint
         if self.found is None:
             if checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is not None or checkpoint.get(REREAD_OWED):
@@ -230,7 +230,7 @@ class LabelAttributes:
     def values(self, repo: GhObject, issue_payload: Mapping[str, Any]) -> dict[str, Any] | None:
         """An issue's label values by catalog key; None leaves what the record holds (nothing read this run, or the
         repository past the fetched window)."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE or self.found is None:
+        if not entities.writes_values(self.c.connector_name) or self.found is None:
             return None
         definition = self.found.fetched.get(str(repo.id))
         if definition is None or not issue_labels.labels_readable(issue_payload):
@@ -243,7 +243,7 @@ class LabelAttributes:
         repository is fetched and its labels cannot be read. A repository past the fetched window owes nothing: no
         read of its issues would write its values. Nor does a pass that waited for budget: re-listing every repository
         next run would spend the budget it waited for."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(self.c.connector_name):
             return False
         if self.found is None:
             return not self.deferred

@@ -183,8 +183,28 @@ async def test_a_typescript_target_reads_its_tsx_callers_too(monkeypatch) -> Non
                          "graph_provider": FakeGraphProvider(), "blob_store": object()})
     out = await tool._with_unlinked_sites({"neighbors": []}, CONN, None, "method:Fmt.render", set(),
                                           include_tests=False, target_path="web/fmt.ts")
-    assert set(paths) == {"*.ts", "*.tsx", "*.mts", "*.cts"}
+    assert paths == ["*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs"]
     assert [s["file_path"] for s in out["unlinked_call_sites"]["sites"]] == ["web/view.tsx"]
+
+
+@pytest.mark.parametrize(("target", "caller_glob", "caller"), [
+    ("src/jobs.js", "*.ts", "src/app.ts"),  # a TS file calls a JS function
+    ("src/jobs.pyi", "*.py", "src/app.py"),  # a stub's function is called from Python files
+])
+async def test_a_target_file_reads_the_callers_of_every_language_that_calls_it(monkeypatch, target, caller_glob, caller) -> None:
+    paths = []
+
+    async def search(**kwargs) -> dict:
+        paths.append(kwargs["path"])
+        return {"matches": [{"file_path": caller, "line": 2, "text": "jobs.run()"}] if kwargs["path"] == caller_glob else []}
+
+    monkeypatch.setattr(cg, "search_code_impl", search)
+    tool = cg.CodeGraph({"org_id": ORG, "user_id": USER,
+                         "graph_provider": FakeGraphProvider(), "blob_store": object()})
+    out = await tool._with_unlinked_sites({"neighbors": []}, CONN, None, "function:run", set(),
+                                          include_tests=False, target_path=target)
+    assert paths[0] == "*." + target.rpartition(".")[2]  # its own files first
+    assert [s["file_path"] for s in out["unlinked_call_sites"]["sites"]] == [caller]
 
 
 async def test_an_unreadable_file_marks_the_scan_incomplete(monkeypatch) -> None:

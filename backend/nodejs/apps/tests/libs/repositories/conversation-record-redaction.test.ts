@@ -311,6 +311,42 @@ describe('conversation record redaction', () => {
       expect(change.sourceRemoved).to.equal(true);
     });
 
+    describe('a dashboard it suggested', () => {
+      const definition = { title: 'What Carol earns', tiles: [{ title: 'Carol' }] };
+      const parts = () => [
+        { type: 'tool_call', toolName: 'dashboards__propose', status: 'completed', args: JSON.stringify({ definition }), argsSummary: 'What Carol earns' },
+        { type: 'text', content: 'Here it is.', isFinal: true },
+        { type: 'dashboard_proposal', proposalId: 'dpr_1', dashboardId: 'dsh_1', baseVersion: 3, definition },
+      ];
+      const redacted = [
+        { type: 'tool_call', toolName: 'dashboards__propose', status: 'completed' },
+        { type: 'dashboard_proposal', proposalId: 'dpr_1', dashboardId: 'dsh_1', baseVersion: 3, definition: {} },
+      ];
+      const kept = (change: ReturnType<typeof rowWithoutRecords>) =>
+        (change?.parts as Array<{ type: string }>).filter((part) => part.type !== 'text');
+
+      it('keeps no word once a record its run read is deleted: whether it cited it, named it in its words, failed or was stopped', () => {
+        for (const over of [{}, { citations: [] }, { messageType: 'error' }, { status: 'stopped' }]) {
+          const change = rowWithoutRecords(answer({ ...over, parts: parts() }), gone, true);
+          expect(kept(change), JSON.stringify(over)).to.deep.equal(redacted);
+          expect(JSON.stringify(change)).to.not.include('Carol');
+        }
+      });
+
+      it('nor where its row says nothing of what its run read, as a sub-agent keeps none', () => {
+        const row = answer({ citations: [], referenceData: [], reasoning: [], sourcesRead: undefined, parts: [{ type: 'sub_agent', parts: parts() }] });
+        const change = rowWithoutRecords(row, gone, false);
+        expect((change?.parts as Array<{ parts: unknown[] }>)[0]!.parts.filter((part) => (part as { type: string }).type !== 'text')).to.deep.equal(redacted);
+      });
+
+      it('stays when its run read none of the deleted records, and once redacted it is not written again', () => {
+        const row = { messageType: 'bot_response', content: 'x', sourcesRead: { recordIds: ['kept'] }, parts: parts() };
+        expect(rowWithoutRecords(row, gone, false)).to.equal(null);
+        const once = rowWithoutRecords({ ...row, sourcesRead: { recordIds: ['gone'] } }, gone, true)!;
+        expect(rowWithoutRecords({ ...row, sourcesRead: { recordIds: ['gone'] }, ...once } as never, gone, true)).to.equal(null);
+      });
+    });
+
     it('a failure keeps its own words and the messages sent, and loses the answers given before it', () => {
       const parts = [
         { type: 'text', content: 'Carol earns 185k.' },

@@ -220,6 +220,106 @@ class TestOpenIsMoreThanTheStateOpen:
         assert 'everyday "open" (not done) is not_started, in_progress, open together' in op.work_guide()
 
 
+class TestIssuesAreMoreThanTheTypeIssue:
+    """People call every ticket an issue; a tracker stores ISSUE only for those without a type of their own."""
+
+    @staticmethod
+    def tracker(**types: int) -> Graph:
+        g = Graph()
+        for kind, n in (types or {"ISSUE": 2, "SUB_ISSUE": 4, "BUG": 1}).items():
+            for i in range(n):
+                g.add(Node(f"{kind}-{i}", f"{kind} {i}", item_type=kind, people=[(ASSIGNED, "ann" if i else "bob")]))
+        g.add(Node("doc", "a page", record_type="CONFLUENCE_PAGE", state=None))
+        g.add(Node("hidden", "not for the asker", item_type="BUG", people=[(ASSIGNED, "bob")]), readable=False)
+        return g
+
+    async def test_the_type_issue_alone_says_how_many_other_tickets_there_are(self, ask: Asker) -> None:
+        lines = (await ask(self.tracker(), field("item_type", "ISSUE"), limit=0)).splitlines()
+        assert lines[:2] == ["Total: 2 matching records you can open (exact)",
+                             policy.ISSUES_LEFT_OUT.format(n=5, counts="4 SUB_ISSUE, 1 BUG")]
+
+    @pytest.mark.parametrize(("named", "left", "counts"), [
+        (("ISSUE", "SUB_ISSUE"), 1, "1 BUG"), (("issue", "sub_issue"), 1, "1 BUG"),
+        (("ISSUE", "sub-issue"), 5, "4 SUB_ISSUE, 1 BUG"),  # a value no ticket holds as written: it matched no sub-issue
+    ])
+    async def test_naming_the_sub_issues_too_still_says_what_is_left_out(
+        self, ask: Asker, named: tuple[str, ...], left: int, counts: str,
+    ) -> None:
+        text = await ask(self.tracker(), field("item_type", *named))
+        assert policy.ISSUES_LEFT_OUT.format(n=left, counts=counts) in text.splitlines()
+
+    async def test_the_count_keeps_to_the_other_conditions(self, ask: Asker) -> None:
+        text = await ask(self.tracker(), field("item_type", "ISSUE"), {"person": {"role": "assignee", "ids": ["bob"]}})
+        assert policy.ISSUES_LEFT_OUT.format(n=2, counts="1 BUG, 1 SUB_ISSUE") in text.splitlines()
+
+    async def test_a_zero_says_it_too_and_counts_the_tickets_without_a_type(self, ask: Asker) -> None:
+        g = self.tracker(TASK=2)
+        g.add(Node("plain", "no type"))
+        lines = (await ask(g, field("item_type", "ISSUE"), limit=0)).splitlines()
+        assert lines[1:3] == ["Total: 0 matching records you can open (exact)",
+                              policy.ISSUES_LEFT_OUT.format(n=3, counts="2 TASK, 1 of another or no type")]
+
+    async def test_more_types_than_the_line_names_are_added_up(self, ask: Asker) -> None:
+        g = self.tracker(ISSUE=1, SUB_ISSUE=6, FEATURE=5, BUG=4, TEST=3, TASK=2, STORY=1)
+        text = await ask(g, field("item_type", "ISSUE"))
+        counts = "6 SUB_ISSUE, 5 FEATURE, 4 BUG, 3 TEST, 3 of another or no type"
+        assert policy.ISSUES_LEFT_OUT.format(n=21, counts=counts) in text.splitlines()
+
+    async def test_it_stands_beside_the_states_left_out(self, ask: Asker) -> None:
+        g = self.tracker()
+        g.add(Node("new", "not started", item_type="ISSUE", state="not_started"))
+        text = await ask(g, field("item_type", "ISSUE"), field("state_category", "open"))
+        assert text.splitlines()[1:3] == [policy.OPEN_LEFT_OUT.format(counts="1 not_started"),
+                                          policy.ISSUES_LEFT_OUT.format(n=5, counts="4 SUB_ISSUE, 1 BUG")]
+
+    @pytest.mark.parametrize("types", [("BUG",), ("SUB_ISSUE",), ("ISSUE", "BUG"), ("STORY", "TASK")])
+    async def test_a_question_about_certain_types_reads_the_store_once_and_says_nothing(
+        self, ask: Asker, types: tuple[str, ...],
+    ) -> None:
+        g = self.tracker()
+        _, text = await ask.once(g, where=[field("item_type", *types)])
+        assert "Left out" not in text and g.calls.count("scan") == 1
+
+    async def test_a_tracker_with_no_other_type_says_nothing(self, ask: Asker) -> None:
+        assert "Left out" not in await ask(self.tracker(ISSUE=3), field("item_type", "ISSUE"))
+
+    async def test_cases_of_the_type_are_not_taken_from_the_tickets_left_out(self, ask: Asker) -> None:
+        g = self.tracker(ISSUE=1, BUG=1)
+        for n, kind in enumerate(("ISSUE", "ISSUE", "BUG")):
+            g.add(Node(f"case-{n}", "from a help desk", record_type="CASE", item_type=kind))
+        lines = (await ask(g, field("item_type", "ISSUE"), limit=0)).splitlines()
+        assert lines[:2] == ["Total: 3 matching records you can open (exact)",
+                             policy.ISSUES_LEFT_OUT.format(n=1, counts="1 BUG")]
+
+    @pytest.mark.parametrize(("done", "n", "said"), [(1, 1, "1 BUG; 2 could not be judged"), (0, 0, "2 could not be judged")])
+    async def test_tickets_of_other_types_that_nobody_can_judge_are_said(self, ask: Asker, done: int, n: int, said: str) -> None:
+        g = Graph()
+        g.add(Node("issue", "done", item_type="ISSUE", state="done"))
+        for i in range(done):
+            g.add(Node(f"bug-{i}", "done", item_type="BUG", state="done"))
+        for i in range(2):
+            g.add(Node(f"unknown-{i}", "in no known state", item_type="BUG", state=None))
+        lines = (await ask(g, field("item_type", "ISSUE"), field("state_category", "done"))).splitlines()
+        assert lines[:2] == ["Total: 1 matching records you can open (exact)", policy.ISSUES_LEFT_OUT.format(n=n, counts=said)]
+
+    async def test_asking_as_the_line_says_counts_the_tickets_and_nothing_else(self, ask: Asker) -> None:
+        assert "ask for record_type TICKET without item_type" in policy.ISSUES_LEFT_OUT
+        text = await ask(self.tracker(), field("record_type", "TICKET"))
+        assert text.startswith("Total: 7 matching") and "Left out" not in text  # not the page
+
+    async def test_a_second_count_that_stops_early_is_not_said(self, ask: Asker, monkeypatch: pytest.MonkeyPatch) -> None:
+        run, results = op.run_record_query, []
+
+        async def second_stops(*a: Any, **kw: Any) -> Any:  # noqa: ANN401
+            results.append(await run(*a, **kw, **({"scan_cap": 2} if results else {})))
+            return results[-1]
+
+        monkeypatch.setattr(op, "run_record_query", second_stops)
+        _, text = await ask.once(self.tracker(), where=[field("item_type", "ISSUE")])
+        assert [r.approximate for r in results] == [False, True] and results[1].total
+        assert text.startswith("Total: 2 matching") and "Left out" not in text
+
+
 def uid(name: str) -> str:
     """The id of the record or container ``name``, as every writer gives one."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
@@ -410,6 +510,19 @@ class TestARoleStillBeingChecked:
         g.readable.discard("other-1")
         assert (await ask(g, self.NOBODY)).startswith("Total: 1 matching records you can open (exact)")
 
+    @pytest.mark.parametrize(("known", "n", "said"), [
+        (("tracker",), 1, f"1 BUG; 1 could not be judged; {policy.ROLES_STILL_CHECKED}"), (("tracker", "other"), 2, "2 BUG"),
+    ])
+    async def test_the_tickets_left_out_say_that_a_source_is_still_checked_beside_an_exact_total(
+        self, ask: Asker, known: tuple[str, ...], n: int, said: str,
+    ) -> None:
+        g = Graph()
+        for connector, kind in (("tracker", "ISSUE"), ("tracker", "BUG"), ("other", "BUG")):
+            g.add(Node(f"{connector}-{kind}", "Unassigned", connector_id=connector, item_type=kind))
+        g.carriers.update(dict.fromkeys(known, frozenset({f"TICKET:{ASSIGNED}"})))
+        lines = (await ask(g, self.NOBODY, field("item_type", "ISSUE"))).splitlines()
+        assert lines[:2] == ["Total: 1 matching records you can open (exact)", policy.ISSUES_LEFT_OUT.format(n=n, counts=said)]
+
     async def test_a_record_ruled_out_by_another_condition_does_not_either(self, ask: Asker) -> None:
         text = await ask(self.tracker("tracker"), self.NOBODY, field("state_category", "done"))
         assert "Total: 0 matching records you can open (exact)" in text.splitlines()
@@ -573,10 +686,11 @@ class TestACountNamesTheRecordTypesBehindIt:
         assert "By type" in await ask(self.tracker(), field("record_type", "TICKET", "FILE"))
 
     async def test_the_records_without_a_value_do(self, ask: Asker) -> None:
-        text = await ask(self.tracker(), {"field": "due", "to": "2026-03-31"})
-        assert "Not matched, because the record holds no value for the field: 3 lack due: 2 TICKET, 1 FILE" in text.splitlines()
-        text = await ask(self.tracker(), {"not": {"field": "due", "to": "2026-03-31"}})
-        assert "a record with no value: 3 with no due: 2 TICKET, 1 FILE." in text
+        # Priority, not due: a ticket of a connector not known to store due dates has one that is not known.
+        text = await ask(self.tracker(), field("priority", "HIGH"))
+        assert "Not matched, because the record holds no value for the field: 3 lack priority: 2 TICKET, 1 FILE" in text.splitlines()
+        text = await ask(self.tracker(), {"not": field("priority", "HIGH")})
+        assert "a record with no value: 3 with no priority: 2 TICKET, 1 FILE." in text
 
     async def test_the_group_of_records_without_the_value_does(self, ask: Asker) -> None:
         lines = (await ask(self.tracker(), field("source", "TRACKER"), group_by={"field": "priority"}, limit=0)).splitlines()

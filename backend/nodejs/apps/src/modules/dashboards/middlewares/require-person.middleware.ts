@@ -1,0 +1,48 @@
+import type { NextFunction, Response } from 'express';
+import {
+  ForbiddenError,
+  UnauthorizedError,
+} from '../../../libs/errors/http.errors';
+import type { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
+import type { DashboardPerson } from '../../../libs/repositories/dashboard';
+import { isValidId } from '../../../libs/repositories/ids';
+import { getUserRepository } from '../../../libs/repositories/user';
+
+const FOR_PEOPLE_ONLY = 'Dashboards are for people only';
+
+/** Whose request it is, from the verified token; runs after `requirePerson`. */
+export const personOf = (req: AuthenticatedUserRequest): DashboardPerson => {
+  const { orgId, userId } = (req.user ?? {}) as Record<string, unknown>;
+  if (
+    typeof orgId !== 'string' ||
+    typeof userId !== 'string' ||
+    !isValidId(orgId) ||
+    !isValidId(userId)
+  )
+    throw new UnauthorizedError('Authentication required');
+  return { orgId, userId };
+};
+
+/**
+ * Admits a person who is a member of the token's organisation now, read at every request: a session names an organisation, and
+ * its own check asks only whether the account lives. An app's own token and a service account stand for nobody: they keep no
+ * dashboards, and there is nobody whose records a tile could count.
+ */
+export async function requirePerson(
+  req: AuthenticatedUserRequest,
+  _res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const { orgId, userId } = personOf(req);
+    if (req.user?.isOAuth === true && req.user.principalKind !== 'human')
+      throw new ForbiddenError(FOR_PEOPLE_ONLY);
+    const account = await getUserRepository().getAuthSnapshot(orgId, userId);
+    if (!account || account.isDisabled)
+      throw new UnauthorizedError('Authentication required');
+    if (account.kind === 'service') throw new ForbiddenError(FOR_PEOPLE_ONLY);
+    next();
+  } catch (error) {
+    next(error);
+  }
+}

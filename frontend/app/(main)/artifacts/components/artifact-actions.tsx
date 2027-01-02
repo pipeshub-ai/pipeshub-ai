@@ -2,6 +2,7 @@
 
 import type { TFunction } from 'i18next';
 import { ItemActionMenu } from '@/knowledge-base/components/item-action-menu';
+import { usePinAction } from '@/app/components/pins';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import type { ArtifactListItem } from '../types';
 
@@ -24,6 +25,7 @@ export function ArtifactActionMenu({
   t: TFunction;
 }) {
   const isMobile = useIsMobile();
+  const pin = usePinAction({ kind: 'artifact', id: item.artifactId, title: item.name, mimeType: item.mimeType ?? undefined });
   return (
     <ItemActionMenu
       triggerSize={isMobile ? '4' : '1'}
@@ -31,6 +33,7 @@ export function ArtifactActionMenu({
       actions={[
         { icon: 'visibility', label: t('artifacts.preview'), onClick: () => handlers.onPreview(item) },
         { icon: 'download', label: t('action.download'), onClick: () => handlers.onDownload(item) },
+        pin,
         // A title means the caller can open that chat; without one the link would 404.
         !!item.conversationTitle && {
           icon: 'chat',

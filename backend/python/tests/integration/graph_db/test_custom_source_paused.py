@@ -54,9 +54,15 @@ async def pause(s: Source, paused: bool = True) -> None:  # noqa: F811
     await s.set_source(isActive=not paused)
 
 
+async def person(s: Source, name: str) -> dict:  # noqa: F811
+    """What is stored on the person's node, without ArangoDB's revision: locking a node there gives it a new one."""
+    node = await s.provider.get_document(s.people[name][0], C.USERS.value)
+    return {k: v for k, v in node.items() if k != "_rev"}
+
+
 async def test_fifty_new_entries_write_nothing_and_keep_no_text(s: Source) -> None:  # noqa: F811
     await s.writer.apply(s.ctx, [box("box", "ann")])
-    bob = await s.provider.get_document(s.people["bob"][0], C.USERS.value)
+    bob = await person(s, "bob")
     stored = set(s.content.stored)
     s.sent()
     await pause(s)
@@ -66,7 +72,7 @@ async def test_fifty_new_entries_write_nothing_and_keep_no_text(s: Source) -> No
     for i in (0, 49):
         assert await s.row("item", f"n{i}") is None and await s.record(f"n{i}") is None
         assert await s.provider.get_document(pen_id(s.org, f"new{i}@x.io"), C.PEOPLE.value) is None
-    assert await s.provider.get_document(s.people["bob"][0], C.USERS.value) == bob
+    assert await person(s, "bob") == bob
 
 
 async def test_removals_reach_the_readers_and_additions_do_not(s: Source) -> None:  # noqa: F811

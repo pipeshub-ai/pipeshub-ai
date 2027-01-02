@@ -56,7 +56,9 @@ SYNC_CALLS = {
 }
 # More failures than the connector's retries for every request a run makes.
 KEEPS_FAILING = 500
-PRIVATE_SPACES = 2  # Seed: People Ops and Leadership. The first GraphQL calls read their members.
+# Seed: People Ops, Leadership, a personal workspace, the trash and the desktop. The first GraphQL calls read their members.
+PRIVATE_SPACES = 5
+EMPTY_SPACES = 5    # Seed: the spaces that are not content spaces. A sync lists the pages of an empty space first.
 ATTEMPTS = 4        # The connector tries a request up to four times (three retries).
 
 KINDS = {
@@ -88,7 +90,7 @@ def rule(endpoint: str, kind: str, *, after_n: int | None = None, first_n: int |
     elif endpoint == "graphql_tree":
         trigger["after_n"] = PRIVATE_SPACES
     if after_n is not None:
-        trigger["after_n"] = after_n
+        trigger["after_n"] = after_n + (EMPTY_SPACES if endpoint == "page" else 0)
     if first_n is not None:
         trigger["first_n"] = first_n
         trigger.pop("max_times", None)
@@ -191,7 +193,10 @@ class TestDrupalWikiSimFailure:
         outcome = await w.sync(full=True)
         w.clear_faults()
         assert not succeeded(outcome), "a full sync whose page listing failed after two windows reported success"
-        await w.assert_kept_not_overshared(before, "after a full sync that failed midway")
+        # Spaces are read in another order each sync. The small one may be read to its end before the fault, and then its
+        # deleted page is rightly gone. Page 109's takes more windows than the fault lets through, so it must stay.
+        await w.assert_kept_not_overshared(
+            before, "after a full sync that failed midway", deleted=frozenset({"page:303"}))
         assert succeeded(await w.sync(full=True))
         await w.assert_matches_source("after the clean full sync")
 

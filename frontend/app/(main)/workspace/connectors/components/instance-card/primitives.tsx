@@ -27,6 +27,13 @@ export function isSyncRunning(status?: string | null): boolean {
   );
 }
 
+/** The surface of one instance in a connector's list. */
+export const INSTANCE_CARD_STYLE: React.CSSProperties = {
+  backgroundColor: 'var(--gray-2)',
+  border: '1px solid var(--gray-3)',
+  borderRadius: 'var(--radius-4)',
+};
+
 // ========================================
 // InfoRow
 // ========================================

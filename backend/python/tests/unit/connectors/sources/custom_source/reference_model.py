@@ -277,6 +277,8 @@ class Source:
             if access == "applied" or missing:
                 p = replace(p, body=UNSET)
             else:
+                if access == "unchanged" and p.access.version > node.access.version:  # the higher version is remembered
+                    node.access, node.list_known = p.access, node.list_known or node.complete
                 return Answer("stale", access, "stale_version")
         return self._write(key, p, content, access)
 
@@ -398,6 +400,7 @@ class Source:
         moved = (container, parent) != (node.container, node.parent)
         if p.access.rule == node.access.rule and node.complete and not moved:
             node.access = p.access  # nothing to take away, and the higher version is remembered
+            node.list_known = True  # also after an edit: this is the whole list, and it is what is stored
             return Answer(loose=True)
         if key[0] == "item" and container != node.container:
             for child in self.nodes.values():  # those that still name the old container

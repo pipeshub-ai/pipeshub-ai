@@ -16,6 +16,7 @@ from app.modules.attributes import adapters
 from app.modules.attributes.core_keys import CORE_KEYS, is_core_key
 from app.modules.attributes.definition import (
     ApplicabilityContext,
+    Applies,
     AttributeDefinition,
     AttributeType,
     Capabilities,
@@ -86,10 +87,43 @@ def test_type_defaults_and_fail_closed() -> None:
 
 def test_applicability_is_a_conjunction_and_empty_means_everywhere() -> None:
     d = _d(applicability=(ApplicabilityContext(record_group="PROJ"), ApplicabilityContext(record_type="Bug", form="f1")))
-    assert d.applies_to(ApplicabilityContext(connector="jira-1", record_group="PROJ"))
-    assert d.applies_to(ApplicabilityContext(record_type="Bug", form="f1", record_group="OTHER"))
-    assert not d.applies_to(ApplicabilityContext(record_type="Bug", record_group="OTHER"))
-    assert _d().applies_to(ApplicabilityContext(record_group="ANY"))
+    assert d.applies_to(ApplicabilityContext(connector="jira-1", record_group="PROJ")) is Applies.IN
+    assert d.applies_to(ApplicabilityContext(record_type="Bug", form="f1", record_group="OTHER")) is Applies.IN
+    assert d.applies_to(ApplicabilityContext(record_type="Task", form="f1", record_group="OTHER")) is Applies.OUT
+    assert _d().applies_to(ApplicabilityContext(record_group="ANY")) is Applies.IN
+
+
+def test_a_dimension_the_subject_lacks_is_unknown_never_out() -> None:
+    """A context naming a form, against a subject whose form is not known, can show the field neither to apply nor not
+    to: unknown. A dimension that differs still rules it out, whatever else is unknown."""
+    bug_form = ApplicabilityContext(record_type="Bug", form="f1")
+    assert bug_form.matches(ApplicabilityContext(record_type="Bug")) is Applies.UNKNOWN
+    assert bug_form.matches(ApplicabilityContext(record_type="Task")) is Applies.OUT
+    assert bug_form.matches(ApplicabilityContext(record_type="Bug", form="f1")) is Applies.IN
+    d = _d(applicability=(ApplicabilityContext(record_group="PROJ"), bug_form))
+    # PROJ rules the first out; the second may hold it.
+    assert d.applies_to(ApplicabilityContext(record_type="Bug", record_group="OTHER")) is Applies.UNKNOWN
+    assert d.applies_to(ApplicabilityContext(record_type="Bug", record_group="PROJ")) is Applies.IN
+    assert d.applies_to(ApplicabilityContext()) is Applies.UNKNOWN
+
+
+def test_applicability_rows_use_camel_case_keys_and_round_trip() -> None:
+    every = ApplicabilityContext(connector="j-1", record_group="P", record_type="Bug", form="f", object_type="o")
+    d = _d(applicability=(every, ApplicabilityContext(record_type="Task")))
+    row = definition_to_row(d)
+    assert row["applicability"] == [
+        {"connector": "j-1", "recordGroup": "P", "recordType": "Bug", "form": "f", "objectType": "o"},
+        {"recordType": "Task"},
+    ]
+    assert definition_from_row(row) == d
+
+
+@pytest.mark.parametrize("context", [{"record_group": "P"}, {"recordGroup": "P", "issueType": "1"}, ["recordGroup"],
+                                     {"recordType": ""}, {"recordType": 7}])
+def test_an_applicability_row_this_release_cannot_read_is_a_load_error(context: object) -> None:
+    """Read as "any", an unknown dimension would widen where the key applies."""
+    with pytest.raises(CatalogRowError):
+        definition_from_row({**definition_to_row(_d()), "applicability": [context]})
 
 
 def test_a_shape_change_is_seen_and_a_label_change_is_not() -> None:

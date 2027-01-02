@@ -47,7 +47,7 @@ from connectors.drupal_wiki.sim_instances import (
     PRODUCT_SPACE,
     TWO_FILES_PAGE,
 )
-from connectors.drupal_wiki.sim_world import DrupalWorld, succeeded
+from connectors.drupal_wiki.sim_world import DrupalWorld, OtherSpace, succeeded
 
 GRAPHQL_ACTION = "drupal_wiki_page_structure_refused"
 PRIVATE_PAGES = {"page:301", "page:302", "page:303", "page:501", "page:502", "attachment:5004"}
@@ -210,16 +210,16 @@ class TestDrupalWikiSimVariants:
     async def test_tc_dwsim_var_009_every_space_type_and_access_status(self, drupal_world: DrupalWorld) -> None:
         w = drupal_world
         assert await w.start(enable=False) is None
-        types = ["BASIC", "CONTAINER", "CORPORATEBLOG", "CORPORATENEWS", "USERSPACE", "SYSTEMSPACE",
-                 "CORPORATENEWSDRAFTS", "DESKTOP"]
-        for kind in types:
+        content = ["BASIC", "CONTAINER", "CORPORATEBLOG", "CORPORATENEWS"]
+        for kind in [*content, "USERSPACE", "SYSTEMSPACE", "CORPORATENEWSDRAFTS", "DESKTOP"]:
             for status in ("PRIVATE", "AUTHENTICATED", "ANONYMOUS"):
-                space, = (r["space"] for r in w.mutate(("space_create", {"name": f"{kind} {status}", "type": kind,
-                                                                         "access": status})))
-                w.mutate(("page_create", {"space": space, "title": f"A page of {kind} {status}"}),
-                         ("member", {"space": space, "principal_type": "user", "principal_id": BOB}))
+                name = f"{kind} {status}"
+                space, = (r["space"] for r in w.mutate(("space_create", {"name": name, "type": kind, "access": status})))
+                page, _ = w.mutate(("page_create", {"space": space, "title": f"A page of {name}"}),
+                                   ("member", {"space": space, "principal_type": "user", "principal_id": BOB}))
+                if kind not in content:
+                    w.sim.other_spaces[space] = OtherSpace(name, kind, status, members={BOB}, pages={page["page"]: {}})
         assert succeeded(await w.enable())
-        # Only content spaces (basic, container, corporate blog and news) are held: the oracle leaves the rest out.
         await w.assert_matches_source("after the first sync of every kind of space")
 
     async def test_tc_dwsim_var_010_emails_hidden(self, drupal_world: DrupalWorld) -> None:
@@ -246,6 +246,8 @@ class TestDrupalWikiSimVariants:
                                                                       status: int) -> None:
         w = drupal_world
         outcome = await w.start(knobs={"sync_user_sees_all": False, "hidden_status": status})
+        # Of the spaces the oracle leaves out, the token's owner reads the open ones: nobody is a member of the others.
+        w.sim.other_spaces = {i: s for i, s in w.sim.other_spaces.items() if s.access != "PRIVATE"}
         if succeeded(outcome):
             await w.assert_matches_source(f"after a sync of what the token's owner reads (hidden answers {status})")
         else:

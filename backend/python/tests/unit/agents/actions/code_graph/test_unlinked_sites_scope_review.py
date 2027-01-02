@@ -2,6 +2,7 @@
 import pytest
 
 from app.agents.actions.code_graph import ops, query, search
+from app.agents.actions.code_graph.ops import RecordAccess
 from app.agents.actions.code_graph.search import search_code_impl
 
 from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider
@@ -90,7 +91,7 @@ async def test_an_unscoped_row_is_read_once() -> None:
 async def test_select_by_path_reads_the_connectors_files() -> None:
     """query_code_graph's glob select: another connector's files sorting first do not use up its cap (OQ-2)."""
     graph = Scoped(FOREIGN)
-    rows, _ = await query._select_by_path(graph, ORG, "*.py", CONN)
+    rows, _ = await query._select_by_path(graph, ORG, "*.py", CONN, RecordAccess(graph, ORG, USER))
     assert {"rec-a", "rec-b"} <= {r["recordId"] for r in rows}
 
 

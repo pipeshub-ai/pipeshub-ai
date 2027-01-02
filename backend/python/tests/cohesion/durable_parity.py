@@ -193,6 +193,7 @@ INVENTORY: tuple[Capability, ...] = (
         reason="classic chat's schedule tools act with the request's own credential (ADR-SCH-02 D5); the "
         "durable run's are assembler.schedule_tools, journal-bound (ADR-SCH-01 D3, ADR-SCH-03 D6)",
     ),
+    Capability("register_dashboard_tools", "registration", "ported", "assembler.dashboard_tools (the same two tools)"),
     Capability("register_skill_preloading", "registration", "ported", "build_hooks"),
     Capability("register_tool_preloading", "registration", "ported", "build_hooks"),
     Capability("register_lazy_tool_meta_tools", "registration", "ported", "MetaToolSource; Disclosure (journaled)"),

@@ -235,7 +235,7 @@ async def test_failed_page_is_not_saved_and_holds_the_checkpoint() -> None:
                                                 _page("b", "2026-01-01T10:00:00.000Z")]))
     conn = _connector_with(ds)
 
-    async def attachments(page_id: str, url: str = "") -> tuple[list, dict]:
+    async def attachments(page_id: str, url: str = "", **_: object) -> tuple[list, dict]:
         if page_id == "b":
             raise RuntimeError("HTTP 429 after retries")
         return [], {}
@@ -270,7 +270,8 @@ async def test_a_clean_walk_from_a_checkpoint_is_not_shown_as_incomplete(caplog)
     coverage = conn.full_sync_coverage()
     assert coverage.complete is False, "a full sync from a checkpoint still must not unlink what it did not read"
     assert coverage.read_failed is False and _run_shows_incomplete(conn) is False
-    assert conn.last_sync_summary is None
+    # A new page's block comments are owed, which the run counts without calling them unread.
+    assert conn.last_sync_summary == {"blockCommentsPending": 1}
     assert_event_absent(caplog.records, "notion.sync.part_unread")
 
 
@@ -284,7 +285,7 @@ async def test_a_page_unread_in_a_walk_from_a_checkpoint_is_shown_with_its_reaso
     conn.logger = logging.getLogger("test.notion")
     conn.pages_sync_point.read_sync_point = AsyncMock(return_value={"last_sync_time": OLD})
 
-    async def attachments(page_id: str, url: str = "") -> tuple[list, dict]:
+    async def attachments(page_id: str, url: str = "", **_: object) -> tuple[list, dict]:
         if page_id == "b":
             raise RuntimeError("HTTP 429 after retries")
         return [], {}
@@ -295,7 +296,7 @@ async def test_a_page_unread_in_a_walk_from_a_checkpoint_is_shown_with_its_reaso
     coverage = conn.full_sync_coverage()
     assert coverage.complete is False and coverage.read_failed is True and _run_shows_incomplete(conn) is True
     reason = "Some changed pages could not be read in full."
-    assert conn.last_sync_summary == {"skipped": reason}, "the connector's card shows it"
+    assert conn.last_sync_summary["skipped"] == reason, "the connector's card shows it"
     fields = log_record_fields(logged_line(caplog.records, logging.WARNING, "notion.sync.part_unread"))
     assert (fields["reason"], fields["count"]) == (reason, 1)
 

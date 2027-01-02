@@ -29,15 +29,16 @@ MAX_ADDED_FIELD_BYTES = 6_000
 # Per object, the selected fields that only describe a record (lower case). Every other field is
 # needed to place the record or to link it, so a query is never sent without it.
 DROPPABLE: dict[str, frozenset[str]] = {
+    "User": frozenset({"firstname", "lastname", "title"}),
     "Account": frozenset({
         "website", "industry", "ownership", "phone", "dunsnumber", "owner.name", "type", "rating",
     }),
     "Contact": frozenset({
-        "phone", "account.name", "title", "department", "description", "leadsource",
+        "phone", "title", "department", "description", "leadsource",
     }),
     "Lead": frozenset({
         "phone", "company", "title", "status", "rating", "industry", "leadsource", "annualrevenue",
-        "converteddate",
+        "converteddate", "convertedcontactid",
     }),
     "Product2": frozenset({"productcode", "family", "isactive", "stockkeepingunit", "description"}),
     "Opportunity": frozenset({
@@ -62,6 +63,9 @@ LENT = {
     "owner.name": "User.Name", "owner.email": "User.Email",
     "createdby.name": "User.Name", "createdby.email": "User.Email",
 }
+
+# What a product shows of the standard price book.
+LIST_PRICE = "PricebookEntry.UnitPrice"
 
 _SELECT = "SELECT "
 _FROM = " FROM "
@@ -232,6 +236,13 @@ def without_hidden(soql: str, sobject: str, hidden: frozenset[str]) -> str:
         if item.lower() not in droppable or not names & hidden:
             kept.append(item)
     return soql if kept == selected else f"{_SELECT}{', '.join(kept)}{soql[_top_level_from(soql):]}"
+
+
+def withheld_fields(sobject: str, hidden: frozenset[str]) -> frozenset[str]:
+    """The ``DROPPABLE`` fields of ``sobject`` that ``without_hidden`` leaves out of a query, and the list price of a product."""
+    droppable = DROPPABLE.get(sobject, frozenset())
+    price = hidden & {LIST_PRICE.lower()} if sobject == "Product2" else frozenset()
+    return price | droppable - set(selected_fields(without_hidden(f"SELECT {', '.join(droppable)} FROM {sobject}", sobject, hidden)))
 
 
 def withheld_names(sobject: str, describe: dict[str, Any], hidden: frozenset[str]) -> list[str]:

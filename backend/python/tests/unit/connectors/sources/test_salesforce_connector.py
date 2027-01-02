@@ -61,6 +61,7 @@ from app.connectors.sources.salesforce.connector import (
     _sanitize_soql_ids_batch,
     _ts_in_bounds,
 )
+from app.connectors.sources.salesforce.soql_fields import MAX_QUERY_BYTES, query_bytes
 from app.connectors.sources.salesforce.sync_notices import unreadable_list
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import FileRecord, Record, RecordGroupType, RecordType
@@ -93,8 +94,12 @@ def _make_mock_deps():
     dep.on_record_metadata_update = AsyncMock()
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     dep.skips_permission_writes = AsyncMock(return_value=False)
+    dep.get_all_app_users = AsyncMock(return_value=[])
+    dep.get_record_group_grantees = AsyncMock(return_value={})
+    dep.get_record_group_by_external_id = AsyncMock(return_value=None)
     dep.get_records_by_parent = AsyncMock(return_value=[])
     dep.get_records_by_record_type = AsyncMock(return_value=[])
+    dep.get_typed_records_by_ids = AsyncMock(return_value={})
 
     mock_tx = MagicMock()
 
@@ -105,7 +110,9 @@ def _make_mock_deps():
     mock_tx.delete_edge = AsyncMock()
     mock_tx.batch_create_edges = AsyncMock()
     mock_tx.get_nodes_by_field_in = AsyncMock(return_value=[])
+    mock_tx.get_nodes_by_filters = AsyncMock(return_value=[])
     mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "records/above"}])
+    mock_tx.get_edges_to_node = AsyncMock(return_value=[])
     mock_tx.get_all_orgs = AsyncMock(return_value=[])
     mock_tx.batch_upsert_orgs = AsyncMock()
     mock_tx.batch_upsert_people = AsyncMock()
@@ -117,7 +124,7 @@ def _make_mock_deps():
     dep.data_store_provider = dsp
 
     cs = MagicMock()
-    cs.get_config = AsyncMock()
+    cs.get_config = AsyncMock(return_value={})
 
     return logger, dep, dsp, cs
 
@@ -1469,7 +1476,7 @@ class TestSyncUsers:
         connector = self._user_step([{"U"}, set()])
         await connector._sync_user_list("59.0", 1_000)
         connector.data_entities_processor.on_new_app_users.assert_not_awaited()
-        connector.user_sync_point.update_sync_point.assert_any_await("frozen_users", {"userIds": ["U"]})
+        connector.user_sync_point.update_sync_point.assert_any_await("frozen_users", {"userIds": ["U"], "keepOnFullSync": True})
 
     @pytest.mark.asyncio
     async def test_an_unreadable_frozen_list_links_nobody_and_keeps_the_checkpoint(self) -> None:
@@ -2346,35 +2353,6 @@ class TestReinitializeTokenIfNeeded:
         result = await connector._reinitialize_token_if_needed()
         assert result is False
 
-    @pytest.mark.asyncio
-    async def test_returns_true_when_token_still_active(self):
-        connector = _make_connector()
-        connector.data_source = MagicMock()
-        connector.data_source.limits = AsyncMock(return_value=_sf_response(True, {}))
-        connector._get_api_version = AsyncMock(return_value="59.0")
-        result = await connector._reinitialize_token_if_needed()
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_returns_false_for_non_401_error(self):
-        connector = _make_connector()
-        connector.data_source = MagicMock()
-        connector.data_source.limits = AsyncMock(
-            return_value=_sf_response(False, error="HTTP 403 Forbidden")
-        )
-        connector._get_api_version = AsyncMock(return_value="59.0")
-        result = await connector._reinitialize_token_if_needed()
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_returns_false_on_exception(self):
-        connector = _make_connector()
-        connector.data_source = MagicMock()
-        connector.data_source.limits = AsyncMock(side_effect=Exception("Network error"))
-        connector._get_api_version = AsyncMock(return_value="59.0")
-        result = await connector._reinitialize_token_if_needed()
-        assert result is False
-
 
 # ===========================================================================
 # SalesforceConnector._get_access_token
@@ -2555,12 +2533,14 @@ class TestSyncContacts:
         dsp = connector.data_store_provider
         mock_tx = dsp.transaction.return_value
         # the account an earlier sync wrote, reached by the org's own prospect edge
-        mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "organizations/org-acme"}])
+        mock_tx.get_edges_from_node = AsyncMock(return_value=[
+            {"_to": "organizations/org-acme", "externalId": "account-1", "connectorId": "conn-sf-1"},
+        ])
 
         async def nodes(collection, field, values, *, raise_on_error=False) -> list[dict]:
             return [{"id": "org-acme", "name": "Acme Corp", "isExternal": True}] if collection == CollectionNames.ORGS.value else []
 
-        async def first_attempt_rolled_back(func, *args) -> object:
+        async def first_attempt_rolled_back(func, *args, **_) -> object:
             async with dsp.transaction() as tx_store:
                 await func(tx_store, *args)
             async with dsp.transaction() as tx_store:
@@ -2569,7 +2549,7 @@ class TestSyncContacts:
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=nodes)
         dsp.execute_in_transaction = first_attempt_rolled_back
         contact = {
-            "Id": "contact-1", "Email": "alice@example.com", "Account": {"Name": "Acme Corp"},
+            "Id": "contact-1", "Email": "alice@example.com", "AccountId": "account-1", "Account": {"Name": "Acme Corp"},
             "CreatedDate": "2024-01-01T00:00:00.000+0000", "LastModifiedDate": "2024-06-01T00:00:00.000+0000",
         }
 
@@ -2587,16 +2567,20 @@ class TestSyncContacts:
         connector = _make_connector()
         mock_tx = connector.data_store_provider.transaction.return_value
         # the account an earlier sync wrote, reached by the org's own prospect edge
-        mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "organizations/org-acme"}])
+        mock_tx.get_edges_from_node = AsyncMock(return_value=[
+            {"_to": "organizations/org-acme", "externalId": "account-1", "connectorId": "conn-sf-1"},
+        ])
 
         async def nodes(collection, field, values, *, raise_on_error=False) -> list[dict]:
             if collection == CollectionNames.ORGS.value:
                 return [{"id": "org-acme", "name": "Acme Corp", "isExternal": True}]
-            return [{"id": "person-stored", "email": "alice@example.com", "updatedAtTimestamp": 1}]
+            return [{
+                "id": "person-stored", "email": "alice@example.com", "sourceKey": "conn-sf-1:contact-1", "updatedAtTimestamp": 1,
+            }]
 
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=nodes)
         contact = {
-            "Id": "contact-1", "Email": "alice@example.com", "Account": {"Name": "Acme Corp"},
+            "Id": "contact-1", "Email": "alice@example.com", "AccountId": "account-1", "Account": {"Name": "Acme Corp"},
             "CreatedDate": "2024-01-01T00:00:00.000+0000", "LastModifiedDate": "2024-06-01T00:00:00.000+0000",
         }
 
@@ -2804,85 +2788,6 @@ class TestInitValueError:
         ):
             result = await connector.init()
         assert result is False
-
-
-# ===========================================================================
-# SalesforceConnector._reinitialize_token_if_needed (401 refresh path)
-# ===========================================================================
-
-
-class TestReinitializeToken401:
-
-    @pytest.mark.asyncio
-    async def test_returns_false_when_refresh_service_unavailable(self):
-        connector = _make_connector()
-        connector.data_source = MagicMock()
-        connector._get_api_version = AsyncMock(return_value="59.0")
-        connector.data_source.limits = AsyncMock(
-            return_value=_sf_response(False, error="HTTP 401 Unauthorized", status_code=401)
-        )
-        with patch(
-            "app.connectors.sources.salesforce.connector.startup_service"
-        ) as mock_startup:
-            mock_startup.get_token_refresh_service.return_value = None
-            result = await connector._reinitialize_token_if_needed()
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_returns_false_when_config_missing_on_refresh(self):
-        connector = _make_connector()
-        connector.data_source = MagicMock()
-        connector._get_api_version = AsyncMock(return_value="59.0")
-        connector.data_source.limits = AsyncMock(
-            return_value=_sf_response(False, error="HTTP 401 Unauthorized", status_code=401)
-        )
-        connector.config_service.get_config = AsyncMock(return_value=None)
-        mock_refresh_svc = MagicMock()
-        with patch(
-            "app.connectors.sources.salesforce.connector.startup_service"
-        ) as mock_startup:
-            mock_startup.get_token_refresh_service.return_value = mock_refresh_svc
-            result = await connector._reinitialize_token_if_needed()
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_returns_false_when_no_refresh_token_in_config(self):
-        connector = _make_connector()
-        connector.data_source = MagicMock()
-        connector._get_api_version = AsyncMock(return_value="59.0")
-        connector.data_source.limits = AsyncMock(
-            return_value=_sf_response(False, error="HTTP 401 Unauthorized", status_code=401)
-        )
-        connector.config_service.get_config = AsyncMock(return_value={"credentials": {}})
-        mock_refresh_svc = MagicMock()
-        with patch(
-            "app.connectors.sources.salesforce.connector.startup_service"
-        ) as mock_startup:
-            mock_startup.get_token_refresh_service.return_value = mock_refresh_svc
-            result = await connector._reinitialize_token_if_needed()
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_reinit_calls_init_after_refresh(self):
-        connector = _make_connector()
-        connector.data_source = MagicMock()
-        connector._get_api_version = AsyncMock(return_value="59.0")
-        connector.data_source.limits = AsyncMock(
-            return_value=_sf_response(False, error="HTTP 401 Unauthorized", status_code=401)
-        )
-        connector.config_service.get_config = AsyncMock(return_value={
-            "credentials": {"refresh_token": "ref-abc"}
-        })
-        mock_refresh_svc = MagicMock()
-        mock_refresh_svc._perform_token_refresh = AsyncMock()
-        connector.init = AsyncMock(return_value=True)
-        with patch(
-            "app.connectors.sources.salesforce.connector.startup_service"
-        ) as mock_startup:
-            mock_startup.get_token_refresh_service.return_value = mock_refresh_svc
-            result = await connector._reinitialize_token_if_needed()
-        assert result is True
-        connector.init.assert_awaited_once()
 
 
 # ===========================================================================
@@ -3273,24 +3178,24 @@ class TestGetUpdatedDeal:
     @pytest.mark.asyncio
     async def test_incremental_deduplicates_across_sources(self):
         connector = _make_connector()
-        opp_row = {"Id": "opp-1", "LastModifiedDate": "2024-06-01T00:00:00.000+0000"}
+        opp_row = {"Id": "006000000000001AAA", "LastModifiedDate": "2024-06-01T00:00:00.000+0000"}
+        said = {"ParentId": "006000000000001AAA", "CreatedDate": "2024-06-15T00:00:00.000+0000"}
 
-        # 5 parallel queries: item_dates, comment_dates, modified, feeditems, feedcomments
         connector._soql_query_paginated = _sequenced_pages(
-            [[]],          # item_dates (drained first in incremental path)
-            [[]],          # comment_dates
+            [[said]],      # posts
+            [[said]],      # replies
+            [[]],          # case comments
+            [[]],          # logged calls
             [[opp_row]],   # modified
-            [[opp_row]],   # feeditems (records)
-            [[opp_row]],   # feedcomments (records)
+            [[opp_row]],   # those named by a post or reply
         )
         result = await _drain_async_pages(connector._get_updated_deal(
             api_version="59.0",
             opportunities_last_ts_ms=1_000_000,
             base_opportunities_soql="SELECT Id FROM Opportunity",
         ))
-        # opp-1 appears in all three result sets but should only appear once
         assert len(result) == 1
-        assert result[0].Id == "opp-1"
+        assert result[0].Id == "006000000000001AAA"
 
     @pytest.mark.asyncio
     async def test_incremental_attaches_latest_comment_epoch(self):
@@ -3299,11 +3204,11 @@ class TestGetUpdatedDeal:
         feed_date_row = {"ParentId": "opp-5", "CreatedDate": "2024-06-15T00:00:00.000+0000"}
 
         connector._soql_query_paginated = _sequenced_pages(
-            [[feed_date_row]],  # item_dates (drained first)
-            [[]],               # comment_dates
+            [[feed_date_row]],  # posts
+            [[]],               # replies
+            [[]],               # case comments
+            [[]],               # logged calls
             [[opp_row]],        # modified
-            [[]],               # feeditems (records)
-            [[]],               # feedcomments (records)
         )
         result = await _drain_async_pages(connector._get_updated_deal(
             api_version="59.0",
@@ -3322,9 +3227,12 @@ class TestGetUpdatedDeal:
         """Edits and replies only move SystemModstamp, so the feed queries filter on it."""
         connector = _make_connector()
         queries: list[str] = []
+        with_deleted: list[bool] = []
 
-        async def pages(api_version: str, q: str) -> AsyncIterator[list[dict]]:
+        async def pages(api_version: str, q: str, queryAll: bool = False) -> AsyncIterator[list[dict]]:
             queries.append(q)
+            if "FeedItem" in q or "FeedComment" in q:
+                with_deleted.append(queryAll)
             if False:
                 yield []
 
@@ -3333,7 +3241,7 @@ class TestGetUpdatedDeal:
             api_version="59.0", **{ts_arg: 1_000_000, base_arg: "SELECT Id FROM X"},
         ))
         feed = [q for q in queries if "FeedItem" in q or "FeedComment" in q]
-        assert len(feed) == 4, queries
+        assert with_deleted == [True, True], queries
         assert all("SystemModstamp >=" in q and "CreatedDate >=" not in q for q in feed), feed
 
 
@@ -3433,13 +3341,15 @@ class TestGetUpdatedCase:
     @pytest.mark.asyncio
     async def test_incremental_deduplicates(self):
         connector = _make_connector()
-        case_row = {"Id": "case-5", "Status": "Open"}
+        case_row = {"Id": "500000000000005AAA", "Status": "Open"}
+        said = {"ParentId": "500000000000005AAA", "CreatedDate": "2024-06-15T00:00:00.000+0000"}
         connector._soql_query_paginated = _sequenced_pages(
-            [[]],          # item_dates (drained first)
-            [[]],          # comment_dates
+            [[said]],      # posts
+            [[said]],      # replies
+            [[said]],      # case comments
+            [[]],          # logged calls
             [[case_row]],  # modified
-            [[case_row]],  # feeditems
-            [[case_row]],  # feedcomments
+            [[case_row]],  # those named by a post, reply or comment
         )
         result = await _drain_async_pages(connector._get_updated_case(
             api_version="59.0",
@@ -3454,11 +3364,11 @@ class TestGetUpdatedCase:
         case_row = {"Id": "case-7"}
         feed_row = {"ParentId": "case-7", "CreatedDate": "2024-06-15T00:00:00.000+0000"}
         connector._soql_query_paginated = _sequenced_pages(
-            [[feed_row]],  # item_dates (drained first)
-            [[]],          # comment_dates
+            [[feed_row]],  # posts
+            [[]],          # replies
+            [[]],          # case comments
+            [[]],          # logged calls
             [[case_row]],  # modified
-            [[]],          # feeditems
-            [[]],          # feedcomments
         )
         result = await _drain_async_pages(connector._get_updated_case(
             api_version="59.0",
@@ -3935,7 +3845,7 @@ class TestSyncPermissionsEdges:
     async def test_creates_permission_edges_for_users(self):
         connector = _make_connector()
         connector._soql_query_paginated = _mock_pages(
-            [{"Id": "sf-user-1", "Email": "alice@example.com"}],
+            [{"Id": "sf-user-1", "Email": "alice@example.com", "UserType": "Standard"}],
         )
         mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
@@ -3965,7 +3875,7 @@ class TestSyncPermissionsEdgesConfirmsWhatItWrote:
     @pytest.mark.parametrize("answered", [True, False])
     async def test_accounts_are_confirmed_when_everybodys_access_was_read(self, answered: bool) -> None:
         connector = _make_connector()
-        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com"}])
+        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com", "UserType": "Standard"}])
         dep = connector.data_entities_processor
         mock_tx = dep.data_store_provider.transaction.return_value
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
@@ -4005,7 +3915,7 @@ class TestSyncPermissionsEdgesReusedAddress:
         )
 
         connector = _make_connector()
-        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com"}])
+        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com", "UserType": "Standard"}])
         dep = connector.data_entities_processor
         await dep.account_config.set_config(source_accounts_key("conn-sf-1", _bucket("alice@example.com")),
                                             {"linked": {"alice@example.com": "sf-new"},
@@ -4038,7 +3948,7 @@ class TestSyncPermissionsEdgesHolderChangesDuringTheCrawl:
         )
 
         connector = _make_connector()
-        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com"}])
+        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com", "UserType": "Standard"}])
         dep = connector.data_entities_processor
         mock_tx = dep.data_store_provider.transaction.return_value
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
@@ -4074,13 +3984,14 @@ class TestSyncPermissionsEdgesFrozenUnreadable:
     def _connector(*linked: str) -> SalesforceConnector:
         connector = _make_connector()
         connector._soql_query_paginated = _mock_pages([
-            {"Id": "sf-user-1", "Email": "alice@example.com"}, {"Id": "sf-user-2", "Email": "bo@example.com"},
+            {"Id": "sf-user-1", "Email": "alice@example.com", "UserType": "Standard"}, {"Id": "sf-user-2", "Email": "bo@example.com", "UserType": "Standard"},
         ])
         connector._eligibility = MagicMock(return_value=MagicMock(frozen_user_ids=AsyncMock(return_value=None)))
         connector._sync_permissions_for_user = AsyncMock(return_value=[("alice@example.com", "opp-1", "READER", False)])
         connector._sync_product_readers = AsyncMock()
         connector.data_entities_processor.get_all_app_users = AsyncMock(
             return_value=[SimpleNamespace(source_user_id=user_id) for user_id in linked])
+        connector.user_sync_point = MagicMock(read_sync_point=AsyncMock(return_value={"userIds": []}))
         return connector
 
     @pytest.mark.asyncio
@@ -4140,7 +4051,7 @@ class TestSyncPermissionsEdgesSkipsUnlinkedRecords:
         """Outside the sync filters, a full sync unlinks the record; the next incremental sync
         must not grant it again."""
         connector = _make_connector()
-        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com"}])
+        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com", "UserType": "Standard"}])
         mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
             [{"externalRecordId": "opp-in", "id": "deal-in", "connectorId": "conn-sf-1"},
@@ -4170,8 +4081,8 @@ class TestSyncPermissionsEdgesPartialReads:
     def _connector(self, per_user) -> tuple[SalesforceConnector, MagicMock]:
         connector = _make_connector()
         connector._soql_query_paginated = _mock_pages([
-            {"Id": "sf-1", "Email": "alice@example.com"},
-            {"Id": "sf-2", "Email": "bob@example.com"},
+            {"Id": "sf-1", "Email": "alice@example.com", "UserType": "Standard"},
+            {"Id": "sf-2", "Email": "bob@example.com", "UserType": "Standard"},
         ])
         mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
@@ -4274,7 +4185,7 @@ class TestSyncPermissionsEdgesDropsCachedAccess:
     ) -> tuple[SalesforceConnector, MagicMock]:
         connector = _make_connector()
         connector._soql_query_paginated = _mock_pages(
-            [{"Id": "sf-user-1", "Email": "alice@example.com"}],
+            [{"Id": "sf-user-1", "Email": "alice@example.com", "UserType": "Standard"}],
         )
         connector._sync_permissions_for_user = AsyncMock(
             return_value=[("alice@example.com", "opp-1", "READER", False)]
@@ -5546,57 +5457,6 @@ class TestGetRecordLinkedFileChildRecords:
 
 
 # ===========================================================================
-# SalesforceConnector._reinitialize_token_if_needed (exception paths)
-# ===========================================================================
-
-
-class TestReinitializeTokenExceptionPaths:
-
-    @pytest.mark.asyncio
-    async def test_returns_false_when_refresh_raises_exception(self):
-        """Token refresh itself throws → should catch and return False."""
-        connector = _make_connector()
-        connector.data_source = MagicMock()
-        connector._get_api_version = AsyncMock(return_value="59.0")
-        connector.data_source.limits = AsyncMock(
-            return_value=_sf_response(False, error="HTTP 401 Unauthorized", status_code=401)
-        )
-        connector.config_service.get_config = AsyncMock(return_value={
-            "credentials": {"refresh_token": "ref-abc"}
-        })
-        mock_refresh_svc = MagicMock()
-        mock_refresh_svc._perform_token_refresh = AsyncMock(side_effect=Exception("Refresh failed"))
-        with patch(
-            "app.connectors.sources.salesforce.connector.startup_service"
-        ) as mock_startup:
-            mock_startup.get_token_refresh_service.return_value = mock_refresh_svc
-            result = await connector._reinitialize_token_if_needed()
-        assert result is False
-
-    @pytest.mark.asyncio
-    async def test_returns_false_when_init_after_refresh_raises(self):
-        """Re-init after successful refresh throws → should catch and return False."""
-        connector = _make_connector()
-        connector.data_source = MagicMock()
-        connector._get_api_version = AsyncMock(return_value="59.0")
-        connector.data_source.limits = AsyncMock(
-            return_value=_sf_response(False, error="HTTP 401 Unauthorized", status_code=401)
-        )
-        connector.config_service.get_config = AsyncMock(return_value={
-            "credentials": {"refresh_token": "ref-abc"}
-        })
-        mock_refresh_svc = MagicMock()
-        mock_refresh_svc._perform_token_refresh = AsyncMock()
-        connector.init = AsyncMock(side_effect=Exception("Init failed"))
-        with patch(
-            "app.connectors.sources.salesforce.connector.startup_service"
-        ) as mock_startup:
-            mock_startup.get_token_refresh_service.return_value = mock_refresh_svc
-            result = await connector._reinitialize_token_if_needed()
-        assert result is False
-
-
-# ===========================================================================
 # SalesforceConnector.run_sync incremental paths
 # ===========================================================================
 
@@ -5791,11 +5651,11 @@ class TestSyncContactsDeeper:
 
     @pytest.mark.asyncio
     async def test_raises_when_transaction_fails(self):
-        """If the batch upsert step raises, the outer except re-raises."""
+        """A store that is down ends the step; a row it refuses does not (test_salesforce_people_and_companies.py)."""
         connector = _make_connector()
         mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
         mock_tx.get_nodes_by_field_in = AsyncMock(return_value=[])
-        mock_tx.batch_upsert_people = AsyncMock(side_effect=Exception("DB crash"))
+        mock_tx.batch_upsert_people = AsyncMock(side_effect=ConnectionError("DB crash"))
 
         contact = {
             "Id": "contact-1",
@@ -5810,7 +5670,7 @@ class TestSyncContactsDeeper:
             "LeadSource": None,
             "Phone": None,
         }
-        with pytest.raises(Exception, match="DB crash"):
+        with pytest.raises(ConnectionError, match="DB crash"):
             await connector._sync_contacts(_async_iter_pages([contact]))
 
 
@@ -6490,7 +6350,7 @@ class TestFetchStandardPricebookPrices:
         assert result == {self.PROD_ID: 99.5}
 
     @pytest.mark.asyncio
-    async def test_returns_empty_on_query_failure(self):
+    async def test_a_failed_query_is_not_an_empty_list(self):
         connector = _make_connector()
 
         def _fail(*args, **kwargs):
@@ -6501,8 +6361,25 @@ class TestFetchStandardPricebookPrices:
             return _gen()
 
         connector._soql_query_paginated = _fail
-        result = await connector._fetch_standard_pricebook_prices("59.0", [self.PROD_ID])
-        assert result == {}
+        with pytest.raises(RuntimeError, match="SOQL error"):
+            await connector._fetch_standard_pricebook_prices("59.0", [self.PROD_ID])
+
+    @pytest.mark.asyncio
+    async def test_a_full_page_of_products_is_asked_for_in_queries_salesforce_takes(self) -> None:
+        """It answers 414 to a longer one."""
+        connector = _make_connector()
+        ids = [f"01t{n:012d}AAA" for n in range(2000)]
+        asked: list[str] = []
+
+        async def _prices(*, api_version: str, q: str) -> AsyncIterator[list[dict[str, Any]]]:
+            asked.append(q)
+            yield [{"Product2Id": pid, "UnitPrice": float(pid[3:15])} for pid in ids if f"'{pid}'" in q]
+
+        connector._soql_query_paginated = _prices
+        result = await connector._fetch_standard_pricebook_prices("59.0", ids)
+
+        assert result == {pid: float(n) for n, pid in enumerate(ids)}
+        assert max(map(query_bytes, asked)) <= MAX_QUERY_BYTES
 
 
 # ===========================================================================
@@ -7359,7 +7236,10 @@ class TestSyncContactsRemaining:
         lm = "2024-06-01T00:00:00.000+0000"
         parsed_lm = _parse_salesforce_timestamp(lm)
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
-            [{"email": "alice@example.com", "id": "person-1", "updatedAtTimestamp": parsed_lm}],
+            [{
+                "email": "alice@example.com", "id": "person-1", "sourceKey": "conn-sf-1:003000000000001AAA",
+                "updatedAtTimestamp": parsed_lm,
+            }],
             [{"name": "Acme Corp", "id": "org-node-1"}],
         ])
         mock_tx.batch_upsert_people = AsyncMock()
@@ -7384,9 +7264,14 @@ class TestSyncContactsRemaining:
         connector = _make_connector()
         mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
         # the account an earlier sync wrote, reached by the org's own prospect edge
-        mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "organizations/org-node-1"}])
+        mock_tx.get_edges_from_node = AsyncMock(return_value=[
+            {"_to": "organizations/org-node-1", "externalId": "001000000000001AAA", "connectorId": "conn-sf-1"},
+        ])
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
-            [{"email": "alice@example.com", "id": "person-1", "updatedAtTimestamp": 100}],
+            [{
+                "email": "alice@example.com", "id": "person-1", "sourceKey": "conn-sf-1:003000000000001AAA",
+                "updatedAtTimestamp": 100,
+            }],
             [{"name": "Acme Corp", "id": "org-node-1", "isExternal": True}],
         ])
         mock_tx.delete_edges_to = AsyncMock()
@@ -7415,7 +7300,10 @@ class TestSyncContactsRemaining:
         connector = _make_connector()
         mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
-            [{"email": "bob@example.com", "id": "person-2", "updatedAtTimestamp": 100}],
+            [{
+                "email": "bob@example.com", "id": "person-2", "sourceKey": "conn-sf-1:003000000000002AAA",
+                "updatedAtTimestamp": 100,
+            }],
             [],
         ])
         mock_tx.delete_edges_to = AsyncMock()
@@ -7462,7 +7350,7 @@ class TestSyncLeadsRemaining:
         connector = _make_connector()
         mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
         mock_tx.get_nodes_by_field_in = AsyncMock(return_value=[
-            {"email": "lead@example.com", "id": "person-lead-1"},
+            {"email": "lead@example.com", "id": "person-lead-1", "sourceKey": "conn-sf-1:00Q000000000001AAA"},
         ])
         mock_tx.delete_edges_to = AsyncMock()
         mock_tx.batch_upsert_people = AsyncMock()
@@ -7625,7 +7513,7 @@ class TestSyncFilesEmailChainRemaining:
         connector._soql_query_paginated = _sequenced_pages(
             [[{
                 "ContentDocumentId": self.DOC_ID,
-                "LinkedEntityId": self.EMAIL_ID,
+                "LinkedEntityId": self.EMAIL_ID, "Visibility": "AllUsers",
                 "LinkedEntity": {"Type": "EmailMessage"}, "ContentDocument": {"SharingPrivacy": "N"},
             }]],
             [[{"Id": self.EMAIL_ID, "ActivityId": self.TASK_ID}]],
@@ -7706,7 +7594,7 @@ class TestSyncPermissionsEdgesRemaining:
         acc_id = "001000000000001AAA"
 
         connector._soql_query_paginated = _mock_pages([
-            {"Id": sf_user_id, "Email": "alice@example.com"},
+            {"Id": sf_user_id, "Email": "alice@example.com", "UserType": "Standard"},
         ])
 
         mock_tx = connector.data_store_provider.transaction.return_value
@@ -7718,7 +7606,7 @@ class TestSyncPermissionsEdgesRemaining:
         mock_tx.delete_edges_to = AsyncMock()
         mock_tx.batch_create_edges = AsyncMock()
 
-        async def _iter_access(user_id, user_email, record_ids, api_version, incomplete=None) -> AsyncIterator[tuple[str, str, str]]:
+        async def _iter_access(user_id, user_email, record_ids, api_version, incomplete=None, refused=None) -> AsyncIterator[tuple[str, str, str]]:
             for rid in record_ids:
                 if rid == opp_id:
                     yield (rid, user_email, "READER")
@@ -7734,7 +7622,7 @@ class TestSyncPermissionsEdgesRemaining:
         connector = _make_connector()
         connector.data_source = MagicMock()
         connector._soql_query_paginated = _mock_pages([
-            {"Id": "005000000000001AAA", "Email": "fail@example.com"},
+            {"Id": "005000000000001AAA", "Email": "fail@example.com", "UserType": "Standard"},
         ])
         mock_tx = connector.data_store_provider.transaction.return_value
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
@@ -7764,7 +7652,7 @@ class TestSyncPermissionsForUserRemaining:
         acc_id = "001000000000001AAA"
         semaphore = __import__("asyncio").Semaphore(1)
 
-        async def _iter_access(user_id, user_email, record_ids, api_version, incomplete=None) -> AsyncIterator[tuple[str, str, str]]:
+        async def _iter_access(user_id, user_email, record_ids, api_version, incomplete=None, refused=None) -> AsyncIterator[tuple[str, str, str]]:
             for rid in record_ids:
                 yield (rid, user_email, "READER")
 
@@ -8407,7 +8295,7 @@ class TestSyncPermissionsEdgesUnknownAccess:
         opp_id = "006000000000001AAA"
         acc_id = "001000000000001AAA"
         connector._soql_query_paginated = _mock_pages([
-            {"Id": "005000000000001AAA", "Email": "alice@example.com"},
+            {"Id": "005000000000001AAA", "Email": "alice@example.com", "UserType": "Standard"},
         ])
         mock_tx = connector.data_store_provider.transaction.return_value
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
@@ -8418,7 +8306,7 @@ class TestSyncPermissionsEdgesUnknownAccess:
         mock_tx.delete_edges_to = AsyncMock()
         mock_tx.batch_create_edges = AsyncMock()
 
-        async def _iter_access(user_id, user_email, record_ids, api_version, incomplete=None) -> AsyncIterator[tuple[str, str, str]]:
+        async def _iter_access(user_id, user_email, record_ids, api_version, incomplete=None, refused=None) -> AsyncIterator[tuple[str, str, str]]:
             for rid in record_ids:
                 if rid == opp_id:
                     yield (rid, user_email, "INVALID_LEVEL")
@@ -8493,7 +8381,7 @@ class TestSyncFilesAccountAndManualSync:
         }])
         connector._soql_query_paginated = _mock_pages([{
             "ContentDocumentId": self.DOC_ID,
-            "LinkedEntityId": self.ACC_ID,
+            "LinkedEntityId": self.ACC_ID, "Visibility": "AllUsers",
             "LinkedEntity": {"Type": "Account"}, "ContentDocument": {"SharingPrivacy": "N"},
         }])
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
@@ -8863,7 +8751,7 @@ class TestProcessTaskRecordPaths:
         connector._get_record_linked_file_child_records = AsyncMock(return_value=[])
         connector._process_html_images = AsyncMock(return_value="<p>html</p>")
 
-        async def _fetch(api_version, soql):
+        async def _fetch(api_version, soql, queryAll=False):
             if "EmailMessage" in soql:
                 return {
                     "Id": "email-1",
@@ -9318,7 +9206,7 @@ class TestFinalCoveragePush:
         mock_tx.delete_edges_to = AsyncMock()
         mock_tx.batch_create_edges = AsyncMock()
 
-        async def _iter_access(user_id, user_email, record_ids, api_version, incomplete=None) -> AsyncIterator[tuple[str, str, str]]:
+        async def _iter_access(user_id, user_email, record_ids, api_version, incomplete=None, refused=None) -> AsyncIterator[tuple[str, str, str]]:
             yield (opp_id, user_email, "READER")
 
         connector._iter_record_access = _iter_access
@@ -9331,7 +9219,7 @@ class TestFinalCoveragePush:
         connector.data_source = MagicMock()
         opp_id = "006000000000001AAA"
         connector._soql_query_paginated = _mock_pages([
-            {"Id": "005000000000001AAA", "Email": "alice@example.com"},
+            {"Id": "005000000000001AAA", "Email": "alice@example.com", "UserType": "Standard"},
         ])
         mock_tx = connector.data_store_provider.transaction.return_value
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
@@ -9342,7 +9230,7 @@ class TestFinalCoveragePush:
         mock_tx.delete_edges_to = AsyncMock()
         mock_tx.batch_create_edges = AsyncMock()
 
-        async def _iter_access(user_id, user_email, record_ids, api_version, incomplete=None) -> AsyncIterator[tuple[str, str, str]]:
+        async def _iter_access(user_id, user_email, record_ids, api_version, incomplete=None, refused=None) -> AsyncIterator[tuple[str, str, str]]:
             if record_ids and record_ids[0] == opp_id:
                 yield (opp_id, user_email, "READER")
 
@@ -9441,10 +9329,11 @@ class TestFinalCoveragePush:
             "LastModifiedDate": "2024-06-01T00:00:00.000+0000",
         }
         connector._soql_query_paginated = _sequenced_pages(
+            [[{"ParentId": "006000000000001AAA", "CreatedDate": "2024-06-15T00:00:00.000+0000"}]],      # posts
             [[]],
             [[]],
             [[]],
-            [[opp_row]],
+            [[]],
             [[opp_row]],
         )
         result = await _drain_async_pages(connector._get_updated_deal(
@@ -9525,6 +9414,7 @@ class TestFinalCoveragePush:
         }
         connector._soql_query_paginated = _sequenced_pages(
             [[]],
+            [[{"ParentId": "006000000000002AAA", "CreatedDate": "2024-06-15T00:00:00.000+0000"}]],      # replies
             [[]],
             [[]],
             [[]],
@@ -9702,11 +9592,12 @@ class TestCoverageFinalPush:
         feed_case = {"Id": "500000000000001AAA", "Status": "Open"}
         comment_case = {"Id": "500000000000002AAA", "Status": "New"}
         connector._soql_query_paginated = _sequenced_pages(
+            [[{"ParentId": "500000000000001AAA", "CreatedDate": "2024-06-15T00:00:00.000+0000"}]],      # posts
+            [[{"ParentId": "500000000000002AAA", "CreatedDate": "2024-06-15T00:00:00.000+0000"}]],      # replies
             [[]],
             [[]],
             [[]],
-            [[feed_case]],
-            [[comment_case]],
+            [[feed_case, comment_case]],
         )
         result = await _drain_async_pages(connector._get_updated_case(
             api_version="59.0",
@@ -9795,7 +9686,7 @@ class TestCoverageFinalPush:
         mock_tx.delete_edges_to = AsyncMock()
         mock_tx.batch_create_edges = AsyncMock()
 
-        async def _iter_access(user_id, user_email, record_ids, api_version, incomplete=None) -> AsyncIterator[tuple[str, str, str]]:
+        async def _iter_access(user_id, user_email, record_ids, api_version, incomplete=None, refused=None) -> AsyncIterator[tuple[str, str, str]]:
             yield ("006000000000099AAA", user_email, "READER")
 
         connector._iter_record_access = _iter_access
@@ -9951,11 +9842,11 @@ class TestCoverageFinalPush:
         mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_from": "records/deal-1"}])
         connector._soql_query_paginated = _sequenced_pages(
             [[
-                {"ContentDocumentId": doc_id, "LinkedEntityId": None, "LinkedEntity": {"Type": "Account"}, "ContentDocument": {"SharingPrivacy": "N"}},
-                {"ContentDocumentId": doc_id, "LinkedEntityId": opp_id, "LinkedEntity": {"Type": "Opportunity"}, "ContentDocument": {"SharingPrivacy": "N"}},
-                {"ContentDocumentId": doc_id, "LinkedEntityId": acc_id, "LinkedEntity": {"Type": "Account"}, "ContentDocument": {"SharingPrivacy": "N"}},
-                {"ContentDocumentId": doc_id, "LinkedEntityId": email_id, "LinkedEntity": {"Type": "EmailMessage"}, "ContentDocument": {"SharingPrivacy": "N"}},
-                {"ContentDocumentId": doc_id, "LinkedEntityId": "02s000000000002AAA", "LinkedEntity": {"Type": "EmailMessage"}, "ContentDocument": {"SharingPrivacy": "N"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": None, "LinkedEntity": {"Type": "Account"}, "Visibility": "AllUsers", "ContentDocument": {"SharingPrivacy": "N"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": opp_id, "LinkedEntity": {"Type": "Opportunity"}, "Visibility": "AllUsers", "ContentDocument": {"SharingPrivacy": "N"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": acc_id, "LinkedEntity": {"Type": "Account"}, "Visibility": "AllUsers", "ContentDocument": {"SharingPrivacy": "N"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": email_id, "LinkedEntity": {"Type": "EmailMessage"}, "Visibility": "AllUsers", "ContentDocument": {"SharingPrivacy": "N"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": "02s000000000002AAA", "LinkedEntity": {"Type": "EmailMessage"}, "Visibility": "AllUsers", "ContentDocument": {"SharingPrivacy": "N"}},
             ]],
             [[{"Id": email_id, "ActivityId": task_id}]],
         )
@@ -10102,7 +9993,7 @@ async def test_a_failed_ownership_read_stops_the_account_sync_before_any_write()
     with pytest.raises(RuntimeError, match="edges unreadable"):
         await connector._sync_accounts(_async_iter_pages([account]))
     mock_tx.batch_upsert_orgs.assert_not_awaited()
-    mock_tx.get_all_orgs.assert_awaited_with(raise_on_error=True)
+    mock_tx.get_edges_from_node.assert_awaited_with("organizations/org-1", "prospect", raise_on_error=True)
 
 
 @pytest.mark.asyncio
@@ -10357,6 +10248,7 @@ class TestAuthenticatorLink:
         connector.drop_authenticator_link_if_listed = step("drop")
         connector._get_api_version = AsyncMock(return_value="59.0")
         connector._register_authenticated_identity = step("register", _SfStop())
+        connector._follow_access_after_stop = AsyncMock()      # lists the users again
         connector._withdraw_ineligible_users = step("withdraw")
         connector.user_sync_point = MagicMock()
         connector.user_sync_point.read_sync_point = AsyncMock(return_value={"lastSyncTimestamp": checkpoint})

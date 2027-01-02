@@ -126,6 +126,18 @@ class TestGetLlm:
             await get_llm_for_role(mock_config_service, "indexing", reasoning_effort="low")
 
     @pytest.mark.asyncio
+    async def test_an_assigned_model_that_cannot_be_built_is_not_reported_as_no_model(self, mock_config_service) -> None:
+        """The role's model is the only one: its failure must be retried, not read as a missing model."""
+        mock_config_service.get_config.return_value = {
+            "slm": [{"provider": "openAI", "modelKey": "small", "configuration": {"model": "m"}}],
+            "modelRoles": {"indexing": {"modelKey": "small", "modelType": "slm"}},
+        }
+
+        with patch("app.utils.llm.get_generator_model", side_effect=RuntimeError("cannot build")):
+            with pytest.raises(RuntimeError, match="cannot build"):
+                await get_llm_for_role(mock_config_service, "indexing", reasoning_effort="low")
+
+    @pytest.mark.asyncio
     async def test_uses_provided_llm_configs(self, mock_config_service):
         """When llm_configs is provided, skips fetching from config_service."""
         llm_configs = [{"provider": "anthropic", "isDefault": True, "model": "claude-3"}]

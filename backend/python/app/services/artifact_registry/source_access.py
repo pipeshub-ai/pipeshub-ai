@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
-from app.models.entities import LifecycleStatus
+from app.models.entities import ArtifactType, LifecycleStatus
 from app.utils.image_utils import get_extension_from_mimetype
 
 from .access import AccessPolicy
@@ -81,13 +81,15 @@ async def withheld_versions(
     artifacts: Iterable[str | Mapping[str, Any]],
     *,
     owned: Collection[str] | None = None,
+    beside: Collection[str] = (),
 ) -> dict[str, Container[int]]:
     """Per artifact, the versions `actor` may not be given: for its owner the closed ones (no entry when there are
     none), for anyone else all but the open ones (`AllBut`).
 
     `artifacts` are artifact ids, or `artifacts` documents the caller already read; `owned` those of them `actor` holds
-    the OWNER edge on, when the caller has read that. It says nothing of who may open the artifact at all: callers
-    check that as before."""
+    the OWNER edge on, when the caller has read that. `beside`: ids that are asked about with the sources and change no
+    answer, so that the same reads are made where nothing has a source. It says nothing of who may open the artifact at
+    all: callers check that as before."""
     docs: dict[str, Mapping[str, Any]] = {}
     unread: list[str] = []
     for item in artifacts:
@@ -106,17 +108,24 @@ async def withheld_versions(
     if not docs:
         return {}
 
-    # The content of a tombstone went with the deleted record: what is left only says so, and its owner is told.
+    # The content of a tombstone went with the deleted record: what is left only says so, and its owner is told. A report's
+    # owner is not: that it is gone would tell them of a record they can no longer open that it was deleted. The same is
+    # read for it as for one that is closed, so that the time it takes doesn't tell either.
+    tombstones = {
+        artifact_id for artifact_id, doc in docs.items() if doc.get("lifecycleStatus") == LifecycleStatus.SOURCE_REMOVED.value
+    }
+    reports = {
+        artifact_id for artifact_id, doc in docs.items() if doc.get("artifactType") == ArtifactType.DASHBOARD_SNAPSHOT.value
+    }
     entries = {
         artifact_id: parse_provenance(artifact_id, doc.get("provenance"))
-        for artifact_id, doc in docs.items()
-        if doc.get("lifecycleStatus") != LifecycleStatus.SOURCE_REMOVED.value
+        for artifact_id, doc in docs.items() if artifact_id not in tombstones - reports
     }
 
     from app.services.record_content.authorizer import TieredRecordAuthorizer
 
     authorizer = TieredRecordAuthorizer(graph_provider)
-    named = sorted({rid for made in entries.values() for entry in made for rid in every_source(entry)})
+    named = sorted({*beside, *(rid for made in entries.values() for entry in made for rid in every_source(entry))})
     opened = await authorizer.openable_sources(actor, named) if named else set()
     mine = await AccessPolicy(graph_provider).owned_by(actor, sorted(docs)) if owned is None else owned
 
@@ -143,6 +152,8 @@ async def withheld_versions(
         if not needs <= (opened if from_another else opened | published):
             of_owner.setdefault(artifact_id, set()).add(version)
     withheld.update((artifact_id, frozenset(versions)) for artifact_id, versions in of_owner.items())
+    # A report has one version, so it is known which is withheld: whoever reads this can't tell it from one that is closed.
+    withheld.update((artifact_id, AllBut(opened=frozenset(), known=frozenset({1}))) for artifact_id in tombstones & reports)
     return withheld
 
 

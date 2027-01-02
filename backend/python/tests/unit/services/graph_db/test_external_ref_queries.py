@@ -1,5 +1,5 @@
-"""find_blocks_by_external_ref_prefix on Neo4j and ArangoDB: scoped to the org and connector,
-prefixes passed as data, nothing queried for no prefix, and a failure raised when asked to."""
+"""find_blocks_by_external_ref_prefix on Neo4j, ArangoDB and PostgreSQL: scoped to the org and connector,
+prefixes passed as data, resumed after a key, nothing queried for no prefix, and a failure raised when asked to."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
@@ -38,7 +38,7 @@ async def test_neo4j_scopes_to_the_connector_and_returns_blocks_as_documents() -
     assert "b.orgId = $orgId AND b.connectorId = $connectorId" in query and "STARTS WITH p" in query
     assert "$groups IS NULL OR b.recordGroupId IN $groups" in query
     assert params == {"orgId": "o1", "connectorId": "c1", "prefixes": ARGS["prefixes"], "limit": 10,
-                      "groups": None}
+                      "groups": None, "after": None}
 
 
 @pytest.mark.parametrize(("make", "args_of"), [
@@ -58,7 +58,7 @@ async def test_arango_scopes_to_the_connector_and_binds_the_prefixes() -> None:
     assert "b.orgId == @orgId AND b.connectorId == @connectorId" in query and "STARTS_WITH(r, p)" in query
     assert "@groups == null OR b.recordGroupId IN @groups" in query
     assert bind_vars == {"orgId": "o1", "connectorId": "c1", "prefixes": ARGS["prefixes"], "limit": 10,
-                         "groups": None}
+                         "groups": None, "after": None}
 
 
 @pytest.mark.parametrize(("make", "query_of"), [
@@ -74,3 +74,43 @@ async def test_a_failure_raises_when_asked_and_is_empty_otherwise(make) -> None:
     assert await make(error=RuntimeError("down")).find_blocks_by_external_ref_prefix(**ARGS) == []
     with pytest.raises(RuntimeError):
         await make(error=RuntimeError("down")).find_blocks_by_external_ref_prefix(**ARGS, raise_on_error=True)
+
+
+@pytest.mark.parametrize(("make", "query_of", "args_of", "predicate", "order"), [
+    (_neo4j, lambda p: p.client.execute_query.call_args.args[0],
+     lambda p: p.client.execute_query.call_args.kwargs["parameters"], "($after IS NULL OR b.id > $after)", "ORDER BY b.id"),
+    (_arango, lambda p: p.http_client.execute_aql.call_args.args[0],
+     lambda p: p.http_client.execute_aql.call_args.kwargs["bind_vars"], "FILTER @after == null OR b._key > @after",
+     "SORT b._key")])
+async def test_after_key_resumes_strictly_after_the_key_the_rows_are_sorted_by(make, query_of, args_of, predicate, order) -> None:
+    provider = make()
+    await provider.find_blocks_by_external_ref_prefix(**ARGS, after_key="b7")
+    query = query_of(provider)
+    assert args_of(provider)["after"] == "b7" and predicate in query and order in query
+
+
+@pytest.mark.parametrize("after_key", [None, "b7"])
+async def test_postgres_resumes_after_the_key_it_orders_by(after_key) -> None:
+    from app.core.org_context import OrgContext, bind
+    from app.services.graph_db.postgres.codegraph import CodeGraphMixin
+
+    seen: list[tuple] = []
+
+    class Tx:
+        async def fetch(self, sql: str, *args: object) -> list:
+            seen.append((sql, args))
+            return [{"doc": {"id": "b8", "externalRefs": ["requests:get"]}}]
+
+    class P(CodeGraphMixin):
+        def __init__(self) -> None:
+            self.logger = MagicMock()
+
+        async def _q(self, fn: object, transaction: object = None) -> list:
+            return await fn(Tx())  # type: ignore[operator]
+
+    with bind(OrgContext("o1", None, "job", "job:test", "t")):
+        rows = await P().find_blocks_by_external_ref_prefix(**ARGS, after_key=after_key)
+    sql, args = seen[0]
+    assert "($8::text IS NULL OR n.id > $8::text)" in sql and "ORDER BY n.id LIMIT $7" in sql
+    assert args[7] == after_key and args[6] == 10
+    assert rows[0]["_key"] == "b8"

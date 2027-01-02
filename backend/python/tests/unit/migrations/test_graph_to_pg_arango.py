@@ -10,6 +10,7 @@ from app.edition import extra_node_collections
 from app.migrations.graph_to_pg.model import EDGE, NODE
 from app.migrations.graph_to_pg.ports import Stream, UnknownShape
 from app.migrations.graph_to_pg.readers import arango
+from app.modules.record_index import projector
 from app.services.graph_db.arango.arango_http_provider import ADDED_EDGE_COLLECTIONS
 from app.services.graph_db.arango.connector_delete import DELETE_NOTES
 from app.services.graph_db.memory_collections import (
@@ -40,13 +41,36 @@ async def test_the_streams_are_every_known_collection_and_an_unknown_one_stops_t
 
 
 @pytest.mark.parametrize("coll", ["deletionLog", "recordValues"])
-async def test_a_collection_not_copied_is_left_out_while_empty_and_stops_the_copy_with_rows(coll: str) -> None:
+async def test_a_collection_not_copied_is_left_out_while_empty_and_stops_the_copy_with_rows(
+    coll: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(projector, "RECORD_INDEX_V2_WRITE", True)
     client = AsyncMock()
     client.execute_aql.side_effect = [["records", coll], [0]]
     assert await arango.ArangoReader(client).streams() == [Stream(NODE, "records")]
     client.execute_aql.side_effect = [["records", coll], [1]]
     with pytest.raises(UnknownShape, match=coll):
         await arango.ArangoReader(client).streams()
+
+
+async def test_deletion_log_rows_are_left_out_while_the_record_index_projector_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The store-clock switch writes a row on every delete; the projector, the log's only reader, has read none of them."""
+    monkeypatch.setattr(projector, "RECORD_INDEX_V2_WRITE", False)
+    client = AsyncMock()
+    client.execute_aql.side_effect = [["records", "deletionLog", "recordValues"], [4], [0]]
+    assert await arango.ArangoReader(client).streams() == [Stream(NODE, "records")]
+    client.execute_aql.side_effect = [["records", "deletionLog", "recordValues"], [4], [1]]
+    with pytest.raises(UnknownShape, match="recordValues"):
+        await arango.ArangoReader(client).streams()
+
+
+async def test_resolved_values_are_counted_without_the_tombstones_a_delete_leaves() -> None:
+    """A delete's tombstone holds no values and expires by itself: only rows without ``goneAt`` stop the copy."""
+    client = AsyncMock()
+    client.execute_aql.side_effect = [["records", "recordValues"], [0]]
+    assert await arango.ArangoReader(client).streams() == [Stream(NODE, "records")]
+    query, bind = client.execute_aql.await_args_list[1].args[:2]
+    assert "FILTER v.@gone == null" in query and bind == {"@c": "recordValues", "gone": "goneAt"}
 
 
 async def test_the_notes_of_a_connector_delete_are_not_copied_and_refuse_a_copy_while_there_are_any() -> None:
