@@ -33,8 +33,12 @@ from app.models.entities import (
     RecordGroupType,
     RecordType,
     TicketRecord,
+    WebpageRecord,
 )
+from app.models.page_labels import PAGE_LABELS_FRESH_MS
+from app.modules.retrieval import carried_fields
 from app.modules.retrieval.entity_permissions import _MINT, AdmittedIds
+from app.modules.retrieval.record_fields import ROW_NODES
 from app.modules.retrieval.record_query import policy
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.folded import (
@@ -47,6 +51,7 @@ from app.modules.retrieval.record_query.folded import (
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import Pushdown, pushdown
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.utils import clock
 from tests.integration.graph_db.test_record_query_real_backends import (
     _MAIL_FIELDS,
     SPECS,
@@ -120,6 +125,11 @@ FLAGS: dict[str, dict[str, bool | None]] = {
     "c-reply": {"hasAttachments": True, "hasLinks": False, "hasEdits": True}, "c-top": {"hasAttachments": False, "hasLinks": True, "hasEdits": None},
     "c-two": {"hasAttachments": None, "hasLinks": True, "hasEdits": False}, "c-older": {"hasAttachments": None, "hasLinks": None, "hasEdits": None},
     "c-theirs": {"hasAttachments": None, "hasLinks": False, "hasEdits": None}, "c-none": {"hasAttachments": None, "hasLinks": None, "hasEdits": None}}
+# Who posted each, and the apps that did; of the others nothing is stored.
+WRITERS: dict[str, dict[str, Any]] = {
+    "c-reply": {"writerKind": "MIXED", "appIds": ["A1", "A2"], "appNames": ["Deploys", "Alerts"]}, "c-top": {"writerKind": "HUMAN", "appIds": [], "appNames": []},
+    "c-two": {"writerKind": "APP", "appIds": None, "appNames": None}}
+NOT_TOLD = {"writerKind": None, "appIds": None, "appNames": None}
 ATTACHED = {"c-top": "live", "c-two": "live", "c-older": "deleted"}
 
 
@@ -137,8 +147,10 @@ async def _seed_chats(g: Graph) -> list[str]:
 
     await g.graph.batch_upsert_record_groups([channel(name, g.org) for name in CHANNELS if name != "theirs"])
     await g.of(g.other).batch_upsert_record_groups([channel("theirs", g.other)])
-    def flags(name: str) -> dict[str, bool]:
+    def flags(name: str) -> dict[str, Any]:
         held = {"in_thread": CHATS[name][1], **{field: FLAGS[name][prop] for field, prop in (("has_attachments", "hasAttachments"), ("has_links", "hasLinks"), ("has_edits", "hasEdits"))}}
+        wrote = WRITERS.get(name, NOT_TOLD)
+        held |= {"writer_kind": wrote["writerKind"], "app_ids": wrote["appIds"], "app_names": wrote["appNames"]}
         return {field: value for field, value in held.items() if value is not None}
 
     chats = [MessageRecord(**base(name, RecordType.MESSAGE, root), **flags(name)) for name, (root, _) in CHATS.items()]
@@ -151,16 +163,70 @@ async def _seed_chats(g: Graph) -> list[str]:
     return [*CHATS, "c-file"]
 
 
+# Pages of a source: the labels of each and how many days ago they were read (None: nothing is stored). Two were read too long ago, at one time.
+PAGES: dict[str, tuple[list[str], int] | None] = {
+    "w-two": (["ops", "Release"], 1), "w-post": (["ops"], 2), "w-none": ([], 1), "w-stale": (["ops"], 32), "w-stale-too": (["ops"], 32), "w-unread": None}
+
+
+async def _seed_pages(g: Graph) -> dict[str, dict[str, Any]]:
+    """What the row of each is to say of its own node."""
+    now = clock.now_ms()
+    assert PAGE_LABELS_FRESH_MS == 30 * DAY
+    base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_name": Connectors.CONFLUENCE, "connector_id": g.app(Connectors.JIRA), "version": 1, "source_created_at": DAY,
+            "source_updated_at": DAY, "record_group_id": g.gid("jira"), "indexing_status": ProgressStatus.COMPLETED.value, "extraction_status": ProgressStatus.COMPLETED.value}
+    await _add_to_jira(g, [WebpageRecord(**base, id=g.rid(name), external_record_id=name, record_name=name, record_type=RecordType.CONFLUENCE_BLOGPOST if name == "w-post" else RecordType.CONFLUENCE_PAGE)
+                           for name in PAGES], set(PAGES))
+    held = {name: {"labels": said[0], "labelsReadAt": now - said[1] * DAY} for name, said in PAGES.items() if said}
+    await g.graph.batch_upsert_nodes([{"id": g.rid(name), "orgId": g.org, **said} for name, said in held.items()], C.WEBPAGES.value)
+    return {**held, "w-unread": {"labels": None, "labelsReadAt": None}}
+
+
 @every_store
-async def test_the_counts_say_what_the_rows_say_for_every_field(seeded: Graph) -> None:  # noqa: F811
+@pytest.mark.parametrize("stored", [True, False])
+async def test_a_question_about_labels_gets_one_answer_folded_and_not(seeded: Graph, stored: bool, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """A page's labels are on a node of its own, with the time they were read. Once its source stores them they are counted from there, with what the
+    answer says of their age; until then no page has any. Either way the store counts: the question is not read record by record."""
     g = seeded
+    await _seed_pages(g)
+    monkeypatch.setattr(carried_fields, "PAGE_LABEL_CONNECTORS", frozenset({Connectors.CONFLUENCE.value} if stored else ()))
+    ops = {"field": "labels", "in": ["OPS"]}
+    pages = {"field": "record_type", "in": [RecordType.CONFLUENCE_PAGE.value, RecordType.CONFLUENCE_BLOGPOST.value]}
+    for asked, total in (({"where": [ops]}, 2), ({"where": [{"not": ops}, pages]}, 1), ({"where": [{"field": "labels", "missing": True}, pages]}, 1),
+                         ({"group_by": {"field": "labels"}, "where": [pages]}, 6), ({"where": [ops], "group_by": {"field": "record_type"}}, 2)):
+        query = RecordQuery.model_validate({**asked, "limit": 0})
+        said = []
+        for folded in (True, False):
+            result = await run_record_query(g.graph, _context(g), query, folded=folded, window=4)
+            assert (result.matched_ids is None, result.checked_all) == (folded, True), asked
+            said.append(ordered(result.model_dump(exclude={"not_classified"})))
+        assert said[0] == said[1], asked
+        if stored:
+            assert said[0]["total"] == total, asked
+            # The two of one time are one combination, and two pages.
+            assert policy.PAGE_LABELS_NOT_KNOWN.format(count=3) in said[0]["notes"], asked
+        else:
+            assert not [note for note in said[0]["notes"] if "label" in note], asked
+        if "group_by" in asked and asked["where"] == [pages]:
+            assert {group["label"]: group["count"] for group in said[0]["groups"]} == ({"ops": 2, "Release": 1} if stored else {})
+
+
+@every_store
+@pytest.mark.parametrize("pages", [True, False])
+async def test_the_counts_say_what_the_rows_say_for_every_field(seeded: Graph, pages: bool, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """``pages``: whether a source stores the labels of its pages."""
+    g = seeded
+    monkeypatch.setattr(carried_fields, "PAGE_LABEL_CONNECTORS", frozenset({Connectors.CONFLUENCE.value} if pages else ()))
+    labelled = await _seed_pages(g)
     await _seed_mail_fields(g)  # drafts, a list as long as a writer keeps, a mail without its fields, and one of a source that answers none
-    ids = [g.rid(name) for name in [*SPECS, *WORK_SPECS, *_MAIL_FIELDS, *await _seed_pulls_and_a_folder(g), *await _seed_chats(g)]]
+    ids = [g.rid(name) for name in [*SPECS, *WORK_SPECS, *_MAIL_FIELDS, *await _seed_pulls_and_a_folder(g), *await _seed_chats(g), *PAGES]]
     rows = await g.graph.get_record_query_rows(g.org, admitted=admitted(g, ids), pushdown=Pushdown())
     assert 5 < len(rows) < len(ids)  # a deleted one and one of another organization are named too, and counted nowhere
     # The rows and their count take the names of the properties from one table: that these are the right ones is said here.
     by_id = {str(row["_key"]).removeprefix(f"{g.org}-"): row for row in rows}
     assert {name: by_id[name]["pullRequest"] for name in PULLS} == {name: held for name, (_, held) in PULLS.items()}
+    # A part of a row that the table does not name would be read by a question and not asked for by its count.
+    assert {part for row in rows for part, held in row.items() if isinstance(held, dict)} == set(ROW_NODES) <= set(rows[0])
+    assert {name: by_id[name]["webpage"] for name in PAGES} == labelled
     assert by_id["p1"]["project"] == WORK_SPECS["p1"].project
     assert by_id["w1"]["ticket"] == WORK_SPECS["w1"].ticket
     assert by_id["d1"]["deal"] == SPECS["d1"].deal
@@ -169,7 +235,7 @@ async def test_the_counts_say_what_the_rows_say_for_every_field(seeded: Graph) -
         kind = CHANNELS[root] if root and root != "theirs" else {}
         held = by_id[name]["channel"] or {}
         assert (held.get("channelType"), held.get("channelSharing")) == (kind.get("channel_type"), kind.get("channel_sharing")), name
-        assert by_id[name]["message"] == {"inThread": in_thread, **FLAGS[name]}, name
+        assert by_id[name]["message"] == {"inThread": in_thread, **FLAGS[name], **WRITERS.get(name, NOT_TOLD)}, name
         assert by_id[name]["attachedFile"] is (ATTACHED.get(name) == "live"), name
     for name in STORED:
         for query in queries(name):

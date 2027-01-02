@@ -33,7 +33,7 @@ from .ops import (
     indexing_behind,
     repo_names,
 )
-from .repos import repo_not_found_message
+from .repos import CodeRepo, matching_code_repos, repo_not_found_message
 
 if TYPE_CHECKING:
     from app.modules.retrieval.retrieval_service import RetrievalService
@@ -92,7 +92,7 @@ async def search_semantic_impl(
     repo_group_ids: list[str] = []
     if repo:
         # Scoped in the search itself, so other repos' hits cannot use up the limit.
-        groups = await _repo_groups(graph_provider, org_id, connector_id, repo)
+        groups = await _repo_groups(graph_provider, org_id, user_id, connector_id, repo)
         if not groups:
             return {"error": repo_not_found_message(repo)}
         filter_groups["recordGroups"] = groups
@@ -171,16 +171,28 @@ async def search_semantic_impl(
 
 
 async def _repo_groups(
-    graph_provider: IGraphDBProvider, org_id: str, connector_id: str, repo: str,
+    graph_provider: IGraphDBProvider, org_id: str, user_id: str, connector_id: str, repo: str,
 ) -> list[str]:
-    """The connector's record groups that ``repo`` names."""
+    """The connector's record groups that ``repo`` names, of repos the caller can read.
+
+    A repo the caller cannot read yields no group, so it gets the same answer as a name that matches
+    nothing: neither a search nor its notes can tell that it exists.
+    """
+    async def here(repos: list[CodeRepo]) -> list[CodeRepo]:
+        # Before the exact-name choice: a repo named exactly `repo` in another connector must not hide this one's.
+        return [r for r in repos if r.connector_id == connector_id]
+
+    readable = {r.name.casefold() for r in await matching_code_repos(graph_provider, org_id, user_id, repo, keep=here)}
+    if not readable:
+        return []
     rows = await graph_provider.get_nodes_by_field_in(
         collection=_RECORD_GROUPS, field_name="connectorId", field_values=[connector_id],
         return_fields=["_key"], raise_on_error=True,
     )
     ids = [key for row in map(_unwrap, rows or []) if (key := row.get("_key") or row.get("id"))]
     names = await repo_names(graph_provider, org_id, ids)
-    return sorted(g for g in ids if _repo_matches(repo, g, names))
+    # By name: a repo's sibling groups (its pull requests, work items) carry the name of its code group.
+    return sorted(g for g in ids if _repo_matches(repo, g, names) and (names.get(g) or g).casefold() in readable)
 
 
 HitKind = Literal["block", "class", "file"]

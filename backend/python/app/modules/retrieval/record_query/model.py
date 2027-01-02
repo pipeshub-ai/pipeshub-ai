@@ -14,6 +14,7 @@ import contextlib
 import datetime as dt
 import math
 import unicodedata
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Union
 
 from pydantic import (
@@ -134,6 +135,16 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
+@dataclass(frozen=True)
+class RefMatch:
+    """An ``in`` on a PERSON or REFERENCE key as the engine resolved it (``attribute_refs``): the stored values that
+    match, and those a record may hold whose match is not known. ``unknown`` None: the source keeps no list of the
+    accounts it could not name, so any other value a record holds is not known to be someone else."""
+
+    matches: frozenset[str]
+    unknown: frozenset[str] | None = frozenset()
+
+
 class FieldCondition(_Strict):
     """``{"field": "status", "in": ["OPEN"]}`` or ``{"field": "created", "from": "2026-03-01", "to": ...}``.
     Values of a value field match case-insensitively; date bounds are whole
@@ -150,6 +161,7 @@ class FieldCondition(_Strict):
     # (no property, or an empty list); ``false``: it carries one. Decided by the engine, never pushed.
     missing: bool | None = None
     _anchor: TimeAnchor | None = PrivateAttr(default=None)
+    _refs: RefMatch | None = PrivateAttr(default=None)
 
     @field_validator("field", mode="before")
     @classmethod
@@ -160,6 +172,14 @@ class FieldCondition(_Strict):
     def attribute(self) -> bool:
         """Whether ``field`` is an attribute catalog key."""
         return is_attribute_key(self.field)
+
+    @property
+    def refs(self) -> RefMatch | None:
+        """The stored values an ``in`` on a PERSON or REFERENCE key resolved to; None before the engine resolved it."""
+        return self._refs
+
+    def resolve_refs(self, refs: RefMatch) -> None:
+        self._refs = refs
 
     @model_validator(mode="after")
     def _matches_kind(self) -> FieldCondition:
@@ -1022,6 +1042,7 @@ __all__ = [
     "PhraseCount",
     "RecordQuery",
     "RecordQueryResult",
+    "RefMatch",
     "TextPart",
     "day_start_ms",
     "is_attribute_key",

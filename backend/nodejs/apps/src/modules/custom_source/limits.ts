@@ -139,7 +139,6 @@ export const INGEST_WARNING_CODES = [
   'parent_not_defined',
   'group_not_defined',
   'email_pending',
-  'repeated_large_list',
 ] as const;
 
 export type IngestRequestCode = keyof typeof INGEST_REQUEST_CODES;

@@ -77,7 +77,7 @@ class TestLoadEntityVectorStore:
 
         assert "entity_vector_store" not in services
         loader.assert_not_awaited()
-        assert "await load_entity_vector_store(" in inspect.getsource(agent_routes.chat_stream)
+        assert "await load_entity_vector_store(" in inspect.getsource(agent_routes._chat_stream)
 
 
 class TestWarmUpEntityVectorStore:

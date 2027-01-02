@@ -63,7 +63,7 @@ def world(tmp_path, monkeypatch):
         created.append(body)
         return {"connector": {"connectorId": cid}}
 
-    stats = {"data": {"stats": {"total": 0, "indexingStatus": {}}}}
+    stats = {"success": True, "data": {"stats": {"total": 0, "indexingStatus": {}}}}  # the providers' shape
     graph = SimpleNamespace(get_connector_stats=AsyncMock(side_effect=lambda org, cid: stats),
                             get_document=AsyncMock(side_effect=lambda cid, coll, **kw: registry.instances.get(cid)),
                             get_documents_paginated=AsyncMock(return_value=[]))
@@ -453,10 +453,14 @@ async def test_an_owed_build_is_marked_on_this_connectors_repository_and_a_failu
     from app.modules.code_graph import build_state
 
     marked = []
+    stored = SimpleNamespace(state=None)
 
     class Store:
         def __init__(self, graph) -> None:
             pass
+
+        async def read(self, org_id, group_id):
+            return stored.state
 
         async def mark_requested(self, org_id, connector_id, group_id, now_ms):
             marked.append((org_id, connector_id, group_id))
@@ -469,6 +473,15 @@ async def test_an_owed_build_is_marked_on_this_connectors_repository_and_a_failu
     monkeypatch.setattr(build_state, "BuildStateStore", Store)
     await local_repos._ask_for_owed_build(None, "org1", "u1", "c1")
     assert marked == [("org1", "c1", "g1")]
+    # Owed already, fresh or past the window: a new mark on every poll would keep the reconciler (due only past the window) from claiming it.
+    from app.modules.code_graph.build_state import BuildState, is_due
+    now = local_repos.get_epoch_timestamp_in_ms()
+    stored.state = BuildState(last_build=1, pending=True, requested_at=now)
+    await local_repos._ask_for_owed_build(None, "org1", "u1", "c1")
+    assert len(marked) == 1
+    stored.state = BuildState(last_build=1, pending=True, requested_at=now - 10 * 60_000)
+    await local_repos._ask_for_owed_build(None, "org1", "u1", "c1")
+    assert len(marked) == 1 and is_due(stored.state, local_repos.get_epoch_timestamp_in_ms())
 
     async def down(graph, org_id, user_id):
         raise RuntimeError("graph store down")
@@ -735,6 +748,19 @@ def test_a_repository_whose_graph_is_partial_is_ready_with_a_note_that_says_so(w
     monkeypatch.setattr(world.graph_module, "_graph_status", AsyncMock(return_value=("partial", 5)))
     body = world.c.get(f"/api/v1/local-repos/{KEY}").json()
     assert body["state"] == "ready" and body["codeGraph"] == "partial" and "graph" in body["note"].lower()
+
+
+def test_a_partial_graph_is_still_asked_for_the_build_a_later_code_only_commit_owes(world, monkeypatch):
+    """A commit whose code the sync wrote no record for owes a build no record asks for, partial graph or not."""
+    _synced(world)
+    built = SimpleNamespace(at=1)
+    monkeypatch.setattr(world.graph_module, "_graph_status", AsyncMock(side_effect=lambda *a: ("partial", built.at)))
+    body = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    assert body["state"] == "ready" and body["codeGraph"] == "partial"
+    world.ask_build.assert_awaited_once_with(world.graph, "org1", "u1", "c1")
+    built.at = 10**15
+    world.c.get(f"/api/v1/local-repos/{KEY}")
+    world.ask_build.assert_awaited_once()
 
 
 def test_a_resumable_manifest_page_reports_how_much_it_judged_and_a_plain_one_is_judged_whole(world, monkeypatch):

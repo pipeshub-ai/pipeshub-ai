@@ -298,6 +298,10 @@ import {
   createDashboardsRouter,
   DASHBOARDS_API_PREFIX,
 } from './modules/dashboards/routes/dashboards.routes';
+import {
+  createPinsRouter,
+  PINS_API_PREFIX,
+} from './modules/pins/routes/pins.routes';
 import { McpServersContainer } from './modules/mcp_servers/container/mcp_servers.container';
 import { ApiToolsetsContainer } from './modules/api_toolsets/container/api_toolsets.container';
 import { createApiToolsetsRouter } from './modules/api_toolsets/routes/api_toolsets.routes';
@@ -1456,6 +1460,12 @@ export class Application {
     this.app.use(
       DASHBOARDS_API_PREFIX,
       whenDashboardsAreOn(createDashboardsRouter(this.skillsContainer)),
+    );
+
+    // what a person has pinned: dashboards and files
+    this.app.use(
+      PINS_API_PREFIX,
+      whenDashboardsAreOn(createPinsRouter(this.skillsContainer)),
     );
 
     // oauth-apps routes — thin proxy to Python connector service

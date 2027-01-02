@@ -20,7 +20,8 @@ from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILL_VERSION,
 )
 from app.models.entities import Priority
-from app.modules.retrieval import record_fields
+from app.models.page_labels import PAGE_LABELS_FRESH_MS
+from app.modules.retrieval import carried_fields, record_fields
 from app.modules.retrieval.entity_permissions import AdmittedIds
 from app.modules.retrieval.record_fields import (
     FIELDS,
@@ -81,6 +82,7 @@ NODES = {
              "recipientsPartial": False},
     "message": {"inThread": True, "hasAttachments": True, "hasLinks": False, "hasEdits": True,
                 "writerKind": "MIXED", "appIds": ["a1"], "appNames": ["Deploys"]},
+    "webpage": {"labels": ["a", "d"], "labelsReadAt": clock.now_ms() - DAY},
     "channel": {"channelType": "PUBLIC", "channelSharing": "EXTERNAL"},
 }
 PEOPLE = [{"role": "ASSIGNED_TO", "id": "u1", "collection": "users", "name": "Ada", "email": "ada@example.com"},
@@ -88,7 +90,10 @@ PEOPLE = [{"role": "ASSIGNED_TO", "id": "u1", "collection": "users", "name": "Ad
           {"role": "COMMENTED_BY", "id": "u1", "collection": "users", "name": "Ada", "email": "ada@example.com"}]
 # Sources that differ in what a missing value means: of a milestone, of a mail's subject, of who commented.
 SOURCES = {"pullRequest": (Connectors.GITHUB, Connectors.GITLAB), "mail": (Connectors.OUTLOOK, Connectors.GOOGLE_MAIL),
-           "ticket": (Connectors.JIRA, Connectors.SERVICENOW), "message": (Connectors.SLACK,), "channel": (Connectors.SLACK,)}
+           "ticket": (Connectors.JIRA, Connectors.SERVICENOW), "message": (Connectors.SLACK,), "channel": (Connectors.SLACK,),
+           "webpage": (Connectors.CONFLUENCE, Connectors.CONFLUENCE_DATA_CENTER)}
+# The sources above whose pages store their labels, once one does.
+PAGE_LABELS_STORED = frozenset({Connectors.CONFLUENCE.value})
 WANTED = {FieldKind.DATE: {"from": "1970-01-05"}, FieldKind.NUMBER: {"from": 1}}
 # Of a field that takes a value of one form only.
 OF_ITS_FORM = {"sender_address": ["ada@example.com"], "sender_domain": ["example.com"], "recipient_address": ["ada@example.com"],
@@ -101,7 +106,7 @@ def records() -> list[Row]:
     """A record of each type with each node, without it, and with a node that holds nothing; a folder; chat messages; and mails."""
     out = []
     of_type = {"ticket": "TICKET", "project": "PROJECT", "pullRequest": "PULL_REQUEST", "deal": "DEAL", "file": "FILE",
-               "mail": "MAIL", "message": "MESSAGE", "channel": "MESSAGE"}
+               "mail": "MAIL", "message": "MESSAGE", "channel": "MESSAGE", "webpage": "CONFLUENCE_PAGE"}
     for n, (node, held, state) in enumerate(itertools.product(
             NODES, ("full", "blank", "none"), (("COMPLETED", None, None), ("FAILED", None, "ARCHIVED"), (None, True, "LIVE")))):
         nodes = dict.fromkeys(NODES)
@@ -135,7 +140,13 @@ def records() -> list[Row]:
     ticket = next(r for r in out if r["ticket"])
     worded = [{**ticket, "_key": f"worded {c.value}", "connectorName": c.value, "ticket": {**NODES["ticket"], "priority": Priority.UNKNOWN.value}}
               for c in (Connectors.ZENDESK, Connectors.JIRA)]
-    return [*out, *mails, *chats, *worded, {**folder, "_key": "folder", "mimeType": None, "sizeInBytes": 5, "file": {**NODES["file"], "isFile": False}},
+    # Pages: whose labels were read too long ago or at no stated time, that have none, whose were not read; a blog post; and two that
+    # hold a ticket or a pull request, whose labels are read first.
+    page = {**bare, "recordType": "CONFLUENCE_PAGE", "connectorName": Connectors.CONFLUENCE.value, "people": [], "webpage": NODES["webpage"]}
+    of_page = {"stale": {"labelsReadAt": clock.now_ms() // DAY * DAY - PAGE_LABELS_FRESH_MS - 2 * DAY}, "unstamped": {"labelsReadAt": None}, "no labels": {"labels": []}, "unread": {"labels": None}}
+    pages = [*({**page, "_key": k, "webpage": {**NODES["webpage"], **said}} for k, said in of_page.items()), {**page, "_key": "post", "recordType": "CONFLUENCE_BLOGPOST"},
+             *({**page, "_key": f"page and {node}", node: NODES[node]} for node in ("ticket", "pullRequest"))]
+    return [*out, *mails, *chats, *worded, *pages, {**folder, "_key": "folder", "mimeType": None, "sizeInBytes": 5, "file": {**NODES["file"], "isFile": False}},
             *({**bare, "_key": f"{key} {mark}", "people": people, "authorsPartial": mark} for mark in (None, True, False)
               for key, people in (("written", [{**PEOPLE[0], "role": "AUTHORED_BY"}]), ("unwritten", [])))]
 
@@ -164,7 +175,8 @@ def answered(query: RecordQuery, rows: list[Any], *, named: bool) -> dict[str, A
     kept, archived = engine.split_archived(query, rows)
     said = engine._result(query, kept, approximate=False, named=named).model_dump(
         exclude={"matched_ids", "matched_virtual_ids", "rows", "not_classified"})
-    return json.loads(json.dumps({**said, "archived": len(engine.tally(query, archived).matched)}, sort_keys=True))
+    page_notes = [engine.page_labels_read_note(query, kept), engine.page_labels_not_known_note(query, kept)]
+    return json.loads(json.dumps({**said, "page notes": page_notes, "archived": len(engine.tally(query, archived).matched)}, sort_keys=True))
 
 
 def combined(fields: RowFields, rows: list[Row]) -> list[AskedRow]:
@@ -193,9 +205,47 @@ def test_who_posted_is_read_record_by_record(asked: dict[str, Any]) -> None:
     assert not folds(RecordQuery.model_validate({**asked, "limit": 0}))
 
 
+@pytest.fixture
+def pages_have_labels(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(carried_fields, "PAGE_LABEL_CONNECTORS", PAGE_LABELS_STORED)
+
+
+@pytest.mark.usefixtures("pages_have_labels")
+def test_a_pages_labels_are_counted_from_its_own_node_once_a_source_stores_them() -> None:
+    rows = records() * 3
+    notes = set()
+    for query in queries("labels"):
+        fields = row_fields(query)
+        assert folds(query)
+        assert fields.sections["webpage"] == (("labels", "labels"), ("labelsReadAt", "labelsReadAt"))
+        said = ordered(answered(query, combined(fields, rows), named=False))
+        assert said == ordered(answered(query, rows, named=True)), query
+        notes.update(said["page notes"])
+    # Said of as many pages folded as not: each combination stands for three.
+    assert any(note and note.endswith(policy.PAGE_LABELS_NOT_KNOWN.removeprefix("{count}")) for note in notes)
+    untold_of("labels")
+
+
+def test_while_no_source_stores_a_pages_labels_its_node_is_not_asked_for() -> None:
+    assert not any("webpage" in row_fields(query).sections for name in STORED for query in queries(name))
+
+
+def test_every_node_a_row_is_read_from_is_in_the_records_of_this_file() -> None:
+    """So a field that is read from one more node is asked about a record that has it, and is red until the count asks for it too."""
+    assert set(NODES) == set(ROW_NODES)
+    assert all(any(r[node] for r in records()) for node in ROW_NODES)
+    of_its_type = set(ROW_NODES) - {"channel"}
+    assert set(postgres._TYPED) == set(Neo4jProvider._RECORD_QUERY_NODES) == of_its_type
+    assert set(Neo4jProvider._RECORD_QUERY_VALUES) == set(ROW_NODES)
+
+
 @pytest.mark.parametrize("name", STORED)
 def test_a_value_left_out_of_the_question_to_the_store_is_an_error(name: str) -> None:
     """Whichever of them it is: so each one asked for is needed too."""
+    untold_of(name)
+
+
+def untold_of(name: str) -> None:
     rows, untold = records(), []
     asked = queries(name)
     fields = [row_fields(q) for q in asked]

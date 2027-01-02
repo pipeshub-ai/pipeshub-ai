@@ -16,6 +16,7 @@ import {
   SyncButton,
   FullSyncButton,
   isSyncRunning,
+  INSTANCE_CARD_STYLE,
 } from './primitives';
 import { InlineEditableName } from '../inline-editable-name';
 import { ConnectorLicenseBadge } from '@/app/components/license-notices/connector-license-badge';
@@ -195,12 +196,7 @@ export function InstanceCard({
   return (
     <Flex
       direction="column"
-      style={{
-        backgroundColor: 'var(--gray-2)',
-        border: '1px solid var(--gray-3)',
-        borderRadius: 'var(--radius-4)',
-        overflow: 'hidden',
-      }}
+      style={{ ...INSTANCE_CARD_STYLE, overflow: 'hidden' }}
     >
       <Flex direction="column" gap="4" style={{ padding: 16 }}>
         <Flex align="center" gap="2" style={{ width: '100%' }}>
@@ -226,7 +222,7 @@ export function InstanceCard({
             textSize="2"
             textWeight="medium"
             truncate
-            style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}
+            style={{ flex: 1, minWidth: 0 }}
             locked={!canConfigureConnector}
             disabledReason={removing ? removingReason : undefined}
           />

@@ -210,25 +210,17 @@ describe('mail/utils/emailTemplates', () => {
         connectorPhrase: 'the Team Notion connector',
       }
       const named = emailTemplates.connectorAccountConnect({ ...data, workspaceName: '<b>Acme</b>', addNoun: true })
-      expect(named).to.match(/Choose the <strong[^>]*>&lt;b&gt;Acme&lt;\/b&gt;<\/strong>\s+workspace when Notion asks\./)
+      expect(named).to.match(/Create the token in the <strong[^>]*>&lt;b&gt;Acme&lt;\/b&gt;<\/strong>\s+workspace\./)
 
       const unknown = emailTemplates.connectorAccountConnect({ ...data, workspaceName: null })
-      expect(unknown).to.match(
-        /Notion may ask which workspace to choose\. Your admin can\s+tell you which one the Team Notion connector uses\./,
-      )
-
-      // A token connector: Notion never asks there.
-      const token = emailTemplates.connectorAccountConnect({ ...data, pastesToken: true, workspaceName: 'Acme' })
-      expect(token).to.match(/Create the token in <strong[^>]*>Acme<\/strong>\./)
-      expect(token).to.not.include('Notion asks')
-      const tokenUnknown = emailTemplates.connectorAccountConnect({ ...data, pastesToken: true, workspaceName: null })
-      expect(tokenUnknown).to.match(/Your admin can tell you which Notion workspace the Team Notion connector uses\./)
+      expect(unknown).to.match(/Your admin can tell you which Notion workspace the Team Notion connector uses\./)
+      expect(unknown).to.match(/personal access token from Notion/)
 
       // The sender says whether the noun is wanted and how to name the connector.
       const sent = emailTemplates.connectorAccountConnect({ ...data, workspaceName: 'Acme', addNoun: true })
-      expect(sent).to.match(/Choose the <strong[^>]*>Acme<\/strong> workspace when Notion asks\./)
+      expect(sent).to.match(/Create the token in the <strong[^>]*>Acme<\/strong> workspace\./)
       const said = emailTemplates.connectorAccountConnect({ ...data, workspaceName: 'Acme Workspace', addNoun: false })
-      expect(said).to.match(/Choose <strong[^>]*>Acme Workspace<\/strong> when Notion asks\./)
+      expect(said).to.match(/Create the token in <strong[^>]*>Acme Workspace<\/strong>\./)
 
       const other = emailTemplates.connectorAccountConnect({ ...data, asksForWorkspace: false })
       expect(other).to.not.include('workspace')

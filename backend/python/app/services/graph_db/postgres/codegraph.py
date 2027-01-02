@@ -676,7 +676,7 @@ class CodeGraphMixin(PgBase):
 
     async def find_blocks_by_external_ref_prefix(self, org_id: str, connector_id: str, prefixes: list[str], limit: int,
                                                  record_group_ids: list[str] | None = None, transaction: str | None = None, *,
-                                                 raise_on_error: bool = False) -> list[dict[str, Any]]:
+                                                 raise_on_error: bool = False, after_key: str | None = None) -> list[dict[str, Any]]:
         org = current_org_id()
         if not prefixes:
             return []
@@ -686,7 +686,8 @@ class CodeGraphMixin(PgBase):
                 AND ($5::text[] IS NULL OR n.doc->>'recordGroupId' = ANY($5::text[]))
                 AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(n.doc->'externalRefs') = 'array'
                     THEN n.doc->'externalRefs' END) r(v), unnest($6::text[]) p(v) WHERE starts_with(r.v, p.v))
-                ORDER BY n.id LIMIT $7""", org, _BLOCKS, org_id, connector_id, record_group_ids, prefixes, limit), transaction)
+                AND ($8::text IS NULL OR n.id > $8::text)
+                ORDER BY n.id LIMIT $7""", org, _BLOCKS, org_id, connector_id, record_group_ids, prefixes, limit, after_key), transaction)
         except Exception as e:
             if raise_on_error:
                 raise

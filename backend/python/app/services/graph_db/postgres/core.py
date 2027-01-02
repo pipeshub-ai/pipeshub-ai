@@ -790,6 +790,17 @@ class CoreMixin(PgBase):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_edges_to_node")
             return []
 
+    async def get_record_grants(self, record_ids: Sequence[str], transaction: str | None = None) -> dict[str, list[dict]]:
+        """See :meth:`IGraphDBProvider.get_record_grants`."""
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_record_grants */ SELECT e.from_coll AS fc, e.from_id AS fi, e.to_id AS ti, e.doc
+            FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'records' AND e.to_id = ANY($2::text[])""",
+                                                 current_org_id(), list(dict.fromkeys(record_ids))), transaction)
+        grants: dict[str, list[dict]] = {}
+        for r in rows:
+            grants.setdefault(r["ti"], []).append({**_doc(r["doc"]), "_from": f"{r['fc']}/{r['fi']}", "_to": f"records/{r['ti']}", "from_id": r["fi"],
+                                                   "from_collection": r["fc"], "to_id": r["ti"], "to_collection": "records"})
+        return grants
+
     async def get_edges_from_node(self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
         org = current_org_id()
         try:

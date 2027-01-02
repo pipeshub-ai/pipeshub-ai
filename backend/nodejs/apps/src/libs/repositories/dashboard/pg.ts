@@ -61,6 +61,24 @@ const MAX_INT = 2_147_483_647;
 const ROW = `d.*, COALESCE((SELECT jsonb_agg(jsonb_build_object('type', s.principal_type, 'id', s.principal_id, 'by', s.shared_by, 'at', s.shared_at) ORDER BY s.pos)
     FROM dashboards.dashboard_shares s WHERE s.org_id = d.org_id AND s.dashboard_id = d.id), '[]') AS shares`;
 
+type SummaryRow = Pick<Row, 'id' | 'version' | 'saved_at' | 'created_at'> & {
+  title: unknown;
+  readers: number;
+};
+
+/** The columns of `SummaryRow` from `dashboards.dashboards d`: no definition, only its title. */
+const SUMMARY = `d.id, d.definition ->> 'title' AS title, d.version, d.saved_at, d.created_at,
+  (SELECT count(*)::int FROM dashboards.dashboard_shares s WHERE s.org_id = d.org_id AND s.dashboard_id = d.id AND s.principal_id <> d.owner_user_id) AS readers`;
+
+const summary = (r: SummaryRow): DashboardSummary => ({
+  _id: r.id,
+  title: titleOf(r.title),
+  version: r.version,
+  readers: r.readers,
+  savedAt: r.saved_at,
+  createdAt: r.created_at,
+});
+
 export class PgDashboardRepository implements DashboardRepository, Importable {
   /** The migration copy: see ./pg-import. */
   importBatch(
@@ -137,25 +155,35 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
            WHERE org_id = $1 AND owner_user_id = $2 AND ($3::text IS NULL OR definition ->> 'title' ILIKE $3)`,
         [k.orgId, me, like],
       );
-      const { rows } = await k.query<Row & { title: unknown; readers: number }>(
-        `/* pipeshub:dashboards.list */ SELECT d.id, d.definition ->> 'title' AS title, d.version, d.saved_at, d.created_at,
-             (SELECT count(*)::int FROM dashboards.dashboard_shares s WHERE s.org_id = d.org_id AND s.dashboard_id = d.id AND s.principal_id <> d.owner_user_id) AS readers
-           FROM dashboards.dashboards d
+      const { rows } = await k.query<SummaryRow>(
+        fill(
+          `/* pipeshub:dashboards.list */ SELECT @{SUMMARY} FROM dashboards.dashboards d
            WHERE d.org_id = $1 AND d.owner_user_id = $2 AND ($5::text IS NULL OR d.definition ->> 'title' ILIKE $5)
            ORDER BY d.saved_at DESC, d.id DESC LIMIT $3 OFFSET $4`,
+          { SUMMARY },
+        ),
         [k.orgId, me, query.limit, query.skip, like],
       );
-      return {
-        rows: rows.map((r) => ({
-          _id: r.id,
-          title: titleOf(r.title),
-          version: r.version,
-          readers: r.readers,
-          savedAt: r.saved_at,
-          createdAt: r.created_at,
-        })),
-        total: total.rows[0]?.n ?? 0,
-      };
+      return { rows: rows.map(summary), total: total.rows[0]?.n ?? 0 };
+    });
+  }
+
+  async findOpenableSummaries(
+    viewer: DashboardPerson,
+    ids: readonly string[],
+  ): Promise<DashboardSummary[]> {
+    const me = oidOf(viewer.userId);
+    if (!me || !oidOf(viewer.orgId)) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, viewer.orgId);
+      const { rows } = await k.query<SummaryRow>(
+        fill(
+          '/* pipeshub:dashboards.find_summaries */ SELECT @{SUMMARY} FROM dashboards.dashboards d WHERE d.org_id = $1 AND d.id = ANY($3::text[]) AND d.owner_user_id = $2',
+          { SUMMARY },
+        ),
+        [k.orgId, me, ids.flatMap((id) => oidOf(id) ?? [])],
+      );
+      return rows.map(summary);
     });
   }
 

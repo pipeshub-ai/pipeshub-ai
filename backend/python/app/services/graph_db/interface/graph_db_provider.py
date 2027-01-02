@@ -2482,10 +2482,12 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
+        after_key: str | None = None,
     ) -> list[dict[str, Any]]:
         """The connector's code blocks (in *record_group_ids*, when given) with an ``externalRefs`` entry
         (``specifier:name``) starting with any of *prefixes*, in ``_key`` order, at most *limit*, each with its
-        ``externalRefs``. The groups filter before the limit applies."""
+        ``externalRefs``. The groups filter before the limit applies. *after_key* is a keyset cursor: only
+        blocks whose key sorts strictly after it, in the same order."""
         pass
 
     @abstractmethod
@@ -5394,8 +5396,11 @@ class IGraphDBProvider(ABC):
         self,
         record_id: str,
         transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict | None:
-        """Get parent folder/kb info for a record."""
+        """Get parent folder/kb info for a record; None at the root. A failed read answers None too, unless
+        ``raise_on_error``."""
         pass
 
     @abstractmethod
@@ -5529,6 +5534,22 @@ class IGraphDBProvider(ABC):
         store and query failures must propagate rather than return ``None``.
         """
         pass
+
+    async def get_artifact_details(self, user_id: str, org_id: str, artifact_ids: Sequence[str]) -> list[dict]:
+        """``get_artifact_detail`` for each of ``artifact_ids``, in no order, one that it hides left out. Neo4j and
+        PostgreSQL read them in one statement, however many there are, and of two edges of the user give the OWNER's row.
+        ArangoDB keeps this body, a read for each. A failed read raises."""
+        found = [await self.get_artifact_detail(user_id, org_id, artifact_id) for artifact_id in dict.fromkeys(artifact_ids)]
+        return [row for row in found if row]
+
+    async def get_record_grants(self, record_ids: Sequence[str], transaction: str | None = None) -> dict[str, list[dict]]:
+        """The permission edges onto each of these records, as ``get_edges_to_node`` gives them; a record without any may be
+        left out. In one statement on Neo4j and PostgreSQL; ArangoDB keeps this body, a read for each. A failed read raises."""
+        return {
+            record_id: await self.get_edges_to_node(
+                f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.PERMISSION.value, transaction, raise_on_error=True)
+            for record_id in dict.fromkeys(record_ids)
+        }
 
     # ==================== Group Operations ====================
 
@@ -5706,6 +5727,26 @@ class IGraphDBProvider(ABC):
     async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
         """The persons of ``org_id`` stored under one of ``source_keys`` (exact keys), in the row shape of
         :meth:`get_people_by_source_key_range`. A failed read raises."""
+        pass
+
+    @abstractmethod
+    async def get_connector_accounts(
+        self, org_id: str, connector_id: str, *, node_ids: list[str] | None = None,
+        source_ids: list[str] | None = None, source_keys: list[str] | None = None,
+    ) -> list[dict[str, str]]:
+        """The accounts of ``connector_id`` that people of ``org_id`` hold, matched by the person or by the account:
+
+        - a membership: each ``userAppRelation`` to the connector's app that carries a ``sourceUserId``, from a user of
+          the org (as :meth:`get_user_by_source_id` reads one) or from a person of the org (an external collaborator,
+          as :meth:`ensure_app_membership` writes one), for a node in ``node_ids`` or a ``sourceUserId`` in
+          ``source_ids``: ``{"collection": "users" or "person", "id", "sourceUserId"}``;
+        - an outsider's key: each person of the org in ``node_ids``, or stored under one of ``source_keys`` (exact
+          keys), with its ``sourceKey``: ``{"collection": "person", "id", "sourceKey"}``. Which keys are this
+          connector's is the caller's to say (``connectors.core.interfaces.connector.identity``).
+
+        Bounded by what is asked: one read of each side, never one per id. Nothing asked reads nothing. A failed read
+        raises: an account read as "nobody" would turn a record that names the person into a miss.
+        """
         pass
 
     @abstractmethod
@@ -11617,7 +11658,8 @@ class IGraphDBProvider(ABC):
         Each row is a dict:
           ``_key``, ``externalRecordId`` (the source's id), ``recordName``,
           ``recordType``, ``connectorName``,
-          ``connectorId``, ``recordGroupId``, ``webUrl``, ``createdAt``
+          ``connectorId``, ``recordGroupId``, ``externalParentId`` (the parent's id at
+          the source), ``externalGroupId`` (the record group's id at the source), ``webUrl``, ``createdAt``
           (``sourceCreatedAtTimestamp``), ``updatedAt``
           (``sourceLastModifiedTimestamp``), ``version``, ``sourceAttributes``
           (the JSON text of the source's own fields, ``Record.source_attributes``);

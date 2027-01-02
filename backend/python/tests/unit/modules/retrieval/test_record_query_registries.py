@@ -131,6 +131,8 @@ def _stored_fields() -> list[str]:
 
 # Read from more than one stored property, or not as stored (``evaluate._COMPOSED_MAIL``); tested with the mail fields.
 _COMPOSED = frozenset({"recipient_address", "has_attachment", "thread"})
+# A flag read inverted: is_folder is TRUE where the file node stores isFile false.
+_INVERTED = frozenset({"is_folder"})
 
 
 @pytest.mark.parametrize("name", [n for n in _stored_fields() if n not in _COMPOSED])
@@ -143,7 +145,8 @@ def test_field_value_reads_the_row_where_the_registry_says(name: str) -> None:
         row["recordType"] = sorted(spec.record_types)[0]
     assert stored_value(row, spec) == value
     if name != "close_date":  # read as a calendar date, below
-        assert field_value(row, name) == (["a"] if spec.multi else "TRUE" if spec.flag else 7)
+        flag = "FALSE" if name in _INVERTED else "TRUE"
+        assert field_value(row, name) == (["a"] if spec.multi else flag if spec.flag else 7)
     assert field_value({}, name) is None
 
 

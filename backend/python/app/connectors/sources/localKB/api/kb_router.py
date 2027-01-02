@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.requests import ClientDisconnect
 
 from app.api.connection_limit import (
+    before_saving,
     hide_record_parents_outside_connection,
     hide_record_parents_unchecked,
     hide_source_paths,
@@ -19,6 +20,7 @@ from app.api.connection_limit import (
     keep_path_inside_connection,
     page_inside_connection,
     refuse_new_source_with_connection_limit,
+    refuse_new_version_outside_connection,
     refuse_outside_connection,
 )
 from app.api.middlewares.auth import (
@@ -685,6 +687,9 @@ async def upload_records_to_folder(
         )
 
         if not result or result.get("success") is False:
+            if (result or {}).get("code") in (403, 404):
+                # These reasons name the collection, which the calling app's limit may leave out.
+                await refuse_outside_connection(request, request.app.state.graph_provider, org_id, user_id, kb_id)
             _raise_refusal(result)
 
         # Publish batch events
@@ -1394,6 +1399,12 @@ async def update_record(
         body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         check_only = body.get("checkOnly") is True
+        if check_only or body.get("fileMetadata"):
+            # A new version of the file: the check before its bytes are stored, and the save after. A rename alone is neither.
+            with before_saving():
+                await refuse_new_version_outside_connection(
+                    request, request.app.state.graph_provider, _bound_org_id() or "", user_id, record_id,
+                )
         result = await kb_service.update_record(
             user_id=user_id,
             record_id=record_id,
@@ -1770,6 +1781,7 @@ async def move_record(
         new_parent_id = body.get("newParentId")  # None for KB root, folder_id for folder
         await refuse_outside_connection(
             request, request.app.state.graph_provider, request.state.user.get("orgId"), user_id, new_parent_id or kb_id,
+            fresh=True,
         )
 
         result = await kb_service.move_record(

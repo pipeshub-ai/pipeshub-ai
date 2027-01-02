@@ -9,12 +9,15 @@ import logging
 import os
 import time
 import weakref
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from app.connectors.core.base.token_service.oauth_service import OAuthProvider
 
 from app.config.configuration_service import (
@@ -162,22 +165,42 @@ def token_pair(credentials: object) -> tuple[object, object]:
     return stored.get("access_token"), stored.get("refresh_token")
 
 
-def adopt_stored_token(credentials: object, requested_refresh_token: str) -> tuple[Optional[OAuthToken], str]:
+_replaced: ContextVar[str | None] = ContextVar("replaced_access_token", default=None)
+
+
+@contextmanager
+def replacing(access_token: str | None) -> "Iterator[None]":
+    """A refresh asked for in this block is to replace ``access_token``, which the provider refused or which runs out: when
+    another one is stored by the time the refresh has the lock, it takes that one. A provider that keeps the refresh token
+    shows an earlier refresh in nothing else, and Salesforce ends the session before with each: a second refresh would end
+    the one just made. Bound, not passed, as subclasses override ``refresh_now`` and what it calls."""
+    bound = _replaced.set(access_token)
+    try:
+        yield
+    finally:
+        _replaced.reset(bound)
+
+
+def adopt_stored_token(
+    credentials: object, requested_refresh_token: str, replaced: str | None = None,
+) -> tuple[Optional[OAuthToken], str]:
     """What a refresh that read ``credentials`` (under the lock) does instead of spending ``requested_refresh_token``:
     ``(token to return without refreshing, or None; the refresh token to spend)``.
 
     - Nothing stored any more (signed out): ``CredentialRemovedError``, and nothing is refreshed.
     - A stored sign-in with no refresh token (the provider granted none) replaced the one asked for: it is the live
       credential and there is nothing to refresh it with, so it is returned as it is.
-    - Another refresh already rotated the token: its access token is returned while still good; else the stored refresh
-      token is the one to spend, never the caller's spent one."""
+    - Another refresh came first, as the stored refresh token is another one, or the stored access token no longer the one to
+      be ``replaced``: its access token is returned while still good; else the stored refresh token is the one to spend, never
+      the caller's spent one."""
     stored = credentials if isinstance(credentials, dict) else {}
     if not stored.get("access_token") and not stored.get("refresh_token"):
         raise CredentialRemovedError("The credential was removed before its token was refreshed")
     stored_rt = stored.get("refresh_token")
     if not stored_rt:
         return OAuthToken.from_dict(stored), requested_refresh_token
-    if stored_rt != requested_refresh_token and stored.get("access_token"):
+    refreshed = stored_rt != requested_refresh_token or replaced not in (None, stored.get("access_token"))
+    if refreshed and stored.get("access_token"):
         live = OAuthToken.from_dict(stored)
         if not live.is_expired:
             return live, stored_rt
@@ -828,8 +851,8 @@ class TokenRefreshService:
     def _adopt_already_rotated_token(
         self, config: dict, requested_refresh_token: str
     ) -> tuple[Optional[OAuthToken], str]:
-        """If store already rotated the RT, reuse the live token instead of POSTing the consumed one."""
-        return adopt_stored_token(config.get("credentials"), requested_refresh_token)
+        """If another refresh came first, reuse its live token instead of POSTing again."""
+        return adopt_stored_token(config.get("credentials"), requested_refresh_token, _replaced.get())
 
     # ============================================================================
     # Core Token Refresh Logic
@@ -1292,7 +1315,7 @@ class TokenRefreshService:
             ValueError: If config or credentials are missing
             Exception: If refresh fails
         """
-        # Bound here as well as at the entry points: Salesforce calls this directly.
+        # Bound here as well as at the entry points, for a caller that comes straight here.
         with self._scope(connector_id, connector_type):
             async with connector_refresh_lock(connector_id), refresh_attempt(
                 self.logger, once_key=_once_key(connector_id)
@@ -1529,7 +1552,8 @@ class TokenRefreshService:
 
         # Token is expired - refresh it now
         self.logger.debug(f"Token expired for connector {connector_id}, refreshing now")
-        new_token = await self._perform_token_refresh(connector_id, connector_type, token.refresh_token)
+        with replacing(token.access_token):
+            new_token = await self._perform_token_refresh(connector_id, connector_type, token.refresh_token)
 
         # Schedule next refresh for the new token
         await self.schedule_token_refresh(connector_id, connector_type, new_token)
@@ -1625,7 +1649,8 @@ class TokenRefreshService:
             Tuple of (new_token, success)
         """
         try:
-            new_token = await self._perform_token_refresh(connector_id, connector_type, token.refresh_token)
+            with replacing(token.access_token):
+                new_token = await self._perform_token_refresh(connector_id, connector_type, token.refresh_token)
             return new_token, True
         except RefreshTokenInvalidError as e:
             rejected = e

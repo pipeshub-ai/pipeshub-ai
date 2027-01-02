@@ -100,7 +100,8 @@ AT_ONCE = 5
 PATIENCE = 600.0
 logger = logging.getLogger("dashboard-tiles-it")
 
-CONNECTOR = {w.RECORD_LEVEL_APP: Connectors.JIRA, w.APP_LEVEL_APP: Connectors.ZENDESK, w.DEMO_APP: Connectors.DEMO}
+# No app that is known to store a due date on every ticket, as the reference has it: one without is not known to have none.
+CONNECTOR = {w.RECORD_LEVEL_APP: Connectors.ZAMMAD, w.APP_LEVEL_APP: Connectors.ZENDESK, w.DEMO_APP: Connectors.DEMO}
 GROUPS = ("g-child", "g-parent", "g-admins")
 
 
@@ -220,7 +221,7 @@ async def _write(world: Written, records: list[w.Record]) -> None:
     ], C.USERS.value)
     await graph.batch_upsert_nodes([
         {"id": world.id(g), "orgId": org, "name": g, "groupName": g, "externalGroupId": world.id(g),
-         "connectorName": Connectors.JIRA.value, "connectorId": world.id(w.RECORD_LEVEL_APP),
+         "connectorName": CONNECTOR[w.RECORD_LEVEL_APP].value, "connectorId": world.id(w.RECORD_LEVEL_APP),
          "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for g in GROUPS
     ], C.GROUPS.value)
     in_app = {c: w.CONTAINER_APPS.get(c, w.RECORD_LEVEL_APP) for c in w.CONTAINERS}

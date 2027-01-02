@@ -45,11 +45,11 @@ describe('requireFileSetup', () => {
 });
 
 describe('requireChatModelForFiles', () => {
-  it('lets a text upload through without reading the models', async () => {
+  it('lets text and spreadsheet uploads through without reading the models', async () => {
     const get = sinon.spy();
     const next = sinon.spy();
     await requireChatModelForFiles({ get } as never)(
-      { body: { fileBuffers: [{ originalname: 'notes.txt' }] } } as never,
+      { body: { fileBuffers: ['notes.txt', 'a.csv', 'a.tsv', 'a.xls', 'a.xlsx', 'a.xlsm'].map((originalname) => ({ originalname })) } } as never,
       {} as never,
       next,
     );
@@ -67,7 +67,7 @@ describe('requireChatModelForFiles with a renamed upload', () => {
     await requireChatModelForFiles({ get: async () => null } as never)(
       {
         body: {
-          fileBuffers: [{ originalname: 'a.txt', filePath: 'a.csv' }],
+          fileBuffers: [{ originalname: 'a.txt', filePath: 'a.png' }],
         },
       } as never,
       {} as never,

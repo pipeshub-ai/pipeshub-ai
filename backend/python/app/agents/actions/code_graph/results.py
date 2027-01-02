@@ -7,12 +7,14 @@ with ``touched``; the toolset turns that into ``graph_status`` in one place.
 """
 from __future__ import annotations
 
+import json
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from app.modules.code_graph.build_state import (
+    BuildState,
     BuildStateStore,
     GraphStatus,
     reported_graph_status,
@@ -157,6 +159,31 @@ def _explain(status: str) -> str:
     return _EXPLAIN.get(GraphStatus(status), status)
 
 
+def _gaps(state: BuildState) -> str | None:
+    """What a partial graph leaves out for good: FAILED files and records stuck in indexing, with up to five of their paths."""
+    parts = [f"{n} file{'' if n == 1 else 's'} {why}" for n, why in (
+        (state.failed_files, "that failed indexing"),
+        (state.stuck_files, f"that {'is' if state.stuck_files == 1 else 'are'} stuck in indexing")) if n]
+    if not parts:
+        return None
+    # Paths are file names an author chose: quoted, so none reads as part of this sentence.
+    sample = ", ".join(json.dumps(str(g.get("path", ""))[:200], ensure_ascii=False) for g in state.gap_sample)
+    return "its edges leave out " + " and ".join(parts) + (f" (e.g. {sample})" if sample else "")
+
+
+def _note(status: str, state: BuildState | None) -> str:
+    """The explanation for ``status``; for a partial graph, what it leaves out (gaps left by an earlier build are not shown)."""
+    explain = _explain(status)
+    if (status == GraphStatus.WAITING_ON_INDEXING.value and state is not None
+            and state.outcome == GraphStatus.WAITING_ON_INDEXING.value and state.last_error):
+        # A deferral says why only when too many files are stuck to build without: the wait may not end.
+        explain = "too many of its files are stuck in indexing to build its edges without them; edges wait until they finish"
+    gaps = _gaps(state) if state is not None and status == GraphStatus.PARTIAL.value else None
+    if gaps is None:
+        return explain
+    return f"{explain}, and {gaps}" if state.skipped else gaps
+
+
 def touched(result: dict[str, Any], blocks: Iterable[dict[str, Any] | None]) -> dict[str, Any]:
     """Record the repos ``result`` was read from (by the blocks it started from)."""
     groups = {b.get("recordGroupId") for b in blocks if b and b.get("recordGroupId")}
@@ -203,11 +230,12 @@ async def attach_graph_status(
         return result
     store = BuildStateStore(graph_provider)
     statuses: dict[str, str] = {}
+    states: dict[str, BuildState | None] = {}
     commits: dict[str, str] = {}
     for g in groups:
         state = None
         try:
-            state = await store.read(org_id, g)
+            state = states[g] = await store.read(org_id, g)
             statuses[g] = (await reported_graph_status(graph_provider, org_id, g, state)).value
         except Exception as exc:
             # An unreadable state or record set is not a ready graph: the result says so instead of saying nothing.
@@ -230,7 +258,7 @@ async def attach_graph_status(
     if built_at:
         result["graph_commit"] = built_at
     result["graph_note"] = "Edges may be incomplete: " + "; ".join(
-        f"{names.get(g) or g}: {_explain(s)}" for g, s in not_ready.items()
+        f"{names.get(g) or g}: {_note(s, states.get(g))}" for g, s in not_ready.items()
     ) + ". A missing neighbour or path here is not proof there is none."
     return result
 

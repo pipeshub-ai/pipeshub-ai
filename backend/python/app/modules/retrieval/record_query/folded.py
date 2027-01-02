@@ -20,6 +20,11 @@ from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_EDGES_ROW_KEY,
 )
 from app.connectors.core.base.data_processor.partial_marks import AUTHORS_PARTIAL_FIELD
+from app.models.page_labels import (
+    PAGE_LABELS_PROPERTY,
+    PAGE_LABELS_READ_AT_PROPERTY,
+)
+from app.modules.retrieval import carried_fields
 from app.modules.retrieval.carried_fields import CORE_FIELD_WRITERS
 from app.modules.retrieval.record_fields import (
     FIELDS,
@@ -294,6 +299,11 @@ def row_fields(query: RecordQuery, *, people_known: bool = True) -> RowFields:
             on_its(ROW_SECTIONS[Store.MAIL], *_OF_A_MAIL[name])
         if name in MAIL_CUT_LISTS and recipients_partial_stored():
             on_its(ROW_SECTIONS[Store.MAIL], RECIPIENTS_PARTIAL_PROPERTY)
+        if name == "labels":
+            # A page's are on its own node, with the time they were read, where its source stores them.
+            record.add(_SOURCE)
+            if carried_fields.PAGE_LABEL_CONNECTORS:
+                on_its("webpage", PAGE_LABELS_PROPERTY, PAGE_LABELS_READ_AT_PROPERTY)
         if spec.store is Store.MAIL or name == "milestone" or name in CORE_FIELD_WRITERS or name in OLDER_NO_VALUE_FORMS:
             record.add(_SOURCE)
     grouped_by_person = by is not None and (by.by_person or by.person_role is not None)

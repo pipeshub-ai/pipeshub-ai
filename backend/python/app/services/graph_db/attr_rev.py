@@ -17,12 +17,15 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-#: Release switch, off in the release whose stored schemas first accept the fields (expand, then write: a strict record
-#: schema of the release before would refuse a record that holds them, and so would its validator on a read-modify-write).
-#: Off, ArangoDB gets no computed values and Neo4j's statements bump nothing; PostgreSQL's trigger (graph_0046) fires only
-#: in a session where ``pipeshub.attr_rev_write`` is ``on``, which every app unit and every migration transaction sets from this
-#: switch. The migrator does not import the app: ``backend/db/lib/release.py`` holds the same value, and a test keeps them equal.
-ATTR_REV_WRITE = False
+#: Release switch. It was off in the release whose stored schemas first accept the fields and is on from the release after
+#: it (expand, then write: a strict record schema of the release before would refuse a record that holds them, and so would
+#: its validator on a read-modify-write). Off, ArangoDB gets no computed values and Neo4j's statements bump nothing;
+#: PostgreSQL's trigger (graph_0046) fires only in a session where ``pipeshub.attr_rev_write`` is ``on``, which every app unit
+#: and every migration transaction sets from this switch. The migrator does not import the app: ``backend/db/lib/release.py``
+#: holds the same value, and a test keeps them equal. Turned off again, ArangoDB keeps the computed values it was given (a
+#: build with the switch off never removes them), so its records go on counting while the other stores stop; nothing reads
+#: the fields while the switch is off.
+ATTR_REV_WRITE = True
 
 ATTR_REV = "attrRev"
 CHANGED_AT = "changedAt"

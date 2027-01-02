@@ -80,6 +80,7 @@ from app.services.graph_db.common.record_query_rows import (
     classified_entities,
     mail_lists_guarded,
     matches_nothing,
+    page_label_prune_for,
     pushed_list_property,
     pushed_mail_held,
     pushed_mail_properties,
@@ -289,16 +290,32 @@ def _typed_misses(pushed: Pushdown, p: Params) -> str | None:
     # The type node a pushed ``lists`` entry reads: a ticket's, else a pull request's labels (the evaluator reads a ticket's first).
     tickets = CollectionNames.TICKETS.value
     has_ticket = _edge_exists("from", "'isOfType'", f"e.to_coll = '{tickets}'", "k")
-    listed = f"(w.coll = '{tickets}' OR (w.coll = '{CollectionNames.PULLREQUESTS.value}' AND NOT {has_ticket}))"
-    for entry in pushed.get("lists", []):
-        stored, wanted = f"w.doc->'{pushed_list_property(entry)}'", p.add([str(v).upper() for v in entry["values"]])
+    held = f"w.coll = '{tickets}' OR (w.coll = '{CollectionNames.PULLREQUESTS.value}' AND NOT {has_ticket})"
+    listed = labelled = f"({held})"
+    typed = _CATEGORISED
+    lists = pushed.get("lists", [])
+    if (pages := page_label_prune_for(pushed)) is not None:
+        # A page's labels, where its connector stores them and it has no ticket or pull request node (whose labels win).
+        webpages = CollectionNames.WEBPAGES.value
+        has_work = _edge_exists("from", "'isOfType'", f"e.to_coll IN ('{tickets}', '{CollectionNames.PULLREQUESTS.value}')", "k")
+        page = (f"(w.coll = '{webpages}' AND r.doc->>'connectorName' = ANY({p.add(pages[0])}::text[]) "
+                f"AND r.doc->>'recordType' = ANY({p.add(pages[1])}::text[]) AND NOT {has_work} "
+                # A CASE, not AND: PostgreSQL may cast before it checks the type, and a cast of a non-number fails the query.
+                f"AND CASE WHEN jsonb_typeof(w.doc->'labelsReadAt') = 'number' "
+                f"THEN (w.doc->>'labelsReadAt')::numeric >= {p.add(pages[2])} ELSE false END)")
+        labelled = f"({held} OR {page})"
+        typed = _CATEGORISED[:-1] + f", '{webpages}')"
+    for entry in lists:
+        prop = pushed_list_property(entry)
+        stored, wanted = f"w.doc->'{prop}'", p.add([str(v).upper() for v in entry["values"]])
+        holder = labelled if prop == "labels" else listed
         # A value outside printable ASCII is kept: its canonical form (NFC, Unicode case mapping) is not this comparison's.
-        misses.append(f"{listed} AND jsonb_typeof({stored}) = 'array' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text("
+        misses.append(f"{holder} AND jsonb_typeof({stored}) = 'array' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text("
                       f"CASE WHEN jsonb_typeof({stored}) = 'array' THEN {stored} ELSE '[]' END) AS v "
                       f"WHERE v !~ '^[ -~]*$' OR upper(btrim(v) COLLATE \"C\") = ANY({wanted}::text[]))")
     if not misses:
         return None
-    return _edge_exists("from", "'isOfType'", f"e.to_coll IN {_CATEGORISED} AND ({' OR '.join(f'({m})' for m in misses)})", "w")
+    return _edge_exists("from", "'isOfType'", f"e.to_coll IN {typed} AND ({' OR '.join(f'({m})' for m in misses)})", "w")
 
 
 def _mail_miss(p: Params, entry: PushedMail) -> str:
@@ -398,10 +415,11 @@ def _walk_level(spec: PushedWalk, frontier: list[str], limit: int, *, first: boo
 # The part of a row each type node fills: (collection, row key -> stored property).
 _TYPED = {section: (collection.value, ROW_NODES[section]) for section, collection in {
     "ticket": CollectionNames.TICKETS, "project": CollectionNames.PROJECTS, "pullRequest": CollectionNames.PULLREQUESTS,
-    "deal": CollectionNames.DEALS, "file": CollectionNames.FILES, "mail": CollectionNames.MAILS, "message": CollectionNames.MESSAGES}.items()}
+    "deal": CollectionNames.DEALS, "file": CollectionNames.FILES, "mail": CollectionNames.MAILS, "message": CollectionNames.MESSAGES,
+    "webpage": CollectionNames.WEBPAGES}.items()}
 _TYPED_COLLECTIONS = "(" + ", ".join(f"'{collection}'" for collection, _ in _TYPED.values()) + ")"
 _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "recordType": "recordType", "connectorName": "connectorName", "connectorId": "connectorId",
-           "recordGroupId": "recordGroupId", "webUrl": "webUrl", "createdAt": "sourceCreatedAtTimestamp", "updatedAt": "sourceLastModifiedTimestamp", "version": "version",
+           "recordGroupId": "recordGroupId", "externalParentId": "externalParentId", "externalGroupId": "externalGroupId", "webUrl": "webUrl", "createdAt": "sourceCreatedAtTimestamp", "updatedAt": "sourceLastModifiedTimestamp", "version": "version",
            "sourceAttributes": "sourceAttributes", "extractedAttributes": "extractedAttributes", "valuesAsOf": "valuesAsOf", "sourceVersion": "sourceVersion",
            "contentState": "contentState", "extractionStatus": "extractionStatus", "indexingStatus": "indexingStatus", "hasIndexedCopy": "hasIndexedCopy",
            "virtualRecordId": "virtualRecordId", "contentRev": "contentRev", "mimeType": "mimeType", "sizeInBytes": "sizeInBytes", COMMENTER_COUNT_FIELD: COMMENTER_COUNT_FIELD,

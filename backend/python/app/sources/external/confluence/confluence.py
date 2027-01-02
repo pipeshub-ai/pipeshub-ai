@@ -1,3 +1,4 @@
+import json
 import re
 from datetime import datetime, timedelta
 from typing import Any, AsyncGenerator, Dict, List, Literal, Optional, Union
@@ -2963,7 +2964,8 @@ class ConfluenceDataSource:
         cursor: Optional[str] = None,
         limit: Optional[int] = None,
         time_offset_hours: int = 0,
-        headers: Optional[Dict[str, Any]] = None
+        headers: Optional[Dict[str, Any]] = None,
+        content_statuses: list[str] | None = None,
     ) -> HTTPResponse:
         """Fetch pages using v1 content-search API with time-based filtering.
 
@@ -3067,6 +3069,10 @@ class ConfluenceDataSource:
             cql_query += f" order by {order_by} {sort_order}"
 
         _query["cql"] = cql_query
+        if content_statuses:
+            # The search holds current content only unless its context names other statuses (cqlcontext
+            # ``contentStatuses``): an archived page is found only so.
+            _query["cqlcontext"] = json.dumps({"contentStatuses": list(content_statuses)}, separators=(",", ":"))
 
         # Add pagination parameters (prefer cursor if both are provided)
         if cursor is not None:
@@ -3507,12 +3513,15 @@ class ConfluenceDataSource:
         self,
         page_id: str,
         body_format: str = "storage",
-        headers: Optional[Dict[str, Any]] = None
+        headers: Optional[Dict[str, Any]] = None,
+        status: list[str] | None = None,
     ) -> HTTPResponse:
         """Fetch page content using v2 pages API with body-format parameter.
 
         Args:
             page_id: The page ID
+            status: The statuses the content may have (``status`` in the OpenAPI, a form-style array sent as one
+                ``status`` key per value). The API states no default, so callers name the statuses they accept.
             body_format: Format for body content (storage, atlas_doc_format, etc.)
 
         Returns:
@@ -3533,7 +3542,7 @@ class ConfluenceDataSource:
             url=url,
             headers=_as_str_dict(_headers),
             path=_as_str_dict(_path),
-            query=_as_str_dict(_query),
+            query=list(_as_str_dict(_query).items()) + [("status", str(s)) for s in (status or [])],
             body=None,
         )
 
@@ -3544,12 +3553,15 @@ class ConfluenceDataSource:
         self,
         blogpost_id: str,
         body_format: str = "export_view",
-        headers: Optional[Dict[str, Any]] = None
+        headers: Optional[Dict[str, Any]] = None,
+        status: list[str] | None = None,
     ) -> HTTPResponse:
         """Fetch blogpost content using v2 blogposts API with body-format parameter.
 
         Args:
             blogpost_id: The blogpost ID
+            status: The statuses the content may have (``status`` in the OpenAPI, a form-style array sent as one
+                ``status`` key per value). The API states no default, so callers name the statuses they accept.
             body_format: Format for body content (export_view, storage, atlas_doc_format, etc.)
 
         Returns:
@@ -3570,7 +3582,7 @@ class ConfluenceDataSource:
             url=url,
             headers=_as_str_dict(_headers),
             path=_as_str_dict(_path),
-            query=_as_str_dict(_query),
+            query=list(_as_str_dict(_query).items()) + [("status", str(s)) for s in (status or [])],
             body=None,
         )
 
@@ -9287,6 +9299,7 @@ class ConfluenceDataSource:
         headers: Optional[Dict[str, Any]] = None,
         start: Optional[int] = None,
         cursor: Optional[str] = None,
+        content_statuses: list[str] | None = None,
     ) -> HTTPResponse:
         """Search for content (pages/blogs) by their titles using CQL.
 
@@ -9303,6 +9316,8 @@ class ConfluenceDataSource:
             headers: Additional headers
             start: Offset of the page to read, from the previous page's ``_links.next``
             cursor: Cursor of the page to read, from the previous page's ``_links.next``
+            content_statuses: Statuses to search (cqlcontext ``contentStatuses``); the search holds current content
+                only otherwise
 
         Returns:
             HTTPResponse with matching content items
@@ -9342,6 +9357,8 @@ class ConfluenceDataSource:
             _query['start'] = start
         if cursor:
             _query['cursor'] = cursor
+        if content_statuses:
+            _query['cqlcontext'] = json.dumps({"contentStatuses": list(content_statuses)}, separators=(",", ":"))
 
         # v1 content search (Cloud + DC)
         url = f"{self._v1_rest_api_base()}/content/search"

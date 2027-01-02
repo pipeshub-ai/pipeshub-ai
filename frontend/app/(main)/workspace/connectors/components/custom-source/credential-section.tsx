@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useState } from 'react';
-import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
 import { Button, Flex, Text } from '@radix-ui/themes';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
@@ -9,21 +8,19 @@ import { SettingsSection } from '@/app/(main)/workspace/components/settings-sect
 import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { toastApiFailure } from '@/lib/api/error-toast';
-import { SWR_NS } from '@/lib/api/swr-cache';
 import { formatDateTime } from '@/lib/utils/formatters';
 import { CustomSourceApi, type NewIngestCredential } from './api';
 import { HowToSend } from './how-to-send';
 import { SecretDialog } from './secret-dialog';
 import { ReadFailed } from './shared';
+import { useSourceCredentials } from './source-info';
 
 type Asking = { kind: 'renew' } | { kind: 'revoke'; clientId: string } | null;
 
 /** `readOnly`: the Labs switch is off, so a credential can be revoked but none made. */
 export function CredentialSection({ sourceId, readOnly = false }: { sourceId: string; readOnly?: boolean }) {
   const { t } = useTranslation();
-  const { data, error, mutate } = useSWR([SWR_NS.customSources, 'credentials', sourceId], () =>
-    CustomSourceApi.listCredentials(sourceId),
-  );
+  const { data, error, mutate } = useSourceCredentials(sourceId);
   // Component state only: gone when the dialog closes or the page is left.
   const [made, setMade] = useState<NewIngestCredential | null>(null);
   const [asking, setAsking] = useState<Asking>(null);

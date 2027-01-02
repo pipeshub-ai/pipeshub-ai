@@ -33,6 +33,11 @@ from app.connectors.core.base.data_processor.record_people import PARTIAL_ROLE_W
 from app.connectors.core.base.data_processor.stated_assignees import states_assignees
 from app.models.content_state import ContentState
 from app.models.entities import pull_request_state_category
+from app.models.page_labels import (
+    PAGE_LABELS_PROPERTY,
+    PAGE_LABELS_READ_AT_PROPERTY,
+    fresh_read_at,
+)
 from app.models.work_state import StateCategory, state_category_of
 from app.modules.attributes.canonical import Case, canonical_keyword, keyword_set
 from app.modules.retrieval.carried_fields import (
@@ -40,6 +45,7 @@ from app.modules.retrieval.carried_fields import (
     PULL_REQUEST_MILESTONE_CONNECTORS,
     Carries,
     carries,
+    reads_page_labels,
     unwritten_by_connector,
 )
 from app.modules.retrieval.person_identity import (
@@ -175,6 +181,30 @@ def reads_pull_request(row: Row, name: str) -> bool:
     return _reads_pull_request(row, field_spec(name))
 
 
+# The part of a row that holds a page's Webpage node (``carried_fields.reads_page_labels``).
+PAGE_ROW_SECTION = "webpage"
+
+
+def _reads_page(row: Row, spec: RecordField) -> bool:
+    """Whether ``row``'s value for ``spec`` is read from its Webpage node: the labels of a page whose connector stores them."""
+    return spec.name == "labels" and reads_page_labels(row)
+
+
+def reads_page(row: Row, name: str) -> bool:
+    """Whether ``row``'s value for the field ``name`` is read from its Webpage node."""
+    return _reads_page(row, field_spec(name))
+
+
+def _page_value(row: Row) -> list[Any] | None:
+    """A page's stored labels when they were read recently enough to be exact (``page_labels.fresh_read_at``); else
+    None, so a page whose labels were not read, or were read too long ago, stays not known rather than "no labels"."""
+    page = row.get(PAGE_ROW_SECTION) or {}
+    labels = page.get(PAGE_LABELS_PROPERTY)
+    if not isinstance(labels, list) or fresh_read_at(page.get(PAGE_LABELS_READ_AT_PROPERTY)) is None:
+        return None
+    return labels
+
+
 def _pull_request_unwritten(row: Row, spec: RecordField) -> bool:
     """Whether a pull request without a value for ``spec`` may have one: a milestone its connector does not store, or
     a resolved date it lacks though it is closed or its state is not known. An open one has no resolved date."""
@@ -248,10 +278,16 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
         return None
     if name == SIZE_BYTES:
         return _file_size(row, spec)
+    if name == IS_FOLDER:
+        # Only a FILE record's own file node says it: a file part another record's row carries is not its own.
+        return _is_folder(row) if _of_types(spec, row) else None
     if name == "extension" and _folder(row):
         # OneDrive stores an extension for a folder whose name has a dot (``Plans.pdf``); a folder has none.
         return None
-    value = _pull_request_value(row, spec) if _reads_pull_request(row, spec) else stored_value(row, spec)
+    if _reads_pull_request(row, spec):
+        value = _pull_request_value(row, spec)
+    else:
+        value = _page_value(row) if _reads_page(row, spec) else stored_value(row, spec)
     if spec.flag:
         if value is None and name == "has_file" and row.get(ATTACHED_FILE_ROW_KEY) is True:
             # Saved before the flag existed, with a file stored as its attachment. No such file says nothing.
@@ -322,6 +358,7 @@ def _mail_in(cond: FieldCondition, value: Any) -> bool:  # noqa: ANN401 - a valu
 
 
 SIZE_BYTES = "size_bytes"
+IS_FOLDER = "is_folder"
 _LOWER_CASED = frozenset({"extension", "mime_type"})
 
 
@@ -342,6 +379,14 @@ def _lowered(values: tuple[str, ...]) -> frozenset[str]:
 
 def _folder(row: Row) -> bool:
     return (row.get(ROW_SECTIONS[Store.FILE]) or {}).get("isFile") is False
+
+
+def _is_folder(row: Row) -> str | None:
+    """TRUE for a folder, FALSE for a file, from the file node's isFile; anything but a boolean stored is not known."""
+    stored = (row.get(ROW_SECTIONS[Store.FILE]) or {}).get("isFile")
+    if not isinstance(stored, bool):
+        return None
+    return "FALSE" if stored else "TRUE"
 
 
 def _file_size(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - a number as the provider returned it
@@ -392,21 +437,38 @@ class Verdict:
 _NEVER_CARRIED = "never_carried:"
 
 
+def _outside_attribute(row: Row, name: object) -> bool:
+    """Whether ``name`` is an attribute key ``row`` is outside of (another connector's, or outside the scope the key
+    names): neither a value of it, nor missing it, nor unknown, wherever the key is read."""
+    return is_attribute_key(name) and not attr.applies(row, str(name))
+
+
 def _attribute(cond: FieldCondition, row: Row) -> Verdict:
-    """A condition on an attribute key. A record outside the key (another connector) is a miss, never ``missing``; an
-    applicable record without a value is ``missing`` and a miss for any value or range; an unknown one is neither."""
+    """A condition on an attribute key. A record the key does not apply to (another connector's, or one outside the
+    scope the key names) is left out, negated or not; an applicable record without a value is ``missing`` and a miss
+    for any value or range; an unknown one is neither."""
     key = cond.field
     if attr.is_unknown(row, key):
         return Verdict(None, frozenset({key}))
+    if _outside_attribute(row, key):
+        # Out of the condition whether it is negated or not, like a field the record's type never carries (``settle``):
+        # a plain miss would turn into a match under a ``not``.
+        return Verdict(None, frozenset({_NEVER_CARRIED + key}))
     value = attr.value_of(row, key)
     if cond.missing is not None:
-        if not attr.applies(row, key):
-            return Verdict(False)
         return Verdict((value is None) is cond.missing)
     if value is None or value == []:
         # An applicable record known to hold no value is a miss for that reason alone, which a negation reports; a
         # record of another connector is outside the key and lacks nothing.
         return Verdict(False, absent=frozenset({key}) if attr.applies(row, key) else frozenset())
+    if cond.in_ is not None and cond.refs is not None:
+        held = keyword_set(value, Case.PRESERVE)
+        if held & cond.refs.matches:
+            return Verdict(True)
+        # An account no person is known for may be the one asked about: unknown, never a miss.
+        if cond.refs.unknown is None or held & cond.refs.unknown:
+            return Verdict(None, frozenset({key}))
+        return Verdict(False)
     if cond.in_ is not None:
         wanted = keyword_set(cond.in_, Case.PRESERVE)
         return Verdict(bool(keyword_set(value, Case.PRESERVE) & wanted))
@@ -543,8 +605,9 @@ def _value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: A
     """Whether ``row`` holds no value for the field ``name`` that is known to be none, as ``missing`` and a grouping
     by the field both judge it: a field that can be not known (``missing_is_unknown``, ``unknown_values``, a mail field)
     whose value is not known, a mail's content state with no draft flag read, a core field its record's connector is not
-    known to store (``_connector_unwritten``), or a pull request that may hold one and has not written it
-    (``_pull_request_may_hold``). A ticket without its node still has none: its fields have no such marker."""
+    known to store (``_connector_unwritten``), a pull request that may hold one and has not written it
+    (``_pull_request_may_hold``), or a page whose labels are read and none are stored (``_reads_page``). A ticket without
+    its node still has none: its fields have no such marker."""
     if value is None:
         value = field_value(row, name)
     if value is not None:
@@ -560,7 +623,8 @@ def _value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: A
         return True
     if _older_form(spec, row):
         return True
-    return _pull_request_may_hold(row, spec)
+    # A page of a connector that stores its labels, with none stored: they were not read.
+    return _pull_request_may_hold(row, spec) or _reads_page(row, spec)
 
 
 def _not_written(spec: RecordField, row: Row) -> bool:
@@ -689,6 +753,8 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         inner = evaluate(cond.not_, row, recall=recall)
         return Verdict(None if inner.value is None else not inner.value, inner.unknown_fields, included=inner.absent)
     parts = [evaluate(c, row, recall=recall) for c in (cond.all_of if isinstance(cond, AllOf) else cond.any_of)]
+    if not isinstance(cond, AllOf):
+        parts = _without_branches_outside_their_keys(parts)
     unknown = frozenset().union(*(p.unknown_fields for p in parts if p.value is None))
     decisive = False if isinstance(cond, AllOf) else True
     if any(p.value is decisive for p in parts):
@@ -704,6 +770,28 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
     if decisive:
         return Verdict(False, absent=frozenset().union(*(p.absent for p in parts)) if all(p.absent for p in parts) else frozenset())
     return Verdict(True, included=frozenset().union(*(p.included for p in parts)))
+
+
+def _without_branches_outside_their_keys(parts: list[Verdict]) -> list[Verdict]:
+    """An ``any_of``'s branches without those whose attribute keys all do not apply to the record, while another branch
+    does apply: such a branch is no branch of the record's, so ``not(any_of(a, b))`` over two scopes' keys judges each
+    scope's records by their own branch alone, what it lacks and matches on included. With no branch applying the
+    record stays outside. An ``all_of`` keeps them: a condition on a key the record is outside of cannot hold, as the
+    store's prune reads it."""
+    outside = [_outside_mark(p) for p in parts]
+    if not any(outside) or all(outside):
+        return parts
+    return [p for p, out in zip(parts, outside, strict=True) if not out]
+
+
+def _outside_mark(verdict: Verdict) -> bool:
+    """A verdict left open only because the record is outside the attribute keys it reads (``_outside_attribute``)."""
+    return verdict.value is None and bool(verdict.unknown_fields) and all(_outside_key(f) for f in verdict.unknown_fields)
+
+
+def _outside_key(name: str) -> bool:
+    """An attribute key the record is outside of, as ``_attribute`` marks it; a core field its type never carries is not."""
+    return name.startswith(_NEVER_CARRIED) and is_attribute_key(name.removeprefix(_NEVER_CARRIED))
 
 
 # Set on a recall row: the exact ``RECORD_TYPE:EDGE_TYPE`` pairs its connector's
@@ -947,6 +1035,8 @@ def aggregate_value(query: RecordQuery, rows: list[Row]) -> AggregateValue:
         # An added aggregate is the extension's value (``extension_value``), not one number here.
         return AggregateValue(None)
     name = str(query.aggregate.field)
+    # A record outside an attribute key neither holds a value of it nor lacks one: it is in neither count.
+    rows = [r for r in rows if not _outside_attribute(r, name)]
     read = [r for r in rows if not _aggregate_unknown(name, r)]
     known = [float(v) for v in (field_value(r, name) for r in read) if v is not None]
     missing, unknown = len(read) - len(known), len(rows) - len(read)
@@ -1158,16 +1248,20 @@ def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
     ``NAMED_ONLY``, told apart as the condition tells them ("nobody is assigned" does not match one whose node names
     somebody); and also ``VALUE_UNKNOWN``: by a person role, those that may be in another group (commenters not all
     read, a chat record with no author edge); by a field, those whose value is not known (an attribute not read yet or
-    not read whole, a field that can be not known, ``_value_not_known``), which may hold any. Empty for a grouping that
+    not read whole, a field that can be not known, ``_value_not_known``), which may hold any; by an attribute key,
+    ``NOT_KEPT``: records outside the key, which hold it neither with nor without a value. Empty for a grouping that
     tells its reasons itself."""
     by = query.group_by
     if by is None or by.organization or by.field == STATE_CATEGORY or by.field in LIST_FIELDS:
         return {}
     edges = _role_edges(by.person_role) if by.by_person or by.person_role is not None else set()
     name = by.field or by.month
-    out: dict[str, list[Row]] = {NO_VALUE: [], NAMED_ONLY: [], VALUE_UNKNOWN: []}
+    out: dict[str, list[Row]] = {NO_VALUE: [], NAMED_ONLY: [], VALUE_UNKNOWN: [], NOT_KEPT: []}
     for row in rows:
         if not _group_keys(query, row):
+            if _outside_attribute(row, by.field):
+                out[NOT_KEPT].append(row)
+                continue
             # A record whose value is not known (a chat record with no author edge, commenters not all read) is not one
             # that has none, so "(no X)" is never shown as exact for it.
             unknown = (attr.is_unknown(row, str(by.field)) if is_attribute_key(by.field)
@@ -1201,7 +1295,8 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
         unread = (f"unknown ({name} not read)" if is_attribute_key(by.field) or _mail_field(by.field)
                   else COMMENTERS_UNREAD_LABEL if by.person_role is not None and _role_edges(by.person_role) == {COMMENTED_BY}
                   else f"unknown ({name} not known)" if by.person_role is not None else f"unknown ({name} not stored)")
-        labels = {NO_VALUE: label, NAMED_ONLY: "(assignee named, not linked)", VALUE_UNKNOWN: unread}
+        labels = {NO_VALUE: label, NAMED_ONLY: "(assignee named, not linked)", VALUE_UNKNOWN: unread,
+                  NOT_KEPT: f"({name} does not apply)"}
         return [_group(query, why, labels[why], lacking) for why, lacking in without_group(query, rows).items()]
     members: dict[str, list[Row]] = defaultdict(list)
     for row in rows:
@@ -1254,4 +1349,4 @@ def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Grou
 
 __all__ = ["ROLES_HELD", "ROLE_CARRIERS", "OTHER", "bounded_groups", "may_be_in_another_group", "other_group", "EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
            "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NOT_KEPT", "NO_VALUE", "VALUE_UNKNOWN", "WITHOUT_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "AggregateValue", "aggregate_value", "evaluate", "evaluate_all",
-           "field_value", "groups", "reads_pull_request", "record_type", "settle", "stored_value", "tally", "without_group"]
+           "field_value", "groups", "reads_page", "reads_pull_request", "record_type", "settle", "stored_value", "tally", "without_group"]

@@ -13,11 +13,16 @@ import pytest
 from app.modules.dashboards import source
 from app.modules.dashboards.contract import DefinitionRefused
 from app.modules.dashboards.evaluator import Asked
+from app.modules.retrieval.carried_fields import (
+    CORE_FIELD_WRITERS,
+    unwritten_by_connector,
+)
 from app.modules.retrieval.record_query import engine
 from app.utils import clock
 from tests.unit.modules.dashboards import served
 from tests.unit.modules.dashboards.stand_in import WINDOW, first_window
 from tests.unit.modules.dashboards.worlds import SPECIAL, TICKETS, tickets
+from tests.unit.modules.retrieval.record_query_reference import memory_store
 from tests.unit.modules.retrieval.record_query_reference import tiles as t
 from tests.unit.modules.retrieval.record_query_reference import world as w
 
@@ -76,6 +81,21 @@ async def test_every_person_is_shown_what_the_reference_says(monkeypatch: pytest
                         wrong.append((case.seed, request, stop, found, got, want))
     assert not wrong, f"{len(wrong)} wrong; the first, of seed {wrong[0][0]}: {wrong[0][1:]}"
     assert len(share) < 20 or len(seen) >= 4, seen  # an evaluator that always gives one answer is caught
+
+
+def test_the_same_worlds_in_a_real_store_come_from_sources_the_reference_speaks_of() -> None:
+    """The reference has a value that its tickets lack as not known, as of a source that does not store it on every ticket. Of a
+    source that does, the same ticket has none: written under that name, a world is counted rightly and is not what the
+    reference says."""
+    from tests.integration.graph_db.test_dashboard_tiles_real_backends import (
+        CONNECTOR,  # it reads this module
+    )
+
+    said = memory_store.row(tickets("one", 1)[0])["connectorName"]
+    assert CORE_FIELD_WRITERS
+    other = {(app, connector.value, name) for app, connector in CONNECTOR.items() for name in CORE_FIELD_WRITERS
+             if unwritten_by_connector(name, connector.value) != unwritten_by_connector(name, said)}
+    assert not other
 
 
 @pytest.mark.parametrize("name", SPECIAL)

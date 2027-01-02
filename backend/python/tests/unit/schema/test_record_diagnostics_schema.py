@@ -169,6 +169,8 @@ _ALLOWED = {
     # The page limit records the page count it took, and the start-up audit reads it back.
     _APP / "modules" / "indexing" / "page_limit.py",
     _APP / "modules" / "indexing" / "pdf_page_limit_audit.py",
+    # Reads when a record failed, to queue it again; it writes none of the four.
+    _APP / "connectors" / "sources" / "salesforce" / "record_waits.py",
 }
 _ENTITY_ATTRIBUTES = {"first_queued_at", "indexing_attempts"}
 #: The stored names and the entity names, in any string: a dict key, a subscript, a keyword

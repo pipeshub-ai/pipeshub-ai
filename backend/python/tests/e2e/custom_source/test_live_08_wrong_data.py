@@ -137,7 +137,7 @@ def test_a_file_with_the_wrong_hash_is_never_shown_as_good(world: World) -> None
     world.push.client.push("/items", "items", [world.push.item(file, {"contentRef": result["contentRef"]})])
     assert indexed(client, file.id) == {file.id: "FAILED"}
     assert client.status([file.id])[0]["indexingReason"]
-    assert [p["code"] for p in client.problems() if p["id"] == file.id] == ["hash_mismatch"]
+    assert [p["code"] for p in client.problems() if p["id"] == file.id] == ["indexing_failed"]
 
 
 def test_the_same_id_twice_refuses_both(world: World) -> None:

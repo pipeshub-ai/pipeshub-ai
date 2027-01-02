@@ -262,6 +262,14 @@ FIELDS: dict[str, RecordField] = by_name((
                 description="a file's size as a whole number of bytes, as its source reports it; convert the user's "
                             "unit (1 KB = 1,000 bytes, 1 MB = 1,000,000 bytes, unless they say KiB or MiB); a folder "
                             "has none, and a stored 0 is not known (many sources give no size)"),
+    # A folder is a FILE record whose file node stores isFile false: no other field tells it from a file, so a count
+    # of files by record type alone counts its subfolders too. Read as TRUE for a folder; a file record with no
+    # boolean stored (no file node read) is not known, never FALSE.
+    RecordField("is_folder", FieldKind.VALUE, Store.FILE, "isFile", FILE_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True, lazy=True,
+                description="TRUE for a folder, FALSE for a file; a count or list of files (in a folder too) adds "
+                            "is_folder in [FALSE] so the folders are left out; not known for a file record whose "
+                            "file node is not stored"),
     RecordField("mime_type", FieldKind.VALUE, Store.RECORD, "mimeType", FILE_TYPES,
                 unknown_values=(MimeTypes.UNKNOWN.value,), missing_is_unknown=True,
                 description="a file's media type as its source reports it, lower case: application/pdf, image/png, "
@@ -326,7 +334,7 @@ if _shared := set(FIELDS) & set(INTERNAL_FIELDS):
     raise ValueError(f"record fields {sorted(_shared)!r} are both offered and internal")
 
 # A file's own facts: a question on one is about files, so it scans FILE records only (``pushdown``).
-FILE_FIELDS: frozenset[str] = frozenset({"extension", "size_bytes", "mime_type"})
+FILE_FIELDS: frozenset[str] = frozenset({"extension", "size_bytes", "mime_type", "is_folder"})
 
 # The record types whose own fields are found by describing the type (``describe=["MAIL"]``), not listed in the tool.
 LAZY_TYPES: frozenset[str] = frozenset(
@@ -369,7 +377,7 @@ ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "projec
 # A chat record's own fields: a question on one is about chat messages, so it scans MESSAGE records only (``pushdown``).
 CHAT_FIELDS: frozenset[str] = frozenset(f.name for f in FIELDS.values() if f.store in (Store.CHANNEL, Store.MESSAGE))
 
-# What each of those parts, and the one of a pull request, holds: the name in the row -> the property on the node. The one place
+# What each of those parts, and those of a pull request and a page, holds: the name in the row -> the property on the node. The one place
 # that says so: the row reads of Neo4j and PostgreSQL and their counts of rows (``record_query.folded``) are built from it. Spelled out, not
 # derived, so the query-text guard can prove that what it writes into a statement is a closed set.
 ROW_NODES: dict[str, dict[str, str]] = {
@@ -399,6 +407,7 @@ ROW_NODES: dict[str, dict[str, str]] = {
         "inThread": "inThread", "hasAttachments": "hasAttachments", "hasLinks": "hasLinks", "hasEdits": "hasEdits",
         "writerKind": "writerKind", "appIds": "appIds", "appNames": "appNames",
     },
+    "webpage": {"labels": "labels", "labelsReadAt": "labelsReadAt"},
     # Not a node of the record's own type: its root record group (``Store.CHANNEL``).
     "channel": {"channelType": "channelType", "channelSharing": "channelSharing"},
 }
@@ -512,7 +521,8 @@ def canonical_field(name: str) -> str:
 # Where the fields only one record type has are found; said wherever the fields are listed without them. It names only
 # fields the registry has, so a model is never sent after one that does not exist.
 LAZY_FIELDS_POINTER = 'Fields that only one record type has are not listed: pass describe=["MAIL"] (a record type) for ' \
-    "mail's sender, recipient, subject, attachment and thread fields."
+    "mail's sender, recipient, subject, attachment and thread fields, and describe=[\"FILE\"] for is_folder. Folders " \
+    'are FILE records too: a count or list of files adds {"field": "is_folder", "in": ["FALSE"]}.'
 
 
 def field(name: str) -> RecordField:
