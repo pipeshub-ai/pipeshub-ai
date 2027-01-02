@@ -635,7 +635,8 @@ async def test_a_block_comment_the_re_check_cannot_read_keeps_the_page_owed() ->
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stored", [f"{_EDITED}|comments:none|bc:owed", f"{_EDITED}|bc:owed"])
 async def test_a_re_check_with_a_refused_read_keeps_the_owed_mark(stored: str) -> None:
-    """The re-check did not read every block's comments: the page still owes them, and is not counted read."""
+    """The re-check did not read every block's comments: the page still owes them, and is not counted read. Over a
+    page stored from a refused read, the new comment state alone is written, the mark kept."""
     notion = _Notion(blocks=4)
     connector = _workspace(notion)
     notion.comment_status["b1"] = 403
@@ -644,7 +645,8 @@ async def test_a_re_check_with_a_refused_read_keeps_the_owed_mark(stored: str) -
     page = SimpleNamespace(**{**vars(_stored(stored)), "parent_external_record_id": None})
     connector.data_entities_processor.get_record_by_external_id.return_value = page
     rows = await connector._records_for_search_object(_page(), "page", recheck_comments=True)
-    assert records.revisions == {}  # never the revision-only write
+    # Over a complete read the page is saved; a revision-only write never drops the mark.
+    assert records.revisions == ({} if "comments:none" in stored else {"r-1": f"{_EDITED}|comments:refused|bc:owed"})
     assert rows is None or all(_owes_block_comments(r.external_revision_id) for r, _ in rows
                                if r.external_record_id == _PAGE)
     assert _PAGE in connector._comments_refused
