@@ -857,6 +857,18 @@ describe('on paper', () => {
       await noPrint();
     });
 
+    it('a second Print just before the browser was asked starts over: one sheet, and not while its tables are read', async () => {
+      const read = deferred<boolean>();
+      const readForPaper = vi.fn<Tiles['readForPaper']>().mockReturnValueOnce(null).mockReturnValueOnce(read.promise);
+      const { result: hook } = renderHook(() => usePrint({ readForPaper } as unknown as Tiles));
+      act(() => hook.current.print());
+      act(() => hook.current.print());
+      expect(hook.current.waiting).toBe(true);
+      await noPrint();
+      await act(async () => read.resolve(true));
+      await waitFor(() => expect(window.print).toHaveBeenCalledTimes(1));
+    });
+
     it('a count that stopped early says that there are more, and is not waited for', async () => {
       api.results.mockImplementation(async (_id: string, request: ResultsRequest) => answer(request.tiles.map((id) => (id === 't4'
         ? { ...page(0).tiles![0], status: 'partial', reason: 'at_least', value: 20_000 }

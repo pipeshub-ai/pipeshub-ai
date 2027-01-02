@@ -196,7 +196,7 @@ describe('dashboards API: where sharing is not licensed', () => {
     Object.assign(getDashboardRepository(), {
       saveVersion: async () => ({ ...stored, version: 4 }),
       history: async () => [{ version: 3, title: data.title, savedBy: ADA, savedAt: stored.savedAt }],
-      findVersion: async () => stored.definition,
+      findVersion: async () => stored,
       remove: async () => true,
     });
     const answers = [

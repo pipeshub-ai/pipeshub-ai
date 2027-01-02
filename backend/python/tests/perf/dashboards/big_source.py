@@ -1,6 +1,7 @@
 """One large ticket source, written to a real graph store for the dashboard bench.
 
-The store is named by the variable its integration tests use (NEO4J_IT_URI or ARANGO_IT_URL); without it the bench stops.
+The store is named by the variable its integration tests use (NEO4J_IT_URI, ARANGO_IT_URL or PG_CORE_URL with PG_POOLER=none); without
+it the bench stops. On PostgreSQL the source is also copied into the typed tables, verified and served, as a while after a first sync.
 Use a store that can be thrown away: each run writes an organization of its own and leaves it there. Once it is whole its
 id is printed, so that ``--reuse ID`` measures it again without writing it again. The id holds the size it was written
 with, and one written with another size than the one asked for is refused.
@@ -11,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import logging
+import os
 import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -19,9 +21,13 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames as C
 from app.config.constants.arangodb import Connectors, OriginTypes, ProgressStatus
+from app.core.db import DbConfig, KernelDB
 from app.models.entities import RecordType, TicketRecord
 from app.models.work_state import state_category_of
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
+from app.services.graph_db.postgres.provider import PostgresGraphProvider
+from tests.integration.graph_db.postgres.pg_support import OrgBound
+from tests.integration.graph_db.postgres.test_kg_read import flip
 from tests.integration.real_graph import (
     REQUIRED_WHEN_SET,
     connect_arango,
@@ -64,12 +70,16 @@ def facts(n: int) -> Facts:
 
 
 def add_store_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--store", choices=sorted(REQUIRED_WHEN_SET), required=True)
+    parser.add_argument("--store", choices=sorted((*REQUIRED_WHEN_SET, "postgres")), required=True)
     parser.add_argument("--reuse", metavar="ID", help="an organization an earlier run of this bench wrote, of the same size")
     parser.add_argument("--json", metavar="FILE", help="also write the numbers here")
 
 
 def require_store(store: str) -> None:
+    if store == "postgres":
+        if not os.environ.get("PG_CORE_URL", "").strip():
+            raise SystemExit("no store to measure: set PG_CORE_URL and PG_POOLER=none (scripts/prepare_pg_test_db.sh) to a database that can be thrown away")
+        return
     variable = REQUIRED_WHEN_SET[store]
     if it_backends.configured(variable) is None:
         raise SystemExit(f"no store to measure: set {variable} to a {it_backends.BACKENDS[variable]} that can be thrown away")
@@ -78,6 +88,14 @@ def require_store(store: str) -> None:
 @contextlib.asynccontextmanager
 async def open_store(store: str) -> AsyncIterator[IGraphDBProvider]:
     require_store(store)
+    if store == "postgres":
+        db = KernelDB(DbConfig.from_env("connectors"))
+        await db.start()
+        try:
+            yield PostgresGraphProvider(logger, db)
+        finally:
+            await db.close()
+        return
     with pytest.MonkeyPatch.context() as env:
         graph = await (connect_neo4j(logger, env) if store == "neo4j" else connect_arango(logger, ARANGO_DB))
         try:
@@ -96,10 +114,12 @@ class Source:
 
     @classmethod
     def new(cls, graph: IGraphDBProvider, reuse: str | None, size: int) -> Source:
-        prefix = f"org-bench-{size}-"
+        postgres = isinstance(graph, PostgresGraphProvider)
+        prefix = f"{size:08x}" if postgres else f"org-bench-{size}-"  # PostgreSQL takes 24 hexadecimal digits and nothing else
         if reuse and (not reuse.startswith(prefix) or "-" in reuse.removeprefix(prefix)):
             raise SystemExit(f"--reuse {reuse}: not written with the size asked for; such an id starts with {prefix}")
-        return cls(graph, reuse or f"{prefix}{uuid.uuid4().hex[:10]}")
+        org = reuse or prefix + uuid.uuid4().hex[:16 if postgres else 10]
+        return cls(OrgBound(graph, org) if postgres else graph, org)
 
     @property
     def app(self) -> str:
@@ -110,6 +130,13 @@ class Source:
 
     def container(self, name: str) -> str:
         return f"{self.org}-g-{name}"
+
+    async def written(self) -> None:
+        """Called once the whole source is in the store."""
+        if isinstance(self.graph, OrgBound):
+            promoted, connectors = await flip(self.graph._db, self.org)
+            if not promoted == connectors > 0:
+                raise SystemExit(f"{self.org}: the typed copy differs from the graph and is not served")
 
     async def how_many(self) -> int:
         """The tickets the store holds of this organization, counted there: a scan would stop at its cap."""

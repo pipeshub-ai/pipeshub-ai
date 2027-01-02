@@ -104,6 +104,13 @@ describe('dashboards API: its description', () => {
     expect(schemaErrors('DashboardCreateRequest', { definition: null }), 'nobody sends none').to.not.equal(null);
   });
 
+  it('the versions of a dashboard: what the route answers, and nothing more', () => {
+    const one = { version: 1, title: 'One', savedAt: '2026-05-01T10:00:00.000Z' };
+    expect(schemaErrors('DashboardVersions', { items: [one] })).to.equal(null);
+    expect(schemaErrors('DashboardVersions', { items: [], readers: 1 })).to.not.equal(null);
+    expect(schemaErrors('DashboardVersions', { items: [{ ...one, savedBy: 'u' }] })).to.not.equal(null);
+  });
+
   it('says that a create sent again made nothing, and that a first one says nothing of it', () => {
     const { schema } = (documented.get('post /dashboards')!.responses['201'] as { content: { 'application/json': { schema: { allOf?: Array<{ properties?: Record<string, unknown>; required?: string[] }> } } } }).content['application/json'];
     const more = schema.allOf?.[1];

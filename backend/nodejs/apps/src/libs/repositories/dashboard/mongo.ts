@@ -16,7 +16,6 @@ import {
 } from '../../../modules/dashboards/schema/dashboard.schema';
 import { sessionOf } from '../mongo';
 import type { Tx } from '../uow';
-import type { DashboardDefinition } from '../../../modules/dashboards/contract/reader';
 import {
   numbered,
   openDashboard,
@@ -660,7 +659,7 @@ export class MongoDashboardRepository implements DashboardRepository {
     owner: DashboardPerson,
     id: string,
     version: number,
-  ): Promise<DashboardDefinition | null> {
+  ): Promise<Pick<DashboardDto, 'definition'> | null> {
     const mine = own(owner, id);
     if (!mine || !Number.isInteger(version)) return null;
     const row = await Dashboard.findOne(mine, {
@@ -669,7 +668,7 @@ export class MongoDashboardRepository implements DashboardRepository {
       versions: { $elemMatch: { version } },
     }).lean<Pick<IDashboardDocument, 'version' | 'definition' | 'versions'>>();
     const found = row?.version === version ? row : (row?.versions ?? []).at(0);
-    return found ? readable(found.definition) : null;
+    return found ? { definition: readable(found.definition) } : null;
   }
 
   async remove(owner: DashboardPerson, id: string): Promise<boolean> {

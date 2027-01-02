@@ -7,7 +7,7 @@ The real-Redis counterpart is tests/integration/messaging/test_redis_retention_t
 """
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 import fakeredis
 import pytest
@@ -539,3 +539,25 @@ def test_the_load_gate_reads_the_scripts_hold_from_the_slow_log_as_redis_py_retu
     ]
     assert trim_hold_ms(slow) == 70.0
     assert trim_hold_ms([{"duration": 90_000, "command": b"XADD s.0 * d x"}]) == 0.0
+
+
+def _gate(at: Callable[[int], int]) -> list[str]:
+    """The gate's answer for one stream at 3,000/s with a pass every 5 s, ``at`` giving its length at each second."""
+    from tests.support.retention_load import Result, Scenario, violations
+
+    return violations(Result({"s": [at(t) for t in range(60)]}, 0.0, 0.0), Scenario(rates=[3000], seconds=60, interval=5.0))
+
+
+def test_the_load_gate_allows_one_late_pass_near_the_end() -> None:
+    """The lengths of a CI run: 13,217 at the start, and 20,839 once when a pass ran two seconds late."""
+    assert _gate(lambda t: 20_839 if t == 50 else 13_217 - 3_000 * (4 - t % 5)) == []
+
+
+def test_the_load_gate_sees_growth_that_stays_under_the_bound() -> None:
+    (problem,) = _gate(lambda t: 5_000 + 300 * t)
+    assert "still growing" in problem
+
+
+def test_the_load_gate_refuses_a_single_sample_over_the_bound() -> None:
+    (problem,) = _gate(lambda t: 24_501 if t == 50 else 13_000)
+    assert "over the bound" in problem

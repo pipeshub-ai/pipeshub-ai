@@ -17,8 +17,8 @@ from ._backends import ArangoEnv, Neo4jEnv, arango_env, neo4j_env
 
 #: What a test marked for one store is left out of: the fixture params that name another one.
 _OTHER_STORES = {
-    "arango_only": {"neo4j", "postgres", "postgres_kg"},
-    "neo4j_only": {"arango", "postgres", "postgres_kg"},
+    "arango_only": {"neo4j", "postgres", "postgres_kg", "postgres_served"},
+    "neo4j_only": {"arango", "postgres", "postgres_kg", "postgres_served"},
 }
 
 

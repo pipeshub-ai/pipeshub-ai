@@ -312,6 +312,7 @@ TEXT_FREE_EVENTS = {
     "app/services/janitor/runner.py": ["janitor.batch_failed", "janitor.tick_failed"],
     "app/modules/indexing/record_title_consumer.py": ["record_title.flush_failed"],
     "app/modules/parsers/excel/excel_parser.py": ["excel.header_generation_failed"],  # the prompt holds cell values
+    "app/modules/parsers/csv/csv_parser.py": ["csv.header_detection_failed", "csv.header_generation_failed"],  # as above
 }
 
 

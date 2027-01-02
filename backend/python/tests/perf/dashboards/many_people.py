@@ -21,8 +21,10 @@ import asyncio
 import contextlib
 import json
 import logging
+import sys
 import time
 from collections import Counter
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +41,7 @@ from app.modules.dashboards.evaluator import (
     apart,
 )
 from app.modules.dashboards.limits import Limits, OverLimit
+from app.modules.dashboards.source import RecordsSource
 from app.modules.dashboards.viewer import Viewer
 from app.modules.retrieval.entity_permissions import (
     admitted_node_ids,
@@ -73,12 +76,17 @@ def person(n: int) -> str:
     return f"p{n}"
 
 
+# As the page's route has records counted.
+counted = partial(RecordsSource, folded=True)
+
+
 async def write_source(source: Source, size: int, people: int) -> None:
     names = [person(n) for n in range(people)]
     await source.add_people(*names)
     for container, how_many in (("team", size // TEAM_SHARE), ("rest", size - size // TEAM_SHARE)):
         await source.add_container(container, shared_with=tuple(names))
         await source.add_tickets(container, how_many, assignee=lambda n: person(n % people))
+    await source.written()
 
 
 def page(source: Source) -> Definition:
@@ -123,7 +131,8 @@ async def one_page(
 
     async def ask(refs: list[str]) -> None:
         try:
-            got = await answer(Asked(definition, tuple(refs)), viewer, shared, org_id=source.org, user_id=user, started=clock.monotonic())
+            got = await answer(Asked(definition, tuple(refs)), viewer, shared, org_id=source.org, user_id=user, source_of=counted,
+                               started=clock.monotonic())
         except OverLimit:
             tiles.update({ref: {"tile": ref, "status": "refused", "reason": "too_many_requests", "value": None} for ref in refs})
             return
@@ -222,6 +231,8 @@ async def bench(args: argparse.Namespace) -> int:
         print(f"{args.size} tickets, {args.people} people: organization {source.org}")
         with pytest.MonkeyPatch.context() as env, clock.use_clock(CLOCK.now_ms):
             env.setattr(availability, "DASHBOARDS_AVAILABLE", True)
+            if args.each:
+                env.setattr(sys.modules[__name__], "counted", RecordsSource)
             for _ in range(WARM_UPS):  # a store plans each statement when it first meets it
                 one = await measure(source, size=args.size, people=args.people, opening=1, turns=0)
                 wrong_numbers += one["wrong"]
@@ -258,6 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--size", type=int, default=5_000, help="tickets in the source")
     parser.add_argument("--people", type=int, default=50, help="who open the page at the same moment")
     parser.add_argument("--alone", type=int, default=10, help="how often one page is opened alone, with and without a person's limit")
+    parser.add_argument("--each", action="store_true", help="read each record, as the source of a tool does, not what they have in common")
     parser.add_argument("--turns", type=int, nargs="+", default=[0, limits.RUNS_OF_A_WORKER], help="0: no limit")
     args = parser.parse_args(argv)
     if args.people < 2 or args.size < max(20 * args.people, CHAT_RECORDS * TEAM_SHARE):

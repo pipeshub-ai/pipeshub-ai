@@ -62,6 +62,7 @@ export function usePrint(tiles: Tiles): Printing {
 
   const print = async () => {
     if (going.current) return;
+    clearTimeout(delayed.current);
     const mine = new AbortController();
     const reading = tiles.readForPaper(mine.signal);
     if (reading) {
@@ -74,7 +75,6 @@ export function usePrint(tiles: Tiles): Printing {
       if (!isThere) return;
     }
     // Once the menu or the dialog is gone.
-    clearTimeout(delayed.current);
     delayed.current = setTimeout(() => window.print(), 100);
   };
   return { waiting, print: () => void print(), printNow: () => going.current?.abort(), cancel };

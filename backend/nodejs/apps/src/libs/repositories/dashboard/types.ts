@@ -280,12 +280,12 @@ export interface DashboardRepository {
   /** The current version first. Empty when this person has no such dashboard. */
   history(owner: DashboardPerson, id: string): Promise<VersionSummary[]>;
 
-  /** One version, to restore it by a save. Null when it is not kept, not theirs or not readable any more. */
+  /** One version, to restore it by a save. Null when it is not kept or not theirs; its definition is null as a dashboard's is. */
   findVersion(
     owner: DashboardPerson,
     id: string,
     version: number,
-  ): Promise<DashboardDefinition | null>;
+  ): Promise<Pick<DashboardDto, 'definition'> | null>;
 
   /** False when this person has no such dashboard. */
   remove(owner: DashboardPerson, id: string): Promise<boolean>;

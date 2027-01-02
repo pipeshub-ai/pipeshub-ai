@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import statistics
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -192,8 +193,15 @@ def bound(rate: int, interval: float) -> float:
     return rate * interval * 1.5 + 2_000
 
 
+def _window_peaks(samples: list[int], window: int) -> list[int]:
+    return [max(samples[i:i + window]) for i in range(0, len(samples), window)]
+
+
 def violations(result: Result, scenario: Scenario) -> list[str]:
     """The gates: every sample after the first pass within the bound, and no growth between the first and last windows.
+
+    Growth is read from the middle one of the window peaks, not the highest: one pass that a busy host ran two seconds late raises
+    one peak, and growth raises them all. How high a single peak may go is what the bound is for.
 
     The window peaks of a healthy run differ from one another by about a second of production (the one-second sample falls
     anywhere in a pass) and, under a loop that is busy, by a second more (a pass takes longer, so the period is longer); half an
@@ -205,9 +213,9 @@ def violations(result: Result, scenario: Scenario) -> list[str]:
         steady = series[window + 1:]
         if max(steady, default=0) > bound(rate, scenario.interval):
             out.append(f"{stream}: peak {max(steady)} over the bound {bound(rate, scenario.interval):.0f}")
-        first, last = series[window: 5 * window], series[-4 * window:]
-        if first and last and max(last) > max(first) + rate * scenario.interval / 2:
-            out.append(f"{stream}: still growing (peak {max(last)} in the last windows, {max(first)} in the first)")
+        first, last = _window_peaks(series[window: 5 * window], window), _window_peaks(series[-4 * window:], window)
+        if first and last and statistics.median(last) > statistics.median(first) + rate * scenario.interval / 2:
+            out.append(f"{stream}: still growing (window peaks {last} at the end, {first} at the start)")
     if result.max_xtrim_ms > 50:
         out.append(f"a trim script or XTRIM held Redis for {result.max_xtrim_ms:.1f} ms (gate 50 ms)")
     return out

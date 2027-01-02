@@ -26814,12 +26814,14 @@ components:
           description: As for a save. The `shareRevision` of the refusal whose new words you said yes to.
     DashboardVersions:
       type: object
+      additionalProperties: false
       required: [items]
       properties:
         items:
           type: array
           items:
             type: object
+            additionalProperties: false
             required: [version, title, savedAt]
             properties:
               version:

@@ -207,8 +207,11 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         await fx().overwriteDefinition(orgId, d._id, { ...definition('From the future', [tile('Open', 't1')]), schemaVersion: 2 });
         expect(await open(ada, d._id)).to.include({ _id: d._id, definition: null });
         expect(await titles(ada)).to.deep.equal(['From the future']);
-        expect(await repo.findVersion(ada, d._id, 1)).to.equal(null);
+        const kept = { definition: null };
+        expect(await repo.findVersion(ada, d._id, 1), 'there, and not readable').to.deep.equal(kept);
         expect((await save(d, ada, 'Readable')).definition?.data.title).to.equal('Readable');
+        expect(await repo.findVersion(ada, d._id, 1), 'and as an earlier one').to.deep.equal(kept);
+        expect([await repo.findVersion(ada, d._id, 3), await repo.findVersion(eve, d._id, 1)], 'not kept, not theirs').to.deep.equal([null, null]);
         expect(await repo.remove(ada, d._id)).to.equal(true);
       });
 
@@ -443,8 +446,8 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
           { version: 2, title: 'two', savedBy: ada.userId, savedAt: two.savedAt },
           { version: 1, title: 'one', savedBy: ada.userId, savedAt: d.savedAt },
         ]);
-        expect((await repo.findVersion(ada, d._id, 1))?.data).to.deep.equal(d.definition?.data);
-        expect((await repo.findVersion(ada, d._id, 2))?.data.title).to.equal('two');
+        expect((await repo.findVersion(ada, d._id, 1))?.definition?.data).to.deep.equal(d.definition?.data);
+        expect((await repo.findVersion(ada, d._id, 2))?.definition?.data.title).to.equal('two');
         expect(await repo.findVersion(ada, d._id, 3)).to.equal(null);
       });
 

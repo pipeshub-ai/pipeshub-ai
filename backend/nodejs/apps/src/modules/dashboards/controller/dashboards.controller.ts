@@ -464,15 +464,16 @@ export function createDashboardsController(
           reasonCode: 'version_not_kept',
         });
       }
+      const { definition } = kept;
       // Of a tile it does not know this version holds the id alone: a save would lose the rest.
-      if (kept.unsupported.size > 0) throw newerVersion();
+      if (!definition || definition.unsupported.size > 0) throw newerVersion();
       const saved = await saveAs(
         person,
         req,
         {
           id,
           expected,
-          definition: kept.data,
+          definition: definition.data,
           confirmed: confirmAudience === expected.shareRevision,
         },
         'restore',
