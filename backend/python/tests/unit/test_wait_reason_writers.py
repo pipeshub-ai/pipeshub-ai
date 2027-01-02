@@ -172,6 +172,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/code_graph/edge_build_runner.py', 'dict', 'type(exc).__name__'): 1,  # a log field (the exception class of a build that is waiting for memory or disk), never a record's; not shown
     ('modules/code_graph/edge_build_runner.py', 'keyword', 'str(exc)'): 1,
     # Why a dashboard's tile shows no number, a word of its answer (evaluate, and a description); never a record's.
+    ('modules/dashboards/evaluator.py', 'dict', "'needs_repair'"): 1,
     ('modules/dashboards/evaluator.py', 'dict', 'result.reason'): 1,
     ('modules/dashboards/evaluator.py', 'dict', 'why'): 1,
     # The same word kept in a report of a dashboard, and why a report is its maker's alone; never a record's.

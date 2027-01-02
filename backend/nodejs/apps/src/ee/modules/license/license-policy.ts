@@ -48,11 +48,15 @@ export const SSO_FEATURE = 'sso';
 /** The paid feature that lets a source tell this install about a change as it happens. */
 export const LIVE_UPDATES_FEATURE = 'liveUpdates';
 
+/** The paid feature that lets a person share a dashboard with others. */
+export const DASHBOARD_SHARING_FEATURE = 'dashboardSharing';
+
 /** Every paid feature this version knows. */
 export const PAID_FEATURES: readonly string[] = [
   PERMISSION_SYNC_FEATURE,
   SSO_FEATURE,
   LIVE_UPDATES_FEATURE,
+  DASHBOARD_SHARING_FEATURE,
 ];
 
 /**

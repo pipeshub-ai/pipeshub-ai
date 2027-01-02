@@ -6,7 +6,8 @@ export interface DashboardDefinition {
   timezone: string;
   /** Null: only when asked. */
   refreshSeconds: number | null;
-  queries: Record<string, { where?: unknown[] }>;
+  /** Absent in a dashboard that is shared with the person, or `withheld`: what it asks for is told in words only. */
+  queries?: Record<string, { where?: unknown[] }>;
   tiles: TileDefinition[];
 }
 
@@ -31,6 +32,11 @@ export interface DashboardSummary {
   id: string;
   title: string;
   savedAt: string;
+  /** `reader`: somebody else's, shared with the person. */
+  relation: 'owner' | 'reader';
+  /** How many people read it besides the owner; only on the person's own. */
+  readers?: number;
+  owner?: { name: string | null };
 }
 
 export interface DashboardList {
@@ -38,17 +44,42 @@ export interface DashboardList {
   pagination: { page: number; limit: number; totalCount: number; totalPages: number };
 }
 
-export interface Dashboard {
+interface OpenedDashboard {
   id: string;
   version: number;
-  /** Goes up with every change of who it is shared with; a save names it beside the version. */
-  shareRevision: number;
   /** Null when the server cannot read what is stored: a newer version wrote it. */
   definition: DashboardDefinition | null;
   description: DashboardDescription | null;
   /** Why there is no description now, though there will be one later. */
   descriptionReason?: 'unavailable' | 'too_many_requests';
 }
+
+/** Who reads the person's own dashboard, as the server gives it after each change. */
+export interface SharingState {
+  /** Goes up with every change of who it is shared with; a save names it beside the version. */
+  shareRevision: number;
+  /** `name` is null for somebody who is no member any more. */
+  readers?: { id: string; name: string | null; since: string }[];
+  /** An administrator took every reader off, until it is shared again. */
+  sharingStopped?: { by: string | null; at: string } | null;
+  /** False while the licence does not cover sharing: then nobody else opens it, whoever is among the readers. */
+  sharingAvailable: boolean;
+}
+
+export interface OwnDashboard extends OpenedDashboard, SharingState {
+  relation: 'owner';
+  /** Why the definition came without its queries. `not_visible`: it names something the person cannot open. */
+  withheld?: 'not_visible' | 'unknown' | null;
+}
+
+/** Somebody else's, shared with the person: to read, with numbers of their own. */
+export interface SharedDashboard extends OpenedDashboard {
+  relation: 'reader';
+  /** `since`: when they took it over from somebody who left. */
+  owner: { name: string | null; since: string | null };
+}
+
+export type Dashboard = OwnDashboard | SharedDashboard;
 
 /** A piece of a sentence. `plain` is the product's own word; anything else was written by somebody else. */
 export interface SentencePart {
@@ -102,6 +133,7 @@ export type TileReason =
   | 'store_cannot_answer'
   | 'limited_to_folders'
   | 'collection_and_folder'
+  | 'needs_repair'
   | 'newer_version';
 
 /** What a tile shows now. A part that is absent is none, 0 or not so; on a bar, `otherGroups` absent is "not known". */
@@ -161,6 +193,13 @@ export interface ResultsRequest {
 export interface DashboardCapabilities {
   available: boolean;
   reasons: string[];
+}
+
+/** People to add or take off, and the state the person saw. */
+export interface ReadersChange {
+  version: number;
+  shareRevision: number;
+  people: string[];
 }
 
 /** A tile of a draft: its id or, for a new one, its place in the list. */

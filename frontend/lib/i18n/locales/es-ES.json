@@ -13124,7 +13124,8 @@
       "noMatches": "Ningún panel coincide con su búsqueda",
       "noMatchesHint": "Pruebe con otras palabras.",
       "loadFailed": "No se pudieron cargar sus paneles",
-      "loadFailedHint": "Compruebe su conexión e inténtelo de nuevo."
+      "loadFailedHint": "Compruebe su conexión e inténtelo de nuevo.",
+      "readers": "Personas que pueden leerlo: {{value}}"
     },
     "delete": {
       "title": "¿Eliminar el panel?",
@@ -13165,6 +13166,7 @@
       "moreSources": "Más aplicaciones: {{value}}",
       "timezone": "Los días se cuentan en la zona horaria {{zone}}.",
       "narrowed": "Un límite de la aplicación con la que ha iniciado sesión reduce estas cifras.",
+      "usesHidden": "Este panel usa algo que usted no puede abrir.",
       "denied": "Ya no puede abrir esto.",
       "loadFailed": "No se pudo cargar este panel",
       "newer": "Este panel necesita una versión más reciente de {{productName}}."
@@ -13200,6 +13202,7 @@
       "collectionAndFolder": "Esto combina una colección con una carpeta, un proyecto o un espacio. No se pueden contar juntos.",
       "newer": "Este recuadro necesita una versión más reciente de {{productName}}.",
       "hiddenPart": "Este recuadro usa algo que usted no puede abrir.",
+      "needsRepair": "Se quitó una persona o un lugar que este recuadro usaba para contar. No cuenta nada hasta que se repare su filtro.",
       "stale": "No se pudo actualizar. Valores de las {{time}}.",
       "withoutNumber": "Sin valor para {{field}}: {{value}} de {{total}}",
       "lacking": "No contados, sin valor para {{field}}: {{value}}",
@@ -13286,6 +13289,32 @@
       "blocker": "Bloqueante",
       "won": "Ganado",
       "lost": "Perdido"
+    },
+    "share": {
+      "title": "Compartir panel",
+      "words": "Lo que leerán",
+      "notice": "Cada persona ve sus propias cifras. Un recuadro que cuenta «asignado a mí» cuenta los tickets de esa persona, no los de usted, y nadie podrá abrir un registro que antes no podía abrir. Pueden copiar estas palabras, y las copias se quedan con ellas.",
+      "changed": "Este panel ha cambiado desde que lo abrió. Lea lo que dice ahora y luego compártalo.",
+      "tooMany": "Un panel se puede compartir con 100 personas como máximo.",
+      "unread": "No se pudo leer ahora qué cuentan sus recuadros, así que no se añadió a nadie. Inténtelo de nuevo en un minuto.",
+      "notDescribed": "No se añadió a nadie. Cada recuadro debe indicar qué cuenta antes de poder compartir esto.",
+      "notMembers": "Una de estas personas ya no es miembro. Vuelva a elegirlas.",
+      "left": "Alguien que ya no está",
+      "notLicensed": "No se puede añadir a nadie: compartir paneles no está disponible con la licencia actual. Pida a un administrador que revise la página Licencia. Todavía puede quitar a personas."
+    },
+    "shared": {
+      "by": "Compartido por {{name}}",
+      "bySomebody": "Compartido con usted",
+      "nowOwnedBy": "Ahora es de {{name}}",
+      "ownNumbers": "Cada persona ve sus propias cifras",
+      "copy": "Crear mi propia copia",
+      "copied": "Su copia está guardada. Solo usted puede verla.",
+      "copyChanged": "Este panel ha cambiado desde que lo abrió. Lea lo que dice ahora y luego cópielo.",
+      "copyTooMany": "Tiene tantos paneles como puede conservar una persona. Elimine uno para guardar otro.",
+      "copyFailed": "No se pudo crear la copia. Inténtelo de nuevo.",
+      "stoppedBy": "{{name}} dejó de compartirlo ({{when}}). Ahora solo usted puede abrirlo.",
+      "stopped": "Un administrador dejó de compartirlo ({{when}}). Ahora solo usted puede abrirlo.",
+      "paused": "El uso compartido está en pausa porque la licencia actual no lo incluye. Ahora solo usted puede abrirlo. Las personas con las que lo compartió podrán leerlo de nuevo cuando la licencia lo incluya."
     }
   }
 }

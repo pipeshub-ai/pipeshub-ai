@@ -44,6 +44,7 @@ const MONGO: Record<string, string> = {
   [`${USER}/mongo.ts promoteToAdmin`]: NOTHING,
   [`${USER}/mongo.ts setRole`]: NOTHING,
   [`${USER}/mongo.ts holdLiveAdmin`]: NOTHING,
+  [`${USER}/mongo.ts holdLivePeople`]: NOTHING,
   [`${USER}/mongo.ts holdRemoved`]: NOTHING,
   [`${USER}/mongo.ts holdOpenRestore`]: NOTHING,
   [`${USER}/mongo.ts setDisabledByEmailDomain`]: 'nothing: sample accounts as a set, never on past a suspension',

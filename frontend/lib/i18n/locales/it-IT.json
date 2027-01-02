@@ -13127,7 +13127,34 @@
       "noMatches": "Nessuna dashboard corrisponde alla ricerca",
       "noMatchesHint": "Prova con altre parole.",
       "loadFailed": "Impossibile caricare le tue dashboard",
-      "loadFailedHint": "Controlla la connessione e riprova."
+      "loadFailedHint": "Controlla la connessione e riprova.",
+      "readers": "Persone che possono leggerla: {{value}}"
+    },
+    "share": {
+      "title": "Condividi dashboard",
+      "words": "Che cosa leggeranno",
+      "notice": "Ogni persona vede i propri numeri. Un riquadro che conta \"assegnato a me\" conta i suoi ticket, non i tuoi, e nessuno potrà aprire un record che prima non poteva aprire. Possono copiare queste parole, e le copie restano a loro.",
+      "changed": "Questa dashboard è cambiata da quando l'hai aperta. Leggi che cosa dice ora, poi condividila.",
+      "tooMany": "Una dashboard può essere condivisa con 100 persone al massimo.",
+      "unread": "Al momento non è stato possibile leggere che cosa contano i riquadri, quindi nessuno è stato aggiunto. Riprova tra un minuto.",
+      "notDescribed": "Nessuno è stato aggiunto. Ogni riquadro deve indicare che cosa conta prima di poter condividere.",
+      "notMembers": "Una di queste persone non è più un membro. Sceglile di nuovo.",
+      "left": "Una persona che non c'è più",
+      "notLicensed": "Non è possibile aggiungere nessuno: la condivisione delle dashboard non è disponibile con la licenza attuale. Chiedi a un amministratore di controllare la pagina Licenza. Puoi comunque rimuovere persone."
+    },
+    "shared": {
+      "by": "Condivisa da {{name}}",
+      "bySomebody": "Condivisa con te",
+      "nowOwnedBy": "Ora è di {{name}}",
+      "ownNumbers": "Ognuno vede i propri numeri",
+      "copy": "Crea la mia copia",
+      "copied": "La tua copia è salvata. Solo tu puoi vederla.",
+      "copyChanged": "Questa dashboard è cambiata da quando l'hai aperta. Leggi che cosa dice ora, poi copiala.",
+      "copyTooMany": "Hai tante dashboard quante ne può conservare una persona. Eliminane una per salvarne un'altra.",
+      "copyFailed": "Non è stato possibile creare la copia. Riprova.",
+      "stoppedBy": "{{name}} ha interrotto la condivisione ({{when}}). Ora puoi aprirla solo tu.",
+      "stopped": "Un amministratore ha interrotto la condivisione ({{when}}). Ora puoi aprirla solo tu.",
+      "paused": "La condivisione è in pausa perché la licenza attuale non la include. Ora puoi aprirla solo tu. Le persone con cui l'hai condivisa potranno leggerla di nuovo quando la licenza la includerà."
     },
     "delete": {
       "title": "Eliminare la dashboard?",
@@ -13168,6 +13195,7 @@
       "moreSources": "Altre app: {{value}}",
       "timezone": "I giorni sono contati nel fuso orario {{zone}}.",
       "narrowed": "Un limite dell'app con cui hai effettuato l'accesso riduce questi numeri.",
+      "usesHidden": "Questa dashboard usa qualcosa che non puoi aprire.",
       "denied": "Non puoi più aprire questo elemento.",
       "loadFailed": "Impossibile caricare questa dashboard",
       "newer": "Questa dashboard richiede una versione più recente di {{productName}}."
@@ -13203,6 +13231,7 @@
       "collectionAndFolder": "Questo combina una raccolta con una cartella, un progetto o uno spazio. Non si possono contare insieme.",
       "newer": "Questo riquadro richiede una versione più recente di {{productName}}.",
       "hiddenPart": "Questo riquadro usa qualcosa che non puoi aprire.",
+      "needsRepair": "Una persona o un luogo usato per il conteggio è stato rimosso. Il riquadro non conta nulla finché il filtro non viene riparato.",
       "stale": "Aggiornamento non riuscito. Valori delle {{time}}.",
       "withoutNumber": "Nessun valore per {{field}}: {{value}} di {{total}}",
       "lacking": "Non contati, senza un valore per {{field}}: {{value}}",

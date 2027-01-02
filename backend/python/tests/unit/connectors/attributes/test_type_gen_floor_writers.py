@@ -230,3 +230,43 @@ def test_the_scan_finds_a_kit_save_without_the_floor(tmp_path: Path) -> None:
                       "    await kit.restrict_stored(c, o, only_over=g, floor=x)\n")
     calls = _kit_saves(source)
     assert [any(k.arg == "floor" for k in c.keywords) for c in calls] == [False, True]
+
+
+def test_before_join_gets_only_the_keys_new_to_a_stored_scope_before_the_save() -> None:
+    """A field added to the source leaves every record the sync does not read again unknown for its key, so a caller
+    whose sync reads only changed records owes them a read before the save; a first registration owes nothing."""
+
+    async def run() -> None:
+        config, floor = InMemoryConfigService(), _Floor()
+        kit = AttributeKit(FakeTicketsSource(), CONNECTOR, "FAKE")
+        joined: list[tuple[frozenset[str], int]] = []
+
+        async def owe(keys: frozenset[str]) -> None:
+            joined.append((keys, await GenerationalCatalogStore(config).type_gen(ORG, CONNECTOR)))  # type: ignore[arg-type]
+
+        first = await kit.register(config, ORG, _fields(1), floor=floor, before_join=owe)  # type: ignore[arg-type]
+        assert joined == [], "a first registration reads every record anyway"
+        again = await kit.register(config, ORG, _fields(1, 2), floor=floor, before_join=owe)  # type: ignore[arg-type]
+        new = {d.key for d in again.definitions} - {d.key for d in first.definitions}
+        assert joined == [(frozenset(new), first.read_gen)], "owed before the save published a count"
+        await kit.register(config, ORG, _fields(1, 2), floor=floor, before_join=owe)  # type: ignore[arg-type]
+        assert len(joined) == 1, "an unchanged scope owes nothing"
+
+    asyncio.run(run())
+
+
+def test_a_before_join_that_fails_saves_nothing() -> None:
+    async def run() -> None:
+        config, floor = InMemoryConfigService(), _Floor()
+        kit = AttributeKit(FakeTicketsSource(), CONNECTOR, "FAKE")
+        await kit.register(config, ORG, _fields(1), floor=floor)  # type: ignore[arg-type]
+        before = await GenerationalCatalogStore(config).generation(ORG, CONNECTOR)  # type: ignore[arg-type]
+
+        async def down(_: frozenset[str]) -> None:
+            raise ConnectionError("sync points down")
+
+        with pytest.raises(ConnectionError):
+            await kit.register(config, ORG, _fields(1, 2), floor=floor, before_join=down)  # type: ignore[arg-type]
+        assert await GenerationalCatalogStore(config).generation(ORG, CONNECTOR) == before  # type: ignore[arg-type]
+
+    asyncio.run(run())
