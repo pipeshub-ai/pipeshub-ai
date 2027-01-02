@@ -862,6 +862,27 @@ describe('a chat still being answered, when a list read does not hold it', () =>
     expect(owned()).toEqual(['first', 'old']);
   });
 
+  it('keeps its place when the read was made before its new question, with what else the row says', async () => {
+    const at = (id: string, lastActivityAt: number, title = id) => ({ ...(row(id) as object), lastActivityAt, title });
+    const list = (rows: unknown[]) =>
+      fetchConversations.mockImplementation(async (_page, _limit, { source }: { source: string }) => ({
+        conversations: source === 'owned' ? rows : [],
+        source,
+        pagination: PAGINATION,
+      }));
+    list([at('new', 2000), at('old', 1000)]);
+    await loadSidebarConversations();
+    const store = useChatStore.getState();
+    store.updateSlot(store.createSlot('old'), { isStreaming: true });
+    store.moveConversationToTop('old', { lastActivityAt: 3000 });
+
+    list([at('new', 2000), at('old', 1000, 'renamed')]);
+    await loadSidebarConversations({ again: true });
+
+    expect(owned()).toEqual(['old', 'new']);
+    expect(useChatStore.getState().conversations[0]).toMatchObject({ title: 'renamed', lastActivityAt: 3000 });
+  });
+
   it('leaves it in Shared chats alone once the server lists it there', async () => {
     pages(['old']);
     await loadSidebarConversations();
@@ -874,6 +895,15 @@ describe('a chat still being answered, when a list read does not hold it', () =>
     await refreshSidebarList('owned');
     expect(owned()).toEqual(['old']);
     expect(useChatStore.getState().sharedConversations.map((c) => c.id)).toEqual(['first']);
+  });
+
+  it('lets the row go when its first answer failed, as the server no longer lists it', async () => {
+    useChatStore.getState().updateSlot(answering('first'), { isStreaming: false });
+    pages(['old']);
+
+    await loadSidebarConversations();
+
+    expect(owned()).toEqual(['old']);
   });
 
   it('lets the row go once nothing here is answering it', async () => {

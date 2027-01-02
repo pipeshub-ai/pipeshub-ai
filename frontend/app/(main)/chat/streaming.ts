@@ -24,7 +24,7 @@ import { planStreamCallbacks } from './plan-stream';
 import { hasSavedDurableStream } from './durable-run-stream';
 import { AgentsApi } from '@/app/(main)/agents/api';
 import { confirmNewChatEngine } from './new-chat-engine';
-import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, assistantStreamTools, chatSwitches, projectOfChat } from './store';
+import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, assistantStreamTools, chatSwitches, isInRail, projectOfChat } from './store';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import { buildChatArtifact } from './utils/build-chat-artifact';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
@@ -1279,6 +1279,30 @@ function rowsWithFrame(
   );
 }
 
+/**
+ * A question or a new answer in the chat puts its row first when it is asked, not when it is answered: the rail shows
+ * the newest few chats and the open one, so a chat further down would leave it, still running, when the person opens
+ * another. A send the server refuses leaves the row there until the lists are next read.
+ */
+function leadRail(convId: string): void {
+  useChatStore.getState().moveConversationToTop(convId, {});
+}
+
+/**
+ * For a chat no rail list holds (opened from More or a link): reads the lists again, once, called on the first sign of
+ * the answer. Not on `conversation_created`, which the server can send before it has saved the question.
+ */
+function railCatchUp(slotId: string): () => void {
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    const state = useChatStore.getState();
+    const slot = state.slots[slotId];
+    if (slot?.convId && !slot.isTemp && !slot.isTemporaryChat && !isInRail(state, slot.convId)) state.bumpConversationsVersion();
+  };
+}
+
 export async function streamMessageForSlot(
   slotId: string,
   query: string,
@@ -1566,6 +1590,8 @@ export async function streamMessageForSlot(
   if (isNewConversation && !slot.isTemporaryChat) {
     store.addPendingConversation(slotId);
   }
+  if (slot.convId) leadRail(slot.convId);
+  const listOnceSaved = railCatchUp(slotId);
 
   debugLog.flush('stream-started', { slotId, convId: slot.convId, isNew: isNewConversation });
 
@@ -1731,6 +1757,7 @@ export async function streamMessageForSlot(
         }
         // The server answered that no answer follows: no thinking state.
         if (chatExtension.stream.skipsAnswer(data as SSEConnectedEvent | undefined)) {
+          listOnceSaved();
           cancelPendingStatus();
           stopIdleStatus();
           useChatStore.getState().updateSlot(slotId, {
@@ -1763,6 +1790,7 @@ export async function streamMessageForSlot(
 
       onStatus: (data) => {
         if (!slotIsOnRun(slotId, streamRunId)) return;
+        listOnceSaved();
         const statusMessage: StatusMessage = {
           id: `status-${Date.now()}`,
           status: data.status,
@@ -1780,12 +1808,14 @@ export async function streamMessageForSlot(
 
       onParts: (parts) => {
         if (!slotIsOnRun(slotId, streamRunId)) return;
+        listOnceSaved();
         latestParts = parts;
         scheduleFlush();
       },
 
       onChunk: (data) => {
         if (!slotIsOnRun(slotId, streamRunId)) return;
+        listOnceSaved();
         if (ignoreChunks) return;
         // A stopped run's final frame can carry an empty `accumulated`; taking
         // it would wipe the partial answer the user chose to keep.
@@ -1851,6 +1881,7 @@ export async function streamMessageForSlot(
       },
       onAskUserQuestion: (data: SSEAskUserQuestionEvent) => {
         if (!slotIsOnRun(slotId, streamRunId) || !isShowableAskUserQuestion(data)) return;
+        listOnceSaved();
         // Stop accumulating answer_chunks so no partial answer is shown
         // above the question card.
         ignoreChunks = true;
@@ -1888,6 +1919,7 @@ export async function streamMessageForSlot(
 
       onComplete: (data) => {
         if (!slotIsOnRun(slotId, streamRunId)) return;
+        listOnceSaved();
         if (flushTimer !== null) { clearTimeout(flushTimer); flushTimer = null; }
         flushQueuedNow();
         latestParts = [];
@@ -2674,6 +2706,9 @@ export async function streamRegenerateForSlot(
   const slotNow = useChatStore.getState().slots[slotId];
   if (!slotNow || slotNow.temporaryChatDeleted) return;
 
+  leadRail(slot.convId);
+  const listOnceSaved = railCatchUp(slotId);
+
   const abortController = new AbortController();
   const runId = generateRunId();
   let streamRunId = runId ?? null;
@@ -2821,6 +2856,7 @@ export async function streamRegenerateForSlot(
 
     onStatus: (data) => {
       if (!slotIsOnRun(slotId, streamRunId)) return;
+      listOnceSaved();
       const statusMessage: StatusMessage = {
         id: `status-${Date.now()}`,
         status: data.status,
@@ -2838,12 +2874,14 @@ export async function streamRegenerateForSlot(
 
     onParts: (parts) => {
       if (!slotIsOnRun(slotId, streamRunId)) return;
+      listOnceSaved();
       latestParts = parts;
       scheduleFlush();
     },
 
     onChunk: (data) => {
       if (!slotIsOnRun(slotId, streamRunId)) return;
+      listOnceSaved();
       if (ignoreChunks) return;
       if (!data.accumulated && useChatStore.getState().slots[slotId]?.stopping) return;
       debugLog.chunk();
@@ -2907,6 +2945,7 @@ export async function streamRegenerateForSlot(
 
     onComplete: async (data) => {
       if (!slotIsOnRun(slotId, streamRunId)) return;
+      listOnceSaved();
       const wasStopped = Boolean(useChatStore.getState().slots[slotId]?.stopping);
       if (flushTimer !== null) {
         clearTimeout(flushTimer);
@@ -3600,6 +3639,7 @@ export async function followDurableRunInSlot(
   const pendingAssistantId = createPendingAssistantId();
   const messages = [...fresh.messages];
   if (question !== undefined) {
+    leadRail(sessionId);
     messages.push({
       role: 'user',
       content: [{ type: 'text', text: question }],

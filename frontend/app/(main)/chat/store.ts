@@ -531,29 +531,41 @@ function listsInYourChats(slot: ChatSlot): boolean {
   return !slot.threadAgentId && !slot.projectId && !slot.isTemporaryChat;
 }
 
-/** This tab is still answering in the chat, or has not settled its first turn: the server may not list it yet. */
+/**
+ * This tab is still answering in the chat: the server may not list it yet. Not `isTemp`, which a first turn that failed
+ * leaves set: its row would outlive the chat's archive or delete elsewhere.
+ */
 function isLiveSlot(slot: ChatSlot): boolean {
-  return slot.isTemp || slot.isStreaming || slot.stopping || slot.durableRun != null;
+  return slot.isStreaming || slot.stopping || slot.durableRun != null;
 }
 
 /**
- * A server page of Your chats plus the rows of chats still running here that it does not hold. The page can be
- * older than the chat (fetched before its row existed) or cut it off by its limit; dropping the row would hide a
- * running chat until its answer ends.
+ * A server page of Your chats, with the chats still running here where this tab has them. The page can be older than
+ * the chat or than its newest question, or cut it off by its limit; taking the page as it is would hide a running chat
+ * until its answer ends. A row the page does hold keeps all it says but its time.
  */
 export function withLiveConversations(
   page: Conversation[],
   current: Conversation[],
   slots: Record<string, ChatSlot>,
 ): Conversation[] {
-  const listed = new Set(page.map((c) => c.id));
+  const time = getConversationLastActivityMs;
+  const listed = new Map(page.map((c) => [c.id, c]));
   const live = new Set(
     Object.values(slots)
       .filter((slot) => slot.convId && listsInYourChats(slot) && isLiveSlot(slot))
       .map((slot) => slot.convId as string),
   );
-  const kept = current.filter((c) => live.has(c.id) && !listed.has(c.id));
-  return kept.length === 0 ? page : orderPinnedFirst([...kept, ...page]);
+  const kept = current.flatMap((c) => {
+    if (!live.has(c.id)) return [];
+    const row = listed.get(c.id);
+    if (!row) return [c];
+    return time(row) < time(c) ? [{ ...row, lastActivityAt: c.lastActivityAt ?? time(c) }] : [];
+  });
+  if (kept.length === 0) return page;
+  const keptIds = new Set(kept.map((c) => c.id));
+  const rows = [...kept, ...page.filter((c) => !keptIds.has(c.id))];
+  return orderPinnedFirst(rows.sort((a, b) => time(b) - time(a)));
 }
 
 function withoutId(ids: Set<string>, id: string): Set<string> {
@@ -1188,6 +1200,20 @@ export function projectRailRows(rail: ProjectRail | null | undefined): Conversat
   return rail ? Object.values(rail.lists).flatMap((list) => list.rows) : NO_RAIL_ROWS;
 }
 
+/** Whether a rail list holds the chat, the ones not on screen included. */
+export function isInRail(
+  state: Pick<ChatState, 'conversations' | 'sharedConversations' | 'agentConversations' | 'agentSharedConversations' | 'projectRail'>,
+  conversationId: string,
+): boolean {
+  return [
+    state.conversations,
+    state.sharedConversations,
+    state.agentConversations,
+    state.agentSharedConversations,
+    projectRailRows(state.projectRail),
+  ].some((rows) => rows.some((c) => c.id === conversationId));
+}
+
 /** Apply `change` to each section of the project rail; the same object back when nothing changed. */
 function patchProjectRail(rail: ProjectRail | null, change: (rows: Conversation[]) => Conversation[]): ProjectRail | null {
   if (!rail) return rail;
@@ -1677,9 +1703,11 @@ export const useChatStore = create<ChatState>(keepingApi((set, get) => ({
       const now = new Date().toISOString();
       const row: Conversation = {
         id: convId,
-        title: title ?? '',
+        title: title ?? slot.conversationTitle ?? '',
         createdAt: now,
         updatedAt: now,
+        // Later than every row's, so it stays first in a list read again when this tab's clock is behind the server's.
+        lastActivityAt: Math.max(Date.now(), ...state.conversations.map((c) => getConversationLastActivityMs(c) + 1)),
         isShared: false,
         isOwner: true,
         sharedWith: [],
@@ -2115,6 +2143,7 @@ export const useChatStore = create<ChatState>(keepingApi((set, get) => ({
         ...state.conversations,
         ...state.sharedConversations,
         ...state.agentConversations,
+        ...state.agentSharedConversations,
         ...projectRailRows(state.projectRail),
       ];
       const [own] = listed.filter((c) => c.id === conversationId).sort((a, b) => time(b) - time(a));
@@ -2143,6 +2172,7 @@ export const useChatStore = create<ChatState>(keepingApi((set, get) => ({
         conversations: toTop(state.conversations),
         sharedConversations: toTop(state.sharedConversations),
         agentConversations: toTop(state.agentConversations),
+        agentSharedConversations: toTop(state.agentSharedConversations),
         projectRail: patchProjectRail(state.projectRail, toTop),
         moreChats: patchMoreChatsRows(state.moreChats, (rows) => rows.map(touch)),
       };
@@ -2150,6 +2180,7 @@ export const useChatStore = create<ChatState>(keepingApi((set, get) => ({
         next.conversations === state.conversations &&
         next.sharedConversations === state.sharedConversations &&
         next.agentConversations === state.agentConversations &&
+        next.agentSharedConversations === state.agentSharedConversations &&
         next.projectRail === state.projectRail &&
         next.moreChats === state.moreChats
       ) {
