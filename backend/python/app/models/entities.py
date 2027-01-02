@@ -4086,6 +4086,8 @@ class CodeFileRecord(Record):
     # generated. Classified by the connector from the path alone; the resolver
     # reads it instead of re-deriving "is this a test?" from the path.
     file_role: str | None = None
+    # The connector's "Index Generated Code" switch for this save (GitHub/GitLab; None: no generated-outcome rule). Never stored or sent.
+    _generated_ok: bool | None = PrivateAttr(default=None)
     # The commit this version of the file was synced at (P-8).
     commit_sha: str | None = None
     # The connector found the file larger than it will download (its size was never read: the host left it out of a
@@ -4140,7 +4142,8 @@ class CodeFileRecord(Record):
             "fileHash": self.file_hash,
             "extension": self.extension,
             "language": self.language,
-            "fileRole": self.file_role,
+            # Left out when unknown: the stores merge a code-file write, so the stored role is kept.
+            **({"fileRole": self.file_role} if self.file_role is not None else {}),
             "commitSha": self.commit_sha,
             # The record's scope, so a path is looked up within a connector and a repo, not across the organisation.
             "connectorId": self.connector_id,
@@ -4478,6 +4481,7 @@ class AppUser(StampedOnce):
     source_created_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the user creation in the source system")
     source_updated_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the user update in the source system")
     is_active: bool = Field(default=False, description="Whether the user is active")
+    is_disabled: bool = Field(default=False, description="Whether an admin has switched the user's account off here; read only, never stored from here")
     title: str | None = Field(default=None, description="Title of the user")
     is_guest: bool = Field(default=False, description="Whether the source directory lists the user as a guest; a synced guest is not made an org member")
     source_role: str | None = Field(default=None, description="The user's administrative role in the source (e.g. team admin); not a job title and not stored")
@@ -4504,6 +4508,7 @@ class AppUser(StampedOnce):
             org_id=data.get("orgId", ""),
             user_id=data.get("userId"),
             is_active=data.get("isActive", False),
+            is_disabled=data.get("isDisabled") is True,
             full_name=data.get("fullName"),
             title=data.get("designation") or data.get("title"),
             source_user_id=data.get("sourceUserId", ""),

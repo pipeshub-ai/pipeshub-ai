@@ -1,3 +1,4 @@
+import { idOperator } from '../id-filter-guard/mongo';
 /**
  * Mongo implementation of the conversation repository. The queries are the
  * ones the controllers used to run, moved here unchanged (same filters,
@@ -723,6 +724,13 @@ const sessionTypeOf = (
 ): 'chat' | 'agent' | null => (t === 'chat' || t === 'agent' ? t : null);
 
 const HANDOVER_BATCH = 10_000;
+
+/**
+ * The answers naming any of these citations. Every stored citation id is an ObjectId; saying so lets a partial
+ * index filtered by that type serve the query, and one filtered by existence still does.
+ */
+const citingAnyOf = <T>(ids: T[]): { $in: T[]; $type: 'objectId' } =>
+  idOperator({ $in: ids, $type: 'objectId' as const });
 
 export class MongoConversationRepository implements ConversationRepository {
   internalSessionFields(): ReadonlySet<string> {
@@ -3606,7 +3614,7 @@ export class MongoConversationRepository implements ConversationRepository {
     const named = await ChatSessionMessage.find(
       {
         orgId,
-        'citations.citationId': { $in: oids(wanted) },
+        'citations.citationId': citingAnyOf(oids(wanted)),
         ...(exceptSession ? { sessionId: { $ne: exceptSession } } : {}),
       },
       { citations: 1 },
@@ -4370,7 +4378,9 @@ export class MongoConversationRepository implements ConversationRepository {
         const rows = await ChatSessionMessage.find(
           {
             orgId: org,
-            'citations.citationId': { $in: cited.slice(i, i + REDACT_PAGE) },
+            'citations.citationId': citingAnyOf(
+              cited.slice(i, i + REDACT_PAGE),
+            ),
           },
           { _id: 1, sessionId: 1 },
         ).lean();
@@ -4703,7 +4713,7 @@ export class MongoConversationRepository implements ConversationRepository {
     const citing = new Set<string>();
     for (const page of redactPages(cited)) {
       for (const r of await ChatSessionMessage.find(
-        { orgId: org, 'citations.citationId': { $in: page } },
+        { orgId: org, 'citations.citationId': citingAnyOf(page) },
         { _id: 1, sessionId: 1 },
       ).lean()) {
         rows.add(String(r._id));
@@ -4982,7 +4992,7 @@ export class MongoConversationRepository implements ConversationRepository {
     );
     for (const page of redactPages([...cited.keys()])) {
       const citing = await ChatSessionMessage.find(
-        { orgId: oid(orgId), 'citations.citationId': { $in: page } },
+        { orgId: oid(orgId), 'citations.citationId': citingAnyOf(page) },
         { ...FILE_ROW_FIELDS, 'citations.citationId': 1 },
       )
         .read('primary')

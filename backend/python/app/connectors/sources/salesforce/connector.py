@@ -1,17 +1,16 @@
 import asyncio
 import json
 import logging
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, suppress
 import mimetypes
 import httpx
 import re
 import base64
 
 from logging import Logger
-from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, DefaultDict, Iterable, Dict, Mapping, List, Optional, Set, Tuple, Type, TypeAlias, TypeVar
+from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, DefaultDict, Iterable, Dict, Mapping, List, Optional, Set, Tuple, Type, TypeAlias, TypeVar
 from urllib.parse import parse_qsl, quote, urlsplit
 from uuid import uuid4
-from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils import error_class
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.html_markdown import html_to_markdown, html_to_markdown_async
@@ -76,11 +75,31 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
-from app.connectors.sources.salesforce.api_errors import SalesforceRequestFailed, salesforce_error
+from app.connectors.sources.salesforce.api_errors import (
+    LIMIT_EXCEEDED,
+    RIGHT_LOST,
+    RequestUnanswered,
+    SalesforceRequestFailed,
+    not_told,
+    refuses,
+    salesforce_error,
+    stream_error,
+)
 from app.connectors.sources.salesforce.common.apps import SalesforceApp
 from app.connectors.sources.salesforce.deletions import TRACKED as DELETION_TRACKED
-from app.connectors.sources.salesforce.deletions import DeletionStart
+from app.connectors.sources.salesforce.deletions import DeletionStart, WentOutOfSight
+from app.connectors.sources.salesforce.deletions import IdPages
 from app.connectors.sources.salesforce.deletions import SalesforceDeletions
+from app.connectors.sources.salesforce.discussions import (
+    CASE_ID,
+    DEAL_ID,
+    EVERYONE,
+    TASK_ID,
+    Discussion,
+    DiscussionReader,
+    NoChatterError,
+    ReadAhead,
+)
 from app.connectors.sources.salesforce.eligibility import (
     READER_USER_TYPES,
     READERS_SOQL,
@@ -92,7 +111,26 @@ from app.connectors.sources.salesforce.field_security import (
     IncompleteListError,
     refused_for_good,
 )
+from app.connectors.core.base.data_store.graph_data_store import (
+    is_timeout,
+    take_timeout_retry,
+    wait_out_timeout,
+)
 from app.connectors.sources.salesforce.file_links import SalesforceFileLinks
+from app.connectors.sources.salesforce.hidden_values import drop_what_was_read_out, empty_hidden_values, named_by_subject
+from app.connectors.sources.salesforce.late_changes import ListedRows
+from app.connectors.sources.salesforce.people_companies import (
+    MATCHED_BY_ID,
+    AccountCompanies,
+    CrmPeople,
+    PersonRow,
+    Placed,
+    changed_since,
+    removable_company,
+    save_rows,
+)
+from app.connectors.sources.salesforce.record_files import FilesSeen, FoundFile, SalesforceRecordFiles, file_name
+from app.connectors.sources.salesforce.record_waits import RecordWaits, freed_before, queue_failed_again
 from app.connectors.sources.salesforce.rows import (
     SalesforceRole,
     SalesforceUser,
@@ -100,17 +138,51 @@ from app.connectors.sources.salesforce.rows import (
     _sanitize_soql_id,
     _sanitize_soql_ids_batch,
 )
+from app.connectors.sources.salesforce.session import SalesforceSession, SignIn, ask_no_more, asks_no_more, patient
+from app.connectors.sources.salesforce.sight import (
+    FILES,
+    RECORD_KINDS,
+    ROLES,
+    USERS,
+    ConnectedAccount,
+    LastSync,
+    Sight,
+    given,
+    kind_of,
+    look,
+    look_again,
+    note_kept,
+    stored_ids,
+)
 from app.connectors.sources.salesforce.sync_notices import (
+    ACCESS_NOT_FOLLOWED,
+    ANOTHER_ACCOUNT,
+    CHATTER_GONE,
     CHATTER_NEEDS_VIEW_ALL,
     FIELD_RIGHTS_UNREAD,
+    FILES_REFUSED,
+    FILES_UNCHECKED,
+    FILE_REFUSED,
+    INDEXED_AGAIN,
+    INDEXED_AGAIN_NOTICE,
+    INTERNAL_FILES_HIDDEN,
+    INTERNAL_LEFT_OUT,
+    LIST_PRICE_WITHHELD,
+    NO_EMAILS,
+    PRICE_BOOKS_REFUSED,
+    RIGHTS_CHANGED,
+    TASKS_NOT_SAID,
     Notice,
     SyncProblems,
     fields_left_out,
     fields_needed,
     fields_withheld,
+    file_refusal,
+    not_answered,
     object_cut,
     object_unread,
     object_waits,
+    sees_less,
     stopped_sync_notice,
     stops_the_run,
     unreadable_list,
@@ -121,6 +193,7 @@ from app.connectors.sources.salesforce import custom_fields as salesforce_attrib
 from app.connectors.sources.salesforce.declaration import SALESFORCE_DECLARATION
 from app.connectors.sources.salesforce.soql_fields import (
     DROPPABLE,
+    LIST_PRICE,
     fields_with_rights,
     fields_within,
     id_batches,
@@ -129,6 +202,7 @@ from app.connectors.sources.salesforce.soql_fields import (
     query_bytes,
     readable_select,
     with_fields,
+    withheld_fields,
     withheld_names,
     without_hidden,
 )
@@ -137,14 +211,20 @@ from app.connectors.sources.salesforce.steps import (
     CASE_SOQL,
     CONTACT_SOQL,
     FILE_LINKS_SELECT,
+    FILE_PARENTS,
+    FILE_SOQL,
+    FILED_BY_STORED_PARENT,
     LEAD_SOQL,
     LINE_ITEM_SOQL,
     OPPORTUNITY_SOQL,
     PRODUCT_SOQL,
+    STEPS,
     TASK_SOQL,
+    USER_SOQL,
+    accounts_without_deals,
     parents_of,
 )
-from app.connectors.sources.salesforce.sync_window import checkpoint_for
+from app.connectors.sources.salesforce.sync_window import CHECKPOINT_OVERLAP_MS, checkpoint_for
 from app.connectors.sources.salesforce.sync_window import soql_datetime as to_soql_datetime
 from app.ee.permission_sync.salesforce import SalesforcePermissionsMixin
 from app.exceptions.graph_db_exceptions import GraphQueryError
@@ -162,7 +242,7 @@ from app.models.entities import (
     RecordType,
     TicketRecord,
 )
-from app.modules.entity_resolution.organizations import accounts_last, extracted_organization_id
+from app.modules.indexing.parse_now_marker import PARSE_NOW_AT, PARSE_NOW_STATUS, ParseNowStatus
 from collections import defaultdict
 
 from app.models.blocks import (
@@ -180,7 +260,8 @@ from app.models import entities
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.definition import Cardinality
 from app.models.work_state import StateCategory, state_category_of
-from app.services.graph_db.common.record_visibility import in_connector_trash
+from app.services.graph_db.common.connector_delete import KEEPS_A_PERSON, removable_person
+from app.services.graph_db.common.record_visibility import HAS_INDEXED_COPY, in_connector_trash, is_searchable_record
 from app.connectors.utils.value_mapper import map_status
 from app.services.notification.types import (
     NotificationOutcome,
@@ -194,13 +275,13 @@ from app.sources.client.salesforce.salesforce import (
     SalesforceConfig,
     SalesforceResponse,
 )
-from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.utils.html_utils import embed_html_images_as_base64
 from app.sources.external.salesforce.salesforce_data_source import SalesforceDataSource
 from app.utils.error_class import log_skipped_part
 from app.utils.oauth_config import normalize_salesforce_instance_url
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_errors import INDEXING_STOPPED
 
 
 # ---------------------------------------------------------------------------
@@ -301,6 +382,7 @@ class ChatterComment(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     id: Optional[str] = None
+    createdDate: Optional[str] = None
     user: Optional[ChatterUser] = None
     body: Optional[ChatterBody] = None
     parent: Optional[Dict[str, Any]] = None
@@ -317,6 +399,8 @@ class ChatterElement(BaseModel):
     feedElementType: Optional[str] = None
     createdDate: Optional[str] = None
     actor: Optional[ChatterUser] = None
+    parent: Optional[Dict[str, Any]] = None
+    visibility: Optional[str] = None
     body: Optional[ChatterBody] = None
     header: Optional[Dict[str, Any]] = None
     capabilities: Optional[Dict[str, Any]] = None
@@ -360,6 +444,7 @@ class SalesforceOpportunity(_CustomFieldsRow):
     IsWon: Optional[bool] = None
     IsClosed: bool | None = None
     IsDeleted: Optional[bool] = None
+    SystemModstamp: Optional[str] = None
     CreatedDate: Optional[str] = None
     LastModifiedDate: Optional[str] = None
     Opportunities: Optional[Dict[str, Any]] = None
@@ -439,6 +524,8 @@ class SalesforceContentVersion(BaseModel):
     Checksum: Optional[str] = None
     LastModifiedDate: Optional[str] = None
     CreatedDate: Optional[str] = None
+    # Set by the sync for a file it found by the records it is on. Without an Id, Salesforce does not show its version.
+    found: Optional[FoundFile] = Field(default=None, exclude=True)
 
 
 class SalesforceContact(BaseModel):
@@ -455,9 +542,11 @@ class SalesforceContact(BaseModel):
     Department: Optional[str] = None
     LeadSource: Optional[str] = None
     Description: Optional[str] = None
-    Account: Optional[Dict[str, Any]] = None
+    AccountId: Optional[str] = None
     CreatedDate: Optional[str] = None
     LastModifiedDate: Optional[str] = None
+    SystemModstamp: Optional[str] = None
+    IsDeleted: Optional[bool] = None
 
 class SalesforceAccount(BaseModel):
     """A row from the Salesforce Account object."""
@@ -499,6 +588,7 @@ class SalesforceLead(BaseModel):
     LastModifiedDate: Optional[str] = None
     ConvertedDate: Optional[str] = None
     ConvertedContactId: Optional[str] = None
+    IsDeleted: Optional[bool] = None
 
 
 class SalesforceLineItem(BaseModel):
@@ -621,6 +711,8 @@ _T = TypeVar("_T")
 _DESCRIBE_TTL_MS = 60 * 60 * 1000
 # Ids in one IN list added to a record query: with every field that can select, it stays under Salesforce's 16 KB URI limit.
 _IDS_PER_QUERY = 150
+# What the ids of tasks and events begin with.
+_ACTIVITIES = (TASK_ID, "00U")
 # What the discussion of a deal or case shows of a call logged there, and a deal of its tasks.
 _LOGGED_CALL_FIELDS = frozenset({"task.subject", "task.description"})
 # What the text of a deal or case says of other records: of calls and tasks, and a deal the names of its account's cases.
@@ -628,8 +720,25 @@ _SAID_OF_OTHERS = {
     "Opportunity": {"Task": _LOGGED_CALL_FIELDS, "Case": frozenset({"case.subject"})},
     "Case": {"Task": _LOGGED_CALL_FIELDS},
 }
-# Per kind of record, the hidden fields its last sync found, noted before it writes a record (_hidden_fields).
+# Beside the hidden fields of deals and cases: their internal posts and comments, which partners and customers may not see.
+_INTERNAL_POSTS = "internal posts"
+# The only fields that the text of such a record says. That of a deal or case can say any of its fields, in a post about a
+# change.
+_SAID_ITSELF = {
+    "Product2": frozenset({"product2.description"}), "OpportunityLineItem": frozenset(),
+    "Task": frozenset({"task.subject", "task.description"}),
+}
+# Per kind of record, the hidden fields its last sync found, noted before it writes a record (_hidden_fields), and under
+# the kind's name with the first ending, whether every text in search leaves them out (_note_hidden). With the second, the
+# fields of its own whose rights some sync has looked up: no text says another one, and one that the connected user cannot
+# read any more counts as hidden.
 HIDDEN_FIELDS_SYNC_POINT_KEY = "hidden_fields"
+_LEFT_OUT_OF_TEXTS = "LeftOutEverywhere"
+_LOOKED_UP = "LookedUp"
+# A text can have been read from Salesforce this long before it was in search.
+_INDEXING_TAKES_MS = 10 * 60 * 1000
+# Ends the stored revision of a product that has no readers yet: who may see it was not known when it was written.
+_NO_READERS = ", no readers"
 USERS_SYNC_POINT_KEY = "users"
 ROLES_SYNC_POINT_KEY = "roles"
 USER_GROUPS_SYNC_POINT_KEY = "user_groups"
@@ -642,12 +751,54 @@ CASES_SYNC_POINT_KEY = "cases"
 TASKS_SYNC_POINT_KEY = "tasks"
 FILES_SYNC_POINT_KEY = "files"
 ACCOUNTS_SYNC_POINT_KEY = "accounts"
+# What is known of the Chatter posts in texts, and kept on a full sync as these are: ``posts``: some texts may hold them;
+# ``missingSince``: those finished since then may lack them, and ``owedSince``: the same, while they are sent to be made
+# again; ``unlistedSince``: which posts changed since then was not listed, _EVER: not one was (_catch_up_on_posts);
+# ``seen``: the connected user had Chatter at some time. Before that nobody knows whether there are posts.
 DISCUSSIONS_SYNC_POINT_KEY = "discussions"
+_EVER = 1
 FROZEN_USERS_SYNC_POINT_KEY = "frozen_users"
 FILES_LAYOUT_SYNC_POINT_KEY = "files_layout"
+# Whether a sync could ever read the emails, and which files may have come by one all the same (SalesforceRecordFiles.emails_note).
+EMAIL_FILES_SYNC_POINT_KEY = "email_files"
+# "held": whether an external user may hold access to records. Noted before the first of them gets any, and taken away once no
+# stored access of theirs is left. "employees": who Salesforce showed as an internal user, of those with an account here.
+EXTERNAL_ACCESS_SYNC_POINT_KEY = "external_access"
 # Parents whose older children a child step still owes a read: {"Task": [ids], "ContentVersion": [ids]}.
 OWED_BACKFILL_SYNC_POINT_KEY = "owed_parent_backfill"
 _CHILD_CHECKPOINTS = {"Task": TASKS_SYNC_POINT_KEY, "ContentVersion": FILES_SYNC_POINT_KEY}
+# The steps that read on while the connected user does not see all of their records (sight.py).
+_SIGHT_CHECKPOINTS = {
+    "Account": ACCOUNTS_SYNC_POINT_KEY, "Opportunity": DEALS_SYNC_POINT_KEY, "Case": CASES_SYNC_POINT_KEY,
+    "Product2": PRODUCTS_SYNC_POINT_KEY, **_CHILD_CHECKPOINTS,
+}
+# What the connected user has to see for a file to be gone that is not shown on its record.
+_SHOWS_FILES = (FILES, *FILE_PARENTS)
+# The checkpoint of each step whose records leave out the fields Salesforce hides from somebody (``_since``), and the records
+# that say them. A line item is shown with its deal, in the links to it.
+_FIELD_STEPS = {
+    "Product2": (PRODUCTS_SYNC_POINT_KEY, RecordType.PRODUCT), "Opportunity": (DEALS_SYNC_POINT_KEY, RecordType.DEAL),
+    "OpportunityLineItem": (SOLD_IN_SYNC_POINT_KEY, RecordType.DEAL), "Case": (CASES_SYNC_POINT_KEY, RecordType.CASE),
+    "Task": (TASKS_SYNC_POINT_KEY, RecordType.TASK),
+}
+# Among a step's ``hiddenFields``: not every one of its records was written without the others yet.
+_NOT_KNOWN = "?"
+# Beside such a checkpoint, under its key with this ending and kept on a full sync: how every text of the kind was made
+# (``readAs``), or each one since ``madeSince``, up to when it says everything (``lastSyncTimestamp``) and what it leaves out
+# (``hiddenFields``). A full sync writes every record, but has only those texts made again that say something else by now
+# (_text_stands).
+_TEXTS = "_texts"
+# The same way: the rows the last sync was shown of the minutes that the next one reads again (late_changes.py). By what the
+# ids begin with.
+_ROWS = "_rows"
+_WRITTEN_ABOUT = {DEAL_ID: DEALS_SYNC_POINT_KEY, CASE_ID: CASES_SYNC_POINT_KEY}
+_MADE_OR_ON_ITS_WAY = frozenset({
+    ProgressStatus.COMPLETED.value, ProgressStatus.QUEUED.value, ProgressStatus.IN_PROGRESS.value,
+})
+# To be raised with each change to what a text says: the next full sync then makes all of them again.
+_TEXTS_VERSION = 1
+# Salesforce empties its recycle bin after 15 days. What was deleted before that is in no list.
+_DELETED_IS_LISTED_MS = 14 * 24 * 60 * 60 * 1000
 # Files moved out of the org-wide files group into their parent's group (FILES_LAYOUT 2).
 FILES_LAYOUT_VERSION = 2
 
@@ -726,6 +877,10 @@ async def _get_nodes_by_field_in_batched(
         if page:
             merged.extend(page)
     return merged
+
+
+async def _as_pages(rows: list[_T]) -> AsyncGenerator[list[_T], None]:
+    yield rows
 
 
 def _date_bound_conditions(
@@ -816,6 +971,12 @@ def _ts_in_bounds(
         )
     ])\
     .with_info(CONNECTOR_EMAIL_IDENTITY_INFO)\
+    .with_resilience_config(
+        rate_limit=50,       # Salesforce publishes no limit per second; its limits are per day and on long requests
+        max_retries=5,       # 6 attempts, with up to a minute of waiting between them
+        base_delay=2.0,
+        max_delay=30.0,
+    )\
     .configure(lambda builder: builder
         .with_icon(IconPaths.connector_icon(Connectors.SALESFORCE.value))
         .add_documentation_link(DocumentationLink(
@@ -919,6 +1080,15 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
         # Data source and configuration
         self.data_source: Optional[SalesforceDataSource] = None
+        # Sends the data source's requests, and keeps its sign-in (session.py).
+        self._session: Optional[SalesforceSession] = None
+        # Whose account that is, what the last sync noted of it, and what this one found it sees (sight.py).
+        self._account = ConnectedAccount(lambda: self.records_sync_point)
+        self._last_sync = LastSync()
+        self._sight = Sight()
+        # By kind, the fields its records were written without when this sync looked (``_since``).
+        self._written_without: dict[str, list[str]] = {}
+        self._waits = RecordWaits(self._account_is_new)
         self.api_version = DEFAULT_API_VERSION
 
         self.sync_filters: FilterCollection = FilterCollection()
@@ -929,6 +1099,17 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         # out (the stored graph still links it until the run ends). None on incremental runs.
         self._full_run_parents: Optional[set[str]] = None
         self._moved_parents: set[str] = set()
+        # What this sync's file step saw on the records, for the steps after it.
+        self._files_seen = FilesSeen()
+        # The external users with an account here (_external_people) and whether files for internal users only are hidden
+        # (_hides_internal_files), None while this sync did not ask. And whether it has settled who reads each stored file.
+        self._external: set[str] | None = None
+        self._hidden: bool | None = None
+        self._files_settled = False
+        # The version of each account's file the date filter left out, by the external id its copy would have: it is not
+        # read again in every sync. And the bounds of that filter, each higher the less it lets through.
+        self._files_past_filter: dict[str, str] = {}
+        self._file_filter: tuple[float, ...] = ()
         # Per sync: whether each child step had a checkpoint when the sync started (_owe_children).
         self._children_tracked: dict[str, bool] = {}
         # The record step running, and the sync's skipped-row count when it started (_run_step).
@@ -942,6 +1123,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         # The object types this sync could not read; the run fails once every other step has run.
         self._failed_steps: list[str] = []
         self._failed_objects: set[str] = set()
+        # Those of them an answer that may pass kept from being read, their own or that of a kind they wait for: not one
+        # refused for good, nor what waits for it. And the products while Salesforce cannot say who may see their price.
+        self._failed_now: set[str] = set()
         # Each object's describe answer for this sync (None: unreadable), to select only readable fields.
         self._describes: dict[str, tuple[int, dict[str, Any]]] = {}
         # Custom fields kept as record attributes this sync (``_load_attribute_fields``): the fetched ones by
@@ -958,8 +1142,36 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         # so far when it writes every record again because they changed (_since; None: it does not).
         self._step_hidden: list[str] | None = None
         self._rewritten: set[str] | None = None
+        # Of the same step: whether nothing came back that its records were written without; how a text of its kind is made
+        # now (None: nobody knows what the stored ones say); up to when those say everything, None: one may say something
+        # else; and from when on they were made that way, None: all of them (_since, _known_texts).
+        self._only_hides_more = False
+        self._read_as: str | None = None
+        self._texts_since: int | None = None
+        self._made_since: int | None = None
+        # What this sync is shown of deals, cases and what people say about them (_listed_rows).
+        self._listed: ListedRows | None = None
+        # The Salesforce user the connector is signed in as, once a sync has looked (_register_authenticated_identity).
+        self._signed_in_as: str | None = None
+        # The kinds this sync took out of search.
+        self._taken_out: set[str] = set()
         # Set when a paged query ended with "more" but no URL to continue, so what it read is a cut.
         self._soql_cut = False
+        # Set when Salesforce could not say what products cost, or to whom it shows that: the next sync reads the same products again.
+        self._prices_unread = False
+        self._discussions = ReadAhead(self._read_discussions)
+        # When Salesforce last refused to list posts, and whether it has Chatter for the connected user at all.
+        self._posts_refused: tuple[int, bool] = (0, True)
+        # Whether this sync could list the posts that changed; None: Salesforce has no Chatter for the connected user.
+        self._posts_listed: bool | None = True
+        # Whether this sync knows of each post in a text that was changed or deleted since (_catch_up_on_posts).
+        self._posts_known = True
+        # Of this sync: from when on, and when the discussion of which record changed (_changed_discussions).
+        self._changed: tuple[int, dict[str, int]] | None = None
+        # When what is hidden was last noted before this service started: its own notes move that time (_note_hidden).
+        self._noted_before: int | None = None
+        # Set when Salesforce could not say whether products and price books are open to everybody.
+        self._defaults_unread = False
         # This run's user listing, for the authenticator's link; None until the user sync builds one.
         self._user_listing: SourceUserListing | None = None
 
@@ -986,12 +1198,18 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         api_version: str,
         q: str,
         queryAll: bool = False,
+        first: Optional[SalesforceResponse] = None,
+        *,
+        whole: bool = False,
     ) -> SalesforceRawPageStream:
         """Stream a paginated SOQL query, yielding one Salesforce response page per yield.
 
         Each yielded value is the `records` list for a single Salesforce page (typically
         ~200 rows by API default). Callers iterate with `async for page in ...` and process
         each page independently — no full result set is ever held in memory by this helper.
+        ``first``: its first page, when that was read already (`_soql_queries`).
+
+        ``whole``: a list that Salesforce cuts short raises, as for a text, which no step would complete.
 
         Raises:
             HTTPException (or RuntimeError when Salesforce gave no status) on any API
@@ -1001,7 +1219,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         if not self.data_source:
             raise connector_not_ready(self.display_name)
 
-        if queryAll:
+        if first is not None:
+            response = first
+        elif queryAll:
             response = await self.data_source.soql_query_all(api_version=api_version, q=q)
         else:
             response = await self.data_source.soql_query(api_version=api_version, q=q)
@@ -1009,58 +1229,77 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         if not response.success:
             self._raise_failed_request(response, "SOQL query", q[:300])
 
-        yield self._soql_records(response)
+        yield self._soql_records(response, whole=whole)
 
         while not response.data.get("done", True):
             next_url = response.data.get("nextRecordsUrl")
             if not next_url:
-                self._soql_cut = True
+                self._note_cut(whole=whole)
                 break
             response = await self.data_source.soql_query_next(next_url=next_url)
             if not response.success:
                 self._raise_failed_request(response, "SOQL pagination", next_url)
-            yield self._soql_records(response)
+            yield self._soql_records(response, whole=whole)
 
-    def _soql_records(self, response: SalesforceResponse) -> list[SalesforceRawRecord]:
+    async def _soql_queries(
+        self, api_version: str, queries: list[str], *, query_all: bool = False,
+    ) -> SalesforceRawPageStream:
+        """The pages of several SOQL queries, asked five at a time: Salesforce counts such a composite request as one
+        call. A query it did not answer there is sent by itself, which gives its rows or raises what Salesforce says."""
+        resource = "queryAll" if query_all else "query"
+        for start in range(0, len(queries), self.QUERIES_PER_COMPOSITE):
+            batch = queries[start:start + self.QUERIES_PER_COMPOSITE]
+            answered: dict[str, SalesforceResponse] = {}
+            if len(batch) > 1:
+                response = await self.data_source.composite(version=api_version, data={"compositeRequest": [
+                    {"method": "GET", "url": f"/services/data/v{api_version}/{resource}/?q={quote(q)}", "referenceId": f"query_{i}"}
+                    for i, q in enumerate(batch)
+                ]})
+                parts = response.data.get("compositeResponse") if response.success and response.data else None
+                answered = {
+                    part.get("referenceId"): SalesforceResponse(success=True, data=part["body"]) for part in parts or []
+                    if part.get("httpStatusCode") == HttpStatusCode.SUCCESS.value and isinstance(part.get("body"), dict)
+                }
+            for i, q in enumerate(batch):
+                first = answered.get(f"query_{i}")
+                pages = (self._soql_query_paginated(api_version=api_version, q=q, queryAll=query_all) if first is None
+                         else self._soql_query_paginated(api_version=api_version, q=q, first=first))
+                async for page in pages:
+                    yield page
+
+    def _note_cut(self, *, whole: bool) -> None:
+        if whole:
+            raise_for_stream_fetch(
+                success=False, has_payload=False, connector=self.display_name,
+                status=HttpStatusCode.SERVICE_UNAVAILABLE.value, message="Salesforce cut a list short",
+            )
+        self._soql_cut = True
+
+    def _soql_records(self, response: SalesforceResponse, *, whole: bool = False) -> list[SalesforceRawRecord]:
         """The records of one query page. A page without its ``records``, or that does not say whether
         it is the last (``done``), marks the query as cut."""
         records = response.data.get("records")
         if not isinstance(records, list) or not isinstance(response.data.get("done"), bool):
-            self._soql_cut = True
             self.logger.warning("A Salesforce query page has no records list or does not say whether more follow")
+            self._note_cut(whole=whole)
         return list(records or [])
 
-    def _raise_failed_request(self, response: SalesforceResponse, what: str, where: str) -> None:
-        """Log what Salesforce answered, then raise the stream error for its status from the
-        answer itself, so a sync can still tell the API limit from a missing permission.
-
-        Salesforce reports a spent allowance as REQUEST_LIMIT_EXCEEDED: 403 for the org's daily
-        API requests, 503 for Chatter's per-user hourly limit. Both are a rate limit (429), so
-        the indexer waits and reads again instead of treating it as a missing permission or an
-        outage."""
-        status = getattr(response, "status_code", None)
-        answer = SalesforceRequestFailed(status, getattr(response, "message", None) or getattr(response, "error", None))
-        retry_after = None
+    def _raise_failed_request(
+        self, response: SalesforceResponse, what: str, where: str, *, retry_after: Optional[str] = None,
+    ) -> None:
+        """Log what Salesforce answered, then raise the stream error for it (``stream_error``) from the
+        answer itself, so a sync can still tell the API limit from a missing permission."""
+        answer = SalesforceRequestFailed(
+            getattr(response, "status_code", None), getattr(response, "message", None) or getattr(response, "error", None),
+        )
         # Neither the query nor Salesforce's message: an INVALID_FIELD or MALFORMED_QUERY answer quotes the query.
-        fields = {"request": what, "status": status, "error_code": answer.error_code}
-        if answer.error_code == "REQUEST_LIMIT_EXCEEDED":
-            if status == HttpStatusCode.SERVICE_UNAVAILABLE.value:
-                retry_after = 3600  # Chatter's limit is per hour
-            status = HttpStatusCode.TOO_MANY_REQUESTS.value
+        fields = {"request": what, "status": answer.status, "error_code": answer.error_code}
+        if answer.error_code == LIMIT_EXCEEDED:
             log_event(self.logger, "salesforce.request.refused", level=logging.WARNING, **fields)
         else:
             log_event(self.logger, "salesforce.request.failed", level=logging.WARNING, **fields)
-        try:
-            raise_for_stream_fetch(
-                success=False,
-                has_payload=False,
-                connector=self.display_name,
-                status=status,
-                message=f"{what} failed: {getattr(response, 'error', '')}",
-                retry_after=retry_after,
-            )
-        except Exception as mapped:
-            raise mapped from answer
+        mapped = stream_error(answer, connector=self.display_name, retry_after=retry_after)
+        raise (mapped or RuntimeError(f"{what} failed: {getattr(response, 'error', '')}")) from answer
 
     async def _complete_child_list(self, child: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
         """A nested (parent-to-child) query result with every row: Salesforce returns a long
@@ -1154,6 +1393,17 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self._moved_parents |= moved
         return moved
 
+    async def _left_out_before(self, stored_by_ext: dict[str, dict[str, Any]]) -> set[str]:
+        """Which of these stored records an earlier full sync left out, for a date filter: they are still stored, but in no
+        record group. One that comes back is written again even if nothing about it changed, and like a new one it brings
+        its tasks and files. Empty on a full sync, which writes all it reads."""
+        if self._full_run_parents is not None or not stored_by_ext:
+            return set()
+        ids = {ext_id: node.get("id") or node.get("_key") for ext_id, node in stored_by_ext.items()}
+        async with self.data_store_provider.transaction() as tx_store:
+            linked = set(await tx_store.filter_linked_record_ids(list(ids.values())))
+        return {ext_id for ext_id, record_id in ids.items() if record_id not in linked}
+
     def _unchanged(self, stored: Optional[dict[str, Any]], record: Record) -> bool:
         """A record re-read inside the checkpoint overlap that Salesforce did not change.
 
@@ -1161,19 +1411,54 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         platform unlinks it as unseen once the sync ends."""
         if self._full_run_parents is not None or self._rewritten is not None:
             return False
+        return (
+            self._is_as_stored(stored, record)
+            # Values the record does not hold yet (a run that could not read them stored it without).
+            # A cleared map is stored as no field (``encode_map``), so absent reads as empty.
+            and (record.source_attributes is None
+                 or (entities.parse_source_attributes(stored.get("sourceAttributes")) or {}) == record.source_attributes)
+        )
+
+    def _is_as_stored(self, stored: Optional[dict[str, Any]], record: Record) -> bool:
         if not stored or not record.external_revision_id:
             return False
+        if self._listed is not None and self._listed.lacks(record.external_record_id, record.external_revision_id):
+            return False      # something older than the newest change, which the version tells, or as old
         return (
             stored.get("externalRevisionId") == record.external_revision_id
             and stored.get("externalGroupId") == record.external_record_group_id
             and stored.get("recordName") == record.record_name
             and stored.get("externalParentId") == record.parent_external_record_id
             and not stored.get("isDeleted")
-            # Values the record does not hold yet (a run that could not read them stored it without).
-            # A cleared map is stored as no field (``encode_map``), so absent reads as empty.
-            and (record.source_attributes is None
-                 or (entities.parse_source_attributes(stored.get("sourceAttributes")) or {}) == record.source_attributes)
         )
+
+    def _text_stands(self, stored: dict[str, Any], record: Record) -> bool:
+        """Whether this stored record is written without having its text made again: that one says what Salesforce has now,
+        or is being made (``_TEXTS``). One that failed is tried again, as is one that was never made; what somebody stopped
+        by hand stays so."""
+        if self._texts_since is None:
+            return False
+        stopped = stored.get("reason") == INDEXING_STOPPED
+        if stored.get("indexingStatus") not in _MADE_OR_ON_ITS_WAY and not stopped:
+            return False
+        said, edited = str(stored.get("externalRevisionId")), str(record.external_revision_id)
+        if (record.external_record_id.startswith((DEAL_ID, CASE_ID)) and said.isdigit() and edited.isdigit()
+                and int(edited) < int(said) < self._texts_since):
+            # From something that was said before that time. The list of changes does not go back to it.
+            record.external_revision_id = said
+        if self._full_run_parents is not None and not stopped and self._read_too_early(stored, said):
+            return False
+        return self._is_as_stored(stored, record)
+
+    def _read_too_early(self, stored: dict[str, Any], said: str) -> bool:
+        """Whether the text was read in another way than now (``madeSince``), or so soon after its newest change (``said``)
+        that Salesforce may have shown an older one later, while nobody could notice that (``ListedRows.may_lack``)."""
+        if stored.get("indexingStatus") == ProgressStatus.QUEUED.value:
+            return False      # it is read from now on
+        since = self._made_since or 0
+        if self._listed is not None and said.isdigit() and self._listed.may_lack(stored["externalRecordId"], int(said)):
+            since = max(since, int(said) + CHECKPOINT_OVERLAP_MS)
+        return bool(since) and (stored.get("lastIndexTimestamp") or 0) - _INDEXING_TAKES_MS < since
 
     async def init(self) -> bool:
         """
@@ -1236,6 +1521,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 return False
 
             self.data_source = SalesforceDataSource(client)
+            self._session = SalesforceSession(client.get_client(), self, SignIn.stored_in(config))
+            self.data_source.client = self._session
             self.salesforce_instance_url = instance_url
 
             self._http_client = guarded_async_client()
@@ -1265,6 +1552,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             response = await self.data_source.limits(version=api_version)
             if response.success:
                 self.logger.info("Salesforce connection test successful.")
+                await self._check_rules_right(api_version)
                 return True
             else:
                 self.logger.error(f"Salesforce connection test failed: {response.error}")
@@ -1277,71 +1565,25 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             return False
 
     async def _reinitialize_token_if_needed(self) -> bool:
-        """
-        Call a basic API using the data source; if the response is 401 Unauthorized,
-        perform token refresh via TokenRefreshService and re-initialize the connector.
-
-        Returns:
-            True if no reinit was needed (API succeeded) or reinit succeeded;
-            False if data source is not initialized, or 401 was received but refresh failed.
-        """
-        self.logger.debug("Checking the Salesforce access token")
-
-        if not self.data_source:
-            self.logger.warning("Salesforce data source not initialized; cannot reinitialize token.")
+        """Work with the sign-in that is stored now: another process may have renewed it, or somebody signed in again,
+        maybe with another account. Nothing is asked of Salesforce here: a session it refuses is renewed by the request
+        that finds out (session.py). False when there is no client to use it. Raises for a sign-in of another org."""
+        if not self.data_source or self._session is None:
             return False
-
+        await self._session.use_stored()
         try:
-            api_version = await self._get_api_version()
-            response = await self.data_source.limits(version=api_version)
-        except Exception as e:
-            self.logger.warning(f"Salesforce limits API call failed: {e}")
-            return False
+            await self._account.refuse_another_org(self._session.sign_in)
+        except RequestUnanswered as e:
+            ask_no_more(e)  # nor does what follows a stopped sync ask the other org
+            self._raise_failed_request(SalesforceResponse(success=False, error=str(e)), "sign-in", "")
+        return True
 
-        if response.success:
-            self.logger.debug(f"Salesforce access token still active for connector {self.connector_id}")
-            return True
+    async def _account_is_new(self) -> bool:
+        """Whether no sync has read Salesforce yet with the account signed in now, where one has with another."""
+        return self._session is not None and (await self._account.last_sync()).by_another_than(self._session.sign_in)
 
-        if response.status_code != HttpStatusCode.UNAUTHORIZED.value:
-            return False
-
-        self.logger.debug(f"Salesforce API returned 401 for connector {self.connector_id}; attempting token refresh.")
-        refresh_service = startup_service.get_token_refresh_service()
-        if not refresh_service:
-            self.logger.error("Token refresh service not available; cannot reinitialize token.")
-            return False
-
-        try:
-            config = await self.config_service.get_config(
-                f"/services/connectors/{self.connector_id}/config"
-            )
-            if not config:
-                self.logger.error("Connector config not found; cannot refresh token.")
-                return False
-            refresh_token = (config.get("credentials") or {}).get("refresh_token")
-            if not refresh_token:
-                self.logger.warning("No refresh token in connector config; cannot refresh.")
-                return False
-            connector_type = (
-                self.connector_name.value
-                if hasattr(self.connector_name, "value")
-                else str(self.connector_name)
-            )
-            await refresh_service._perform_token_refresh(
-                self.connector_id, connector_type, refresh_token
-            )
-        except SecretUnavailable:
-            raise
-        except Exception as e:
-            log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
-            return False
-
-        # Re-initialize the connector so the data source uses the new token
-        try:
-            return await self.init()
-        except Exception as e:
-            self.logger.error(f"Re-initialization after token refresh failed: {e}", exc_info=True)
-            return False
+    def _token_in_use(self) -> Optional[str]:
+        return self._session.sign_in.token if self._session is not None else None
 
     async def get_signed_url(self, record: Record) -> Optional[str]:
         """
@@ -1393,10 +1635,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         VersionData is binary, and we need chunked streaming for create_stream_record_response.
         """
         if not record.external_revision_id:
-            raise HTTPException(
-                status_code=HttpStatusCode.BAD_REQUEST.value,
-                detail="File record has no version id (external_revision_id)"
-            )
+            # Listed by the record it is on, and Salesforce did not show its version (_with_files_on_records).
+            raise map_source_status(HttpStatusCode.FORBIDDEN.value, connector=self.display_name, reason=FILE_REFUSED)
         access_token = await self._get_access_token()
         if not access_token:
             raise connector_not_ready(self.display_name)
@@ -1408,31 +1648,45 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         http_client = self._http_client or guarded_async_client()
         owns_client = http_client is not self._http_client
         try:
-            async with http_client.stream(
-                "GET",
-                url,
-                headers={"Authorization": f"Bearer {access_token}"},
-                follow_redirects=True,
-                timeout=timeout,
-            ) as response:
-                if response.status_code != HttpStatusCode.SUCCESS.value:
-                    body = (await response.aread()).decode(errors="replace")
-                    self.logger.error(
-                        f"Salesforce VersionData request failed: {response.status_code} {body[:500]}"
+            for last in (False, True):
+                async with http_client.stream(
+                    "GET",
+                    url,
+                    headers={"Authorization": f"Bearer {access_token}"},
+                    follow_redirects=True,
+                    timeout=timeout,
+                ) as response:
+                    if response.status_code == HttpStatusCode.SUCCESS.value:
+                        async for chunk in response.aiter_bytes(STREAM_CHUNK_SIZE):
+                            yield chunk
+                        return
+                    if response.status_code == HttpStatusCode.UNAUTHORIZED.value and not last and self._session:
+                        # The session ended, which the next renewal does to every one before it.
+                        access_token = await self._session.instead_of(access_token)
+                        if access_token:
+                            continue
+                    answer = (await response.aread()).decode(errors="replace")
+                    refusal = file_refusal(response.status_code, answer)
+                    if refusal is not None:
+                        raise map_source_status(response.status_code, connector=self.display_name, reason=refusal)
+                    self._raise_failed_request(
+                        SalesforceResponse(success=False, status_code=response.status_code, message=answer),
+                        "file download", path, retry_after=response.headers.get("Retry-After"),
                     )
-                    raise map_source_status(
-                        response.status_code,
-                        connector=self.display_name,
-                        retry_after=response.headers.get("Retry-After"),
-                    )
-                async for chunk in response.aiter_bytes(STREAM_CHUNK_SIZE):
-                    yield chunk
+        except RequestUnanswered as e:
+            self._raise_failed_request(SalesforceResponse(success=False, error=str(e)), "file download", path)
         except (httpx.HTTPError, AddressNotAllowedError) as e:
             self.logger.error(f"Error streaming Salesforce file {record.id}: {e}")
             raise to_stream_error(e, connector=self.display_name) from e
         finally:
             if owns_client:
                 await http_client.aclose()
+
+    async def _or_wait(self, record: Record, content: AsyncGenerator[bytes, None]) -> AsyncGenerator[bytes, None]:
+        """``content`` with the waits of ``stream_record``: a download begins only after that has returned."""
+        async with self._waits.instead_of_failing(record, self._token_in_use), aclosing(content):
+            async for chunk in content:
+                yield chunk
 
     async def _message_segments_to_html(self, segments: List[MessageSegment]) -> str:
         """
@@ -1509,13 +1763,16 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
     def _raise_feed_error(self, resp: SalesforceResponse, parent_id: str) -> None:
         self._raise_failed_request(resp, "Chatter feed read", parent_id)
 
-    def _raise_unless_no_feed(self, resp: SalesforceResponse, parent_id: str) -> None:
+    def _raise_unless_no_feed(self, resp: SalesforceResponse, parent_id: str, *, had_posts: bool) -> None:
         """A record whose object has no feed answers 400 or 404, and an org without Chatter
         answers 403: it has no discussion. Anything else (a 5xx, the API limit, which is also
-        a 403, a dropped connection) fails the read."""
+        a 403, a dropped connection) fails the read, and so does a 403 where posts were read
+        before (``had_posts``): the text in search has them."""
         status = getattr(resp, "status_code", None)
         detail = f"{getattr(resp, 'message', '') or ''} {getattr(resp, 'error', '') or ''}"
-        feature_off = status == HttpStatusCode.FORBIDDEN.value and "REQUEST_LIMIT_EXCEEDED" not in detail
+        feature_off = (
+            status == HttpStatusCode.FORBIDDEN.value and not had_posts and "REQUEST_LIMIT_EXCEEDED" not in detail
+        )
         if status in (HttpStatusCode.BAD_REQUEST.value, HttpStatusCode.NOT_FOUND.value) or feature_off:
             self.logger.debug("No Chatter feed for %s (%s)", parent_id, status)
             return
@@ -1634,28 +1891,88 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             log_skipped_part(self.logger, e, f"Error fetching file as base64 URI: {e}")
             return None
     
-    async def _fetch_and_build_discussion_block_groups(
-        self,
-        parent_id: str,
-        start_index: int,
-        weburl: Optional[str] = None,
-        sobject: str = "Opportunity",
-    ) -> List[BlockGroup]:
-        """
-        Fetch Chatter feed via REST API and build discussion BlockGroups.
-        Combines fetching and building into a single function.
+    async def _whole_pages(self, api_version: str, soql: str, *, deleted: bool) -> SalesforceRawPageStream:
+        """As ``_soql_query_paginated``, with every row of the lists within a row. One that Salesforce cuts short raises."""
+        async for page in self._soql_query_paginated(api_version=api_version, q=soql, queryAll=deleted, whole=True):
+            for row in page:
+                for name, rows in row.items():
+                    if isinstance(rows, dict) and rows.get("done") is False:
+                        row[name] = await self._complete_child_list(rows)
+                        if not row[name]["done"]:
+                            self._note_cut(whole=True)
+            yield page
 
-        A change of a field that somebody who can read the record may not see is left out, and so is what a
-        logged call says in a hidden field of its task (``_hidden_fields``).
-        """
-        if not self.data_source:
-            return []
-
+    async def _read_discussions(self, record_ids: list[str]) -> dict[str, Discussion]:
+        """What was said about the first of these records, and about as many of the others as come with it (discussions.py).
+        A connected user whom Salesforce does not let list posts is not asked for them again within the hour."""
         api_version = await self._get_api_version()
 
-        # --- Fetch all pages ---
-        all_elements: List[ChatterElement] = []
+        async def describe(sobject: str) -> dict[str, Any] | None:
+            try:
+                return await self._describe(api_version, sobject, required=True)
+            except Exception as e:
+                answer = salesforce_error(e)
+                if answer is not None and answer.status == HttpStatusCode.NOT_FOUND.value:
+                    return {}
+                error_class.log_failure(
+                    self.logger, "salesforce.describe.failed", e, level=logging.WARNING,
+                    include_error_text=False, sobject=sobject,
+                )
+                return None
 
+        reader = DiscussionReader(
+            lambda soql, every: self._whole_pages(api_version, soql, deleted=every), describe, api_version)
+        ids = _sanitize_soql_ids_batch(record_ids, self.logger, "discussions")
+        if ids[:1] != record_ids[:1]:
+            return {record_ids[0]: Discussion()}
+        refused_at, has_chatter = self._posts_refused
+        now = get_epoch_timestamp_in_ms()
+        if now - refused_at > _DESCRIBE_TTL_MS:
+            try:
+                return await reader.read(ids)
+            except Exception as e:
+                has_chatter = not isinstance(e, NoChatterError)
+                if has_chatter and not refused_for_good(e):
+                    raise
+                answer = salesforce_error(e)
+                log_event(
+                    self.logger, "salesforce.posts.not_listed", has_chatter=has_chatter,
+                    error_code=answer.error_code if answer else None,
+                )
+                self._posts_refused = (now, has_chatter)
+        found = await reader.read(ids, posts=False)
+        return {i: Discussion(None, discussion.comments, has_chatter) for i, discussion in found.items()}
+
+    async def _had_posts(self) -> bool:
+        """Whether texts in search hold some."""
+        return bool((await self.records_sync_point.read_sync_point(DISCUSSIONS_SYNC_POINT_KEY) or {}).get("posts"))
+
+    async def _note_posts(self, **known: object) -> None:
+        await self.records_sync_point.update_sync_point(DISCUSSIONS_SYNC_POINT_KEY, {**known, "keepOnFullSync": True})
+
+    async def _posts_and_comments(self, parent_id: str) -> list[dict[str, Any]]:
+        """The posts about a record and, for a case, its comments, as elements of a Chatter feed.
+
+        While Salesforce has no Chatter for the connected user these are the comments alone, and the text may lack its posts.
+        That is noted, and the sync that finds Chatter again brings them back (``_catch_up_on_posts``)."""
+        discussion = await self._discussions.of(parent_id)
+        if not discussion.has_chatter:
+            note = await self.records_sync_point.read_sync_point(DISCUSSIONS_SYNC_POINT_KEY) or {}
+            if note.get("seen") and not note.get("missingSince"):
+                # A minute earlier: another service, with a clock of its own, writes when a text was finished.
+                await self._note_posts(missingSince=get_epoch_timestamp_in_ms() - 60_000)
+            elif not note.get("seen") and note.get("unlistedSince") != _EVER:
+                await self._note_posts(unlistedSince=_EVER)
+            return discussion.comments
+        posts = discussion.posts
+        if posts is None:
+            posts = await self._chatter_feed(await self._get_api_version(), parent_id)
+        if posts and not await self._had_posts():
+            await self._note_posts(posts=True, seen=True)
+        return [*posts, *discussion.comments]
+
+    async def _chatter_feed(self, api_version: str, parent_id: str) -> list[dict[str, Any]]:
+        """The feed of one record, every page of it, as Chatter has it."""
         resp = await self.data_source.record_feed_elements(
             record_group_id=parent_id,
             version=api_version,
@@ -1663,12 +1980,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         if resp.success and not resp.data:
             return []
         if not resp.success:
-            self._raise_unless_no_feed(resp, parent_id)
+            self._raise_unless_no_feed(resp, parent_id, had_posts=await self._had_posts())
             return []
 
-        all_elements.extend(
-            [ChatterElement.model_validate(e) for e in (resp.data.get("elements") or [])]
-        )
+        elements = list(resp.data.get("elements") or [])
 
         next_page_url = resp.data.get("nextPageUrl")
         pages_seen: set[str] = set()
@@ -1678,15 +1993,40 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 # A page that did not come back is not the end of the feed: indexing what
                 # was read so far would store the record as complete without it.
                 self._raise_feed_error(paged_resp, parent_id)
-            all_elements.extend(
-                [ChatterElement.model_validate(e) for e in (paged_resp.data.get("elements") or [])]
-            )
+            elements.extend(paged_resp.data.get("elements") or [])
             next_page_url = paged_resp.data.get("nextPageUrl")
+        return elements
+
+    async def _fetch_and_build_discussion_block_groups(
+        self,
+        parent_id: str,
+        start_index: int,
+        weburl: Optional[str] = None,
+        sobject: str = "Opportunity",
+    ) -> List[BlockGroup]:
+        """
+        Read what was said about a deal or case (Chatter posts, case comments) and build discussion BlockGroups.
+        Combines fetching and building into a single function.
+
+        A change of a field that somebody who can read the record may not see is left out, and so is what a
+        logged call says in a hidden field of its task, with the replies to it (``_hidden_fields``).
+        """
+        if not self.data_source:
+            return []
+
+        api_version = await self._get_api_version()
+
+        all_elements = [
+            ChatterElement.model_validate(e) for e in await self._posts_and_comments(parent_id)
+        ]
 
         hidden = await self._hidden_fields(api_version, sobject)
-        everyone_sees = None if hidden is None else names_everyone_sees(
-            sobject, await self._describe(api_version, sobject, required=True), hidden)
+        described = await self._describe(api_version, sobject, required=hidden is not None)
+        everyone_sees = None if hidden is None else names_everyone_sees(sobject, described, hidden)
         hidden_of_calls = (hidden or frozenset()) & _LOGGED_CALL_FIELDS
+        for_everybody = _INTERNAL_POSTS in (hidden or ())
+        # Chatter names a changed field by its label, a query by its name.
+        labels = {f["name"].lower(): f.get("label") or f["name"] for f in (described or {}).get("fields") or ()}
 
         # Salesforce embeds only the latest comments of each post (3 by default); the rest
         # are read page by page from capabilities.comments.page.nextPageUrl.
@@ -1709,7 +2049,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             caps = element.capabilities or {}
             comments_cap = caps.get("comments") or {}
             page = comments_cap.get("page") or {}
-            return [ChatterComment.model_validate(c) for c in (page.get("items") or [])]
+            comments = [ChatterComment.model_validate(c) for c in (page.get("items") or [])]
+            return [c for c in comments if not (hidden_of_calls and _is_on_a_task(c))]
 
         def _get_feed_files(element: ChatterElement) -> List[ChatterFile]:
             caps = element.capabilities or {}
@@ -1719,7 +2060,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         def _tracked_changes_to_text(changes: List[TrackedChange]) -> str:
             lines = []
             for tc in changes:
-                fn = tc.fieldName or ""
+                fn = labels.get((tc.fieldName or "").lower()) or tc.fieldName or ""
                 ov = str(tc.oldValue) if tc.oldValue is not None else ""
                 nv = str(tc.newValue) if tc.newValue is not None else ""
                 lines.append(f"{fn}: {ov} → {nv}")
@@ -1817,14 +2158,15 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 return f"*{ts}*\n\n{data}" if data else f"*{ts}*"
             return data
 
-        def _is_task_comment(comment: ChatterComment) -> bool:
-            comment_parent = comment.parent or {}
-            comment_parent_id = comment_parent.get("id") or ""
-            # If the comment belongs to a different record than what we're processing, skip it
-            return comment_parent_id.startswith("00T") and comment_parent_id != parent_id
+        def _is_on_a_task(said: ChatterElement | ChatterComment) -> bool:
+            """A logged call is a task, and its post shows with the record the call was about."""
+            return getattr(said, "type", None) == "CallLogPost" or str((said.parent or {}).get("id") or "").startswith(_ACTIVITIES)
+
+        files_for_everybody: Optional[List[ChildRecord]] = None
 
         async def _resolve_child_records(external_ids: List[str]) -> List[ChildRecord]:
             """Look up each external_id and build a proper ChildRecord."""
+            nonlocal files_for_everybody
             children = []
             for ext_id in external_ids:
                 try:
@@ -1842,6 +2184,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         )
                 except Exception:
                     pass  # skip unresolvable attachments
+            if for_everybody and children:  # a post for everybody can name a file that is not
+                if files_for_everybody is None:
+                    files_for_everybody = await self._get_record_linked_file_child_records(api_version, parent_id)
+                children = [child for child in children if child.child_id in {file.child_id for file in files_for_everybody}]
             return children
 
         def _flatten_elements(elements: List[ChatterElement]) -> List[ChatterElement]:
@@ -1878,7 +2224,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
             comment_author = _author_from_user(comment.user)
             comment_id = comment.id or ""
-            comment_data = await _process_body(comment.body)
+            comment_data = _prepend_ts(await _process_body(comment.body), comment.createdDate)
 
             # Resolve all file attachments on this comment/reply
             comment_files = _get_comment_files(comment)
@@ -1908,6 +2254,17 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 await _process_comment(reply, thread_index)
 
         for element in flat_elements:
+            if for_everybody and element.visibility not in (None, EVERYONE):
+                continue  # with what people answer to it: an answer has no visibility of its own
+            if element.type != "CallLogPost" and _is_on_a_task(element):
+                continue  # it says that a task was made, and its subject. Who may open this record may not open each of its tasks
+            on_a_task = bool(hidden_of_calls) and _is_on_a_task(element)
+            if on_a_task and hidden_of_calls == _LOGGED_CALL_FIELDS:
+                continue
+            # The replies to a logged call say again what it says.
+            comments = [] if on_a_task else _get_comments(element)
+            if element.type == "CaseCommentPost" and not comments:
+                continue  # says nothing itself: the comment is read on its own
             tracked = _get_tracked_changes(element)
             if tracked and everyone_sees is not None:
                 tracked = [change for change in tracked if (change.fieldName or "").lower() in everyone_sees]
@@ -1919,7 +2276,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
             # Thread BlockGroup
             thread_index = idx
-            thread_name = f"Chatter: {author}"
+            thread_name = f"{'Case comment' if element.type == 'CaseComment' else 'Chatter'}: {author}"
             thread_bg = BlockGroup(
                 id=str(uuid4()),
                 index=thread_index,
@@ -1979,7 +2336,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             # Comments / replies — _process_comment handles multi-file attachments
             # and recurses into nested replies. CallLogPost replies are treated the
             # same as any other comment (no special formatting needed there).
-            for comment in _get_comments(element):
+            for comment in comments:
                 await _process_comment(comment, thread_index)
                 idx += 1
 
@@ -1992,6 +2349,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
     ) -> List[ChildRecord]:
         """
         Retrieves files attached to a record using ContentDocumentLink associations in Salesforce.
+        Those for internal users only are left out of deals and cases while internal posts are (``_hidden_fields``).
         """
         if not record_salesforce_id or not self.data_source:
             return []
@@ -2010,6 +2368,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             "ContentDocument.CreatedDate FROM ContentDocumentLink "
             f"WHERE LinkedEntityId = '{safe_record_id}'"
         )
+        sobject = {DEAL_ID: "Opportunity", CASE_ID: "Case"}.get(safe_record_id[:3])
+        for_everybody = sobject is not None and _INTERNAL_POSTS in (await self._hidden_fields(api_version, sobject) or ())
+        if for_everybody:
+            soql = with_fields(soql, ["Visibility"])
 
         # Per-record child lookup: a SOQL failure here must not abort the parent
         # record's processing — log and return what we have so far. This is the
@@ -2021,6 +2383,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     content_document_id = row.get("ContentDocumentId")
                     linked_entity_id = row.get("LinkedEntityId")
                     if not content_document_id or not linked_entity_id:
+                        continue
+                    if for_everybody and row.get("Visibility") != EVERYONE:
                         continue
                     external_record_id = f"{content_document_id}-{linked_entity_id}"
                     try:
@@ -2190,16 +2554,20 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
         For PRODUCT, DEAL, CASE, TASK: streams BlocksContainer JSON.
         """
+        async with self._waits.instead_of_failing(record, self._token_in_use):
+            return await self._stream_record(record)
 
+    async def _stream_record(self, record: Record) -> StreamingResponse:
         await self._reinitialize_token_if_needed()
         if not self.data_source:
             self.logger.error("Salesforce data source not initialized")
             raise connector_not_ready(self.display_name)
+        self._waits.raise_told(record, self._token_in_use())
 
         try:
             if record.record_type == RecordType.FILE:
                 return create_stream_record_response(
-                    self._stream_salesforce_file_content(record),
+                    self._or_wait(record, self._stream_salesforce_file_content(record)),
                     filename=record.record_name,
                     mime_type=record.mime_type,
                     fallback_filename=f"record_{record.id}",
@@ -2389,7 +2757,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 detail="Invalid record ID"
             )
         soql_query = (
-            f"SELECT Id, Subject, Description FROM Case WHERE Id = '{safe_case_id}'"
+            f"SELECT Id, CaseNumber, Subject, Description FROM Case WHERE Id = '{safe_case_id}'"
         )
         soql_query = await self._readable_soql(api_version, "Case", soql_query)
         case_data = await self._fetch_first_record(
@@ -2398,6 +2766,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         if case_data is None:
             raise not_found_at_source(self.display_name)
         subject = case_data.get("Subject") or ""
+        # While the subject is left out, the name a sync gives such a record: the stored one can be from before that.
+        name = subject or (
+            record.record_name if "Subject" in case_data else f"Case {case_data.get('CaseNumber') or case_id}"
+        ) or "Case"
         description_raw = case_data.get("Description") or ""
         if subject and description_raw:
             description_content = f"# {subject}\n\n{description_raw}"
@@ -2406,7 +2778,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         elif description_raw:
             description_content = description_raw
         else:
-            description_content = f"# {record.record_name or 'Case'}\n\nNo description available."
+            description_content = f"# {name}\n\nNo description available."
 
         weburl = None
         if self.salesforce_instance_url and case_id:
@@ -2421,10 +2793,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         description_block_group = BlockGroup(
             id=str(uuid4()),
             index=0,
-            name=record.record_name or "Case Description",
+            name=name,
             type=GroupType.TEXT_SECTION,
             sub_type=GroupSubType.CONTENT,
-            description=f"Case description for {record.record_name or 'Case'}",
+            description=f"Case description for {name}",
             source_group_id=f"{case_id}_description",
             data=description_content,
             format=DataFormat.MARKDOWN,
@@ -2472,8 +2844,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail="Invalid record ID"
             )
+        # queryAll: a plain query leaves out archived tasks.
         soql_query = (
-            f"SELECT Id, Subject, Description FROM Task WHERE Id = '{safe_task_id}'"
+            f"SELECT Id, Subject, Description FROM Task WHERE Id = '{safe_task_id}' AND IsDeleted = false"
         )
         soql_query = await self._readable_soql(api_version, "Task", soql_query)
         email_query = (
@@ -2481,7 +2854,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             f"FROM EmailMessage WHERE ActivityId = '{safe_task_id}' LIMIT 1"
         )
         task_data, email_data = await asyncio.gather(
-            self._fetch_first_record(api_version=api_version, soql=soql_query),
+            self._fetch_first_record(api_version=api_version, soql=soql_query, queryAll=True),
             self._fetch_first_record(api_version=api_version, soql=email_query),
             return_exceptions=True,
         )
@@ -2493,14 +2866,19 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
         # EmailMessage is optional: orgs without Enhanced Email, or without read
         # access to it, answer INVALID_TYPE, which must not fail a Task whose own
-        # query succeeded.
+        # query succeeded. After any other failure the task waits: nothing reads
+        # the text again that would be stored without its email.
         if isinstance(email_data, BaseException):
+            if error_class.classify_error(email_data) not in ("bad_request", "forbidden", "not_found"):
+                raise email_data
             self.logger.warning(
                 "_process_task_record: EmailMessage lookup failed for task %s: %s",
                 task_id, email_data,
             )
             email_data = None
         subject = task_data.get("Subject") or ""
+        # Not the stored name while the subject is left out, as for a case.
+        name = subject or (record.record_name if "Subject" in task_data else f"Task {task_id}") or "Task"
         description_raw = task_data.get("Description") or ""
         if subject and description_raw:
             description_content = f"# {subject}\n\n{description_raw}"
@@ -2509,7 +2887,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         elif description_raw:
             description_content = description_raw
         else:
-            description_content = f"# {record.record_name or 'Task'}\n\nNo description available."
+            description_content = f"# {name}\n\nNo description available."
 
         weburl = None
         if self.salesforce_instance_url and task_id:
@@ -2524,10 +2902,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         description_block_group = BlockGroup(
             id=str(uuid4()),
             index=0,
-            name=record.record_name or "Task Description",
+            name=name,
             type=GroupType.TEXT_SECTION,
             sub_type=GroupSubType.CONTENT,
-            description=f"Task description for {record.record_name or 'Task'}",
+            description=f"Task description for {name}",
             source_group_id=f"{task_id}_description",
             data=description_content,
             format=DataFormat.MARKDOWN,
@@ -2613,7 +2991,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         # First: a read below that fails must not keep a link this sync's listing rules out.
         await self.drop_authenticator_link_if_listed(self._user_listing)
         try:
-            user_id = await self._authenticated_user_id()
+            self._signed_in_as = user_id = await self._authenticated_user_id()
             if not user_id:
                 return
             user = await self._fetch_first_record(
@@ -2635,35 +3013,67 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self._problems = SyncProblems()
         self._read_everything = True
         self.kept_unread_access = False
+        self._start_access()
         self._user_listing = None
         await self.drop_authenticator_link_if_listed()
         self._failed_steps = []
         self._failed_objects = set()
+        self._failed_now = set()
         self._children_tracked = {}
+        self._last_sync, self._sight = LastSync(), Sight()
+        self._files_seen = FilesSeen()
+        self._external = self._hidden = None
+        self._files_settled = False
+        self._written_without = {}
         # Read every describe again, keeping the last one for a describe that cannot be read.
         self._describes = {sobject: (0, described) for sobject, (_, described) in self._describes.items()}
         self._field_security = None
-        try:
-            await self._run_sync()
-        except IncompleteSyncError:
-            # Every other step ran: the admins hear what could not be read, not that the sync stopped.
-            notice = self._problems.notice()
-            if notice is not None:
-                await self._notify(notice)
-            raise
-        except Exception as e:
-            stopped = stopped_sync_notice(e)
-            if stopped.type is not NotificationType.CONNECTOR_AUTH_ERROR or not await switched_off_after_rejection(self, e):
-                await self._notify(stopped)
-            raise
+        self._changed = None
+        self._listed = None
+        self._posts_known = True
+        self._taken_out = set()
+        self._posts_refused = (0, True)
+        with patient(self._session):
+            stopped: Exception | None = None
+            try:
+                await self._run_sync()
+            except IncompleteSyncError:
+                await self._leave_out_after_failure()
+                # Every other step ran: the admins hear what could not be read, not that the sync stopped.
+                if self._access_cut is not None:
+                    await self._tell_stop(self._access_cut)
+                notice = self._problems.notice()
+                if notice is not None:
+                    await self._notify(notice)
+                raise
+            except Exception as e:
+                stopped = e
+            if stopped is not None:
+                # Not while it is handled: an error in there would lead to it, and be judged by it (``salesforce_error``).
+                if salesforce_error(stopped) is not None:
+                    await self._note_ended_early()
+                await self._leave_out_after_failure()
+                await self._follow_access_after_stop(stopped)
+                if self._access_step != "due":      # it ran
+                    await self._leave_out_after_failure()      # what the access step found
+                if self._problems.has(INDEXED_AGAIN):
+                    await self._notify(INDEXED_AGAIN_NOTICE)
+                await self._tell_stop(stopped)
+                raise stopped
         note_token_accepted(self)
         notice = self._problems.notice()
         if notice is not None:
             await self._notify(notice)
 
-    async def _notify(self, notice: Notice) -> None:
+    async def _tell_stop(self, error: Exception) -> None:
+        """Why the sync stopped. When that turned the connector off, the platform has told it."""
+        refused = stopped_sync_notice(error).type is NotificationType.CONNECTOR_AUTH_ERROR
+        await self._notify_stop(error, told=refused and await switched_off_after_rejection(self, error))
+
+    async def _notify(self, notice: Notice, *, suppress_repeats: bool = True) -> bool:
         """A notice about this connector instance, to its creator and the org admins. The
-        platform backs off repeats. Never raises: it reports a failure, it must not hide one."""
+        platform backs off repeats. Never raises: it reports a failure, it must not hide one.
+        Whether it was sent."""
         try:
             outcome = await self.notify_and_wait(
                 type=notice.type,
@@ -2672,19 +3082,23 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 message=notice.message,
                 recipient_user_ids=self._notification_recipients(None, None)[0] if self.created_by else None,
                 recipient_roles=[NotificationRecipientRole.ADMIN],
+                suppress_repeats=suppress_repeats,
             )
             if outcome == NotificationOutcome.FAILED:
                 self.logger.warning('The notice "%s" was not sent', notice.event)
+            return outcome == NotificationOutcome.SENT
         except Exception as e:
             self.logger.error('Could not send the notice "%s": %s', notice.event, e)
+            return False
 
     async def on_background_init_failed(self, error: Optional[Exception]) -> None:
         """A scheduled sync could not start, where nobody sees why."""
+        not_followed = f" {ACCESS_NOT_FOLLOWED}" if await self._licensed_access() else ""
         await self._notify(Notice(
             NotificationType.CONNECTOR_AUTH_ERROR, NotificationSeverity.ERROR, "could not start",
             "PipesHub could not start the Salesforce connector: its sign-in or settings could not "
             "be read. Syncs fail until this is fixed; sign in to Salesforce again from the "
-            "connector's settings.",
+            f"connector's settings.{not_followed}",
         ))
 
     full_sync_deletes_unseen = True
@@ -2701,13 +3115,25 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 step="salesforce_object", sobject=what, after=",".join(waiting_on),
             )
             self._failed_objects.add(what)
+            if not self._failed_now.isdisjoint(waiting_on):
+                self._failed_now.add(what)
             self._failed_steps.append(f"{what} (waits for {', '.join(waiting_on)})")
             self._problems.note(object_waits(what, waiting_on))
             self._read_everything = False
             return False
+        unreadable = sorted(parents_of(soql) & (self._sight.refused | self._sight.waiting))
+        if unreadable and what not in FILED_BY_STORED_PARENT:
+            log_event(
+                self.logger, "sync_step.skipped", level=logging.WARNING,
+                step="salesforce_object", sobject=what, after=",".join(unreadable),
+            )
+            self._sight.waiting.add(what)
+            await self._keep_unseen(what)
+            return False
         self._step = (what, self._problems.skipped_records)
-        self._soql_cut = False
-        self._step_hidden = self._rewritten = None
+        self._soql_cut = self._prices_unread = self._defaults_unread = False
+        self._step_hidden = self._rewritten = self._read_as = self._texts_since = self._made_since = None
+        self._only_hides_more = False
         async with self._object_step(what):
             await body()
             if self._soql_cut:
@@ -2715,8 +3141,28 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                           step="salesforce_object", sobject=what)
                 self._problems.note(object_cut(what))
                 self._read_everything = False
-            return self._step_left_unread() is None
+            if self._step_left_unread() is not None:
+                return False
+            self._sight.read.add(what)
+            if what in self._last_sync.unseen and self._sight.whole(what):
+                # Those read since then could not be filed under the records that are new now.
+                for child, key in {**_CHILD_CHECKPOINTS, "OpportunityLineItem": SOLD_IN_SYNC_POINT_KEY}.items():
+                    if what in parents_of(dict(STEPS)[child]):
+                        await self.records_sync_point.update_sync_point(key, {"lastSyncTimestamp": None})
+            return True
         return False  # the step failed: _object_step reported it
+
+    async def _keep_unseen(self, *kinds: str) -> None:
+        """In a full run, the stored records of ``kinds`` that it cannot come to keep their tasks and files."""
+        if self._full_run_parents is None or not kinds:
+            return
+        if self._sight.stored is None:
+            self._sight.stored = await self._stored_ids()
+        for kind in kinds:
+            self._full_run_parents.update(
+                ext_id for ext_id in self._sight.stored.get(kind, ())
+                if kind in self._sight.waiting or self._sight.stays(kind, ext_id)
+            )
 
     def _step_skipped_rows(self) -> bool:
         return self._problems.skipped_records != self._step[1]
@@ -2739,48 +3185,284 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         (``_step_left_unread``): moving past it would leave those rows unread until they change again
         (and, for a task, its files with them). The next sync reads them again."""
         cause = self._step_left_unread()
+        # Each text of the kind that says something else by now was made again, however old it is.
+        all_judged = self._full_run_parents is not None or (self._rewritten is not None and self._texts_since is None)
+        whole = self._sight.whole(self._step[0])
+        for kind in (kind for kind, checkpoint in _WRITTEN_ABOUT.items() if checkpoint == key):
+            # Before the checkpoint: a sync that stops in between reads too much once more, and misses nothing.
+            await self.records_sync_point.update_sync_point(
+                key + _ROWS, (await self._listed_rows()).note(kind, all_judged=all_judged and whole and cause is None))
         if cause is not None:
             log_event(
                 self.logger, "salesforce.checkpoint.kept", level=logging.WARNING,
                 sobject=self._step[0], sync_point=key, cause=cause,
             )
+            if cause == "row_skipped" and self._rewritten is not None and self._only_hides_more:
+                await self._note_written_without(key)
             return
         if self._step_hidden is not None:
             value = {**value, "hiddenFields": self._step_hidden}
+        if "lastSyncTimestamp" in value and not self._sight.whole(self._step[0]):
+            # What the connected user does not see is read from here on once it is in sight again (_look_around).
+            point = await self.records_sync_point.read_sync_point(key) or {}
+            since = point.get("lastSyncTimestamp") or 0
+            # Where it is not sure, reading all of them again is not worth it: a few were most likely deleted.
+            if point.get("missedSince") is None and (since or self._step[0] not in self._sight.unsure):
+                value = {**value, "missedSince": since, "missedHidden": point.get("hiddenFields") or []}
         await self.records_sync_point.update_sync_point(key, value)
+        if self._read_as is not None and (all_judged or self._texts_since is not None):
+            await self.records_sync_point.update_sync_point(key + _TEXTS, {
+                # Nobody could tell which posts went from the ones out of sight: nothing is noted of those texts.
+                "hiddenFields": [], **value, "readAs": self._read_as if whole else None,
+                "madeSince": None if all_judged else self._made_since, "keepOnFullSync": True})
+
+    async def _note_written_without(self, key: str) -> None:
+        """After a step that wrote every record again because Salesforce hides more, but for a row it could not write. That
+        one holds nothing hidden either, as its values went from the store first (``_take_out_of_search``). So it is not
+        what the next sync writes all of them again for. Its text is made here: no step sends it."""
+        for name in (key, key + _TEXTS):
+            await self.records_sync_point.update_sync_point(name, {"hiddenFields": self._step_hidden})
+        await self._queue_waiting(self._step[0])
+
+    async def _queue_waiting(self, sobject: str) -> None:
+        records = await self.data_entities_processor.get_records_by_record_type(self.connector_id, _FIELD_STEPS[sobject][1])
+        await self.data_entities_processor.queue_waiting_records(
+            [record for record in records if not record.is_deleted], self.connector_id)
 
     async def _since(self, api_version: str, sobject: str, point: dict[str, Any]) -> int | None:
         """From when on the running step reads changed records: its checkpoint, or None (all of them) when Salesforce
-        hides other fields from somebody than when its records were written: they hold one too many, or lack one.
-        What is hidden now is noted first (``_hidden_fields``)."""
+        hides other fields from somebody than when its records were written: they hold one too many, or lack one. Also
+        when what they hold was taken out meanwhile (``_note_hidden``)."""
         asked, hidden = await self._field_rights(api_version, sobject)
-        if asked:
-            noted = await self.records_sync_point.read_sync_point(HIDDEN_FIELDS_SYNC_POINT_KEY) or {}
-            if noted.get(sobject) != sorted(hidden):
-                await self.records_sync_point.update_sync_point(
-                    HIDDEN_FIELDS_SYNC_POINT_KEY, {sobject: sorted(hidden), "keepOnFullSync": True})
-        stored = set(point.get("hiddenFields") or ())
+        again = bool(asked) and await self._note_hidden(sobject, asked, hidden)
+        texts = await self._known_texts(api_version, sobject, point)
+        stored = {*(point.get("hiddenFields") or ()), *(texts.get("hiddenFields") or ())}
+        # Left out before, and nobody is asked about them now, as without a licence. Records written from now on hold them.
+        unasked = stored - asked - {_NOT_KNOWN}
+        since = point.get("lastSyncTimestamp")
+        # Whatever could say what is hidden now is out of search. The other texts stand, unless they lack what came back.
+        self._only_hides_more = stored - {_NOT_KNOWN} <= hidden
+        self._texts_since = texts.get("lastSyncTimestamp") if self._only_hides_more else None
+        self._made_since = texts.get("madeSince")
+        if hidden != (stored & asked) or _NOT_KNOWN in stored or again:
+            self._rewritten, since = set(), None
         if hidden or stored:
-            self._step_hidden = sorted(hidden | (stored - asked))
-        if hidden == (stored & asked):
-            return point.get("lastSyncTimestamp")
-        self._rewritten = set()
+            self._step_hidden = sorted(hidden if since is None else hidden | unasked)
+        if since is not None or not hidden:
+            return since  # without a hidden field there is nothing to tell the admins
         withheld = withheld_names(sobject, self._describes[sobject][1], hidden)
         if withheld and not self._field_security[1].unread:
             self._problems.note(fields_withheld(sobject, withheld))
+        if LIST_PRICE.lower() in hidden and not self._field_security[1].unread:
+            self._problems.note(LIST_PRICE_WITHHELD)
+        if self._field_security[1].tasks_ruled and self._rules_read and sobject in _SAID_OF_OTHERS:
+            self._problems.note(TASKS_NOT_SAID)
+        if _INTERNAL_POSTS in hidden:
+            self._problems.note(INTERNAL_LEFT_OUT)
         return None
+
+    async def _known_texts(self, api_version: str, sobject: str, point: dict[str, Any]) -> dict[str, Any]:
+        """What is noted of the texts of a kind (``_TEXTS``). A new note begins, before the first text is made, once the last
+        one no longer holds of all of them: they are made in another way from now on, as by another connected user, or a sync
+        moved the checkpoint without them. Also when deleted posts may be missing from the lists by now."""
+        described = await self._describe(api_version, sobject) or {}
+        readable = {str(f.get("name")).lower() for f in described.get("fields") or ()} & DROPPABLE[sobject]
+        for other, said in _SAID_OF_OTHERS.get(sobject, {}).items():
+            described = await self._describe(api_version, other) or {}
+            readable |= said & {f"{other}.{f.get('name')}".lower() for f in described.get("fields") or ()}
+        self._read_as = json.dumps([
+            _TEXTS_VERSION, self._signed_in_as, sorted(readable), self.sync_filters.model_dump(mode="json"),
+        ], sort_keys=True, default=str)
+        key = _FIELD_STEPS[sobject][0] + _TEXTS
+        texts = await self.records_sync_point.read_sync_point(key) or {}
+        since, known_until, now = point.get("lastSyncTimestamp"), texts.get("lastSyncTimestamp"), get_epoch_timestamp_in_ms()
+        paused = sobject in _SAID_OF_OTHERS and known_until is not None and now - known_until > _DELETED_IS_LISTED_MS
+        if texts.get("readAs") != self._read_as or since not in (None, known_until) or paused:
+            texts = {
+                "readAs": self._read_as, "lastSyncTimestamp": since, "hiddenFields": point.get("hiddenFields") or [],
+                # Another process may go on with what it read of the fields within the hour.
+                "madeSince": now + _DESCRIBE_TTL_MS, "keepOnFullSync": True}
+            await self.records_sync_point.update_sync_point(key, texts)
+        return texts
+
+    async def _take_out_hidden_fields(self, api_version: str, *, after_failure: bool = False) -> None:
+        """Before any step reads a record, take out what Salesforce hides since the last sync (``_note_hidden``), of every
+        kind: a step can fail, or end the sync, before the steps after it have run.
+
+        ``after_failure``: only what Salesforce says it hides. That it refuses to say so can be why the sync failed, as when
+        the connected user may not use the API any more. Then no new text could be made either."""
+        if self._noted_before is None:
+            note = await self.records_sync_point.read_sync_point(HIDDEN_FIELDS_SYNC_POINT_KEY) or {}
+            self._noted_before = note.get("updatedAtTimestamp")
+        for sobject in _FIELD_STEPS:
+            try:
+                asked, hidden = await self._field_rights(api_version, sobject, taking_out=True)
+            except Exception as e:
+                if stops_the_run(e):
+                    raise
+                continue  # the step of this kind meets the same, and reports it
+            if not asked:
+                continue
+            if after_failure and self._field_security[1].unread:
+                return
+            await self._note_hidden(sobject, asked, hidden)
+
+    async def _leave_out_after_failure(self) -> None:
+        """A failed sync takes out what Salesforce hides all the same, and has the texts it took out made again without that:
+        the step that writes their records may not have run, and the next sync may fail too. Never raises: the sync failed
+        for another reason."""
+        async def take_out() -> None:
+            # Without a licence nothing is left out, and Salesforce is not asked.
+            if not await self.data_entities_processor.skips_permission_writes(self.connector_id):
+                await self._take_out_hidden_fields(await self._get_api_version(), after_failure=True)
+
+        async def make_again() -> None:
+            for sobject in sorted(self._taken_out):
+                await self._queue_waiting(sobject)
+
+        for part in (take_out, make_again):
+            try:
+                await part()
+            except Exception as e:
+                error_class.log_failure(
+                    self.logger, "salesforce.texts.still_owed", e, level=logging.WARNING, include_error_text=False)
+
+    async def _note_hidden(self, sobject: str, asked: frozenset[str], hidden: frozenset[str]) -> bool:
+        """Note what ``sobject`` records hide now, before one is written (``_hidden_fields``). Then take out of search and
+        of the store what may say one of these fields: every text made before that can, and the values records hold. The
+        next text does not see to it: it may wait for Salesforce, and no step writes some records again.
+
+        Once that is through, a mark beside the note says so; until then every sync does it again. A text made without a
+        licence says every field and removes the note. Returns whether the step has to write every record again.
+
+        ``asked``: the fields whose rights were looked up. One of its own that no sync looked up before is in no text
+        (``_hidden_fields``), so nothing is done for it: each release of Salesforce brings new ones."""
+        note = await self.records_sync_point.read_sync_point(HIDDEN_FIELDS_SYNC_POINT_KEY) or {}
+        noted, mark = note.get(sobject), f"{sobject}{_LEFT_OUT_OF_TEXTS}"
+        own = frozenset(field for field in asked if field.startswith(f"{sobject}.".lower()))
+        looked_up = note.get(f"{sobject}{_LOOKED_UP}")
+        in_no_text = frozenset() if looked_up is None else own - frozenset(looked_up)
+        if unsaid := hidden & in_no_text:
+            await self._note_left_out(sobject, unsaid)
+        known = hidden - in_no_text <= frozenset(noted or ())
+        left_out = not hidden or (known and bool(note.get(mark)))
+        # With a note and no mark at all, a text says one of the fields only if it is older than the note. Not so the words of
+        # a logged call, which people repeat in their answers. And a line item has no text that is made again.
+        # Nor does age tell while only the connector's creator reads it: a newer text can have been made without a licence.
+        by_age = known and not left_out and mark not in note and sobject != "OpportunityLineItem" and not (
+            sobject in _SAID_OF_OTHERS and hidden & _LOGGED_CALL_FIELDS
+        ) and not await self.data_entities_processor.get_access_limit(self.connector_id)
+        before = self._noted_before if by_age else None
+        if noted != sorted(hidden) or looked_up is None or in_no_text or (before is None and note.get(mark) != left_out):
+            await self.records_sync_point.update_sync_point(HIDDEN_FIELDS_SYNC_POINT_KEY, {
+                sobject: sorted(hidden), f"{sobject}{_LOOKED_UP}": sorted(own),
+                "keepOnFullSync": True, **({mark: left_out} if before is None else {})})
+        if left_out:
+            return False
+        said = hidden - in_no_text - frozenset(noted or () if note.get(mark) else ())
+        await self._take_out_of_search(sobject, hidden, said, before)
+        await self.records_sync_point.update_sync_point(HIDDEN_FIELDS_SYNC_POINT_KEY, {mark: True})
+        return before is None
+
+    async def _note_left_out(self, sobject: str, fields: Collection[str]) -> None:
+        """Add to what the records of a kind, and their texts, are noted to be without."""
+        key = _FIELD_STEPS[sobject][0]
+        for name in (key, key + _TEXTS):
+            point = await self.records_sync_point.read_sync_point(name) or {}
+            if point or name == key:
+                await self.records_sync_point.update_sync_point(
+                    name, {"hiddenFields": sorted({*(point.get("hiddenFields") or ()), *fields})})
+
+    async def _take_out_of_search(
+        self, sobject: str, hidden: frozenset[str], said: frozenset[str], before: int | None,
+    ) -> None:
+        """Take the texts of a kind out of search that may say one of ``said``, and what its stored records hold of ``hidden``
+        out of the store. The step writes all of them again, and owes that until it has (``_NOT_KNOWN``).
+
+        ``before``: only the texts from before that time, and those of records no step has written since, as their name
+        shows. No step writes these again, so they are queued here."""
+        records = await self.data_entities_processor.get_records_by_record_type(self.connector_id, _FIELD_STEPS[sobject][1])
+        if not records:
+            return
+        withheld = withheld_fields(sobject, hidden)
+        out = records
+        if before is None:
+            await self._note_left_out(sobject, {_NOT_KNOWN, *hidden})
+        else:
+            old = await self._indexed_before(records, before + _INDEXING_TAKES_MS)
+            out = list({record.id: record for record in [*old, *named_by_subject(sobject, withheld, records)]}.values())
+        if sobject in _SAID_ITSELF and not said & _SAID_ITSELF[sobject]:
+            out = []
+        by_hand = self.indexing_filters.is_enabled(IndexingFilterKey.ENABLE_MANUAL_SYNC, default=False)
+        chosen = await self._chosen_by_hand(out) if by_hand else []
+        if out:
+            self._discussions.due(record.external_record_id for record in out)
+            await self.data_entities_processor.drop_indexed_copies(out, self.connector_id)
+            await drop_what_was_read_out(self.data_store_provider, out)
+            self._taken_out.add(sobject)
+            self._problems.note(INDEXED_AGAIN)
+        renamed = await empty_hidden_values(self.data_store_provider, sobject, withheld, records)
+        await self.data_entities_processor._publish_record_titles(renamed)
+        if chosen:
+            await self._index_again(chosen)
+        elif before is not None:
+            await self.data_entities_processor.queue_waiting_records([r for r in out if not r.is_deleted], self.connector_id)
+
+    async def _index_again(self, record_ids: list[str], *, automatic: bool = False) -> None:
+        """Have the texts of these records made again. Search goes on with the last one until then."""
+        for start in range(0, len(record_ids), _IDS_PER_QUERY):
+            batch = record_ids[start:start + _IDS_PER_QUERY]
+            records = list((await self.data_entities_processor.get_typed_records_by_ids(batch, raise_on_error=True)).values())
+            if len(await self.data_entities_processor.reindex_existing_records(records, automatic=automatic)) < len(records):
+                raise ConnectionError("not every record could be sent to be indexed again")
+
+    async def _texts_of(self, records: list[Record]) -> list[tuple[Record, dict[str, Any], int | None, int | None]]:
+        """Each with its stored state, when the text search finds was finished, and the one opened by its id: 0 when nobody
+        knows, None without one."""
+        async with self.data_store_provider.transaction() as tx_store:
+            stored = {doc["_key"]: doc for doc in await _get_nodes_by_field_in_batched(
+                tx_store, CollectionNames.RECORDS.value, "_key", [record.id for record in records],
+                ["_key", "indexingStatus", HAS_INDEXED_COPY, "lastIndexTimestamp", PARSE_NOW_STATUS, PARSE_NOW_AT])}
+        return [
+            (record, doc, doc.get("lastIndexTimestamp") or 0 if is_searchable_record(doc) else None,
+             doc.get(PARSE_NOW_AT) or 0 if doc.get(PARSE_NOW_STATUS) == ParseNowStatus.STORED.value else None)
+            for record in records if (doc := stored.get(record.id))
+        ]
+
+    async def _indexed_before(self, records: list[Record], before: int) -> list[Record]:
+        """Those with a text, found by search or opened by its id, that was finished before then or nobody knows when."""
+        return [record for record, _, *finished in await self._texts_of(records)
+                if any(at is not None and at < before for at in finished)]
+
+    async def _chosen_by_hand(self, records: list[Record]) -> list[str]:
+        """The ids of those people chose, where they choose what is indexed: no save queues them, so they have to be asked for
+        again. One that changed since is switched off by a sync, and search goes on with its old text. It is switched on
+        here: once that text is gone, nothing tells it from a record nobody chose."""
+        ids = [r.id for r in records if not (r.is_deleted or r.is_placeholder or r.is_internal)]
+        async with self.data_store_provider.transaction() as tx_store:
+            stored = await _get_nodes_by_field_in_batched(
+                tx_store, CollectionNames.RECORDS.value, "_key", ids, ["_key", "indexingStatus", HAS_INDEXED_COPY])
+        off = ProgressStatus.AUTO_INDEX_OFF.value
+        chosen = {doc["_key"]: doc.get("indexingStatus") for doc in stored
+                  if doc.get("indexingStatus") != off or is_searchable_record(doc)}
+        if switched_off := [record_id for record_id, status in chosen.items() if status == off]:
+            await self.data_store_provider.compare_and_set_indexing_status(
+                switched_off, off, ProgressStatus.NOT_STARTED.value)
+        return list(chosen)
 
     async def _write_again_by_id(
         self, api_version: str, record_type: RecordType, soql: str, model: type[_SFModel],
         write: Callable[[AsyncGenerator[list[_SFModel], None]], Awaitable[object]],
+        write_in_place: Callable[[list[_SFModel], dict[str, Record]], Awaitable[None]] | None = None,
     ) -> None:
         """After a step that writes every record again (``_since``), the stored ones it did not come to: the date filters
-        leave them out by now, and people read them until a full sync takes them out."""
+        leave them out by now, and people read them until a full sync takes them out.
+        ``write_in_place``: writes the rows ``write`` leaves out as well, given the stored records by their Salesforce id."""
         if self._rewritten is None or self._full_run_parents is not None:
             return
         stored = await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
         left = {
-            record.id: record.external_record_id for record in stored
+            record.id: record for record in stored
             if not record.is_deleted and record.external_record_id not in self._rewritten
         }
         if not left:
@@ -2788,31 +3470,61 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         async with self.data_store_provider.transaction() as tx_store:
             # One a full sync took out stays out: writing it would link it again.
             linked = await tx_store.filter_linked_record_ids(list(left))
-        ids = sorted(left[record_id] for record_id in linked)
+        held = {left[record_id].external_record_id: left[record_id] for record_id in linked}
+        ids = sorted(held)
         for start in range(0, len(ids), _IDS_PER_QUERY):
             batch = _sanitize_soql_ids_batch(ids[start:start + _IDS_PER_QUERY], self.logger, "records to write again")
-            if batch:
-                in_list = "','".join(batch)
-                pages = self._soql_query_paginated(api_version=api_version, q=f"{soql} WHERE Id IN ('{in_list}')")
-                await write(self._typed_pages(pages, model))
+            if not batch:
+                continue
+            in_list = "','".join(batch)
+            # queryAll: a plain query leaves out archived tasks.
+            pages = self._soql_query_paginated(
+                api_version=api_version, q=f"{soql} WHERE Id IN ('{in_list}') AND IsDeleted = false", queryAll=True)
+            async for page in self._typed_pages(pages, model):
+                await write(_as_pages(page))
+                if write_in_place is not None and (rows := [row for row in page if row.Id not in self._rewritten]):
+                    await write_in_place(rows, held)
 
-    async def _field_rights(self, api_version: str, sobject: str) -> tuple[frozenset[str], frozenset[str]]:
+    async def _write_tasks_in_place(self, rows: list[SalesforceTask], stored: dict[str, Record]) -> None:
+        """Stored tasks the task step leaves out by now, as one that was moved to a record PipesHub does not keep (a
+        campaign, a contract): written again in the group and under the record they are stored with."""
+        for row in rows:
+            held = stored.get(row.Id)
+            if held is None:
+                continue
+            try:
+                record = self._build_task_record(row)
+            except Exception as e:
+                self._skip_record("task", row.Id, e)
+                continue
+            record.id = held.id
+            record.external_record_group_id = held.external_record_group_id
+            record.parent_external_record_id = held.parent_external_record_id
+            record.parent_record_type = None      # the type is that of the record it is on now
+            if self.indexing_filters.is_enabled(IndexingFilterKey.ENABLE_MANUAL_SYNC, default=False):
+                record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
+            await self.data_entities_processor.on_record_content_update(record)
+
+    async def _field_rights(
+        self, api_version: str, sobject: str, *, taking_out: bool = False,
+    ) -> tuple[frozenset[str], frozenset[str]]:
         """The fields ``sobject`` records show that Salesforce can hide from people, and those it hides from somebody who
         can read such records (field_security.py), as ``object.field`` in lower case: its own, those of the people its
         lookups name, and what its text says of other records (``_SAID_OF_OTHERS``). Empty for a kind nobody opens, and
         without a licence key: then only the person who set the connector up reads it, and they see what their sign-in
-        sees. Raises when they cannot be read now: nothing is written without knowing them."""
+        sees. Raises when they cannot be read now: nothing is written without knowing them. ``taking_out``: as long as only
+        Salesforce's people cannot be read, the last answer about them does, so that a field hidden now goes all the same.
+        The step asks again, and reports it."""
         if sobject not in READ_AS or await self.data_entities_processor.skips_permission_writes(self.connector_id):
             return frozenset(), frozenset()
-        now = get_epoch_timestamp_in_ms()
-        if self._field_security is None or now - self._field_security[0] > _DESCRIBE_TTL_MS:
-            self._field_security = (
-                now, FieldSecurity(lambda soql: self._whole_list(api_version, soql), now),
-            )
-        security = self._field_security[1]
-        own = fields_with_rights(sobject, await self._describe(api_version, sobject, required=True))
-        asked = {field.lower() for field in own}
-        hidden = set(await security.hidden(sobject, own))
+        security = self._rights_of_now(api_version)
+        described = await self._describe(api_version, sobject, required=True)
+        own = fields_with_rights(sobject, described)
+        note = await self.records_sync_point.read_sync_point(HIDDEN_FIELDS_SYNC_POINT_KEY) or {}
+        # Not listed any more: the connected user may not see it, so Salesforce hides it from somebody, or from everybody.
+        gone = set(note.get(f"{sobject}{_LOOKED_UP}") or ()) - {f"{sobject}.{f['name']}".lower() for f in described["fields"]}
+        asked = gone | {field.lower() for field in own}
+        hidden = gone | await security.hidden(sobject, own)
         for lender, fields in lent_fields(sobject).items():
             described = await self._unless_refused(self._describe(api_version, lender, required=True)) or {"fields": []}
             hideable = fields & fields_with_rights(lender, described)
@@ -2820,6 +3532,12 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             asked.update(map(str.lower, fields))
             hidden.update(map(str.lower, fields - listed))
             hidden |= await security.hidden(lender, hideable, on=sobject, plain=listed - hideable)
+        if sobject == "Product2":
+            price = LIST_PRICE.lower()
+            asked.add(price)
+            hidden |= await security.hidden("Pricebook2", (), on=sobject, plain=(LIST_PRICE,))
+            if not await self._price_book_open(security):
+                hidden.add(price)
         for other, said in _SAID_OF_OTHERS.get(sobject, {}).items():
             asked |= said
             described = await self._unless_refused(self._describe(api_version, other, required=True)) or {"fields": []}
@@ -2828,9 +3546,50 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             # Whoever opens ``sobject`` reads this text, also who may not read ``other``. Asked for all fields of ``other``,
             # as its own step does: one list serves both.
             hidden |= said & await security.hidden(other, fields_with_rights(other, described), on=sobject, plain=said)
+            if other == "Task" and not said <= hidden:
+                if security.tasks_ruled is None:
+                    security.tasks_ruled = await self._tasks_withheld(api_version)
+                hidden |= said if security.tasks_ruled else set()
+        if sobject in _SAID_OF_OTHERS:
+            asked.add(_INTERNAL_POSTS)
+            try:
+                outsiders = await self._external_people(api_version) or (await self._external_access()).get("held")
+            except Exception as e:
+                if not taking_out or stops_the_run(e) or f"{sobject}{_LEFT_OUT_OF_TEXTS}" not in note:
+                    raise
+                outsiders = _INTERNAL_POSTS in (note.get(sobject) or ())
+            if outsiders:
+                hidden.add(_INTERNAL_POSTS)
         if security.unread:
             self._problems.note(FIELD_RIGHTS_UNREAD)
         return frozenset(asked), frozenset(hidden)
+
+    async def _price_book_open(self, security: FieldSecurity) -> bool:
+        """Whether the sharing default opens the standard price book to everybody. When Salesforce cannot say now, as the
+        last sync found it: for the price alone the other fields do not wait."""
+        try:
+            return await security.open_to_all("Pricebook2")
+        except Exception as e:
+            if stops_the_run(e):
+                raise
+            error_class.log_failure(self.logger, "salesforce.access.list_unread", e, level=logging.WARNING,
+                                    include_error_text=False, what="sharing defaults")
+        self._problems.note(unreadable_list("sharing defaults"))
+        self._defaults_unread = self._prices_unread = True      # closed since, maybe: no new price, and no readers for a new product
+        noted = (await self.records_sync_point.read_sync_point(HIDDEN_FIELDS_SYNC_POINT_KEY) or {}).get("Product2")
+        if noted is None or LIST_PRICE.lower() in noted:
+            return False
+        self._failed_now.add("Product2")      # closed since, maybe: nobody new reads these prices yet
+        return True
+
+    def _rights_of_now(self, api_version: str) -> FieldSecurity:
+        """What Salesforce says of its people: each list is read once a sync, and again after an hour."""
+        now = get_epoch_timestamp_in_ms()
+        if self._field_security is None or now - self._field_security[0] > _DESCRIBE_TTL_MS:
+            self._field_security = (
+                now, FieldSecurity(lambda soql: self._whole_list(api_version, soql), now),
+            )
+        return self._field_security[1]
 
     @staticmethod
     async def _unless_refused(asking: Awaitable[_T]) -> _T | None:
@@ -2847,24 +3606,40 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
         As the last sync of that kind found it, and noted before it wrote a record. The indexer reads the text of each
         record a sync wrote again, once, maybe from another process: with a reading of its own there, up to an hour old,
-        a field hidden since would be in that text for good. Only while no sync has looked is Salesforce asked."""
-        if sobject not in READ_AS or await self.data_entities_processor.skips_permission_writes(self.connector_id):
+        a field hidden since would be in that text for good. Only while no sync has looked is Salesforce asked.
+
+        A field that came since is left out until a sync has looked its rights up.
+
+        Without a licence nothing is left out, so the note goes: it no longer holds for every text (``_note_hidden``)."""
+        if sobject not in READ_AS:
             return None
         noted = await self.records_sync_point.read_sync_point(HIDDEN_FIELDS_SYNC_POINT_KEY) or {}
-        if noted.get(sobject) is not None:
-            return frozenset(noted[sobject])
+        if await self.data_entities_processor.skips_permission_writes(self.connector_id):
+            if noted.get(sobject) is not None:
+                await self.records_sync_point.update_sync_point(
+                    HIDDEN_FIELDS_SYNC_POINT_KEY, {sobject: None, f"{sobject}{_LOOKED_UP}": None})
+            return None
+        # Without the mark nobody has asked about internal posts yet.
+        if noted.get(sobject) is not None and (sobject not in _SAID_OF_OTHERS or f"{sobject}{_LEFT_OUT_OF_TEXTS}" in noted):
+            looked_up = noted.get(f"{sobject}{_LOOKED_UP}")
+            if looked_up is None:
+                return frozenset(noted[sobject])
+            own = fields_with_rights(sobject, await self._describe(api_version, sobject, required=True))
+            return frozenset(noted[sobject]) | (frozenset(map(str.lower, own)) - frozenset(looked_up))
         asked, hidden = await self._field_rights(api_version, sobject)
         return hidden if asked else None
 
-    async def _whole_list(self, api_version: str, soql: str) -> SalesforceRawPageStream:
+    async def _whole_list(self, api_version: str, soql: str, *, queryAll: bool = False) -> SalesforceRawPageStream:
         """The pages of a list that is worth nothing in part. Raises when Salesforce says more follow and gives no way to
         them (``_soql_cut``)."""
         cut_before, self._soql_cut = self._soql_cut, False
-        async for page in self._soql_query_paginated(api_version=api_version, q=soql):
+        async for page in self._soql_query_paginated(api_version=api_version, q=soql, queryAll=queryAll):
             yield page
         cut, self._soql_cut = self._soql_cut, cut_before
         if cut:
-            raise IncompleteListError(soql.partition(" FROM ")[2].partition(" ")[0])
+            # Salesforce did answer: it is this question that failed, not the sync (stops_the_run).
+            raise IncompleteListError(soql.partition(" FROM ")[2].partition(" ")[0]) from SalesforceRequestFailed(
+                HttpStatusCode.SUCCESS.value, None)
 
     async def _owe_children(self, *, tasks: set[str] | None = None, files: set[str] | None = None) -> None:
         """Record the parents whose older children the task and file steps must read (a parent
@@ -2908,9 +3683,11 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
     @asynccontextmanager
     async def _object_step(self, what: str) -> AsyncIterator[None]:
         """One step: a Salesforce failure of its own is reported and the sync goes on, so the
-        steps after it run and the records already written still get their access. The step
+        steps after it run and the records already written still get their access (only who had it
+        before, where the failure may pass: ``_failed_now``). The step
         saves its checkpoint inside the block, so it stays put when the step fails. A failure
-        every later request would share (``stops_the_run``) still ends the sync."""
+        every later request would share (``stops_the_run``) still ends the sync. An object the
+        connected user may not read is out of sight (sight.py)."""
         try:
             yield
         except Exception as e:
@@ -2919,17 +3696,25 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             answer = salesforce_error(e)
             status = answer.status if answer else None
             cls = error_class.classify_error(e)
+            refused = what in dict(STEPS) and refuses(e, what)
             error_class.log_failure(
-                self.logger, "sync_step.failed", e, level=logging.WARNING, include_error_text=False,
-                step="salesforce_object", sobject=what, status=status,
+                self.logger, "sync_step.refused" if refused else "sync_step.failed", e, level=logging.WARNING,
+                include_error_text=False, step="salesforce_object", sobject=what, status=status,
                 error_code=answer.error_code if answer else None,
             )
+            if refused:
+                # No failure of this sync: the next one is refused too, until somebody gives the right (sees_less).
+                self._sight.refused.add(what)
+                await self._keep_unseen(what)
+                return
             self._failed_objects.add(what)
+            if not refused_for_good(e):
+                self._failed_now.add(what)
             self._failed_steps.append(f"{what} ({cls}, HTTP {status})" if status else f"{what} ({cls})")
             self._problems.note(object_unread(what, cls, status))
             self._read_everything = False
 
-    def _deletions_start(self) -> DeletionStart:
+    def _deletions_start(self, sobject: str) -> DeletionStart:
         """What deletion tracking does where Salesforce's delete log does not say what was deleted
         (an object with no checkpoint, or a log that no longer reaches back to it).
 
@@ -2937,7 +3722,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         unlinks what it did not see. An incremental one lists the object's live ids and removes
         the rest. A sync that did not read everything does neither: its cleanup unlinked
         nothing, and a listing cannot tell a deleted record from one the connected user no
-        longer sees, so only ids the log lists may be removed until a complete sync."""
+        longer sees, so only ids the log lists may be removed until a complete sync. Nor does
+        one whose user need not see every ``sobject`` that is stored (sight.py), however often
+        it runs: it goes by the log as far back as that reaches."""
+        if self._sight.only_by_shares(sobject) or not self._sight.whole(
+            *(_SHOWS_FILES if sobject == "ContentDocument" else (sobject,)),
+        ):
+            return DeletionStart.NAMED
         if not self._read_everything:
             return DeletionStart.LATER
         return DeletionStart.FROM_NOW if self._full_run_parents is not None else DeletionStart.RECONCILE
@@ -3156,9 +3947,177 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         return kept
 
     def full_sync_coverage(self) -> FullSyncCoverage:
-        """A full sync that skipped a record it could not read did not see all of Salesforce:
-        nothing it did not write may be unlinked after it."""
-        return FullSyncCoverage(complete=self._read_everything)
+        """A full sync that skipped a record it could not read did not see all of Salesforce: nothing it did not
+        write may be unlinked after it. Of what the connected user does not see (sight.py) it noted what is stored as
+        kept (``_settle_sight``), so the rest is."""
+        return FullSyncCoverage(
+            complete=self._read_everything, read_failed=not (self._read_everything and self._sight.whole()),
+        )
+
+    async def _stored_ids(self) -> dict[str, list[str]]:
+        return await stored_ids(self.data_store_provider, self.data_entities_processor, self.connector_id)
+
+    def _id_pages(self, api_version: str) -> IdPages:
+        def rows(soql: str, *, query_all: bool) -> SalesforceRawPageStream:
+            return self._soql_query_paginated(api_version=api_version, q=soql, queryAll=query_all)
+        return rows
+
+    async def _look_around(self, api_version: str, now_ms: int) -> None:
+        """What the connected user sees of what is stored (sight.py), once per sync: before a record, a file or somebody's
+        access counts as gone because Salesforce does not show it."""
+        if self._session is None or self._sight.now_ms:
+            return
+        sign_in = self._session.sign_in
+        self._last_sync = await self._account.last_sync()
+        await self._account.note_org(sign_in, self._last_sync)
+        if self._last_sync.by_another_than(sign_in):
+            self._problems.note(ANOTHER_ACCOUNT)
+        self._sight = await look(
+            self._id_pages(api_version), sign_in, self._last_sync, self._stored_ids, now_ms,
+            products_apart=not await self._products_open(api_version),
+        )
+        self._sight.writes_access = not await self.data_entities_processor.skips_permission_writes(self.connector_id)
+        if self._full_run_parents is not None:
+            self._sight.given = await given(self._id_pages(api_version), sign_in.user_id)
+        await self._account.note_look(self._last_sync, self._sight)
+        await self._keep_unseen(*(kind for kind in RECORD_KINDS if not self._sight.whole(kind)))
+        for kind, key in _SIGHT_CHECKPOINTS.items():
+            point = await self.records_sync_point.read_sync_point(key) or {}
+            if self._sight.whole(kind) and point.get("missedSince") is not None:
+                # With the fields they were written without: one hidden since is to come out of those not seen then.
+                point = {
+                    "lastSyncTimestamp": point["missedSince"] or None, "hiddenFields": point.get("missedHidden") or [],
+                    "missedSince": None, "missedHidden": None,
+                }
+                await self.records_sync_point.update_sync_point(key, point)
+            self._written_without[kind] = point.get("hiddenFields") or []
+        if self._sight.whole(USERS):
+            self._sight.read.add(USERS)
+            if USERS in self._last_sync.unseen:
+                # Who came while they were out of sight is older than the checkpoint.
+                await self.user_sync_point.update_sync_point(USERS_SYNC_POINT_KEY, {"lastSyncTimestamp": None})
+                await self._sync_user_list(api_version, now_ms)
+        await self._close_what_is_over()
+
+    async def _confirm_sight(self, api_version: str, *kinds: str) -> None:
+        """Before anything of ``kinds`` is taken away that Salesforce did not show: what went out of sight since
+        ``_look_around``, or cannot be asked about now, is noted in ``_sight``. Where the connected user has lost a right,
+        this sync ends, and the next one looks anew."""
+        if self._session is None or asks_no_more():
+            return
+        less = await look_again(
+            self._id_pages(api_version), self._session.sign_in, self._sight, self._last_sync, kinds,
+            get_epoch_timestamp_in_ms(),
+        )
+        for kind in less & _SIGHT_CHECKPOINTS.keys():
+            # Its step may have read on without them.
+            point = await self.records_sync_point.read_sync_point(_SIGHT_CHECKPOINTS[kind]) or {}
+            if point.get("missedSince") is None:
+                await self.records_sync_point.update_sync_point(_SIGHT_CHECKPOINTS[kind], {
+                    "missedSince": checkpoint_for(self._last_sync.began_ms), "missedHidden": self._written_without.get(kind, []),
+                })
+        if less & self._sight.sees_all:
+            self._sight = Sight()
+            self._raise_failed_request(SalesforceResponse(success=False, error=str(RequestUnanswered(
+                RIGHT_LOST, "The Salesforce account PipesHub is signed in with lost a right while the sync ran.",
+            ))), "rights", "")
+        if less:
+            # A full sync may have left out what hangs under them.
+            self.data_entities_processor.note_full_sync_gap(self.connector_id)
+
+    def _shows_files_of(self, api_version: str) -> Callable[[str], Awaitable[bool]]:
+        """Of a record, whether a file that Salesforce did not show on it was taken off it (``SalesforceFileLinks``)."""
+        confirmed = False
+
+        async def shows(record_id: str) -> bool:
+            nonlocal confirmed
+            if not confirmed and not self._sight.hides_parent(record_id):
+                await self._confirm_sight(api_version, *_SHOWS_FILES)
+                confirmed = True
+            return not self._sight.hides_parent(record_id)
+        return shows
+
+    async def _confirm_full_run(self, api_version: str) -> None:
+        """After the last step of a full run: where the connected user's rights changed meanwhile, its steps may have left
+        out records that are there. So nothing is unlinked after it, and the next sync goes on where the last one before it
+        stopped. The same where Salesforce did not tell the rights."""
+        if self._full_run_parents is None or self._session is None:
+            return
+        before, now = self._sight.given, await given(self._id_pages(api_version), self._session.sign_in.user_id)
+        changed = None not in (before, now)
+        if changed and now == before:
+            return
+        log_event(
+            self.logger, "salesforce.full_sync.unconfirmed", level=logging.WARNING, connector_id=self.connector_id,
+            cause="rights_changed" if changed else "rights_unread",
+        )
+        self.data_entities_processor.note_full_sync_gap(self.connector_id)
+        began = checkpoint_for(self._last_sync.began_ms) or None
+        for key in (*_SIGHT_CHECKPOINTS.values(), SOLD_IN_SYNC_POINT_KEY, CONTACTS_SYNC_POINT_KEY, LEADS_SYNC_POINT_KEY):
+            await self.records_sync_point.update_sync_point(key, {"lastSyncTimestamp": began})
+        if changed:
+            self._problems.note(RIGHTS_CHANGED)
+
+    async def _settle_sight(
+        self, created: tuple[Optional[int], Optional[int]], updated: tuple[Optional[int], Optional[int]],
+    ) -> None:
+        """At the end of a sync that went through all its steps: what the connected user does not see is told and noted,
+        and records that failed for a reason that has passed go back in line. Never raises: the records are synced.
+        ``created``, ``updated``: the bounds of the date filters."""
+        def asks_for_file(record_id: str, file: Mapping[str, Any]) -> bool:
+            """As ``_sync_files`` has it. An account is not filtered by date, so its files are."""
+            if record_id.startswith("001"):
+                return (_ts_in_bounds(file.get("sourceCreatedAtTimestamp"), *created)
+                        and _ts_in_bounds(file.get("sourceLastModifiedTimestamp"), *updated))
+            return not record_id or self._sight.stays_on(record_id) or bool(self._in_run_scope({record_id}))
+
+        try:
+            await note_kept(
+                self.data_store_provider, self.data_entities_processor, self.connector_id, self._sight, asks_for_file,
+            )
+        except Exception as e:
+            self.data_entities_processor.note_full_sync_gap(self.connector_id)
+            error_class.log_failure(self.logger, "salesforce.kept_records.not_noted", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+        for problem in self._unseen_notes():
+            self._problems.note(problem)
+        if self._session is None:
+            return
+        sign_in = self._session.sign_in
+        freed = freed_before(self._last_sync, sign_in, self._sight)
+        try:
+            await queue_failed_again(
+                self.data_store_provider, self.data_entities_processor, self.connector_id, self._sight.read, freed,
+                self._last_sync.first_ms or self._sight.now_ms,
+            )
+        except Exception as e:
+            error_class.log_failure(self.logger, "salesforce.failed_records.not_queued", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+        try:
+            await self._account.note_end(sign_in, self._last_sync, self._sight, freed)
+        except Exception as e:
+            error_class.log_failure(self.logger, "salesforce.sync_end.not_noted", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+
+    def _unseen_notes(self, *, stopped: bool = False) -> list[str]:
+        """What the admins hear of what the connected user does not see. Of a sync that ``stopped`` not what somebody closed:
+        it did not get to closing that."""
+        sight = self._sight
+        ends = sight.kept_until
+        at_once = {kind for kind in sight.to_tell if stopped and ends.get(kind) == 0}
+        problem = sees_less(
+            sight.refused - at_once, sight.to_tell - at_once, ends if sight.writes_access else None, sight.ended, sight.closed,
+        )
+        silent = not_answered(sight.silent_until, sight.now_ms) if sight.writes_access else []
+        return [*([problem] if problem else []), *silent]
+
+    async def _note_ended_early(self) -> None:
+        """Records may have failed for what ended this sync: the next one looks for them. Never raises."""
+        try:
+            await self._account.note_ended_early(self._last_sync, self._sight)
+        except Exception as e:
+            error_class.log_failure(self.logger, "salesforce.sync_end.not_noted", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
 
     def _skip_record(self, kind: str, record_id: Optional[str], error: Exception) -> None:
         """A row this sync could not turn into a PipesHub record: logged, counted in the
@@ -3228,36 +4187,41 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
                 api_version = await self._get_api_version()
 
-                # A full sync clears every checkpoint: track what it writes (see _full_run_parents).
-                deals_point = await self.records_sync_point.read_sync_point(DEALS_SYNC_POINT_KEY) or {}
-                full_run = (
-                    self.data_entities_processor.full_sync_running(self.connector_id)
-                    or not deals_point.get("lastSyncTimestamp")
-                )
-                self._full_run_parents = set() if full_run else None
                 # Deals, cases and tasks each page from their own checkpoint, so only a run with none of them (or a
                 # full sync, which clears them) reads every record with its custom fields.
+                deals_point = await self.records_sync_point.read_sync_point(DEALS_SYNC_POINT_KEY) or {}
                 cases_point = await self.records_sync_point.read_sync_point(CASES_SYNC_POINT_KEY) or {}
                 tasks_point = await self.records_sync_point.read_sync_point(TASKS_SYNC_POINT_KEY) or {}
+                products_point = await self.records_sync_point.read_sync_point(PRODUCTS_SYNC_POINT_KEY) or {}
                 # From the checkpoints alone: a full sync whose checkpoint reset failed still pages from them.
                 reads_every_record = not any(
                     point.get("lastSyncTimestamp") for point in (deals_point, cases_point, tasks_point)
                 )
+                # A full sync clears every checkpoint: track what it writes (see _full_run_parents). One missing checkpoint
+                # is no full run: its step stopped or was refused, and the other steps read only what changed.
+                full_run = self.data_entities_processor.full_sync_running(self.connector_id) or (
+                    reads_every_record and not products_point.get("lastSyncTimestamp")
+                )
+                self._full_run_parents = set() if full_run else None
                 await self._load_attribute_fields(api_version)
                 coverage_due = True
                 # Deals, cases and tasks whose record group changed this run: their files move too.
                 self._moved_parents = set()
 
                 # Step 1: Incremental sync for users
+                await self._start_rules_clock()
                 self.logger.info("Syncing users (incremental)...")
                 await self._sync_user_list(api_version, run_started_ms)
+                await self._look_around(api_version, run_started_ms)
+                # Once the people are linked: a partner or customer among them counts already.
+                await self._take_out_hidden_fields(api_version)
 
                 # Step 2: Incremental sync for roles
                 self.logger.info("Syncing roles and role permissions (incremental)...")
                 roles_sync_point = await self.records_sync_point.read_sync_point(ROLES_SYNC_POINT_KEY)
                 roles_last_ts_ms = roles_sync_point.get("lastSyncTimestamp")
                 base_roles_soql = "SELECT Id, Name, ParentRoleId, DeveloperName, SystemModstamp FROM UserRole"
-                base_user_to_role_soql = "SELECT Id, FirstName, LastName, Email, Phone, MobilePhone, Title, CreatedDate, LastModifiedDate, UserRoleId FROM User WHERE UserRoleId != null"
+                base_user_to_role_soql = "SELECT Id, Email, UserRoleId FROM User WHERE UserRoleId != null"
                 if roles_last_ts_ms:
                     soql_datetime = to_soql_datetime(roles_last_ts_ms)
                     soql_query = f"{base_roles_soql} WHERE SystemModstamp >= {soql_datetime} ORDER BY SystemModstamp ASC"
@@ -3267,14 +4231,21 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     soql_query = f"{base_roles_soql} ORDER BY SystemModstamp ASC"
                     soql_user_to_role_query = f"{base_user_to_role_soql} ORDER BY LastModifiedDate ASC"
                     self.logger.debug("Full roles sync: no previous sync point")
-                await self._sync_roles(
-                    self._soql_query_paginated(api_version=api_version, q=soql_query),
-                    self._soql_query_paginated(api_version=api_version, q=soql_user_to_role_query),
-                )
-                await self.records_sync_point.update_sync_point(
-                    ROLES_SYNC_POINT_KEY,
-                    {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
-                )
+                try:
+                    await self._sync_roles(
+                        self._soql_query_paginated(api_version=api_version, q=soql_query),
+                        self._soql_query_paginated(api_version=api_version, q=soql_user_to_role_query),
+                    )
+                except Exception as e:
+                    if not not_told(e):
+                        raise
+                    self._sight.refused.add(ROLES)
+                else:
+                    self._sight.read.add(ROLES)
+                    await self.records_sync_point.update_sync_point(
+                        ROLES_SYNC_POINT_KEY,
+                        {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
+                    )
 
                 # Step 3: Full sync for Public Groups and Queues
                 self.logger.info("Syncing Public Groups and Queues (full)...")
@@ -3292,8 +4263,14 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     nonlocal newly_synced_account_ids
                     self.logger.info("Syncing Accounts and sales prospect edges (incremental)...")
                     accounts_sync_point = await self.records_sync_point.read_sync_point(ACCOUNTS_SYNC_POINT_KEY)
-                    accounts_last_ts_ms = accounts_sync_point.get("lastSyncTimestamp")
+                    accounts_last_ts_ms = changed_since(accounts_sync_point)
                     soql_accounts_query = await self._readable_soql(api_version, "Account", ACCOUNT_SOQL)
+                    if "Opportunity" in self._sight.refused:
+                        soql_accounts_query = accounts_without_deals(soql_accounts_query)
+                    elif self._last_sync.refused("Opportunity") or (
+                        "Opportunity" in self._last_sync.unseen and self._sight.whole("Opportunity")
+                    ):
+                        accounts_last_ts_ms = None  # those read since then lack their deals
                     if accounts_last_ts_ms:
                         soql_datetime = to_soql_datetime(accounts_last_ts_ms)
                         self.logger.debug("Incremental account sync: fetching accounts changed since %s", soql_datetime)
@@ -3311,7 +4288,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     newly_synced_account_ids = await self._sync_accounts(account_pages)
                     await self._save_step_checkpoint(
                         ACCOUNTS_SYNC_POINT_KEY,
-                        {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
+                        {"lastSyncTimestamp": checkpoint_for(run_started_ms), **MATCHED_BY_ID},
                     )
                 await self._run_step("Account", ACCOUNT_SOQL, _accounts)
 
@@ -3319,21 +4296,22 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 async def _contacts() -> None:
                     self.logger.info("Syncing Contacts and sales contact edges (incremental)...")
                     contacts_sync_point = await self.records_sync_point.read_sync_point(CONTACTS_SYNC_POINT_KEY)
-                    contacts_last_ts_ms = contacts_sync_point.get("lastSyncTimestamp")
+                    contacts_last_ts_ms = changed_since(contacts_sync_point)
                     base_contacts_soql = await self._readable_soql(api_version, "Contact", CONTACT_SOQL)
                     if contacts_last_ts_ms:
                         soql_datetime = to_soql_datetime(contacts_last_ts_ms)
-                        soql_contacts_query = f"{base_contacts_soql} WHERE LastModifiedDate >= {soql_datetime} ORDER BY LastModifiedDate ASC"
+                        soql_contacts_query = f"{base_contacts_soql} WHERE SystemModstamp >= {soql_datetime} ORDER BY SystemModstamp ASC"
                         self.logger.debug("Incremental contacts sync: fetching since %s", soql_datetime)
                     else:
-                        soql_contacts_query = f"{base_contacts_soql} ORDER BY LastModifiedDate ASC"
+                        soql_contacts_query = f"{base_contacts_soql} ORDER BY SystemModstamp ASC"
                         self.logger.debug("Full contacts sync: no previous sync point")
                     await self._sync_contacts(
-                        self._soql_query_paginated(api_version=api_version, q=soql_contacts_query),
+                        self._soql_query_paginated(api_version=api_version, q=soql_contacts_query, queryAll=True),
+                        everything=not contacts_last_ts_ms,
                     )
                     await self._save_step_checkpoint(
                         CONTACTS_SYNC_POINT_KEY,
-                        {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
+                        {"lastSyncTimestamp": checkpoint_for(run_started_ms), **MATCHED_BY_ID},
                     )
                 await self._run_step("Contact", CONTACT_SOQL, _contacts)
 
@@ -3341,21 +4319,22 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 async def _leads() -> None:
                     self.logger.info("Syncing Leads and sales lead edges (incremental)...")
                     leads_sync_point = await self.records_sync_point.read_sync_point(LEADS_SYNC_POINT_KEY)
-                    leads_last_ts_ms = leads_sync_point.get("lastSyncTimestamp")
+                    leads_last_ts_ms = changed_since(leads_sync_point)
                     base_leads_soql = await self._readable_soql(api_version, "Lead", LEAD_SOQL)
                     if leads_last_ts_ms:
                         soql_datetime = to_soql_datetime(leads_last_ts_ms)
-                        soql_leads_query = f"{base_leads_soql} WHERE LastModifiedDate >= {soql_datetime} ORDER BY LastModifiedDate ASC"
+                        soql_leads_query = f"{base_leads_soql} WHERE SystemModstamp >= {soql_datetime} ORDER BY SystemModstamp ASC"
                         self.logger.debug("Incremental leads sync: fetching since %s", soql_datetime)
                     else:
-                        soql_leads_query = f"{base_leads_soql} ORDER BY LastModifiedDate ASC"
+                        soql_leads_query = f"{base_leads_soql} ORDER BY SystemModstamp ASC"
                         self.logger.debug("Full leads sync: no previous sync point")
                     await self._sync_leads(
-                        self._soql_query_paginated(api_version=api_version, q=soql_leads_query),
+                        self._soql_query_paginated(api_version=api_version, q=soql_leads_query, queryAll=True),
+                        everything=not leads_last_ts_ms,
                     )
                     await self._save_step_checkpoint(
                         LEADS_SYNC_POINT_KEY,
-                        {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
+                        {"lastSyncTimestamp": checkpoint_for(run_started_ms), **MATCHED_BY_ID},
                     )
                 await self._run_step("Lead", LEAD_SOQL, _leads)
 
@@ -3376,7 +4355,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     )
                     await self._save_step_checkpoint(
                         PRODUCTS_SYNC_POINT_KEY,
-                        {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
+                        # Without their prices the same products are read again, for these.
+                        {"lastSyncTimestamp": products_last_ts_ms if self._prices_unread else checkpoint_for(run_started_ms)},
                     )
                 await self._run_step("Product2", PRODUCT_SOQL, _products)
 
@@ -3550,6 +4530,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     )
                     await self._write_again_by_id(
                         api_version, RecordType.TASK, base_tasks_soql, SalesforceTask, self._sync_tasks,
+                        self._write_tasks_in_place,
                     )
                     await self._save_step_checkpoint(
                         TASKS_SYNC_POINT_KEY,
@@ -3571,14 +4552,14 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         files_last_ts_ms = None
                     await self._sync_files(
                         api_version=api_version,
-                        file_records_pages=self._get_updated_file(
+                        file_records_pages=self._with_files_on_records(api_version, self._get_updated_file(
                             api_version,
                             files_last_ts_ms,
                             # A parent that moved to another record group takes its files along.
                             newly_synced_parent_ids=(
                                 newly_synced_parent_ids | self._moved_parents | await self._owed_to("ContentVersion")
                             ),
-                        ),
+                        )),
                         created_after_ms=opp_case_created_after_ms,
                         created_before_ms=opp_case_created_before_ms,
                         updated_after_ms=opp_case_updated_after_ms,
@@ -3599,25 +4580,48 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 self.logger.info("Removing records deleted in Salesforce...")
                 deletions = self._deletions(api_version)
                 for sobject in DELETION_TRACKED:
+                    if sobject in self._sight.refused:
+                        continue  # neither its delete log nor a list of it can be read
                     async with self._object_step(f"deleted {sobject}"):
                         # Read per object: an earlier object's failed read makes this run incomplete.
-                        await deletions.run_one(
-                            api_version, sobject, run_started_ms, mode=self._deletions_start(),
-                        )
-                async with self._object_step("deleted Account groups"):
-                    await deletions.release_held_account_groups()
-                if self._full_run_parents is None:
+                        with suppress(WentOutOfSight):  # the next sync goes by the delete log
+                            await deletions.run_one(
+                                api_version, sobject, run_started_ms, mode=self._deletions_start(sobject),
+                            )
+                if "Account" not in self._sight.refused:
+                    async with self._object_step("deleted Account groups"):
+                        await deletions.release_held_account_groups()
+                files_end = bool(self._sight.ended & {FILES, *FILE_PARENTS})
+                if files_end or (self._full_run_parents is None and FILES not in self._sight.refused):
                     # A full sync unlinks every copy it did not write; an incremental one checks
                     # that each stored file is still on its record. That check removes what it does
-                    # not find, so a run that did not read everything leaves it to the next run.
+                    # not find, so a run that did not read everything, or whose user does not see
+                    # files, leaves it to the next run.
                     async with self._object_step("file links"):
-                        await self._settle_private_files(
-                            await self._file_links(api_version).run(remove=self._read_everything)
+                        links = self._file_links(api_version)
+                        copies = {} if FILES in self._sight.refused else await links.run(
+                            remove=self._read_everything and self._sight.whole(FILES),
                         )
+                        if files_end:
+                            await self._confirm_sight(api_version)
+                            closed = await links.closed(self._sight.closes_file_on)
+                            copies |= {copy_id: closed[copy_id] for copy_id in closed.keys() - links.on_record}
+                        await self._settle_private_files(
+                            copies, all_of_them=FILES not in self._sight.refused or FILES in self._sight.ended)
 
                 # Step 12: Sync permissions edges
                 self.logger.info("Syncing permissions edges...")
-                await self._sync_permissions_edges(api_version=api_version)
+                await self._follow_access(api_version)
+                await self._leave_out_after_failure()      # what the access step found
+                await self._confirm_full_run(api_version)
+                if asks_no_more():
+                    # The access step goes on after a failed request. This one is not sent: it gets the answer that
+                    # ended the run.
+                    self._raise_failed_request(await self.data_source.limits(version=api_version), "access step", "")
+                await self._settle_sight(
+                    (opp_case_created_after_ms, opp_case_created_before_ms),
+                    (opp_case_updated_after_ms, opp_case_updated_before_ms),
+                )
 
                 # A date filter reads only part of the records, so such a run never completes a values chunk.
                 coverage_complete = bool(
@@ -3632,11 +4636,15 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     raise IncompleteSyncError(
                         f"Salesforce sync incomplete: could not read {', '.join(self._failed_steps)}"
                     )
+                if self._access_cut is not None:
+                    raise IncompleteSyncError(
+                        "Salesforce sync incomplete: could not read who may open the records") from self._access_cut
                 self.logger.info("Salesforce full sync completed.")
 
             # The runner logs a failed run once (sync_run.end).
             finally:
                 self._full_run_parents = None
+                self._files_seen = FilesSeen()
                 if coverage_due:
                     await self._finish_attribute_coverage(
                         complete=coverage_complete,
@@ -3872,10 +4880,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         """The users changed since the last run, linked unless they cannot sign in, then the ineligible withdrawn."""
         user_sync_point = await self.user_sync_point.read_sync_point(USERS_SYNC_POINT_KEY)
         last_sync_ts_ms = user_sync_point.get("lastSyncTimestamp")
-        base_soql = (
-            "SELECT Id, FirstName, LastName, Email, Phone, MobilePhone, Title, IsActive, UserType, CreatedDate, "
-            "LastModifiedDate, UserRoleId FROM User"
-        )
+        base_soql = await self._readable_soql(api_version, "User", USER_SOQL, hidden=frozenset())
         if last_sync_ts_ms:
             soql_datetime = to_soql_datetime(last_sync_ts_ms)
             soql_query = f"{base_soql} WHERE LastModifiedDate >= {soql_datetime} ORDER BY LastModifiedDate ASC"
@@ -3951,7 +4956,14 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
     def _deletions(self, api_version: str) -> SalesforceDeletions:
         def list_ids(soql: str, *, query_all: bool) -> SalesforceRawPageStream:
-            return self._soql_query_paginated(api_version=api_version, q=soql, queryAll=query_all)
+            return self._whole_list(api_version, soql, queryAll=query_all)      # what is not on it is removed
+
+        async def before_removal(sobject: str, ids: list[str], *, listed: bool) -> None:
+            if listed or sobject in self._sight.sees_all:
+                await self._confirm_sight(api_version, *(_SHOWS_FILES if sobject == "ContentDocument" else (sobject,)))
+                if listed and self._deletions_start(sobject) is DeletionStart.NAMED:
+                    raise WentOutOfSight(sobject)
+            self._sight.gone(sobject, ids)
         return SalesforceDeletions(
             data_source=self.data_source,
             processor=self.data_entities_processor,
@@ -3961,13 +4973,93 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             logger=self.logger,
             now_ms=lambda: get_epoch_timestamp_in_ms(),
             list_ids=list_ids,
+            before_removal=before_removal,
+            links_read=self._files_seen.unlisted is not None,
         )
 
     def _file_links(self, api_version: str) -> SalesforceFileLinks:
-        def rows(soql: str) -> SalesforceRawPageStream:
-            return self._soql_query_paginated(api_version=api_version, q=soql)
-        return SalesforceFileLinks(rows, self.data_entities_processor, self.data_store_provider,
-                                   self.connector_id, self.logger)
+        shows = self._shows_files_of(api_version)
+
+        async def keeps(record_id: str) -> bool:
+            await shows(record_id)  # what went out of sight since this sync looked counts too
+            return self._sight.keeps_file_on(record_id)
+        return SalesforceFileLinks(
+            lambda soql: self._whole_list(api_version, soql),
+            lambda soql: self._email_pages(api_version, soql),
+            lambda: self._hides_internal_files(api_version),
+            self._taking_access_from_above,
+            self._note_unchecked,
+            self.data_entities_processor, self.data_store_provider, self.connector_id, self.logger, self._files_seen,
+            shows, keeps,
+        )
+
+    def _note_unchecked(self, copies: set[str]) -> None:
+        """Tell the admins that these stored files were kept although Salesforce does not show them (``FilesSeen.unknown``)."""
+        if copies & self._files_seen.unsure:
+            self._problems.note(NO_EMAILS)
+        if copies - self._files_seen.unsure:
+            self._problems.note(FILES_UNCHECKED)
+
+    async def _external_people(self, api_version: str) -> set[str]:
+        """The Salesforce ids of the external users (eligibility.py) who have an account here, asked once per sync."""
+        if self._external is None:
+            people = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
+            # Every user of the Salesforce org is linked. One without an account here is not active, and opens nothing.
+            live = {(person.source_user_id, person.email) for person in people if person.is_active and not person.is_disabled}
+            accounts = self.data_entities_processor.source_accounts(self.connector_id)
+            await accounts.ensure_loaded([address for _, address in live])
+            frozen = await self._last_frozen()
+
+            def can_sign_in(user: SalesforceRawRecord) -> bool:
+                """As the access step judges it (_sync_permissions_edges)."""
+                return user["Id"] not in frozen and accounts.admits(user["Email"], user["Id"])
+
+            eligibility = SalesforceEligibility(lambda soql: self._whole_list(api_version, soql), self.logger)
+            noted = set((await self._external_access()).get("employees") or [])
+            employees = noted & {person.source_user_id for person in people}
+            try:
+                external = await eligibility.external_user_ids(live, can_sign_in, employees)
+            except Exception as e:
+                if not refused_for_good(e) and not isinstance(e, IncompleteListError):
+                    raise
+                external = {user_id for user_id, _ in live}      # half an answer can lack the one who is
+            if employees != noted:
+                await self.records_sync_point.update_sync_point(
+                    EXTERNAL_ACCESS_SYNC_POINT_KEY, {"employees": sorted(employees), "keepOnFullSync": True})
+            self._external = external
+        return self._external
+
+    async def _hides_internal_files(self, api_version: str) -> bool:
+        """Whether files for internal users only are open to nobody here: a copy is open to all who read its record, also to
+        the external users among them. So they are hidden while one of those has an account, and the admins are told. And
+        after that until the access step has taken from them what they held: an account can come back before. Not without a
+        licence key: then only the person who set the connector up reads it."""
+        if self._hidden is None:
+            self._hidden = not await self.data_entities_processor.skips_permission_writes(self.connector_id) and (
+                bool(await self._external_people(api_version)) or bool((await self._external_access()).get("held")))
+        if self._external:
+            self._problems.note(INTERNAL_FILES_HIDDEN)
+        return self._hidden
+
+    async def _external_access(self) -> dict[str, Any]:
+        return await self.records_sync_point.read_sync_point(EXTERNAL_ACCESS_SYNC_POINT_KEY) or {}
+
+    async def _note_external_access(self, *, held: bool) -> None:
+        if bool((await self._external_access()).get("held")) != held:
+            await self.records_sync_point.update_sync_point(
+                EXTERNAL_ACCESS_SYNC_POINT_KEY, {"held": held, "keepOnFullSync": True})
+
+    async def _internal_files_closed(self, api_version: str) -> bool:
+        """Whether an external user can be given access: this sync has closed every file for internal users only. A full
+        sync closes what it writes, and what it did not write is taken out after it."""
+        await self._note_external_access(held=True)
+        if self._full_run_parents is None:
+            closed = self._files_settled
+        else:
+            closed = not await self._file_links(api_version).open_besides(self._full_run_parents)
+        if not closed:
+            log_event(self.logger, "salesforce.access.external_users_wait")
+        return closed
 
     async def _ensure_files_group(self) -> str:
         """The record group for files whose record has none stored. It has no audience of its own: a file is read by
@@ -3983,6 +5075,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         ), [])])
         return external_id
 
+    async def _write_stored(self, record: Record, stored: dict[str, Any]) -> None:
+        """Write a stored record (``stored``: its node) again, and have its text made again unless that one stands."""
+        if self._text_stands(stored, record):
+            await self.data_entities_processor.on_record_content_update(record, content_changed=False)
+        else:
+            await self.data_entities_processor.on_record_content_update(record)
+
     async def _write_with_its_files(self, record: Record, stored: dict[str, Any]) -> None:
         """Write a stored deal, case or task (``stored``: its node) again, and file its files with it.
 
@@ -3997,9 +5096,14 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 self.connector_id, record.external_record_id, RecordType.FILE.value,
             )
         if files:
+            self._files_seen.moved.update(file.id for file in files)
             await self.records_sync_point.update_sync_point(FILES_LAYOUT_SYNC_POINT_KEY, {"withRecords": False})
             await self._file_in(await self._ensure_files_group(), files, record.record_type)
-        await self.data_entities_processor.on_record_content_update(record)
+        if self._unchanged(stored, record) and stored.get("indexingStatus") in _MADE_OR_ON_ITS_WAY:
+            # A full sync had left it out (_left_out_before): it lacks its links only, and its text need not be read again.
+            await self.data_entities_processor.on_record_metadata_update(record)
+        else:
+            await self._write_stored(record, stored)
         if files:
             await self._file_in(record.external_record_group_id, files, record.record_type)
             await self.records_sync_point.update_sync_point(FILES_LAYOUT_SYNC_POINT_KEY, {"withRecords": True})
@@ -4043,38 +5147,43 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         await self.records_sync_point.update_sync_point(FILES_LAYOUT_SYNC_POINT_KEY, {"withRecords": True})
 
     async def _feed_pages(self, api_version: str, q: str) -> SalesforceRawPageStream:
-        """Pages of a FeedItem or FeedComment query that finds deals and cases whose
-        discussion changed. Two answers mean the org will never list them, and the rest of
-        the sync goes on without: no Chatter in the org (INVALID_TYPE), and a connected user
-        without View All Data, whom Salesforce does not let list posts (the admin is told).
+        """Pages of a FeedItem, FeedComment or CaseComment query that finds deals and cases
+        whose discussion changed, with those deleted since. Two answers mean the org will never
+        list them, and the rest of the sync goes on without: no Chatter in the org
+        (INVALID_TYPE), and a connected user without View All Data, whom Salesforce does not
+        let list posts (the admin is told). ``_posts_listed`` says which.
         Any other failure raises, so the step's checkpoint stays and the next sync reads again."""
         try:
-            async for page in self._soql_query_paginated(api_version=api_version, q=q):
+            async for page in self._soql_query_paginated(api_version=api_version, q=q, queryAll=True):
                 yield page
         except Exception as e:
             answer = salesforce_error(e)
             if answer is not None and answer.error_code == "INVALID_TYPE":
-                self.logger.debug("This Salesforce org has no Chatter: %s", answer)
+                self.logger.debug("Salesforce has none of these for the connected user: %s", answer)
+                if "FROM FeedItem" in q:
+                    self._posts_listed = None
                 return
-            if answer is not None and answer.error_code == "MALFORMED_QUERY" and (
-                "View All Data" in answer.detail or "filter by Id" in answer.detail
+            if answer is not None and answer.error_code == "MALFORMED_QUERY" and any(
+                said in answer.detail for said in ("View All Data", "filter by Id", "only supported for admin users")
             ):
                 self.logger.warning("Chatter posts cannot be listed by the connected user: %s", answer)
                 self._problems.note(CHATTER_NEEDS_VIEW_ALL)
+                self._posts_listed = False
                 return
             raise
 
-    async def _email_pages(self, api_version: str, q: str) -> SalesforceRawPageStream:
-        """Pages of an EmailMessage query. An org without Enhanced Email, or a connected user
+    async def _email_pages(self, api_version: str, *queries: str) -> SalesforceRawPageStream:
+        """Pages of EmailMessage queries. An org without Enhanced Email, or a connected user
         who cannot read EmailMessage, answers INVALID_TYPE: there are no email-linked files to
         find, and the read is done. Any other failure raises, so the step reads again."""
         try:
-            async for page in self._soql_query_paginated(api_version=api_version, q=q):
+            async for page in self._soql_queries(api_version, list(queries)):
                 yield page
         except Exception as e:
             answer = salesforce_error(e)
             if answer is not None and answer.error_code == "INVALID_TYPE":
                 log_event(self.logger, "salesforce.object.absent", sobject="EmailMessage")
+                self._files_seen.emails = False
                 return
             raise
 
@@ -4133,8 +5242,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         # Read in full every sync: an install upgraded from a version that linked inactive
         # users never sees them again in the incremental user list.
         inactive = await eligibility.inactive_user_ids()
-        point = await self.user_sync_point.read_sync_point(FROZEN_USERS_SYNC_POINT_KEY) or {}
-        previously_frozen = set(point.get("userIds") or [])
+        previously_frozen = await self._last_frozen()
         ineligible = set(inactive_user_ids) | (inactive or set()) | (frozen or set())
         if ineligible:
             # Salesforce emails are not unique: a PipesHub user keeps the connector while any
@@ -4157,14 +5265,17 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             safe = _sanitize_soql_ids_batch(thawed, self.logger, "unfrozen users")
             if safe:
                 ids_clause = "','".join(safe)
-                soql = (
-                    "SELECT Id, FirstName, LastName, Email, Phone, MobilePhone, Title, IsActive, UserType, CreatedDate, "
-                    f"LastModifiedDate, UserRoleId FROM User WHERE Id IN ('{ids_clause}')"
-                )
+                users_soql = await self._readable_soql(api_version, "User", USER_SOQL, hidden=frozenset())
+                soql = f"{users_soql} WHERE Id IN ('{ids_clause}')"
                 await self._sync_users(self._soql_query_paginated(api_version=api_version, q=soql))
         await self.user_sync_point.update_sync_point(
-            FROZEN_USERS_SYNC_POINT_KEY, {"userIds": sorted(frozen)},
+            FROZEN_USERS_SYNC_POINT_KEY, {"userIds": sorted(frozen), "keepOnFullSync": True},
         )
+
+    async def _last_frozen(self) -> set[str]:
+        """Who stood on the last list of frozen users that could be read."""
+        point = await self.user_sync_point.read_sync_point(FROZEN_USERS_SYNC_POINT_KEY) or {}
+        return set(point.get("userIds") or [])
 
     def _parse_opportunities(
         self, acc: SalesforceAccount
@@ -4291,7 +5402,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         Build a DealRecord from a raw Salesforce Opportunity API row.
 
         Expected keys: Id, Name, AccountId, Account (nested), StageName, Amount, ExpectedRevenue,
-        CloseDate, Probability, Type, OwnerId, IsWon, IsClosed, CreatedDate, LastModifiedDate.
+        CloseDate, Probability, Type, OwnerId, IsWon, IsClosed, CreatedDate, LastModifiedDate, SystemModstamp.
         """
         opp_id = opp.Id
         account_id = "UNASSIGNED-DEAL"
@@ -4299,8 +5410,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             account_id = opp.AccountId
         last_modified_epoch = _parse_salesforce_timestamp(opp.LastModifiedDate)
         latest_comment_epoch: Optional[int] = opp.latest_comment_epoch
+        # Every change moves SystemModstamp. LastModifiedDate may stay when an automated process makes it.
+        system_modstamp_epoch = _parse_salesforce_timestamp(opp.SystemModstamp)
         effective_revision_epoch: Optional[int] = max(
-            filter(lambda x: x is not None, [last_modified_epoch, latest_comment_epoch]),
+            filter(lambda x: x is not None, [last_modified_epoch, system_modstamp_epoch, latest_comment_epoch]),
             default=None,
         )
         weburl = (
@@ -4511,6 +5624,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         parent_id: Optional[str] = None,
         external_record_group_id: Optional[str] = None,
         parent_record_type: Optional[RecordType] = None,
+        name: Optional[str] = None,
     ) -> Optional[FileRecord]:
         """
         Build a FileRecord from a Salesforce ContentVersion metadata model.
@@ -4522,10 +5636,12 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             parent_id: Optional external record ID of the linked parent (Opportunity/Case/Task).
             external_record_group_id: Optional external group ID for the record group.
             parent_record_type: Optional RecordType of the parent record.
+            name: The file's name as its document has it now, which a rename changes.
 
-        Returns FileRecord, or None if meta is missing required fields.
+        Returns FileRecord, or None if meta is missing required fields. A file found by its
+        record whose version Salesforce does not show gets one without a revision.
         """
-        if meta is None or not meta.Id:
+        if meta is None or not (meta.Id or meta.found):
             return None
         doc_id = meta.ContentDocumentId or ext_id
         mime_type = mimetypes.guess_type(meta.PathOnClient or "")[0] or MimeTypes.UNKNOWN.value
@@ -4533,7 +5649,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         weburl = HttpUrl(f"{self.salesforce_instance_url}/{doc_id}")
         file_record = FileRecord(
             id=str(uuid4()),
-            record_name=meta.PathOnClient or meta.Title or "Unknown",
+            record_name=name or file_name(meta.Title, meta.FileExtension) or meta.PathOnClient or "Unknown",
             record_type=RecordType.FILE,
             record_group_type=RecordGroupType.SALESFORCE_FILE,
             external_record_id=ext_id,
@@ -4570,7 +5686,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         For each supported type the method:
         1. Converts since_timestamp_ms to a SOQL datetime string.
         2. Runs a typed SOQL query filtered by Id (or ContentDocumentId for FILE)
-           and LastModifiedDate >= soql_datetime.
+           and LastModifiedDate (of a deal: SystemModstamp) >= soql_datetime.
         3. If the result has no rows returns None.
         4. Builds and returns the typed record using the appropriate _build_* method.
         """
@@ -4582,8 +5698,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 soql = (
                     "SELECT Id, Name, AccountId, Account.Name, StageName, Amount, ExpectedRevenue, CloseDate, "
                     "Probability, Type, Description, OwnerId, Owner.Name, IsWon, IsClosed, "
-                    f"CreatedDate, LastModifiedDate FROM Opportunity "
-                    f"WHERE Id = '{safe_id}' AND LastModifiedDate >= {soql_datetime}"
+                    f"CreatedDate, LastModifiedDate, SystemModstamp FROM Opportunity "
+                    f"WHERE Id = '{safe_id}' AND SystemModstamp >= {soql_datetime}"
                 )
                 soql = await self._readable_soql(api_version, "Opportunity", soql)
                 row = await self._fetch_first_record(api_version=api_version, soql=soql)
@@ -4675,6 +5791,158 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             )
             return None
 
+    async def _changed_discussions(self, api_version: str, since_ms: int | None) -> dict[str, int]:
+        """When what was said about a deal or case last changed, by its id, for those where that was since then. What was
+        deleted counts as well. Read once a sync, for deals and cases together.
+
+        ``since_ms``: None when every text is made again. Then only the posts that texts may hold are asked about: whether
+        Salesforce has them still (``_catch_up_on_posts``)."""
+        if since_ms is None:
+            if self._full_run_parents is None or not await self._had_posts():
+                return {}
+            since_ms = get_epoch_timestamp_in_ms()
+        if self._changed is not None and self._changed[0] <= since_ms:
+            changed = self._changed[1]
+        else:
+            self._posts_listed = True
+            changed = await self._discussed_since(api_version, since_ms)
+            await self._catch_up_on_posts(api_version, since_ms)
+            if not self._soql_cut:      # only the step that read a cut list knows it
+                self._changed = (since_ms, changed)
+        if not self._posts_known:
+            if self._full_run_parents is not None:
+                self._texts_since = None      # so a full sync makes each text again
+            else:
+                self._read_as = None      # and any other goes on, with no word about what the texts lack (_known_texts)
+        return changed
+
+    async def _catch_up_on_posts(self, api_version: str, since_ms: int) -> None:
+        """What a time without posts left to do, once this sync has asked for them (``_posts_listed``): deals and cases whose
+        text was made without theirs, and those whose posts changed while nobody could list them, are indexed again. That
+        is owed until all of them were sent."""
+        note = await self.records_sync_point.read_sync_point(DISCUSSIONS_SYNC_POINT_KEY) or {}
+        self._posts_known = bool(self._posts_listed or (self._posts_listed is None and not note.get("posts")))
+        if self._posts_listed is None and note.get("posts"):
+            if self._full_run_parents is None:
+                self._problems.note(CHATTER_GONE)
+            else:
+                # As the notice says: a full sync takes the posts out, and makes every deal and case again.
+                for key in (DEALS_SYNC_POINT_KEY, CASES_SYNC_POINT_KEY):
+                    await self.records_sync_point.update_sync_point(key + _TEXTS, {"readAs": None})
+                await self._note_posts(posts=None)
+        if not self._posts_listed and not note.get("unlistedSince"):
+            await self._note_posts(unlistedSince=since_ms)
+        if self._posts_listed is None:
+            return
+        if not note.get("seen"):
+            await self._note_posts(seen=True)
+        missing = note.get("owedSince") or note.get("missingSince")
+        unlisted = note.get("unlistedSince") if self._posts_listed else None
+        if missing or unlisted:
+            # The mark goes first: a text that is made without posts from now on sets a new one.
+            await self._note_posts(missingSince=None, owedSince=missing)
+            await self._make_texts_again(
+                missing, await self._discussed_since(api_version, unlisted, posts_only=True) if unlisted else {})
+            if self._soql_cut:      # not all of the list: the next sync reads it again
+                return
+        if missing or unlisted or (self._posts_listed and not note.get("posts")):
+            await self._note_posts(owedSince=None, **({"posts": True, "unlistedSince": None} if self._posts_listed else {}))
+
+    async def _make_texts_again(self, since_ms: int | None, changed: Mapping[str, int]) -> None:
+        """Index the deals and cases in ``changed`` again, and with ``since_ms`` those whose text was finished since then or is
+        being made. One that is only opened by its id is read again when somebody opens it. One that is switched off keeps
+        its text until somebody asks for another."""
+        again: list[str] = []
+        opened: list[Record] = []
+        for record_type in (RecordType.DEAL, RecordType.CASE):
+            stored = await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
+            kept = [r for r in stored if not (r.is_deleted or r.is_placeholder or r.is_internal)]
+            for record, state, indexed_at, opened_at in await self._texts_of(kept):
+                since = 0 if record.external_record_id in changed else since_ms
+                if since is None:
+                    continue
+                status = state.get("indexingStatus")
+                finished = indexed_at is not None and indexed_at >= since and status != ProgressStatus.AUTO_INDEX_OFF.value
+                if finished or status == ProgressStatus.IN_PROGRESS.value:
+                    again.append(record.id)
+                    self._discussions.due([record.external_record_id])
+                elif indexed_at is None and opened_at is not None and opened_at >= since:
+                    opened.append(record)
+        await self.data_entities_processor.drop_indexed_copies(opened, self.connector_id)
+        await self._index_again(again, automatic=True)
+        log_event(self.logger, "salesforce.posts.caught_up", records=len(again) + len(opened))
+
+    async def _discussed_since(self, api_version: str, since_ms: int, *, posts_only: bool = False) -> dict[str, int]:
+        """As ``_changed_discussions``, read now. ``posts_only``: not what Salesforce lists without Chatter too."""
+        since = to_soql_datetime(since_ms)
+        listed = await self._listed_rows()
+        changed: dict[str, int] = {}
+        on_tasks: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
+        for said in ("FeedItem", "FeedComment") if posts_only else ("FeedItem", "FeedComment", "CaseComment"):
+            async for page in self._feed_pages(
+                api_version=api_version,
+                q=(f"SELECT Id, ParentId, CreatedDate, SystemModstamp FROM {said} "
+                   f"WHERE SystemModstamp >= {since} ORDER BY SystemModstamp DESC"),
+            ):
+                _accumulate_latest_feed_epoch([SalesforceFeedRecord.model_validate(r) for r in page], changed)
+                for row in page:
+                    about, changed_at = str(row.get("ParentId")), row.get("SystemModstamp") or row.get("CreatedDate")
+                    if about.startswith(TASK_ID):
+                        on_tasks[about].append((row.get("Id"), changed_at))
+                    else:
+                        listed.add(about, row.get("Id"), changed_at)
+
+        async def calls(where: str) -> list[SalesforceRawRecord]:
+            return [call async for page in self._soql_query_paginated(
+                api_version=api_version, queryAll=True,
+                q=f"SELECT Id, WhatId, SystemModstamp FROM Task WHERE TaskSubtype = 'Call' AND {where}",
+            ) for call in page]
+
+        # A logged call is a task. Its post hangs on the task, and stays as it is when somebody edits or deletes the call.
+        wanted = [] if posts_only else [f"SystemModstamp >= {since} AND CreatedDate < {since}"]
+        tasks = _sanitize_soql_ids_batch(list(on_tasks), self.logger, "logged calls")
+        for start in range(0, len(tasks), _IDS_PER_QUERY):
+            in_list = "','".join(tasks[start:start + _IDS_PER_QUERY])
+            wanted.append(f"Id IN ('{in_list}')")
+        for where in wanted:
+            found = await self._unless_refused(calls(where)) or []
+            async with self.data_store_provider.transaction() as tx_store:
+                stored = await _get_nodes_by_field_in_batched(
+                    tx_store, CollectionNames.RECORDS.value, "externalRecordId", [call["Id"] for call in found],
+                    ["externalRecordId", "externalParentId", "connectorId"])
+            # The task step, which comes later, stores where a call is now. What it was on before says it still.
+            was_on = {task["externalRecordId"]: task.get("externalParentId") for task in stored
+                      if task.get("connectorId") == self.connector_id}
+            for call in found:
+                changed_at = call.get("SystemModstamp")
+                for about in {call.get("WhatId"), was_on.get(call["Id"])} - {None}:
+                    for row in [(call["Id"], changed_at), *on_tasks.get(call["Id"], ())]:
+                        listed.add(about, *row)
+                    changed[about] = max(
+                        changed.get(about, 0), changed.get(call["Id"], 0), _parse_salesforce_timestamp(changed_at) or 0)
+        return changed
+
+    async def _listed_rows(self) -> ListedRows:
+        """Before the first list of a sync: it, and what the last one noted. Without such a note each row since its checkpoint
+        is new."""
+        if self._listed is None:
+            noted = {}
+            for kind, key in _WRITTEN_ABOUT.items():
+                noted[kind] = await self.records_sync_point.read_sync_point(key + _ROWS) or {
+                    "from": (await self.records_sync_point.read_sync_point(key) or {}).get("lastSyncTimestamp")}
+            self._listed = ListedRows(noted, get_epoch_timestamp_in_ms())
+        return self._listed
+
+    async def _pages_by_id(
+        self, api_version: str, soql: str, record_ids: list[str], conditions: list[str],
+    ) -> SalesforceRawPageStream:
+        ids = _sanitize_soql_ids_batch(record_ids, self.logger, "changed discussions")
+        for start in range(0, len(ids), _IDS_PER_QUERY):
+            in_list = "','".join(ids[start:start + _IDS_PER_QUERY])
+            where = _compose_soql_where(f"Id IN ('{in_list}')", "IsDeleted = false", *conditions)
+            async for page in self._soql_query_paginated(api_version=api_version, q=f"{soql} {where}"):
+                yield page
+
     async def _get_updated_deal(
         self,
         api_version: str,
@@ -4688,12 +5956,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
         When a sync point timestamp is available, yields the deduplicated union of:
         - Opportunities whose LastModifiedDate >= cutoff (direct edits)
-        - Opportunities that have new Chatter posts (FeedItem) since the cutoff
-        - Opportunities that have new Chatter replies (FeedComment) since the cutoff
-
-        The two `*_dates` queries (small payload — `(ParentId, CreatedDate)` only) are
-        drained up-front into the `latest_feed_epoch` map so the three record-bearing
-        queries can stream through a running `seen` set.
+        - Opportunities whose discussion changed since the cutoff (`_changed_discussions`)
 
         extra_where_conditions: additional SOQL condition strings (no WHERE keyword) ANDed
         into every query — used to push user-configured date filters (e.g. CreatedDate >=)
@@ -4702,8 +5965,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         updated_after_ms / updated_before_ms: when set and no sync point exists (full scan),
         AND LastModifiedDate >= / <= <date> into the SOQL so Salesforce filters server-side
         instead of downloading all records and discarding them in Python.  Not applied to
-        the FeedItem/FeedComment OR-branches in the incremental path because those branches
-        intentionally resurface old parents that have new Chatter activity.
+        those found by their discussion, which intentionally resurfaces old ones.
         """
         extra = extra_where_conditions or []
 
@@ -4715,44 +5977,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 f"{_compose_soql_where(f'SystemModstamp >= {soql_datetime}', *extra)} "
                 f"ORDER BY LastModifiedDate ASC"
             )
-            soql_feeditems = (
-                f"{base_opportunities_soql} "
-                f"{_compose_soql_where(f'Id IN (SELECT ParentId FROM FeedItem WHERE SystemModstamp >= {soql_datetime})', 'IsDeleted = false', *extra)}"
-            )
-            soql_feedcomments = (
-                f"{base_opportunities_soql} "
-                f"{_compose_soql_where(f'Id IN (SELECT ParentId FROM FeedComment WHERE SystemModstamp >= {soql_datetime})', 'IsDeleted = false', *extra)}"
-            )
-            soql_item_dates = (
-                f"SELECT ParentId, CreatedDate, SystemModstamp FROM FeedItem "
-                f"WHERE SystemModstamp >= {soql_datetime} ORDER BY SystemModstamp DESC"
-            )
-            soql_comment_dates = (
-                f"SELECT ParentId, CreatedDate, SystemModstamp FROM FeedComment "
-                f"WHERE SystemModstamp >= {soql_datetime} ORDER BY SystemModstamp DESC"
-            )
+            latest_feed_epoch = await self._changed_discussions(api_version, opportunities_last_ts_ms)
 
-            # Drain the two small *_dates queries fully (payload is just ParentId + CreatedDate
-            # so memory is bounded by |distinct ParentId|, not record size).
-            latest_feed_epoch: Dict[str, int] = {}
-            async for date_page in self._feed_pages(
-                api_version=api_version, q=soql_item_dates,
-            ):
-                _accumulate_latest_feed_epoch(
-                    [SalesforceFeedRecord.model_validate(r) for r in date_page],
-                    latest_feed_epoch,
-                )
-            async for date_page in self._feed_pages(
-                api_version=api_version, q=soql_comment_dates,
-            ):
-                _accumulate_latest_feed_epoch(
-                    [SalesforceFeedRecord.model_validate(r) for r in date_page],
-                    latest_feed_epoch,
-                )
-
-            # Stream the three record-bearing queries through a running `seen` set.
             seen: Set[str] = set()
-            total_modified = total_feeditems = total_feedcomments = 0
+            total_modified = total_discussed = 0
 
             async for page in self._soql_query_paginated(
                 api_version=api_version, q=soql_modified,
@@ -4762,26 +5990,16 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 if opps:
                     yield opps
 
-            async for page in self._feed_pages(
-                api_version=api_version, q=soql_feeditems,
-            ):
-                total_feeditems += len(page)
-                opps = self._dedupe_and_enrich_opps(page, seen, latest_feed_epoch)
-                if opps:
-                    yield opps
-
-            async for page in self._feed_pages(
-                api_version=api_version, q=soql_feedcomments,
-            ):
-                total_feedcomments += len(page)
+            discussed = [i for i in latest_feed_epoch if i.startswith(DEAL_ID) and i not in seen]
+            async for page in self._pages_by_id(api_version, base_opportunities_soql, discussed, extra):
+                total_discussed += len(page)
                 opps = self._dedupe_and_enrich_opps(page, seen, latest_feed_epoch)
                 if opps:
                     yield opps
 
             self.logger.info(
-                "Incremental opportunities: %d modified, %d from FeedItem, "
-                "%d from FeedComment, %d unique after dedupe",
-                total_modified, total_feeditems, total_feedcomments, len(seen),
+                "Incremental opportunities: %d modified, %d with only their discussion changed",
+                total_modified, total_discussed,
             )
             return
 
@@ -4794,8 +6012,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             f"ORDER BY LastModifiedDate ASC"
         ).strip()
         self.logger.debug("Full deals sync: no previous sync point")
+        latest_feed_epoch, seen = await self._changed_discussions(api_version, self._texts_since), set()
         async for page in self._soql_query_paginated(api_version=api_version, q=soql_full):
-            yield [SalesforceOpportunity.model_validate(r) for r in page]
+            yield self._dedupe_and_enrich_opps(page, seen, latest_feed_epoch)
 
     @staticmethod
     def _dedupe_and_enrich_opps(
@@ -4846,9 +6065,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         updated_after_ms: Optional[int] = None,
         updated_before_ms: Optional[int] = None,
     ) -> AsyncGenerator[List[SalesforceCase], None]:
-        """Stream Case records for incremental sync.  Same shape as `_get_updated_deal`:
-        the small `*_dates` queries are drained up-front into `latest_feed_epoch`, then
-        the three record-bearing queries stream through a running `seen` set.
+        """Stream Case records for incremental sync.  Same shape as `_get_updated_deal`.
 
         extra_where_conditions: additional SOQL condition strings (no WHERE keyword) ANDed
         into every query — used to push user-configured date filters (e.g. CreatedDate >=)
@@ -4857,8 +6074,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         updated_after_ms / updated_before_ms: when set and no sync point exists (full scan),
         AND LastModifiedDate >= / <= <date> into the SOQL so Salesforce filters server-side
         instead of downloading all records and discarding them in Python.  Not applied to
-        the FeedItem/FeedComment OR-branches in the incremental path because those branches
-        intentionally resurface old parents that have new Chatter activity.
+        those found by their discussion, which intentionally resurfaces old ones.
         """
         extra = extra_where_conditions or []
 
@@ -4870,41 +6086,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 f"{_compose_soql_where(f'SystemModstamp >= {soql_datetime}', *extra)} "
                 f"ORDER BY LastModifiedDate ASC"
             )
-            soql_feeditems = (
-                f"{base_cases_soql} "
-                f"{_compose_soql_where(f'Id IN (SELECT ParentId FROM FeedItem WHERE SystemModstamp >= {soql_datetime})', 'IsDeleted = false', *extra)}"
-            )
-            soql_feedcomments = (
-                f"{base_cases_soql} "
-                f"{_compose_soql_where(f'Id IN (SELECT ParentId FROM FeedComment WHERE SystemModstamp >= {soql_datetime})', 'IsDeleted = false', *extra)}"
-            )
-            soql_item_dates = (
-                f"SELECT ParentId, CreatedDate, SystemModstamp FROM FeedItem "
-                f"WHERE SystemModstamp >= {soql_datetime} ORDER BY SystemModstamp DESC"
-            )
-            soql_comment_dates = (
-                f"SELECT ParentId, CreatedDate, SystemModstamp FROM FeedComment "
-                f"WHERE SystemModstamp >= {soql_datetime} ORDER BY SystemModstamp DESC"
-            )
-
-            latest_feed_epoch: Dict[str, int] = {}
-            async for date_page in self._feed_pages(
-                api_version=api_version, q=soql_item_dates,
-            ):
-                _accumulate_latest_feed_epoch(
-                    [SalesforceFeedRecord.model_validate(r) for r in date_page],
-                    latest_feed_epoch,
-                )
-            async for date_page in self._feed_pages(
-                api_version=api_version, q=soql_comment_dates,
-            ):
-                _accumulate_latest_feed_epoch(
-                    [SalesforceFeedRecord.model_validate(r) for r in date_page],
-                    latest_feed_epoch,
-                )
+            latest_feed_epoch = await self._changed_discussions(api_version, cases_last_ts_ms)
 
             seen: Set[str] = set()
-            total_modified = total_feeditems = total_feedcomments = 0
+            total_modified = total_discussed = 0
 
             async for page in self._soql_query_paginated(
                 api_version=api_version, q=soql_modified,
@@ -4914,26 +6099,16 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 if cases:
                     yield cases
 
-            async for page in self._feed_pages(
-                api_version=api_version, q=soql_feeditems,
-            ):
-                total_feeditems += len(page)
-                cases = self._dedupe_and_enrich_cases(page, seen, latest_feed_epoch)
-                if cases:
-                    yield cases
-
-            async for page in self._feed_pages(
-                api_version=api_version, q=soql_feedcomments,
-            ):
-                total_feedcomments += len(page)
+            discussed = [i for i in latest_feed_epoch if i.startswith(CASE_ID) and i not in seen]
+            async for page in self._pages_by_id(api_version, base_cases_soql, discussed, extra):
+                total_discussed += len(page)
                 cases = self._dedupe_and_enrich_cases(page, seen, latest_feed_epoch)
                 if cases:
                     yield cases
 
             self.logger.info(
-                "Incremental cases: %d modified, %d from FeedItem, "
-                "%d from FeedComment, %d unique after dedupe",
-                total_modified, total_feeditems, total_feedcomments, len(seen),
+                "Incremental cases: %d modified, %d with only their discussion changed",
+                total_modified, total_discussed,
             )
             return
 
@@ -4946,8 +6121,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             f"ORDER BY LastModifiedDate ASC"
         ).strip()
         self.logger.debug("Full cases sync: no previous sync point")
+        latest_feed_epoch, seen = await self._changed_discussions(api_version, self._texts_since), set()
         async for page in self._soql_query_paginated(api_version=api_version, q=soql_full):
-            yield [SalesforceCase.model_validate(r) for r in page]
+            yield self._dedupe_and_enrich_cases(page, seen, latest_feed_epoch)
 
     @staticmethod
     def _dedupe_and_enrich_cases(
@@ -5058,19 +6234,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         chain) and yields the resulting ContentVersions in pages, deduplicated against
         Pass 1 via a running `seen_doc_ids` set.
         """
-        base_files_soql = (
-            "SELECT Id, ContentDocumentId, Title, PathOnClient, ContentSize, "
-            "FileExtension, FileType, LastModifiedDate, CreatedDate, Checksum "
-            "FROM ContentVersion WHERE IsLatest = true"
-        )
-
         if files_last_ts_ms:
             soql_datetime = to_soql_datetime(files_last_ts_ms)
             # SystemModstamp, as for tasks: a file restored from the recycle bin keeps its LastModifiedDate.
-            soql = f"{base_files_soql} AND SystemModstamp >= {soql_datetime} ORDER BY SystemModstamp ASC"
+            soql = f"{FILE_SOQL} AND SystemModstamp >= {soql_datetime} ORDER BY SystemModstamp ASC"
             self.logger.debug("Incremental files sync: fetching since %s", soql_datetime)
         else:
-            soql = f"{base_files_soql} ORDER BY LastModifiedDate ASC"
+            soql = f"{FILE_SOQL} ORDER BY LastModifiedDate ASC"
             self.logger.debug("Full files sync: no previous sync point")
 
         # Track ContentDocumentIds seen in Pass 1 so Pass 2 can dedupe against
@@ -5091,8 +6261,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             if cvs:
                 yield cvs
 
-        # Supplemental pass: only needed on incremental runs.  On a full scan every
-        # ContentVersion is already included so the backfill would add nothing.
+        # Supplemental pass: only needed on incremental runs.  A full scan lists all that the
+        # connected user may list; the files of other people come by their records (_with_files_on_records).
         if not (files_last_ts_ms and newly_synced_parent_ids):
             self.logger.debug("Files pass 1: %d unique ContentDocumentIds", pass1_count)
             return
@@ -5135,7 +6305,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             step2_queries = _build_in_queries(
                 new_doc_ids_buffer,
                 lambda ids: (
-                    f"{base_files_soql} "
+                    f"{FILE_SOQL} "
                     f"AND ContentDocumentId IN ('{ids}') "
                     f"ORDER BY LastModifiedDate ASC"
                 ),
@@ -5147,6 +6317,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     cvs: List[SalesforceContentVersion] = []
                     for r in cv_page:
                         cv = SalesforceContentVersion.model_validate(r)
+                        cv.found = FoundFile()
                         if cv.ContentDocumentId:
                             cvs.append(cv)
                     if cvs:
@@ -5178,7 +6349,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         #        EmailMessage.ActivityId = Task.Id, Task.WhatId IN newly_synced_parent_ids.
         # Walk the chain in reverse, draining each hop into a bounded ID buffer that
         # flushes when it hits _BATCH so we never accumulate more than one IN-batch worth.
-        step1b_task_queries = _build_in_queries(
+        # Without the right to tasks there is no such chain. Every file is read again once that is given (_run_step).
+        step1b_task_queries = [] if "Task" in self._sight.refused else _build_in_queries(
             parent_ids,
             lambda ids: f"SELECT Id FROM Task WHERE WhatId IN ('{ids}')",
             "file backfill step 1b task",
@@ -5272,6 +6444,68 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             backfill_count,
         )
 
+    async def _with_files_on_records(
+        self, api_version: str, changed: AsyncGenerator[list[SalesforceContentVersion], None],
+    ) -> AsyncGenerator[list[SalesforceContentVersion], None]:
+        """``changed``, and then the files on the records PipesHub holds that have a copy missing or out of date after it
+        (record_files.py). One whose version Salesforce does not show the connected user comes without an ``Id``."""
+        async for page in changed:
+            yield page
+        seen = self._files_seen
+        emails = await self.records_sync_point.read_sync_point(EMAIL_FILES_SYNC_POINT_KEY) or {}
+        on_records = SalesforceRecordFiles(
+            lambda queries: self._soql_queries(api_version, queries),
+            lambda queries: self._email_pages(api_version, *queries),
+            lambda queries: self._soql_queries(api_version, queries, query_all=True),
+            lambda: self._hides_internal_files(api_version),
+            self.data_store_provider, self.connector_id, self.logger,
+            seen=seen, written=self._full_run_parents, past_filter=self._files_past_filter, emails_noted=emails,
+            out_of_sight=lambda record_id: self._sight.hides_parent(record_id),
+        )
+        read = refused = 0
+        async for files in on_records.to_read():
+            in_list = "','".join(_sanitize_soql_ids_batch(list(files), self.logger, "files on records"))
+            shown: dict[str, SalesforceContentVersion] = {}
+            cut_before, self._soql_cut = self._soql_cut, False
+            async for rows in self._soql_query_paginated(
+                api_version=api_version, q=f"{FILE_SOQL} AND ContentDocumentId IN ('{in_list}')",
+            ):
+                shown.update({row["ContentDocumentId"]: SalesforceContentVersion.model_validate(row) for row in rows})
+            cut, self._soql_cut = self._soql_cut, self._soql_cut or cut_before
+            versions: list[SalesforceContentVersion] = []
+            for doc_id, found in files.items():
+                version = shown.get(doc_id)
+                if version is None and cut:
+                    continue    # not refused, only not said: the next sync reads it
+                if version is None:
+                    document = next((link["ContentDocument"] for link in found.links if link.get("ContentDocument")), {})
+                    version = SalesforceContentVersion(
+                        ContentDocumentId=doc_id, FileExtension=document.get("FileExtension"),
+                        PathOnClient=file_name(document.get("Title"), document.get("FileExtension")),
+                    )
+                    refused += 1
+                version.found = found
+                versions.append(version)
+            read += len(versions)
+            yield versions
+        note = on_records.emails_note()
+        if any(emails.get(name) != value for name, value in note.items()):
+            await self.records_sync_point.update_sync_point(EMAIL_FILES_SYNC_POINT_KEY, {**note, "keepOnFullSync": True})
+        if self._full_run_parents is not None:
+            # Written with a record that moved, they count as written by this sync, which takes out only what it did not write.
+            for record_id in seen.moved & seen.unlisted:
+                await self.data_entities_processor.on_record_deleted(record_id=record_id)
+        if seen.private and await self.data_entities_processor.skips_permission_writes(self.connector_id):
+            seen.private.clear()      # then nobody's access is written, and the link step need not ask who they are shared with
+        if seen.unknown and self._full_run_parents is not None:
+            self._note_unchecked(seen.unknown)
+            if not await self._hides_internal_files(api_version):
+                self.data_entities_processor.note_kept_records(self.connector_id, sorted(seen.unknown))
+        if refused or on_records.refused:
+            self._problems.note(FILES_REFUSED)
+        if read:
+            log_event(self.logger, "salesforce.files.found_on_records", files=read, refused=refused)
+
     async def _get_updated_account(
         self, api_version: str, soql_datetime: str, soql_accounts_query: str
     ) -> AsyncGenerator[List[SalesforceAccount], None]:
@@ -5293,12 +6527,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     ids_from_accounts.add(rec_id)
 
         # Step 1b: Accounts with changed Opportunities.
-        query_b = f"SELECT AccountId FROM Opportunity WHERE SystemModstamp >= {soql_datetime}"
-        async for page in self._soql_query_paginated(api_version=api_version, q=query_b):
-            for rec in page:
-                aid = rec.get("AccountId")
-                if aid:
-                    ids_from_accounts.add(aid)
+        if "Opportunity" not in self._sight.refused:
+            query_b = f"SELECT AccountId FROM Opportunity WHERE SystemModstamp >= {soql_datetime}"
+            async for page in self._soql_query_paginated(api_version=api_version, q=query_b):
+                for rec in page:
+                    aid = rec.get("AccountId")
+                    if aid:
+                        ids_from_accounts.add(aid)
 
         if not ids_from_accounts:
             self.logger.debug("Incremental account sync: no changed account IDs")
@@ -5332,13 +6567,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
     ) -> Set[str]:
         """Sync Salesforce accounts page-by-page.
 
-        Per page: build org nodes + record groups, look up existing-org keys for the
-        page (delete stale prospect/customer/dealOf edges), then upsert orgs and create
-        new edges in a single per-page transaction.  Cross-page state is the running
-        `external_org_key_by_name` map (so brand-new accounts upserted in earlier pages
-        are recognized as existing in later pages) and `newly_synced_account_ids`.
+        Per page: build org nodes + record groups, find the company of each account by its
+        Salesforce id (`AccountCompanies`; delete stale prospect/customer/dealOf edges), then
+        upsert orgs and create new edges, in one transaction for each part of the page and
+        without the rows the store refuses (`save_rows`).  Cross-page state is `companies` and
+        `newly_synced_account_ids`.
 
-        Per-page commit semantics: a crash mid-stream leaves earlier pages persisted;
+        Per-part commit semantics: a crash mid-stream leaves earlier parts persisted;
         the sync point is only advanced if every page completes.
 
         Returns the set of Salesforce Account IDs created for the first time across all
@@ -5347,22 +6582,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         newly_synced_account_ids: set[str] = set()
         org_id = self.data_entities_processor.org_id
 
-        # One-time setup: snapshot existing external orgs into a name -> _key map.
-        # Updated in place each page so that newly upserted orgs are recognized as
-        # existing on subsequent pages (correct delete-then-recreate behaviour).
-        async with self.data_store_provider.transaction() as tx_store:
-            # Unknown is not empty: a failed read would re-create every account.
-            all_orgs = await tx_store.get_all_orgs(raise_on_error=True)
-            own_orgs = await self._own_external_orgs(tx_store, all_orgs or [])
-        external_org_key_by_name: Dict[str, str] = {o["name"]: o["_key"] for o in accounts_last(own_orgs)}
-
+        companies = AccountCompanies(org_id, self.connector_id)
         total_orgs = 0
-        total_record_groups = 0
 
         async for page in account_records_pages:
+            companies.next_page()
             page_new: set[str] = set()
             orgs_with_edges: List[Tuple[Org, RecordGroup, Dict, Optional[Dict]]] = []
-            record_groups_with_perms: list[tuple[RecordGroup, Optional[list[Permission]]]] = []
 
             for acc in page:
                 # A long nested Opportunities list comes back in pages of its own.
@@ -5399,9 +6625,6 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         source_created_at=start_time_ms,
                         source_updated_at=_parse_salesforce_timestamp(acc.LastModifiedDate),
                     )
-                    # None keeps the account's readers: the permission step writes them
-                    # from UserRecordAccess, and [] would clear them until it runs.
-                    record_groups_with_perms.append((record_group, None))
                     # The edge schemas need non-null timestamps; an account without dates gets now.
                     edge_created_ms = start_time_ms or get_epoch_timestamp_in_ms()
                     edge_updated_ms = _parse_salesforce_timestamp(acc.LastModifiedDate) or edge_created_ms
@@ -5410,6 +6633,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         "rating": rating,
                         "type": acc_type,
                         "externalId": account_id,
+                        "connectorId": self.connector_id,
                         "startTime": start_time_ms,
                         "endTime": end_time_ms,
                         "createdAtTimestamp": edge_created_ms,
@@ -5423,6 +6647,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             "type": acc_type,
                             "activeCustomer": active_customer,
                             "externalId": account_id,
+                            "connectorId": self.connector_id,
                             "since": end_time_ms,
                             "createdAtTimestamp": edge_created_ms,
                             "updatedAtTimestamp": edge_updated_ms,
@@ -5435,77 +6660,33 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             if not orgs_with_edges:
                 continue
 
-            if record_groups_with_perms:
-                await self.data_entities_processor.on_new_record_groups(
-                    record_groups_with_perms,
-                )
-                total_record_groups += len(record_groups_with_perms)
-
             async def write_orgs(
                 tx_store: TransactionStore, orgs_with_edges: list[tuple[Org, RecordGroup, dict, dict | None]],
-                page_new: set[str] = page_new,
-            ) -> None:
-                nonlocal external_org_key_by_name
-                all_orgs = await tx_store.get_all_orgs(is_external=True, raise_on_error=True)
-                external_org_key_by_name = {
-                    o["name"]: o.get("id", o.get("_key"))
-                    for o in accounts_last(await self._own_external_orgs(tx_store, all_orgs))
-                }
-                external_keys = set(external_org_key_by_name.values())
-                account_owners: dict[str, set[str | None]] | None = None
-                delete_tasks = []
-                for org, rg, _, _ in orgs_with_edges:
-                    existing_key = external_org_key_by_name.get(org.name)
-                    adopted = False
-                    if existing_key is not None and existing_key == extracted_organization_id(org_id, org.name):
-                        # Extraction's node found by its exact name: claimed only as below, once per page.
-                        existing_key = None
-                    if existing_key is None:
-                        # A node documents named before the CRM synced the
-                        # account (KG-13 3b): the account takes it over, so
-                        # those records link to it. Only extraction's own
-                        # deterministic key, never another account's.
-                        extracted = extracted_organization_id(org_id, org.name)
-                        # Not a node another account holds, nor one taken earlier in this page.
-                        if extracted in external_keys:
-                            if account_owners is None:
-                                account_owners = await self._account_org_owners(tx_store)
-                            holders = account_owners.get(extracted, set())
-                            if holders <= {rg.external_group_id}:
-                                existing_key = extracted
-                                adopted = not holders  # a rename of its holder is not a first sync
-                                external_keys.discard(extracted)
-                    if existing_key is not None:
-                        org.id = existing_key
-                        delete_tasks.append(tx_store.delete_edges_to(
-                            to_id=existing_key,
-                            to_collection=CollectionNames.ORGS.value,
-                            collection=CollectionNames.PROSPECT.value,
-                        ))
-                        delete_tasks.append(tx_store.delete_edges_to(
-                            to_id=existing_key,
+            ) -> Placed:
+                placed = await companies.place(tx_store, orgs_with_edges, self._own_external_orgs)
+                for org, rg, prospect_edge, _ in orgs_with_edges:
+                    if org.id == prospect_edge["to_id"]:
+                        continue  # a new company has no edges yet
+                    await tx_store.delete_edges_to(
+                        to_id=org.id,
+                        to_collection=CollectionNames.ORGS.value,
+                        collection=CollectionNames.PROSPECT.value,
+                    )
+                    if "Opportunity" not in self._sight.refused:
+                        await tx_store.delete_edges_to(
+                            to_id=org.id,
                             to_collection=CollectionNames.ORGS.value,
                             collection=CollectionNames.CUSTOMER.value,
-                        ))
-                        delete_tasks.append(tx_store.delete_edges_from(
-                            rg.id,
-                            CollectionNames.RECORD_GROUPS.value,
-                            CollectionNames.DEAL_OF.value,
-                        ))
-                    if (existing_key is None or adopted) and rg.external_group_id:
-                        # An adopted node is old, but the account is first synced now.
-                        page_new.add(rg.external_group_id)
-                if delete_tasks:
-                    for _del in delete_tasks:
-                        await _del
+                        )
+                    await tx_store.delete_edges_from(
+                        rg.id,
+                        CollectionNames.RECORD_GROUPS.value,
+                        CollectionNames.DEAL_OF.value,
+                    )
 
                 await tx_store.batch_upsert_orgs(
                     [org.to_arango_org() for org, _, _, _ in orgs_with_edges]
                 )
-
-                # Mark these orgs as "existing" for subsequent pages.
-                for org, _, _, _ in orgs_with_edges:
-                    external_org_key_by_name[org.name] = org.id
 
                 prospect_edges = []
                 customer_edges = []
@@ -5547,34 +6728,59 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         dealof_edges, collection=CollectionNames.DEAL_OF.value,
                     )
 
-            await self.data_store_provider.execute_in_transaction(write_orgs, orgs_with_edges)
-            # An account is new only once its org is written, so its children are owed here,
-            # before the next page, which may fail.
-            newly_synced_account_ids |= page_new
-            await self._owe_children(tasks=page_new, files=page_new)
+                await companies.move_records(tx_store, orgs_with_edges, placed, self.logger)
+                return placed
 
-            total_orgs += len(orgs_with_edges)
+            async def save_orgs(
+                orgs_with_edges: list[tuple[Org, RecordGroup, dict, dict | None]], page_new: set[str] = page_new,
+            ) -> None:
+                nonlocal total_orgs
+                # None keeps the account's readers: the permission step writes them
+                # from UserRecordAccess, and [] would clear them until it runs.
+                await self.data_entities_processor.on_new_record_groups([(rg, None) for _, rg, _, _ in orgs_with_edges])
+                placed = await self.data_store_provider.execute_in_transaction(write_orgs, orgs_with_edges, explicit=True)
+                companies.settle(orgs_with_edges)
+                total_orgs += len(orgs_with_edges)
+                # An account is new only once its org is written, so its children are owed here,
+                # before the next page, which may fail.
+                page_new |= placed.new
+                await self._owe_children(tasks=page_new, files=page_new)
+                if placed.left:
+                    await self.data_store_provider.graph_provider.delete_nodes_if(
+                        CollectionNames.ORGS.value, sorted(placed.left), **removable_company(org_id),
+                    )
+
+            await save_rows(
+                orgs_with_edges, save_orgs,
+                lambda row, error: self._skip_record("account", row[1].external_group_id, error),
+                self._may_write_again,
+            )
+            newly_synced_account_ids |= page_new
 
         self.logger.info(
-            "Synced %d account orgs (%d record groups), %d newly created",
-            total_orgs, total_record_groups, len(newly_synced_account_ids),
+            "Synced %d account orgs and their record groups, %d newly created",
+            total_orgs, len(newly_synced_account_ids),
         )
         return newly_synced_account_ids
 
     async def _sync_contacts(
-        self, contact_records_pages: SalesforceRawPageStream,
+        self, contact_records_pages: SalesforceRawPageStream, *, everything: bool = False,
     ) -> None:
-        """Sync Salesforce Contacts page-by-page.  Each page opens its own transaction:
-        looks up existing People + Orgs, deletes stale contact/memberOf edges, upserts
-        the changed people, and recreates the edges.  Cross-page state is just two
-        running counters."""
+        """Sync Salesforce Contacts page-by-page.  Each part of a page (`save_rows`) is a transaction:
+        looks up the People stored for these contacts, deletes stale contact/memberOf edges,
+        upserts the changed people, and recreates the edges (`CrmPeople`).  Cross-page state
+        is the companies of the accounts and two running counters.  `everything`: the pages
+        hold every contact."""
         org_id = self.data_entities_processor.org_id
+        people = self._crm_people(CollectionNames.CONTACT, AccountCompanies(org_id, self.connector_id))
         total_changed = 0
         total_unchanged = 0
+        waiting: dict[str, str] = {}
+        freed: set[str] = set()
 
         async for raw_page in contact_records_pages:
             page = [SalesforceContact.model_validate(r) for r in raw_page]
-            contact_with_edges: List[Tuple[Person, Dict, Optional[Dict]]] = []
+            rows: list[PersonRow] = []
 
             for contact in page:
                 try:
@@ -5582,6 +6788,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     if not contact_id:
                         continue
                     email = contact.Email
+                    if contact.IsDeleted:
+                        rows.append(PersonRow(contact_id, email and email.lower()))
+                        continue
                     if not email:
                         self.logger.warning(
                             "Skipping contact %s: email not available (required for Person node)",
@@ -5590,7 +6799,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         continue
 
                     since_ms = _parse_salesforce_timestamp(contact.CreatedDate)
-                    contact_updated_ms = _parse_salesforce_timestamp(contact.LastModifiedDate)
+                    # A merge of accounts or an undelete moves SystemModstamp, LastModifiedDate may stay.
+                    contact_updated_ms = _parse_salesforce_timestamp(contact.SystemModstamp or contact.LastModifiedDate)
                     # The person and edge schemas need non-null timestamps; a contact without dates gets now.
                     edge_created_ms = since_ms or get_epoch_timestamp_in_ms()
                     edge_updated_ms = contact_updated_ms or edge_created_ms
@@ -5606,7 +6816,6 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     )
 
                     contact_edge = {
-                        "to_id": person.id,
                         "description": contact.Description,
                         "leadSource": contact.LeadSource,
                         "since": since_ms,
@@ -5614,184 +6823,112 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         "createdAtTimestamp": edge_created_ms,
                         "updatedAtTimestamp": edge_updated_ms,
                     }
-                    member_of_edge: Optional[Dict] = None
-                    account_obj = contact.Account or {}
-                    account_name = account_obj.get("Name")
-                    if account_name:
-                        member_of_edge = {
-                            "from_id": person.id,
-                            "accountName": account_name,
-                            "title": contact.Title,
-                            "department": contact.Department,
-                            "createdAtTimestamp": edge_created_ms,
-                            "updatedAtTimestamp": edge_updated_ms,
-                        }
-                    contact_with_edges.append((person, contact_edge, member_of_edge))
+                    member_of_edge = {
+                        "title": contact.Title,
+                        "department": contact.Department,
+                        "createdAtTimestamp": edge_created_ms,
+                        "updatedAtTimestamp": edge_updated_ms,
+                    }
+                    rows.append(PersonRow(
+                        contact_id, email.lower(), person, contact_edge, contact.AccountId, member_of_edge,
+                    ))
                 except Exception as e:
                     self._skip_record("contact", contact.Id, e)
                     continue
 
-            if not contact_with_edges:
+            if not rows:
                 continue
 
-            email_to_contact_ids: DefaultDict[str, List[str]] = defaultdict(list)
-            for p, dup_contact_edge, _ in contact_with_edges:
-                email_to_contact_ids[p.email.lower()].append(
-                    dup_contact_edge.get("externalId") if dup_contact_edge else None
-                )
-            for dup_contact_ids in email_to_contact_ids.values():
-                if len(dup_contact_ids) > 1:
-                    self.logger.warning(
-                        "Multiple Salesforce Contacts %s share an email. If only some of them "
-                        "changed, their CONTACT/MEMBER_OF edges may be dropped this sync.",
-                        dup_contact_ids,
-                    )
+            async def save_contacts(rows: list[PersonRow]) -> None:
+                nonlocal total_changed, total_unchanged
+                written = await self.data_store_provider.execute_in_transaction(people.write, rows, explicit=True)
+                total_changed += len(written.people)
+                total_unchanged += written.unchanged
+                waiting.update(written.waiting)
+                freed.update(await self._remove_unused_people(written.left))
 
-            async def write_contacts(
-                tx_store: TransactionStore, contact_with_edges: list[tuple[Person, dict, dict | None]]
-            ) -> tuple[list[tuple[Person, dict, dict | None]], set[str]]:
-                all_emails = [p.email.lower() for p, _, _ in contact_with_edges]
-                all_account_names = list({
-                    moe.get("accountName")
-                    for _, sce, moe in contact_with_edges
-                    if sce and moe and moe.get("accountName")
-                })
+            await save_rows(rows, save_contacts, lambda row, error: self._skip_record("contact", row.id, error), self._may_write_again)
 
-                people_coro = tx_store.get_nodes_by_field_in(
-                    collection=CollectionNames.PEOPLE.value,
-                    field="email",
-                    values=all_emails,
-                    raise_on_error=True,
-                )
-                orgs_coro = (
-                    tx_store.get_nodes_by_field_in(
-                        collection=CollectionNames.ORGS.value,
-                        field="name",
-                        values=all_account_names,
-                        raise_on_error=True,
-                    )
-                    if all_account_names
-                    else asyncio.gather()
-                )
-                existing_people_result, existing_orgs_result = await asyncio.gather(
-                    people_coro, orgs_coro
-                )
-                parent_org_id = self._get_parent_org_id()
-                email_map = {
-                    (node.get("email") or "").lower(): node
-                    for node in (existing_people_result or [])
-                    if parent_org_id is None or node.get("orgId") == parent_org_id
-                }
-                org_name_map = {
-                    node.get("name"): node
-                    for node in accounts_last(await self._own_external_orgs(tx_store, existing_orgs_result or []))
-                }
-
-                unchanged_emails: set = set()
-                delete_tasks = []
-                for person, contact_edge, _ in contact_with_edges:
-                    node = email_map.get(person.email.lower())
-                    if node:
-                        person.id = node.get("id") or node.get("_key")
-                        stored_updated = node.get("updatedAtTimestamp")
-                        incoming_updated = contact_edge.get("updatedAtTimestamp") if contact_edge else None
-                        if (
-                            stored_updated is not None
-                            and incoming_updated is not None
-                            and stored_updated == incoming_updated
-                        ):
-                            unchanged_emails.add(person.email.lower())
-                            continue
-                        delete_tasks.append(tx_store.delete_edges_to(
-                            to_id=person.id,
-                            to_collection=CollectionNames.PEOPLE.value,
-                            collection=CollectionNames.CONTACT.value,
-                        ))
-                        delete_tasks.append(tx_store.delete_edges_from(
-                            from_id=person.id,
-                            from_collection=CollectionNames.PEOPLE.value,
-                            collection=CollectionNames.MEMBER_OF.value,
-                        ))
-                if delete_tasks:
-                    for _del in delete_tasks:
-                        await _del
-
-                changed_contacts = [
-                    (p, sce, moe)
-                    for p, sce, moe in contact_with_edges
-                    if p.email.lower() not in unchanged_emails
-                ]
-                if changed_contacts:
-                    await tx_store.batch_upsert_people([p for p, _, _ in changed_contacts])
-
-                contact_edges = []
-                member_of_edges = []
-                for person, contact_edge, member_of_edge in changed_contacts:
-                    if contact_edge:
-                        contact_edge["to_id"] = person.id
-                        contact_edges.append({
-                            "from_id": org_id,
-                            "from_collection": CollectionNames.ORGS.value,
-                            "to_collection": CollectionNames.PEOPLE.value,
-                            **contact_edge,
-                        })
-                    if member_of_edge and contact_edge:
-                        # Read, not popped: a re-run after a deadlock reads it again.
-                        account_name = member_of_edge.get("accountName")
-                        if account_name:
-                            org_node = org_name_map.get(account_name)
-                            if org_node:
-                                member_of_edges.append({
-                                    **{k: v for k, v in member_of_edge.items() if k != "accountName"},
-                                    # After the edge's own fields: person.id is the stored one by now.
-                                    "from_id": person.id,
-                                    "from_collection": CollectionNames.PEOPLE.value,
-                                    "to_id": org_node.get("id") or org_node.get("_key"),
-                                    "to_collection": CollectionNames.ORGS.value,
-                                })
-
-                if contact_edges:
-                    await tx_store.batch_create_edges(
-                        contact_edges, collection=CollectionNames.CONTACT.value,
-                    )
-                if member_of_edges:
-                    await tx_store.batch_create_edges(
-                        member_of_edges, collection=CollectionNames.MEMBER_OF.value,
-                    )
-                return changed_contacts, unchanged_emails
-
-            changed_contacts, unchanged_emails = await self.data_store_provider.execute_in_transaction(write_contacts, contact_with_edges)
-
-            total_changed += len(changed_contacts)
-            total_unchanged += len(unchanged_emails)
-
+        if everything:
+            freed.update(await self._remove_former_people(people))
+        await self._give_addresses(people, {address: waiting[address] for address in sorted(freed & waiting.keys())})
         self.logger.info(
             "Synced %d contact person nodes and contact edges (%d unchanged, skipped)",
             total_changed, total_unchanged,
         )
 
+    async def _may_write_again(self, error: Exception, rows: int) -> bool:
+        """Whether a transaction with so many rows ran out of time and the sync may write them again, after a wait
+        (`GraphTimeoutBudget`)."""
+        if not is_timeout(self, error, explicit=True) or not take_timeout_retry():
+            return False
+        self.logger.warning("Graph transaction timed out writing %d rows; writing them again in smaller parts", rows)
+        await wait_out_timeout()
+        return True
+
+    def _crm_people(self, link: CollectionNames, companies: AccountCompanies | None = None) -> CrmPeople:
+        org_id, parent_org_id = self.data_entities_processor.org_id, self._get_parent_org_id()
+        return CrmPeople(
+            link.value, org_id=org_id, orgs=frozenset({parent_org_id} if parent_org_id else {None, org_id}),
+            connector_name=self.connector_name, connector_id=self.connector_id, companies=companies,
+        )
+
+    async def _remove_unused_people(self, people: Mapping[str, str | None]) -> set[str]:
+        """Those that nothing links any more: whoever wrote a record or may read one stays. Returns the addresses that are free now."""
+        if not people:
+            return set()
+        gone = await self.data_store_provider.graph_provider.delete_nodes_if(
+            CollectionNames.PEOPLE.value, sorted(people),
+            conditions=removable_person(self.data_entities_processor.org_id), unless_edges=KEEPS_A_PERSON,
+        )
+        return {people[key] for key in gone if people.get(key)}
+
+    async def _remove_former_people(self, people: CrmPeople) -> set[str]:
+        """Those an earlier version left at an address that a contact or a lead had before. Returns the addresses that are free now."""
+        freed: set[str] = set()
+        async for page in people.of_earlier_versions(self.data_store_provider.graph_provider):
+            freed |= await self._remove_unused_people(
+                await self.data_store_provider.execute_in_transaction(people.let_go_of_former, page, explicit=True),
+            )
+        return freed
+
+    async def _give_addresses(self, people: CrmPeople, waiting: dict[str, str]) -> None:
+        """To those who were stored without their address because somebody had it who is gone now."""
+        addresses = list(waiting)
+        for start in range(0, len(addresses), 500):
+            part = {address: waiting[address] for address in addresses[start:start + 500]}
+            await self.data_store_provider.execute_in_transaction(people.give_addresses, part, explicit=True)
+
     async def _sync_leads(
-        self, lead_records_pages: SalesforceRawPageStream,
+        self, lead_records_pages: SalesforceRawPageStream, *, everything: bool = False,
     ) -> None:
-        """Sync Salesforce Leads page-by-page.  Each page opens its own transaction:
-        looks up existing People, deletes stale lead edges, upserts the people, and
-        recreates the edges.
+        """Sync Salesforce Leads page-by-page.  Each part of a page (`save_rows`) is a transaction:
+        looks up the People stored for these leads, deletes stale lead edges, upserts the
+        people, and recreates the edges (`CrmPeople`).  `everything`: the pages hold every lead.
 
         lead edge fields: Company, Title, Status, Rating, Industry, LeadSource,
         AnnualRevenue, ExternalId, startTime (CreatedDate), endTime (ConvertedDate).
         """
         org_id = self.data_entities_processor.org_id
+        people = self._crm_people(CollectionNames.LEAD)
         total = 0
+        waiting: dict[str, str] = {}
+        freed: set[str] = set()
 
         async for raw_page in lead_records_pages:
             page = [SalesforceLead.model_validate(r) for r in raw_page]
-            lead_with_edges: List[Tuple[Person, Dict]] = []
+            rows: list[PersonRow] = []
             for lead in page:
                 try:
                     lead_id = lead.Id
                     if not lead_id:
                         continue
-                    is_converted = bool(lead.ConvertedContactId)
+                    lead_email = lead.Email
+                    if lead.IsDeleted:
+                        rows.append(PersonRow(lead_id, lead_email and lead_email.lower()))
+                        continue
+                    # Salesforce hides the contact's id from a user who may not read contacts.
+                    is_converted = bool(lead.ConvertedContactId or lead.ConvertedDate)
                     start_time_ms = _parse_salesforce_timestamp(lead.CreatedDate)
                     end_time_ms = (
                         _parse_salesforce_timestamp(lead.ConvertedDate)
@@ -5814,7 +6951,6 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         "createdAtTimestamp": edge_created_ms,
                         "updatedAtTimestamp": edge_updated_ms,
                     }
-                    lead_email = lead.Email
                     if not lead_email:
                         self.logger.warning(
                             f"Skipping lead {lead_id}: missing email required for Person node",
@@ -5829,73 +6965,36 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         created_at=edge_created_ms,
                         updated_at=edge_updated_ms,
                     )
-                    lead_with_edges.append((person, edge_attrs))
+                    rows.append(PersonRow(lead_id, lead_email.lower(), person, edge_attrs))
                 except Exception as e:
                     self._skip_record("lead", lead.Id, e)
                     continue
 
-            if not lead_with_edges:
+            if not rows:
                 continue
 
-            async def write_leads(tx_store: TransactionStore, lead_with_edges: list[tuple[Person, dict]]) -> None:
-                all_emails = [p.email.lower() for p, _ in lead_with_edges]
-                existing_people = await tx_store.get_nodes_by_field_in(
-                    collection=CollectionNames.PEOPLE.value,
-                    field="email",
-                    values=all_emails,
-                    raise_on_error=True,
-                )
-                parent_org_id = self._get_parent_org_id()
-                email_map = {
-                    (node.get("email") or "").lower(): node
-                    for node in (existing_people or [])
-                    if parent_org_id is None or node.get("orgId") == parent_org_id
-                }
+            async def save_leads(rows: list[PersonRow]) -> None:
+                nonlocal total
+                written = await self.data_store_provider.execute_in_transaction(people.write, rows, explicit=True)
+                total += len(written.people)
+                waiting.update(written.waiting)
+                freed.update(await self._remove_unused_people(written.left))
 
-                ids_to_delete = []
-                for person, _ in lead_with_edges:
-                    node = email_map.get(person.email.lower())
-                    if node:
-                        person.id = node.get("id") or node.get("_key")
-                        ids_to_delete.append(person.id)
+            await save_rows(rows, save_leads, lambda row, error: self._skip_record("lead", row.id, error), self._may_write_again)
 
-                if ids_to_delete:
-                    await asyncio.gather(*[
-                        tx_store.delete_edges_to(
-                            to_id=pid,
-                            to_collection=CollectionNames.PEOPLE.value,
-                            collection=CollectionNames.LEAD.value,
-                        )
-                        for pid in ids_to_delete
-                    ])
-
-                await tx_store.batch_upsert_people([p for p, _ in lead_with_edges])
-
-                edges = [
-                    {
-                        "from_id": org_id,
-                        "from_collection": CollectionNames.ORGS.value,
-                        "to_id": p.id,
-                        "to_collection": CollectionNames.PEOPLE.value,
-                        **e,
-                    }
-                    for p, e in lead_with_edges
-                ]
-                await tx_store.batch_create_edges(edges, collection=CollectionNames.LEAD.value)
-
-            await self.data_store_provider.execute_in_transaction(write_leads, lead_with_edges)
-
-            total += len(lead_with_edges)
-
+        if everything:
+            freed.update(await self._remove_former_people(people))
+        await self._give_addresses(people, {address: waiting[address] for address in sorted(freed & waiting.keys())})
         self.logger.info("Synced %d lead person nodes and lead edges", total)
 
     async def _fetch_standard_pricebook_prices(
         self, api_version: str, product_ids: List[str]
-    ) -> Dict[str, float]:
+    ) -> Dict[str, float] | None:
         """Batch-fetch UnitPrice from the Standard Pricebook for the given Product2 Ids.
 
         Returns a dict mapping Product2Id -> UnitPrice.  Bounded by the size of
-        `product_ids` (one Salesforce page worth), so safe to materialize.
+        `product_ids` (one Salesforce page worth), so safe to materialize.  Empty where the
+        connected user may not read price books, None when Salesforce cannot say now.
         """
         if not product_ids:
             return {}
@@ -5905,22 +7004,39 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             )
             if not safe_ids:
                 return {}
-            id_list = ", ".join(f"'{pid}'" for pid in safe_ids)
             soql = (
-                f"SELECT Product2Id, UnitPrice FROM PricebookEntry "
-                f"WHERE Product2Id IN ({id_list}) AND Pricebook2.IsStandard = true AND IsActive = true"
+                "SELECT Product2Id, UnitPrice FROM PricebookEntry "
+                "WHERE Product2Id IN ('{ids}') AND Pricebook2.IsStandard = true AND IsActive = true"
             )
             price_map: Dict[str, float] = {}
-            async for page in self._soql_query_paginated(api_version=api_version, q=soql):
-                for row in page:
-                    pid = row.get("Product2Id")
-                    price = row.get("UnitPrice")
-                    if pid and price is not None:
-                        price_map[pid] = price
+            # A page can hold more ids than fit in one query, and a query that is too long fails each time.
+            for batch in id_batches(query_bytes(soql), safe_ids, 500):
+                async for page in self._soql_query_paginated(api_version=api_version, q=soql.format(ids="','".join(batch))):
+                    for row in page:
+                        pid = row.get("Product2Id")
+                        price = row.get("UnitPrice")
+                        if pid and price is not None:
+                            price_map[pid] = price
             return price_map
         except Exception as exc:
-            self.logger.warning("Failed to fetch standard pricebook prices: %s", exc)
-            return {}
+            if refused_for_good(exc):
+                self._problems.note(PRICE_BOOKS_REFUSED)
+                return {}
+            if stops_the_run(exc):
+                raise
+            answer, cls = salesforce_error(exc), error_class.classify_error(exc)
+            error_class.log_failure(
+                self.logger, "salesforce.prices.unread", exc, level=logging.WARNING, include_error_text=False,
+                status=answer.status, error_code=answer.error_code,
+            )
+            self._problems.note(object_unread("list prices", cls, answer.status))
+            return None
+
+    async def _stored_prices(self, stored: Iterable[dict[str, Any]]) -> dict[str, float | None]:
+        """What the products cost here (``stored``: their rows), by their Salesforce id."""
+        ids = [node.get("id") or node.get("_key") for node in stored]
+        known = (await self.data_entities_processor.get_typed_records_by_ids(ids, raise_on_error=True)).values()
+        return {record.external_record_id: getattr(record, "list_price", None) for record in known}
 
     async def _sync_products(
         self, product_records_pages: AsyncGenerator[List[SalesforceProduct], None],
@@ -5941,9 +7057,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             if not page_product_ids:
                 continue
 
-            price_map = await self._fetch_standard_pricebook_prices(
-                api_version, page_product_ids,
-            )
+            price_map = {} if LIST_PRICE.lower() in (self._step_hidden or ()) else None
+            if price_map is None and not self._prices_unread:
+                price_map = await self._fetch_standard_pricebook_prices(api_version, page_product_ids)
+                self._prices_unread = price_map is None
 
             records: List[Record] = []
             for product in page:
@@ -5951,7 +7068,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     if not product.Id:
                         continue
                     record = self._build_product_record(
-                        product, list_price=price_map.get(product.Id),
+                        product, list_price=(price_map or {}).get(product.Id),
                     )
                     if self.indexing_filters and self.indexing_filters.is_enabled(
                         IndexingFilterKey.ENABLE_MANUAL_SYNC, default=False,
@@ -5977,19 +7094,32 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 for node in (existing_nodes or [])
                 if node.get("externalRecordId") and node.get("connectorId") == self.connector_id
             }
+            prices = await self._stored_prices(stored_by_ext.values())
+            for r in records:
+                stored = stored_by_ext.get(r.external_record_id)
+                if price_map is None:      # Salesforce cannot say it now
+                    r.list_price = prices.get(r.external_record_id)
+                if self._defaults_unread and (stored is None or str(stored.get("externalRevisionId")).endswith(_NO_READERS)):
+                    # Who may see it is not known. The sync that knows writes it again, with its readers.
+                    r.inherit_permissions, r.external_revision_id = False, f"{r.external_revision_id}{_NO_READERS}"
             new_records = [r for r in records if r.external_record_id not in stored_by_ext]
             update_records = [
                 r for r in records
                 if r.external_record_id in stored_by_ext
                 and not self._unchanged(stored_by_ext[r.external_record_id], r)
             ]
+            for r in records:
+                if self._unchanged(stored_by_ext.get(r.external_record_id), r) and r.list_price != prices.get(r.external_record_id):
+                    # No text of a product says its price.
+                    await self.data_entities_processor.on_record_content_update(r, content_changed=False)
+                    total_updated += 1
 
             if new_records:
                 await self.data_entities_processor.on_new_records(
                     [(r, []) for r in new_records],
                 )
             for record in update_records:
-                await self.data_entities_processor.on_record_content_update(record)
+                await self._write_stored(record, stored_by_ext[record.external_record_id])
             self._note_written(records)
 
             total += len(records)
@@ -6030,6 +7160,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self.logger.debug("Ensured unassigned deal record group.")
 
         org_id = self.data_entities_processor.org_id
+        listed = await self._listed_rows()
         newly_synced_opp_ids: set[str] = set()
         total = 0
         total_new = 0
@@ -6047,6 +7178,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     IndexingFilterKey.ENABLE_MANUAL_SYNC, default=False,
                 ):
                     record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
+                listed.written(opp.Id, opp.SystemModstamp)
                 records.append(record)
                 deal_info_edge = {
                     "stage": opp.StageName or "",
@@ -6074,14 +7206,19 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 and not in_connector_trash(node)
             }
             new_opp_records = [r for r in records if r.external_record_id not in opp_stored]
+            left_out = await self._left_out_before(opp_stored)
             update_opp_records = [
                 r for r in records
-                if r.external_record_id in opp_stored and not self._unchanged(opp_stored[r.external_record_id], r)
+                if r.external_record_id in left_out
+                or (r.external_record_id in opp_stored and not self._unchanged(opp_stored[r.external_record_id], r))
             ]
             self._note_written(records)
             moved = self._note_moves(opp_stored, records)
-            new_ids = {r.external_record_id for r in new_opp_records if r.external_record_id}
+            new_ids = {r.external_record_id for r in new_opp_records if r.external_record_id} | left_out
             await self._owe_children(tasks=new_ids, files=new_ids | moved)
+            self._discussions.due(
+                r.external_record_id for r in [*new_opp_records, *update_opp_records]
+                if not self._text_stands(opp_stored.get(r.external_record_id) or {}, r))
 
             if new_opp_records:
                 await self.data_entities_processor.on_new_records(
@@ -6090,9 +7227,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             for record in update_opp_records:
                 await self._write_with_its_files(record, opp_stored[record.external_record_id])
 
-            newly_synced_opp_ids.update(
-                r.external_record_id for r in new_opp_records if r.external_record_id
-            )
+            newly_synced_opp_ids.update(new_ids)
 
             async def write_deal_info(
                 tx_store: TransactionStore, opportunity_with_edges: list[tuple[Record, dict]]
@@ -6369,6 +7504,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         partition into new/updated, persist, and continue.  Returns the running set
         of newly-created Case IDs across all pages for the caller's task/file backfill.
         """
+        listed = await self._listed_rows()
         newly_synced_case_ids: set[str] = set()
         total = 0
         total_new = 0
@@ -6385,6 +7521,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         IndexingFilterKey.ENABLE_MANUAL_SYNC, default=False,
                     ):
                         record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
+                    listed.written(case_row.Id, case_row.SystemModstamp)
                     records.append(record)
                 except Exception as e:
                     self._skip_record("case", case_row.Id, e)
@@ -6407,14 +7544,19 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 and not in_connector_trash(node)  # restored in Salesforce, as for deals
             }
             new_case_records = [r for r in records if r.external_record_id not in case_stored]
+            left_out = await self._left_out_before(case_stored)
             update_case_records = [
                 r for r in records
-                if r.external_record_id in case_stored and not self._unchanged(case_stored[r.external_record_id], r)
+                if r.external_record_id in left_out
+                or (r.external_record_id in case_stored and not self._unchanged(case_stored[r.external_record_id], r))
             ]
             self._note_written(records)
             moved = self._note_moves(case_stored, records)
-            new_ids = {r.external_record_id for r in new_case_records if r.external_record_id}
+            new_ids = {r.external_record_id for r in new_case_records if r.external_record_id} | left_out
             await self._owe_children(tasks=new_ids, files=new_ids | moved)
+            self._discussions.due(
+                r.external_record_id for r in [*new_case_records, *update_case_records]
+                if not self._text_stands(case_stored.get(r.external_record_id) or {}, r))
             if new_case_records:
                 await self.data_entities_processor.on_new_records(
                     [(r, []) for r in new_case_records],
@@ -6422,9 +7564,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             for record in update_case_records:
                 await self._write_with_its_files(record, case_stored[record.external_record_id])
 
-            newly_synced_case_ids.update(
-                r.external_record_id for r in new_case_records if r.external_record_id
-            )
+            newly_synced_case_ids.update(new_ids)
             total += len(records)
             total_new += len(new_case_records)
             total_updated += len(update_case_records)
@@ -6527,6 +7667,12 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     _flags = await asyncio.gather(*[_has_belongs_to_edge(n) for n in _batch])
                     synced_nodes.extend(n for n, ok in zip(_batch, _flags) if ok)
 
+            what_kinds = {n["externalRecordId"]: kind_of(n) for n in synced_nodes}
+            for _task in task_records:
+                if _task.WhatId in what_kinds and not (_task.What or {}).get("Type"):
+                    # Not told for a deal or case the connected user does not see: as it is stored.
+                    _task.What = {"Type": what_kinds[_task.WhatId]}
+
             synced_external_ids: set[str] = self._in_run_scope({
                 node["externalRecordId"]
                 for node in synced_nodes
@@ -6579,9 +7725,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 if t.WhatId and (t.What or {}).get("Type") == "Case"
             }
             opp_account_map, case_account_map = await asyncio.gather(
-                self._get_account_ids_for_opportunities(opp_ids),
-                self._get_account_ids_for_cases(case_ids),
+                self._unless_refused(self._get_account_ids_for_opportunities(opp_ids)),
+                self._unless_refused(self._get_account_ids_for_cases(case_ids)),
             )
+            # A deal or case the connected user does not see: its tasks stay with it where it is stored.
+            filed_under = {n["externalRecordId"]: n.get("externalGroupId") for n in synced_nodes}
+            opp_account_map = {**filed_under, **(opp_account_map or {})}
+            case_account_map = {**filed_under, **(case_account_map or {})}
 
             records: List[Record] = []
             for task_row in kept_tasks:
@@ -6623,10 +7773,12 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 r for r in records
                 if r.external_record_id not in task_existing_by_ext_id or r.external_record_id in restored
             ]
+            left_out = await self._left_out_before(task_existing_by_ext_id)
             update_task_records = [
                 r for r in records
                 if r.external_record_id in task_existing_by_ext_id and r.external_record_id not in restored
-                and not self._unchanged(task_existing_by_ext_id[r.external_record_id], r)
+                and (r.external_record_id in left_out
+                     or not self._unchanged(task_existing_by_ext_id[r.external_record_id], r))
             ]
             self._note_written(records)
             await self._owe_children(files=self._note_moves(task_existing_by_ext_id, records) | restored)
@@ -6688,6 +7840,20 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             self.logger.debug(f"Error handling record updates: {e}", exc_info=True)
             raise
 
+    async def _without_version(self, file: FileRecord, stored: Optional[Record]) -> None:
+        """Complete the record of a file whose version Salesforce does not show the connected user. A copy from a time when
+        it did keeps its content: only its name and its place follow. Any other is listed as not readable, and says why."""
+        copy = await self.data_entities_processor.get_file_record_by_id(stored.id) if stored else None
+        if copy is None or not copy.external_revision_id:
+            file.indexing_status = ProgressStatus.FAILED.value
+            file.reason = FILE_REFUSED
+            return
+        for kept in (
+            "external_revision_id", "md5_hash", "size_in_bytes", "mime_type", "extension",
+            "source_created_at", "source_updated_at",
+        ):
+            setattr(file, kept, getattr(copy, kept))
+
     async def _sync_files(
         self,
         api_version: str,
@@ -6737,11 +7903,18 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         try:
             await self._ensure_files_group()
 
+            file_filter = (
+                created_after_ms or 0, updated_after_ms or 0,
+                -(created_before_ms or float("inf")), -(updated_before_ms or float("inf")),
+            )
+            if any(bound < before for bound, before in zip(file_filter, self._file_filter)):
+                self._files_past_filter.clear()     # this filter lets through more than the last one did
+            self._file_filter = file_filter
+
             org_id = self.data_entities_processor.org_id
             total_new = 0
             total_updated = 0
 
-            users: dict[str, AppUser] = {}
             async for file_records in file_records_pages:
                 if not file_records:
                     continue
@@ -6763,7 +7936,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     )
                     if not safe_doc_ids:
                         continue
-                    in_list = ", ".join(f"'{d_id}'" for d_id in safe_doc_ids)
+                    in_list = ",".join(f"'{d_id}'" for d_id in safe_doc_ids)
                     link_queries.append(
                         f"{FILE_LINKS_SELECT} WHERE ContentDocumentId IN ({in_list})"
                     )
@@ -6789,6 +7962,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             if linked_entity_type == "EmailMessage" and linked_entity_id:
                                 email_message_ids.add(linked_entity_id)
 
+                # A file that was found on its records gets the copies it lacks there, and no other.
+                for doc_id, cv in files_by_doc_id.items():
+                    if cv.found and cv.found.links:
+                        links_map[doc_id] = [SalesforceContentDocumentLink.model_validate(row) for row in cv.found.links]
+                        link_rows[doc_id].extend(cv.found.links)
+                        docs_with_any_links.add(doc_id)
+
                 # Resolve EmailMessage -> Task IDs (sequential drain).
                 email_to_task_map: Dict[str, str] = {}
                 if email_message_ids:
@@ -6806,12 +7986,12 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             f"SELECT Id, ActivityId FROM EmailMessage WHERE Id IN ('{ids_clause}')"
                         )
                     for q in email_queries:
-                        async for em_page in self._soql_query_paginated(
-                            api_version=api_version, q=q,
-                        ):
+                        async for em_page in self._email_pages(api_version, q):
                             for row in em_page:
                                 if row.get("ActivityId"):
                                     email_to_task_map[row["Id"]] = row["ActivityId"]
+                internal = SalesforceFileLinks.internal_copies(
+                    (row for rows in link_rows.values() for row in rows), email_to_task_map)
 
                 non_account_linked_ids: Set[str] = set()
                 account_linked_ids: Set[str] = set()
@@ -6899,10 +8079,15 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 }
 
                 all_records: List[Tuple[FileRecord, str]] = []
+                copy_ids: set[str] = set()
                 private_grants: dict[str, list[Permission]] = {}  # by the id of the copy
-                private_docs: dict[str, list[str] | None] = {}
-                for doc_id in docs_with_any_links:
-                    private_to = SalesforceFileLinks.private_readers(link_rows[doc_id])
+                readers_of = {doc_id: SalesforceFileLinks.private_readers(link_rows[doc_id]) for doc_id in docs_with_any_links}
+                people = await self._people_of(readers_of.values())
+                for doc_id, private_to in readers_of.items():
+                    if private_to is not None and self._full_run_parents is None:
+                        # A newer answer than the walk's: the link step would open again what became private since.
+                        self._files_seen.private[doc_id[:15]] += link_rows[doc_id]
+                    document = next((row["ContentDocument"] for row in link_rows[doc_id] if row.get("ContentDocument")), {})
                     for link in links_map[doc_id]:
                         linked_entity_id = link.LinkedEntityId
                         linked_entity_type = link.LinkedEntity.Type if link.LinkedEntity else None
@@ -6918,6 +8103,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             if linked_entity_id not in synced_account_ids:
                                 continue
                             if not _file_passes_date_filter(files_by_doc_id.get(doc_id)):
+                                version_id = document.get("LatestPublishedVersionId") or files_by_doc_id[doc_id].Id or ""
+                                self._files_past_filter[f"{doc_id}-{linked_entity_id}"] = version_id[:15]
                                 continue
                         elif linked_entity_id not in synced_external_ids:
                             continue
@@ -6936,26 +8123,42 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             file_parent_record_type = _LINKED_TYPE_TO_RECORD_TYPE.get(linked_entity_type)
 
                         external_record_id = f"{doc_id}-{linked_entity_id}"
+                        if external_record_id in copy_ids:
+                            continue    # on an email and on the email's task
+                        copy_ids.add(external_record_id)
                         meta = files_by_doc_id.get(doc_id)
                         rec = self._build_file_record(
                             meta, external_record_id, parent_id,
                             external_record_group_id, file_parent_record_type,
+                            name=file_name(document.get("Title"), document.get("FileExtension")),
                         )
                         if rec:
                             if private_to is not None:
                                 rec.inherit_permissions = False
-                                private_grants[external_record_id] = await self._private_file_grants(private_to, users)
-                                private_docs[doc_id[:15]] = [grant.email for grant in private_grants[external_record_id]]
+                                private_grants[external_record_id] = self._private_file_grants(private_to, people)
+                            elif (
+                                ((copy := (doc_id[:15], linked_entity_id[:15])) in internal or copy in self._files_seen.internal)
+                                and await self._hides_internal_files(api_version)
+                            ):
+                                rec.inherit_permissions = False
+                                private_grants[external_record_id] = []
+                                self._files_seen.internal.add(copy)
                             all_records.append((rec, external_record_id))
 
                 for doc_id in (set(files_by_doc_id.keys()) - docs_with_any_links):
                     meta = files_by_doc_id.get(doc_id)
+                    if meta.found:
+                        continue    # it is on a record, and comes with that record's links
                     rec = self._build_file_record(
                         meta, doc_id,
                         external_record_group_id=f"{org_id}-files",
                     )
                     if rec:
                         all_records.append((rec, doc_id))
+
+                # A full sync then knows which copies it still has to write.
+                self._note_written([rec for rec, _ in all_records])
+                left_out = {copy_id for cv in files_by_doc_id.values() if cv.found for copy_id in cv.found.left_out}
 
                 manual_indexing = bool(self.indexing_filters and self.indexing_filters.is_enabled(
                     IndexingFilterKey.ENABLE_MANUAL_SYNC, default=False,
@@ -6970,6 +8173,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     existing = await self.data_entities_processor.get_record_by_external_id(
                         self.connector_id, ext_id,
                     )
+                    if not rec.external_revision_id:
+                        await self._without_version(rec, existing)
                     if existing is None or in_connector_trash(existing):
                         if existing is not None:
                             # Back in Salesforce. Left at 0, the version is worked out from the stored record.
@@ -6977,9 +8182,11 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         new_records_batch.append((rec, private_grants.get(ext_id, [])))
                         continue
 
+                    # Written also when unchanged: by a full sync, and where an earlier one left the copy out.
+                    write_again = self._full_run_parents is not None or ext_id in left_out
                     # Private when it was last written: a full sync has no memory of it (_remember_private_files).
                     opened = (
-                        self._full_run_parents is not None and rec.inherit_permissions
+                        write_again and rec.inherit_permissions
                         and not await self._takes_access_from_record(existing.id)
                     )
                     content_changed = (getattr(existing, "md5_hash", None) != rec.md5_hash)
@@ -7024,7 +8231,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         )
                         await self._handle_record_updates(record_update)
                         page_updated += 1
-                    elif self._full_run_parents is not None:
+                    elif write_again:
                         # A full sync unlinks every node it did not write once it ends, so an
                         # unchanged file is written again: its links only, indexing left as is.
                         rec.id = existing.id
@@ -7038,7 +8245,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     await self.data_entities_processor.on_new_records(
                         new_records_batch[i : i + 100],
                     )
-                await self._remember_private_files(private_docs)
+                await self._remember_private_files({
+                    rec.id: [grant.email for grant in private_grants[ext_id]]
+                    for rec, ext_id in all_records if ext_id in private_grants
+                })
 
                 total_new += len(new_records_batch)
                 total_updated += page_updated
@@ -7089,7 +8299,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         Cleanup resources used by the connector.
         """
         self.logger.info("Cleaning up Salesforce connector resources.")
-        self.data_source = None
+        self.data_source = self._session = None
         if self._http_client is not None:
             await self._http_client.aclose()
             self._http_client = None
@@ -7116,6 +8326,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 raise Exception("Salesforce client not initialized. Call init() first.")
 
             api_version = await self._get_api_version()
+            self._posts_refused = (0, True)
+            self._discussions.due(record.external_record_id for record in records)
             to_reindex: List[Record] = []
 
             for record in records:
@@ -7139,14 +8351,14 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     # record); so is a file's parent, which this one-row rebuild does not know.
                     if record.external_record_group_id:
                         updated_record.external_record_group_id = record.external_record_group_id
-                    if record.record_type == RecordType.FILE:  # it may be private on its record
-                        updated_record.inherit_permissions = await self._takes_access_from_record(record.id)
                     if not updated_record.parent_external_record_id and record.parent_external_record_id:
                         parent = await self.data_entities_processor.get_record_by_external_id(
                             self.connector_id, record.parent_external_record_id,
                         )
                         updated_record.parent_external_record_id = record.parent_external_record_id
                         updated_record.parent_record_type = parent.record_type if parent else None
+                    if record.record_type == RecordType.FILE:  # closed on its record, maybe by a sync that runs now: asked last
+                        updated_record.inherit_permissions = await self._takes_access_from_record(record.id)
                     await self.data_entities_processor.on_record_content_update(updated_record)
                 else:
                     to_reindex.append(record)

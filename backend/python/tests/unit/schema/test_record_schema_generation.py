@@ -24,6 +24,7 @@ from app.schema.arango.documents import (
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
     USER_SCHEMA_GENERATION,
+    WEBPAGE_SCHEMA_GENERATION,
     agent_skill_versions_schema,
     agent_skills_schema,
     app_schema,
@@ -32,6 +33,7 @@ from app.schema.arango.documents import (
     record_group_schema,
     record_schema,
     user_schema,
+    webpage_record_schema,
 )
 from app.services.graph_db.arango.record_schema_guard import (
     generation_of_schema,
@@ -150,6 +152,10 @@ APPS_PINNED = {
     26: "d7c95961d1f0057d595170c87d9cd7e45119369ef7b7da7dd216ee2689b6280c",  # + appMessagesSkipped
     27: "10bfa89d6bfc519591066d9566ea7718b34ca33973aa8ba73d54255ed4356b95",  # + appMessagesSkippedFrom
 }
+# Change webpage_record_schema's rule -> bump WEBPAGE_SCHEMA_GENERATION, then pin the new hash here.
+WEBPAGES_PINNED = {
+    1: "b61d7a05836840333bb0b838f812425dd97a3733439d30a81f445219d6195b9e",  # + labels
+}
 # Change message_record_schema's rule -> bump MESSAGE_SCHEMA_GENERATION, then pin the new hash here.
 MESSAGES_PINNED = {
     1: "8bee417d8ffda7d5a258db46cf62e6d714c0ef1571c818dcdb7d8e1b6130b917",  # + hasAttachments, hasLinks, hasEdits, inThread
@@ -210,6 +216,14 @@ def test_the_messages_rule_hash_is_pinned_to_its_generation() -> None:
         "message_record_schema changed: raise MESSAGE_SCHEMA_GENERATION and pin the new hash in this file"
     )
     assert generation_of_schema(message_record_schema) == MESSAGE_SCHEMA_GENERATION
+
+
+def test_the_webpages_rule_hash_is_pinned_to_its_generation() -> None:
+    assert WEBPAGE_SCHEMA_GENERATION in WEBPAGES_PINNED, "a new generation needs its rule hash pinned here"
+    assert _hash(webpage_record_schema) == WEBPAGES_PINNED[WEBPAGE_SCHEMA_GENERATION], (
+        "webpage_record_schema changed: raise WEBPAGE_SCHEMA_GENERATION and pin the new hash in this file"
+    )
+    assert generation_of_schema(webpage_record_schema) == WEBPAGE_SCHEMA_GENERATION
 
 
 def test_the_chat_flags_are_booleans_that_are_never_null() -> None:
@@ -310,6 +324,7 @@ _LEDGER_TABLES = (
     "agent_skill_versions",
     "mails",
     "messages",
+    "webpages",
 )
 _LEDGER_LINE = re.compile(
     rf"({'|'.join(_LEDGER_TABLES)}) ([1-9][0-9]*) ([0-9a-f]{{64}})"
@@ -367,6 +382,7 @@ _TABLES = {
     "agent_skill_versions": AGENT_SKILL_VERSIONS_PINNED,
     "mails": MAILS_PINNED,
     "messages": MESSAGES_PINNED,
+    "webpages": WEBPAGES_PINNED,
 }
 _H1, _H2, _H3 = "1" * 64, "2" * 64, "3" * 64
 _SYNTHETIC = f"# a comment\n\nrecords 1 {_H1}\nrecords 2 {_H2}\napps 1 {_H3}\n"

@@ -237,6 +237,7 @@
     "uploadFailedDefault": "Upload failed",
     "uploadIncomplete": "Upload incomplete",
     "serverError": "Upload failed on the server",
+    "pictureNeedsModel": "Pictures need an AI model to be read. Once one is connected, upload this picture again.",
     "skippedFolderFailed": "Skipped: folder creation failed",
     "genericFailureHint": "Upload failed. Try again or use a supported file type.",
     "ariaFailed": "{{name}}, upload failed",
@@ -518,6 +519,20 @@
       "label": "Source deleted",
       "hint": "Its content was removed because a source it came from was deleted. Run the chat again to make it again."
     }
+  },
+  "pins": {
+    "title": "Pinned files and dashboards",
+    "seeAll": "See all",
+    "pin": "Pin",
+    "unpin": "Unpin",
+    "pinNamed": "Pin {{name}}",
+    "unpinNamed": "Unpin {{name}}",
+    "pinFailed": "Couldn't pin this",
+    "unpinFailed": "Couldn't unpin this",
+    "incomplete": "Some pinned items could not be loaded. They are still pinned.",
+    "loadFailed": "Couldn't load your pinned items",
+    "dashboard": "Dashboard",
+    "file": "File"
   },
   "notifications": {
     "title": "Notifications",
@@ -2597,6 +2612,17 @@
         "description": "PipesHub was restored from a backup. This source stays closed to readers until your program has sent everything again. Then ask the person who runs your PipesHub server to reopen it.",
         "closedTitle": "Source closed",
         "closedDescription": "This source stays closed to readers until your program has sent everything again. Then ask the person who runs your PipesHub server to reopen it."
+      },
+      "details": {
+        "title": "Details",
+        "type": "Type",
+        "typeValue": "Content is sent by your program"
+      },
+      "card": {
+        "noCredential": "No credential. Create one so your program can send content.",
+        "failed": "Records that couldn't be indexed: {{count}}",
+        "open": "Manage {{name}}",
+        "records": "{{total}} total, {{indexed}} indexed, {{waiting}} waiting, {{failed}} failed"
       }
     },
     "users": {
@@ -4766,6 +4792,8 @@
         "message": "{{name}} is currently enabled. To {{action}}, it will be automatically disabled first. Do you want to proceed?",
         "messageNoName": "This connector is currently enabled. To {{action}}, it will be automatically disabled first. Do you want to proceed?",
         "removeMessage": "This turns off {{name}} and deletes it with all its records. This cannot be undone.",
+        "restartMessage": "{{name}} is on. To save your changes, PipesHub turns it off for a moment and then on again, which starts a sync with the new settings.",
+        "restartProceed": "Save and restart",
         "proceed": "Disable & proceed",
         "proceeding": "Disabling...",
         "cancel": "Cancel",
@@ -5479,7 +5507,19 @@
           "byType": "By type",
           "showDetails": "Show details",
           "hideDetails": "Hide details",
-          "onHold": "Waiting: indexing is paused"
+          "onHold": "Waiting: indexing is paused",
+          "inProgress": {
+            "title": "Indexing now",
+            "row": "Being indexed right now"
+          },
+          "queued": {
+            "title": "Queued",
+            "row": "Waiting their turn to be indexed"
+          },
+          "notSupported": "Not supported",
+          "infoLabel": "What {{cell}} includes",
+          "indexed": "Indexed",
+          "indexingFailed": "Indexing failed"
         },
         "actions": {
           "syncNow": "Sync now",
@@ -5490,9 +5530,6 @@
           "showAll": "Show all {{n, number}}",
           "showFewer": "Show fewer"
         },
-        "notIndexed": {
-          "title": "Not indexed, by setting or by nature"
-        },
         "status": {
           "FAILED": "Couldn't be indexed",
           "ENABLE_MULTIMODAL_MODELS": "Needs an AI model that reads images",
@@ -5501,7 +5538,8 @@
           "EMPTY": "Empty",
           "SKIPPED": "Skipped",
           "PAUSED": "Paused",
-          "PASSWORD_PROTECTED": "Password-protected"
+          "PASSWORD_PROTECTED": "Password-protected",
+          "NOT_STARTED": "Not started"
         },
         "history": {
           "title": "Recent syncs",
@@ -5719,10 +5757,16 @@
           "title": "Connect your account to {{name}}",
           "description": "Paste a personal access token from your own {{source}} account. PipesHub will show you only the pages your account can open.",
           "howTo": "How to create a personal access token",
+          "stepOpen": "Open your {{source}} tokens page",
+          "stepCreate": "Select New token, choose the Notion API capability and an expiration of up to a year, then create it.",
+          "stepPaste": "Copy the token and paste it below.",
+          "cannotCreate": "Can't create a token? Some {{source}} workspaces allow only owners to. You can sign in instead.",
+          "signInInstead": "Sign in with {{source}} instead",
+          "useToken": "Use a token instead",
+          "useTokenHint": "You see only the pages you picked in {{source}}. With a personal access token you see every page you can open.",
           "tokenLabel": "Personal access token",
           "submitting": "Connecting…",
           "errorFallback": "Your account could not be connected. Try again.",
-          "signInHint": "{{source}} lists only pages you have full access to. Sub-pages of a page you pick are included, also new ones. To add more pages later, sign in again.",
           "signingIn": "Waiting for {{source}}…",
           "signInFailed": "Sign-in did not complete. Try again.",
           "popupBlocked": "Your browser blocked the sign-in window. Allow pop-ups for this site and try again.",
@@ -5782,14 +5826,13 @@
         "link": {
           "title": "Connect your {{source}} account",
           "forEmail": "for {{email}}",
-          "continue": "Continue to {{source}}",
           "loading": "Checking your link…",
           "alreadyConnected": "Your {{source}} account is already connected.",
           "openApp": "Open PipesHub",
           "expired": "This link has expired or was already used. Ask your admin for a new one, or connect from Your connectors in PipesHub.",
           "optedOut": "You won't get more reminders for this connector.",
           "error": "Something went wrong. Try again in a minute.",
-          "noSignIn": "This connector uses personal access tokens. Open PipesHub and select Connect on the notification to paste yours.",
+          "noSignIn": "This connector uses personal access tokens. Open PipesHub and select Connect to paste yours.",
           "done": "{{name}} is connected. Your pages will appear in PipesHub search in a few minutes.",
           "doneUnnamed": "Your account is connected. Your pages will appear in PipesHub search in a few minutes.",
           "failedTitle": "Could not connect",
@@ -5803,12 +5846,8 @@
         "workspace": {
           "noun": "workspace",
           "connectorNoun": "connector",
-          "chooseNamed": "Choose {{workspace}} when {{source}} asks.",
-          "askNamed": "{{source}} may ask which workspace to choose. Your admin can tell you which one {{name}} uses.",
           "tokenChooseNamed": "Create the token in {{workspace}}.",
           "tokenAskNamed": "Your admin can tell you which {{source}} workspace {{name}} uses.",
-          "choose": "Choose the {{workspace}} workspace when {{source}} asks.",
-          "ask": "{{source}} may ask which workspace to choose. Your admin can tell you which one the {{name}} connector uses.",
           "tokenChoose": "Create the token in the {{workspace}} workspace.",
           "tokenAsk": "Your admin can tell you which {{source}} workspace the {{name}} connector uses."
         },
@@ -5822,7 +5861,6 @@
         "disconnectDialog": {
           "title": "Disconnect your account from {{name}}?",
           "message": "You stop seeing results from this connector until you connect again.",
-          "pickAgain": "To connect again, you sign in with {{source}} and pick your pages again.",
           "confirming": "Disconnecting…"
         },
         "disconnected": "Disconnected from {{name}}"
@@ -12569,7 +12607,11 @@
     },
     "member": {
       "title": "Workspace setup isn't finished",
-      "body": "Ask your workspace admin to finish setting up the workspace."
+      "body": "Ask your workspace admin to finish setting up the workspace.",
+      "llm": {
+        "title": "No AI model is set up yet",
+        "body": "Ask your workspace admin to connect one. You can ask your question here as soon as it's ready."
+      }
     },
     "askAgain": "Ask it now",
     "dismiss": "Dismiss"

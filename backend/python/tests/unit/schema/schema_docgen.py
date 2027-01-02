@@ -219,9 +219,24 @@ def mutations(schema: dict, doc: dict, kind: str, skip: frozenset = frozenset())
     return found
 
 
-def partial_subsets(doc: dict, seed: str, count: int = 4) -> list[dict]:
-    """The empty doc, each single key, and `count` seeded random subsets."""
+def written_together(schema: dict) -> list[frozenset[str]]:
+    """Keys a schema allows only all together or not at all: a top-level ``anyOf`` of ``required`` all of them, or
+    none of them (the webpages rule's labels and their read time)."""
+    return [frozenset(branch["required"]) for branch in schema.get("anyOf") or []
+            if set(branch) == {"required"} and len(branch["required"]) > 1]
+
+
+def partial_subsets(doc: dict, seed: str, count: int = 4, together: list[frozenset[str]] = ()) -> list[dict]:
+    """The empty doc, each single key, and `count` seeded random subsets; a key of a `together` group brings the rest
+    of its group, as a writer sends them."""
     rng = random.Random(seed)
     keys = sorted(doc)
     subsets = [[]] + [[k] for k in keys] + [rng.sample(keys, rng.randint(1, len(keys))) for _ in range(count) if keys]
-    return [{k: doc[k] for k in sub} for sub in subsets]
+    closed = []
+    for sub in subsets:
+        picked = set(sub)
+        for group in together:
+            if picked & group:
+                picked |= group & set(keys)
+        closed.append(sorted(picked))
+    return [{k: doc[k] for k in sub} for sub in closed]

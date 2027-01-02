@@ -86,6 +86,61 @@ def test_a_notion_key_is_missing_only_on_its_own_data_sources_rows() -> None:
     assert _ask([{"field": DEALS_STAGE, "missing": False}], rows, DEFS) == ({"deal"}, {})
 
 
+@pytest.mark.parametrize("where", [
+    [{"not": {"field": TASKS_STAGE, "missing": True}}],
+    [{"not": {"field": TASKS_STAGE, "missing": False}}],
+    [{"not": {"field": TASKS_STAGE, "in": ["Build"]}}],
+    [{"any_of": [{"not": {"field": TASKS_STAGE, "missing": True}}, {"field": DEALS_STAGE, "in": ["nothing"]}]}],
+])
+def test_a_row_outside_the_key_is_in_no_negation_of_a_condition_on_it(where: list[dict[str, Any]]) -> None:
+    """The Deals row and the page are outside the Tasks Stage: a negated condition on it leaves them out as the plain one
+    does, and neither is unknown."""
+    matched, unknown = _ask(where, list(_notion_rows().values()), DEFS)
+    assert not matched & {"deal", "page"}
+    assert unknown == {}
+
+
+def test_a_negated_any_of_over_two_data_sources_keys_matches_the_rows_neither_branch_holds_for() -> None:
+    """Neither Build in Tasks nor without a Stage in Deals: a Tasks row is judged by the Tasks branch and a Deals row by
+    the Deals branch, the branch whose key does not apply to it being no match. The page, outside both keys, stays out."""
+    # The evaluator reads stored option ids; binding the query maps a label to its ids first (``attributes.options_of``).
+    where = [{"not": {"any_of": [{"field": TASKS_STAGE, "in": ["o-build"]}, {"field": DEALS_STAGE, "missing": True}]}}]
+    assert _ask(where, list(_notion_rows().values()), DEFS) == ({"retired", "empty", "deal"}, {})
+    plain = [{"any_of": [{"field": TASKS_STAGE, "in": ["o-build"]}, {"field": DEALS_STAGE, "missing": False}]}]
+    assert _ask(plain, list(_notion_rows().values()), DEFS) == ({"shipped", "deal"}, {})
+
+
+@pytest.mark.parametrize("negated", [False, True])
+def test_an_any_of_branch_outside_its_key_is_no_branch_of_a_tasks_row(negated: bool) -> None:
+    """On a Tasks row the Deals branch is not a branch at all: the any_of counts and names what the Tasks branch alone
+    does, lacking the key unnegated and matched on its missing value negated."""
+    binding = attr.AttributeBinding(DEFS, frozenset(DEFS))
+    tasks = [attr.resolve_row(dict(r), binding) for k, r in _notion_rows().items() if k not in ("deal", "page")]
+
+    def told(cond: dict[str, Any]) -> tuple[set[str], dict[str, int], dict[str, int]]:
+        found = tally(RecordQuery.model_validate({"where": [{"not": cond} if negated else cond]}), tasks)
+        return {r["_key"] for r in found.matched}, dict(found.lacking), dict(found.included)
+
+    alone = {"field": TASKS_STAGE, "in": ["o-build"]}
+    assert told({"any_of": [alone, {"field": DEALS_STAGE, "missing": False}]}) == told(alone)
+
+
+TASKS_ESTIMATE = f"{APP}/{world.ref(world.DS_TASKS, 'es')}"
+
+
+def test_grouped_or_summed_by_a_tasks_key_the_deals_row_and_the_page_are_not_counted_as_empty() -> None:
+    binding = attr.AttributeBinding(DEFS, frozenset(DEFS))
+    rows = {k: attr.resolve_row(dict(r), binding) for k, r in _notion_rows().items()}
+    outside = [rows["deal"], rows["page"]]
+    tasks = [r for k, r in rows.items() if k not in ("deal", "page")]
+    summed = RecordQuery.model_validate({"aggregate": {"op": "sum", "field": TASKS_ESTIMATE}})
+    assert aggregate_value(summed, list(rows.values())) == aggregate_value(summed, tasks)
+    assert aggregate_value(summed, outside) == (None, 0, 0)
+    grouped = RecordQuery.model_validate({"group_by": {"field": TASKS_STAGE}})
+    apart = {g.key: (g.label, g.count) for g in unassigned(grouped, list(rows.values()))}
+    assert apart == {NO_VALUE: (f"(no {TASKS_STAGE})", 1), NOT_KEPT: (f"({TASKS_STAGE} does not apply)", 2)}
+
+
 def test_a_row_of_another_data_source_is_not_unknown_while_the_key_is_read() -> None:
     rows = list(_notion_rows().values())
     # Every Tasks row may hold the key while its values are still being read; the Deals row and the page cannot.
@@ -125,6 +180,17 @@ def test_a_jira_key_is_missing_on_every_ticket_of_its_connector_as_before() -> N
     assert _ask([{"field": JIRA_KEY, "missing": False}], rows, {JIRA_KEY: JIRA_DEF}) == ({"j1"}, {})
     assert in_key_scope("JIRA", JIRA_KEY, {"recordType": "TICKET"})
     assert not in_key_scope("JIRA", JIRA_KEY, {"recordType": "FILE"})
+
+
+def test_an_any_of_branch_whose_all_of_needs_another_connectors_key_is_no_branch() -> None:
+    """A Zendesk ticket whose due date is not known: the first branch needs a Jira key, which cannot hold on it, so the
+    branch is no branch of the ticket's and its due date is not asked; the second branch is a plain miss."""
+    ticket = {"_key": "z1", "recordName": "z1", "recordType": "TICKET", "connectorName": "ZENDESK",
+              "connectorId": "zendesk-app", "ticket": {"status": "OPEN", "priority": "HIGH", "dueAt": None},
+              "people": [], "organizations": [], "links": []}
+    where = [{"any_of": [{"all_of": [{"field": JIRA_KEY, "in": ["Web"]}, {"field": "due", "from": "2026-01-01"}]},
+                         {"field": "priority", "in": ["LOW"]}]}]
+    assert _ask(where, [ticket], {JIRA_KEY: JIRA_DEF}) == (set(), {})
 
 
 def _jira_world() -> list[dict[str, Any]]:

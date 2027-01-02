@@ -1261,6 +1261,12 @@ author's own words.
 A request whose answer depends on a person, a container or a parent that a dashboard names writes `http.request.end` and
 `upstream.call.end` without `duration_ms` (`leaveTimeOutOfLogs`): how long it took could tell whether that person found something.
 
+## Pins (Node)
+
+`pins.source_failed` (WARNING): a store that a person's list of pins depends on could not be read; the list is answered without it.
+`kind` is `dashboard` or `artifact`, and `error_class` the class of the failure. For files it comes beside the `upstream.call.end` of the
+call. Never which item, nor how many are hidden: that would tell of items the person may not know of. Pinning is no audit event.
+
 ## Configuration audit events (Node)
 
 Every settings change an admin saves through the configuration manager (`/api/v1/configurationManager`) is one INFO line on
@@ -1481,7 +1487,7 @@ run. Each says why it failed on the request's lines:
   temporarily_unavailable` with Retry-After and the limiter's `Rate limit exceeded` line. Anything else is ours, whatever its status (a
   stored secret that no longer decrypts, a lock timeout's 409, a driver error): one `oauth.request.failed` at
   `levelFor(classifyRequestError(error, 500))` with the error, the access line marked with that class, and the answer
-  `500 server_error` (`/revoke`, `/introspect`, the bearer check and `/userinfo`'s account read: `503 temporarily_unavailable`, so the client keeps
+  `500 server_error` (`/revoke`, `/introspect`, the token-exchange grant of `/token`, the bearer check and `/userinfo`'s account read: `503 temporarily_unavailable`, so the client keeps
   the token and retries; a `ServiceUnavailableError`, such as an identity being restored, also `503`, with its own sentence; `/authorize`: a
   `server_error` redirect) with a fixed description.
   `server_error` is never a refusal's code. A change that succeeds (an OAuth app, a personal access token, a code or token

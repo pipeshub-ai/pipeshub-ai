@@ -346,6 +346,20 @@ def _value_needles(values: list[str]) -> list[str]:
     return sorted({*needles, UNREADABLE_NEEDLE})
 
 
+def _pushed_values(cond: FieldCondition) -> list[str]:
+    """The values a record must hold to stay: a PERSON or REFERENCE key's are its resolved stored values, with the
+    accounts no person is known for (the evaluator counts those unknown); none (the key alone) when any other value may
+    be unknown."""
+    if cond.in_ is None:
+        return []
+    refs = cond.refs
+    if refs is None:
+        return _value_needles(cond.in_)
+    if refs.unknown is None:
+        return []
+    return _value_needles(sorted(refs.matches | refs.unknown))
+
+
 def _push_attribute(
     cond: FieldCondition, out: dict[str, Any], attributes: AttributeBinding | None, *, holders_only: bool = False,
 ) -> None:
@@ -363,7 +377,7 @@ def _push_attribute(
         # which only the evaluator can tell (``values_pass.connector_stale``). Its stored text proves no miss.
         return
     out.setdefault("attributes", []).append(PushedAttribute(
-        needle=f'"{cond.field}":', values=_value_needles(cond.in_) if cond.in_ is not None else [],
+        needle=f'"{cond.field}":', values=_pushed_values(cond),
         chunk=attributes.chunk(cond.field) if ClaimMethod.CONNECTOR in d.claim_methods else None,
     ))
 

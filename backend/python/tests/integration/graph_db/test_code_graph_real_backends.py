@@ -219,6 +219,29 @@ async def test_the_builder_writes_the_cross_file_call(repo: _Repo) -> None:
     assert {r["key"] for r in one} == {r["key"] for r in rows}
 
 
+async def test_a_held_file_keeps_its_edges_through_a_build(repo: _Repo) -> None:
+    """A file whose input could not be read (an unreadable tsconfig or Go vote input) is held: the build keeps
+    its edges on the store and owes it."""
+    from app.modules.code_graph.edge_builder import _Withheld
+
+    await _build(repo)
+    caller, target = repo.block("src/shop/a.py", "function:caller"), repo.block("src/shop/b.py", "function:target")
+
+    async def calls() -> set[str]:
+        rows = await repo.graph.get_neighbors_for_nodes_by_relationship_types(
+            node_keys=[caller], node_collection=BLOCKS, relationship_types=[RecordRelations.CALLS.value],
+            direction="outbound", raise_on_error=True)
+        return {r["key"] for r in rows}
+
+    assert await calls() == {target}
+    held = repo.record_ids["src/shop/a.py"]
+    result = await build_code_graph_edges(
+        graph_provider=repo.graph, org_id=repo.org_id, record_group_id=repo.group_id,
+        touched_record_ids=None, facts_source=_Withheld(repo.blobs, {held}))
+    assert held in result.skipped_files
+    assert await calls() == {target}
+
+
 async def test_neighbours_page_in_cursor_order_and_resume_after_a_cursor(repo: _Repo) -> None:
     await _build(repo)
     keys = [repo.block("src/shop/a.py", "function:caller"), repo.block("src/shop/b.py", "function:target")]

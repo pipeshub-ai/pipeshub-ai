@@ -30,7 +30,7 @@ CREATE TABLE kept (path BLOB PRIMARY KEY, sha TEXT NOT NULL, mode INTEGER NOT NU
 CREATE TABLE stored (
     path BLOB PRIMARY KEY, record_id TEXT NOT NULL, sha TEXT, status TEXT NOT NULL, placeholder INTEGER NOT NULL,
     trashed INTEGER NOT NULL, delete_source TEXT, origin TEXT NOT NULL, revision TEXT, mime TEXT, name TEXT NOT NULL,
-    undecidable INTEGER NOT NULL DEFAULT 0, reason TEXT
+    undecidable INTEGER NOT NULL DEFAULT 0, reason TEXT, role TEXT
 ) WITHOUT ROWID;
 CREATE TABLE held (path BLOB PRIMARY KEY, sha TEXT NOT NULL, chunk INTEGER) WITHOUT ROWID;
 CREATE INDEX held_sha ON held (sha);
@@ -96,7 +96,7 @@ class RepoIndex:
 
     def add_stored(self, rows: Iterable[StoredRow]) -> None:
         self._write(
-            "INSERT OR REPLACE INTO stored VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO stored VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 (
                     r.path,
@@ -112,6 +112,7 @@ class RepoIndex:
                     r.name,
                     int(r.undecidable),
                     r.reason,
+                    r.role,
                 )
                 for r in rows
             ),
@@ -160,7 +161,7 @@ class RepoIndex:
         while True:
             page = db.execute(
                 "SELECT k.path, k.sha, k.mode, s.record_id, s.sha, s.status, s.placeholder, s.trashed, s.delete_source,"
-                " s.origin, s.revision, s.mime, s.name, s.undecidable, s.reason FROM kept k LEFT JOIN stored s ON s.path = k.path"
+                " s.origin, s.revision, s.mime, s.name, s.undecidable, s.reason, s.role FROM kept k LEFT JOIN stored s ON s.path = k.path"
                 " WHERE k.path > ? ORDER BY k.path LIMIT ?",
                 (last, batch),
             ).fetchall()
@@ -291,7 +292,7 @@ class RepoIndex:
         while True:
             page = self.db.execute(
                 "SELECT s.path, s.record_id, s.sha, s.status, s.placeholder, s.trashed, s.delete_source, s.origin,"
-                " s.revision, s.mime, s.name, s.undecidable, s.reason FROM stored s LEFT JOIN kept k ON k.path = s.path"
+                " s.revision, s.mime, s.name, s.undecidable, s.reason, s.role FROM stored s LEFT JOIN kept k ON k.path = s.path"
                 " WHERE k.path IS NULL AND s.path > ? ORDER BY s.path LIMIT 5000",
                 (last,),
             ).fetchall()
@@ -316,7 +317,7 @@ class RepoIndex:
 
 def _stored(path: bytes, f: Sequence[Any]) -> StoredRow:
     return StoredRow(
-        f[0], path, f[1], f[2], bool(f[3]), bool(f[4]), f[5], f[6], f[7], f[8], f[9], bool(f[10]), f[11]
+        f[0], path, f[1], f[2], bool(f[3]), bool(f[4]), f[5], f[6], f[7], f[8], f[9], bool(f[10]), f[11], f[12]
     )
 
 

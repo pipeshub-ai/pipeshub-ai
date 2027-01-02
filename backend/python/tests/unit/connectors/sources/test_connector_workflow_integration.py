@@ -1021,8 +1021,8 @@ class MockDataStoreProvider:
     async def transaction(self, explicit: bool | None = None):
         yield MockTransactionStore(self._store)
 
-    async def execute_in_transaction(self, func, *args, **kwargs):
-        async with self.transaction() as tx:
+    async def execute_in_transaction(self, func, *args, explicit: bool | None = None, **kwargs):
+        async with self.transaction(explicit=explicit) as tx:
             return await func(tx, *args, **kwargs)
 
     async def get_existing_record_keys(self, record_ids):

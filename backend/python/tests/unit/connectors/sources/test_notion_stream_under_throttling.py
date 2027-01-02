@@ -193,7 +193,7 @@ async def test_a_reindex_drops_the_syncs_comments(per_user: bool) -> None:
 
 async def test_a_changed_revision_reads_its_comments_live() -> None:
     notion = _Notion(_page({}))
-    await _body(_synced(notion), "another-revision")
+    await _body(_synced(notion), "another-revision|comments:0123456789abcdef")
     assert notion.requests["comments"] == 1
 
 

@@ -202,6 +202,8 @@ class Crm:
 
     def restore(self, entry: Thing) -> None:
         entry.gone = False
+        if isinstance(entry, Entry) and entry.under:  # a reply comes back beside the entry it answers, which may have moved
+            entry.folder = self.entries[entry.under].folder
         entry.changed = entry.shared = self.now()
 
     def leaves(self, name: str) -> list[Thing]:

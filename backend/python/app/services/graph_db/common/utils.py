@@ -1396,3 +1396,14 @@ async def held_by_another_org(graph_provider: "IGraphDBProvider", app_id: str, a
     if owner := org_of(app):
         return owner != org_id
     return any(org != org_id for org in await app_linking_orgs(graph_provider, app_id))
+
+
+def one_row_each(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Artifact rows, each with the user's edge it was found by, as one for each artifact. A user can have two edges onto
+    one, and stores give them in no promised order: the row of an OWNER's edge counts before any other."""
+    found: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        key = str(row.get("id"))
+        if key not in found or (row.get("permission") or {}).get("role") == "OWNER":
+            found[key] = row
+    return list(found.values())

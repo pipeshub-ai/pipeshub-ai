@@ -154,6 +154,7 @@ export function ConnectorPanel() {
     setSaveError,
     setAuthState,
     setShowConfigSuccessDialog,
+    setAutoStartingId,
     setNewlyConfiguredConnectorId,
     bumpCatalogRefresh,
     oauthAuthorizeUiEpoch,
@@ -165,8 +166,13 @@ export function ConnectorPanel() {
   const openInstancePanel = useConnectorsStore((s) => s.openInstancePanel);
 
   const [syncSaveConfirmOpen, setSyncSaveConfirmOpen] = useState(false);
-  const [syncSaveConfirmKind, setSyncSaveConfirmKind] = useState<'manual' | 'wide_sync'>('wide_sync');
+  const [syncSaveConfirmKind, setSyncSaveConfirmKind] = useState<'manual' | 'wide_sync' | null>(null);
   const [disableFirstConfigSaveOpen, setDisableFirstConfigSaveOpen] = useState(false);
+  /** The connector this panel switched off so that its settings can be saved; they turn it back on. */
+  const switchedOffRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isPanelOpen) switchedOffRef.current = null;
+  }, [isPanelOpen]);
   /**
    * Credentials that passed the check, kept while the admin confirms disabling the connector they
    * were entered for. The panel stays mounted when it closes, so they name that connector.
@@ -838,6 +844,9 @@ export function ConnectorPanel() {
       return;
     }
 
+    // Read before the save: closing the panel meanwhile clears it.
+    const wasOn = switchedOffRef.current === currentConnectorId;
+
     try {
       setIsSavingConfig(true);
       const syncPayload: {
@@ -884,7 +893,8 @@ export function ConnectorPanel() {
       // Navigate to connector type page with connectorType query param
       // and trigger the success dialog
       if (savedConnectorType) {
-        setNewlyConfiguredConnectorId(currentConnectorId);
+        setNewlyConfiguredConnectorId(currentConnectorId, savedConnectorType);
+        setAutoStartingId(wasOn ? currentConnectorId : null);
         setShowConfigSuccessDialog(true);
         bumpCatalogRefresh();
         router.push(
@@ -913,6 +923,7 @@ export function ConnectorPanel() {
     connectorType,
     router,
     setShowConfigSuccessDialog,
+    setAutoStartingId,
     setNewlyConfiguredConnectorId,
     bumpCatalogRefresh,
     setSaveError,
@@ -968,8 +979,10 @@ export function ConnectorPanel() {
     const manualOn = isManualIndexingEnabled(formData.filters.indexing);
     const hasSync = hasAnySyncFiltersSelected(syncFields, formData.filters.sync);
 
-    // Active-connector check comes first: disable + save in one step, skipping
-    // the sync-settings warning (re-enabling later will reflect the new config).
+    setSyncSaveConfirmKind(manualOn ? 'manual' : hasSync ? null : 'wide_sync');
+
+    // Active-connector check comes first: disable, save and turn it back on in one step. Its dialog
+    // carries the sync-settings warning.
     if (panelConnector?.isActive) {
       setDisableFirstConfigSaveOpen(true);
       return;
@@ -977,7 +990,6 @@ export function ConnectorPanel() {
 
     // For already-disabled connectors, warn about risky sync settings.
     if (manualOn || !hasSync) {
-      setSyncSaveConfirmKind(manualOn ? 'manual' : 'wide_sync');
       setSyncSaveConfirmOpen(true);
       return;
     }
@@ -998,6 +1010,13 @@ export function ConnectorPanel() {
     connectorType,
     t,
   ]);
+
+  const syncSaveWarning =
+    syncSaveConfirmKind === 'manual'
+      ? t('workspace.connectors.syncSaveConfirm.manualMessage')
+      : syncSaveConfirmKind === 'wide_sync'
+        ? t('workspace.connectors.syncSaveConfirm.wideSyncMessage')
+        : undefined;
 
   const handleConfirmSyncSave = useCallback(() => {
     setSyncSaveConfirmOpen(false);
@@ -1253,11 +1272,7 @@ export function ConnectorPanel() {
       onOpenChange={setSyncSaveConfirmOpen}
       container={connectorPanelNestedModalHost}
       title={t('workspace.connectors.syncSaveConfirm.title')}
-      message={
-        syncSaveConfirmKind === 'manual'
-          ? t('workspace.connectors.syncSaveConfirm.manualMessage')
-          : t('workspace.connectors.syncSaveConfirm.wideSyncMessage')
-      }
+      message={syncSaveWarning ?? ''}
       confirmLabel={t('workspace.connectors.syncSaveConfirm.confirm')}
       cancelLabel={t('workspace.connectors.syncSaveConfirm.cancel')}
       confirmVariant="primary"
@@ -1273,6 +1288,11 @@ export function ConnectorPanel() {
         disabledNoticeSource={connectorType}
         forConfigSave
         recordsWhenOff={panelConnector?.recordsWhenOff}
+        restarts
+        warning={syncSaveWarning}
+        onSwitchedOff={() => {
+          switchedOffRef.current = panelConnectorId;
+        }}
         onProceed={performSaveConfig}
         container={connectorPanelNestedModalHost}
       />
@@ -1289,6 +1309,10 @@ export function ConnectorPanel() {
         disabledNoticeSource={connectorType}
         forConfigSave
         recordsWhenOff={panelConnector?.recordsWhenOff}
+        onSwitchedOff={() => {
+          // Stays off until the Configure step is saved, which turns it back on.
+          switchedOffRef.current = shownAuthAwaitingDisable.connectorId;
+        }}
         onProceed={() => saveEditedAuth(shownAuthAwaitingDisable.connectorId, shownAuthAwaitingDisable.auth)}
         container={connectorPanelNestedModalHost}
       />

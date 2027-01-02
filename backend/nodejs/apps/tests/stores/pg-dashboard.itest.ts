@@ -160,10 +160,11 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     const fixture = (): DashboardFixture => ({
       repo,
       newId,
+      // pins have a repository and a contract of their own: pg-item-pin.itest.ts
       columns: () =>
         stack.admin(async (c) => {
           const { rows } = await c.query<{ t: string; c: string }>(
-            "SELECT table_name AS t, column_name AS c FROM information_schema.columns WHERE table_schema = 'dashboards'",
+            "SELECT table_name AS t, column_name AS c FROM information_schema.columns WHERE table_schema = 'dashboards' AND table_name <> 'item_pins'",
           );
           return rows
             .filter((r) => r.t === 'dashboards' || !TIES.has(r.c))

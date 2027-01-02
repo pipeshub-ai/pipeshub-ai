@@ -296,9 +296,11 @@ class RecordIndexProjector:
             scoped = await self._catalog.load_by_scope(org_id)
         catalog = self._connector_catalog(scoped, connector_id, cid)
         held = await self._state.load(org_id, connector_id, self._store) or {}
-        if (held.get("watermark") is not None and not await self._writer.holds_any(org_id, connector_id)
+        if ((held.get("watermark") is not None or held.get("full") is not None)
+                and not await self._writer.holds_any(org_id, connector_id)
                 and await self._graph.get_connector_record_keys(org_id, connector_id, after_key=None, limit=1)):
-            # An emptied index. A connector with no records holds no document either: that is not a reset.
+            # An emptied index. A connector with no records holds no document either: that is not a reset. A first
+            # pass that saved a cursor has no watermark yet; reading on from that cursor would skip what it wrote.
             log_event(logger, "record_index.project.reset", correlation_id=cid, connector_id=connector_id,
                       store=self._store)
             held = {}

@@ -284,9 +284,15 @@ log rows. The counter never goes back on any store. A write or delete made while
 feed, so once the projector has run, the switch is not turned off again without this recovery when it is turned back on.
 Clearing the projector's watermarks is not enough: the full pass that follows writes a record changed meanwhile at the
 fence its document already holds, which the writer skips as superseded, and never visits a record deleted meanwhile,
-which logged no row. Remove each affected connector's documents from the index instead (`RecordIndexWriter.purge`):
-the projector reads an emptied index as a reset and projects every record still in the graph again, and a deleted
-record's document is gone with the rest. The copy to PostgreSQL
+which logged no row. What does bring both back is removing each affected connector's documents from the index
+(`IndexWriterV2.purge(org_id, connector_id)`, `app/services/vector_db/record_index.py`) while no projector runs on any
+replica: a page written by a projector still running could land after the purge. The next run reads the emptied index
+as a reset, whether its last pass finished or stopped at a saved cursor, drops the connector's saved pass state and
+projects every record still in the graph again, and a deleted record's document is gone with the rest. No command or
+route runs that purge on its own yet (the projector calls it only when a connector is deleted, behind its own barrier
+and a second pass). Until one ships, the switch stays on once the projector has run, and so a rollback that needs it
+off (past stored chunks, or past the type-generation guard, both below) is supported only while the projector has never
+run; once it has, those rollbacks wait for that command. The copy to PostgreSQL
 (`app/migrations/graph_to_pg/`) leaves the deletion log out while the projector is off and refuses it once it is on.
 
 - **Coverage is an overlay.** The coverage document (`attributes/coverage.py`) keeps the values pass's states in `keys`
@@ -308,7 +314,8 @@ record's document is gone with the rest. The copy to PostgreSQL
   sync's records, every id it asked for answered or documented gone, and a later sync's chunk-1 pass leaves them
   `indexed`. **Rolling back:** a build from before stored chunks rewrites the catalog without placements, so it
   reads a later-chunk key as chunk 1 while its coverage still says `indexed`. Empty `SOURCE_ATTRIBUTE_WRITERS` and turn off
-  `ATTR_REV_WRITE` before rolling back past stored chunks, so no later-chunk value is written that the older build
+  `ATTR_REV_WRITE` (only while the record-index projector has never run; see the switch above) before rolling back past
+  stored chunks, so no later-chunk value is written that the older build
   would misread; a later-chunk key is not reliable on the older build. Concurrent syncs of one Jira site in a process share one points budget for the hour (`SiteLedger`);
   separate processes do not, and stop on the quota headers. An issue whose `updated` is newer than the version the
   sync stored is left for the next sync, which reads it and its access first. Jira Cloud is the first connector that
@@ -482,7 +489,8 @@ build's projector wrote. Between the roll forward and that connector's next save
 has no floor to consult. That lasts until a register of that connector saves, which has no time bound: a connector
 synced only by hand saves when someone starts a sync, and a register that fails saves nothing. Operator step: do not roll back past the guard while a retyped key
 is still `building`, and empty `SOURCE_ATTRIBUTE_WRITERS` and turn off `ATTR_REV_WRITE` before rolling back, as for stored
-chunks, so the older build writes no value it cannot stamp. Values read before the rollback still read as current on the
+chunks and likewise only while the record-index projector has never run, so the older build writes no value it cannot
+stamp. Values read before the rollback still read as current on the
 older build until the roll forward.
 
 Known limits: the seal sees definition writes, not the document writes of an older pod in a mixed fleet; a sealed scope

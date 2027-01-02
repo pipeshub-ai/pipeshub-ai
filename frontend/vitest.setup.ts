@@ -59,4 +59,5 @@ if (typeof Element !== 'undefined') Element.prototype.scrollIntoView ??= () => {
 vi.mock('@/lib/api/upload-readiness', () => ({
   checkUploadReady: vi.fn(async () => true),
   uploadKnownReady: vi.fn(() => true),
+  refusedPictures: vi.fn(async () => []),
 }));

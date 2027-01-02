@@ -17,10 +17,12 @@ a full one; a sync keeps what it could not read.
                     restored one back
   TC-DWSIM-DEL-005  An attachment deleted while its page's lastModified stays: removed by an incremental sync
   TC-DWSIM-DEL-006  A page deleted whose sub-pages stay (they move one level up)
+  TC-DWSIM-DEL-007  A page with a sub-page and an attachment sent to a trash space the wiki reports as open: page and
+                    attachment move there and nobody reads them; the sub-page moves one level up and keeps its readers
 """
 
 import pytest
-from connectors.drupal_wiki.sim_instances import HANDBOOK_SPACE, ROOT_PAGE
+from connectors.drupal_wiki.sim_instances import HANDBOOK_SPACE, ROOT_PAGE, TRASH_SPACE
 from connectors.drupal_wiki.sim_world import DrupalWorld, succeeded
 
 PAGE_LIST = r"^/api/rest/scope/api/page$"
@@ -73,11 +75,15 @@ class TestDrupalWikiSimDeletion:
         w = drupal_world
         assert succeeded(await w.start(knobs={"trash_extension": True, "trashed_visibility": visibility}))
         w.mutate(("page_delete", {"id": 402, "mode": "ui"}), ("page_delete", {"id": 202, "mode": "ui"}))
+        in_trash = w.sim.other_spaces[TRASH_SPACE].pages
+        if visibility == "trash_space":
+            in_trash.update({402: {}, 202: {}})
         assert succeeded(await w.sync())
         await w.assert_matches_source(f"after pages went to the trash ({visibility})")
         assert succeeded(await w.sync(full=True))
         await w.assert_matches_source("after a full sync")
         w.mutate(("page_restore", {"id": 202}))
+        in_trash.pop(202, None)
         assert succeeded(await w.sync())
         await w.assert_matches_source("after the page was restored (its lastModified did not change)")
         assert succeeded(await w.sync(full=True))
@@ -98,5 +104,22 @@ class TestDrupalWikiSimDeletion:
         w.mutate(("page_delete", {"id": ROOT_PAGE}), ("page_edit", {"id": 102, "body_extra": "<p>moved up</p>"}))
         assert succeeded(await w.sync())
         await w.assert_matches_source("after a page was deleted and its child edited")
+        assert succeeded(await w.sync(full=True))
+        await w.assert_matches_source("after a full sync")
+
+    async def test_tc_dwsim_del_007_page_with_a_sub_page_and_a_file_in_the_trash(self, drupal_world: DrupalWorld) -> None:
+        w = drupal_world
+        assert await w.start(enable=False, knobs={"trash_extension": True, "trashed_visibility": "trash_space"}) is None
+        # Page 103 hangs under 102 and has the sub-page 107, whose lastModified the deletion leaves alone.
+        added, _ = w.mutate(("attachment_add", {"page": 103, "file_name": "setup.txt", "content": "how to start"}),
+                            ("space_update", {"id": TRASH_SPACE, "access": "AUTHENTICATED"}))
+        trash = w.sim.other_spaces[TRASH_SPACE]
+        trash.access = "AUTHENTICATED"
+        assert succeeded(await w.enable())
+        await w.assert_matches_source("after the first sync")
+        w.mutate(("page_delete", {"id": 103, "mode": "ui"}))
+        trash.pages[103] = {added["attachment"]: "setup.txt"}
+        assert succeeded(await w.sync())
+        await w.assert_matches_source("after a page with a sub-page and a file went to the trash")
         assert succeeded(await w.sync(full=True))
         await w.assert_matches_source("after a full sync")

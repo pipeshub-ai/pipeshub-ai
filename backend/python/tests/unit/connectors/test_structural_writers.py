@@ -744,6 +744,9 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/services/janitor/tasks/skill_orphans.py", "delete_nodes"): "skill versions and candidates, not records",
     # contacts and accounts whose CRM connector is gone: person and external organisation nodes nothing else links
     ("app/services/janitor/tasks/crm_orphans.py", "delete_nodes_if"): "people and external organisations, not records or groups",
+    ("app/connectors/sources/salesforce/connector.py", "delete_nodes_if"): (
+        "people and external organisations no contact, lead or account has any more, not records or groups"
+    ),
     ("app/services/janitor/tasks/crm_orphans.py", "delete_edges_of_nodes"): "a contact's membership of an account",
     ("app/services/janitor/tasks/crm_orphans.py", "batch_delete_edges"): "the organisation's links to its contacts and accounts",
     # The chat upload, moved out of chatbot.py into the attachment service: conversation attachments as above

@@ -31,6 +31,11 @@ NO_READABLE_PARENT = "(no parent you can open)"
 
 # --- people ---------------------------------------------------------------------------------------------------------
 
+# A page's labels move no version, so an answer that read them says from when: the oldest read it took a list from.
+PAGE_LABELS_READ_SINCE = "page labels as read on or after {day}"
+# And how many pages it could not take a list from, with the same words each time: their labels are not known.
+PAGE_LABELS_NOT_KNOWN = "{count} pages: label list older than 30 days or never read"
+
 # Said, with the same words, whenever a person condition that commenters can answer meets a source whose commenters
 # are not all read yet: it names no record and no person, so it tells nothing about what the asker cannot open.
 COMMENTERS_NOT_ALL_READ = "at least: not every commenter of a source in scope is linked to its records"
@@ -108,6 +113,9 @@ SOURCES_AMONG_CONTAINERS = ("container takes whole sources (a knowledge base, an
 # Withholds "exact" while a source in scope is still being read for the roles it writes (``role_carriers``) and a record the
 # asker can open waits for the answer.
 ROLES_STILL_CHECKED = "not complete yet: which roles a source records is still being checked, ask again in a moment"
+# A grouping or summary by a people or record attribute whose matches hold more values than are read into who they name.
+PEOPLE_COUNTED_APART = ("not exact: the matches hold too many different values to read who each names, so one person's "
+                        "accounts may be counted apart; narrow the question")
 # The same for a zero beside records whose source has no such role: none matched, but none of those was judged either.
 ROLES_NOT_JUDGED = "not exact: the records named below were not judged"
 ROLE_NOT_CHECKED = ("Not checked yet: {n} records. Which roles their source records is still being read, so whether anyone is "
