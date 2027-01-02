@@ -6,6 +6,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { Container } from 'inversify';
+import { setDashboardSharing } from '../../../../src/libs/edition/dashboard-sharing';
 import { addUpstreams } from '../../../../src/libs/http/upstream-call';
 import { accessLog } from '../../../../src/libs/middlewares/access-log.middleware';
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware';
@@ -72,6 +73,7 @@ export class PinsHttp {
 
   /** `answerAfterMs`: no answer comes sooner. */
   async start(authMiddleware: object = { authenticate: authenticateAsSaid }, available = true, answerAfterMs = 0): Promise<void> {
+    setDashboardSharing({ available: () => Promise.resolve(true) });
     const connectorBackend = await this.connectors.start();
     addUpstreams({ connector: [connectorBackend] });
     const container = new Container();
@@ -91,6 +93,7 @@ export class PinsHttp {
   }
 
   async stop(): Promise<void> {
+    setDashboardSharing();
     await this.connectors.stop();
     if (this.server) await close(this.server);
   }

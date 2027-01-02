@@ -307,6 +307,7 @@ class AttributeKit:
                        fetch_within: Callable[[Mapping[str, AttributeDefinition]], Mapping[str, AttributeDefinition]]
                        | None = None, *, floor: TypeGenFloor | None = None,
                        before_retype: Callable[[frozenset[str]], Awaitable[None]] | None = None,
+                       before_join: Callable[[frozenset[str]], Awaitable[None]] | None = None,
                        **bounds: int) -> DefinitionsPass:
         """The definitions pass, saved as the connector's catalog scope; each key keeps the chunk the stored scope gave
         it, and a key this pass places in a later chunk loses any ``indexed`` before the placement is saved; when that
@@ -322,7 +323,10 @@ class AttributeKit:
         values the claim writer stores passes it. A scope with a floor and no pointer lost its history: every key is
         demoted as on a heal, since the save gives every key a new type generation; so is one whose pointer holds no count
         (a build from before the floor saved it). ``before_retype``: called with the keys this save will retype, before
-        the save and with their demotion; when it raises nothing is saved, so the next pass sees the change again."""
+        the save and with their demotion; when it raises nothing is saved, so the next pass sees the change again.
+        ``before_join``: the same for the keys new to a stored scope (not retyped), for a source whose sync reads only
+        records that changed: a field added to the source leaves every record it did not touch unknown for the new key
+        until something reads that record again."""
         store = GenerationalCatalogStore(config)
         stored: tuple[AttributeDefinition, ...] = ()
         if self.source.deprecates_removed:
@@ -365,6 +369,8 @@ class AttributeKit:
         demoted = placed | removed_keys | cut | retyped | joined
         if retyped and before_retype is not None:
             await before_retype(retyped)
+        if (new := joined - retyped) and before_join is not None:
+            await before_join(new)
         if demoted:
             # Before the scope is saved: once saved, the next pass reads a placed key as carried and would keep an
             # ``indexed`` it earned in another chunk, and a removed key keeps an ``indexed`` the records read while it

@@ -55,6 +55,8 @@ services:
       - E2E_FAULT=${E2E_FAULT:-}
       # Dashboards on in this stack before a build has them on (pyrun.py).
       - E2E_DASHBOARDS=${E2E_DASHBOARDS:-}
+      # This stack's own license key (run.sh), for what a license turns on.
+      - PIPESHUB_LICENSE_PUBLIC_KEY=${PIPESHUB_LICENSE_PUBLIC_KEY:-}
       - MODEL_GATEWAY_ENABLED=true
       # The Compose default sizes workers from the CPU count and then re-execs
       # uvicorn's CLI, which would drop pyrun.py's import path.

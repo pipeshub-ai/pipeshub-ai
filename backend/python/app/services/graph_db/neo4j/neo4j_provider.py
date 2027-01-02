@@ -122,6 +122,7 @@ if TYPE_CHECKING:
     )
 
     from app.modules.retrieval.entity_permissions import AdmittedIds
+    from app.modules.retrieval.record_query.folded import RowFields
     from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
     from app.services.cache.interface import IAccessibleRecordsCache
     from app.services.graph_db.common.record_filter_spec import PeopleSpec
@@ -241,6 +242,7 @@ from app.modules.retrieval.record_fields import (
     MAIL_FIELDS_NOT_ANSWERED,
     MAIL_LIST_CUT_AT,
     recipients_partial_stored,
+    row_node_values,
 )
 from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.schema.node_schema_registry import (
@@ -31932,60 +31934,40 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   sourceVersion: rec.sourceVersion, contentState: rec.contentState,
                   ticket: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(t:Ticket)
-                    RETURN {{status: t.status, sourceStatus: t.sourceStatus, priority: t.priority,
-                            resolvedAt: t.resolvedAtTimestamp, dueAt: t.dueDateTimestamp,
-                            stateCategory: t.stateCategory, type: t.type, labels: t.labels,
-                            milestone: t.milestone, fixVersions: t.fixVersions, components: t.components,
-                            iterations: t.iterations, iterationIds: t.iterationIds, storyPoints: t.storyPoints}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["ticket"]}}} LIMIT 1
                   }}),
                   project: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(pj:Project)
-                    RETURN {{status: pj.status, priority: pj.priority, leadName: pj.leadName, health: pj.health,
-                            progress: pj.progress, startAt: pj.startDateTimestamp,
-                            targetAt: pj.targetDateTimestamp, completedAt: pj.completedAtTimestamp,
-                            stateCategory: pj.stateCategory}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["project"]}}} LIMIT 1
                   }}),
                   pullRequest: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(pr:Prs)
-                    RETURN {{status: pr.status, stateCategory: pr.stateCategory, labels: pr.labels,
-                            milestone: pr.milestone, closedAt: pr.closedAtTimestamp,
-                            mergedAt: pr.mergedAtTimestamp}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["pullRequest"]}}} LIMIT 1
                   }}),
                   deal: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(d:Deals)
-                    RETURN {{amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["deal"]}}} LIMIT 1
                   }}),
                   mail: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(ml:Mail)
-                    RETURN {{subject: ml.subject, fromAddress: ml.fromAddress, fromDomain: ml.fromDomain,
-                             toAddresses: ml.toAddresses, ccAddresses: ml.ccAddresses,
-                             recipientDomains: ml.recipientDomains, hasAttachments: ml.hasAttachments,
-                             isDraft: ml.isDraft, mailboxId: ml.mailboxId, threadId: ml.threadId,
-                             recipientsPartial: ml.recipientsPartial, isRead: ml.isRead,
-                             flagStatus: ml.flagStatus, importance: ml.importance}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["mail"]}}} LIMIT 1
                   }}),
                   file: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(fl:File)
-                    RETURN {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["file"]}}} LIMIT 1
                   }}),
                   message: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(mg:Message)
-                    RETURN {{inThread: mg.inThread, hasAttachments: mg.hasAttachments, hasLinks: mg.hasLinks,
-                            hasEdits: mg.hasEdits, writerKind: mg.writerKind, appIds: mg.appIds,
-                            appNames: mg.appNames}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["message"]}}} LIMIT 1
                   }}),
                   webpage: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(wp:Webpage)
-                    RETURN {{labels: wp.labels, labelsReadAt: wp.labelsReadAt}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["webpage"]}}} LIMIT 1
                   }}),
-                  attachedFile: CASE WHEN rec.recordType IN $attached_file_types THEN EXISTS {{
-                    MATCH (rec)-[af:NODE_RELATION]->(f:Record)
-                    WHERE af.relationshipType IN $attached_relations AND f.orgId = $org_id
-                      AND {cypher_live_record("f")}
-                  }} ELSE false END,
+                  attachedFile: {self._RECORD_QUERY_ATTACHED_FILE},
                   channel: head(COLLECT {{
                     MATCH (cg:RecordGroup {{id: rec.rootRecordGroupId}}) WHERE cg.orgId = $org_id
-                    RETURN {{channelType: cg.channelType, channelSharing: cg.channelSharing}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["channel"]}}} LIMIT 1
                   }}),
                   people: {people},
                   organizations: {organizations},
@@ -31995,13 +31977,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   virtualRecordId: rec.virtualRecordId, contentRev: rec.contentRev, mimeType: rec.mimeType,
                   sizeInBytes: rec.sizeInBytes,
                   commenterCount: rec.commenterCount, authorsPartial: rec.authorsPartial,
-                  assigneeStated: head(COLLECT {{
-                    MATCH (rec)-[:IS_OF_TYPE]->(at:Ticket|Prs)
-                    RETURN CASE WHEN at:Prs
-                        THEN size(coalesce(at.assignee, [])) > 0 OR size(coalesce(at.assigneeEmail, [])) > 0
-                        ELSE coalesce(at.assignee, '') <> '' OR coalesce(at.assigneeEmail, '') <> ''
-                             OR size(coalesce(at.assignee_source_id, [])) > 0 END LIMIT 1
-                  }}),
+                  assigneeStated: {self._RECORD_QUERY_ASSIGNEE_STATED},
                   commenterEdges: COUNT {{
                     MATCH (rec)-[ce:ENTITYRELATIONS]->(cp:User|Person)
                     WHERE ce.edgeType = '{EntityRelations.COMMENTED_BY.value}' AND cp.orgId = $org_id
@@ -32224,7 +32200,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             LIMIT $scan_cap
             WITH rec, {self._entity_candidate_newest} AS sort_ts
             ORDER BY sort_ts DESC, rec.id ASC
-            RETURN rec.id AS id, sort_ts
+            RETURN collect([rec.id, sort_ts]) AS keys
             """
         return query, params
 
@@ -32297,7 +32273,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             # caller that grows the cap scan the same candidates again.
             "scan_cap": cap + 1,
         }
-        options = {"timeout": timeout_seconds} if timeout_seconds is not None else {}
+        # All keys are one list in one row: the driver waits for each row by itself, which for thousands of them cost more than the scan.
+        options: dict[str, Any] = {"plain": True, **({"timeout": timeout_seconds} if timeout_seconds is not None else {})}
         unhinted = self._record_query_cypher(pushdown, hinted=False)
         if unhinted is not None and unhinted[0] != query:
             rows = await self._execute_hinted(
@@ -32305,7 +32282,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             )
         else:
             rows = await self._run_or_plan_behind(query, parameters, **options)
-        keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or []]
+        keys = [CandidateKey(str(record_id), int(sort_ts or 0)) for r in rows or [] for record_id, sort_ts in r["keys"]]
         return RecordCandidates(keys[:cap], capped=len(keys) > cap, walk=walk, walk_capped=walk_capped)
 
     async def get_recent_record_keys(
@@ -32454,7 +32431,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             UNWIND $record_ids AS rid
             MATCH (rec:Record {{id: rid}})
             WHERE rec.orgId = $org_id AND coalesce(rec.isDeleted, false) = false
-            RETURN {{{row}, entities: {entities}{parents}}} AS row
+            RETURN collect({{{row}, entities: {entities}{parents}}}) AS found
             """,
             parameters={
                 **entity_params,
@@ -32467,9 +32444,95 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 "org_edges": list(ORGANIZATION_EDGES),
                 "linked_per_row": LINKED_PER_ROW,
             },
+            plain=True,
             **({"timeout": timeout_seconds} if timeout_seconds is not None else {}),
         )
-        return [dict(r["row"]) for r in rows or []]
+        return [found for r in rows or [] for found in r["found"]]
+
+    # What the row read takes from each type node, by the variable it is bound to there.
+    _RECORD_QUERY_VALUES: ClassVar[dict[str, str]] = {
+        "ticket": row_node_values("ticket", "t"), "project": row_node_values("project", "pj"),
+        "pullRequest": row_node_values("pullRequest", "pr"), "deal": row_node_values("deal", "d"),
+        "mail": row_node_values("mail", "ml"), "file": row_node_values("file", "fl"),
+        "message": row_node_values("message", "mg"), "webpage": row_node_values("webpage", "wp"),
+        "channel": row_node_values("channel", "cg"),
+    }
+    _RECORD_QUERY_NODES: ClassVar[dict[str, str]] = {"ticket": "Ticket", "project": "Project", "pullRequest": "Prs", "deal": "Deals",
+                                               "file": "File", "mail": "Mail", "message": "Message", "webpage": "Webpage"}
+
+    # Whether the record's own node names an assignee, linked or not; null for a record with neither node.
+    _RECORD_QUERY_ASSIGNEE_STATED: ClassVar[str] = """head(COLLECT {
+                    MATCH (rec)-[:IS_OF_TYPE]->(at:Ticket|Prs)
+                    RETURN CASE WHEN at:Prs
+                        THEN size(coalesce(at.assignee, [])) > 0 OR size(coalesce(at.assigneeEmail, [])) > 0
+                        ELSE coalesce(at.assignee, '') <> '' OR coalesce(at.assigneeEmail, '') <> ''
+                             OR size(coalesce(at.assignee_source_id, [])) > 0 END LIMIT 1
+                  })"""
+    # Whether a live file is stored as the attachment of a chat record; false for any other type.
+    _RECORD_QUERY_ATTACHED_FILE: ClassVar[str] = f"""CASE WHEN rec.recordType IN $attached_file_types THEN EXISTS {{
+                    MATCH (rec)-[af:NODE_RELATION]->(f:Record)
+                    WHERE af.relationshipType IN $attached_relations AND f.orgId = $org_id
+                      AND {cypher_live_record("f")}
+                  }} ELSE false END"""
+
+    def _count_record_query_cypher(self, fields: RowFields, *, hinted: bool = True) -> str:
+        """Each combination of ``fields`` with its count. The names of the properties are parameters, so that the text, and with it the
+        plan, is one for all questions about the same nodes."""
+        held = ["[p IN $record_fields | rec[p]]"]
+        held += ["head(COLLECT { MATCH (n:RecordGroup {id: rec.rootRecordGroupId}) WHERE n.orgId = $org_id RETURN [p IN $fields_of_channel | n[p]] LIMIT 1 })"
+                 if name == "channel" else
+                 # vocabulary: closed (a section is a key of _RECORD_QUERY_NODES, any other raises KeyError here)
+                 f"head(COLLECT {{ MATCH (rec)-[:IS_OF_TYPE]->(n:{self._RECORD_QUERY_NODES[name]}) RETURN [p IN $fields_of_{name} | n[p]] LIMIT 1 }})"
+                 for name in fields.sections]
+        if fields.commenter_edges:
+            held.append(f"""COUNT {{ MATCH (rec)-[ce:ENTITYRELATIONS]->(cp:User|Person)
+                WHERE ce.edgeType = '{EntityRelations.COMMENTED_BY.value}' AND cp.orgId = $org_id }}""")
+        if fields.assignee_stated:
+            held.append(self._RECORD_QUERY_ASSIGNEE_STATED)
+        if fields.attached_file:
+            held.append(self._RECORD_QUERY_ATTACHED_FILE)
+        if fields.person:
+            person = {"role": "pr.edgeType", "id": "p.id", "collection": "CASE WHEN p:Person THEN 'person' ELSE 'users' END",
+                      "name": "p.fullName", "email": "p.email"}
+            held.append(f"""COLLECT {{
+                MATCH (rec)-[pr:ENTITYRELATIONS]-(p:User|Person)
+                WHERE p.orgId = $org_id AND pr.edgeType IN $person_edges AND (p.id IN $fact_people OR pr.edgeType IN $fact_person_edges)
+                RETURN [{', '.join(person[name] for name in fields.person)  # vocabulary: closed (values of the literal above, any other name raises KeyError)
+                         }] ORDER BY pr.edgeType, p.id }}""")
+        return f"""
+            UNWIND $record_ids AS rid
+            MATCH (rec:Record {{id: rid}}) {_RECORD_ID_SEEK_HINT if hinted else ""}
+            WHERE rec.orgId = $org_id AND coalesce(rec.isDeleted, false) = false
+            WITH [{', '.join(held)  # vocabulary: closed (the texts above: one for each set of nodes, with or without people, commenters, the assignee and the attached file)
+                   }] AS held, count(*) AS n
+            RETURN collect([held, n]) AS found
+            """
+
+    async def count_record_query_rows(
+        self, org_id: str, *, admitted: AdmittedIds, pushdown: Pushdown, fields: RowFields, timeout_seconds: float | None = None,
+    ) -> list[tuple[dict[str, Any], int]]:
+        """See :meth:`IGraphDBProvider.count_record_query_rows`."""
+        admitted.check_org(org_id)
+        if not org_id or not admitted.ids:
+            return []
+        if not self.client:
+            raise RuntimeError("Neo4j client is not connected")
+        facts = pushdown.get("facts") or {}
+        parameters: dict[str, Any] = {
+            "org_id": org_id, "record_ids": list(dict.fromkeys(admitted.ids)), "record_fields": fields.record_properties,
+            **{f"fields_of_{name}": fields.section_properties(name) for name in fields.sections},
+        }
+        if fields.person:
+            parameters |= {"person_edges": list(PERSON_EDGES), "fact_people": list(facts.get("people") or ()),
+                           "fact_person_edges": list(facts.get("person_edges") or ())}
+        if fields.attached_file:
+            parameters |= {"attached_relations": attachment_param(), "attached_file_types": sorted(CHAT_TYPES)}
+        query = self._count_record_query_cypher(fields)
+        rows = await self._execute_hinted(
+            query, self._count_record_query_cypher(fields, hinted=False), parameters, None, index=_RECORD_ID_INDEX, plan_behind=True, plain=True,
+            **({"timeout": timeout_seconds} if timeout_seconds is not None else {}),
+        )
+        return [(fields.named(held), int(n)) for r in rows or [] for held, n in r["found"]]
 
     # ------------------------------------------------------------------
     # Taxonomy entity resolution (per-org canonical nodes)

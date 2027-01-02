@@ -51,6 +51,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.attr_rev import STORE_SET_FIELDS
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.support.in_memory_config import InMemoryConfigService
 
@@ -145,7 +146,7 @@ async def test_the_row_lock_writes_nothing_and_takes_only_the_rows_of_the_org_gi
 
     async def state() -> dict:
         document = await graph.get_document(record_id, RECORDS)
-        return {key: value for key, value in document.items() if key not in ("_rev", "md5Checksum")}
+        return {key: value for key, value in document.items() if key not in ("_rev", "md5Checksum", *STORE_SET_FIELDS)}
 
     def write(value: str) -> asyncio.Task:
         return asyncio.create_task(graph.update_node(record_id, RECORDS, {"md5Checksum": value}))

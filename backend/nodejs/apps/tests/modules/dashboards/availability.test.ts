@@ -51,11 +51,11 @@ describe('dashboards: availability', () => {
     });
     try {
       const changing: string[] = [];
-      for (const { method, path, body, write } of OPERATIONS(DASHBOARD, twoTiles())) {
+      for (const { method, path, body, appOnly } of OPERATIONS(DASHBOARD, twoTiles())) {
         // Who asks is looked at before what is asked: an empty question to a route that changes something goes no further.
-        const got = await api.call(method, path, { authorization: given.authorization }, write && body ? {} : body);
+        const got = await api.call(method, path, { authorization: given.authorization }, appOnly && body ? {} : body);
         // It may read, as whoever it acts for. That it can also shows that the token is a good one.
-        if (!write) expect([200, 409], `${method} ${path}: ${got.text}`).to.include(got.status);
+        if (!appOnly) expect([200, 409], `${method} ${path}: ${got.text}`).to.include(got.status);
         else if (refusalOf(got).code !== APP_SESSION_REQUIRED) changing.push(`${method} ${path}`);
       }
       expect(DASHBOARDS_AVAILABLE ? changing : [], 'refused, or the routes are off').to.deep.equal([]);

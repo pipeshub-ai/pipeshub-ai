@@ -91,6 +91,7 @@ async def write_source(source: Source, size: int) -> None:
     for container, (how_many, assignee) in seeding(size).items():
         await source.add_container(container, shared_with=(READER,))
         await source.add_tickets(container, how_many, assignee=assignee)
+    await source.written()
 
 
 class Counted(NamedTuple):

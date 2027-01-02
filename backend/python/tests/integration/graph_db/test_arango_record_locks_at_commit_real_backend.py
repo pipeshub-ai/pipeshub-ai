@@ -15,6 +15,7 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.services.graph_db.attr_rev import STORE_SET_FIELDS
 from tests.integration.graph_db.stale_record_writes_contract import world
 from tests.integration.real_graph import backend_unavailable, connect_arango
 
@@ -122,13 +123,14 @@ async def test_a_row_of_another_org_is_not_touched(g, org_id) -> None:
     assert (await _doc(g, a))["_rev"] == after["_rev"]
 
 
-async def test_a_lock_changes_nothing_but_the_revision(g, org_id) -> None:
+async def test_a_lock_changes_nothing_but_the_revision_and_the_record_clock(g, org_id) -> None:
     _, (a,) = await _several(g, org_id, 1)
     before = await _doc(g, a)
     async with GraphDataStore(logger, g).transaction(explicit=True) as tx:
         await g.lock_records({a: org_id}, transaction=tx.txn)
     after = await _doc(g, a)
-    assert {k: v for k, v in before.items() if k != "_rev"} == {k: v for k, v in after.items() if k != "_rev"}
+    moved = {"_rev", *STORE_SET_FIELDS}
+    assert {k: v for k, v in before.items() if k not in moved} == {k: v for k, v in after.items() if k not in moved}
     assert before["_rev"] != after["_rev"]
 
 

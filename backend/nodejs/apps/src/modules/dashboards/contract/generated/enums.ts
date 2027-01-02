@@ -50,7 +50,7 @@ export const NUMBER_FIELDS = Object.freeze(["points", "progress", "resolution_da
 export type NumberField = (typeof NUMBER_FIELDS)[number];
 
 /** Every part of a definition by its name. A refusal's path is made of these, of positions and of the names of queries; any other name reads `?`. */
-export const PART_NAMES = Object.freeze(["schemaVersion", "title", "layout", "timezone", "weekStartsOn", "refreshSeconds", "queries", "tiles", "where", "field", "in", "from", "to", "missing", "person", "role", "is", "ids", "container", "parent", "all_of", "any_of", "not", "id", "type", "width", "query", "measure", "op", "columns", "sort", "rows", "group_by", "person_role", "month", "text"] as const);
+export const PART_NAMES = Object.freeze(["schemaVersion", "title", "layout", "timezone", "weekStartsOn", "refreshSeconds", "queries", "tiles", "where", "field", "in", "from", "to", "missing", "person", "role", "is", "ids", "removed", "container", "parent", "all_of", "any_of", "not", "id", "type", "width", "query", "measure", "op", "columns", "sort", "rows", "group_by", "person_role", "month", "text"] as const);
 export type PartName = (typeof PART_NAMES)[number];
 
 /** What a person is on a record. */

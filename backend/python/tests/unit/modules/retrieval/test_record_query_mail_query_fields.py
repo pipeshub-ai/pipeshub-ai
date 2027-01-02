@@ -47,6 +47,7 @@ from app.services.graph_db.common.record_query_rows import (
 from app.services.graph_db.postgres import record_query as pg
 from app.services.graph_db.postgres.kg.listing import Params
 from app.utils import mail_address
+from tests.support.record_row_reads import row_reads
 
 NEW_FIELDS = ("sender_address", "sender_domain", "recipient_address", "recipient_domain", "has_attachment", "thread")
 ANN, BOB = "ann@acme.com", "bob@partner.example"
@@ -622,17 +623,13 @@ def test_the_cut_is_bound_only_where_a_list_is_read(entry: dict[str, Any]) -> No
 
 
 def test_every_store_reads_the_same_mail_part() -> None:
-    from app.services.graph_db.arango import arango_http_provider
-    from app.services.graph_db.neo4j import neo4j_provider
-
     wanted = set(pg._TYPED["mail"][1])
     assert wanted == set(record_index_projection._TYPE_FIELDS["mail"])
     read_beside = {"ccAddresses", "mailboxId", "isDraft", record_fields.RECIPIENTS_PARTIAL_PROPERTY}
     assert {f.property for f in FIELDS.values() if f.store is Store.MAIL} | read_beside == wanted
-    for module in (neo4j_provider, arango_http_provider):
-        source = Path(module.__file__).read_text(encoding="utf-8")
-        for prop in wanted:
-            assert f"{prop}: ml.{prop}" in source, (module.__name__, prop)
+    for store, statement in row_reads().items():
+        read = re.findall(r"(\w+): ml\.(\w+)", statement)
+        assert sorted(read) == sorted((prop, prop) for prop in wanted), store
 
 
 # ---------------------------------------------------------------- what the model is shown

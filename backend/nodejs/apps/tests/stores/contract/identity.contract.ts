@@ -1524,6 +1524,19 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await users.getLive(org, admin._id))!.role).to.equal('admin');
     });
 
+    it('holdLivePeople holds the active people among these ids inside a unit of work, whatever their role, and nobody else', async () => {
+      const org = await fx.newOrg();
+      const [admin, member] = [await person(org, { role: 'admin' }), await person(org)];
+      const [disabled, removed] = [await person(org, { isDisabled: true }), await person(org)];
+      await users.markDeleted(org, removed._id);
+      const other = await fx.newOrg();
+      const stranger = await person(other);
+      const asked = [admin._id, member._id, disabled._id, removed._id, stranger._id, fx.newId(), 'not-an-id'];
+      const held = await fx.uow.run((tx) => users.holdLivePeople(org, asked, tx), { org });
+      expect(held.sort()).to.deep.equal([admin._id, member._id].sort());
+      expect(await fx.uow.run((tx) => users.holdLivePeople(org, [], tx), { org })).to.deep.equal([]);
+    });
+
     it('holdRemoved holds an account that is still removed at that time inside a unit of work; null for anyone else', async () => {
       const org = await fx.newOrg();
       const live = await person(org);

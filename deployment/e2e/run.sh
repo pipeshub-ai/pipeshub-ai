@@ -631,6 +631,10 @@ prepare() {
 
   local secret runtime_env redis_password; secret="$(rand 32)"; redis_password="$(rand 32)"
   runtime_env="$(sandbox_runtime_env)" || exit 1
+  local license_key=""
+  if [[ "${E2E_DASHBOARDS:-}" == "1" ]]; then
+    license_key="$("$NODE_BIN/node" "$HERE/dev_license.cjs" key "$WORK/license-key.pem")" || die "could not make the stack's license key"
+  fi
   cat >"$ENV_FILE" <<EOF
 $profile_env
 $runtime_env
@@ -652,6 +656,8 @@ E2E_LLM_CONTROL=$(rand 16)
 E2E_EGRESS_SUBNETS=${E2E_EGRESS_SUBNETS:-10.231.0.0/16}
 E2E_FAULT=${E2E_FAULT:-}
 E2E_DASHBOARDS=${E2E_DASHBOARDS:-}
+# The public half of the key that signs this stack's license (dev_license.cjs): dashboards are shared with one only.
+PIPESHUB_LICENSE_PUBLIC_KEY=$license_key
 E2E_ADMIN_EMAIL=${E2E_ADMIN_EMAIL_WANT:-e2e-admin-$RUN@e2etest.pipeshub.local}
 E2E_ADMIN_PASSWORD=E2e-$(rand 10)!1a
 PIPESHUB_SETUP_TOKEN=$(rand 16)
@@ -1137,7 +1143,7 @@ seed() {
   E2E_LLM_KEY="$(envv E2E_LLM_KEY)" E2E_STATE="$SEED_STATE" E2E_MONGO="$(envv E2E_MONGO)" \
   PIPESHUB_SETUP_TOKEN="$(envv PIPESHUB_SETUP_TOKEN)" \
   E2E_ENGINE="$(envv E2E_ENGINE)" \
-  E2E_MEMBER_FILE="$WORK/member.json" \
+  E2E_MEMBER_FILE="$WORK/member.json" E2E_LICENSE_FILE="$WORK/license.json" \
   E2E_SEED_EMBEDDING="$([[ "$(envv E2E_HUMAN)" == "1" ]] && echo 0 || echo 1)" \
     python3 "$HERE/seed.py" "$@"
 }
@@ -1145,6 +1151,10 @@ seed() {
 # The second person and the tickets of both (seed_dashboards.py), then the check of what was written: a broken seed is
 # named here, and is not met as a dashboard that shows a wrong number.
 seed_dashboards() {
+  if [[ -s "$WORK/license-key.pem" ]]; then
+    NODE_PATH="$ROOT/backend/nodejs/apps/node_modules" "$NODE_BIN/node" "$HERE/dev_license.cjs" license "$WORK/license-key.pem" "$WORK/node-dist" "$(envv FRONTEND_PUBLIC_URL)" \
+      >"$WORK/license.json" || return 1
+  fi
   seed dashboards || return 1
   local ids app; app="$(compose ps -q pipeshub-ai)"
   ids="$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["orgId"], s["adminId"], s["memberId"])' "$SEED_STATE")"
@@ -1286,7 +1296,7 @@ run_durable_specs() {
   return $status
 }
 
-DASHBOARD_SPECS=(harness/dashboards-two-people.spec.ts harness/dashboards-from-chat.spec.ts)
+DASHBOARD_SPECS=(harness/dashboards-two-people.spec.ts harness/dashboards-from-chat.spec.ts harness/dashboards-shared.spec.ts)
 
 # One worker: the specs share one org, its approval policy and its Labs flags, so they run one at a time.
 run_harness_specs() {

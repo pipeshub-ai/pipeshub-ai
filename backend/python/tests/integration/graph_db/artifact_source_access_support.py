@@ -66,7 +66,7 @@ class SourceWorld:
 
     def seeded(self) -> dict[str, list[str]]:
         """What `seed` wrote and the cases made, by collection."""
-        records = [self.id(name) for name in ("src", "other", "foreign")]
+        records = [self.id(name) for name in ("src", "other", "foreign", "closed")]
         return {
             C.RECORDS.value: [*records, *self.artifacts],
             C.FILES.value: records,
