@@ -33,7 +33,10 @@ class TestAtlassianScope:
         assert isinstance(scopes, list)
         assert "read:page:confluence" in scopes
         assert "read:space:confluence" in scopes
-        assert "read:permission:confluence" in scopes
+        # Not a scope Atlassian documents (scopes-for-oauth-2-3LO-and-forge-apps, read 2027-01-02); content
+        # permissions are read with the classic read:confluence-content.permission.
+        assert "read:permission:confluence" not in scopes
+        assert "read:confluence-content.permission" in scopes
         assert "offline_access" in scopes
         assert "read:confluence-content.all" in scopes
 

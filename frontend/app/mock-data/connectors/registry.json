@@ -1134,7 +1134,6 @@
                                 "read:folder:confluence",
                                 "read:group:confluence",
                                 "read:page:confluence",
-                                "read:permission:confluence",
                                 "read:space:confluence",
                                 "read:user:confluence",
                                 "search:confluence"

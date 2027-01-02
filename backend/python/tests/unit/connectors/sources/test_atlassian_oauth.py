@@ -65,7 +65,10 @@ class TestAtlassianScopeEnum:
         assert "read:page:confluence" in scopes
         assert "read:blogpost:confluence" in scopes
         assert "read:attachment:confluence" in scopes
-        assert "read:permission:confluence" in scopes
+        # Not a scope Atlassian documents (scopes-for-oauth-2-3LO-and-forge-apps, read 2027-01-02); content
+        # permissions are read with the classic read:confluence-content.permission.
+        assert "read:permission:confluence" not in scopes
+        assert "read:confluence-content.permission" in scopes
         assert "read:folder:confluence" in scopes
         assert "search:confluence" in scopes
         assert "read:content-details:confluence" in scopes
