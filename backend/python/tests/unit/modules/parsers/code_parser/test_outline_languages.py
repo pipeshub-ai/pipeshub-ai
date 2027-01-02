@@ -271,3 +271,18 @@ def test_a_plpgsql_function_body_is_one_function() -> None:
     assert rows == {"function:bump", "struct:after_it"}
     bump = next(i for i in _items(container) if i.code_metadata and i.code_metadata.qualified_name == "function:bump")
     assert bump.code_metadata.start_line == 1 and 8 <= bump.code_metadata.end_line < 10  # `$$;` on 8, the table on 10
+
+
+def test_shell_functions_defined_inside_if_and_case_branches_are_named() -> None:
+    src = (b"if [ -n \"$ZSH_VERSION\" ]; then\n  f() { echo 1; }\nelif false; then\n  g() { echo 2; }\nelse\n"
+           b"  h() { echo 3; }\nfi\ncase \"$OS\" in\n  linux) k() { :; } ;;\nesac\ntop() { :; }\n")
+    assert _reconstruct(_parse("env.sh", src), src) == src
+    assert {r["qualified"] for r in symbols_jsonl("env.sh", src)} == {
+        "function:f", "function:g", "function:h", "function:k", "function:top"}
+
+
+def test_the_subs_of_a_block_form_perl_package_are_named() -> None:
+    src = b"package Foo {\n  sub new { 1 }\n}\npackage Bar;\nsub old { 2 }\n1;\n"
+    assert _reconstruct(_parse("lib/Foo.pm", src), src) == src
+    assert {r["qualified"] for r in symbols_jsonl("lib/Foo.pm", src)} == {
+        "module:Foo", "function:Foo.new", "module:Bar", "function:old"}

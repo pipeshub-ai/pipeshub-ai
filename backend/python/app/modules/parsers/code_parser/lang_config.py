@@ -602,6 +602,8 @@ _BASH = LanguageConfig(
     ts_language_fn="language",
     extensions=frozenset({"sh", "bash", "zsh"}),
     function_types=frozenset({"function_definition"}),
+    # A function defined inside an `if` or `case` branch (a platform switch) is still a top-level name.
+    transparent_types=frozenset({"if_statement", "elif_clause", "else_clause", "case_statement", "case_item"}),
     docstring_style=_LINE_DOC,
     doc_line_prefixes=("#",),
 )
@@ -660,6 +662,8 @@ _PERL = LanguageConfig(
     function_types=frozenset({"subroutine_declaration_statement"}),
     # `package A;` is a statement, not a block around what follows, so its subs stay top-level.
     module_types=frozenset({"package_statement"}),
+    # `package A { .. }` holds its subs in an unnamed block.
+    body_fallback_child_types=("block",),
     import_types=frozenset({"use_statement"}),
     docstring_style=_LINE_DOC,
     doc_line_prefixes=("#",),
