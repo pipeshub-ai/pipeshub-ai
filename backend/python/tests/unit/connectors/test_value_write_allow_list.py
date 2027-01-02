@@ -74,11 +74,13 @@ def _stored_row(connector: Connectors) -> dict[str, Any]:
 # ---------------------------------------------------------------- the list and its guard
 
 def test_the_list_holds_the_connectors_that_joined_it() -> None:
-    """Each connector joins in its own reviewed change. The personal GitHub connector (issue labels) is the first;
-    GitHub Teams, a separate connector, is not on it."""
-    assert entities.SOURCE_ATTRIBUTE_WRITERS == frozenset({Connectors.GITHUB})
-    assert [c for c in Connectors if entities.writes_values(c)] == [Connectors.GITHUB]
-    assert not entities.writes_values(Connectors.GITHUB_TEAMS)
+    """Each connector joins in its own reviewed change: the personal GitHub connector (issue labels), then Jira Cloud
+    (custom fields). GitHub Teams and the other Jira connectors are separate connector types and are not on it."""
+    assert entities.SOURCE_ATTRIBUTE_WRITERS == frozenset({Connectors.GITHUB, Connectors.JIRA})
+    assert {c for c in Connectors if entities.writes_values(c)} == {Connectors.GITHUB, Connectors.JIRA}
+    for other in (Connectors.GITHUB_TEAMS, Connectors.JIRA_CLOUD_PERSONAL, Connectors.JIRA_DATA_CENTER,
+                  Connectors.JIRA_DATA_CENTER_PERSONAL):
+        assert not entities.writes_values(other), other
 
 
 def test_the_list_is_read_only_through_writes_values_and_the_old_global_switch_is_gone() -> None:
