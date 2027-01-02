@@ -98,7 +98,7 @@ def test_every_issue_query_asks_for_each_property(fragment: str) -> None:
 def test_the_property_ids_never_meet_a_label_id() -> None:
     """Their own kind in the key, and words where Linear's ids are UUIDs."""
     kit = label_groups.attribute_kit_for(CONNECTOR_ID, "LINEAR")
-    found = kit.definitions(label_groups.group_definitions(_workspace())).definitions
+    found = kit.definitions(label_groups.pass_definitions(_workspace())).definitions
     properties = {d.key for d in found if PROPERTY in d.key}
     assert properties == {f"{CONNECTOR_ID}/issue:{f}" for f in label_groups.BUILTIN_SPECS}
 
@@ -106,13 +106,19 @@ def test_the_property_ids_never_meet_a_label_id() -> None:
 def test_the_properties_are_fetched_however_many_groups_the_workspace_has() -> None:
     labels = [_label(f"g{n:04}", f"Group {n}", group=True) for n in range(MAX_FETCHED_FIELDS + 5)]
     kit = label_groups.attribute_kit_for(CONNECTOR_ID, "LINEAR")
-    fetched = kit.definitions(label_groups.group_definitions(labels)).fetched
+    fetched = kit.definitions(label_groups.pass_definitions(labels)).fetched
     assert set(label_groups.BUILTIN_SPECS) <= set(fetched)
 
 
 def test_a_relisting_is_owed_once_so_every_stored_issue_gets_its_properties() -> None:
     """Linear does not advance an issue's updatedAt for anything here: only a key with no checkpoint re-lists it."""
     assert TEAM_ISSUES_CHECKPOINT_PREFIX == "team_issues_v4_"
+
+
+def test_what_linear_lists_is_the_label_groups_alone() -> None:
+    """The adapter's conformance case feeds ``group_definitions`` as Linear's own list: the properties are the pass's."""
+    assert not any(d.get(label_groups.BUILTIN_MARK) for d in label_groups.group_definitions(_workspace()))
+    assert [d["id"] for d in label_groups.pass_definitions([])] == list(label_groups.BUILTIN_SPECS)
 
 
 # ---------------------------------------------------------------- registered and stored by a sync

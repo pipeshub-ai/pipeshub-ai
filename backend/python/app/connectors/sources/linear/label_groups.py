@@ -7,7 +7,7 @@ The catalog is shown to whoever reads the connector, and Linear shows a team's l
 So a group is open only when it and every one of its options belong to the workspace; any other one is restricted.
 
 Issue properties Linear filters on that no shared record field holds (``BUILTIN_SPECS``) join every definitions pass
-(``BUILTIN_DEFINITIONS``), as Zendesk's do. Their ids are words under their own kind, so they never meet a label id.
+(``pass_definitions``), as Zendesk's do. Their ids are words under their own kind, so they never meet a label id.
 Linear has no field-level access: whoever opens an issue sees all of them, so they are open to every reader of the
 record. Each comes from the issue payload the listing already returns (``issue_builtin_values``).
 https://github.com/linear/linear/blob/master/packages/sdk/src/schema.graphql (``type Issue``)
@@ -102,8 +102,8 @@ def attribute_kit_for(connector_id: str, connector_name: str) -> AttributeKit:
 
 
 def group_definitions(labels: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Each label group with its options, then the issue properties. Archived options come first, so where two share a
-    name the live one is the one a filter by that name finds."""
+    """Each label group with its options. Archived options come first, so where two share a name the live one is the
+    one a filter by that name finds."""
     labels = list(labels)
     options: dict[str, list[Mapping[str, Any]]] = {}
     for label in sorted(labels, key=lambda x: (not x.get("archivedAt"), str(x.get("id")))):
@@ -112,7 +112,13 @@ def group_definitions(labels: Iterable[Mapping[str, Any]]) -> list[dict[str, Any
     return [
         {"id": g.get("id"), "name": g.get("name"), "team": g.get("team"), "options": options.get(str(g.get("id")), [])}
         for g in labels if g.get("isGroup")
-    ] + [dict(d) for d in BUILTIN_DEFINITIONS]
+    ]
+
+
+def pass_definitions(labels: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Every definition of a pass: the label groups, then the issue properties. ``group_definitions`` alone is what
+    Linear lists, the shape the adapter's conformance case checks."""
+    return [*group_definitions(labels), *(dict(d) for d in BUILTIN_DEFINITIONS)]
 
 
 def group_of_labels(labels: Iterable[Mapping[str, Any]]) -> dict[str, str | None]:

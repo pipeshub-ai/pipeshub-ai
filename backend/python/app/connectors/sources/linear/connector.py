@@ -2256,7 +2256,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             labels = await self._api.all_nodes(
                 "issueLabels", ["issueLabels"], {"includeArchived": True}, page_size=LABEL_PAGE_SIZE, explicit_end=True)
             kit = self._label_group_kit()
-            groups = read_definitions([label_groups.group_definitions(labels)])
+            groups = read_definitions([label_groups.pass_definitions(labels)])
             definitions = kit.definitions(groups).definitions
             await self._narrow_restricted_groups(definitions)
             # Before the new definitions are saved: a run that stops in between finds the change again.
