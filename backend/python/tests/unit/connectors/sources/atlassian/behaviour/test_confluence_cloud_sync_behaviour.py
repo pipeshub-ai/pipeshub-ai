@@ -4382,7 +4382,44 @@ class TestArchivedPagesOnTheIncrementalPermissionPaths:
 
         await connector._sync_spaces_content([ENG])
 
-        assert db.records["11"].id not in db.kept_records, "the filters leave it out, so the full sync unlinks it"
+        assert "11" not in db.records, "the filters leave it out, so the full sync removes it as it does a current page"
+
+    async def test_an_archived_page_the_filters_leave_out_stays_removed_through_the_restriction_recheck(
+        self, api, db, checkpoints, search
+    ) -> None:
+        """Removed during the listing, it is not there for the same sync's restriction re-check to read and save again."""
+        connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
+        self._exclude(connector, "11")
+        checkpoints.sync_points.clear()
+        db.full_sync = True
+        await connector._open_audit_window()
+        api.on("GET", f"{V1}/audit", json_response({"message": "Forbidden"}, status=403))
+
+        await connector._sync_spaces_content([ENG])
+        await connector._sync_permission_changes_from_audit_log([ENG])
+
+        assert "11" not in db.records
+
+    async def test_a_full_sync_keeps_an_archived_page_a_lagging_search_cannot_find(
+        self, api, db, checkpoints, search
+    ) -> None:
+        """An empty answer is not "left out by the filters": the page is left out only when the search finds it without
+        the filters and not with them."""
+        connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
+        self._exclude(connector, "99")
+        checkpoints.sync_points.clear()
+        db.full_sync = True
+        real = search.__call__
+
+        def lagging(request: httpx.Request) -> httpx.Response:
+            if "archived" in AtlassianApiStub.query(request).get("cqlcontext", ""):
+                return json_response(search_page([]))
+            return real(request)
+        api.on("GET", f"{V1}/content/search", lagging)
+
+        await connector._sync_spaces_content([ENG])
+
+        assert "11" in db.records and db.records["11"].id in db.kept_records
 
     async def test_a_full_sync_keeps_an_archived_page_the_filters_admit(self, api, db, checkpoints, search) -> None:
         connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
@@ -4413,3 +4450,4 @@ class TestArchivedPagesOnTheIncrementalPermissionPaths:
         await connector._sync_spaces_content([ENG])
 
         assert db.records["11"].id in db.kept_records, "an outage is not 'left out by the filters'"
+        assert connector.full_sync_coverage().complete is False, "the filter check is owed, so the full sync unlinks nothing"
