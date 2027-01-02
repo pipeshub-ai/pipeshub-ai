@@ -1,13 +1,28 @@
 import axios from 'axios';
 
+import { SMTP_PROBLEM_MESSAGES } from '../../mail/types/mail-event.types';
+
 /** The pauses before the second and the third attempt. */
 export const BACKGROUND_MAIL_RETRY_DELAYS_MS: readonly number[] = [
   2_000, 5_000,
 ];
 
-/** The mail route's 503: a temporary refusal, a lost connection or settings it could not read just then. */
-const isTemporaryMailFailure = (error: unknown): boolean =>
-  axios.isAxiosError(error) && error.response?.status === 503;
+/**
+ * The mail route's 503: a temporary refusal, a lost connection or settings it could not read just then. Its 502 too, but
+ * only the one that says the mail server was not reached: that message never left. Every other 502 (a refused login or
+ * message, a proxy's own) is final.
+ */
+const isTemporaryMailFailure = (error: unknown): boolean => {
+  if (!axios.isAxiosError<{ error?: { message?: string } }>(error)) {
+    return false;
+  }
+  const { status, data } = error.response ?? {};
+  return (
+    status === 503 ||
+    (status === 502 &&
+      data?.error?.message === SMTP_PROBLEM_MESSAGES.unreachable)
+  );
+};
 
 /**
  * For a sign-in mail sent after the request was answered: nobody is told that it failed, so a temporary failure is tried
