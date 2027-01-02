@@ -2171,7 +2171,16 @@ class GoogleDriveWorkspacePermissionsMixin:
             managers = [e for e in dict.fromkeys(by_type[PermissionType.OWNER]) if e in active]
             writers = [e for e in dict.fromkeys(by_type[PermissionType.WRITE]) if e in active and e not in managers]
             self._drive_managers[drive_id] = (managers, writers)
-            if not managers and not writers:
+            if not managers and not writers and drive_id in self._drive_sharers_unread:
+                # The group may hold such a member, so an item that needs one fails and is read again
+                # (`_read_as_drive_manager`): its members are not taken to reach it through the drive only.
+                self.logger.warning(
+                    f"A member group of shared drive {drive_id} could not be listed, so whether an active member can "
+                    "read its items' sharing is unknown. Items that need one keep the access given on "
+                    "them directly and are read again in later runs. Adding an active Manager to the drive directly, not through a group, lets their "
+                    "sharing be read"
+                )
+            elif not managers and not writers:
                 self.logger.warning(
                     f"Shared drive {drive_id} has no active member who can read its items' sharing, so its members "
                     "reach them through the drive only. Adding an active Manager to the drive restores exact sharing"
