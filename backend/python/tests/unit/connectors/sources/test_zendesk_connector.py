@@ -43,6 +43,7 @@ from app.connectors.sources.zendesk.connector import (
     ZendeskAuthError,
     ZendeskConnector,
 )
+from app.models import entities
 from app.models.blocks import BlockGroup, DataFormat, GroupSubType, GroupType
 from app.models.entities import (
     AppUser,
@@ -6365,7 +6366,10 @@ class TestRunSyncAdditions:
         assert states[SYNC_POINT_KEY]["grantModel"] == stamped
 
     @pytest.mark.parametrize("stored_before, on_the_page, stamped", [
-        pytest.param("none", False, CURRENT_TICKET_MODEL, id="first-sync"),
+        # A first sync that writes value claims records no model until it finishes: resumed from a page as current,
+        # it would never read the earlier tickets again in one run, and only such a run indexes the ticket fields.
+        pytest.param("none", False, None if entities.writes_claims(Connectors.ZENDESK) else CURRENT_TICKET_MODEL,
+                     id="first-sync"),
         pytest.param("never-updated", True, None, id="stored-at-version-0-on-the-page"),
         pytest.param("updated", True, None, id="stored-and-updated-on-the-page"),
         pytest.param("never-updated", False, None, id="stored-only-on-a-later-page"),
