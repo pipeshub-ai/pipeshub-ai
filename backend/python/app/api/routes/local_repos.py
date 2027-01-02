@@ -58,6 +58,8 @@ from app.connectors.sources.local_repo.connector import (
 )
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed, current_org_id
 from app.utils.error_class import log_failure
+from app.utils.request_deadline import code_graph_deadline_seconds
+from app.utils.store_deadline import bounded
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import read_or_503
 
@@ -515,7 +517,10 @@ async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bo
 async def _indexing(request: Request, org_id: str, user_id: str, connector_id: str, code_changed_at: int = 0, files_pushed: int = 0,
                     *, failed_files: bool = False) -> dict[str, Any]:
     graph = request.app.state.graph_provider
-    stats = (await graph.get_connector_stats(org_id, connector_id)).get("data") or {}
+    result = await graph.get_connector_stats(org_id, connector_id)
+    if not result.get("success"):  # the providers answer a failed read with success False (logged there): an outage, never zero records
+        raise _graph_unavailable()
+    stats = result.get("data") or {}
     by = (stats.get("stats") or {}).get("indexingStatus") or {}
     total = int((stats.get("stats") or {}).get("total") or 0)
     counts = {"total": total, "notStarted": by.get("NOT_STARTED", 0), "queued": by.get("QUEUED", 0),
@@ -784,7 +789,12 @@ async def _connectors_in_limit(request: Request) -> frozenset[str] | None:
     if connection_limit(request.state.user) is None:
         return None
     org_id, user_id = _caller(request)
-    whole, _ = await connection_apps(request, request.app.state.graph_provider, org_id, user_id)
+    try:
+        whole, _ = await connection_apps(request, request.app.state.graph_provider, org_id, user_id)
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        raise _graph_unavailable() from exc  # the shared helper's string detail becomes this API's one refusal shape
     return whole
 
 
@@ -805,14 +815,37 @@ async def _outside_limit(repo: store.Repo, visible: frozenset[str] | None) -> bo
     return False
 
 
+async def _within_deadline(work: Any) -> Any:  # noqa: ANN401
+    """``work``'s answer, or the graph's 503 once it has run ``code_graph_deadline_seconds``: a hung store never raises.
+    Only the reads: a register, push or commit is never cut part way."""
+    seconds = code_graph_deadline_seconds()
+    try:
+        async with bounded(seconds) as guard:
+            return await work
+    except TimeoutError as exc:
+        if not guard.expired():
+            raise  # a step's own timeout, not the deadline
+        log_failure(logger, "local_repo.graph_deadline_exceeded", exc, include_error_text=False, level=logging.WARNING,
+                    deadline_s=seconds)
+        raise _graph_unavailable() from None
+
+
 @router.get("/{repo_key}", dependencies=[READ])
 async def status(request: Request, repo_key: str) -> dict[str, Any]:
+    return await _within_deadline(_status_read(request, repo_key))
+
+
+async def _status_read(request: Request, repo_key: str) -> dict[str, Any]:
     repo = await _existing(request, repo_key)
     return await _status(request, repo, failed_files=True)
 
 
 @router.get("", dependencies=[READ])
 async def list_repos(request: Request) -> dict[str, Any]:
+    return await _within_deadline(_list_repos(request))
+
+
+async def _list_repos(request: Request) -> dict[str, Any]:
     org_id, user_id = _caller(request)
     root = store.store_base() / store._segment(org_id) / store._segment(user_id)
 

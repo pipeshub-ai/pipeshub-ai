@@ -63,7 +63,7 @@ def world(tmp_path, monkeypatch):
         created.append(body)
         return {"connector": {"connectorId": cid}}
 
-    stats = {"data": {"stats": {"total": 0, "indexingStatus": {}}}}
+    stats = {"success": True, "data": {"stats": {"total": 0, "indexingStatus": {}}}}  # the providers' shape
     graph = SimpleNamespace(get_connector_stats=AsyncMock(side_effect=lambda org, cid: stats),
                             get_document=AsyncMock(side_effect=lambda cid, coll, **kw: registry.instances.get(cid)),
                             get_documents_paginated=AsyncMock(return_value=[]))

@@ -37525,7 +37525,16 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     CodeGraphUnavailable:
-      description: The query service could not be reached, or could not check access or read the graph. On `/code-graph/*` it is also the answer when the request did not finish within the code-graph deadline (`CODE_GRAPH_DEADLINE_SECONDS`, 45 s by default), which covers the whole request, the retrieval service a semantic search waits on included, so it does not always mean the graph failed to answer; `/graph/*` has no such deadline. Never an empty result.
+      description: The query service could not be reached, or could not check access or read the graph. On `/code-graph/*` it is also the answer when the request did not finish within the code-graph deadline (`CODE_GRAPH_DEADLINE_SECONDS`, 45 s by default), which covers the whole request, the retrieval service a semantic search waits on included, so it does not always mean the graph failed to answer. `/graph/*` answers `GraphViewUnavailable` instead. Never an empty result.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    GraphViewUnavailable:
+      description: The query service could not be reached, or could not check access or read the graph, or the request did not finish within the graph explorer's deadline (`GRAPH_VIEW_DEADLINE_SECONDS`, 20 s by default), which covers the whole request, the entity vector store and the feature-flag read included, so it does not always mean the graph failed to answer. Never an empty graph. Retry after `Retry-After`.
       headers:
         Retry-After:
           $ref: '#/components/headers/Retry-After'
@@ -90405,6 +90414,16 @@ paths:
           description: Unauthorized
         '403':
           description: The token lacks the required scope
+        '503':
+          description: The graph did not answer within the code-graph deadline (`CODE_GRAPH_DEADLINE_SECONDS`, 45 s by default), or a connection-limited token's limit could not be checked (`graph_unavailable`). A repository that alone could not be read is listed with `state` `unavailable` instead. Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
   /local-repos/{repoKey}:
     parameters:
       - $ref: '#/components/parameters/LocalRepoKey'
@@ -90459,7 +90478,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: Another request of yours is registering or removing a repository, or is changing this one (`repository_busy`), or a newer release of the server wrote it (`state_newer_release`). Retry after `Retry-After`.
+          description: Another request of yours is registering or removing a repository, or is changing this one (`repository_busy`), or a newer release of the server wrote it (`state_newer_release`). Or the graph could not answer just now (`graph_unavailable`). Each of these can come before the registration, when nothing was changed, or from reading the status it answers with, when the registration may have taken effect. `PUT` is idempotent, so retry after `Retry-After`.
           headers:
             Retry-After:
               schema:
@@ -90512,7 +90531,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: Another request is changing this repository (`repository_busy`), a newer release of the server wrote it (`state_newer_release`), or the repository's connector or its failed files could not be read from the graph just now (`graph_unavailable`). Every cause answers with the `LocalRepoRefusal` body and a `Retry-After`; retry after it.
+          description: Another request is changing this repository (`repository_busy`), a newer release of the server wrote it (`state_newer_release`), or the repository's connector, its record counts, its failed files or a connection-limited token's limit could not be read from the graph just now or within the code-graph deadline (`CODE_GRAPH_DEADLINE_SECONDS`, 45 s by default; `graph_unavailable`). Only this read and the list are bounded by the deadline; the status that `PUT` and `commit` answer with, and the graph reads before a write, still wait on a graph that does not answer (up to the gateway's 120 s). Every cause answers with the `LocalRepoRefusal` body and a `Retry-After`; retry after it.
           headers:
             Retry-After:
               schema:
@@ -90826,7 +90845,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`.
+          description: Another request is changing this repository (`repository_busy`), or the graph could not answer just now (`graph_unavailable`), before the commit or while reading the status it answers with; the commit may then have been queued, and the status shows whether it was. Retry after `Retry-After`.
           headers:
             Retry-After:
               schema:
@@ -113011,7 +113030,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
   /graph/resolve:
     post:
       tags:
@@ -113086,7 +113105,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
   /graph/path:
     post:
       tags:
@@ -113157,7 +113176,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
   /code-graph/entry-points:
     post:
       tags:
@@ -113273,7 +113292,7 @@ paths:
         '403':
           $ref: '#/components/responses/GraphForbidden'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
         '404':
           description: Not readable. The same answer for hidden and missing.
           content:
@@ -113323,7 +113342,7 @@ paths:
         '403':
           $ref: '#/components/responses/GraphForbidden'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
   /graph/revalidate:
     post:
       tags:
@@ -113381,7 +113400,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
 
   # ── MCP (Model Context Protocol) ──────────────────────────────────
   # These endpoints are mounted at /mcp (root-level, NOT under /api/v1).
