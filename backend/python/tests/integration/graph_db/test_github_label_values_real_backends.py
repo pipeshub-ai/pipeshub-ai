@@ -23,6 +23,7 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
@@ -311,6 +312,16 @@ def _lines(caplog: pytest.LogCaptureFixture, *, replace: dict[str, str]) -> list
     return out
 
 
+def _first_difference(a: tuple[Any, ...], b: tuple[Any, ...]) -> str:
+    """Where two answers first differ, in full: pytest cuts a long list's diff to its first line."""
+    if a[:2] != b[:2]:
+        return f"reply {a[:2]!r} != {b[:2]!r}"
+    for i, (x, y) in enumerate(zip_longest(a[2], b[2])):
+        if x != y:
+            return f"log line {i}: {x!r} != {y!r}"
+    return "same"
+
+
 def _free_of_hidden(text: str) -> None:
     assert SENTINEL_RESTRICTED not in text and SENTINEL_HIDDEN not in text
     assert "e issue" not in text and "c issue" not in text
@@ -335,7 +346,7 @@ async def test_a_key_ann_cannot_see_answers_the_same_whatever_the_reason(
     # before that check, so it logs fewer INFO and DEBUG lines, none of which names a record or a value.
     assert {r: (ok, text, [x for x in lines if x[1] >= logging.WARNING]) for r, (ok, text, lines) in answers.items()} == {
         r: (*answers["nobody"][:2], [x for x in answers["nobody"][2] if x[1] >= logging.WARNING]) for r in answers}
-    assert answers["only_hidden"] == answers["nobody"]
+    assert answers["only_hidden"] == answers["nobody"], _first_difference(answers["only_hidden"], answers["nobody"])
 
 
 async def test_describe_by_name_of_an_attribute_ann_cannot_see_answers_as_one_that_does_not_exist(
@@ -354,7 +365,7 @@ async def test_describe_by_name_of_an_attribute_ann_cannot_see_answers_as_one_th
                 ok, text = await ask(describe=[asked])
             _free_of_hidden(text)
             answers.append((ok, text.replace(asked, "<n>"), _lines(caplog, replace={asked: "<n>"})))
-        assert answers[0] == answers[1], pair
+        assert answers[0] == answers[1], (pair, _first_difference(answers[0], answers[1]))
 
 
 async def test_an_open_key_is_an_exact_total_over_the_issues_ann_can_open(world: World, ask: Any) -> None:  # noqa: ANN401
