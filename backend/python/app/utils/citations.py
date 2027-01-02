@@ -1,6 +1,6 @@
 import logging
 import re
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
@@ -902,7 +902,7 @@ def _renumber_citation_links(
     A name of the source itself (looked up in ``citations``) that is no part of the
     sentence does not stay loose in it (``_source_label_as_shown``).
 
-    A link to a record page no citation could be made for (``uncited``) is not one the
+    A link to a record or a block of one that no citation could be made for (``uncited``) is not one the
     answer can show: its URL goes and its descriptive text stays, as for a dead ref.
     Left as a link, a reader draws it as a badge with some other citation's number.
     """
@@ -1244,19 +1244,27 @@ def _is_block_preview(url: str) -> bool:
     return _BLOCK_PREVIEW_RE.search(url) is not None
 
 
+def _app_origins(urls: Iterable[str], virtual_record_id_to_result: Mapping[str, Any] | None) -> set[tuple[str, str, int | None]]:
+    """The origins this turn's record links were built with: of the block preview links among ``urls``, which must be the
+    platform's own, never the answer's, and of the ``frontend_url`` of the records in hand. Empty when none is known."""
+    return {_origin(url) for url in urls if url.startswith(("https://", "http://")) and _is_block_preview(url)} | {
+        _origin(rec["frontend_url"]) for rec in (virtual_record_id_to_result or {}).values()
+        if isinstance(rec, dict) and isinstance(rec.get("frontend_url"), str) and rec["frontend_url"]
+    }
+
+
+def _without_other_sites(urls: Collection[str], app_origins: Collection[tuple[str, str, int | None]]) -> set[str]:
+    """``urls`` less the pages of another site whose path only looks like a record's. All of them with no origin known."""
+    return {url for url in urls if not app_origins or not urlsplit(url).hostname or _origin(url) in app_origins}
+
+
 def _minted_web_pages(
     ref_to_url: Mapping[str, str] | None, virtual_record_id_to_result: Mapping[str, Any] | None = None,
 ) -> set[str]:
     """The web pages a tool gave the model a ref for: an http(s) URL that is not a record's page."""
     urls = [url for url in (ref_to_url or {}).values() if url.startswith(("https://", "http://"))]
-    # A record's page is on the app's origin, the one the turn's record links were built with (a record's
-    # `frontend_url`, a block preview link's): `/record/42` on another site is a web page. With no origin known,
-    # every `/record/` link stays a record's.
-    app_origins = {_origin(url) for url in urls if _is_block_preview(url)}
-    app_origins |= {
-        _origin(rec["frontend_url"]) for rec in (virtual_record_id_to_result or {}).values()
-        if isinstance(rec, dict) and isinstance(rec.get("frontend_url"), str) and rec["frontend_url"]
-    }
+    # `/record/42` on another site is a web page. With no origin known, every `/record/` link stays a record's.
+    app_origins = _app_origins(urls, virtual_record_id_to_result)
     return {
         url for url in urls
         if _extract_record_id_from_url(url) is None
@@ -1627,7 +1635,7 @@ def _normalize_markdown_link_citations(
         new_citation_num += 1
         return True
 
-    # Links to a record page no citation could be made for: their URLs go from the text.
+    # Links to a record, or to a block of one, that no citation could be made for: their URLs go from the text.
     uncited: set[str] = set()
     for url in unique_urls:
         handled, new_citation_num = _try_append_web_citation(
@@ -1652,6 +1660,7 @@ def _normalize_markdown_link_citations(
                 content = _safe_stringify_content(value=content)
 
             if not content:
+                uncited.add(url)
                 continue
 
             new_citations.append({
@@ -1709,6 +1718,7 @@ def _normalize_markdown_link_citations(
                             break
 
                 if not _matched:
+                    uncited.add(url)
                     logger.warning(
                         "[KB-CITE] normalize(chat): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
                         url, record_id, block_index,
@@ -1717,6 +1727,9 @@ def _normalize_markdown_link_citations(
                     )
 
 
+    uncited = _without_other_sites(
+        uncited, _app_origins([*url_to_doc_index, *(ref_to_url or {}).values()], virtual_record_id_to_result),
+    )
     answer_text = _renumber_citation_links(
         answer_text, md_matches, url_to_citation_num, ref_to_url=ref_to_url, uncited=uncited,
         citations=new_citations,
@@ -1822,7 +1835,7 @@ def _normalize_markdown_link_citations_for_agent(
     new_citation_num = 1
     web_page_index = _build_web_record_page_index(web_records)
     minted_web_pages = _minted_web_pages(ref_to_url, virtual_record_id_to_result)
-    # Links to a record page no citation could be made for: their URLs go from the text.
+    # Links to a record, or to a block of one, that no citation could be made for: their URLs go from the text.
     uncited: set[str] = set()
 
     for url in unique_urls:
@@ -1870,6 +1883,7 @@ def _normalize_markdown_link_citations_for_agent(
                 content = _safe_stringify_content(value=content)
 
             if not content:
+                uncited.add(url)
                 continue
 
             new_citations.append({
@@ -1991,6 +2005,7 @@ def _normalize_markdown_link_citations_for_agent(
                                 new_citation_num += 1
                             break
                 if url not in url_to_citation_num:
+                    uncited.add(url)
                     logger.warning(
                         "[KB-CITE] normalize(agent): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
                         url, record_id, block_index,
@@ -2002,6 +2017,9 @@ def _normalize_markdown_link_citations_for_agent(
 
 
 
+    uncited = _without_other_sites(
+        uncited, _app_origins([*url_to_doc_index, *(ref_to_url or {}).values()], virtual_record_id_to_result),
+    )
     answer_text = _renumber_citation_links(
         answer_text, md_matches, url_to_citation_num, ref_to_url=ref_to_url, uncited=uncited,
         citations=new_citations,

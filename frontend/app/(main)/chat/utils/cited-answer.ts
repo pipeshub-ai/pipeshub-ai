@@ -205,7 +205,8 @@ export function citedAnswer(raw: string, maps: CitationMaps, options: CitedAnswe
 
   /**
    * Whether stored citation `n` is the source of a link to `target`: a web one only for the same page; a record's for
-   * its block link (`/record/…`, as `build_block_web_url` writes every one) or its own page, never another site's.
+   * its block link (`/record/…`, as `build_block_web_url` writes every one) or its own page, never another record's or
+   * another site's.
    */
   const owns = (n: number, target: string): boolean => {
     const c = stored.get(n);
@@ -213,7 +214,8 @@ export function citedAnswer(raw: string, maps: CitationMaps, options: CitedAnswe
     if (c.unavailable || !isWebUrl(target)) return true;
     const samePage = c.webUrl !== undefined && c.webUrl !== '' && pageKey(c.webUrl) === pageKey(target);
     if (isWebCitation(c)) return samePage || !c.webUrl;
-    return samePage || RECORD_IN_URL.test(target);
+    const linked = RECORD_IN_URL.exec(target)?.[1];
+    return samePage || (linked !== undefined && (!c.recordId || c.recordId === linked));
   };
 
   const recordCitation = (target: string): number | undefined => {
@@ -234,7 +236,7 @@ export function citedAnswer(raw: string, maps: CitationMaps, options: CitedAnswe
       if (isFigure(label, target)) return streaming ? whole : label.trim();
       if (isWebUrl(target) && !RECORD_IN_URL.test(target)) return mark(sourceFor(target, '', n));
       // A record's citation may not have arrived yet.
-      return streaming ? mark(n) : DROPPED;
+      return streaming && !stored.has(n) ? mark(n) : DROPPED;
     }
     if (TINY_REF.test(target)) return streaming ? whole : citationLinkLabel(label);
     if (RECORD_IN_URL.test(target)) {
