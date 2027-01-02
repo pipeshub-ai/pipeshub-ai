@@ -4956,7 +4956,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
     def _deletions(self, api_version: str) -> SalesforceDeletions:
         def list_ids(soql: str, *, query_all: bool) -> SalesforceRawPageStream:
-            return self._soql_query_paginated(api_version=api_version, q=soql, queryAll=query_all)
+            return self._whole_list(api_version, soql, queryAll=query_all)      # what is not on it is removed
 
         async def before_removal(sobject: str, ids: list[str], *, listed: bool) -> None:
             if listed or sobject in self._sight.sees_all:

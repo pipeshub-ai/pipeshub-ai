@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
@@ -61,8 +62,6 @@ from tests.unit.connectors.sources.salesforce_http_world import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
     from typing import Any
-
-    import httpx
 
     from tests.unit.connectors.sources.salesforce_http_world import Asked
 
@@ -1166,6 +1165,26 @@ async def test_what_is_really_gone_still_goes(world: HttpWorld, account: Callabl
     assert world.trash.readers(DEALS[4]) == set(PEOPLE.values()) - {PEOPLE[REP]}
     assert world.trash.group_readers(ACME) == set(PEOPLE.values()) - {PEOPLE[REP]}
     assert world.trash.readers(DEAL) == set(PEOPLE.values()), "the nearest one that nobody touched"
+
+
+async def test_nothing_goes_by_a_list_that_salesforce_cut_short(world: HttpWorld) -> None:
+    """The delete log names a record, and whether it is still gone is asked: part of that answer is none."""
+    world.org.set_deleted(DEALS[3], deleted=True)
+    cut: list[Asked] = []
+
+    def trouble(_n: int, asked: Asked) -> httpx.Response | None:
+        if not re.match(r"SELECT Id FROM Opportunity WHERE .*\bId IN ", asked.soql):
+            return None
+        cut.append(asked)
+        return httpx.Response(200, json={"records": [], "done": False, "totalSize": 1})
+    world.org.trouble = trouble
+    with contextlib.suppress(IncompleteSyncError):
+        await world.sync()
+    assert (bool(cut), world.trash.where(DEALS[3]) == TRASH) == (True, False)
+
+    world.org.trouble = lambda _n, _asked: None
+    await world.sync()
+    assert world.trash.where(DEALS[3]) == TRASH
 
 
 class TestWhatIsDeletedIsNotOutOfSight:
