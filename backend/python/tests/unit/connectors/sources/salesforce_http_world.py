@@ -49,6 +49,9 @@ from tests.support import trash_store
 from tests.support.eventually import until
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.trash_store import TrashStore, TrashWorld
+from tests.unit.connectors.sources.test_salesforce_people_and_companies import (
+    _Store as _PeopleStore,
+)
 from tests.unit.connectors.sources.test_salesforce_private_files import _OrgWithMarks
 
 if TYPE_CHECKING:
@@ -453,7 +456,11 @@ class Salesforce(_OrgWithMarks):
 
 
 class _Store(TrashStore):
-    """With the organizations that stand for the accounts, which no other connector keeps."""
+    """With the organizations that stand for the accounts, which no other connector keeps, and what finds them and people."""
+
+    get_existing_keys = _PeopleStore.get_existing_keys
+    get_documents_paginated = _PeopleStore.get_documents_paginated
+    delete_nodes_if = _PeopleStore.delete_nodes_if
 
     async def get_all_orgs(self, *, is_external: bool = False, raise_on_error: bool = False) -> list[dict[str, Any]]:
         return [dict(org) for org in await super().get_all_orgs() if bool(org.get("isExternal")) == is_external]

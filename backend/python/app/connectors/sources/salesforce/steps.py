@@ -33,13 +33,13 @@ ACCOUNT_SOQL = (
     "FROM Account"
 )
 CONTACT_SOQL = (
-    "SELECT Id, FirstName, LastName, Email, Phone, AccountId, Account.Name, Title, Department, "
-    "Description, LeadSource, CreatedDate, LastModifiedDate FROM Contact"
+    "SELECT Id, FirstName, LastName, Email, Phone, AccountId, Title, Department, "
+    "Description, LeadSource, CreatedDate, LastModifiedDate, SystemModstamp, IsDeleted FROM Contact"
 )
 LEAD_SOQL = (
     "SELECT Id, FirstName, LastName, Email, Phone, Company, Title, Status, "
     "Rating, Industry, LeadSource, AnnualRevenue, CreatedDate, LastModifiedDate, ConvertedDate, "
-    "ConvertedContactId FROM Lead"
+    "ConvertedContactId, IsDeleted FROM Lead"
 )
 PRODUCT_SOQL = (
     "SELECT Id, Name, ProductCode, Family, IsActive, "

@@ -112,6 +112,7 @@ def _make_mock_deps():
     mock_tx.get_nodes_by_field_in = AsyncMock(return_value=[])
     mock_tx.get_nodes_by_filters = AsyncMock(return_value=[])
     mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "records/above"}])
+    mock_tx.get_edges_to_node = AsyncMock(return_value=[])
     mock_tx.get_all_orgs = AsyncMock(return_value=[])
     mock_tx.batch_upsert_orgs = AsyncMock()
     mock_tx.batch_upsert_people = AsyncMock()
@@ -2532,12 +2533,14 @@ class TestSyncContacts:
         dsp = connector.data_store_provider
         mock_tx = dsp.transaction.return_value
         # the account an earlier sync wrote, reached by the org's own prospect edge
-        mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "organizations/org-acme"}])
+        mock_tx.get_edges_from_node = AsyncMock(return_value=[
+            {"_to": "organizations/org-acme", "externalId": "account-1", "connectorId": "conn-sf-1"},
+        ])
 
         async def nodes(collection, field, values, *, raise_on_error=False) -> list[dict]:
             return [{"id": "org-acme", "name": "Acme Corp", "isExternal": True}] if collection == CollectionNames.ORGS.value else []
 
-        async def first_attempt_rolled_back(func, *args) -> object:
+        async def first_attempt_rolled_back(func, *args, **_) -> object:
             async with dsp.transaction() as tx_store:
                 await func(tx_store, *args)
             async with dsp.transaction() as tx_store:
@@ -2546,7 +2549,7 @@ class TestSyncContacts:
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=nodes)
         dsp.execute_in_transaction = first_attempt_rolled_back
         contact = {
-            "Id": "contact-1", "Email": "alice@example.com", "Account": {"Name": "Acme Corp"},
+            "Id": "contact-1", "Email": "alice@example.com", "AccountId": "account-1", "Account": {"Name": "Acme Corp"},
             "CreatedDate": "2024-01-01T00:00:00.000+0000", "LastModifiedDate": "2024-06-01T00:00:00.000+0000",
         }
 
@@ -2564,16 +2567,20 @@ class TestSyncContacts:
         connector = _make_connector()
         mock_tx = connector.data_store_provider.transaction.return_value
         # the account an earlier sync wrote, reached by the org's own prospect edge
-        mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "organizations/org-acme"}])
+        mock_tx.get_edges_from_node = AsyncMock(return_value=[
+            {"_to": "organizations/org-acme", "externalId": "account-1", "connectorId": "conn-sf-1"},
+        ])
 
         async def nodes(collection, field, values, *, raise_on_error=False) -> list[dict]:
             if collection == CollectionNames.ORGS.value:
                 return [{"id": "org-acme", "name": "Acme Corp", "isExternal": True}]
-            return [{"id": "person-stored", "email": "alice@example.com", "updatedAtTimestamp": 1}]
+            return [{
+                "id": "person-stored", "email": "alice@example.com", "sourceKey": "conn-sf-1:contact-1", "updatedAtTimestamp": 1,
+            }]
 
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=nodes)
         contact = {
-            "Id": "contact-1", "Email": "alice@example.com", "Account": {"Name": "Acme Corp"},
+            "Id": "contact-1", "Email": "alice@example.com", "AccountId": "account-1", "Account": {"Name": "Acme Corp"},
             "CreatedDate": "2024-01-01T00:00:00.000+0000", "LastModifiedDate": "2024-06-01T00:00:00.000+0000",
         }
 
@@ -5644,11 +5651,11 @@ class TestSyncContactsDeeper:
 
     @pytest.mark.asyncio
     async def test_raises_when_transaction_fails(self):
-        """If the batch upsert step raises, the outer except re-raises."""
+        """A store that is down ends the step; a row it refuses does not (test_salesforce_people_and_companies.py)."""
         connector = _make_connector()
         mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
         mock_tx.get_nodes_by_field_in = AsyncMock(return_value=[])
-        mock_tx.batch_upsert_people = AsyncMock(side_effect=Exception("DB crash"))
+        mock_tx.batch_upsert_people = AsyncMock(side_effect=ConnectionError("DB crash"))
 
         contact = {
             "Id": "contact-1",
@@ -5663,7 +5670,7 @@ class TestSyncContactsDeeper:
             "LeadSource": None,
             "Phone": None,
         }
-        with pytest.raises(Exception, match="DB crash"):
+        with pytest.raises(ConnectionError, match="DB crash"):
             await connector._sync_contacts(_async_iter_pages([contact]))
 
 
@@ -7229,7 +7236,10 @@ class TestSyncContactsRemaining:
         lm = "2024-06-01T00:00:00.000+0000"
         parsed_lm = _parse_salesforce_timestamp(lm)
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
-            [{"email": "alice@example.com", "id": "person-1", "updatedAtTimestamp": parsed_lm}],
+            [{
+                "email": "alice@example.com", "id": "person-1", "sourceKey": "conn-sf-1:003000000000001AAA",
+                "updatedAtTimestamp": parsed_lm,
+            }],
             [{"name": "Acme Corp", "id": "org-node-1"}],
         ])
         mock_tx.batch_upsert_people = AsyncMock()
@@ -7254,9 +7264,14 @@ class TestSyncContactsRemaining:
         connector = _make_connector()
         mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
         # the account an earlier sync wrote, reached by the org's own prospect edge
-        mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "organizations/org-node-1"}])
+        mock_tx.get_edges_from_node = AsyncMock(return_value=[
+            {"_to": "organizations/org-node-1", "externalId": "001000000000001AAA", "connectorId": "conn-sf-1"},
+        ])
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
-            [{"email": "alice@example.com", "id": "person-1", "updatedAtTimestamp": 100}],
+            [{
+                "email": "alice@example.com", "id": "person-1", "sourceKey": "conn-sf-1:003000000000001AAA",
+                "updatedAtTimestamp": 100,
+            }],
             [{"name": "Acme Corp", "id": "org-node-1", "isExternal": True}],
         ])
         mock_tx.delete_edges_to = AsyncMock()
@@ -7285,7 +7300,10 @@ class TestSyncContactsRemaining:
         connector = _make_connector()
         mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
         mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
-            [{"email": "bob@example.com", "id": "person-2", "updatedAtTimestamp": 100}],
+            [{
+                "email": "bob@example.com", "id": "person-2", "sourceKey": "conn-sf-1:003000000000002AAA",
+                "updatedAtTimestamp": 100,
+            }],
             [],
         ])
         mock_tx.delete_edges_to = AsyncMock()
@@ -7332,7 +7350,7 @@ class TestSyncLeadsRemaining:
         connector = _make_connector()
         mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
         mock_tx.get_nodes_by_field_in = AsyncMock(return_value=[
-            {"email": "lead@example.com", "id": "person-lead-1"},
+            {"email": "lead@example.com", "id": "person-lead-1", "sourceKey": "conn-sf-1:00Q000000000001AAA"},
         ])
         mock_tx.delete_edges_to = AsyncMock()
         mock_tx.batch_upsert_people = AsyncMock()
@@ -9975,7 +9993,7 @@ async def test_a_failed_ownership_read_stops_the_account_sync_before_any_write()
     with pytest.raises(RuntimeError, match="edges unreadable"):
         await connector._sync_accounts(_async_iter_pages([account]))
     mock_tx.batch_upsert_orgs.assert_not_awaited()
-    mock_tx.get_all_orgs.assert_awaited_with(raise_on_error=True)
+    mock_tx.get_edges_from_node.assert_awaited_with("organizations/org-1", "prospect", raise_on_error=True)
 
 
 @pytest.mark.asyncio

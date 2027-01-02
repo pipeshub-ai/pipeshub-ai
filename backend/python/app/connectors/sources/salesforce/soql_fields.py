@@ -34,7 +34,7 @@ DROPPABLE: dict[str, frozenset[str]] = {
         "website", "industry", "ownership", "phone", "dunsnumber", "owner.name", "type", "rating",
     }),
     "Contact": frozenset({
-        "phone", "account.name", "title", "department", "description", "leadsource",
+        "phone", "title", "department", "description", "leadsource",
     }),
     "Lead": frozenset({
         "phone", "company", "title", "status", "rating", "industry", "leadsource", "annualrevenue",

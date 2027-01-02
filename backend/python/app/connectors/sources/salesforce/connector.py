@@ -111,8 +111,23 @@ from app.connectors.sources.salesforce.field_security import (
     IncompleteListError,
     refused_for_good,
 )
+from app.connectors.core.base.data_store.graph_data_store import (
+    is_timeout,
+    take_timeout_retry,
+    wait_out_timeout,
+)
 from app.connectors.sources.salesforce.file_links import SalesforceFileLinks
 from app.connectors.sources.salesforce.hidden_values import drop_what_was_read_out, empty_hidden_values, named_by_subject
+from app.connectors.sources.salesforce.people_companies import (
+    MATCHED_BY_ID,
+    AccountCompanies,
+    CrmPeople,
+    PersonRow,
+    Placed,
+    changed_since,
+    removable_company,
+    save_rows,
+)
 from app.connectors.sources.salesforce.record_files import FilesSeen, FoundFile, SalesforceRecordFiles, file_name
 from app.connectors.sources.salesforce.record_waits import RecordWaits, freed_before, queue_failed_again
 from app.connectors.sources.salesforce.rows import (
@@ -226,7 +241,6 @@ from app.models.entities import (
     RecordType,
     TicketRecord,
 )
-from app.modules.entity_resolution.organizations import accounts_last, extracted_organization_id
 from app.modules.indexing.parse_now_marker import PARSE_NOW_AT, PARSE_NOW_STATUS, ParseNowStatus
 from collections import defaultdict
 
@@ -245,6 +259,7 @@ from app.models import entities
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.definition import Cardinality
 from app.models.work_state import StateCategory, state_category_of
+from app.services.graph_db.common.connector_delete import KEEPS_A_PERSON, removable_person
 from app.services.graph_db.common.record_visibility import HAS_INDEXED_COPY, in_connector_trash, is_searchable_record
 from app.connectors.utils.value_mapper import map_status
 from app.services.notification.types import (
@@ -526,9 +541,11 @@ class SalesforceContact(BaseModel):
     Department: Optional[str] = None
     LeadSource: Optional[str] = None
     Description: Optional[str] = None
-    Account: Optional[Dict[str, Any]] = None
+    AccountId: Optional[str] = None
     CreatedDate: Optional[str] = None
     LastModifiedDate: Optional[str] = None
+    SystemModstamp: Optional[str] = None
+    IsDeleted: Optional[bool] = None
 
 class SalesforceAccount(BaseModel):
     """A row from the Salesforce Account object."""
@@ -570,6 +587,7 @@ class SalesforceLead(BaseModel):
     LastModifiedDate: Optional[str] = None
     ConvertedDate: Optional[str] = None
     ConvertedContactId: Optional[str] = None
+    IsDeleted: Optional[bool] = None
 
 
 class SalesforceLineItem(BaseModel):
@@ -4146,7 +4164,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     nonlocal newly_synced_account_ids
                     self.logger.info("Syncing Accounts and sales prospect edges (incremental)...")
                     accounts_sync_point = await self.records_sync_point.read_sync_point(ACCOUNTS_SYNC_POINT_KEY)
-                    accounts_last_ts_ms = accounts_sync_point.get("lastSyncTimestamp")
+                    accounts_last_ts_ms = changed_since(accounts_sync_point)
                     soql_accounts_query = await self._readable_soql(api_version, "Account", ACCOUNT_SOQL)
                     if "Opportunity" in self._sight.refused:
                         soql_accounts_query = accounts_without_deals(soql_accounts_query)
@@ -4171,7 +4189,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     newly_synced_account_ids = await self._sync_accounts(account_pages)
                     await self._save_step_checkpoint(
                         ACCOUNTS_SYNC_POINT_KEY,
-                        {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
+                        {"lastSyncTimestamp": checkpoint_for(run_started_ms), **MATCHED_BY_ID},
                     )
                 await self._run_step("Account", ACCOUNT_SOQL, _accounts)
 
@@ -4179,21 +4197,22 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 async def _contacts() -> None:
                     self.logger.info("Syncing Contacts and sales contact edges (incremental)...")
                     contacts_sync_point = await self.records_sync_point.read_sync_point(CONTACTS_SYNC_POINT_KEY)
-                    contacts_last_ts_ms = contacts_sync_point.get("lastSyncTimestamp")
+                    contacts_last_ts_ms = changed_since(contacts_sync_point)
                     base_contacts_soql = await self._readable_soql(api_version, "Contact", CONTACT_SOQL)
                     if contacts_last_ts_ms:
                         soql_datetime = to_soql_datetime(contacts_last_ts_ms)
-                        soql_contacts_query = f"{base_contacts_soql} WHERE LastModifiedDate >= {soql_datetime} ORDER BY LastModifiedDate ASC"
+                        soql_contacts_query = f"{base_contacts_soql} WHERE SystemModstamp >= {soql_datetime} ORDER BY SystemModstamp ASC"
                         self.logger.debug("Incremental contacts sync: fetching since %s", soql_datetime)
                     else:
-                        soql_contacts_query = f"{base_contacts_soql} ORDER BY LastModifiedDate ASC"
+                        soql_contacts_query = f"{base_contacts_soql} ORDER BY SystemModstamp ASC"
                         self.logger.debug("Full contacts sync: no previous sync point")
                     await self._sync_contacts(
-                        self._soql_query_paginated(api_version=api_version, q=soql_contacts_query),
+                        self._soql_query_paginated(api_version=api_version, q=soql_contacts_query, queryAll=True),
+                        everything=not contacts_last_ts_ms,
                     )
                     await self._save_step_checkpoint(
                         CONTACTS_SYNC_POINT_KEY,
-                        {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
+                        {"lastSyncTimestamp": checkpoint_for(run_started_ms), **MATCHED_BY_ID},
                     )
                 await self._run_step("Contact", CONTACT_SOQL, _contacts)
 
@@ -4201,21 +4220,22 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 async def _leads() -> None:
                     self.logger.info("Syncing Leads and sales lead edges (incremental)...")
                     leads_sync_point = await self.records_sync_point.read_sync_point(LEADS_SYNC_POINT_KEY)
-                    leads_last_ts_ms = leads_sync_point.get("lastSyncTimestamp")
+                    leads_last_ts_ms = changed_since(leads_sync_point)
                     base_leads_soql = await self._readable_soql(api_version, "Lead", LEAD_SOQL)
                     if leads_last_ts_ms:
                         soql_datetime = to_soql_datetime(leads_last_ts_ms)
-                        soql_leads_query = f"{base_leads_soql} WHERE LastModifiedDate >= {soql_datetime} ORDER BY LastModifiedDate ASC"
+                        soql_leads_query = f"{base_leads_soql} WHERE SystemModstamp >= {soql_datetime} ORDER BY SystemModstamp ASC"
                         self.logger.debug("Incremental leads sync: fetching since %s", soql_datetime)
                     else:
-                        soql_leads_query = f"{base_leads_soql} ORDER BY LastModifiedDate ASC"
+                        soql_leads_query = f"{base_leads_soql} ORDER BY SystemModstamp ASC"
                         self.logger.debug("Full leads sync: no previous sync point")
                     await self._sync_leads(
-                        self._soql_query_paginated(api_version=api_version, q=soql_leads_query),
+                        self._soql_query_paginated(api_version=api_version, q=soql_leads_query, queryAll=True),
+                        everything=not leads_last_ts_ms,
                     )
                     await self._save_step_checkpoint(
                         LEADS_SYNC_POINT_KEY,
-                        {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
+                        {"lastSyncTimestamp": checkpoint_for(run_started_ms), **MATCHED_BY_ID},
                     )
                 await self._run_step("Lead", LEAD_SOQL, _leads)
 
@@ -6416,13 +6436,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
     ) -> Set[str]:
         """Sync Salesforce accounts page-by-page.
 
-        Per page: build org nodes + record groups, look up existing-org keys for the
-        page (delete stale prospect/customer/dealOf edges), then upsert orgs and create
-        new edges in a single per-page transaction.  Cross-page state is the running
-        `external_org_key_by_name` map (so brand-new accounts upserted in earlier pages
-        are recognized as existing in later pages) and `newly_synced_account_ids`.
+        Per page: build org nodes + record groups, find the company of each account by its
+        Salesforce id (`AccountCompanies`; delete stale prospect/customer/dealOf edges), then
+        upsert orgs and create new edges, in one transaction for each part of the page and
+        without the rows the store refuses (`save_rows`).  Cross-page state is `companies` and
+        `newly_synced_account_ids`.
 
-        Per-page commit semantics: a crash mid-stream leaves earlier pages persisted;
+        Per-part commit semantics: a crash mid-stream leaves earlier parts persisted;
         the sync point is only advanced if every page completes.
 
         Returns the set of Salesforce Account IDs created for the first time across all
@@ -6431,22 +6451,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         newly_synced_account_ids: set[str] = set()
         org_id = self.data_entities_processor.org_id
 
-        # One-time setup: snapshot existing external orgs into a name -> _key map.
-        # Updated in place each page so that newly upserted orgs are recognized as
-        # existing on subsequent pages (correct delete-then-recreate behaviour).
-        async with self.data_store_provider.transaction() as tx_store:
-            # Unknown is not empty: a failed read would re-create every account.
-            all_orgs = await tx_store.get_all_orgs(raise_on_error=True)
-            own_orgs = await self._own_external_orgs(tx_store, all_orgs or [])
-        external_org_key_by_name: Dict[str, str] = {o["name"]: o["_key"] for o in accounts_last(own_orgs)}
-
+        companies = AccountCompanies(org_id, self.connector_id)
         total_orgs = 0
-        total_record_groups = 0
 
         async for page in account_records_pages:
+            companies.next_page()
             page_new: set[str] = set()
             orgs_with_edges: List[Tuple[Org, RecordGroup, Dict, Optional[Dict]]] = []
-            record_groups_with_perms: list[tuple[RecordGroup, Optional[list[Permission]]]] = []
 
             for acc in page:
                 # A long nested Opportunities list comes back in pages of its own.
@@ -6483,9 +6494,6 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         source_created_at=start_time_ms,
                         source_updated_at=_parse_salesforce_timestamp(acc.LastModifiedDate),
                     )
-                    # None keeps the account's readers: the permission step writes them
-                    # from UserRecordAccess, and [] would clear them until it runs.
-                    record_groups_with_perms.append((record_group, None))
                     # The edge schemas need non-null timestamps; an account without dates gets now.
                     edge_created_ms = start_time_ms or get_epoch_timestamp_in_ms()
                     edge_updated_ms = _parse_salesforce_timestamp(acc.LastModifiedDate) or edge_created_ms
@@ -6494,6 +6502,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         "rating": rating,
                         "type": acc_type,
                         "externalId": account_id,
+                        "connectorId": self.connector_id,
                         "startTime": start_time_ms,
                         "endTime": end_time_ms,
                         "createdAtTimestamp": edge_created_ms,
@@ -6507,6 +6516,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             "type": acc_type,
                             "activeCustomer": active_customer,
                             "externalId": account_id,
+                            "connectorId": self.connector_id,
                             "since": end_time_ms,
                             "createdAtTimestamp": edge_created_ms,
                             "updatedAtTimestamp": edge_updated_ms,
@@ -6519,78 +6529,33 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             if not orgs_with_edges:
                 continue
 
-            if record_groups_with_perms:
-                await self.data_entities_processor.on_new_record_groups(
-                    record_groups_with_perms,
-                )
-                total_record_groups += len(record_groups_with_perms)
-
             async def write_orgs(
                 tx_store: TransactionStore, orgs_with_edges: list[tuple[Org, RecordGroup, dict, dict | None]],
-                page_new: set[str] = page_new,
-            ) -> None:
-                nonlocal external_org_key_by_name
-                all_orgs = await tx_store.get_all_orgs(is_external=True, raise_on_error=True)
-                external_org_key_by_name = {
-                    o["name"]: o.get("id", o.get("_key"))
-                    for o in accounts_last(await self._own_external_orgs(tx_store, all_orgs))
-                }
-                external_keys = set(external_org_key_by_name.values())
-                account_owners: dict[str, set[str | None]] | None = None
-                delete_tasks = []
-                for org, rg, _, _ in orgs_with_edges:
-                    existing_key = external_org_key_by_name.get(org.name)
-                    adopted = False
-                    if existing_key is not None and existing_key == extracted_organization_id(org_id, org.name):
-                        # Extraction's node found by its exact name: claimed only as below, once per page.
-                        existing_key = None
-                    if existing_key is None:
-                        # A node documents named before the CRM synced the
-                        # account (KG-13 3b): the account takes it over, so
-                        # those records link to it. Only extraction's own
-                        # deterministic key, never another account's.
-                        extracted = extracted_organization_id(org_id, org.name)
-                        # Not a node another account holds, nor one taken earlier in this page.
-                        if extracted in external_keys:
-                            if account_owners is None:
-                                account_owners = await self._account_org_owners(tx_store)
-                            holders = account_owners.get(extracted, set())
-                            if holders <= {rg.external_group_id}:
-                                existing_key = extracted
-                                adopted = not holders  # a rename of its holder is not a first sync
-                                external_keys.discard(extracted)
-                    if existing_key is not None:
-                        org.id = existing_key
-                        delete_tasks.append(tx_store.delete_edges_to(
-                            to_id=existing_key,
+            ) -> Placed:
+                placed = await companies.place(tx_store, orgs_with_edges, self._own_external_orgs)
+                for org, rg, prospect_edge, _ in orgs_with_edges:
+                    if org.id == prospect_edge["to_id"]:
+                        continue  # a new company has no edges yet
+                    await tx_store.delete_edges_to(
+                        to_id=org.id,
+                        to_collection=CollectionNames.ORGS.value,
+                        collection=CollectionNames.PROSPECT.value,
+                    )
+                    if "Opportunity" not in self._sight.refused:
+                        await tx_store.delete_edges_to(
+                            to_id=org.id,
                             to_collection=CollectionNames.ORGS.value,
-                            collection=CollectionNames.PROSPECT.value,
-                        ))
-                        if "Opportunity" not in self._sight.refused:
-                            delete_tasks.append(tx_store.delete_edges_to(
-                                to_id=existing_key,
-                                to_collection=CollectionNames.ORGS.value,
-                                collection=CollectionNames.CUSTOMER.value,
-                            ))
-                        delete_tasks.append(tx_store.delete_edges_from(
-                            rg.id,
-                            CollectionNames.RECORD_GROUPS.value,
-                            CollectionNames.DEAL_OF.value,
-                        ))
-                    if (existing_key is None or adopted) and rg.external_group_id:
-                        # An adopted node is old, but the account is first synced now.
-                        page_new.add(rg.external_group_id)
-                if delete_tasks:
-                    for _del in delete_tasks:
-                        await _del
+                            collection=CollectionNames.CUSTOMER.value,
+                        )
+                    await tx_store.delete_edges_from(
+                        rg.id,
+                        CollectionNames.RECORD_GROUPS.value,
+                        CollectionNames.DEAL_OF.value,
+                    )
 
                 await tx_store.batch_upsert_orgs(
                     [org.to_arango_org() for org, _, _, _ in orgs_with_edges]
                 )
-
-                # Mark these orgs as "existing" for subsequent pages.
-                for org, _, _, _ in orgs_with_edges:
-                    external_org_key_by_name[org.name] = org.id
 
                 prospect_edges = []
                 customer_edges = []
@@ -6632,34 +6597,59 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         dealof_edges, collection=CollectionNames.DEAL_OF.value,
                     )
 
-            await self.data_store_provider.execute_in_transaction(write_orgs, orgs_with_edges)
-            # An account is new only once its org is written, so its children are owed here,
-            # before the next page, which may fail.
-            newly_synced_account_ids |= page_new
-            await self._owe_children(tasks=page_new, files=page_new)
+                await companies.move_records(tx_store, orgs_with_edges, placed, self.logger)
+                return placed
 
-            total_orgs += len(orgs_with_edges)
+            async def save_orgs(
+                orgs_with_edges: list[tuple[Org, RecordGroup, dict, dict | None]], page_new: set[str] = page_new,
+            ) -> None:
+                nonlocal total_orgs
+                # None keeps the account's readers: the permission step writes them
+                # from UserRecordAccess, and [] would clear them until it runs.
+                await self.data_entities_processor.on_new_record_groups([(rg, None) for _, rg, _, _ in orgs_with_edges])
+                placed = await self.data_store_provider.execute_in_transaction(write_orgs, orgs_with_edges, explicit=True)
+                companies.settle(orgs_with_edges)
+                total_orgs += len(orgs_with_edges)
+                # An account is new only once its org is written, so its children are owed here,
+                # before the next page, which may fail.
+                page_new |= placed.new
+                await self._owe_children(tasks=page_new, files=page_new)
+                if placed.left:
+                    await self.data_store_provider.graph_provider.delete_nodes_if(
+                        CollectionNames.ORGS.value, sorted(placed.left), **removable_company(org_id),
+                    )
+
+            await save_rows(
+                orgs_with_edges, save_orgs,
+                lambda row, error: self._skip_record("account", row[1].external_group_id, error),
+                self._may_write_again,
+            )
+            newly_synced_account_ids |= page_new
 
         self.logger.info(
-            "Synced %d account orgs (%d record groups), %d newly created",
-            total_orgs, total_record_groups, len(newly_synced_account_ids),
+            "Synced %d account orgs and their record groups, %d newly created",
+            total_orgs, len(newly_synced_account_ids),
         )
         return newly_synced_account_ids
 
     async def _sync_contacts(
-        self, contact_records_pages: SalesforceRawPageStream,
+        self, contact_records_pages: SalesforceRawPageStream, *, everything: bool = False,
     ) -> None:
-        """Sync Salesforce Contacts page-by-page.  Each page opens its own transaction:
-        looks up existing People + Orgs, deletes stale contact/memberOf edges, upserts
-        the changed people, and recreates the edges.  Cross-page state is just two
-        running counters."""
+        """Sync Salesforce Contacts page-by-page.  Each part of a page (`save_rows`) is a transaction:
+        looks up the People stored for these contacts, deletes stale contact/memberOf edges,
+        upserts the changed people, and recreates the edges (`CrmPeople`).  Cross-page state
+        is the companies of the accounts and two running counters.  `everything`: the pages
+        hold every contact."""
         org_id = self.data_entities_processor.org_id
+        people = self._crm_people(CollectionNames.CONTACT, AccountCompanies(org_id, self.connector_id))
         total_changed = 0
         total_unchanged = 0
+        waiting: dict[str, str] = {}
+        freed: set[str] = set()
 
         async for raw_page in contact_records_pages:
             page = [SalesforceContact.model_validate(r) for r in raw_page]
-            contact_with_edges: List[Tuple[Person, Dict, Optional[Dict]]] = []
+            rows: list[PersonRow] = []
 
             for contact in page:
                 try:
@@ -6667,6 +6657,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     if not contact_id:
                         continue
                     email = contact.Email
+                    if contact.IsDeleted:
+                        rows.append(PersonRow(contact_id, email and email.lower()))
+                        continue
                     if not email:
                         self.logger.warning(
                             "Skipping contact %s: email not available (required for Person node)",
@@ -6675,7 +6668,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         continue
 
                     since_ms = _parse_salesforce_timestamp(contact.CreatedDate)
-                    contact_updated_ms = _parse_salesforce_timestamp(contact.LastModifiedDate)
+                    # A merge of accounts or an undelete moves SystemModstamp, LastModifiedDate may stay.
+                    contact_updated_ms = _parse_salesforce_timestamp(contact.SystemModstamp or contact.LastModifiedDate)
                     # The person and edge schemas need non-null timestamps; a contact without dates gets now.
                     edge_created_ms = since_ms or get_epoch_timestamp_in_ms()
                     edge_updated_ms = contact_updated_ms or edge_created_ms
@@ -6691,7 +6685,6 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     )
 
                     contact_edge = {
-                        "to_id": person.id,
                         "description": contact.Description,
                         "leadSource": contact.LeadSource,
                         "since": since_ms,
@@ -6699,182 +6692,109 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         "createdAtTimestamp": edge_created_ms,
                         "updatedAtTimestamp": edge_updated_ms,
                     }
-                    member_of_edge: Optional[Dict] = None
-                    account_obj = contact.Account or {}
-                    account_name = account_obj.get("Name")
-                    if account_name:
-                        member_of_edge = {
-                            "from_id": person.id,
-                            "accountName": account_name,
-                            "title": contact.Title,
-                            "department": contact.Department,
-                            "createdAtTimestamp": edge_created_ms,
-                            "updatedAtTimestamp": edge_updated_ms,
-                        }
-                    contact_with_edges.append((person, contact_edge, member_of_edge))
+                    member_of_edge = {
+                        "title": contact.Title,
+                        "department": contact.Department,
+                        "createdAtTimestamp": edge_created_ms,
+                        "updatedAtTimestamp": edge_updated_ms,
+                    }
+                    rows.append(PersonRow(
+                        contact_id, email.lower(), person, contact_edge, contact.AccountId, member_of_edge,
+                    ))
                 except Exception as e:
                     self._skip_record("contact", contact.Id, e)
                     continue
 
-            if not contact_with_edges:
+            if not rows:
                 continue
 
-            email_to_contact_ids: DefaultDict[str, List[str]] = defaultdict(list)
-            for p, dup_contact_edge, _ in contact_with_edges:
-                email_to_contact_ids[p.email.lower()].append(
-                    dup_contact_edge.get("externalId") if dup_contact_edge else None
-                )
-            for dup_contact_ids in email_to_contact_ids.values():
-                if len(dup_contact_ids) > 1:
-                    self.logger.warning(
-                        "Multiple Salesforce Contacts %s share an email. If only some of them "
-                        "changed, their CONTACT/MEMBER_OF edges may be dropped this sync.",
-                        dup_contact_ids,
-                    )
+            async def save_contacts(rows: list[PersonRow]) -> None:
+                nonlocal total_changed, total_unchanged
+                written = await self.data_store_provider.execute_in_transaction(people.write, rows, explicit=True)
+                total_changed += len(written.people)
+                total_unchanged += written.unchanged
+                waiting.update(written.waiting)
+                freed.update(await self._remove_unused_people(written.left))
 
-            async def write_contacts(
-                tx_store: TransactionStore, contact_with_edges: list[tuple[Person, dict, dict | None]]
-            ) -> tuple[list[tuple[Person, dict, dict | None]], set[str]]:
-                all_emails = [p.email.lower() for p, _, _ in contact_with_edges]
-                all_account_names = list({
-                    moe.get("accountName")
-                    for _, sce, moe in contact_with_edges
-                    if sce and moe and moe.get("accountName")
-                })
+            await save_rows(rows, save_contacts, lambda row, error: self._skip_record("contact", row.id, error), self._may_write_again)
 
-                people_coro = tx_store.get_nodes_by_field_in(
-                    collection=CollectionNames.PEOPLE.value,
-                    field="email",
-                    values=all_emails,
-                    raise_on_error=True,
-                )
-                orgs_coro = (
-                    tx_store.get_nodes_by_field_in(
-                        collection=CollectionNames.ORGS.value,
-                        field="name",
-                        values=all_account_names,
-                        raise_on_error=True,
-                    )
-                    if all_account_names
-                    else asyncio.gather()
-                )
-                existing_people_result, existing_orgs_result = await asyncio.gather(
-                    people_coro, orgs_coro
-                )
-                parent_org_id = self._get_parent_org_id()
-                email_map = {
-                    (node.get("email") or "").lower(): node
-                    for node in (existing_people_result or [])
-                    if parent_org_id is None or node.get("orgId") == parent_org_id
-                }
-                org_name_map = {
-                    node.get("name"): node
-                    for node in accounts_last(await self._own_external_orgs(tx_store, existing_orgs_result or []))
-                }
-
-                unchanged_emails: set = set()
-                delete_tasks = []
-                for person, contact_edge, _ in contact_with_edges:
-                    node = email_map.get(person.email.lower())
-                    if node:
-                        person.id = node.get("id") or node.get("_key")
-                        stored_updated = node.get("updatedAtTimestamp")
-                        incoming_updated = contact_edge.get("updatedAtTimestamp") if contact_edge else None
-                        if (
-                            stored_updated is not None
-                            and incoming_updated is not None
-                            and stored_updated == incoming_updated
-                        ):
-                            unchanged_emails.add(person.email.lower())
-                            continue
-                        delete_tasks.append(tx_store.delete_edges_to(
-                            to_id=person.id,
-                            to_collection=CollectionNames.PEOPLE.value,
-                            collection=CollectionNames.CONTACT.value,
-                        ))
-                        delete_tasks.append(tx_store.delete_edges_from(
-                            from_id=person.id,
-                            from_collection=CollectionNames.PEOPLE.value,
-                            collection=CollectionNames.MEMBER_OF.value,
-                        ))
-                if delete_tasks:
-                    for _del in delete_tasks:
-                        await _del
-
-                changed_contacts = [
-                    (p, sce, moe)
-                    for p, sce, moe in contact_with_edges
-                    if p.email.lower() not in unchanged_emails
-                ]
-                if changed_contacts:
-                    await tx_store.batch_upsert_people([p for p, _, _ in changed_contacts])
-
-                contact_edges = []
-                member_of_edges = []
-                for person, contact_edge, member_of_edge in changed_contacts:
-                    if contact_edge:
-                        contact_edge["to_id"] = person.id
-                        contact_edges.append({
-                            "from_id": org_id,
-                            "from_collection": CollectionNames.ORGS.value,
-                            "to_collection": CollectionNames.PEOPLE.value,
-                            **contact_edge,
-                        })
-                    if member_of_edge and contact_edge:
-                        # Read, not popped: a re-run after a deadlock reads it again.
-                        account_name = member_of_edge.get("accountName")
-                        if account_name:
-                            org_node = org_name_map.get(account_name)
-                            if org_node:
-                                member_of_edges.append({
-                                    **{k: v for k, v in member_of_edge.items() if k != "accountName"},
-                                    # After the edge's own fields: person.id is the stored one by now.
-                                    "from_id": person.id,
-                                    "from_collection": CollectionNames.PEOPLE.value,
-                                    "to_id": org_node.get("id") or org_node.get("_key"),
-                                    "to_collection": CollectionNames.ORGS.value,
-                                })
-
-                if contact_edges:
-                    await tx_store.batch_create_edges(
-                        contact_edges, collection=CollectionNames.CONTACT.value,
-                    )
-                if member_of_edges:
-                    await tx_store.batch_create_edges(
-                        member_of_edges, collection=CollectionNames.MEMBER_OF.value,
-                    )
-                return changed_contacts, unchanged_emails
-
-            changed_contacts, unchanged_emails = await self.data_store_provider.execute_in_transaction(write_contacts, contact_with_edges)
-
-            total_changed += len(changed_contacts)
-            total_unchanged += len(unchanged_emails)
-
+        if everything:
+            freed.update(await self._remove_former_people(people))
+        await self._give_addresses(people, {address: waiting[address] for address in sorted(freed & waiting.keys())})
         self.logger.info(
             "Synced %d contact person nodes and contact edges (%d unchanged, skipped)",
             total_changed, total_unchanged,
         )
 
+    async def _may_write_again(self, error: Exception, rows: int) -> bool:
+        """Whether a transaction with so many rows ran out of time and the sync may write them again, after a wait
+        (`GraphTimeoutBudget`)."""
+        if not is_timeout(self, error, explicit=True) or not take_timeout_retry():
+            return False
+        self.logger.warning("Graph transaction timed out writing %d rows; writing them again in smaller parts", rows)
+        await wait_out_timeout()
+        return True
+
+    def _crm_people(self, link: CollectionNames, companies: AccountCompanies | None = None) -> CrmPeople:
+        org_id, parent_org_id = self.data_entities_processor.org_id, self._get_parent_org_id()
+        return CrmPeople(
+            link.value, org_id=org_id, orgs=frozenset({parent_org_id} if parent_org_id else {None, org_id}),
+            connector_name=self.connector_name, connector_id=self.connector_id, companies=companies,
+        )
+
+    async def _remove_unused_people(self, people: Mapping[str, str | None]) -> set[str]:
+        """Those that nothing links any more: whoever wrote a record or may read one stays. Returns the addresses that are free now."""
+        if not people:
+            return set()
+        gone = await self.data_store_provider.graph_provider.delete_nodes_if(
+            CollectionNames.PEOPLE.value, sorted(people),
+            conditions=removable_person(self.data_entities_processor.org_id), unless_edges=KEEPS_A_PERSON,
+        )
+        return {people[key] for key in gone if people.get(key)}
+
+    async def _remove_former_people(self, people: CrmPeople) -> set[str]:
+        """Those an earlier version left at an address that a contact or a lead had before. Returns the addresses that are free now."""
+        freed: set[str] = set()
+        async for page in people.of_earlier_versions(self.data_store_provider.graph_provider):
+            freed |= await self._remove_unused_people(
+                await self.data_store_provider.execute_in_transaction(people.let_go_of_former, page, explicit=True),
+            )
+        return freed
+
+    async def _give_addresses(self, people: CrmPeople, waiting: dict[str, str]) -> None:
+        """To those who were stored without their address because somebody had it who is gone now."""
+        addresses = list(waiting)
+        for start in range(0, len(addresses), 500):
+            part = {address: waiting[address] for address in addresses[start:start + 500]}
+            await self.data_store_provider.execute_in_transaction(people.give_addresses, part, explicit=True)
+
     async def _sync_leads(
-        self, lead_records_pages: SalesforceRawPageStream,
+        self, lead_records_pages: SalesforceRawPageStream, *, everything: bool = False,
     ) -> None:
-        """Sync Salesforce Leads page-by-page.  Each page opens its own transaction:
-        looks up existing People, deletes stale lead edges, upserts the people, and
-        recreates the edges.
+        """Sync Salesforce Leads page-by-page.  Each part of a page (`save_rows`) is a transaction:
+        looks up the People stored for these leads, deletes stale lead edges, upserts the
+        people, and recreates the edges (`CrmPeople`).  `everything`: the pages hold every lead.
 
         lead edge fields: Company, Title, Status, Rating, Industry, LeadSource,
         AnnualRevenue, ExternalId, startTime (CreatedDate), endTime (ConvertedDate).
         """
         org_id = self.data_entities_processor.org_id
+        people = self._crm_people(CollectionNames.LEAD)
         total = 0
+        waiting: dict[str, str] = {}
+        freed: set[str] = set()
 
         async for raw_page in lead_records_pages:
             page = [SalesforceLead.model_validate(r) for r in raw_page]
-            lead_with_edges: List[Tuple[Person, Dict]] = []
+            rows: list[PersonRow] = []
             for lead in page:
                 try:
                     lead_id = lead.Id
                     if not lead_id:
+                        continue
+                    lead_email = lead.Email
+                    if lead.IsDeleted:
+                        rows.append(PersonRow(lead_id, lead_email and lead_email.lower()))
                         continue
                     # Salesforce hides the contact's id from a user who may not read contacts.
                     is_converted = bool(lead.ConvertedContactId or lead.ConvertedDate)
@@ -6900,7 +6820,6 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         "createdAtTimestamp": edge_created_ms,
                         "updatedAtTimestamp": edge_updated_ms,
                     }
-                    lead_email = lead.Email
                     if not lead_email:
                         self.logger.warning(
                             f"Skipping lead {lead_id}: missing email required for Person node",
@@ -6915,64 +6834,26 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         created_at=edge_created_ms,
                         updated_at=edge_updated_ms,
                     )
-                    lead_with_edges.append((person, edge_attrs))
+                    rows.append(PersonRow(lead_id, lead_email.lower(), person, edge_attrs))
                 except Exception as e:
                     self._skip_record("lead", lead.Id, e)
                     continue
 
-            if not lead_with_edges:
+            if not rows:
                 continue
 
-            async def write_leads(tx_store: TransactionStore, lead_with_edges: list[tuple[Person, dict]]) -> None:
-                all_emails = [p.email.lower() for p, _ in lead_with_edges]
-                existing_people = await tx_store.get_nodes_by_field_in(
-                    collection=CollectionNames.PEOPLE.value,
-                    field="email",
-                    values=all_emails,
-                    raise_on_error=True,
-                )
-                parent_org_id = self._get_parent_org_id()
-                email_map = {
-                    (node.get("email") or "").lower(): node
-                    for node in (existing_people or [])
-                    if parent_org_id is None or node.get("orgId") == parent_org_id
-                }
+            async def save_leads(rows: list[PersonRow]) -> None:
+                nonlocal total
+                written = await self.data_store_provider.execute_in_transaction(people.write, rows, explicit=True)
+                total += len(written.people)
+                waiting.update(written.waiting)
+                freed.update(await self._remove_unused_people(written.left))
 
-                ids_to_delete = []
-                for person, _ in lead_with_edges:
-                    node = email_map.get(person.email.lower())
-                    if node:
-                        person.id = node.get("id") or node.get("_key")
-                        ids_to_delete.append(person.id)
+            await save_rows(rows, save_leads, lambda row, error: self._skip_record("lead", row.id, error), self._may_write_again)
 
-                if ids_to_delete:
-                    await asyncio.gather(*[
-                        tx_store.delete_edges_to(
-                            to_id=pid,
-                            to_collection=CollectionNames.PEOPLE.value,
-                            collection=CollectionNames.LEAD.value,
-                        )
-                        for pid in ids_to_delete
-                    ])
-
-                await tx_store.batch_upsert_people([p for p, _ in lead_with_edges])
-
-                edges = [
-                    {
-                        "from_id": org_id,
-                        "from_collection": CollectionNames.ORGS.value,
-                        "to_id": p.id,
-                        "to_collection": CollectionNames.PEOPLE.value,
-                        **e,
-                    }
-                    for p, e in lead_with_edges
-                ]
-                await tx_store.batch_create_edges(edges, collection=CollectionNames.LEAD.value)
-
-            await self.data_store_provider.execute_in_transaction(write_leads, lead_with_edges)
-
-            total += len(lead_with_edges)
-
+        if everything:
+            freed.update(await self._remove_former_people(people))
+        await self._give_addresses(people, {address: waiting[address] for address in sorted(freed & waiting.keys())})
         self.logger.info("Synced %d lead person nodes and lead edges", total)
 
     async def _fetch_standard_pricebook_prices(

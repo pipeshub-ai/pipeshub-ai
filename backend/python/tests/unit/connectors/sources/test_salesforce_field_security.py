@@ -90,6 +90,7 @@ FIELDS: dict[str, dict[str, tuple[str, bool]]] = {
         "Email": ("Email", True), "Phone": ("Business Phone", True), "AccountId": ("Account ID", True), "Title": ("Title", True),
         "Department": ("Department", True), "Description": ("Contact Description", True), "LeadSource": ("Lead Source", True),
         "CreatedDate": ("Created Date", False), "LastModifiedDate": ("Last Modified Date", False),
+        "SystemModstamp": ("System Modstamp", False), "IsDeleted": ("Deleted", False),
     },
     "User": {"Id": ("User ID", False), "Name": ("Full Name", False), "Email": ("Email", False), "Title": ("Title", True)},
 }
