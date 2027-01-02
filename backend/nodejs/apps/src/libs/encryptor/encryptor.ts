@@ -8,6 +8,8 @@ import {
 import { Logger } from '../services/logger.service';
 import { cipherRing, secretKeyRing } from './secret-key-ring';
 
+const AUTH_TAG_BYTES = 16;
+
 const logger = Logger.getInstance({
   service: 'Encryption Service',
 });
@@ -136,6 +138,10 @@ export class EncryptionService {
       const iv = Buffer.from(textParts[0] as string, 'hex');
       const encryptedData = Buffer.from(textParts[1] as string, 'hex');
       const authTag = Buffer.from(textParts[2] as string, 'hex');
+      // The cipher always writes a full tag; any other length is not one of its values.
+      if (authTag.length !== AUTH_TAG_BYTES) {
+        throw new SecretUnavailable('unknown_format');
+      }
 
       let failure: unknown;
       for (const [index, key] of this.readKeys.entries()) {
