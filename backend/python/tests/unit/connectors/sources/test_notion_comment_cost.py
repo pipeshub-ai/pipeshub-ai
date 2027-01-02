@@ -719,20 +719,15 @@ async def test_a_page_read_in_full_again_leaves_the_refused_count() -> None:
     # Stored by a refused read before the refusal had a part of its own: the same text, refused again.
     (_EDITED, {"b1": 403}, f"{_EDITED}|comments:refused"),
     (f"{_EDITED}|bc:owed", {"b1": 403}, f"{_EDITED}|comments:refused|bc:owed"),
-    # A refused read that found no comments indexed none: read comments granted since, and the page has none.
-    (f"{_EDITED}|comments:refused", {}, f"{_EDITED}|comments:none"),
-    (f"{_EDITED}|comments:refused", {"b1": 404}, _EDITED),
-    # The comments a refused read found, found again with the refusal gone.
-    (f"{_EDITED}|comments:refused:0123456789abcdef", {}, None),
+    # Complete before, refused now, the same (no) comments found.
+    (f"{_EDITED}|comments:none", {"b1": 403}, f"{_EDITED}|comments:refused"),
 ])
 async def test_the_re_check_writes_a_new_comment_state_alone_without_indexing_the_page_again(
     stored: str, refused: dict[str, int], written: str,
 ) -> None:
-    notion = _Notion(blocks=4, comments={"b1": ["kept"]} if written is None else None)
+    notion = _Notion(blocks=4)
     notion.comment_status.update(refused)
     connector = _workspace(notion)
-    if written is None:
-        stored, written = _stored_digest(stored), _stored_digest(f"{_EDITED}|comments:0123456789abcdef")
     records = _Records()
     processor = connector.data_entities_processor
     processor.batch_update_nodes = records.batch_update_nodes
@@ -757,6 +752,12 @@ def _stored_digest(revision: str) -> str:
     (f"{_EDITED}|comments:refused", {"b1": ["now readable"]}, {}),
     # Comments read in full before, refused now: the stored digest is indexed text.
     (f"{_EDITED}|comments:0123456789abcdef", {}, {"b1": 403}),
+    # An incomplete read completed. What was indexed is what its stream read live, which the stored digest may not
+    # cover: the comments found then and now can match while the index holds one deleted since.
+    (f"{_EDITED}|comments:refused", {}, {}),
+    (f"{_EDITED}|comments:refused", {}, {"b1": 404}),
+    (f"{_EDITED}|comments:refused:0123456789abcdef", {"b1": ["kept"]}, {}),
+    (f"{_EDITED}|comments:partial:0123456789abcdef", {"b1": ["kept"]}, {}),
 ])
 async def test_the_re_check_saves_a_page_whose_indexed_text_changed(
     stored: str, comments: dict[str, list[str]], refused: dict[str, int],
@@ -764,6 +765,7 @@ async def test_the_re_check_saves_a_page_whose_indexed_text_changed(
     notion = _Notion(blocks=4, comments=comments)
     notion.comment_status.update(refused)
     connector = _workspace(notion)
+    stored = _stored_digest(stored)
     records = _Records()
     processor = connector.data_entities_processor
     processor.batch_update_nodes = records.batch_update_nodes
@@ -820,3 +822,23 @@ async def test_a_comment_a_refused_read_indexed_leaves_the_index_once_it_is_gone
     assert revision in (f"{_EDITED}|comments:none", _EDITED, f"{_EDITED}|comments:refused")
     connector._sync_comments.clear()
     assert "resolved since" not in await _stream(connector, revision)
+
+
+@pytest.mark.asyncio
+async def test_a_comment_only_the_stream_of_a_refused_read_indexed_leaves_the_index_once_it_is_gone() -> None:
+    """The sync read b1's comment and was refused b2's; b2 became readable before the page streamed, so the index holds
+    both. b2's comment is deleted, and the re-check finds b1's alone: the comments its sync found."""
+    notion = _Notion(blocks=4, comments={"b1": ["kept"], "b2": ["deleted since"]})
+    notion.comment_status["b2"] = 403
+    connector = _workspace(notion)
+    stored = await _sync_edited(connector)
+    assert stored.startswith(f"{_EDITED}|comments:refused:")
+    notion.comment_status.clear()
+    connector._sync_comments.clear()
+    assert "deleted since" in await _stream(connector, stored)
+    del notion.comments["b2"]
+    rows, records = await _recheck(connector, stored)
+    assert records.revisions == {}  # saved, so indexed again
+    revision = rows[0][0].external_revision_id
+    assert revision.startswith(f"{_EDITED}|comments:") and "refused" not in revision
+    assert "deleted since" not in await _stream(connector, revision)
