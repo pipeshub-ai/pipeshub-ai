@@ -391,6 +391,12 @@ class Verdict:
 _NEVER_CARRIED = "never_carried:"
 
 
+def _outside_attribute(row: Row, name: object) -> bool:
+    """Whether ``name`` is an attribute key ``row`` is outside of (another connector's, or outside the scope the key
+    names): neither a value of it, nor missing it, nor unknown, wherever the key is read."""
+    return is_attribute_key(name) and not attr.applies(row, str(name))
+
+
 def _attribute(cond: FieldCondition, row: Row) -> Verdict:
     """A condition on an attribute key. A record the key does not apply to (another connector's, or one outside the
     scope the key names) is left out, negated or not; an applicable record without a value is ``missing`` and a miss
@@ -398,7 +404,7 @@ def _attribute(cond: FieldCondition, row: Row) -> Verdict:
     key = cond.field
     if attr.is_unknown(row, key):
         return Verdict(None, frozenset({key}))
-    if not attr.applies(row, key):
+    if _outside_attribute(row, key):
         # Out of the condition whether it is negated or not, like a field the record's type never carries (``settle``):
         # a plain miss would turn into a match under a ``not``.
         return Verdict(None, frozenset({_NEVER_CARRIED + key}))
@@ -958,6 +964,8 @@ def aggregate_value(query: RecordQuery, rows: list[Row]) -> AggregateValue:
         # An added aggregate is the extension's value (``extension_value``), not one number here.
         return AggregateValue(None)
     name = str(query.aggregate.field)
+    # A record outside an attribute key neither holds a value of it nor lacks one: it is in neither count.
+    rows = [r for r in rows if not _outside_attribute(r, name)]
     read = [r for r in rows if not _aggregate_unknown(name, r)]
     known = [float(v) for v in (field_value(r, name) for r in read) if v is not None]
     missing, unknown = len(read) - len(known), len(rows) - len(read)
@@ -1169,16 +1177,20 @@ def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
     ``NAMED_ONLY``, told apart as the condition tells them ("nobody is assigned" does not match one whose node names
     somebody); and also ``VALUE_UNKNOWN``: by a person role, those that may be in another group (commenters not all
     read, a chat record with no author edge); by a field, those whose value is not known (an attribute not read yet or
-    not read whole, a field that can be not known, ``_value_not_known``), which may hold any. Empty for a grouping that
+    not read whole, a field that can be not known, ``_value_not_known``), which may hold any; by an attribute key,
+    ``NOT_KEPT``: records outside the key, which hold it neither with nor without a value. Empty for a grouping that
     tells its reasons itself."""
     by = query.group_by
     if by is None or by.organization or by.field == STATE_CATEGORY or by.field in LIST_FIELDS:
         return {}
     edges = _role_edges(by.person_role) if by.by_person or by.person_role is not None else set()
     name = by.field or by.month
-    out: dict[str, list[Row]] = {NO_VALUE: [], NAMED_ONLY: [], VALUE_UNKNOWN: []}
+    out: dict[str, list[Row]] = {NO_VALUE: [], NAMED_ONLY: [], VALUE_UNKNOWN: [], NOT_KEPT: []}
     for row in rows:
         if not _group_keys(query, row):
+            if _outside_attribute(row, by.field):
+                out[NOT_KEPT].append(row)
+                continue
             # A record whose value is not known (a chat record with no author edge, commenters not all read) is not one
             # that has none, so "(no X)" is never shown as exact for it.
             unknown = (attr.is_unknown(row, str(by.field)) if is_attribute_key(by.field)
@@ -1212,7 +1224,8 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
         unread = (f"unknown ({name} not read)" if is_attribute_key(by.field) or _mail_field(by.field)
                   else COMMENTERS_UNREAD_LABEL if by.person_role is not None and _role_edges(by.person_role) == {COMMENTED_BY}
                   else f"unknown ({name} not known)" if by.person_role is not None else f"unknown ({name} not stored)")
-        labels = {NO_VALUE: label, NAMED_ONLY: "(assignee named, not linked)", VALUE_UNKNOWN: unread}
+        labels = {NO_VALUE: label, NAMED_ONLY: "(assignee named, not linked)", VALUE_UNKNOWN: unread,
+                  NOT_KEPT: f"({name} does not apply)"}
         return [_group(query, why, labels[why], lacking) for why, lacking in without_group(query, rows).items()]
     members: dict[str, list[Row]] = defaultdict(list)
     for row in rows:
