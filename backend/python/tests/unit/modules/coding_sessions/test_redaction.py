@@ -50,6 +50,19 @@ def test_a_secret_header_of_curl_is_removed_whatever_its_value(header: str) -> N
     assert redact_text(f"curl -H '{header}'\"more\" https://x.test") == "curl -H «REDACTED:curl-header»"
 
 
+@pytest.mark.parametrize("word", [
+    "app,team:{}", "app]x:{}", "'app\n:{}'", "$'app\\x3a{}'", "$'app\\U0000003a{}'", '"app user:{}"', "app\\:{}", '"$USER:{}"', "{}:",
+])
+def test_an_unusual_user_does_not_hide_the_password(word: str) -> None:
+    for command in ("curl -u {} host", "curl --proxy-user {} https://x.test", 'curl "-u "{} host', "curl -u{} host"):
+        assert SECRET not in redact_text(command.replace("{}", word.replace("{}", SECRET), 1))
+
+
+def test_a_coded_colon_is_a_colon() -> None:
+    for text in ("curl -H $'X-Api-Key\\x3a {}' host", "$'password\\x3a {}'", "$'X-Api-Key\\072 {}'"):
+        assert SECRET not in redact_text(text.replace("{}", SECRET))
+
+
 def test_what_is_not_plain_takes_the_rest_of_the_command() -> None:
     assert redact_text("a\ncurl -s -u app:two\\ words https://x.test\nb") == "a\ncurl -s -u «REDACTED:curl-password»\nb"
     assert redact_text("curl -u 'app:two\nlines' https://x.test\nb") == "curl -u «REDACTED:curl-password»\nb"
@@ -108,7 +121,7 @@ def test_a_secret_header_given_to_curl_never_survives() -> None:
     "see token_url: https://x.test/oauth2/token1", "docker pull registry/token-service:v1.20.34", "call TokenStore::create2Tokens",
     'curl -H "X-Api-Key: $KEY_12345"', 'curl -H "Authorization: Bearer $T" https://x.test', "curl -H 'Content-Type: a/b' https://x.test",
     'curl -u "$USER:$PASS_1" https://x.test', 'curl -u app:"$PASS_1" https://x.test', "curl -u <user>:<password> https://x.test", "curl --user-agent app:12345678 https://x.test:8443/a1",
-    "curl https://x.test:80 && git push -u origin main", "curl https://x.test | sort -u | head", "curl -u app https://x.test:80", "docker run -u 1000:1000 app",
+    "curl https://x.test:80 && git push -u origin main", "curl https://x.test | sort -u | head", 'x="$(curl https://x.test:80 | sort -u "$dir/a.env")"', "curl https://x.test; diff -u <(a) b:c", "curl -u app https://x.test:80", "docker run -u 1000:1000 app", 'docker run --user "$(id -u):$(id -g)" curl',
     'run({"token_help": "Paste the token from step 2 here"})', 'run({"api_key": "{{API_KEY_12345}}"})', 'run({"token": "$TOKEN_12345"})',
 ])
 def test_what_holds_no_secret_is_kept(code: str) -> None:

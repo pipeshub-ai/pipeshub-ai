@@ -39,7 +39,7 @@ def _escaped(quote: int) -> str:
 _ADDRESS = r"[a-z][a-z0-9+.\-]{0,20}://"
 _NO_VALUE = rf"(?![\s$<`]|\{{\{{|{_ADDRESS}|«[^»\n]{{0,40}}»\\?[\"'])"
 _COLON = re.compile(
-    rf"(?i)(?<![A-Za-z0-9_\-/]){_NAME}\\?[\"']?[ \t]{{0,8}}:[ \t]{{0,8}}"
+    rf"(?i)(?<![A-Za-z0-9_\-/]){_NAME}\\?[\"']?[ \t]{{0,8}}(?::|\\+(?:x3a|u003a|U0000003a|0?72))[ \t]{{0,8}}"
     rf"(?:\\([\"']){_NO_VALUE}({_escaped(1)}{{8,}})(?=\\\1)"
     rf"|([\"']){_NO_VALUE}((?:\\[^\n]|(?!\3)[^\n\\]){{8,}})(?=\3)"
     rf"|\\?[\"']?(?!{_ADDRESS})([^\s\"'$<`«:(\[{{\\][^\s\"'`<«\\,;)}}]{{7,}}))"
@@ -47,36 +47,34 @@ _COLON = re.compile(
 # The name itself ends in the word (`password`, `x_api_key`), so what it holds is the secret; `token_help` is about one.
 _HOLDS_SECRET = re.compile(r"(?i)(?:password|passwd|secret|token|api[_\-]?key|access[_\-]?key|credential)$")
 
-# The user of a curl command. A plain `user:password` loses its password. Anything else with a colon behind it (quotes that
-# join, escapes, a command in the value, a string in a string) is not read at all: the rest of the command goes.
+# The user and the headers given to curl. A plain `user:password` loses its password and a plain header with the name of a
+# secret its value. What is plainly neither is kept. Anything else (quotes that join, escapes, a command in the value, a
+# string in a string) is not read at all: the rest of the command goes.
 _J = r"""(?:\\*["']|\\+|\$(?=["'])){0,9}"""  # what the shell drops inside a word: `-'u'`, `--us""er`, `-\u`
+_FLAGS = rf"(?:[#0-46afgijklnpqsvBGIJLNORSZ]{_J}){{0,12}}"
 
 
-def _option(names: str, letters: str) -> str:
-    long = "|".join(_J.join(name) for name in names.split())
-    return rf"""(?<![^\s"'`,;|&=(\[{{\\])(?:-{_J}-{_J}(?:{long})(?![\w\-])|-{_J}(?:[#0-46afgijklnpqsvBGIJLNORSZ]{_J}){{0,12}}{letters})"""
+def _option(name: str, letter: str) -> re.Pattern[str]:
+    long = rf"-{_J}-{_J}(?:{_J.join('proxy-')}{_J})?{_J.join(name)}(?![\w\-])"
+    return re.compile(
+        rf"""(?<![^\s"'`,;|&=(\[{{\\])(?:{long}|-{_J}{_FLAGS}{letter})"""
+        r"""(?=[ \t="'$\\]|`\w|(?:\\\s|\S){1,200}(?::|\\))"""  # `-uuser:password`, and not `-unset` or the end of a quoted `-u`
+        r"""(?:(\\*["'])\s*,\s*|\\*["'](?=\s))?(?:[ \t=]|\\+\r?\n)*(?![\s,;|&)\]}>]|<[(<\s]|\+%|$)"""  # group 1: an item of a list in source code
+    )
 
 
-_CURL_USER = re.compile(
-    _option("user proxy-user", "[uU]") +
-    r"""(?=[ \t="'$\\]|`\w|(?:\\\s|\S){1,200}:)"""  # `-uuser:password`, and not `-unset` or the end of a quoted `-u`
-    r"""(?:(\\*["'])\s*,\s*|\\*["'](?=\s))?(?:[ \t=]|\\+\r?\n)*(?![\s,;|&)\]}]|\+%|$)"""
-)
-_CURL_HEADER = re.compile(
-    _option("header proxy-header", "H") +
-    rf"""(?:(\\*["'])\s*,\s*|\\*["'](?=\s))?[ \t=]*(?=[^\w\s]{{0,9}}(?i:{_NAME}|cookie|x-auth|(?:proxy-)?authorization)[^\w\s:]{{0,9}}[ \t]*:)"""
-)
-_REFERENCE = r"(?:\$\w+|\$\{\w+\}|<[\w .\-]{1,60}>|«[^»\n]{0,40}»)"
-_END = r"(?=[\s;|&)]|$)"  # of a word
-_ITEM_END = r"(?=\s*[,)\]])"  # of an item of a list in source code
-_USER = rf"""((\\*["'])?(?:[\w.@%+\-]{{1,200}}|{_REFERENCE}):)(?:({_REFERENCE})|[\w.@%+\-=~!#*/^?]+)(?(2)\2)"""
-_HEADER = rf"""((\\*["'])?[\w\-]+:[ \t]*)(?:((?:\w+ )?{_REFERENCE})|(?(2)[^"'\\$`\s][^"'\\$`\n]*|[\w.%+\-=~/]+))(?(2)\2)"""
-# By what follows: the end of a word, or the end of an item.
-_PLAIN = {(what, item): re.compile(value + end) for what, value in (("user", _USER), ("header", _HEADER)) for item, end in ((False, _END), (True, _ITEM_END))}
-_NO_SECRET = re.compile(rf"""(?:(\\*["'])?(?:[\w.@%+\-/~]+|{_REFERENCE})(?(1)\1)|(?:\\*"|)(?:[\w.@\-]+|{_REFERENCE})(?:\\*"|):(?:\\*"|){_REFERENCE}(?:\\*"|))(?:{_END}|{_ITEM_END})""")
-_COLON_SIGN = re.compile(r":|\\+(?:x3a|u003a|0?72)", re.IGNORECASE)
+_CURL_USER, _CURL_HEADER = _option("user", "[uU]"), _option("header", "H")
+_REFERENCE = r"(?:\$\w+|\$\(id -[ug]n?\)|\$\{\w+(?:\[\w+\])?\}|<[\w .\-]{1,60}>|«[^»\n]{0,40}»)"
+_BARE, _QUOTED = r"""[^\s"'\\$`;|&()<>«]""", r"""[^"'\\$`\n«]"""  # characters that mean nothing else to a shell
+_USER = rf"""((\\*["'])?(?:{_REFERENCE}|(?(2)(?:(?!:){_QUOTED})|(?:(?!:){_BARE})){{1,200}}):)(?:({_REFERENCE})|(?(2){_QUOTED}+|{_BARE}+))(?(2)\2)"""
+_HEADER = rf"""((\\*["'])?([\w\-]+):[ \t]*)(?:((?:\w+ )?{_REFERENCE})|(?(2)(?!\s){_QUOTED}+|{_BARE}+))(?(2)\2)"""
+_PASSED = rf"""(?:@?\\*"{_REFERENCE}(?:/[\w./\-]*)?\\*"|{_REFERENCE})"""
+_KEPT = rf"""(?:(\\*["'])(?:(?!:){_QUOTED})+\1|(?:(?!:){_BARE})+|\\*"(?:[\w.@\-]+|{_REFERENCE}):{_REFERENCE}\\*"|(?:[\w.@\-]+:)?{_PASSED}(?::{_PASSED})?)"""
+# By what ends the value: the end of a word, or for an item of a list what follows an item.
+_CURL_VALUES = [tuple(re.compile(value + end) for value in (_KEPT, _USER, _HEADER)) for end in (r"(?=[\s;|&)]|$)", r"(?=\s*[,)\]])")]
+_NO_COLON = re.compile(r"""[^"'\\$`:\n]*(["'])(?=[\s;|&),\]]|$)""")
+_SECRET_HEADER = re.compile(rf"(?i){_NAME}|cookie|x-auth|authorization")
 _LINE = re.compile(r"(?:[^\\\n]+|\\+(?:\r?\n|[^\n]?))*")  # lines continued with a backslash are one, in a string with more
-
 # Up to a line break that is in no quotes. A quote that is never closed goes to the end of the text.
 _QUOTED_LINE = re.compile(r"""(?:[^\\'"$\n]+|(?:\\\\)+(?:\\?\r?\n)?|\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*(?:'|\Z)|'[^']*(?:'|\Z)|"(?:[^"\\]|\\[\s\S])*(?:"|\Z)|\$|\\\Z)*""")
 _QUOTE = re.compile(r'(?<!\\)"')
@@ -99,24 +97,26 @@ def _rest_of_command(text: str, at: int) -> int:
 def _curl_secrets(text: str) -> str:
     """Passwords given to curl, and its secret headers whatever their length. Every `-u` in a text that mentions curl counts,
     so the `-u 1000:1000` of a `docker run` there goes too: rather too much than too little."""
-    out, done, colon, line = [], 0, -1, -1
+    out, done = [], 0
     for option in sorted([*_CURL_USER.finditer(text), *_CURL_HEADER.finditer(text)], key=lambda m: m.end()):
-        at, what = option.end(), "user" if option.re is _CURL_USER else "header"
-        if at < done or _NO_SECRET.match(text, at):
+        at, is_user = option.end(), option.re is _CURL_USER
+        if at < done:
             continue
-        if colon < at:
-            colon = found.start() if (found := _COLON_SIGN.search(text, at)) else len(text)
-        if line < at:
-            line = _LINE.match(text, at).end()
-        if colon >= line:
-            continue
-        plain = _PLAIN[what, bool(option.group(1))].match(text, at)
-        if plain and plain.group(3) and not ("$" in plain.group(3) and (plain.group(2) or "").endswith("'")):
-            continue  # a placeholder, a mark or a reference, which `'…'` does not hold
-        # A quote before the option holds its value too: `"-u user:two words"`.
-        if text[option.start() - 1:option.start()] in ("'", '"') and text[option.start():at].rstrip()[-1:] not in "\"',":
+        kept, user, header = _CURL_VALUES[bool(option.group(1))]
+        before = text[option.start() - 1:option.start()]
+        if before in ("'", '"') and not text.count(before, option.start(), at) % 2:  # `"-u user:two words"`: the value is in there too
             plain = None
-        out += text[done:at], plain.group(1) if plain else "", _MARK.format(f"curl-{'password' if what == 'user' else what}"), (plain and plain.group(2)) or ""
+            if (nothing := _NO_COLON.match(text, at)) and nothing.group(1) == before:
+                continue
+        elif kept.match(text, at):
+            continue
+        elif plain := (user if is_user else header).match(text, at):
+            reference = plain.group(3 if is_user else 4)
+            if reference and not ("$" in reference and (plain.group(2) or "").endswith("'")):
+                continue  # a placeholder, a mark or a reference, which `'…'` does not hold
+            if not is_user and not _SECRET_HEADER.search(plain.group(3)):
+                continue
+        out += text[done:at], plain.group(1) if plain else "", _MARK.format("curl-password" if is_user else "curl-header"), (plain and plain.group(2)) or ""
         done = plain.end() if plain else _rest_of_command(text, at)
     return "".join([*out, text[done:]])
 
@@ -159,8 +159,8 @@ def redact_text(text: str) -> str:
         text = _INLINE.sub(_value("inline-secret", 3), text)
     if "--" in text:
         text = _FLAG.sub(_value("flag-secret", 3), text)
-    if ":" in text:
+    if ":" in text or "\\" in text:
         text = _COLON.sub(_named, text)
-        if "curl" in lowered:
-            text = _curl_secrets(text)
+    if "curl" in lowered:
+        text = _curl_secrets(text)
     return text
