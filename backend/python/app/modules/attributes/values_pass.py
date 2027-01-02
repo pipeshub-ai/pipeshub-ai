@@ -39,7 +39,14 @@ from app.modules.attributes.definition import ClaimMethod
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+    from collections.abc import (
+        Awaitable,
+        Callable,
+        Collection,
+        Iterable,
+        Mapping,
+        Sequence,
+    )
 
     from app.modules.attributes.definition import AttributeDefinition
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -50,15 +57,24 @@ logger = logging.getLogger(__name__)
 CHUNK_SIZE = 500
 #: Chunks per connector; a field past them is not fetched (``not_fetched`` in coverage).
 MAX_VALUE_PASSES = 4
+#: The chunk the sync's own list request reads.
+FIRST_VALUES_CHUNK = 1
 
 
-def assign_chunks(keys: Iterable[str], assigned: Mapping[str, int]) -> dict[str, int]:
+def assign_chunks(keys: Iterable[str], assigned: Mapping[str, int], *,
+                  pinned: Collection[str] = ()) -> dict[str, int]:
     """The chunk of every key: ``assigned`` (a key's chunk from an earlier save) is kept; a new key goes to the lowest
     chunk with room, up to ``MAX_VALUE_PASSES``. A key that fits nowhere is left out. Lowest, because chunk 1 rides the
-    sync's own list request: a place there costs no request of its own."""
+    sync's own list request: a place there costs no request of its own.
+
+    A ``pinned`` key is always in chunk 1 and takes no room there: it is a fixed property the source's list payload
+    always carries (``AttributeSource.pinned_fields``), so it adds nothing to what the list request asks for, the limit
+    ``CHUNK_SIZE`` is about. Counting it would let the source's own fields, placed first on an older catalog, push it
+    into a chunk no pass of that source reads."""
     out: dict[str, int] = {}
     sizes: dict[int, int] = {}
-    ordered = list(dict.fromkeys(keys))
+    ordered = [k for k in dict.fromkeys(keys) if k not in pinned]
+    out.update(dict.fromkeys((k for k in dict.fromkeys(keys) if k in pinned), FIRST_VALUES_CHUNK))
     for key in ordered:
         chunk = assigned.get(key)
         if isinstance(chunk, int) and 1 <= chunk <= MAX_VALUE_PASSES:

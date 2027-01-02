@@ -285,7 +285,8 @@ class AttributeKit:
             except (InvalidAttribute, keys.InvalidKey):
                 refused += 1
         held = {k: c for k, c in (stored_chunks or {}).items() if c > 0}
-        placed = assign_chunks([d.key for d in out], held)
+        pinned = {d.key for d in out if source_field_ref(self.source, d) in self.source.pinned_fields}
+        placed = assign_chunks([d.key for d in out], held, pinned=pinned)
         out = [replace(d, values_chunk=placed.get(d.key, 0)) for d in out]
         carried = frozenset(d.key for d in out if d.values_chunk > 0 and held.get(d.key) == d.values_chunk)
         return DefinitionsPass(tuple(out), left_out, refused, self.fetched(out, max_fetched=max_fetched), carried)
@@ -298,7 +299,10 @@ class AttributeKit:
         ordered = sorted(definitions, key=lambda d: self.source.field_order(source_field_ref(self.source, d)))
         if any(d.values_chunk > 0 for d in ordered):
             ordered = [d for d in ordered if d.values_chunk == FIRST_CHUNK]
-        return {source_field_ref(self.source, d): d for d in ordered[:max_fetched]}
+        pinned = [d for d in ordered if source_field_ref(self.source, d) in self.source.pinned_fields]
+        # The bound is the list request's: a pinned property is in every payload already (``assign_chunks``).
+        rest = [d for d in ordered if source_field_ref(self.source, d) not in self.source.pinned_fields]
+        return {source_field_ref(self.source, d): d for d in (*pinned, *rest[:max_fetched])}
 
     def values(self, record: Mapping[str, Any], fetched: Mapping[str, AttributeDefinition]) -> dict[str, Any]:
         return record_values(self.source, record, fetched)
@@ -358,8 +362,10 @@ class AttributeKit:
         # Saved with no chunk: a key the source had stopped listing (``_keep_removed``), or one whose demotion failed
         # below. Either way no pass read it in chunk 1, so chunk 1 does not carry an ``indexed`` it still holds.
         restored = {d.key for d in stored if d.values_chunk == 0}
+        # A key moved into chunk 1 from a later one (a property pinned since) earned any ``indexed`` it holds there.
         placed = {d.key for d in found.definitions if d.key not in found.carried
-                  and (d.values_chunk > FIRST_CHUNK or (d.values_chunk == FIRST_CHUNK and d.key in restored))}
+                  and (d.values_chunk > FIRST_CHUNK or (d.values_chunk == FIRST_CHUNK
+                                                        and (d.key in restored or held.get(d.key, 0) > FIRST_CHUNK)))}
         removed_keys = ({d.key for d in stored} | set(held)) - live
         # A retyped key's records hold values read under the old type: none is current until it is read again.
         demoted = placed | removed_keys | cut | retyped | joined

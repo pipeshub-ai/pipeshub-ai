@@ -5,6 +5,7 @@ none."""
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -13,11 +14,15 @@ import pytest
 from app.connectors.core.attributes.kit import MAX_FETCHED_FIELDS
 from app.connectors.sources.linear import label_groups
 from app.connectors.sources.linear.connector import TEAM_ISSUES_CHECKPOINT_PREFIX
+from app.connectors.sources.zendesk import custom_fields as zendesk_fields
 from app.modules.attributes.canonical import canonical_epoch_ms
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.claims import Unreadable, is_unreadable, unreadable_reason
-from app.modules.attributes.coverage import INDEXED
+from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageStore
 from app.modules.attributes.definition import AttributeType, Visibility
+from app.modules.attributes.values_pass import CHUNK_SIZE
 from app.sources.client.linear.graphql_op import LinearGraphQLOperations
+from tests.support.in_memory_config import InMemoryConfigService
 from tests.unit.connectors.sources.linear.test_linear_connector_behaviour import (
     CONNECTOR_ID,
     _issue,
@@ -104,10 +109,65 @@ def test_the_property_ids_never_meet_a_label_id() -> None:
 
 
 def test_the_properties_are_fetched_however_many_groups_the_workspace_has() -> None:
-    labels = [_label(f"g{n:04}", f"Group {n}", group=True) for n in range(MAX_FETCHED_FIELDS + 5)]
+    labels = _groups(MAX_FETCHED_FIELDS + 5)
     kit = label_groups.attribute_kit_for(CONNECTOR_ID, "LINEAR")
     fetched = kit.definitions(label_groups.pass_definitions(labels)).fetched
     assert set(label_groups.BUILTIN_SPECS) <= set(fetched)
+
+
+def _groups(count: int) -> list[dict[str, Any]]:
+    return [_label(f"g{n:04}", f"Group {n}", group=True) for n in range(count)]
+
+
+def _chunks(found: Any) -> dict[str, int]:  # noqa: ANN401
+    return {d.key: d.values_chunk for d in found.definitions}
+
+
+def _property_chunks(found: Any) -> dict[str, int]:  # noqa: ANN401
+    return {k.split(PROPERTY)[1]: c for k, c in _chunks(found).items() if PROPERTY in k}
+
+
+@pytest.mark.parametrize("stored_groups", [CHUNK_SIZE, CHUNK_SIZE - 8, CHUNK_SIZE - len(label_groups.BUILTIN_SPECS)])
+def test_an_older_catalog_gets_every_property_in_chunk_one_and_moves_no_group(stored_groups: int) -> None:
+    """A catalog saved before the properties existed, its chunk 1 full or nearly (492 groups leave room for 8 of the 9).
+    Linear reads no chunk past the first, so a property placed in chunk 2 would read unknown for ever."""
+    kit = label_groups.attribute_kit_for(CONNECTOR_ID, "LINEAR")
+    before = kit.definitions(label_groups.group_definitions(_groups(stored_groups + 20)))
+    held = _chunks(before)
+    again = kit.definitions(label_groups.pass_definitions(_groups(stored_groups + 20)), stored_chunks=held)
+    assert _property_chunks(again) == dict.fromkeys(label_groups.BUILTIN_SPECS, 1)
+    assert {k: c for k, c in _chunks(again).items() if k in held} == held, "no group moved"
+    assert set(label_groups.BUILTIN_SPECS) <= set(again.fetched)
+    assert {d.key for d in again.fetched.values()} == {k for k, c in _chunks(again).items() if c == 1}
+
+
+def test_a_new_catalog_of_a_full_chunk_of_groups_keeps_every_property_fetched() -> None:
+    kit = label_groups.attribute_kit_for(CONNECTOR_ID, "LINEAR")
+    found = kit.definitions(label_groups.pass_definitions(_groups(CHUNK_SIZE)))
+    assert _property_chunks(found) == dict.fromkeys(label_groups.BUILTIN_SPECS, 1)
+    assert len(found.fetched) == CHUNK_SIZE + len(label_groups.BUILTIN_SPECS)
+    assert sum(1 for k, c in _chunks(found).items() if c == 1 and PROPERTY not in k) == CHUNK_SIZE
+
+
+async def test_a_property_stored_in_a_later_chunk_moves_to_chunk_one_and_is_demoted() -> None:
+    """Moved into chunk 1, its ``indexed`` was earned in a chunk no pass of Linear writes: building until a whole read."""
+    config = InMemoryConfigService()
+    kit = label_groups.attribute_kit_for(CONNECTOR_ID, "LINEAR")
+    key = f"{CONNECTOR_ID}/issue:state_type"
+    first = await kit.register(config, "org-1", label_groups.pass_definitions([]))  # type: ignore[arg-type]
+    moved = [replace(d, values_chunk=2) if d.key == key else d for d in first.definitions]
+    await GenerationalCatalogStore(config).save_scope("org-1", CONNECTOR_ID, moved)  # type: ignore[arg-type]
+    await CoverageStore(config).update("org-1", CONNECTOR_ID, lambda _: dict.fromkeys((d.key for d in moved), INDEXED))  # type: ignore[arg-type]
+    again = await kit.register(config, "org-1", label_groups.pass_definitions([]))  # type: ignore[arg-type]
+    assert _chunks(again)[key] == 1
+    coverage = await CoverageStore(config).load("org-1", CONNECTOR_ID)  # type: ignore[arg-type]
+    assert coverage[key] == BUILDING
+    assert coverage[f"{CONNECTOR_ID}/issue:started_at"] == INDEXED, "a property that stayed keeps its coverage"
+
+
+def test_zendesk_pins_its_built_in_properties_too() -> None:
+    assert zendesk_fields.SOURCE.pinned_fields == frozenset(zendesk_fields.BUILTIN_SPECS)
+    assert label_groups.SOURCE.pinned_fields == frozenset(label_groups.BUILTIN_SPECS)
 
 
 def test_a_relisting_is_owed_once_so_every_stored_issue_gets_its_properties() -> None:

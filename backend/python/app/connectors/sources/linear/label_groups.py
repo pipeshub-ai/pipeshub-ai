@@ -70,6 +70,8 @@ BUILTIN_DATES: dict[str, str] = {
 class LinearAttributeSource(AttributeSource):
     log_name = "linear"
     record_audiences = frozenset({MEMBER, GUEST})
+    # No pass of Linear reads a chunk past the first: values come only from the issue listing.
+    pinned_fields = frozenset(BUILTIN_SPECS)
 
     def field_spec(self, raw: Mapping[str, Any]) -> FieldSpec | None:
         """``raw`` is an item of ``group_definitions``."""
@@ -89,8 +91,7 @@ class LinearAttributeSource(AttributeSource):
         return raw
 
     def field_order(self, field_id: str) -> tuple[Any, ...]:
-        # The properties first: every issue has them, and a workspace with many groups would otherwise push them out of
-        # the fetched fields.
+        # The properties first, so the catalog's bound on definitions never leaves one out.
         return (field_id not in BUILTIN_SPECS, field_id)
 
 
