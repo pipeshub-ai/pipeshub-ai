@@ -151,7 +151,7 @@ class TestConnectors:
         assert (update.record.is_read, update.record.flag_status, update.record.importance) == (True, "FLAGGED", "HIGH")
 
     @pytest.mark.parametrize("make", [_team, _personal])
-    async def test_a_read_change_writes_the_mail_alone_without_listing_attachments(self, make) -> None:  # noqa: ANN001
+    async def test_a_read_change_writes_the_mail_alone_without_listing_attachments(self, make) -> None:
         connector = _ready(make())
         connector._nothing_to_write = AsyncMock(return_value=True)
         connector._process_email_attachments_with_folder = AsyncMock(return_value=[])
@@ -165,7 +165,7 @@ class TestConnectors:
         connector._process_email_attachments_with_folder.assert_not_called()
 
     @pytest.mark.parametrize("make", [_team, _personal])
-    async def test_an_unchanged_mail_with_no_state_read_is_left_as_it_is(self, make) -> None:  # noqa: ANN001
+    async def test_an_unchanged_mail_with_no_state_read_is_left_as_it_is(self, make) -> None:
         connector = _ready(make())
         connector._nothing_to_write = AsyncMock(return_value=True)
         connector._process_email_attachments_with_folder = AsyncMock(return_value=[])
@@ -185,11 +185,11 @@ class TestSavedLink:
                 OutlookSyncPointKeys.READ_PAST_FILTER_CAP: True, OutlookSyncPointKeys.FOLDER_ID: "f1", **extra}
 
     @pytest.mark.parametrize("make", [_team, _personal])
-    def test_a_link_saved_before_the_read_selected_the_state_is_not_continued(self, make) -> None:  # noqa: ANN001
+    def test_a_link_saved_before_the_read_selected_the_state_is_not_continued(self, make) -> None:
         assert make()._saved_delta_link(self._point()) is None
 
     @pytest.mark.parametrize("make", [_team, _personal])
-    def test_a_link_whose_read_selects_the_state_is_continued(self, make) -> None:  # noqa: ANN001
+    def test_a_link_whose_read_selects_the_state_is_continued(self, make) -> None:
         point = self._point(**{OutlookSyncPointKeys.SELECTS_MAIL_STATE: True})
         assert make()._saved_delta_link(point) == "https://graph/delta?t=1"
 
