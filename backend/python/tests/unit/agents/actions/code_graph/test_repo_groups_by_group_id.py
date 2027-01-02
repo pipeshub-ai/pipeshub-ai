@@ -35,3 +35,10 @@ async def test_a_name_still_reaches_every_repo_that_ends_in_it() -> None:
     g = Groups(3)
     groups = await ops._repo_groups(g, ORG, "common", CONN)
     assert groups == sorted(["common", *(f"top{i}" for i in range(3)), *(f"code-ext{i}" for i in range(3))]) and g.child_reads == 3
+
+
+async def test_an_owner_and_name_reads_that_repo_only() -> None:
+    """`owner3/common` is not `owner1/common`: the other repos with the same last segment are not candidates, so they cannot use up a scan."""
+    g = Groups(5)
+    groups = await ops._repo_groups(g, ORG, "owner3/common", CONN)
+    assert groups == ["code-ext3", "owner3/common", "top3"] and g.child_reads == 1, (groups, g.child_reads)
