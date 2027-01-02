@@ -1607,7 +1607,7 @@ Each mail job the mail consumer takes from the broker writes exactly one `mail.s
 | Field | Value |
 | --- | --- |
 | `outcome` | `success`, `failure`, or `skipped` (not attempted) |
-| `reason` | failure: `permanent` (the server refused the message), `indeterminate` (the send deadline passed while the server may still deliver it, so it is not retried), `unavailable` (sending is paused after repeated connection failures), `attempts_exhausted`, `budget_exhausted` (no time left for another attempt), `link_failed`, `exception`; skipped: `smtp_not_configured`, `invalid_payload`, `smtp_optional` (a mail sent only if SMTP is set, at INFO) |
+| `reason` | failure: `permanent` (the server refused the message), `indeterminate` (the send deadline passed, or the connection was lost after the message was handed over: the server may still deliver it, so it is not retried), `unavailable` (sending is paused after repeated connection failures), `attempts_exhausted`, `budget_exhausted` (no time left for another attempt), `link_failed`, `exception`; skipped: `smtp_not_configured`, `invalid_payload`, `smtp_optional` (a mail sent only if SMTP is set, at INFO) |
 | `error_class` | from `mailErrorClass` (`modules/mail/types/mail-event.types.ts`), below |
 | `attempt` | turns of the retry loop (0 when none ran). A turn that could not read the SMTP settings counts, though nothing was sent: a job whose settings were unreadable and then missing ends `smtp_not_configured` with `attempt=1` |
 | `smtp_code` | the server's reply code (`550`), when it answered |
@@ -1635,7 +1635,7 @@ DEBUG `mail.send.retry` (`attempt`, `error_class`, `smtp_code`, `next_retry_ms`)
 - **The direct route** (`POST /api/v1/mail/emails/sendEmail`) writes no line of its own: the request's `http.request.error` is
   the one line. A failure the server caused carries a text-free `{ status }` cause, so it is `upstream_5xx`, `unavailable` or
   `timeout` (WARNING), and the client gets that status: 502 (a refused message or a server error), 503 (a temporary refusal
-  or a lost connection) or 504 (the deadline passed). Our own failures (an unknown template, our sender refused) stay a 500
+  or a connection lost before the message was handed over) or 504 (the deadline passed, or the connection was lost after that). Our own failures (an unknown template, our sender refused) stay a 500
   `internal` (ERROR). A refused login or an unreachable server is answered 502 with the admin sentence and is `upstream_5xx`.
   SMTP not set up, or email turned off, is stopped before the send with a 400 `smtp_not_configured`; only email turned off
   while a send is already under way still ends `internal`.

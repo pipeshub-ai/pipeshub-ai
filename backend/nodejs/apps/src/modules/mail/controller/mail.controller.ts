@@ -26,7 +26,8 @@ import { SMTP_PROBLEM_MESSAGES } from '../types/mail-event.types';
 
 /**
  * A send the SMTP server failed answers the status the failure names: a refused message or a server error 502, a lost
- * connection 503, the deadline 504; the request's one line classes it by that status. Our own failures (an unknown
+ * connection 503, a mail that may have been taken all the same 504 (the deadline, or a connection lost after the message
+ * was handed over: not to be sent again); the request's one line classes it by that status. Our own failures (an unknown
  * template, our sender or login refused) are not here: they stay a 500 `internal`, with the stack.
  */
 const UPSTREAM_FAILURES: Partial<
@@ -79,10 +80,11 @@ export class MailController {
         // Not logged here: the error middleware writes the request's one line. `data` (the server's reply) quotes the
         // recipient, so it never reaches a log.
         // A bad SMTP setup is the admin's to fix; saying so beats "something went wrong".
-        const Failure =
-          (result.errorClass
-            ? UPSTREAM_FAILURES[result.errorClass]
-            : undefined) ?? InternalServerError;
+        const Failure = result.mayHaveBeenTaken
+          ? GatewayTimeoutError
+          : ((result.errorClass
+              ? UPSTREAM_FAILURES[result.errorClass]
+              : undefined) ?? InternalServerError);
         throw markClientSafe(
           result.problem
             ? new BadGatewayError(SMTP_PROBLEM_MESSAGES[result.problem])
@@ -118,6 +120,7 @@ export class MailController {
           status: false,
           data: result.error,
           errorClass: result.errorClass,
+          mayHaveBeenTaken: result.status === 'indeterminate',
           problem: 'problem' in result ? result.problem : undefined,
           invalidTemplateData:
             'invalidTemplateData' in result

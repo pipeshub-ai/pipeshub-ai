@@ -1,6 +1,6 @@
 import { inject, injectable, optional } from 'inversify';
 import nodemailer from 'nodemailer';
-import type { Transporter } from 'nodemailer';
+import type { SendMailOptions, Transporter } from 'nodemailer';
 import { Logger } from '../../../libs/services/logger.service';
 import { BadRequestError } from '../../../libs/errors/http.errors';
 import { AppConfig } from '../../tokens_manager/config/config';
@@ -10,6 +10,7 @@ import { forOrg, getCurrentOrgId } from '../../../libs/context/orgContext';
 import { inInstallOrg } from '../../../libs/repositories/identity/install-org';
 import { getEmailContent, getEmailText } from '../utils/email-content';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
+import { HandOver, watchHandOver } from '../utils/hand-over';
 import { smtpTransportOptions } from '../utils/smtp-transport';
 import {
   classifyMailError,
@@ -220,6 +221,7 @@ export class MailSenderService {
       maxConnections: SMTP_POOL_MAX_CONNECTIONS,
       maxMessages: SMTP_POOL_MAX_MESSAGES,
     });
+    watchHandOver(transporter);
     this.pooled = { key, transporter, inFlight: 0 };
     return this.pooled;
   }
@@ -456,6 +458,7 @@ export class MailSenderService {
       };
     }
 
+    const handOver = new HandOver();
     try {
       await this.sendWithDeadline(
         this.getTransporter(smtpConfig),
@@ -469,7 +472,8 @@ export class MailSenderService {
           ...(textContent === undefined ? {} : { text: textContent }),
           attachments: bodyData.attachments || [],
           ...mailHeaders,
-        },
+          handOver,
+        } as SendMailOptions,
         deadlineMs,
       );
       this.recordSuccess(key);
@@ -504,6 +508,20 @@ export class MailSenderService {
           : undefined;
       if (code === SMTP_DEADLINE_ERROR_CODE) {
         return { status: 'indeterminate', error: message, errorClass };
+      }
+      // The connection was lost with the message handed over and no answer to it: the server may have taken it.
+      if (
+        handOver.started &&
+        smtpCode === undefined &&
+        code &&
+        SMTP_CONNECTION_ERROR_CODES.has(code)
+      ) {
+        return {
+          status: 'indeterminate',
+          error:
+            'The connection to the mail (SMTP) server was lost while it was taking the email, which may still arrive',
+          errorClass,
+        };
       }
       // An unknown template is a caller bug; replaying it fails identically.
       const kind =
