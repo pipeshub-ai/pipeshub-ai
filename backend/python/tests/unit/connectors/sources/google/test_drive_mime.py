@@ -7,6 +7,7 @@ from app.connectors.sources.google.drive.utils.drive_mime import (
     classify_drive_mime,
     download_filename,
     drive_content_changed,
+    export_extension_for,
     is_not_exportable,
     permission_for_drive_item,
     permission_for_shared_drive,
@@ -25,9 +26,10 @@ FORM = "application/vnd.google-apps.form"
 @pytest.mark.parametrize(
     ("metadata", "extension"),
     [
-        ({"mimeType": DOC, "name": "x.py"}, "docx"),
-        ({"mimeType": SHEET, "name": "budget"}, "xlsx"),
-        ({"mimeType": SLIDES, "name": "deck.pptx"}, "pptx"),
+        # Drive gives fileExtension only for binary content: a native file has none, whatever its name says.
+        ({"mimeType": DOC, "name": "x.py"}, None),
+        ({"mimeType": SHEET, "name": "budget"}, None),
+        ({"mimeType": SLIDES, "name": "deck.pptx"}, None),
         ({"mimeType": "text/plain", "fileExtension": "TXT"}, "txt"),
         ({"mimeType": "text/plain", "name": "Notes.PDF"}, "pdf"),
         ({"mimeType": "image/png", "name": "photo"}, "png"),
@@ -38,6 +40,12 @@ FORM = "application/vnd.google-apps.form"
 )
 def test_resolve_extension(metadata: dict, extension: str | None) -> None:
     assert resolve_extension(metadata) == extension
+
+
+@pytest.mark.parametrize(("mime", "export"), [(DOC, "docx"), (SHEET, "xlsx"), (SLIDES, "pptx")])
+def test_a_native_file_is_still_exported_in_its_office_format(mime: str, export: str) -> None:
+    assert export_extension_for(mime) == export
+    assert export_extension_for(mime, pdf=True) == "pdf"
 
 
 def test_native_types_are_classified() -> None:

@@ -1403,12 +1403,13 @@ async def test_a_left_shared_drive_whose_records_cannot_be_removed_is_retried_ne
     assert "spec.txt" not in drive.names()
 
 
-async def test_a_google_doc_named_like_source_code_is_stored_as_docx(drive: Harness) -> None:
+async def test_a_google_doc_named_like_source_code_stores_no_extension_and_exports(drive: Harness) -> None:
     drive.world.add_item("doc", "script.py", parent=ROOT, owner=ME, mime=GDOC, content=b"doc body")
 
     await drive.sync()
 
-    assert drive.records.records["doc"].extension == "docx"
+    # Neither the name's suffix nor the export format: Drive gives a native file no fileExtension.
+    assert drive.records.records["doc"].extension is None
     assert drive.records.records["doc"].indexing_status != "AUTO_INDEX_OFF"
     connector = await drive.connector_()
     export = await connector.stream_record(drive.records.records["doc"])

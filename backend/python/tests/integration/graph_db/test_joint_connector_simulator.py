@@ -823,6 +823,8 @@ async def test_confluence_first_sync_holds_archived_pages(org: Org, monkeypatch:
 # ---- Google Drive ----------------------------------------------------------------------------------------------
 
 GOOGLE_KEY = json.dumps({"type": "service_account", "client_email": "sync@joint-sim.iam.example", "private_key": "x"})
+GDOC_MIME = "application/vnd.google-apps.document"
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
 async def test_drive_extension_filter_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -877,6 +879,70 @@ async def test_drive_extension_filter_with_text(org: Org, monkeypatch: pytest.Mo
                          marked={ids[e] for e in marked_ext}, label="txt")
     await _ask_and_check(org, owner, apps, [{"field": "extension", "in": ["md"]}], want={ids[e] for e in md},
                          marked=set(), label="md")
+
+
+async def test_drive_native_doc_is_found_by_media_type_not_as_a_word_file(
+    org: Org, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Drive gives ``fileExtension`` only for binary content: a Google Doc (even one named ``*.docx``) stores no
+    extension, so "Word files" leaves it out and its media type finds it. A native file stored with the old invented
+    extension loses it on the next full sync."""
+    from app.config.constants.arangodb import CollectionNames
+    from app.connectors.sources.google.drive.team.connector import (
+        GoogleDriveTeamConnector,
+    )
+
+    point_google_at(monkeypatch, SIM)
+    sim = Sim()
+    await sim.call("DELETE", "/_sim/faults")
+    people = [p for p in await sim.call("GET", "/_sim/google/users") if p["active"]]
+    admin = next(p["email"] for p in people if p["is_admin"])
+    owner = next(p["email"] for p in people if not p["is_admin"])
+    await org.setup([(p["email"], p["display_name"]) for p in people])
+    as_owner = {"Authorization": f"Bearer sim:{owner}"}
+
+    folder = await sim.call("POST", "/drive/v3/files", {"name": f"Native {uuid.uuid4().hex[:6]}", "parents": ["root"],
+                                                        "mimeType": "application/vnd.google-apps.folder"},
+                            headers=as_owner)
+    native = await sim.call("POST", "/drive/v3/files", {"name": "Plan.docx", "parents": [folder["id"]],
+                                                        "mimeType": GDOC_MIME}, headers=as_owner)
+    meta = json.dumps({"name": "plan.docx", "parents": [folder["id"]], "mimeType": DOCX_MIME})
+    body = (f"--joint\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n"
+            f"--joint\r\nContent-Type: {DOCX_MIME}\r\n\r\nSeen near the dock: {PHRASE}.\r\n--joint--\r\n").encode()
+    r = await sim.http.post("/upload/drive/v3/files?uploadType=multipart", content=body,
+                            headers={**as_owner, "Content-Type": "multipart/related; boundary=joint"})
+    assert r.status_code == 200, r.text[:300]
+    binary = str(r.json()["id"])
+    served = await sim.call("GET", f"/drive/v3/files/{native['id']}?fields=id,mimeType,fileExtension", headers=as_owner)
+    assert "fileExtension" not in served, served
+
+    connector = await org.add_connector(
+        GoogleDriveTeamConnector, Connectors.GOOGLE_DRIVE_WORKSPACE.value, "Google Workspace",
+        auth={"adminEmail": admin, "connectorScope": "team", "serviceAccountJson": GOOGLE_KEY},
+        sync={"folder_ids": {"operator": "in", "type": "list", "value": [folder["id"]]}})
+    await org.full_sync(connector)
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "FILE"]
+    ids = _by_external(docs)
+    assert set(ids) == {folder["id"], native["id"], binary}, sorted(ids)
+
+    async def stored_extension(external: str) -> object:
+        node = await org.p.get_document(ids[external], CollectionNames.FILES.value, raise_on_error=True)
+        return (node or {}).get("extension")
+
+    assert await stored_extension(native["id"]) is None
+    assert await stored_extension(binary) == "docx"
+    streamed = await org.index(connector, kinds={"FILE"})
+    assert ids[native["id"]] in streamed  # the export is still what indexing reads
+    apps = [connector.connector_id]
+    await _ask_and_check(org, owner, apps, [{"field": "extension", "in": ["docx"]}], want={ids[binary]},
+                         marked={ids[binary]}, label="word files")
+    await _ask_and_check(org, owner, apps, [{"field": "mime_type", "in": [GDOC_MIME]}], want={ids[native["id"]]},
+                         marked=set(), label="google docs")
+
+    # A record stored while the connector still invented "docx" for a native file.
+    await org.p.update_node(ids[native["id"]], CollectionNames.FILES.value, {"extension": "docx"})
+    await org.full_sync(connector)
+    assert await stored_extension(native["id"]) is None
 
 
 # ---- Gmail -----------------------------------------------------------------------------------------------------

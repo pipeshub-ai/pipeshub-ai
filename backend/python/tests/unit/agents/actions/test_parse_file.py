@@ -234,6 +234,25 @@ class TestParseToBlockContainer:
         call_args = parser.parse_raw_to_blocks.call_args
         assert call_args[0][1] == "txt"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("mime", "export"),
+        [
+            ("application/vnd.google-apps.document", "docx"),
+            ("application/vnd.google-apps.spreadsheet", "xlsx"),
+            ("application/vnd.google-apps.presentation", "pptx"),
+        ],
+    )
+    async def test_a_native_google_file_is_read_as_its_export(self, mime: str, export: str) -> None:
+        """A Google Docs, Sheets or Slides file stores no extension; the bytes it streams are the export."""
+        parser = _make_parser()
+        rec = _make_file_record(extension=None, record_name="main.py", mime_type=mime)
+        parser.parse_raw_to_blocks = AsyncMock(return_value=BlocksContainer(blocks=[], block_groups=[]))
+        parser.check_token_limit = AsyncMock(return_value=True)
+        ok, _ = await parser.parse(rec, b"data", None, None, MagicMock(), citations=_citations())
+        assert ok is True
+        assert parser.parse_raw_to_blocks.call_args[0][1] == export
+
 
 # ============================================================================
 # FileContentParser.check_token_limit

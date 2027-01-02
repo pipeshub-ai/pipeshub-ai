@@ -325,3 +325,19 @@ def test_a_grouping_by_extension_puts_a_folder_with_none() -> None:
     folder = _file(_key="d1", file={"extension": None, "isFile": False, "sizeInBytes": None})
     result = engine._result(RecordQuery.model_validate({"group_by": {"field": "extension"}}), [folder], approximate=False)
     assert [(g.label, g.count) for g in result.unassigned] == [("(no extension)", 1)]
+
+
+def test_a_native_google_doc_is_found_by_its_media_type_not_as_a_word_file() -> None:
+    doc = _file(recordName="Plan", connectorName="DRIVE", mimeType="application/vnd.google-apps.document",
+                file={"extension": None, "isFile": True, "sizeInBytes": None})
+    assert _verdict({"field": "mime_type", "in": ["application/vnd.google-apps.document"]}, doc).value is True
+    assert _verdict({"field": "extension", "in": ["docx"]}, doc).value is False
+    assert _verdict({"field": "extension", "missing": True}, doc).value is True
+
+
+def test_the_descriptions_say_how_folders_and_native_documents_are_stored() -> None:
+    mime = FIELDS["mime_type"].description
+    assert "text/directory" in mime and "is_folder" in mime
+    assert "as its source reports it" not in mime
+    assert "application/vnd.google-apps.document" in mime
+    assert "no extension" in FIELDS["extension"].description
