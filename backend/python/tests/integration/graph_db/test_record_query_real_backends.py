@@ -1631,7 +1631,8 @@ async def test_pull_requests_carry_labels_a_milestone_and_a_resolved_date_on_eve
         g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())}
     assert rows[f"{g.org}-pr-bug"]["pullRequest"] == {"status": "DONE", "stateCategory": "done", "labels": ["Bug"],
                                                       "milestone": "v2.0", "closedAt": 3 * day, "mergedAt": 3 * day,
-                                                      "isDraft": None, "requestedTeams": None}
+                                                      "isDraft": None, "requestedTeams": None,
+                                                      "reviewDecision": None, "reviewReadAt": None}
     assert rows[f"{g.org}-pr-open"]["pullRequest"]["labels"] == []
     assert rows[f"{g.org}-mr-merged"]["pullRequest"]["mergedAt"] == 2 * day
     assert rows[f"{g.org}-mr-merged"]["pullRequest"]["closedAt"] is None
@@ -1699,6 +1700,55 @@ async def test_pull_requests_carry_draft_and_requested_teams_on_every_backend(se
                                                   {"field": "requested_team", "in": ["web platform"]}]})
     kept = await g.graph.get_record_query_candidates(g.org, connector_ids=[app], pushdown=pushdown(query))
     assert sorted(k.id for k in kept.keys) == sorted(ids)
+
+
+@every_start
+async def test_pull_requests_carry_a_review_decision_and_the_issues_they_close_on_every_backend(seeded: Graph) -> None:
+    """``review_decision`` reads the pull request node on every store: a decision read is judged, one read with none
+    (``reviewReadAt`` set) is known none, and one not read is unknown. A ``CLOSES`` link from a pull request to an
+    issue is a record link like any other: ``linked_to`` with that relation finds the pull request, and the scan
+    prunes on it."""
+    g = seeded
+    app = f"{g.org}-app-reviews"
+    base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_id": app, "version": 1, "source_created_at": 1,
+            "source_updated_at": 1, "indexing_status": ProgressStatus.COMPLETED.value,
+            "connector_name": Connectors.GITHUB_TEAMS}
+    pulls = [
+        PullRequestRecord(**base, id=f"{g.org}-pr-approved", external_record_id="1/pull/1", record_name="Approved",
+                          record_type=RecordType.PULL_REQUEST, status="OPEN", review_decision="APPROVED",
+                          review_read_at=5),
+        PullRequestRecord(**base, id=f"{g.org}-pr-none", external_record_id="1/pull/2", record_name="None",
+                          record_type=RecordType.PULL_REQUEST, status="OPEN", review_decision=None, review_read_at=5),
+        PullRequestRecord(**base, id=f"{g.org}-pr-older", external_record_id="1/pull/3", record_name="Older",
+                          record_type=RecordType.PULL_REQUEST, status="OPEN"),
+    ]
+    issue = TicketRecord(**base, id=f"{g.org}-issue-7", external_record_id="1/issues/7", record_name="Issue",
+                         record_type=RecordType.TICKET)
+    await g.graph.batch_upsert_records([*pulls, issue])
+    await g.graph.batch_create_edges([
+        {"from_id": pulls[0].id, "from_collection": C.RECORDS.value, "to_id": issue.id, "to_collection": C.RECORDS.value,
+         "relationshipType": "CLOSES", "createdAtTimestamp": 1},
+        {"from_id": pulls[1].id, "from_collection": C.RECORDS.value, "to_id": issue.id, "to_collection": C.RECORDS.value,
+         "relationshipType": "RELATED", "createdAtTimestamp": 1},
+    ], C.RECORD_LINKS.value)
+    ids = [p.id for p in pulls]
+    rows = {r["_key"]: r for r in await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())}
+    part = {k.removeprefix(f"{g.org}-"): (r["pullRequest"]["reviewDecision"], r["pullRequest"]["reviewReadAt"])
+            for k, r in rows.items()}
+    assert part == {"pr-approved": ("APPROVED", 5), "pr-none": (None, 5), "pr-older": (None, None)}
+
+    def found(*where: dict[str, Any]) -> tuple[list[str], dict[str, int]]:
+        t = tally(RecordQuery.model_validate({"where": list(where)}), [rows[i] for i in ids])
+        return sorted(r["_key"].removeprefix(f"{g.org}-") for r in t.matched), dict(t.unknown)
+
+    assert found({"field": "review_decision", "in": ["APPROVED"]}) == (["pr-approved"], {"review_decision": 1})
+    assert found({"field": "review_decision", "missing": True}) == (["pr-none"], {"review_decision": 1})
+    assert found({"linked_to": {"ids": [issue.id], "relation": "CLOSES"}}) == (["pr-approved"], {})
+
+    query = RecordQuery.model_validate({"where": [{"linked_to": {"ids": [issue.id], "relation": "CLOSES"}}]})
+    kept = await g.graph.get_record_query_candidates(g.org, connector_ids=[app], pushdown=pushdown(query))
+    assert [k.id for k in kept.keys] == [pulls[0].id]
 
 
 @every_start
