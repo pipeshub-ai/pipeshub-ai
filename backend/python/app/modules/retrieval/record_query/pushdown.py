@@ -285,8 +285,11 @@ def _mail_condition(cond: object) -> bool:
 _MAIL_PUSHED: dict[str, tuple[str, ...]] = {
     "sender_address": ("fromAddress",), "sender_domain": ("fromDomain",),
     "recipient_address": MAIL_RECIPIENT_PROPERTIES, "recipient_domain": ("recipientDomains",),
-    "has_attachment": ("hasAttachments",),
+    "has_attachment": ("hasAttachments",), "is_read": ("isRead",), "flag_status": ("flagStatus",),
+    "importance": ("importance",),
 }
+# The mail fields stored as a boolean: a question's TRUE or FALSE is compared as one, never as text.
+_MAIL_BOOLEANS: frozenset[str] = frozenset({"has_attachment", "is_read"})
 
 
 def _mail_entries(cond: FieldCondition) -> list[PushedMail]:
@@ -298,8 +301,8 @@ def _mail_entries(cond: FieldCondition) -> list[PushedMail]:
         # A half drops a mail only beside the other: a mail with either half blank composes no thread, so is unknown.
         return [PushedMail(properties=["mailboxId"], values=sorted({m for m, _ in keys}), held=["threadId"]),
                 PushedMail(properties=["threadId"], values=sorted({t for _, t in keys}), held=["mailboxId"])]
-    if cond.field == "has_attachment":
-        return [PushedMail(properties=["hasAttachments"], values=sorted({v == "TRUE" for v in values}))]
+    if cond.field in _MAIL_BOOLEANS:
+        return [PushedMail(properties=list(_MAIL_PUSHED[cond.field]), values=sorted({v == "TRUE" for v in values}))]
     return [PushedMail(properties=list(_MAIL_PUSHED[cond.field]), values=sorted(set(values)))]
 
 

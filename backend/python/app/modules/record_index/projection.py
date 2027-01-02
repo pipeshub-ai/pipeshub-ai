@@ -104,7 +104,7 @@ _TYPE_FIELDS: dict[str, dict[str, str]] = {
     "deal": {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"},
     "mail": {name: name for name in ("subject", "fromAddress", "fromDomain", "toAddresses", "ccAddresses",
                                      "recipientDomains", "hasAttachments", "isDraft", "mailboxId", "threadId",
-                                     "recipientsPartial")},
+                                     "recipientsPartial", "isRead", "flagStatus", "importance")},
     "file": {"extension": "extension", "isFile": "isFile", "sizeInBytes": "sizeInBytes"},
 }
 
