@@ -2226,7 +2226,7 @@ class TestConvertToPermissions:
         perm.link = None
         perm.roles = ["write"]
 
-        with patch("app.ee.permission_sync.sharepoint_online.map_msgraph_roles_to_permission_type", return_value=PermissionType.WRITE):
+        with patch("app.ee.permission_sync.sharepoint_online.graph_permission_role", return_value=PermissionType.WRITE):
             result = await connector._convert_to_permissions([perm])
         assert len(result) == 1
         assert result[0].entity_type == EntityType.USER
@@ -2244,7 +2244,7 @@ class TestConvertToPermissions:
         perm.link = None
         perm.roles = ["read"]
 
-        with patch("app.ee.permission_sync.sharepoint_online.map_msgraph_roles_to_permission_type", return_value=PermissionType.READ):
+        with patch("app.ee.permission_sync.sharepoint_online.graph_permission_role", return_value=PermissionType.READ):
             result = await connector._convert_to_permissions([perm])
         assert len(result) == 1
         assert result[0].entity_type == EntityType.GROUP
@@ -2260,7 +2260,7 @@ class TestConvertToPermissions:
         perm.link.type = "view"
         perm.roles = []
 
-        with patch("app.ee.permission_sync.sharepoint_online.map_msgraph_roles_to_permission_type", return_value=PermissionType.READ):
+        with patch("app.ee.permission_sync.sharepoint_online.graph_permission_role", return_value=PermissionType.READ):
             result = await connector._convert_to_permissions([perm])
         # An anonymous link names no grantee, so it yields no permission.
         assert result == []
@@ -2276,7 +2276,7 @@ class TestConvertToPermissions:
         perm.link.type = "edit"
         perm.roles = []
 
-        with patch("app.ee.permission_sync.sharepoint_online.map_msgraph_roles_to_permission_type", return_value=PermissionType.WRITE):
+        with patch("app.ee.permission_sync.sharepoint_online.graph_permission_role", return_value=PermissionType.WRITE):
             result = await connector._convert_to_permissions([perm])
         assert result == []  # an organization link alone is not a grant
 
@@ -2295,7 +2295,7 @@ class TestConvertToPermissions:
         perm.link = None
         perm.roles = ["read"]
 
-        with patch("app.ee.permission_sync.sharepoint_online.map_msgraph_roles_to_permission_type", return_value=PermissionType.READ):
+        with patch("app.ee.permission_sync.sharepoint_online.graph_permission_role", return_value=PermissionType.READ):
             result = await connector._convert_to_permissions([perm])
         assert len(result) == 1
 
@@ -2314,7 +2314,7 @@ class TestConvertToPermissions:
         perm.link = None
         perm.roles = ["write"]
 
-        with patch("app.ee.permission_sync.sharepoint_online.map_msgraph_roles_to_permission_type", return_value=PermissionType.WRITE):
+        with patch("app.ee.permission_sync.sharepoint_online.graph_permission_role", return_value=PermissionType.WRITE):
             result = await connector._convert_to_permissions([perm])
         assert len(result) == 1
         assert result[0].entity_type == EntityType.USER
@@ -2335,7 +2335,7 @@ class TestConvertToPermissions:
         perm_bad.granted_to_identities_v2 = None
         type(perm_bad).link = PropertyMock(side_effect=Exception("bad perm"))
 
-        with patch("app.ee.permission_sync.sharepoint_online.map_msgraph_roles_to_permission_type", return_value=PermissionType.READ):
+        with patch("app.ee.permission_sync.sharepoint_online.graph_permission_role", return_value=PermissionType.READ):
             result = await connector._convert_to_permissions([perm_bad, perm_good])
         # The bad permission must not abort the batch. Neither input yields a
         # permission: one raises, and an anonymous link names no grantee.
