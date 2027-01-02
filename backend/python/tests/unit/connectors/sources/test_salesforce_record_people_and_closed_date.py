@@ -128,7 +128,7 @@ class TestTheQueriesAskForThem:
         connector._fetch_first_record = AsyncMock(return_value=None)
         step_soql = {"DEAL": steps.OPPORTUNITY_SOQL, "CASE": steps.CASE_SOQL, "TASK": steps.TASK_SOQL}[record_type]
 
-        await connector._fetch_salesforce_record_if_updated("006A", record_type, 0, "59.0")
+        await connector._fetch_salesforce_record_if_updated("006000000000001AAA", record_type, 0, "59.0")
 
         asked = connector._fetch_first_record.await_args.kwargs["soql"]
         assert set(soql_fields.selected_fields(step_soql)) <= set(soql_fields.selected_fields(asked))
