@@ -36,7 +36,7 @@ EXTENSION_ADDED_IN: Final = {
     "p7m": 6,
     # Cython, read with the Python grammar.
     **dict.fromkeys(("pyx", "pxd"), 7),
-    # Zsh, read with the Bash grammar (CG32).
+    # Zsh, read with the Bash grammar.
     "zsh": 10,
 }
 TEXT_PLAIN_MIME: Final = "text/plain"
@@ -555,7 +555,7 @@ FILE_TYPES: tuple[FileType, ...] = (
     _code("swift", ("text/x-swift",)),
     _code("kt", ("text/x-kotlin",), extensions=("kt", "kts")),
     _code("dart", ("application/dart",)),
-    # Read with the Bash grammar (CG32 S2); its parsing-service format was txt while no config existed.
+    # Read with the Bash grammar; its parsing-service format was txt while no config existed.
     _code("sh", ("application/x-sh", "text/x-sh", "text/x-shellscript"), extensions=("sh", "bash", "zsh")),
     _grammar("pyi", extensions=("pyi", "pyx", "pxd")),
     _grammar("mts", repo_code=False),
@@ -564,7 +564,7 @@ FILE_TYPES: tuple[FileType, ...] = (
     _grammar("groovy", ("text/x-groovy",)),
     _grammar("gradle"),
     _grammar("lua", ("text/x-lua",)),
-    # Symbols-only grammars (CG32): read as text before, by the code parser now. sql and pl keep the text/plain a
+    # Symbols-only grammars: read as text before, by the code parser now. sql and pl keep the text/plain a
     # connector stored for them, so a stored record's mime does not change (text/plain reads as code by extension).
     _grammar("sql", ("application/sql",), since=10, upload=True, plain_text=True),
     _grammar("pl", extensions=("pl", "pm"), since=10, plain_text=True),

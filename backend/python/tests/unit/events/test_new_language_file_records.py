@@ -1,5 +1,5 @@
 """A local folder's `.sh`/`.sql` file, stored as a plain FILE before its language had a config, is read as code when it is
-re-indexed (CG32 S2, S1 review F3): through ``EventProcessor.on_event``, the dispatch, the real code reader and parser,
+re-indexed: through ``EventProcessor.on_event``, the dispatch, the real code reader and parser,
 into the graph's blocks. The next sync files it as a CODE_FILE in the repository's group (same record), and its blocks are
 replaced there, not doubled.
 """

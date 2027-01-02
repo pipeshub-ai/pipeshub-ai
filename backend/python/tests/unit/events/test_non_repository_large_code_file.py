@@ -1,5 +1,5 @@
 """A file over the code size limit from a non-repository source (Drive, a local folder, an upload) is read as text, as a
-.sql dump was before CG32 S2 gave .sql a grammar; it is not refused as too large. Real ``process_code_document`` and
+.sql dump was before .sql had a grammar; it is not refused as too large. Real ``process_code_document`` and
 ``CodeFileParser``, in-process pipeline (the service path plans with the same ``plan_code_file`` and runs TEXT in process)."""
 from __future__ import annotations
 

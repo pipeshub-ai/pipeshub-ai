@@ -483,7 +483,7 @@ async def test_an_uploaded_minified_script_is_still_parsed_as_source(uploaded: H
 async def test_an_uploaded_file_over_the_code_limit_is_still_read_as_text(
     uploaded: Harness, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    """With a grammar or without (CG32 S2 gave .sh one): an upload keeps the unlimited text fallback above the code limit."""
+    """With a grammar or without (.sh has one now): an upload keeps the unlimited text fallback above the code limit."""
     monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024)
 
     events = await uploaded.run(name, b"echo deploying\n" * 1024)

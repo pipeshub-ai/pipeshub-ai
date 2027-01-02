@@ -35,7 +35,7 @@ from tests.support.config_double import bridge_cas
 pytestmark = pytest.mark.asyncio
 
 _NEW = "2099.01.01"
-# Two languages a release adds (CG32 S2's sql and bash), stood in here: a config claiming the extensions, and the
+# Two languages a release adds (sql and bash), stood in here: a config claiming the extensions, and the
 # language's own version moved.
 _NEW_LANGUAGES = {"sql": frozenset({"sql"}), "bash": frozenset({"sh", "bash"})}
 # Rows are the ones stored before the release that added these configs: the walk then filed such a file as text.
@@ -302,7 +302,7 @@ async def test_the_switch_decides_whether_text_repos_are_reindexed(new_languages
 
 
 async def test_the_log_line_says_why_a_repo_is_reindexed(new_languages) -> None:
-    """A repo picked for its text files has every block current, so "N of N blocks" read as nothing stale (S1 QA)."""
+    """A repo picked for its text files has every block current, so "N of N blocks" read as nothing stale."""
     stale_block = {"orgId": "org", "recordGroupId": "aged", "language": "python", "parserVersion": "2000.01.01"}
     store = _Store([*_walked(LocalRepoConnector, ["main.py", "schema.sql"]), _repo_file("app/main.py", "aged", "GITHUB")],
                    [*_blocks("folder:c-local", "python"), stale_block, *_blocks("aged", "python")])

@@ -218,7 +218,7 @@ def test_the_off_switch_names_the_type_that_reads_the_file(case: Case, reader: s
         ("md", "text/markdown", None),
         ("pdf", _OCTET, None),
         ("py", _TEXT, None),
-        ("sql", "application/sql", None),  # a grammar extension since CG32 S2
+        ("sql", "application/sql", None),  # a grammar extension since registry version 10
     ],
 )
 def test_the_gate_names_code_only_for_repository_text(ext: str, mime: str | None, expected: Route | None) -> None:

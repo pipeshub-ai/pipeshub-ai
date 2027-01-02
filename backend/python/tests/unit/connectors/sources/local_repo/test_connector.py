@@ -540,7 +540,7 @@ def test_the_extension_filter_offers_the_repository_text_types_after_the_indexab
     fields = LocalRepoConnector._connector_metadata["config"]["filters"]["sync"]["schema"]["fields"]
     options = next(f for f in fields if f["name"] == "file_extensions")["options"]
     ids = [o.id for o in options]
-    # pl, pm, zsh and sql are offered with the indexable types since they have grammars (CG32 S2).
+    # pl, pm, zsh and sql are offered with the indexable types since they have grammars.
     repository_text = ["vue", "svelte", "r", "ex", "exs", "erl", "hs", "clj", "cljs", "fish", "ps1",
                        "scss", "sass", "less", "proto", "graphql", "gql", "tf", "tfvars", "css",
                        "m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp"]

@@ -21,7 +21,7 @@ from app.modules.parsers.code_parser.lang_config import LANGUAGES
 # What the accuracy eval reads as no symbol: unnamed kinds, line-keyed spans.
 _UNNAMED_KINDS = frozenset({"imports", "header", "statements", "file_summary", "comment", "filler"})
 # A definition with no name (OCaml's `let () = ...`) is keyed by its scope and a hash of its text
-# (`qualified_name_for`). CG14's rule needs the same clause (fixes/CG14/ENRICH.md, CG32 S2).
+# (`qualified_name_for`).
 _UNNAMED_TAIL = re.compile(r"[\w.]*@[0-9a-f]{8}")
 
 # (file name, source, named symbols as "kind:Qualified", source with a bad construct, symbols that must survive it)
@@ -178,9 +178,9 @@ def test_a_language_without_a_config_keeps_the_containment_note() -> None:
     assert "symbols and outline only" not in note
 
 
-# Golden files (CG32): one own file per symbols-only language, with every named symbol recorded in `symbols.jsonl`, in
-# CG14's notation, so a config change that renames, drops or adds a symbol shows as a diff, and the CG14 case starts
-# from the same rows. Regenerate after a reviewed change with OUTLINE_GOLDEN_UPDATE=1.
+# Golden files: one own file per symbols-only language, with every named symbol recorded in `symbols.jsonl`, in
+# the accuracy eval's notation, so a config change that renames, drops or adds a symbol shows as a diff.
+# Regenerate after a reviewed change with OUTLINE_GOLDEN_UPDATE=1.
 GOLDEN_DIR = Path(__file__).with_name("fixtures") / "outline"
 GOLDEN_KEY = GOLDEN_DIR / "symbols.jsonl"
 GOLDEN_FILES = sorted(p.name for p in GOLDEN_DIR.iterdir() if p.name != GOLDEN_KEY.name)
@@ -210,7 +210,7 @@ def test_a_golden_files_imports_are_an_imports_block(name: str) -> None:
 
 
 def test_every_symbols_only_language_has_a_golden_file() -> None:
-    # Dart came with CG11, before the golden files.
+    # Dart came before the golden files.
     assert SYMBOLS_ONLY_LANGUAGES - {detect_language(name) for name in GOLDEN_FILES} == {"dart"}
 
 
@@ -235,7 +235,7 @@ def test_a_trailing_comment_that_opens_the_next_definition_still_tiles() -> None
     assert {r["qualified"] for r in symbols_jsonl("db/views.sql", src)} == {"struct:a", "struct:v", "struct:b"}
 
 
-# A hand-written PostgreSQL migration (CG32 S2 QA-F1): the grammar reads everything between `BEGIN;` and `COMMIT;` as
+# A hand-written PostgreSQL migration: the grammar reads everything between `BEGIN;` and `COMMIT;` as
 # one `transaction` node, which hid every definition.
 _MIGRATION = (
     b"-- Migration 0007.\nBEGIN;\n\nCREATE TABLE customers (\n    id BIGSERIAL PRIMARY KEY,\n    email TEXT NOT NULL\n);\n\n"

@@ -126,7 +126,7 @@ def test_other_text_falls_back_to_text_parsing(name: str) -> None:
 @pytest.mark.parametrize(("name", "parser"), [("deploy.sh", "bash"), ("init.zsh", "bash"), ("schema.sql", "sql"),
                                               ("Cart.pm", "perl"), ("list.mli", "ocaml_interface"), ("a.ads", "ada")])
 def test_a_symbols_only_language_is_read_as_code(name: str, parser: str) -> None:
-    """Text before CG32 S2 (no config): now its grammar's code."""
+    """Text before registry version 10 (no config): now its grammar's code."""
     plan = plan_repository(name, None, None, b"plain text\n")
     assert (plan.route, plan.parser) == (CodeFileRoute.CODE, parser)
 
@@ -149,7 +149,7 @@ def test_source_over_the_limit_is_skipped_before_it_is_parsed() -> None:
 @pytest.mark.parametrize("name", ["dump.sql", "deploy.sh", "big.py"])
 def test_a_non_repository_file_over_the_limit_is_read_as_text_not_refused(name: str) -> None:
     """An upload or a document source's file keeps the unlimited text fallback above the code limit: a .sql dump from Drive
-    was text before CG32 S2 gave .sql a grammar. A repository connector's file is still refused, whether its connector files
+    was text before .sql had a grammar. A repository connector's file is still refused, whether its connector files
     it as a CODE_FILE or as a plain FILE."""
     big = b"x = 1\n" * LIMIT
     assert plan_code_file(name, None, None, big, repository_file=False).route is CodeFileRoute.TEXT

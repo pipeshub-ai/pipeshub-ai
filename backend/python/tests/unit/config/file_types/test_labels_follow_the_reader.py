@@ -88,7 +88,7 @@ def test_every_reader_the_labels_select_gives_the_tier_and_the_kind() -> None:
                 assert file_types.tier(extension, mime) == file_types.read_tier(dispatch), (extension, mime)
             if file_types.read_kind(dispatch) is not None:
                 assert file_types.kind(extension, mime) == file_types.read_kind(dispatch), (extension, mime)
-    assert read == 5077  # CG32 S2: sql, pl, pm, zsh, ml, mli, adb and ads read as code
+    assert read == 5077  # Registry version 10: sql, pl, pm, zsh, ml, mli, adb and ads read as code
 
 
 def test_the_path_and_the_name_stand_in_for_a_missing_extension() -> None:

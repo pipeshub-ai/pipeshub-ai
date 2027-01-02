@@ -151,7 +151,7 @@ def test_resolve_maps_grammar_backed_code_to_code_parser() -> None:
     assert registry.resolve("text/javascript", "") is parser
     assert registry.resolve("text/x-python-script", "") is parser
     assert registry.resolve("text/x-script.python", "") is parser
-    # Bash and SQL have grammars since CG32 S2.
+    # Bash and SQL have grammars since registry version 10.
     assert registry.resolve("text/x-sh", "") is parser
     assert registry.resolve("text/x-shellscript", "") is parser
     assert registry.resolve("", "sql") is parser

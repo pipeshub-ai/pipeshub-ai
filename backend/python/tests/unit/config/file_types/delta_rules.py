@@ -57,7 +57,7 @@ REASONS: dict[str, str] = {
     "raster-images": "gif, bmp and tiff (tif) are read by the image route where main stored them unread: the gate "
                      "takes them, the dispatch reaches process_image, the parse format is the type's own, and the "
                      "mime names the type's extension",
-    "symbols-languages": "sql, pl, pm, ml, mli, adb, ads and zsh have a grammar (CG32 S2): the gate takes them by "
+    "symbols-languages": "sql, pl, pm, ml, mli, adb, ads and zsh have a grammar: the gate takes them by "
                          "extension and the dispatch reads them as code (process_code_document, parse format code), "
                          "where main read them as text or refused them; sh and bash, and the shell mimes, have the "
                          "code format as the Python mime has, where main's was txt",

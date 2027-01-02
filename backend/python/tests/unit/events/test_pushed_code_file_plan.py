@@ -41,7 +41,7 @@ TEXT = b"def add(a, b):\n    return a + b\n"
 TOKEN = "ghp_" + "a1B2" * 9
 TOKEN_LINE = f"token = {TOKEN}\n".encode()
 PLAIN = ("text/plain", "txt", CodeFileRoute.TEXT, None)
-SHELL = ("application/x-sh", "sh", CodeFileRoute.CODE, "bash")  # Bash's grammar since CG32 S2
+SHELL = ("application/x-sh", "sh", CodeFileRoute.CODE, "bash")  # Bash's grammar since registry version 10
 PYTHON = ("text/x-python", "py", CodeFileRoute.CODE, "python")
 TYPESCRIPT = ("application/typescript", "ts", CodeFileRoute.CODE, "typescript")
 #: (title, declared mime, stored ending, route, parser)
@@ -339,7 +339,7 @@ async def test_the_blocks_from_the_parsing_service_take_their_language_from_the_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("service", ["false", "true"])
 @pytest.mark.parametrize("title", ["events.jsonl", "data.csv", "run.py", ""])
-# A FILE reached the code reader here by its shell mime; since Bash has a grammar (CG32 S2) no code mime lacks one.
+# A FILE reached the code reader here by its shell mime; since Bash has a grammar no code mime lacks one.
 @pytest.mark.parametrize("record_type", ["CODE_FILE"])
 async def test_a_pushed_script_with_no_grammar_is_read_as_text_whatever_its_title(
     monkeypatch: pytest.MonkeyPatch, plans: list[routing.CodeFilePlan], record_type: str, title: str, service: str,

@@ -45,7 +45,7 @@ GOLDEN: dict[str, tuple[str, str]] = {
     "py": (CODE, "code:python"), "c": (CODE, "code:c"), "php": (CODE, "code:php"),
     "hpp": (CODE, "code:cpp"), "cpp": (CODE, "code:cpp"), "mjs": (CODE, "code:javascript"),
     "cs": (CODE, "code:csharp"), "swift": (CODE, "code:swift"), "rb": (CODE, "code:ruby"),
-    # symbols-only grammars (CG32 S2): text before
+    # symbols-only grammars: text before
     "sql": (CODE, "code:sql"), "pl": (CODE, "code:perl"), "sh": (CODE, "code:bash"),
     # source with no grammar: still a CODE_FILE, read as line spans
     "mm": (CODE, "code:objective-cpp"), "m": (CODE, "code:objective-c"),

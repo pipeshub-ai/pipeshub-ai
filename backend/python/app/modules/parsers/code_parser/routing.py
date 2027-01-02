@@ -165,7 +165,7 @@ def plan_code_file(
     if grammar:
         if size > limit:
             if not (repository_file or repository_connector):
-                # An upload or a document source's file keeps the unlimited text fallback (a .sql dump was text before S2 gave it a grammar).
+                # An upload or a document source's file keeps the unlimited text fallback (a .sql dump was text before it had a grammar).
                 return CodeFilePlan(CodeFileRoute.TEXT)
             return _skip(SkipCause.TOO_LARGE, too_large)
         grammar_extension, cfg = grammar

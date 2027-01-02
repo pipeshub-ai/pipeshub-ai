@@ -236,7 +236,7 @@ async def test_parse_uses_the_extension_it_was_given_when_the_name_has_none() ->
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("name", "extension"), [("configure", None), ("notes.txt", "txt")])
 async def test_parse_keeps_the_text_of_a_file_with_no_language(name: str, extension: str | None) -> None:
-    """The service sends a shell-mime file here by its mime (CG32 S2 made `sh` a code format); an extensionless script
+    """The service sends a shell-mime file here by its mime (`sh` is a code format now); an extensionless script
     such as `configure` has no language to parse with, and its text must not come back as no block."""
     result = await CodeFileParser().parse(b"#!/bin/sh\necho hello world\n", name, {"extension": extension})
 

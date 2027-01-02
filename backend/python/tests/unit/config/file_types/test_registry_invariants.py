@@ -105,7 +105,7 @@ def test_an_indexable_type_has_a_registered_parser_and_a_route() -> None:
             assert (ft.route is not None) != (ft.key in _INDEXABLE_WITHOUT_ROUTE), ft.key
 
 
-# Types whose extensions main never registered (CG32 S2's OCaml and Ada): the pinned universe has no row for them.
+# Types whose extensions main never registered (OCaml and Ada): the pinned universe has no row for them.
 _UNKNOWN_TO_MAIN = frozenset({"ml", "adb"})
 
 

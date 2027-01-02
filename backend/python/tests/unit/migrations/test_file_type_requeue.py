@@ -296,7 +296,7 @@ async def test_a_mail_file_refused_at_registry_version_8_is_requeued_once() -> N
 
 
 async def test_a_source_file_of_a_new_grammar_refused_at_registry_version_9_is_requeued_once() -> None:
-    """Version 10 (CG32 S2) gave sql, pl, pm, ml, mli, adb, ads and zsh a grammar: one the gate refused by its
+    """Version 10 gave sql, pl, pm, ml, mli, adb, ads and zsh a grammar: one the gate refused by its
     extension is taken back; a refused type that is still not indexable is not."""
     graph = FakeGraph([DRIVE], [
         _file("r1", "schema.sql", ext="sql"), _file("r2", "Cart.pm", ext="pm"), _file("r3", "init.zsh", ext="zsh"),

@@ -52,7 +52,7 @@ UNTRACKED_GOLDEN = [
     ("text/x-python", "py", "a.py", "FILE", "untracked.code@1", "untracked.code@1"),
     ("text/plain", None, "a.txt", "CODE_FILE", "untracked.code@1", "untracked.txt@1"),
     ("application/xml", "tf", "a.tf", "FILE", "untracked.unknown@1", "untracked.txt@1"),
-    # A grammar extension since CG32 S2: the code parser, whatever the mime.
+    # A grammar extension since registry version 10: the code parser, whatever the mime.
     ("application/xml", "sql", "a.sql", "FILE", "untracked.code@1", "untracked.code@1"),
     ("application/xml", None, "a.b.docx", "FILE", "untracked.unknown@1", "untracked.docx@1"),
     ("application/octet-stream", None, "a", "FILE", "untracked.unknown@1", "untracked.unknown@1"),

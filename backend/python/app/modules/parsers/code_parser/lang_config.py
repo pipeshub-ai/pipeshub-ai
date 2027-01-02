@@ -595,7 +595,7 @@ _LUA = LanguageConfig(
 )
 
 
-# Symbols-only languages (T3, CG32): definitions and an outline, no call types, so no facts.
+# Symbols-only languages (T3): definitions and an outline, no call types, so no facts.
 _BASH = LanguageConfig(
     name="bash",
     ts_module="tree_sitter_bash",

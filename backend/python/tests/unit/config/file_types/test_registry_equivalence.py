@@ -36,7 +36,7 @@ _GRAMMARS = ("pyi", "mts", "cts", "scala", "groovy", "gradle", "lua")
 _CYTHON = ("pyx", "pxd")
 # Source with no grammar, read as line spans (reason line-span-code): repository code with the code parser's format.
 _LINE_SPAN = ("m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp")
-# Symbols-only grammars (CG32 S2, reason symbols-languages): read as text before.
+# Symbols-only grammars (reason symbols-languages): read as text before.
 _SYMBOLS = ("sql", "pl", "pm", "zsh", "ml", "mli", "adb", "ads")
 # The sh type: its format was txt while Bash had no config, for its extensions and its mimes.
 _SHELL = ("sh", "bash")
@@ -146,7 +146,7 @@ def _main_value_for_spelling(table: dict[str, str], mime: str) -> str | None:
 def test_the_tier_lists_are_reproduced_by_the_fall_through() -> None:
     by_ext = {e: file_types.by_extension(e).tier for e in file_types._BY_EXTENSION}  # type: ignore[union-attr]
     heavy_new = {"odt", "rtf", "xlsm", "docm", "dotx", "potx", "pptm", *_RASTER}
-    light_new = {"msg", "eml", "log", "cfg", "markdown", "zsh"}  # zsh: an extension of the sh type (CG32 S2)
+    light_new = {"msg", "eml", "log", "cfg", "markdown", "zsh"}  # zsh: an extension of the sh type
     assert _sorted(e for e, t in by_ext.items() if t == "heavy") == sorted({*_MAIN["HEAVY_EXTENSIONS"], *heavy_new})
     assert _sorted(e for e, t in by_ext.items() if t == "light") == sorted({*_MAIN["LIGHT_EXTENSIONS"], *light_new})
     main_by_mime = {
@@ -183,7 +183,7 @@ def test_the_node_table_is_main_s_without_the_upper_case_duplicates() -> None:
         "p7m": "application/pkcs7-mime",
         "tif": "image/tiff",
         "eml": "message/rfc822",
-        # Zsh is an extension of the sh type, read with the Bash grammar (CG32 S2).
+        # Zsh is an extension of the sh type, read with the Bash grammar.
         "zsh": "application/x-sh",
     }
     assert file_types.node_upload_table() == dict(sorted({**main, **added}.items()))
