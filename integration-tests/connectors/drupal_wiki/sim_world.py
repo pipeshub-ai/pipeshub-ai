@@ -540,13 +540,17 @@ class DrupalWorld:
         return out
 
     async def assert_kept_not_overshared(self, before: dict[str, set[str]], label: str,
-                                         withdrawn: dict[str, set[str]] | None = None) -> dict[str, set[str]]:
+                                         withdrawn: dict[str, set[str]] | None = None,
+                                         deleted: frozenset[str] = frozenset()) -> dict[str, set[str]]:
         """After a run that could not read everything: nothing held before was removed, and no one gained a read the
         wiki does not give them now (a part of a change the run did read is not a gain). ``withdrawn``: the reads the
-        run must have taken away, exactly, because the wiki refused to say who has them. Returns what is held now."""
+        run must have taken away, exactly, because the wiki refused to say who has them. ``deleted``: records the wiki
+        deleted before the run, which may be kept or be gone, but for everybody at once. Returns what is held now."""
         after = await self.holdings()
         allowed = self.oracle_holdings()
-        lost = {who: sorted(before[who] - after.get(who, set())) for who in before if before[who] - after.get(who, set())}
+        gone = deleted - after["records"]
+        lost = {who: sorted(before[who] - after.get(who, set()) - gone) for who in before
+                if before[who] - after.get(who, set()) - gone}
         over = {who: sorted(after[who] - before[who] - allowed.get(who, set())) for who in before
                 if who != "records" and after.get(who, set()) - before[who] - allowed.get(who, set())}
         want_lost = {who: sorted(reads) for who, reads in (withdrawn or {}).items() if reads}

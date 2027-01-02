@@ -1342,7 +1342,7 @@ class TestNotionFetchComments:
         connector = _make_connector()
 
         # Mock to return different comments for page and block
-        async def mock_fetch(block_id):
+        async def mock_fetch(block_id, _refused=None):
             if block_id == "page-1":
                 return [{"id": "page-comment"}]
             elif block_id == "block-A":
