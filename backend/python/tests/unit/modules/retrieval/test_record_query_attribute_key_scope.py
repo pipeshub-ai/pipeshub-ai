@@ -110,6 +110,21 @@ def test_a_negated_any_of_over_two_data_sources_keys_matches_the_rows_neither_br
     assert _ask(plain, list(_notion_rows().values()), DEFS) == ({"shipped", "deal"}, {})
 
 
+@pytest.mark.parametrize("negated", [False, True])
+def test_an_any_of_branch_outside_its_key_is_no_branch_of_a_tasks_row(negated: bool) -> None:
+    """On a Tasks row the Deals branch is not a branch at all: the any_of counts and names what the Tasks branch alone
+    does, lacking the key unnegated and matched on its missing value negated."""
+    binding = attr.AttributeBinding(DEFS, frozenset(DEFS))
+    tasks = [attr.resolve_row(dict(r), binding) for k, r in _notion_rows().items() if k not in ("deal", "page")]
+
+    def told(cond: dict[str, Any]) -> tuple[set[str], dict[str, int], dict[str, int]]:
+        found = tally(RecordQuery.model_validate({"where": [{"not": cond} if negated else cond]}), tasks)
+        return {r["_key"] for r in found.matched}, dict(found.lacking), dict(found.included)
+
+    alone = {"field": TASKS_STAGE, "in": ["o-build"]}
+    assert told({"any_of": [alone, {"field": DEALS_STAGE, "missing": False}]}) == told(alone)
+
+
 TASKS_ESTIMATE = f"{APP}/{world.ref(world.DS_TASKS, 'es')}"
 
 
