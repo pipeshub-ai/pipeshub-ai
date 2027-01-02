@@ -75,6 +75,9 @@ class PeopleProvider(FakeProvider):
         self.account_reads: list[dict[str, Any]] = []
         self.person_reads: list[list[str]] = []
 
+    async def find_users(self, org_id: str, asked: str, **_kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        return []
+
     async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
         # As the stores read them: the nodes asked for and every node sharing an address with one, at most ``limit``.
         self.person_reads.append(sorted(ids))

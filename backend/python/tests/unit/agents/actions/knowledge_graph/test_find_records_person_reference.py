@@ -17,6 +17,7 @@ import pytest
 from app.agents.actions.knowledge_graph.ops import people as people_op
 from app.agents.actions.knowledge_graph.ops import record_attributes as ra
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.agents.actions.knowledge_graph.ops.entity_filters import ENTITY_INDEX_CACHE_KEY
 from app.agents.agent_loop.knowledge_graph_policy import (
     KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
     KnowledgeGraphMode,
@@ -466,3 +467,61 @@ async def test_a_possible_match_that_cannot_be_named_leaves_the_exact_answer(
     assert ok and calls, text
     assert "Total: 1 matching records you can open" in text and "Alice Able" in text, text
     assert op.RECALL_DID_NOT_RUN in text and "Possible matches" not in text, text
+
+
+async def _judged_conditions(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, condition: dict[str, Any]) -> str:
+    conditions: list[str] = []
+
+    async def judge(_model: object, given: str, _candidates: list[Any], **_kw: Any) -> Any:  # noqa: ANN401
+        conditions.append(given)
+        return op.JudgeOutcome(error="stand-in")
+
+    _possible_matches(monkeypatch)
+    monkeypatch.setattr(op.judge_module, "JUDGE_ENABLED", True)
+    monkeypatch.setattr(op.judge_module, "judge", judge)
+    ok, text = await _find(world, where=[condition], text={"about": "launch"}, limit=5)
+    assert ok and len(conditions) == 1, text
+    return conditions[0]
+
+
+async def test_the_judge_reads_me_on_a_people_key_as_the_asker(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unnamed, the judge would read a passage naming the asker as naming someone else and drop the match."""
+    conditions = await _judged_conditions(world, monkeypatch, {"field": OWNERS.key, "in": ["me"]})
+    assert '"in":["me"]' in conditions and 'person "me" is you' in conditions, conditions
+
+
+async def test_the_judge_reads_a_person_id_by_the_name_search_entities_gave(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Named as a person condition's remembered ids are (``current_entity_name``); an id no search returned stays."""
+    world["state"][ENTITY_INDEX_CACHE_KEY] = {"alice": {"type": "person", "name": "Alice Able"}}
+    seen: list[str] = []
+
+    async def current(_state: object, _context: object, entity_id: str, _type: str, name: str, **_kw: Any) -> str:  # noqa: ANN401
+        seen.append(entity_id)
+        return name
+
+    monkeypatch.setattr(op, "current_entity_name", current)
+    conditions = await _judged_conditions(world, monkeypatch, {"field": OWNERS.key, "in": ["alice"]})
+    assert seen == ["alice"] and "alice is Alice Able" in conditions, conditions
+
+
+async def test_the_judge_reads_a_record_id_by_its_title_only_when_the_asker_can_open_it(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conditions = await _judged_conditions(world, monkeypatch, {"field": RELATED.key, "in": [PLAN, SECRET]})
+    assert f"{PLAN} is Launch plan" in conditions, conditions
+    assert "Secret merger" not in conditions and f"{SECRET} is" not in conditions, conditions
+
+
+async def test_a_title_read_that_fails_leaves_the_judge_with_the_ids_as_asked(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fails(*_a: Any, **_k: Any) -> dict[str, str]:  # noqa: ANN401
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(attribute_refs, "readable_titles", fails)
+    conditions = await _judged_conditions(world, monkeypatch, {"field": RELATED.key, "in": [PLAN]})
+    assert PLAN in conditions and "Launch plan" not in conditions, conditions
