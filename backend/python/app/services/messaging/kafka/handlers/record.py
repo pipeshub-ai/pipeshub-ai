@@ -2577,7 +2577,7 @@ class RecordEventHandler(BaseEventService):
             raise IndexingError("Vector store is not configured; cannot drop the records collection")
 
         try:
-            await vector_store.get_embedding_model_instance()
+            await vector_store.get_embedding_model_instance(rebuild=True)
             # That client may date from before the model went away: ask the model itself.
             await vector_store.ask_embedding_model()
         except Exception as exc:

@@ -707,13 +707,11 @@ class RedisVectorService(IVectorDBService):
             raw = await self.client.execute_command("FT.INFO", idx)  # type: ignore
             info = _parse_ft_info(raw)
             num_docs = int(info.get("num_docs", 0) or 0)
-            # Prefer cached config (always accurate); fall back to parsing FT.INFO attributes.
-            dim: int | None = None
+            # The index itself first: another process may have recreated it at another width since this one cached its config.
+            dim = _extract_dim_from_ft_info_attributes(info.get("attributes", []))
             cfg = self._collection_configs.get(collection_name)
-            if cfg:
+            if dim is None and cfg:
                 dim = cfg.embedding_size
-            else:
-                dim = _extract_dim_from_ft_info_attributes(info.get("attributes", []))
             return VectorCollectionInfo(
                 name=collection_name,
                 exists=True,
