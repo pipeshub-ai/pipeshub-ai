@@ -122,7 +122,7 @@ from app.connectors.sources.slack.common.full_sync_keep import (
     AppSkipBoundNotStoredError,
     SlackFullSyncKeepMixin,
 )
-from app.connectors.sources.slack.common.message_flags import message_flags
+from app.connectors.sources.slack.common.message_flags import live_file, message_flags
 from app.connectors.sources.slack.common.people import file_uploader, message_authors
 from app.connectors.sources.slack.common.rate_limits import Tier
 from app.connectors.sources.slack.common.stream_errors import (
@@ -3163,7 +3163,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # A deleted file keeps its id as a tombstone: it is marked, so the record loses it (and its
                 # has_file) at the next read, and a live file's part is what it always was.
                 "files": [
-                    {"tombstone": f.get("id")} if f.get("mode") == "tombstone" else f.get("id")
+                    f.get("id") if live_file(f) else {"tombstone": f.get("id")}
                     for f in m.get("files") or []
                 ],
             }
