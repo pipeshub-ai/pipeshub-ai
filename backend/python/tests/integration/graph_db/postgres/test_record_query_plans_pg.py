@@ -16,10 +16,13 @@ import pytest
 
 from app.core.db import uow
 from app.modules.retrieval.entity_permissions import AdmittedIds
+from app.modules.retrieval.record_query.folded import row_fields
+from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
 from app.services.graph_db.postgres import record_query as pg
 from tests.integration.graph_db.postgres.pg_support import copy_kg_of_org
 from tests.integration.real_graph import connect_postgres
+from tests.unit.services.graph_db.record_query_statements import COUNTED
 
 from .test_record_query_pg import APPS, TYPES, Store, logger, populate, questions, s  # noqa: F401 -- s is a fixture
 
@@ -54,10 +57,14 @@ async def test_every_read_is_by_a_key(s: Store, monkeypatch: pytest.MonkeyPatch,
         walk={"ids": ids[:3], "link_relations": ["RELATED"], "depth": 2, "record_types": list(TYPES), "link_direction": "any"}))
     facts = PushedFacts(people=["ann"], person_edges=["ASSIGNED_TO"], all_organizations=True, links=ids[:3], parents=True)
     await s.graph.get_record_query_rows(s.org, admitted=AdmittedIds.for_system_job(s.org, ids[:50]), pushdown=Pushdown(entities=[{"type": "topic", "id": "payroll"}], facts=facts))
+    for asked in COUNTED:
+        await s.graph.count_record_query_rows(s.org, admitted=AdmittedIds.for_system_job(s.org, ids[:50]), pushdown=Pushdown(facts=facts),
+                                              fields=row_fields(RecordQuery.model_validate({**asked, "limit": 0})))
     monkeypatch.setattr(uow.Tx, "fetch", real)
     tags = {t.split()[0] for t in sent}
     assert tags == {"graph.record_query_seed_edges", "graph.record_query_seed_people", "graph.record_query_seed_links", "graph.record_query_seed_undecided", "graph.record_query_seed_groups",
-                    "graph.record_query_groups", "graph.record_query_in_org", "graph.record_query_by_ids", "graph.record_query_walk", "graph.get_record_query_rows", "kg.record_query_copied",
+                    "graph.record_query_groups", "graph.record_query_in_org", "graph.record_query_by_ids", "graph.record_query_walk", "graph.get_record_query_rows", "graph.count_record_query_rows",
+                    "kg.record_query_copied",
                     "kg.record_query_seed", "kg.record_query_waiting"}, tags
     by_no_key = []
     for name, (sql, args) in sent.items():

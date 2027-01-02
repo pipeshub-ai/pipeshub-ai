@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 from neo4j.exceptions import ClientError
 
+from app.modules.retrieval.record_query.folded import RowFields
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.db_query_log import (
     _first_outside,
@@ -38,6 +39,8 @@ READS: dict[str, Callable[[Neo4jProvider, dict[str, Any]], Awaitable[Any]]] = {
     # The people whose address a people attribute stores.
     "addresses": lambda p, _: p.find_nodes_by_emails(ORG, [ID]),
     "rows": lambda p, limit: p.get_record_query_rows(ORG, admitted=SimpleNamespace(ids=[ID], check_org=lambda _: None), pushdown={}, **limit),
+    "counts": lambda p, limit: p.count_record_query_rows(
+        ORG, admitted=SimpleNamespace(ids=[ID], check_org=lambda _: None), pushdown={}, fields=RowFields((("recordType", "recordType"),)), **limit),
     "candidates": lambda p, limit: p.get_record_query_candidates(ORG, connector_ids=[ID], pushdown={}, **limit),
     "a walk": lambda p, limit: p._record_query_walk(ORG, {"walk": {
         "ids": [ID], "depth": 1, "link_relations": [], "record_types": [], "relations": ["PARENT_CHILD"]}}, 10, limit.get("timeout_seconds")),
@@ -136,15 +139,20 @@ class WithoutTheIndex(Store):
         return rows
 
 
+HINTED: dict[str, Callable[[Neo4jProvider, dict[str, Any]], Awaitable[Any]]] = {
+    "candidates": lambda p, limit: p.get_record_query_candidates(ORG, connector_ids=[ID], pushdown=UNDECIDED, **limit), "counts": READS["counts"]}
+
+
+@pytest.mark.parametrize("read", HINTED)
 @pytest.mark.parametrize("refuses", [True, False])
-async def test_without_the_index_the_statement_that_was_cut_off_is_the_one_planned(refuses: bool) -> None:
+async def test_without_the_index_the_statement_that_was_cut_off_is_the_one_planned(refuses: bool, read: str) -> None:
     store = WithoutTheIndex(refuses=refuses)
     p = provider(store)
     p._index_online, p._hint_indexes_missing = set(), set()
 
     async def asked() -> bool:
         try:
-            await p.get_record_query_candidates(ORG, connector_ids=[ID], pushdown=UNDECIDED, timeout_seconds=0.05)
+            await HINTED[read](p, {"timeout_seconds": 0.05})
         except TimeoutError:
             return False
         return True
@@ -158,7 +166,8 @@ async def test_without_the_index_the_statement_that_was_cut_off_is_the_one_plann
 
 
 @pytest.mark.parametrize("refuses", [True, False])
-async def test_a_statement_with_a_hint_is_logged_under_the_read_that_sent_it(refuses: bool) -> None:
+@pytest.mark.parametrize("read", ["get_record_query_candidates", "count_record_query_rows"])
+async def test_a_statement_with_a_hint_is_logged_under_the_read_that_sent_it(read: str, refuses: bool) -> None:
     callers: list[str] = []
 
     class Named(WithoutTheIndex):
@@ -170,8 +179,11 @@ async def test_a_statement_with_a_hint_is_logged_under_the_read_that_sent_it(ref
 
     p = provider(Named(refuses=refuses))
     p._index_online, p._hint_indexes_missing = set(), set()
-    await p.get_record_query_candidates(ORG, connector_ids=[ID], pushdown=UNDECIDED, timeout_seconds=1)
-    assert callers == ["get_record_query_candidates"] * 2  # with the hint, then without it
+    if read == "count_record_query_rows":
+        await READS["counts"](p, {"timeout_seconds": 1})
+    else:
+        await p.get_record_query_candidates(ORG, connector_ids=[ID], pushdown=UNDECIDED, timeout_seconds=1)
+    assert callers == [read] * 2  # with the hint, then without it
 
 
 async def test_an_answer_plans_nothing_behind_it() -> None:

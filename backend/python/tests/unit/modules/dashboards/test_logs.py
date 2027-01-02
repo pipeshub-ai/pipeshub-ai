@@ -8,6 +8,7 @@ import copy
 import logging
 import re
 import time
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -15,6 +16,7 @@ import pytest
 from app.api.middlewares.request_log import RequestLogMiddleware
 from app.modules.dashboards.limits import KEYED_SECONDS
 from app.modules.demo_data import access as demo
+from app.modules.retrieval.record_query import engine
 from app.utils import clock
 from app.utils.db_query_log import query_ended
 from app.utils.logger import log_record_fields
@@ -138,6 +140,7 @@ class _Real(served.Store):
 
 async def _lines(
     monkeypatch: pytest.MonkeyPatch, path: str, where: Any, *, seconds: float = 0.0, fail: str | None = None,  # noqa: ANN401
+    records: list[w.Record] = THEIRS, who: str = w.NO_ACCESS, value: int | None = None,
 ) -> list[Any]:
     number = {"type": "number", "title": "a", "width": "half", "query": "q"}
     body = {"definition": served.definition([number], {"q": where}).data, "timezone": "UTC", **({"tiles": ["t1"]} if path == "evaluate" else {})}
@@ -145,14 +148,16 @@ async def _lines(
     monkeypatch.setattr(root, "level", logging.INFO)
     demo.clear_caches()
     with web(monkeypatch):
-        store = _Real(THEIRS, fail=fail)
+        store = _Real(records, fail=fail)
         store.seconds = seconds
         service = Service(store)
         service.app.add_middleware(RequestLogMiddleware)
         lines = _Lines()
         root.addHandler(lines)
         try:
-            assert (await service.post(path, body, who=w.NO_ACCESS)).status_code == 200
+            said = await service.post(path, body, who=who)
+            assert said.status_code == 200
+            assert value is None or said.json()["tiles"][0]["value"] == value
         finally:
             root.removeHandler(lines)
     return lines.seen
@@ -191,3 +196,27 @@ async def test_the_lines_of_a_query_without_a_key_say_what_it_took(monkeypatch: 
     assert {at for at, _ in said.values()} == {1.2}
     assert said["dashboards.evaluated"][1]["duration_ms"] == pytest.approx(1200, abs=1)
     assert "duration_ms" in said["http.request.end"][1]
+
+
+_NO_SUCH_LABEL = {"field": "labels", "in": ["nothing"]}
+
+
+@pytest.mark.parametrize(("where", "value", "at", "answered"), [
+    ((TICKETS,), 3, 0.6, 1.2), ((TICKETS, _COLLEAGUE), 3, 1.2, 1.2), ((TICKETS, _COLLEAGUE, _NO_SUCH_LABEL), None, KEYED_SECONDS, KEYED_SECONDS)])
+async def test_a_tile_counted_record_by_record_after_all_has_its_number_and_one_line(
+    monkeypatch: pytest.MonkeyPatch, where: Any, value: int | None, at: float, answered: float,  # noqa: ANN401
+) -> None:
+    """As when the judging of a record reads a value that the count does not ask the store for yet. The line of a query with a key
+    is written with those of its answer: it tells of no other moment."""
+    asks = engine.row_fields
+
+    def without(*args: Any, **kw: Any) -> Any:  # noqa: ANN401
+        fields = asks(*args, **kw)
+        return replace(fields, record=tuple(p for p in fields.record if p[0] != "contentState"))
+
+    monkeypatch.setattr(engine, "row_fields", without)
+    mine = tickets("t", 3, people=[w.person_on(w.ASSIGNEE, w.COLLEAGUE)])
+    lines = await _lines(monkeypatch, "evaluate", where, seconds=0.6, records=mine, who=w.ADMIN, value=value)
+    said = [(when, level, fields["field"]) for when, _, level, message, fields in lines if message == "record_query.counted_one_by_one"]
+    assert said == [(at, "WARNING", "contentState")]
+    assert [when for when, _, _, message, _ in lines if message == "dashboards.evaluated"] == [answered]

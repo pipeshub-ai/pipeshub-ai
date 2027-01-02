@@ -75,6 +75,7 @@ from app.modules.named_entities.keys import named_entity_key
 from app.modules.named_entities.resolution import ResolvedEntity
 from app.modules.pipeline.models import Priority, StageJob, StageState
 from app.modules.retrieval.entity_permissions import AdmittedIds
+from app.modules.retrieval.record_query.folded import RowFields
 from app.modules.retrieval.record_query.pushdown import Pushdown
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.record_visibility import (
@@ -526,6 +527,7 @@ EXERCISED_HERE: dict[str, str] = {
     "record_filter_page": "test_record_filter_page",
     "get_record_query_candidates": "test_record_query_candidates",
     "get_record_query_rows": "test_record_query_rows",
+    "count_record_query_rows": "test_record_query_rows",
     "get_recent_record_keys": "test_recent_record_keys",
     "page_record_ids_by_type": "test_record_ids_by_type",
     "get_records_for_named_entities": "test_named_entity_records",
@@ -885,6 +887,11 @@ async def test_record_query_rows(world: _World) -> None:
         world.org_id, admitted=AdmittedIds.for_system_job(world.org_id, [world.ids["live"], world.ids["trashed"]]), pushdown=Pushdown(),
     )
     assert [row["_key"] for row in rows] == [world.ids["live"]]
+    found = await world.graph.count_record_query_rows(
+        world.org_id, admitted=AdmittedIds.for_system_job(world.org_id, [world.ids["live"], world.ids["trashed"]]), pushdown=Pushdown(),
+        fields=RowFields((("recordType", "recordType"),)),
+    )
+    assert [n for _, n in found] == [1]
 
 
 async def test_named_entity_records(world: _World) -> None:

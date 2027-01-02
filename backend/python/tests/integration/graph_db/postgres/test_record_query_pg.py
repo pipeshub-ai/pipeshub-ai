@@ -32,6 +32,7 @@ from app.modules.retrieval.entity_permissions import (
     get_entity_access_context,
 )
 from app.modules.retrieval.record_query import engine
+from app.modules.retrieval.record_query.folded import RowFields
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
     Pushdown,
@@ -276,6 +277,11 @@ async def test_another_organisation_holds_the_same_ids_and_neither_sees_the_othe
             rows = await store.graph.get_record_query_rows(store.org, admitted=AdmittedIds.for_system_job(store.org, ["r1", "r2", "only-ours", "only-theirs"]), pushdown=Pushdown())
             assert {r["_key"]: r["recordName"] for r in rows} == {i: f"{name} {i}" for i in ("r1", "r2", f"only-{name}")}
             assert {p["name"] for r in rows for p in r["people"]} == {f"Ann of {name}"}
+            counted = await store.graph.count_record_query_rows(
+                store.org, admitted=AdmittedIds.for_system_job(store.org, ["r1", "r2", "only-ours", "only-theirs"]), pushdown=Pushdown(facts=PushedFacts(person_edges=["ASSIGNED_TO"])),
+                fields=RowFields((("recordName", "recordName"),), person=("role", "id", "name")))
+            assert {row["recordName"]: n for row, n in counted} == {f"{name} {i}": 1 for i in ("r1", "r2", f"only-{name}")}
+            assert {p["name"] for row, _ in counted for p in row["people"]} == {f"Ann of {name}"}
             assert await store.graph.backfill_role_carriers(store.org, "app-a") is True
         await s.nodes("apps", {"id": "app-theirs", "orgId": other.org, "name": "x", "type": "JIRA"})
         assert await s.graph.get_role_carriers(s.org, ["app-a", "app-theirs"]) == {"app-a": frozenset({"TICKET:ASSIGNED_TO"})}
@@ -293,11 +299,15 @@ async def test_a_row_whose_document_names_another_organisation_is_in_no_part_of_
     await s.nodes("organizations", {"id": "rival", "name": "Rival", "isExternal": True, "parentOrgId": "elsewhere"}, {"id": "own", "name": "Own", "isExternal": False, "parentOrgId": s.org})
     await s.graph.batch_create_entity_relations([
         {"_from": f"records/{r}", "_to": to, "edgeType": role, "createdAtTimestamp": 1} for r in ("ours", "stray") for to, role in
-        (("users/zed", "ASSIGNED_TO"), ("person/xena", "REPORTED_BY"), ("organizations/rival", "FOR_ACCOUNT"), ("organizations/own", "MENTIONS"))])
+        (("users/zed", "ASSIGNED_TO"), ("users/zed", "COMMENTED_BY"), ("person/xena", "REPORTED_BY"), ("organizations/rival", "FOR_ACCOUNT"), ("organizations/own", "MENTIONS"))])
     await s.edges(C.RECORD_LINKS.value, ("records", "ours", "records", "stray", {"relationshipType": "BLOCKS"}))
     await s.edges(C.NODE_RELATIONS.value, ("records", "stray", "records", "ours", {"relationshipType": "PARENT_CHILD"}))
     (row,) = await s.graph.get_record_query_rows(s.org, admitted=AdmittedIds.for_system_job(s.org, ["ours", "stray"]), pushdown=Pushdown(facts=PushedFacts(parents=True, all_organizations=True)))
     assert (row["_key"], row["people"], row["organizations"], row["links"], row["parentIds"]) == ("ours", [], [], [], [])
+    counted = await s.graph.count_record_query_rows(
+        s.org, admitted=AdmittedIds.for_system_job(s.org, ["ours", "stray"]), fields=RowFields((("recordType", "recordType"),), person=("role", "id"), commenter_edges=True),
+        pushdown=Pushdown(facts=PushedFacts(people=["zed", "xena"], person_edges=["ASSIGNED_TO", "REPORTED_BY"])))
+    assert counted == [({"recordType": "WEBPAGE", "commenterEdges": 0, "people": []}, 1)]
     for copied in (False, True):
         if copied:
             await copy_kg_of_org(s.db, s.org)

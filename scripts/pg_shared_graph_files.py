@@ -27,6 +27,7 @@ OWN_SHARD = {
     "test_record_query_queryable_real_backends.py",
     "test_find_records_tracker_real_backends.py",
     "test_dashboard_tiles_real_backends.py",
+    "test_record_query_folded_real_backends.py",
 }
 ELSEWHERE = OWN_SETUP | OWN_SHARD
 # The custom source suites have a step of their own in pg-runtime.yml, which runs every file of this name.

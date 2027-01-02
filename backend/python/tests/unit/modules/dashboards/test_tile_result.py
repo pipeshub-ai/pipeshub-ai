@@ -19,6 +19,8 @@ from app.modules.dashboards.result import (
 )
 from app.modules.retrieval.record_query.model import Group, RecordQueryResult
 from app.modules.retrieval.record_query.policy import (
+    CHAT_AUTHORS_NOT_ALL_READ,
+    CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND,
     COMMENTERS_NOT_ALL_READ,
     ROLES_STILL_CHECKED,
     STALE_MEMBERSHIP,
@@ -282,7 +284,7 @@ def test_a_table_that_stopped_shows_some_rows_and_offers_no_next_page() -> None:
     assert (stopped.reason, [r["record_id"] for r in stopped.rows], stopped.next_mark) == ("at_least", ["a", "b"], None)
 
 
-@pytest.mark.parametrize("line", [COMMENTERS_NOT_ALL_READ, ROLES_STILL_CHECKED, *sorted({*PARTIAL_ROLE_NOTES.values()})])
+@pytest.mark.parametrize("line", [COMMENTERS_NOT_ALL_READ, CHAT_AUTHORS_NOT_ALL_READ, ROLES_STILL_CHECKED, *sorted({*PARTIAL_ROLE_NOTES.values()})])
 def test_where_a_source_does_not_tell_everybody_the_count_is_at_least_that(line: str) -> None:
     """Nothing is being read again: the number stays short for good. The rows that were found are all there are to show, in
     their order, so the next page is offered."""
@@ -294,6 +296,13 @@ def test_where_a_source_does_not_tell_everybody_the_count_is_at_least_that(line:
     # Beside a source that is read again the number may turn out too high as well.
     both = tile_result(_finished(**{**said, "not_exact": [line, STALE_MEMBERSHIP]}), TILES["count"], PLAIN)
     assert (both.reason, both.value) == ("source_unsettled", 9)
+
+
+def test_where_an_author_still_to_be_read_can_take_a_record_out_the_count_is_not_at_least_that() -> None:
+    """Not written by somebody: a chat whose author is not read yet counts now and may not later."""
+    for said in ([CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND], [CHAT_AUTHORS_NOT_ALL_READ, CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND]):
+        got = tile_result(_finished(total=9, value=9, not_exact=said), TILES["count"], PLAIN)
+        assert (got.status, got.reason, got.value) == ("partial", "source_unsettled", 9)
 
 
 def test_a_source_that_is_read_again_is_not_said_to_have_at_least_that_many() -> None:
