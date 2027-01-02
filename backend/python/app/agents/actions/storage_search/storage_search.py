@@ -1465,6 +1465,11 @@ def _with_safe_replace_string(own: list[str], command: list[str]) -> tuple[list[
             given = arg.partition("=")[2]
         if given is None:
             kept += own[i:i + width]
+            # After it, these turn the replacing off again; only "-n 1" does not.
+            number = own[i + 1] if arg == "-n" and i + 1 < len(own) else arg.removeprefix("-n").removeprefix("--max-args=")
+            one_each = arg.startswith(("-n", "--max-args")) and number.lstrip("0") == "1"
+            if arg.startswith(("-L", "-l", "--max-lines", "-n", "--max-args")) and not one_each:
+                replace = ""
         else:
             replace = given or "{}"  # of several the last one counts
             places.append(len(kept) + 1)

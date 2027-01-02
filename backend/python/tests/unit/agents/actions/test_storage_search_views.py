@@ -268,7 +268,7 @@ COMMANDS = [
     "grep --di recurse -l alpha .", "grep --di=rec -l alpha .", "grep -l alpha . --dir recurse", "grep -ld recurse alpha .",
     "grep --exclude -- -rl alpha .", "grep -rl -d skip alpha .",
     "ls -lRH .", "ls -lR . -H", "ls -lR --dereference-command-line .", "ls -lR --dereference-command-line-s .", "ls -lR -I -- .", "ls -lR --ignore -- .",
-    "find . -type d | xargs -I L ls -l L", "find . -type d | xargs -IL find L -type f", "find . -type d | xargs -I R grep -rl alpha R",
+    "find . -type f | xargs -I l -n 2 ls -l", "find . -type d | xargs -I L ls -l L", "find . -type d | xargs -IL find L -type f", "find . -type d | xargs -I R grep -rl alpha R",
     "find . -type f | xargs -I f rg -l alpha f", "find . -type d | xargs -I{{}} find {{}} -type f",
     "ls -lR . -I", "ls -lR . --hide", "find . -type d | xargs ls -lH", "file -h {first}", "file --no-d {first}", "file -F -- {first}",
 ]
@@ -341,6 +341,12 @@ async def test_no_option_shows_where_a_file_is_stored(
     ("xargs -I x -IR -n 1 grep -r a R", "xargs -I {file} -I {file} -n 1 grep -R -r a {file}"),
     ("xargs -I f rg -l f x", "xargs -I {file} rg --follow -l {file} x"),
     ("xargs -I l xargs -I l ls l", "xargs -I {file} xargs -I {file} {file}s {file}"),
+    ("xargs -I l -n 2 ls -l", "xargs -I l -n 2 ls -L -l"),
+    ("xargs -I l -L 2 ls -l", "xargs -I l -L 2 ls -L -l"),
+    ("xargs -I L -n two ls L", "xargs -I L -n two ls -L L"),
+    ("xargs -I L -n01 ls L", "xargs -I {file} -n01 ls -L {file}"),
+    ("xargs -I L -l2 ls L", "xargs -I L -l2 ls -L L"),
+    ("xargs -n 2 -I L --max-args=1 ls L", "xargs -n 2 -I {file} --max-args=1 ls -L {file}"),
     ("xargs -iL xargs ls L", "xargs -I {file} xargs ls -L {file}"),
 ])
 def test_what_would_undo_following_a_link_is_taken_out(command: str, becomes: str) -> None:
