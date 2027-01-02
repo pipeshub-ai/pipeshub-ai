@@ -370,6 +370,29 @@ for (const theme of ['light', 'dark'] as const) {
         await expect(page).toHaveURL(/sourceId=src-1/);
       });
 
+      test('a rename by keyboard leaves the focus on the name, where it shows', async ({ page }) => {
+        const server = await stub(page);
+        await page.route('**/api/v1/connectors/src-1/name', (route) => {
+          server.sources = [source({ name: (route.request().postDataJSON() as { instanceName: string }).instanceName })];
+          return route.fulfill({ json: {} });
+        });
+        await page.goto(SOURCE_PAGE);
+        const named = (name: string) => page.getByTestId('custom-source-card-src-1').getByRole('button', { name, exact: true });
+        const field = page.getByRole('textbox', { name: 'Instance name' });
+
+        // Enter saves the new name; Escape, from the saved one, throws away what was typed.
+        for (const [key, from, typed] of [['Enter', 'CRM notes', 'Sales notes'], ['Escape', 'Sales notes', 'Thrown away']]) {
+          await named(from).press('Enter');
+          await expect(field).toBeFocused();
+          await field.fill(typed);
+          await field.press(key);
+          await expect(named('Sales notes')).toBeFocused();
+          await expect(named('Sales notes')).toHaveAccessibleDescription('Rename');
+          expect(await focusShows(page), `focus after ${key}`).toBe(true);
+          expect(await outlineCutBy(page), `the focus outline after ${key} is cut`).toEqual([]);
+        }
+      });
+
       test('a figure opens All records, which says why it lists fewer', async ({ page }) => {
         await stub(page, {
           ...severalSources(),
