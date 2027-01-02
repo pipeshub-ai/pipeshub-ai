@@ -440,7 +440,8 @@ async def test_neo4j_access_paths_statement_has_one_plan_for_any_number_of_apps(
         result = await provider.check_record_access_with_details("user-a", ORG_A, RECORD_ID)
         assert result is not None
         assert result["permissions"][0]["accessType"] == "DIRECT"
-        [(query, params)] = [(q, p) for q, p in driver.statements if "RETURN allAccess" in q]
+        # The planning (``EXPLAIN``) of a cold statement comes before the read itself.
+        [(query, params)] = [(q, p) for q, p in driver.statements if "RETURN allAccess" in q and "EXPLAIN " not in q]
         assert query.count("$kh_lists.user_apps_ids") == 2, "both tests of the record's connector read the user's apps"
         assert "$user_apps_ids" not in query
         plan_keys.append((query, {name: Neo4jProvider._kh_size_class(value) for name, value in params.items()}))
