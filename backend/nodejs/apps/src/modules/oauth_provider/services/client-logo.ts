@@ -1,3 +1,4 @@
+import { detectRasterImageFormat } from '../../../libs/utils/image.utils';
 import { getClientImage } from './client_metadata_document';
 
 /**
@@ -14,31 +15,6 @@ const LOGO_TTL_MS = 60 * 60 * 1000;
 // A logo that failed is tried again sooner, so a host's short outage does not hide it for an hour.
 const FAILED_LOGO_TTL_MS = 5 * 60 * 1000;
 const MAX_CACHED_LOGOS = 200;
-
-type ImageType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
-
-/** The raster type the bytes start with, or `undefined` for anything else (SVG, HTML, text). */
-export function sniffImageType(bytes: Buffer): ImageType | undefined {
-  if (
-    bytes.length >= 8 &&
-    bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
-  ) {
-    return 'image/png';
-  }
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return 'image/jpeg';
-  }
-  const head = bytes.subarray(0, 6).toString('latin1');
-  if (head === 'GIF87a' || head === 'GIF89a') return 'image/gif';
-  if (
-    bytes.length >= 12 &&
-    bytes.subarray(0, 4).toString('latin1') === 'RIFF' &&
-    bytes.subarray(8, 12).toString('latin1') === 'WEBP'
-  ) {
-    return 'image/webp';
-  }
-  return undefined;
-}
 
 interface CachedLogo {
   dataUri: string | undefined;
@@ -59,8 +35,10 @@ async function fetchLogo(logoUrl: string): Promise<string | undefined> {
   if (url.protocol !== 'https:') return undefined;
   try {
     const bytes = await getClientImage(url, MAX_LOGO_BYTES);
-    const type = sniffImageType(bytes);
-    return type ? `data:${type};base64,${bytes.toString('base64')}` : undefined;
+    const format = detectRasterImageFormat(bytes);
+    return format
+      ? `data:image/${format};base64,${bytes.toString('base64')}`
+      : undefined;
   } catch {
     return undefined;
   }
@@ -72,7 +50,9 @@ async function fetchLogo(logoUrl: string): Promise<string | undefined> {
  * the consent page shows its generic app icon. Results are kept for an hour (a failure for five
  * minutes) so a busy consent page does not fetch the logo every time.
  */
-export async function clientLogoDataUri(logoUrl: string | undefined): Promise<string | undefined> {
+export async function clientLogoDataUri(
+  logoUrl: string | undefined,
+): Promise<string | undefined> {
   if (!logoUrl) return undefined;
   const now = Date.now();
   const hit = cache.get(logoUrl);

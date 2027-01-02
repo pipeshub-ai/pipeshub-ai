@@ -3,7 +3,6 @@ import { expect } from 'chai'
 import {
   clearClientLogoCache,
   clientLogoDataUri,
-  sniffImageType,
 } from '../../../../src/modules/oauth_provider/services/client-logo'
 import { setClientImageGetter } from '../../../../src/modules/oauth_provider/services/client_metadata_document'
 
@@ -32,14 +31,19 @@ describe('client-logo', () => {
   })
   afterEach(() => setClientImageGetter())
 
-  it('recognises PNG, JPEG, GIF and WebP by their first bytes, and nothing else', () => {
-    expect(sniffImageType(PNG)).to.equal('image/png')
-    expect(sniffImageType(JPEG)).to.equal('image/jpeg')
-    expect(sniffImageType(GIF)).to.equal('image/gif')
-    expect(sniffImageType(WEBP)).to.equal('image/webp')
-    expect(sniffImageType(SVG)).to.be.undefined
-    expect(sniffImageType(Buffer.from('<html>'))).to.be.undefined
-    expect(sniffImageType(Buffer.alloc(0))).to.be.undefined
+  it('takes PNG, JPEG, GIF and WebP by their first bytes, and nothing else', async () => {
+    const typeOf = async (body: Buffer) => {
+      clearClientLogoCache()
+      serve(body)
+      return (await clientLogoDataUri(LOGO))?.split(';')[0]
+    }
+    expect(await typeOf(PNG)).to.equal('data:image/png')
+    expect(await typeOf(JPEG)).to.equal('data:image/jpeg')
+    expect(await typeOf(GIF)).to.equal('data:image/gif')
+    expect(await typeOf(WEBP)).to.equal('data:image/webp')
+    expect(await typeOf(SVG)).to.be.undefined
+    expect(await typeOf(Buffer.from('<html>'))).to.be.undefined
+    expect(await typeOf(Buffer.alloc(0))).to.be.undefined
   })
 
   it('serves the logo inline as a data URI of the type its bytes show', async () => {

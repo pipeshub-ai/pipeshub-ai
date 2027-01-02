@@ -4,7 +4,11 @@ import sinon from 'sinon'
 import jwt from 'jsonwebtoken'
 import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 import { OAuthProviderController } from '../../../../src/modules/oauth_provider/controller/oauth.provider.controller'
-import { ClientMetadataUnavailableError } from '../../../../src/modules/oauth_provider/services/client_metadata_document'
+import {
+  ClientMetadataUnavailableError,
+  setClientImageGetter,
+} from '../../../../src/modules/oauth_provider/services/client_metadata_document'
+import { clearClientLogoCache } from '../../../../src/modules/oauth_provider/services/client-logo'
 import { ClientAssertionReplayStoreError } from '../../../../src/modules/oauth_provider/services/client_assertion'
 import { NotFoundError } from '../../../../src/libs/errors/http.errors'
 import {
@@ -1345,6 +1349,36 @@ describe('OAuthProviderController', () => {
       const response = mockRes.json.firstCall.args[0]
       expect(response.codeChallenge).to.equal('challenge')
       expect(response.codeChallengeMethod).to.equal('S256')
+    })
+
+    it('serves the app logo inline, and leaves it out when it is an SVG or cannot be fetched', async () => {
+      stubOrgLookup({ registeredName: 'Acme Inc.' })
+      mockOAuthAppService.getAppByClientId.resolves({ orgId: 'o1',
+        name: 'App', description: 'Desc', allowedScopes: ['org:read'],
+        isConfidential: true, logoUrl: 'https://client.example.com/logo.png',
+        createdBy: { toString: () => 'u1' },
+      })
+      const req = {
+        query: { client_id: 'cid', redirect_uri: 'https://example.com/cb', scope: 'org:read', state: 'state1' },
+        user: { userId: 'u1', orgId: 'o1', email: 'u@e.com', fullName: 'Test' },
+      } as any
+      const logoFor = async (image: () => Promise<Buffer>) => {
+        clearClientLogoCache()
+        setClientImageGetter(image)
+        mockRes.json.resetHistory()
+        await asCaller(req, () => controller.authorize(req, mockRes, mockNext))
+        return mockRes.json.firstCall.args[0].consentData.app.logoUrl
+      }
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+      try {
+        expect(await logoFor(async () => png)).to.equal(`data:image/png;base64,${png.toString('base64')}`)
+        expect(await logoFor(async () => Buffer.from('<svg/>'))).to.be.undefined
+        expect(await logoFor(async () => { throw new Error('HTTP 503') })).to.be.undefined
+      } finally {
+        setClientImageGetter()
+        clearClientLogoCache()
+      }
     })
 
     it('should call next for unknown errors before redirect_uri validation', async () => {
