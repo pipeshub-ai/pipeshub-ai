@@ -26,7 +26,9 @@ _WHAT_TO_DO = tuple((re.compile(pattern, re.IGNORECASE), advice) for pattern, ad
      "stored settings with this key"),
     (r"connector configuration for instance|Auth configuration not found|is required for Drupal Wiki",
      "Check that PipesHub's Redis runs, then save the wiki's address and token in the connector again. PipesHub found none"),
-    (r"isn't allowed: it must not point to this server",
+    # A loopback address is refused with the switch of the next rule off too, so that advice would not help.
+    (r"isn't allowed: it must not point to this server|"
+     r"[\"\s](([^\s\"]+\.)?localhost\.?|127(\.\d+){1,3}|::1)\"? (is a private or internal|isn't allowed: it must be a public) address",
      "Enter the wiki's real address. For PipesHub, localhost and 127.0.0.1 are its own container"),
     (r"must be a public address|which this deployment does not allow",
      "Set PIPESHUB_BLOCK_PRIVATE_ADDRESSES to false for the pipeshub-ai service, or use a public address of the wiki. This "
