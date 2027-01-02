@@ -26,6 +26,7 @@ from app.modules.dashboards.contract import (
     Refusal,
     TileNotRunnable,
     TileRef,
+    lost_a_key,
     query_keys,
 )
 from app.modules.dashboards.describe import (
@@ -67,6 +68,7 @@ from app.modules.dashboards.source import RecordsSource, TileSource
 from app.modules.dashboards.words import request_anchor, tile_words
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.listing_cursor import CursorSealer
+from app.modules.retrieval.record_query.folded import log_not_asked
 from app.utils import clock
 from app.utils.db_query_log import slow_queries_untold
 from app.utils.error_class import log_failure
@@ -251,7 +253,8 @@ async def _described(
     # A viewer for whom nothing can be counted is told why, tile by tile, as they are when they ask for the numbers.
     if viewer.unsupported is None:
         names = await describe(viewer, (k for query in queries.values() for k in query_keys(query)), until)
-    both = {name for name, query in queries.items() if _names_both(viewer, query, names)}
+    # A query that lost a key is to be repaired first: its tile keeps the sentence that says where.
+    both = {name for name, query in queries.items() if not lost_a_key(query) and _names_both(viewer, query, names)}
     if draft and both:
         if None in names.of.values():
             await asyncio.sleep(max(0.0, until - clock.monotonic()))
@@ -267,8 +270,11 @@ async def _described(
             continue
         tile = definition.tile(ref)
         keys = query_keys(queries[tile["query"]]) if "query" in tile else ()
+        broken = "query" in tile and lost_a_key(queries[tile["query"]])
+        # The words of a tile to repair say where the key was; it never counts, whoever asks.
+        said = {"status": "unsupported", "reason": "needs_repair"} if broken else {"status": "ok"}
         tiles.append({
-            "tile": ref, "type": tile["type"], "status": "ok", "sentence": _parts(names.words(tile_words(definition, ref))),
+            "tile": ref, "type": tile["type"], **said, "sentence": _parts(names.words(tile_words(definition, ref))),
             "namesNothingYouCanOpen": any(names.of[k] is None for k in keys)})
     body = {"tiles": tiles,
             "requests": [{"tiles": group, "keyed": Asked(definition, tuple(group)).keyed is not None}
@@ -554,6 +560,8 @@ class _Page:
         for outcome in outcomes:
             if outcome.error is not None:
                 log_failure(logger, "dashboards.run_failed", outcome.error, include_error_text=False)
+            if outcome.result is not None and outcome.result.not_asked is not None:
+                log_not_asked(logger, outcome.result.not_asked)
         keyed = self._asked.keyed is not None
         took = {} if keyed else {"duration_ms": int((clock.monotonic() - self._started) * 1000)}
         log_event(

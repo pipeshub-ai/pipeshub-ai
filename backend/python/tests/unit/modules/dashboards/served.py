@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.service import config_node_constants
@@ -13,6 +14,7 @@ from app.modules.dashboards import availability
 from app.modules.dashboards.contract import Definition, check_draft
 from app.modules.dashboards.evaluator import Asked, answer
 from app.modules.dashboards.limits import Limits
+from app.modules.dashboards.source import RecordsSource
 from app.modules.dashboards.viewer import Viewer
 from app.modules.demo_data import access as demo
 from app.services.distributed.interface import IDistributedLeaseManager
@@ -194,9 +196,10 @@ async def viewer(store: Store, request: t.Request, settings: InMemoryConfigServi
 
 async def ask(
     store: Store, asked: Asked, request: t.Request, leases: Leases | None = None, *,
-    settings: InMemoryConfigService | None = None, **more: Any,  # noqa: ANN401
+    settings: InMemoryConfigService | None = None, folded: bool = True, **more: Any,  # noqa: ANN401
 ) -> dict[str, Any]:
-    """One request, answered and sent."""
+    """One request, answered and sent, its records counted as the page's route has them counted."""
+    more.setdefault("source_of", partial(RecordsSource, folded=folded))
     got = await answer(asked, lambda: viewer(store, request, settings), Limits(leases or Leases()),
                        org_id=w.ORG, user_id=request.asker, started=clock.monotonic(), **more)
     await got.sent()

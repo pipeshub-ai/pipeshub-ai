@@ -63,7 +63,7 @@ def _store(held: int, read: list[int]) -> tuple[ArangoHTTPProvider, Neo4jProvide
         return [{"keys": rows(bind_vars["scan_cap"]), "capped": held >= bind_vars["scan_cap"]}]
 
     async def cypher(_query: str, parameters: dict[str, Any], **_kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
-        return rows(parameters["scan_cap"])
+        return [{"keys": [[r["id"], r["sort_ts"]] for r in rows(parameters["scan_cap"])]}]
 
     arango = _provider([])
     arango.execute_query = AsyncMock(side_effect=aql)

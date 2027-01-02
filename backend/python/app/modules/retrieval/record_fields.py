@@ -384,6 +384,50 @@ ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "projec
 # A chat record's own fields: a question on one is about chat messages, so it scans MESSAGE records only (``pushdown``).
 CHAT_FIELDS: frozenset[str] = frozenset(f.name for f in FIELDS.values() if f.store in (Store.CHANNEL, Store.MESSAGE))
 
+# What each of those parts, and those of a pull request and a page, holds: the name in the row -> the property on the node. The one place
+# that says so: the row reads of Neo4j and PostgreSQL and their counts of rows (``record_query.folded``) are built from it. Spelled out, not
+# derived, so the query-text guard can prove that what it writes into a statement is a closed set.
+ROW_NODES: dict[str, dict[str, str]] = {
+    "ticket": {
+        "status": "status", "sourceStatus": "sourceStatus", "priority": "priority", "resolvedAt": "resolvedAtTimestamp",
+        "dueAt": "dueDateTimestamp", "stateCategory": "stateCategory", "type": "type", "labels": "labels", "milestone": "milestone",
+        "fixVersions": "fixVersions", "components": "components", "iterations": "iterations", "iterationIds": "iterationIds",
+        "storyPoints": "storyPoints",
+    },
+    "project": {
+        "status": "status", "priority": "priority", "leadName": "leadName", "health": "health", "progress": "progress",
+        "startAt": "startDateTimestamp", "targetAt": "targetDateTimestamp", "completedAt": "completedAtTimestamp",
+        "stateCategory": "stateCategory",
+    },
+    "pullRequest": {
+        "status": "status", "stateCategory": "stateCategory", "labels": "labels", "milestone": "milestone",
+        "closedAt": "closedAtTimestamp", "mergedAt": "mergedAtTimestamp",
+    },
+    "deal": {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"},
+    "file": {"extension": "extension", "isFile": "isFile", "sizeInBytes": "sizeInBytes"},
+    "mail": {
+        "subject": "subject", "fromAddress": "fromAddress", "fromDomain": "fromDomain", "toAddresses": "toAddresses",
+        "ccAddresses": "ccAddresses", "recipientDomains": "recipientDomains", "hasAttachments": "hasAttachments", "isDraft": "isDraft",
+        "mailboxId": "mailboxId", "threadId": "threadId", "recipientsPartial": "recipientsPartial",
+    },
+    "message": {
+        "inThread": "inThread", "hasAttachments": "hasAttachments", "hasLinks": "hasLinks", "hasEdits": "hasEdits",
+        "writerKind": "writerKind", "appIds": "appIds", "appNames": "appNames",
+        # What ``pinned`` is read from (``chat_pins.pinned_value``), beside the channel's pins.
+        "startTs": "startTs", "endTs": "endTs", "threadId": "threadId",
+    },
+    "webpage": {"labels": "labels", "labelsReadAt": "labelsReadAt"},
+    # Not a node of the record's own type: its root record group (``Store.CHANNEL``).
+    "channel": {"channelType": "channelType", "channelSharing": "channelSharing",
+                "pinnedMessages": "pinnedMessages", "pinsReadAt": "pinsReadAt"},
+}
+
+
+def row_node_values(section: str, node: str) -> str:
+    """The part ``section`` read off the variable ``node``, as the inside of a map in Cypher."""
+    return ", ".join(f"{name}: {node}.{prop}" for name, prop in ROW_NODES[section].items())
+
+
 # Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
 # aliases (``app.modules.record_index.packs``); these always win over them.
 FIELD_ALIASES: dict[str, str] = {
@@ -613,6 +657,7 @@ __all__ = [
     "ROLE_ALIASES",
     "ROLE_EDGES",
     "ROLE_OF_EDGE",
+    "ROW_NODES",
     "ROW_SECTIONS",
     "TICKET_OR_PULL_REQUEST_TYPES",
     "CHAT_FIELDS",
@@ -628,6 +673,7 @@ __all__ = [
     "field",
     "holds_one_person_in_role",
     "mail_query_value",
+    "row_node_values",
     "older_no_value_form",
     "split_thread_key",
     "thread_key",

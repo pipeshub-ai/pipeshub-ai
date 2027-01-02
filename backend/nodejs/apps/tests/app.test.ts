@@ -10,6 +10,7 @@ import {
   stopSessionEndReplay,
 } from '../src/libs/utils/session-end-replay';
 import { setSeatGuard } from '../src/libs/edition/seat-guard';
+import { setDashboardSharing } from '../src/libs/edition/dashboard-sharing';
 import { setSignInGate } from '../src/libs/edition/sign-in-gate';
 import {
   setStorageReplicaProblemReader,
@@ -522,6 +523,7 @@ describe('Application', () => {
     // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
     setSeatGuard();
     setSignInGate();
+    setDashboardSharing();
     setStorageReplicaProblemReader();
     // and the per-org harness reader and the org erase services, which reach the live stores; later tests in this
     // worker expect none

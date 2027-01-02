@@ -27,6 +27,7 @@ from app.modules.retrieval.record_query.engine import (
 )
 from app.modules.retrieval.record_query.evaluate import ROW_SECTIONS, field_value
 from app.modules.retrieval.record_query.extensions import ConditionNotRunnable
+from app.modules.retrieval.record_query.folded import log_not_asked
 from app.modules.retrieval.record_query.model import (
     PersonCondition,
     RecordQuery,
@@ -82,23 +83,36 @@ class _Rows:
         self._graph = graph
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401 - whatever the store has under that name
+        if "record_query" in name and name != "get_record_query_candidates":
+            raise AttributeError(f"{name} reads values of records: give it the bounds of this class first")
         return getattr(self._graph, name)
 
     async def get_record_query_rows(self, *args: Any, **kw: Any) -> list[Row]:  # noqa: ANN401
         rows = await self._graph.get_record_query_rows(*args, **kw)
         for row in rows:
-            for section, name, (least, most) in _BOUNDS:
-                held = row if section is None else row.get(section)
-                if held and isinstance(value := held.get(name), int | float) and not least <= value <= most:
-                    row.update({name: None} if section is None else {section: {**held, name: None}})
+            _leave_out_odd(row)
         return rows
+
+    async def count_record_query_rows(self, *args: Any, **kw: Any) -> list[tuple[Row, int]]:  # noqa: ANN401
+        found = await self._graph.count_record_query_rows(*args, **kw)
+        for row, _ in found:
+            _leave_out_odd(row)
+        return found
+
+
+def _leave_out_odd(row: Row) -> None:
+    for section, name, (least, most) in _BOUNDS:
+        held = row if section is None else row.get(section)
+        if held and isinstance(value := held.get(name), int | float) and not least <= value <= most:
+            row.update({name: None} if section is None else {section: {**held, name: None}})
 
 
 class RecordsSource:
-    """The tiles of one definition, every date of theirs read at one ``anchor``."""
+    """The tiles of one definition, every date of theirs read at one ``anchor``. ``folded``: whoever asks shows the numbers
+    and never needs to know which records they were counted from; a result then says so (``matched_ids`` is None)."""
 
-    def __init__(self, definition: Definition, anchor: TimeAnchor) -> None:
-        self._definition, self._anchor = definition, anchor
+    def __init__(self, definition: Definition, anchor: TimeAnchor, *, folded: bool = False) -> None:
+        self._definition, self._anchor, self._folded = definition, anchor, folded
 
     async def run(self, viewer: Viewer, run: QueryRun, deadline: float) -> RunOutcome:
         try:
@@ -127,6 +141,8 @@ class RecordsSource:
         except Exception as exc:
             log_failure(logger, "dashboards.role_question_failed", exc, include_error_text=False)
             return "unknown"
+        if held.not_asked is not None:
+            log_not_asked(logger, held.not_asked)
         if held.total or held.archived_not_counted:
             return "yes"
         return "no" if held.checked_all and not held.unjudged else "unknown"
@@ -137,7 +153,8 @@ class RecordsSource:
             user_id=viewer.user_id, anchor=self._anchor,
             people_and_companies=viewer.policy is not None and viewer.policy.people_and_companies,
             deadline_seconds=max(0.0, deadline - ENGINE_MARGIN_SECONDS - clock.monotonic()), closing_line=told, apps=apps,
-            pointers=False)  # none of its notes is said
+            pointers=False,  # none of its notes is said
+            folded=self._folded)
 
 
 def _access(viewer: Viewer) -> EntityAccessContext:
@@ -196,9 +213,13 @@ class _Noting:
 
     async def run(self, viewer: Viewer, run: QueryRun, deadline: float) -> RunOutcome:
         outcome = await self.inner.run(viewer, run, deadline)
-        if outcome.result is not None and (counted := outcome.result.matched_ids):
-            self.read.ids |= counted
-            self.read.one_of[run.query] = min(counted)
+        if outcome.result is not None:
+            counted = outcome.result.matched_ids
+            if counted is None:  # counted by combinations: who may open the report would be decided without these records
+                raise RuntimeError("which records a report's number was counted from must be known")
+            if counted:
+                self.read.ids |= counted
+                self.read.one_of[run.query] = min(counted)
         return outcome
 
     async def holds_role(self, viewer: Viewer, deadline: float) -> HoldsRole:

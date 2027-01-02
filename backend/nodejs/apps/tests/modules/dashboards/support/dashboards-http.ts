@@ -8,6 +8,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { Container } from 'inversify';
 import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext';
 import { UnauthorizedError } from '../../../../src/libs/errors/http.errors';
+import { setDashboardSharing } from '../../../../src/libs/edition/dashboard-sharing';
 import { addUpstreams } from '../../../../src/libs/http/upstream-call';
 import { accessLog } from '../../../../src/libs/middlewares/access-log.middleware';
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware';
@@ -67,7 +68,9 @@ export class DashboardsHttp {
   private servers: http.Server[] = [];
   private base = '';
 
+  /** With a licence that covers sharing, unless a test says otherwise. */
   async start(authMiddleware: object = { authenticate: authenticateAsSaid }, available = true): Promise<void> {
+    setDashboardSharing({ available: () => Promise.resolve(true) });
     const tiles = await listen((req, res) => {
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => chunks.push(c));
@@ -105,6 +108,7 @@ export class DashboardsHttp {
   }
 
   async stop(): Promise<void> {
+    setDashboardSharing();
     await Promise.all(
       this.servers.map(
         (s) =>
@@ -143,14 +147,35 @@ export const refusalOf = ({ status, body }: Answer): Json => {
   return { status, ...Object.fromEntries(error) };
 };
 
-/** Every operation of the API. `write`: it changes what is stored, so only a person in the app may ask. */
-export const OPERATIONS = (id: string, definition: unknown): Array<{ method: string; path: string; body?: unknown; write?: true; records?: true }> => [
-  { method: 'GET', path: '/capabilities', records: true },
-  { method: 'GET', path: '' },
-  { method: 'POST', path: '', body: { definition }, write: true },
-  { method: 'POST', path: '/preview', body: { definition, timezone: 'UTC' }, records: true },
-  { method: 'GET', path: `/${id}?timezone=UTC` },
-  { method: 'POST', path: `/${id}/results`, body: { version: 1, timezone: 'UTC', tiles: ['t1'] }, records: true },
-  { method: 'PUT', path: `/${id}`, body: { version: 1, shareRevision: 0, definition }, write: true },
-  { method: 'DELETE', path: `/${id}`, write: true },
-];
+export interface Operation {
+  method: string;
+  path: string;
+  body?: unknown;
+  /** Only a person in the app may ask. */
+  appOnly?: true;
+  /** It counts, or says what is counted. */
+  records?: true;
+  /** About who reads it: for the owner, or with `admin` for an administrator. */
+  sharing?: 'owner' | 'admin';
+}
+
+/** Every operation of the API on one dashboard; `person` is somebody it can be shared with. */
+export const OPERATIONS = (id: string, definition: unknown, person = id): Operation[] => {
+  const people = { version: 1, shareRevision: 0, people: [person] };
+  return [
+    { method: 'GET', path: '/capabilities', records: true },
+    { method: 'GET', path: '' },
+    { method: 'POST', path: '', body: { definition }, appOnly: true },
+    { method: 'POST', path: '/preview', body: { definition, timezone: 'UTC' }, records: true },
+    { method: 'GET', path: `/${id}?timezone=UTC` },
+    { method: 'POST', path: `/${id}/results`, body: { version: 1, timezone: 'UTC', tiles: ['t1'] }, records: true },
+    { method: 'POST', path: `/${id}/copy`, body: { version: 1 }, appOnly: true },
+    { method: 'POST', path: `/${id}/take-out-unseen`, body: { version: 1, shareRevision: 0 }, appOnly: true },
+    { method: 'PUT', path: `/${id}`, body: { version: 1, shareRevision: 0, definition }, appOnly: true },
+    { method: 'POST', path: `/${id}/share`, body: people, appOnly: true, sharing: 'owner' },
+    { method: 'POST', path: `/${id}/unshare`, body: people, appOnly: true, sharing: 'owner' },
+    { method: 'POST', path: `/${id}/admin-unshare`, appOnly: true, sharing: 'admin' },
+    { method: 'GET', path: `/admin/shared?owner=${person}`, appOnly: true, sharing: 'admin' },
+    { method: 'DELETE', path: `/${id}`, appOnly: true },
+  ];
+};

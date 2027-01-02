@@ -1939,6 +1939,30 @@ export class MongoUserRepository implements UserRepository {
     return fenced.matchedCount > 0;
   }
 
+  async holdLivePeople(
+    orgId: string,
+    ids: string[],
+    tx?: Tx,
+  ): Promise<string[]> {
+    const live = {
+      _id: { $in: ids.filter((id) => mongoose.isValidObjectId(id)) },
+      orgId,
+      kind: { $ne: 'service' as const },
+      isDeleted: { $ne: true },
+      isDisabled: { $ne: true },
+    };
+    if (!mongoose.isValidObjectId(orgId)) return [];
+    const session = sessionOf(tx);
+    // A write in the transaction: a concurrent removal of the same document conflicts with it.
+    await Users.updateMany(
+      live,
+      { $inc: { approvalDecisionFence: 1 } },
+      { session, strict: false },
+    ).exec();
+    const held = await Users.find(live, { _id: 1 }, { session }).lean().exec();
+    return held.map((u) => String(u._id));
+  }
+
   async holdRemoved(
     orgId: string,
     id: string,

@@ -269,6 +269,8 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/attributes/zendesk_world.py",
     f"{PYTHON}/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py",
     f"{PYTHON}/tests/unit/services/graph_db/attr_rev_writers.py",
+    # The record query's statements: postgres/test_record_query_plans_pg.py reads the plan of each.
+    f"{PYTHON}/tests/unit/services/graph_db/record_query_statements.py",
     # The source-account stand-in the file connectors' builders need, shared with their real-store read-back.
     f"{PYTHON}/tests/unit/connectors/sources/microsoft/source_accounts_stub.py",
     # The GitLab re-index migration's fakes, shared with its real-store test.
@@ -284,6 +286,8 @@ INTEGRATION_HELPERS = (
     # The dashboard worlds and their reference: test_dashboard_tiles_real_backends.py writes them to each store.
     f"{PYTHON}/tests/unit/modules/dashboards/*.py",
     f"{PYTHON}/tests/unit/modules/retrieval/record_query_reference/*.py",
+    # The questions test_record_query_folded_real_backends.py asks each store.
+    f"{PYTHON}/tests/unit/modules/retrieval/test_record_query_folded.py",
     # The record-query catalog doubles the Redis confirm suite drives (tests/integration/kv/test_catalog_confirm_redis_it.py).
     f"{PYTHON}/tests/unit/modules/retrieval/test_record_query_attributes.py",
     f"{PYTHON}/tests/unit/modules/retrieval/record_query_reference/**",  # the reference worlds a graph store is asked about

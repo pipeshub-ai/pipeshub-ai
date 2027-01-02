@@ -24,6 +24,7 @@ import {
   type EditionBoot,
 } from '../../../libs/edition/edition-boot';
 import type { SeatGuard } from '../../../libs/edition/seat-guard';
+import type { DashboardSharing } from '../../../libs/edition/dashboard-sharing';
 import type { SignInGate } from '../../../libs/edition/sign-in-gate';
 import { mountSaml } from '../auth/routes/saml.routes';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
@@ -69,7 +70,7 @@ import {
   type SeatLimit,
 } from './license-seats';
 import { LicenseError } from './license-codec';
-import { SSO_FEATURE } from './license-policy';
+import { DASHBOARD_SHARING_FEATURE, SSO_FEATURE } from './license-policy';
 import {
   billingPortal,
   changeSeats,
@@ -419,6 +420,22 @@ export const licenceSignInGate = (
       }
     }
     return held;
+  },
+});
+
+/** Dashboards are shared while the licence in force covers it, by the same rules as a sign-in method. */
+export const licenceDashboardSharing = (
+  licenseStore: LicenseStore = defaultStore,
+): DashboardSharing => ({
+  async available() {
+    try {
+      return await featureLicensed(licenseStore, DASHBOARD_SHARING_FEATURE);
+    } catch (error) {
+      logger.warn('Could not read the licence for sharing dashboards', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
   },
 });
 
@@ -917,6 +934,7 @@ export const licenseEditionBoot: EditionBoot = {
   ...noopEditionBoot,
   seatGuard: licenceSeatGuard,
   signInGate: licenceSignInGate(),
+  dashboardSharing: licenceDashboardSharing(),
   mountRoutes: (app, containers) => {
     if (containers.entityManager) {
       app.use('/api/v1/license', createLicenseRouter(containers.entityManager));

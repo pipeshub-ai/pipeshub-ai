@@ -849,6 +849,9 @@ const dashboards: CollectionMapping = {
     { col: 'repeat_key', path: 'repeatKey', type: 'text' },
     { col: 'repeat_digest', path: 'repeatDigest', type: 'text' },
     { col: 'place', path: 'place', type: 'int' },
+    { col: 'shares_changed_at', path: 'sharesChangedAt', type: 'date' },
+    { col: 'sharing_stopped_by', path: 'sharingStoppedBy', type: 'oid' },
+    { col: 'sharing_stopped_at', path: 'sharingStoppedAt', type: 'date' },
     { col: 'created_at', path: 'createdAt', type: 'date' },
   ],
   children: [
@@ -880,6 +883,7 @@ const dashboards: CollectionMapping = {
           presence: 'null',
         },
         { col: 'shared_at', path: 'sharedAt', type: 'date' },
+        { col: 'share_id', path: 'shareId', type: 'text' },
       ],
       derived: ['org_id'],
     },
@@ -889,13 +893,19 @@ const dashboards: CollectionMapping = {
       path: 'handOvers',
       orderCol: 'pos',
       fields: [
-        { col: 'user_id', path: 'userId', type: 'oid' },
+        { col: 'user_id', path: 'userId', type: 'oid', presence: 'null' },
         { col: 'at', path: 'at', type: 'date' },
       ],
       derived: ['org_id'],
     },
   ],
   derived: [],
+  dropped: [
+    { path: 'pendingUntil', reason: 'only on dashboards that are not copied' },
+  ],
+  // the same words as the importer's
+  skip: (doc) =>
+    doc.pendingUntil ? 'dashboard whose making was not finished' : null,
 };
 
 const itemPins: CollectionMapping = {

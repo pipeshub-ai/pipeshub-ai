@@ -7,14 +7,18 @@ import asyncio
 import gc
 import threading
 import time
+from typing import TYPE_CHECKING
 
 import pytest
 
 from harness_core.testing.virtual_time import VirtualTimeLoop, on_virtual_time
 from tests.support import settle as settle_module
-from tests.support.cpu_budget import thread_cpu
+from tests.support.cpu_budget import cost_problem, thread_cpu
 from tests.support.eventually import until
 from tests.support.settle import settle
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def test_thread_cpu_pauses_the_collector_for_the_block_and_restores_it() -> None:
@@ -46,6 +50,21 @@ def test_thread_cpu_counts_the_work_of_its_thread() -> None:
         total = sum(i * i for i in range(300_000))
     assert total > 0
     assert cpu.seconds > 0
+
+
+@pytest.mark.parametrize(("steps", "linear"), [(lambda size: size * 100, True), (lambda size: size * size // 100, False)], ids=["linear", "quadratic"])
+def test_cost_problem_over_the_budget_tells_linear_work_from_quadratic(steps: Callable[[int], int], linear: bool) -> None:
+    def work(size: int) -> None:
+        for _ in range(steps(size)):
+            pass
+
+    assert (cost_problem(work, 20_000, enough=0) is None) == linear
+
+
+def test_cost_problem_within_the_budget_reads_the_work_once() -> None:
+    sizes: list[int] = []
+    assert cost_problem(sizes.append, 8, enough=10) is None
+    assert sizes == [8]
 
 
 async def test_settle_returns_what_finishes() -> None:

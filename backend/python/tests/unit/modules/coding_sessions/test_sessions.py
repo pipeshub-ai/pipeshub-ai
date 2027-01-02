@@ -10,7 +10,7 @@ from app.connectors.sources.localKB.push.contract import parse_envelope
 from app.modules.coding_sessions.redact import redact_text
 from app.modules.coding_sessions.render import Origin, render, split_turns
 from app.modules.coding_sessions.transcript import Turn, attach_file, read_session
-from tests.support.cpu_budget import thread_cpu
+from tests.support.cpu_budget import cost_problem
 
 SID = "29e3177a-23d7-441c-ba95-336d43de4311"
 ORIGIN = Origin(SID, "shop", "https://github.com/acme/shop.git")
@@ -278,11 +278,11 @@ def test_code_that_only_names_a_secret_is_kept(code: str) -> None:
     'token:"', 'token:\\"', 'token:"a\\\\\\" ', "token:\"x token:'", 'token:\\"\\\\',
 ])
 def test_hostile_text_is_read_in_linear_time(hostile: str) -> None:
-    big = hostile * (1_000_000 // len(hostile))
-    log = Log().user(big).say(big).tool("Bash", {"command": "gh pr create"}, big).tool("Artifact", {"content": big}, "https://claude.ai/artifact/a1")
-    with thread_cpu() as cpu:
-        documents(log)
-    assert cpu.seconds < 10
+    def read(size: int) -> None:
+        big = hostile * (size // len(hostile))
+        documents(Log().user(big).say(big).tool("Bash", {"command": "gh pr create"}, big).tool("Artifact", {"content": big}, "https://claude.ai/artifact/a1"))
+
+    assert cost_problem(read, 1_000_000, enough=10) is None
 
 
 @pytest.mark.parametrize("header", [
