@@ -344,7 +344,8 @@ async def test_jira_custom_field_values_filter_with_text(org: Org, monkeypatch: 
     named = [i for i in served if value_of("userpicker", i["fields"].get(person_field["id"])) == account]
     others = [i for i in served if (v := value_of("userpicker", i["fields"].get(person_field["id"]))) and v != account]
     assert named
-    result = await ask([{"field": key(person_field["id"]), "in": [email_of[account]]}])
+    # The engine takes a person by id, as the tool hands it one after resolving a name or an email.
+    result = await ask([{"field": key(person_field["id"]), "in": [org.user_key[email_of[account]]]}])
     linked = await org.p.get_connector_accounts(org.org, connector.connector_id, source_ids=[account])
     assert set(result.matched_ids) == {ids[str(i["id"])] for i in named}, (
         len(result.matched_ids), len(named), result.unknown, getattr(result, "notes", None), linked)
