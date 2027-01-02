@@ -260,6 +260,7 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_files_follow_their_record.py",
     f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_private_files.py",
     f"{PYTHON}/tests/unit/connectors/sources/test_salesforce_restored_items.py",
+    f"{PYTHON}/tests/unit/connectors/attributes/box_world.py",
     f"{PYTHON}/tests/unit/connectors/attributes/cases.py",
     f"{PYTHON}/tests/unit/connectors/attributes/conformance.py",
     f"{PYTHON}/tests/unit/connectors/attributes/fakes.py",

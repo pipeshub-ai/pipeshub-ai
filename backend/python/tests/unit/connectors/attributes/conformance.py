@@ -28,6 +28,7 @@ from app.connectors.core.attributes.kit import (
     source_field_ref,
     spec_ref,
 )
+from app.models.entities import RecordType
 from app.modules.attributes import keys
 from app.modules.attributes.catalog_store import (
     CatalogRolledBack,
@@ -63,6 +64,7 @@ from app.modules.record_index.document import BuildNotes, build_document
 from app.modules.record_index.projection import project_record
 from app.modules.retrieval.attribute_key_scope import (
     GROUP_ROW_KEY,
+    KEY_RECORD_TYPES,
     KEYS_SCOPED_BY_OBJECT,
     KEYS_SCOPED_BY_PARENT,
     KEYS_SCOPED_BY_REPOSITORY,
@@ -288,8 +290,8 @@ def marker_reads_unknown(definition: AttributeDefinition, connector_id: str) -> 
     grouped = RecordQuery.model_validate({"group_by": {"field": key}})
     assert may_be_in_another_group(grouped, resolved), f"{key}: group by puts the unreadable marker in a group"
     node = {**row, "sourceAttributes": encode_map(claims)}
-    projected = project_record(node, {"recordType": "TICKET"}, org_id="org", connector_id=connector_id, proj_epoch=1,
-                               definitions={key: definition})
+    projected = project_record(node, {"recordType": node["recordType"]}, org_id="org", connector_id=connector_id,
+                               proj_epoch=1, definitions={key: definition})
     part = projected.document.attributes
     assert key in part["attr_unknown"] and key not in part["attr_present"], f"{key}: the index reads the marker as known"
     assert projected.rv is not None and key in projected.rv.values["rv_unknown"], f"{key}: rv reads the marker as known"
@@ -497,7 +499,9 @@ def holder_row(definition: AttributeDefinition, connector_id: str) -> dict[str, 
     """A record query row of a record that can hold ``definition``'s key: of its connector and inside the scope the key
     names (``attribute_key_scope``: a Notion key's data source as the row's parent, a Salesforce key's object as its type,
     a GitHub key's repository as its group)."""
-    row: dict[str, Any] = {"_key": "r1", "connectorId": connector_id, "recordType": "TICKET"}
+    types = KEY_RECORD_TYPES.get(definition.connector_name)
+    record_type = "TICKET" if types is None or RecordType.TICKET in types else min(t.value for t in types)
+    row: dict[str, Any] = {"_key": "r1", "connectorId": connector_id, "recordType": record_type}
     first = keys.parse_key(definition.key).parts[0]
     if definition.connector_name in KEYS_SCOPED_BY_PARENT:
         row[PARENT_ROW_KEY] = first
@@ -516,8 +520,8 @@ def _state(node: Mapping[str, Any], definition: AttributeDefinition, connector_i
     resolved = record_query_attributes.resolve_row(dict(node), binding)
     state = ("unknown" if key in resolved[record_query_attributes.UNKNOWN]
              else "value" if key in resolved[record_query_attributes.VALUES] else "absent")
-    projected = project_record(dict(node), {"recordType": "TICKET"}, org_id="org", connector_id=connector_id,
-                               proj_epoch=1, definitions={key: definition})
+    projected = project_record(dict(node), {"recordType": node.get("recordType", "TICKET")}, org_id="org",
+                               connector_id=connector_id, proj_epoch=1, definitions={key: definition})
     part = projected.document.attributes
     return state, key_is_unknown(part["attr_unknown"], definition, present=part["attr_present"])
 

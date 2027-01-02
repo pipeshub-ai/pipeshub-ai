@@ -349,6 +349,7 @@ def test_every_scoped_connector_is_a_connector(name: str) -> None:
 #: connector names its records carry. The Jira Cloud folder is also the personal connector's (a subclass).
 SOURCE_ATTRIBUTE_WRITERS: dict[str, set[str]] = {
     "atlassian/jira_cloud": {Connectors.JIRA.value, Connectors.JIRA_PERSONAL.value, Connectors.JIRA_CLOUD_PERSONAL.value},
+    "box": {Connectors.BOX.value},
     "custom_source": {Connectors.CUSTOM_SOURCE.value},
     "github": {Connectors.GITHUB.value},
     "linear": {Connectors.LINEAR.value},

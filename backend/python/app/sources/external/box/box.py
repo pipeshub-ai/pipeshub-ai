@@ -3015,6 +3015,30 @@ class BoxDataSource:
         except Exception as e:
             return _failure(e)
 
+    async def metadata_templates_get_enterprise_templates(
+        self, *, marker: str | None = None, limit: int | None = None,
+    ) -> BoxResponse:
+        """One page of the metadata templates of this view's enterprise (``GET /metadata_templates/enterprise``).
+
+        Args:
+            marker (str, optional): Where the page starts (the last page's ``next_marker``)
+            limit (int, optional): The most templates on a page; Box takes at most 1000
+
+        Returns:
+            BoxResponse: SDK response
+        """
+        try:
+            client = await self._get_client()
+            params: dict[str, object] = {}
+            if marker is not None:
+                params['marker'] = marker
+            if limit is not None:
+                params['limit'] = limit
+            response = await self._run(lambda: client.metadata_templates.get_enterprise_metadata_templates(**params))
+            return BoxResponse(success=True, data=response)
+        except Exception as e:
+            return _failure(e)
+
     async def metadata_templates_get_metadata_template(self, scope: str, template_key: str, **kwargs) -> BoxResponse:
         """Get a specific metadata template
 

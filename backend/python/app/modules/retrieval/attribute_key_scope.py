@@ -67,6 +67,7 @@ KEYS_CONNECTOR_WIDE: Mapping[str, str] = MappingProxyType({
     Connectors.ZENDESK.value: "a ticket field id is the account's; the forms that show it are not in the key",
     Connectors.LINEAR.value: "a label group id is the workspace's; a team's group names its team only in the catalog",
     Connectors.CUSTOM_SOURCE.value: "an item holds the fields its sender gave it, whatever its type",
+    Connectors.BOX.value: "a metadata template is the enterprise's, and any file or folder may hold an instance of it",
 })
 #: Connectors to the record types they write ``source_attributes`` on. A record of another type holds none of the
 #: connector's keys. JIRA PERSONAL is the name Jira Cloud personal records synced before its rename still carry.
@@ -79,6 +80,8 @@ KEY_RECORD_TYPES: Mapping[str, frozenset[RecordType]] = MappingProxyType({
     Connectors.LINEAR.value: frozenset({RecordType.TICKET}),
     # Issues only: a pull request's labels are its own field, never an attribute value.
     Connectors.GITHUB.value: frozenset({RecordType.TICKET}),
+    # Files and folders, both stored as files.
+    Connectors.BOX.value: frozenset({RecordType.FILE}),
 })
 #: Connectors whose keys apply to every one of their records: a custom source item holds the fields its sender gave it,
 #: whatever its type.
