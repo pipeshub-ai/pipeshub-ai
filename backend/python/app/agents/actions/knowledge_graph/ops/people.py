@@ -20,9 +20,10 @@ from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
-    dates_note,
+    SOURCES_LEFT_OUT_NOTE,
     limited_scope_note,
     load_entity_access_context,
+    reach_notes,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import (
     LOOKUP_FAILED_MSG,
@@ -121,7 +122,8 @@ async def execute_find_records_by_person(
             raise ValueError(BAD_CURSOR_MSG)
         if len(shown) > 1:
             note_unnamed(state)
-            return True, _ambiguous(asked, [g for g, _ in shown])
+            people = _ambiguous(asked, [g for g, _ in shown])
+            return True, f"{people}\n{SOURCES_LEFT_OUT_NOTE}" if context.leaves_out else people
         if not shown:
             return True, _dated(_no_match(state, asked, context), context)
         group, start = shown[0]
@@ -152,7 +154,7 @@ async def execute_find_records_by_person(
             )
             return True, f"No readable records in this part of the listing yet. Continue with: {again}"
         if cursor:
-            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, dates_note(context))))
+            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, reach_notes(context))))
         return True, _dated(_no_match(state, asked, context), context)
 
     choice = get_chat_extension().hit_choice(state)
@@ -192,11 +194,11 @@ async def execute_find_records_by_person(
         lines.append(f"More records may exist: {again}")
     elif page.capped:
         lines.append(_CAPPED_NOTE)
-    elif not cursor and choice is None:
+    elif not cursor and choice is None and not context.leaves_out:
         lines.append(f"That is all {len(page.records)} readable, indexed record(s).")
     else:
         lines.append("That was the last page of readable, indexed records for this person.")
-    if note := dates_note(context):
+    if note := reach_notes(context):
         lines.append(note)
     if record_ids:
         lines.append(
@@ -356,7 +358,7 @@ def _ambiguous(
 
 
 def _dated(text: str, context: EntityAccessContext) -> str:
-    return " ".join(filter(None, (text, dates_note(context))))
+    return " ".join(filter(None, (text, reach_notes(context))))
 
 
 def _no_match(state: "ChatState", asked: str, context: EntityAccessContext) -> str:

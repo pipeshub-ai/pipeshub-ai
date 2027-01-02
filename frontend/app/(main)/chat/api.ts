@@ -1,5 +1,6 @@
 import { apiClient, sharedGet, streamSSERequest, type SSEEvent } from '@/lib/api';
 import { onSessionEnd } from '@/lib/api/session-cache';
+import { listedWith, type Listed } from '@/lib/api/sources-left-out';
 import { OrgApi, type OrgResponse } from '@/app/(main)/workspace/general/api';
 import { blobToDataUrl } from '@/lib/utils/blob-to-data-url';
 import { CHAT_STREAM_ERROR_MESSAGES, readableServerMessage, StreamDroppedError, StreamError } from '@/lib/api/stream-errors';
@@ -1439,8 +1440,8 @@ export const ChatApi = {
   async searchPeople(
     params: { q: string; agentKey?: string | null; role?: 'author' | 'editor' },
     signal?: AbortSignal,
-  ): Promise<PersonOption[]> {
-    const { data } = await apiClient.get<unknown>('/api/v1/search/people', {
+  ): Promise<Listed<PersonOption>> {
+    const { data, headers } = await apiClient.get<unknown>('/api/v1/search/people', {
       params: {
         q: params.q,
         ...(params.agentKey ? { agentKey: params.agentKey } : {}),
@@ -1456,11 +1457,11 @@ export const ChatApi = {
       : Array.isArray((data as { people?: unknown } | null)?.people)
         ? (data as { people: unknown[] }).people
         : [];
-    return rows.flatMap((row) => {
+    return listedWith(rows.flatMap((row) => {
       const r = row as Partial<PersonOption> | null;
       if (!r || typeof r.id !== 'string' || !r.id || typeof r.name !== 'string') return [];
       return [{ id: r.id, name: r.name, isCurrentUser: r.isCurrentUser === true, linked: r.linked !== false }];
-    });
+    }), headers);
   },
 
   async search(request: SearchRequest, signal?: AbortSignal): Promise<SearchResponse> {
@@ -1771,9 +1772,10 @@ export const ChatApi = {
    * other org settings it carries.
    * Endpoint: GET /api/v1/configurationManager/ai-models/available/llm
    */
-  async fetchOrgLlmCatalog(): Promise<{ models: AvailableLlmModel[]; response: unknown }> {
+  async fetchOrgLlmCatalog(options?: { suppressErrorToast?: boolean }): Promise<{ models: AvailableLlmModel[]; response: unknown }> {
     const { data } = await apiClient.get<{ status: string; models: AvailableLlmModel[]; message: string }>(
-      '/api/v1/configurationManager/ai-models/available/llm'
+      '/api/v1/configurationManager/ai-models/available/llm',
+      ...(options ? [options] : [])
     );
     // `data` itself can be null/undefined (e.g. an empty response body), and
     // `?? []` alone wouldn't guard a malformed non-array `models` value — both

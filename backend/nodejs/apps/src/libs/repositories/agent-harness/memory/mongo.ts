@@ -59,6 +59,14 @@ export interface MongoMemoryStoreOptions {
   repairAfterMs?: number;
 }
 
+/** States `org_superseded_by`'s partial filter (a string): without it MongoDB does not use the index. */
+const supersededBySome = (
+  memoryIds: readonly string[],
+): { $in: string[]; $type: 'string' } => ({
+  $in: [...memoryIds],
+  $type: 'string' as const,
+});
+
 /** `MemoryStore` over `agentMemories` (indexes: migrations `memories` and `memory-settlement`). */
 export class MongoMemoryStore implements MemoryStore, MemoryEraser {
   private readonly transactions: boolean;
@@ -456,7 +464,11 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
   }
 
   async eraseSession(orgId: string, sessionId: string): Promise<number> {
-    await AgentMemoryTombstoneModel.deleteMany({ orgId, sessionId });
+    await AgentMemoryTombstoneModel.deleteMany({
+      orgId,
+      // A string: the partial filter of the tombstones' session index.
+      sessionId: idOperator({ $eq: sessionId, $type: 'string' as const }),
+    });
     return this.eraseWithHistory(orgId, { orgId, sessionId });
   }
 
@@ -557,7 +569,10 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     const waiting = deleted.filter((d) => d.status !== 'accepted');
     if (waiting.length > 0) {
       await AgentMemoryModel.updateMany(
-        { orgId, supersededBy: { $in: waiting.map((d) => d.memoryId) } },
+        {
+          orgId,
+          supersededBy: supersededBySome(waiting.map((d) => d.memoryId)),
+        },
         { $set: { supersededBy: null }, $unset: { retiringSince: 1 } },
       );
     }
@@ -576,7 +591,7 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     let count = 0;
     let gone = [...memoryIds];
     while (gone.length > 0) {
-      const query = { orgId, supersededBy: { $in: gone } };
+      const query = { orgId, supersededBy: supersededBySome(gone) };
       gone = (await AgentMemoryModel.find(query, { memoryId: 1 }).lean()).map(
         (document) => (document as MemoryDocument).memoryId,
       );

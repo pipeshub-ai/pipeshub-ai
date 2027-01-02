@@ -16,6 +16,7 @@ from .diff_parse import FileDiff, parse_unified_diff
 from .neighbours import DEFAULT_IMPACT_DEPTH, impact_impl
 from .ops import (
     _BLOCKS,
+    AmbiguousRepoError,
     RecordAccess,
     _choose_records,
     _records_for_path,
@@ -87,11 +88,11 @@ async def impact_of_diff_impl(
 
     gate = asyncio.Semaphore(_WALKS_AT_ONCE)
 
-    async def walk(row: dict[str, Any], **kwargs: object) -> dict[str, Any]:
+    async def walk(row: dict[str, Any], scope: str | None = None, **kwargs: object) -> dict[str, Any]:
         async with gate:
             return await impact_impl(graph_provider=graph_provider, connector_id=connector_id, org_id=org_id,
                                      user_id=user_id, file_path=row["file_path"],
-                                     qualified_name=row.get("qualified_name"), repo=repo, **kwargs)
+                                     qualified_name=row.get("qualified_name"), repo=repo or scope, **kwargs)
 
     walks = await asyncio.gather(*(walk(r, depth=depth, include_tests=include_tests) for r in walked))
     untested, unchecked, failed_direct = await _untested_callers(walked, walk)
@@ -216,13 +217,32 @@ async def _untested_callers(
     callers are unknown)."""
     symbols = [r for r in changed if r.get("qualified_name")]
     direct = await asyncio.gather(*(walk(r, depth=1, include_tests=False, edge_types=["CALLS"]) for r in symbols))
-    callers = list(dict.fromkeys((f["file_path"], s) for w in direct for f in w.get("impacted_files") or ()
-                                 for s in f.get("symbols", ())))
+    # Keyed by the walk's repo too: two repos can hold one path, and each caller is checked in its own repo.
+    callers = list(dict.fromkeys((f["file_path"], s, w.get("repo"))
+                                 for w in direct for f in w.get("impacted_files") or () for s in f.get("symbols", ())))
+    # A walk whose callers span repos names none (None), so a caller it shares with a one-repo walk comes twice:
+    # that copy goes last, past the distinct callers, and is dropped below unless its check fails (ambiguous).
+    known = {(p, q) for p, q, r in callers if r}
+    again = [r is None and (p, q) in known for p, q, r in callers]
+    callers = [c for c, a in zip(callers, again) if not a] + [c for c, a in zip(callers, again) if a]
     checked = callers[:_MAX_UNTESTED_CHECKS]
-    reached = await asyncio.gather(*(walk({"file_path": p, "qualified_name": q}, depth=2, include_tests=False)
-                                     for p, q in checked))
+    several = len({r for *_, r in callers}) > 1  # one repo is the call's: said once, not per row
+
+    async def check(p: str, q: str, r: str | None) -> dict[str, Any]:
+        try:
+            return await walk({"file_path": p, "qualified_name": q}, r, depth=2, include_tests=False)
+        except AmbiguousRepoError:  # a repo name two repos match: unknown, not a failed call
+            return {"error": "ambiguous repo"}
+
+    reached = await asyncio.gather(*(check(*c) for c in checked))
     # A failed check, or a cut one that found no test, proves nothing either way: unchecked, not untested.
     unknown = [bool(w.get("error") or (w.get("truncated") and not w.get("impacted_tests"))) for w in reached]
-    untested = [{"file_path": p, "qualified_name": q} for (p, q), w, u in zip(checked, reached, unknown)
-                if not u and not w.get("impacted_tests")]
-    return untested, len(callers) - len(checked) + sum(unknown), _failures(symbols, direct)
+    # A repeat resolved without ambiguity is the known caller again: not listed nor counted twice.
+    repeat = [r is None and (p, q) in known and not w.get("error") for (p, q, r), w in zip(checked, reached)]
+    unknown = [u and not d for u, d in zip(unknown, repeat)]
+    untested = [{"file_path": p, "qualified_name": q, **({"repo": r} if several and r else {})}
+                for (p, q, r), w, u, d in zip(checked, reached, unknown, repeat)
+                if not u and not d and not w.get("impacted_tests")]
+    # A repeat past the cap was never checked, so nothing shows it is the known caller: unchecked like the rest.
+    past_cap = len(callers) - len(checked)
+    return untested, past_cap + sum(unknown), _failures(symbols, direct)

@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 from collections.abc import Iterator
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import jsonschema
@@ -344,6 +345,20 @@ async def test_neighbors_without_readable_records_is_empty_and_reads_no_labels()
     out = json.loads(response.body)
     assert out["records"] == [] and out["relatedEntities"] == []
     graph.get_record_taxonomy_links.assert_not_called()
+
+
+@pytest.mark.parametrize("left_out", [False, True])
+@pytest.mark.parametrize("page", [
+    EntityRecordPage([], None), EntityRecordPage(records=[{"_key": RID, "recordName": "Doc", "recordType": "FILE", "connectorId": "c1"}], next_offset=None),
+], ids=["none found", "found"])
+async def test_neighbors_say_when_a_source_was_left_out(page: EntityRecordPage, left_out: bool) -> None:
+    graph = MagicMock(get_record_taxonomy_links=AsyncMock(return_value=[]))
+    with _patch_entity_state(), patch.object(ks, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False)), \
+         patch.object(ks, "load_entity_access_context", AsyncMock(return_value=replace(_context(), left_out=left_out))), \
+         patch.object(ks, "list_accessible_entity_records", AsyncMock(return_value=page)), \
+         patch.object(ks, "resolve_frontend_url", AsyncMock(return_value=None)):
+        response = await ks.entity_neighbors(_request(), ks.EntityNeighborsQuery(entityId="t", entityType="topic"), graph)
+    assert json.loads(response.body).get("note") == (ks.SOURCES_LEFT_OUT_NOTE if left_out else None)
 
 
 async def test_search_entities_returns_nothing_when_the_access_check_keeps_nothing() -> None:

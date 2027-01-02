@@ -35,6 +35,7 @@ from app.modules.record_index.lookup import (
 )
 from app.modules.record_index.packs import pack_registry
 from app.modules.retrieval.record_query import attributes as attr
+from app.modules.retrieval.record_query import policy as query_policy
 from app.modules.retrieval.record_query.engine import (
     DEADLINE_SECONDS,
     SCAN_CAP,
@@ -252,11 +253,15 @@ async def load_catalog(state: ChatState, context: EntityAccessContext) -> Catalo
 @dataclass
 class Holders:
     summary: attr.AttributeSummary
-    #: The scan decided every candidate: a zero is "none", not "none among those read".
+    #: The scan decided every candidate: a zero is "none", not "none among those read". Of the sources that were read, when
+    #: one was left out (``EntityAccessContext.leaves_out``): whoever says "none" then says that too.
     complete: bool
+    #: More may hold a value than were counted.
     approximate: bool
     #: Readable records whose stored claims name the key with a value (``RecordQueryResult.named``).
     named: int = 0
+    #: The values held too many different values to read who each names: one person may be counted apart.
+    counted_apart: bool = False
 
     @property
     def held(self) -> bool:
@@ -310,7 +315,9 @@ async def holders(
     # Counted for the summary's "not known yet" (the query's ``missing: false`` leaves them out of the matches); never
     # the evidence that a readable record holds the key (``Holders.held``).
     summary.unknown += result.unknown.get(key, 0)
-    return Holders(summary, complete=result.checked_all, approximate=result.approximate, named=result.named.get(key, 0))
+    more = result.approximate or (result.sources_left_out and query_policy.NO_LOWER_BOUND.isdisjoint(result.not_exact))
+    return Holders(summary, complete=result.read_to_end, approximate=more, named=result.named.get(key, 0),
+                   counted_apart=query_policy.PEOPLE_COUNTED_APART in result.not_exact)
 
 
 async def probe(
@@ -446,9 +453,19 @@ def _number(value: float) -> str:
     return f"{value:,.2f}".rstrip("0").rstrip(".")
 
 
+#: What a condition on a PERSON or REFERENCE key takes, said where ``describe`` names the key: no key is listed
+#: otherwise, so this is where the model learns it.
+TAKES = {
+    AttributeType.PERSON: '"in" takes me, an email, a full name or ids from search_entities; "missing" for none',
+    AttributeType.REFERENCE: ('"in" takes record ids from an earlier result, of the same source; to find the records '
+                              'that point at one record, filter this key by that record\'s id'),
+}
+
+
 def definition_line(d: AttributeDefinition, app_names: Mapping[str, str]) -> str:
     source = app_names.get(d.connector_id) or d.connector_name or "every source"
-    return f"{d.label} ({d.type.value}, from {source}; key {d.key})"
+    takes = f"; {TAKES[d.type]}" if d.type in TAKES else ""
+    return f"{d.label} ({d.type.value}, from {source}; key {d.key}{takes})"
 
 
 def summary_text(d: AttributeDefinition, held: Holders, *, scope: str) -> str:
@@ -458,7 +475,11 @@ def summary_text(d: AttributeDefinition, held: Holders, *, scope: str) -> str:
     if s.unknown:
         parts.append(f"{s.unknown} not known yet")
     if s.values:
-        parts.append("values: " + ", ".join(f"{v} ({n})" for v, n in s.values))
+        # An enum's values are labels already; a PERSON or REFERENCE value never shows in its stored form.
+        show = (lambda v: attr.shown_value(d, v)) if d.type in TAKES else (lambda v: v)
+        parts.append("values: " + ", ".join(f"{show(v)} ({n})" for v, n in s.values))
+        if held.counted_apart:
+            parts.append(query_policy.PEOPLE_COUNTED_APART)
     elif s.low is not None and s.high is not None:
         show = _day if d.type is AttributeType.DATE else _number
         parts.append(f"from {show(s.low)} to {show(s.high)}")
@@ -473,7 +494,7 @@ async def describe_lines(
     names = query.attribute_lookups
     keys = [n for n in query.describe if n in catalog.definitions]
     lines: list[str] = unread_lines(catalog.unread, context.app_names) if names else []
-    where = "in the sources that could be read" if catalog.unread else "on records you can open"
+    where = "in the sources that could be read" if catalog.unread or context.leaves_out else "on records you can open"
     found = await _confirmed_by_name(state, context, catalog, names, apps=apps, anchor=anchor,
                                      correlation_id=correlation_id, deadline=deadline)
     wanted = list(dict.fromkeys([*keys, *(k for hits, _ in found.values() for k in hits)]))
@@ -523,11 +544,22 @@ async def _confirmed_by_name(
         await catalog.confirm([k for hits, _ in found.values() for k in hits], deadline=deadline)
         return found
 
+    def gone(key: str) -> bool:
+        # A key the stored catalog now types as people is one the cached copy offered wrongly where people are not.
+        d = catalog.definitions.get(key)
+        return d is None or not _offered(state, d)
+
     found = await lookup(names)
-    closed = [name for name, (hits, _) in found.items() if any(k not in catalog.definitions for k in hits)]
+    closed = [name for name, (hits, _) in found.items() if any(gone(k) for k in hits)]
     if closed:
         found |= {name: (hits, complete and found[name][1]) for name, (hits, complete) in (await lookup(closed)).items()}
-    return {name: ([k for k in hits if k in catalog.definitions], complete) for name, (hits, complete) in found.items()}
+    return {name: ([k for k in hits if not gone(k)], complete) for name, (hits, complete) in found.items()}
+
+
+def _offered(state: ChatState, d: AttributeDefinition) -> bool:
+    """A mode that offers no people finds no PERSON attribute: its values would name people, and a condition on its
+    key is refused in that mode."""
+    return d.type is not AttributeType.PERSON or knowledge_graph_policy_in(state).people_and_companies
 
 
 async def held_by_name(
@@ -537,13 +569,14 @@ async def held_by_name(
     """The keys of at most ``MAX_DESCRIBED_ATTRIBUTES`` attributes named like ``name`` that a record the asker can read
     holds, best match first, and whether every check finished. Only held keys are ranked and cut, and the spelling
     fallback runs when no held attribute matches the name, so a definition only hidden records hold never pushes one
-    out or stands in for one."""
-    view = AttributeCatalog("", dict(catalog.definitions))
-    readable = {d.connector_id for d in catalog.definitions.values()}
-    every = len(catalog.definitions)
+    out or stands in for one. Only attributes the mode offers are found (``_offered``)."""
+    offered = {k: d for k, d in catalog.definitions.items() if _offered(state, d)}
+    view = AttributeCatalog("", offered)
+    readable = {d.connector_id for d in offered.values()}
+    every = len(offered)
     complete = True
     for ranked in (lambda: view.search(name, readable, limit=every),
-                   lambda: closest_by_spelling(name, catalog.definitions.values(), limit=every)):
+                   lambda: closest_by_spelling(name, offered.values(), limit=every)):
         held, finished = await _first_held(state, context, catalog, [m.definition.key for m in ranked()], apps=apps,
                                            anchor=anchor, correlation_id=correlation_id, deadline=deadline)
         complete = complete and finished
@@ -598,7 +631,7 @@ async def held_keys(
         found |= {k for k in left if result.named.get(k, 0)}
         held |= found
         left = [k for k in left if k not in found]
-        if result.checked_all:
+        if result.read_to_end:
             finished = True
             break
         # Every record admitted held none of the keys left (a needle in text the values do not bear out): read further.
@@ -621,7 +654,9 @@ async def unmatched_value_lines(
 ) -> list[str]:
     """For a query that matched nothing, each top-level attribute value condition's values in the asker's scope: a value
     is compared exactly (case included), so the model can retry with one that exists."""
-    conds = [c for c in query.where if isinstance(c, FieldCondition) and c.attribute and c.in_]
+    # Named values are no words "in" takes back (what it takes is said by describe), so theirs are never read.
+    conds = [c for c in query.where if isinstance(c, FieldCondition) and c.attribute and c.in_
+             and c.field in catalog.definitions and catalog.definitions[c.field].type not in TAKES]
     found = await asyncio.gather(*(
         holders(state, context, catalog, c.field, apps=apps, anchor=anchor, correlation_id=correlation_id,
                 deadline=deadline, turn_window=query.turn_window)

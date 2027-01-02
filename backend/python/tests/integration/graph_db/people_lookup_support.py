@@ -21,7 +21,7 @@ import uuid
 from typing import TYPE_CHECKING, Any, Protocol
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 
 from app.modules.retrieval.person_roles import (
     AUTHOR_FACET_ROLES,
@@ -138,7 +138,7 @@ async def lookup(
             stack.enter_context(patch.object(agent_routes, "agent_for_chat", AsyncMock(side_effect=lambda a, *_, **__: a)))
         try:
             got = await et.search_people(
-                request, q=q, agentKey="ag-it" if agent_knowledge is not None else None, role=role, limit=20,
+                request, Response(), q=q, agentKey="ag-it" if agent_knowledge is not None else None, role=role, limit=20,
                 connectorIds=None if connector_ids is None else ",".join(connector_ids), members=members,
                 graph_provider=store.provider,
             )

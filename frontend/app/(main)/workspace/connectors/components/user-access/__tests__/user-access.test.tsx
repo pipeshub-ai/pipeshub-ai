@@ -76,6 +76,12 @@ const notion = {
   signInAvailable: true,
 };
 
+/** Opens the token dialog and picks the sign-in there. */
+const signInInstead = async () => {
+  fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Sign in with Notion instead' }));
+};
+
 describe('ConnectAccountAction (the Connect button on a notification)', () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -89,29 +95,73 @@ describe('ConnectAccountAction (the Connect button on a notification)', () => {
   it.each([
     ['Connect', notion],
     ['Reconnect', { ...notion, connection: connection({ status: 'revoked' }) }],
-  ])('says before %s that only the pages picked at sign-in are synced', async (name, item) => {
+  ])('%s asks for a token first, also when sign-in is possible, and says what a sign-in leaves out', async (name, item) => {
     api.getMyUserAccessConnectors.mockResolvedValue([item]);
+    const open = vi.spyOn(window, 'open');
     renderInTheme(<ConnectAccountAction connectorId="c-1" />);
 
-    const button = await screen.findByRole('button', { name });
-    const hint = screen.getByText(/Only the pages you pick are synced/);
-    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')?.contains(hint)).toBe(true);
-    // There is no in-app way to sign in again once connected, so the hint does not promise one.
-    expect(hint.textContent).not.toMatch(/sign in again/);
+    fireEvent.click(await screen.findByRole('button', { name }));
+    const dialog = await screen.findByRole('dialog');
+    expect(open).not.toHaveBeenCalled();
+    expect(within(dialog).getByRole('link', { name: 'Open your Notion tokens page' }).getAttribute('href')).toBe(
+      'https://www.notion.so/developers/tokens'
+    );
+    expect(within(dialog).getByText(/Only the pages you pick are synced/)).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Sign in with Notion instead' })).toBeTruthy();
+  });
+
+  it('offers a token to someone connected by sign-in, and replaces the connection without a disconnect', async () => {
+    const connected = { ...notion, connected: true };
+    api.getMyUserAccessConnectors
+      .mockResolvedValueOnce([{ ...connected, connection: connection({ method: 'oauth' }) }])
+      .mockResolvedValue([{ ...connected, connection: connection({ method: 'token' }) }]);
+    api.connectUserAccess.mockResolvedValue(connection());
+    renderInTheme(<ConnectAccountAction connectorId="c-1" />);
+
+    const button = await screen.findByRole('button', { name: 'Use a token instead' });
+    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent).toMatch(
+      /only the pages you picked/
+    );
+    fireEvent.click(button);
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Personal access token'), { target: { value: 'secret' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Connect' }));
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Use a token instead' })).toBeNull());
+    expect(screen.getByText('Connected as dana@example.com')).toBeTruthy();
+    expect(api.connectUserAccess).toHaveBeenCalledExactlyOnceWith('c-1', 'secret');
+    expect(api.disconnectUserAccess).not.toHaveBeenCalled();
+  });
+
+  it('says why when someone already connected signs in again and it fails', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([
+      { ...notion, connected: true, connection: connection({ method: 'oauth' }) },
+    ]);
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use a token instead' }));
+    fireEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Sign in with Notion instead' })
+    );
+    expect((await screen.findByRole('alert')).textContent).toMatch(/blocked the sign-in window/);
   });
 
   it.each([
     ['a token connector', { ...notion, signInAvailable: false }, 'Connect'],
-    ['a connected account', { ...notion, connected: true, connection: connection() }, 'Connected as dana@example.com'],
-  ])('shows no page-picker hint for %s', async (_name, item, shown) => {
+    ['an account connected by token', { ...notion, connected: true, connection: connection({ method: 'token' }) }, 'Connected as dana@example.com'],
+  ])('offers no sign-in and no switch for %s', async (_name, item, shown) => {
     api.getMyUserAccessConnectors.mockResolvedValue([item]);
     renderInTheme(<ConnectAccountAction connectorId="c-1" />);
 
     expect(await screen.findByText(shown)).toBeTruthy();
-    expect(screen.queryByText(/Only the pages you pick are synced/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Use a token instead' })).toBeNull();
+    const connect = screen.queryByRole('button', { name: 'Connect' });
+    if (connect) fireEvent.click(connect);
+    expect(screen.queryByRole('button', { name: 'Sign in with Notion instead' })).toBeNull();
   });
 
-  it('opens the sign-in window straight from the button and shows Connected when it reports back', async () => {
+  it('opens the sign-in window straight from the click and shows Connected when it reports back', async () => {
     api.getMyUserAccessConnectors
       .mockResolvedValueOnce([notion])
       .mockResolvedValue([{ ...notion, connected: true, connection: connection({ method: 'oauth' }) }]);
@@ -121,9 +171,9 @@ describe('ConnectAccountAction (the Connect button on a notification)', () => {
     const onConnected = vi.fn();
     renderInTheme(<ConnectAccountAction connectorId="c-1" onConnected={onConnected} />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+    await signInInstead();
 
-    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await waitFor(() => expect(popup.location.href).toBe('https://api.notion.com/v1/oauth/authorize?state=s'));
     // Not opened with noopener: the callback page reports back through window.opener.
     expect(String(open.mock.calls[0][2])).not.toContain('noopener');
@@ -158,7 +208,7 @@ describe('ConnectAccountAction (the Connect button on a notification)', () => {
     vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
     renderInTheme(<ConnectAccountAction connectorId="c-1" />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+    await signInInstead();
 
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(popup.location.href).toBe('');
@@ -172,7 +222,7 @@ describe('ConnectAccountAction (the Connect button on a notification)', () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
     renderInTheme(<ConnectAccountAction connectorId="c-1" />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+    await signInInstead();
     await waitFor(() => expect(popup.location.href).not.toBe(''));
     window.dispatchEvent(
       new MessageEvent('message', {
@@ -183,7 +233,7 @@ describe('ConnectAccountAction (the Connect button on a notification)', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Access denied');
 
     open.mockReturnValue(null);
-    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    await signInInstead();
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/blocked the sign-in window/));
   });
 
@@ -256,7 +306,7 @@ describe('Which workspace to choose', () => {
     renderInTheme(<ConnectAccountAction connectorId="c-1" />);
 
     const button = await screen.findByRole('button', { name });
-    const line = screen.getByText('Choose the Acme & Co workspace when Notion asks.');
+    const line = screen.getByText('Create the token in the Acme & Co workspace.');
     expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')?.contains(line)).toBe(true);
   });
 
@@ -265,33 +315,21 @@ describe('Which workspace to choose', () => {
     renderInTheme(<ConnectAccountAction connectorId="c-1" />);
 
     expect(
-      await screen.findByText(
-        'Notion may ask which workspace to choose. Your admin can tell you which one the Team Notion connector uses.'
-      )
+      await screen.findByText('Your admin can tell you which Notion workspace the Team Notion connector uses.')
     ).toBeTruthy();
   });
 
   it.each([
-    [{ workspaceName: 'Acme Workspace' }, 'Choose Acme Workspace when Notion asks.'],
-    [{ workspaceName: 'Acme Workspace', signInAvailable: false }, 'Create the token in Acme Workspace.'],
+    [{ workspaceName: 'Acme Workspace' }, 'Create the token in Acme Workspace.'],
     [
-      { workspaceName: null, name: 'Notion connector' },
-      'Notion may ask which workspace to choose. Your admin can tell you which one Notion connector uses.',
-    ],
-    [
-      { workspaceName: null, name: 'Notion Connector', signInAvailable: false },
+      { workspaceName: null, name: 'Notion Connector' },
       'Your admin can tell you which Notion workspace Notion Connector uses.',
     ],
   ])('does not say a noun twice (%o)', async (given, line) => {
     api.getMyUserAccessConnectors.mockResolvedValue([{ ...notion, ...given }]);
     renderInTheme(<ConnectAccountAction connectorId="c-1" />);
 
-    if ('signInAvailable' in given) {
-      fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
-      expect(within(screen.getByRole('dialog')).getByText(line)).toBeTruthy();
-    } else {
-      expect(await screen.findByText(line)).toBeTruthy();
-    }
+    expect(await screen.findByText(line)).toBeTruthy();
   });
 
   it('is not mentioned for a source that sends none', async () => {
@@ -341,7 +379,7 @@ describe('Disconnecting your own account', () => {
     const confirm = await confirmDisconnect();
     expect(api.disconnectUserAccess).not.toHaveBeenCalled();
     expect(confirm.querySelector('[data-ph-connect-account-dialog]')?.textContent).toBe(
-      'You stop seeing results from this connector until you connect again. To connect again, you sign in with Notion and pick your pages again.'
+      'You stop seeing results from this connector until you connect again.'
     );
     fireEvent.click(within(confirm).getByRole('button', { name: 'Disconnect' }));
 
@@ -378,8 +416,7 @@ describe('Disconnecting your own account', () => {
 
     expect(await screen.findByRole('button', { name: 'Reconnect' })).toBeTruthy();
     expect(screen.getByText('Needs to reconnect')).toBeTruthy();
-    const confirm = await confirmDisconnect();
-    expect(within(confirm).queryByText(/pick your pages/)).toBeNull();
+    expect(await confirmDisconnect()).toBeTruthy();
   });
 });
 
@@ -844,7 +881,7 @@ describe('connect-account landing page', () => {
     expect(api.getUserAccessLinkInfo).toHaveBeenLastCalledWith('c-1.abc');
   });
 
-  it('shows who the link is for and continues to the source in this tab', async () => {
+  it('sends the person to the app for a token first, takes none here, and can sign in with the source in this tab', async () => {
     at('?token=c-1.abc');
     api.getUserAccessLinkInfo.mockResolvedValue(info);
     api.authorizeUserAccessLink.mockResolvedValue('https://api.notion.com/v1/oauth/authorize?state=s');
@@ -852,21 +889,23 @@ describe('connect-account landing page', () => {
 
     expect(await screen.findByText('Connect your Notion account')).toBeTruthy();
     expect(screen.getByText('for ada@example.com')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open PipesHub' }).getAttribute('href')).toMatch(/^\/workspace\/connectors\/personal/);
+    // Nobody is signed in to PipesHub here: a forwarded link must not store a colleague's token.
+    expect(screen.queryByLabelText('Personal access token')).toBeNull();
     expect(screen.getByText(/lists only pages you have full access to/)).toBeTruthy();
     expect(api.getUserAccessLinkInfo).toHaveBeenCalledWith('c-1.abc');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Continue to Notion' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Notion instead' }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://api.notion.com/v1/oauth/authorize?state=s'));
     expect(api.authorizeUserAccessLink).toHaveBeenCalledWith('c-1.abc');
   });
 
   it.each([
-    [true, 'Acme', 'Choose the Acme workspace when Notion asks.'],
-    [true, null, 'Notion may ask which workspace to choose. Your admin can tell you which one the Team Notion connector uses.'],
-    [false, 'Acme', 'Create the token in the Acme workspace.'],
-  ])('says which workspace to use (sign-in %s, name %s)', async (signInAvailable, workspaceName, line) => {
+    ['Acme', 'Create the token in the Acme workspace.'],
+    [null, 'Your admin can tell you which Notion workspace the Team Notion connector uses.'],
+  ])('says which workspace to use (name %s)', async (workspaceName, line) => {
     at('?token=c-1.abc');
-    api.getUserAccessLinkInfo.mockResolvedValue({ ...info, signInAvailable, workspaceName });
+    api.getUserAccessLinkInfo.mockResolvedValue({ ...info, workspaceName });
     renderInTheme(<ConnectAccountClient />);
     expect(await screen.findByText(line)).toBeTruthy();
   });
@@ -877,10 +916,10 @@ describe('connect-account landing page', () => {
     api.authorizeUserAccessLink.mockResolvedValue('javascript:alert(1)');
     renderInTheme(<ConnectAccountClient />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Continue to Notion' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Notion instead' }));
 
     expect(await screen.findByText('The sign-in address is not a valid web address, so it was not opened.')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Continue to Notion' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sign in with Notion instead' })).toBeNull();
     expect(assign).not.toHaveBeenCalled();
   });
 
@@ -890,7 +929,7 @@ describe('connect-account landing page', () => {
     api.authorizeUserAccessLink.mockResolvedValue('https://api.notion.com/v1/oauth/authorize?state=s');
     renderInTheme(<ConnectAccountClient />);
 
-    const button = await screen.findByRole('button', { name: 'Continue to Notion' });
+    const button = await screen.findByRole('button', { name: 'Sign in with Notion instead' });
     fireEvent.click(button);
     await waitFor(() => expect(assign).toHaveBeenCalled());
     expect((button as HTMLButtonElement).disabled).toBe(true);
@@ -901,13 +940,12 @@ describe('connect-account landing page', () => {
     expect((button as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('sends a token-only connector to the app, where the notification has the Connect button', async () => {
+  it('offers no sign-in for a connector without one', async () => {
     at('?token=c-1.abc');
     api.getUserAccessLinkInfo.mockResolvedValue({ ...info, signInAvailable: false });
     renderInTheme(<ConnectAccountClient />);
-    expect(await screen.findByText(/select Connect on the notification/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Continue to Notion' })).toBeNull();
-    expect(screen.getByRole('link', { name: 'Open PipesHub' }).getAttribute('href')).toBe('/');
+    expect(await screen.findByText(/select Connect to paste yours/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Sign in with Notion instead' })).toBeNull();
   });
 
   it('says when the account is already connected', async () => {
@@ -916,7 +954,7 @@ describe('connect-account landing page', () => {
     renderInTheme(<ConnectAccountClient />);
     expect(await screen.findByText('Your Notion account is already connected.')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open PipesHub' }).getAttribute('href')).toBe('/');
-    expect(screen.queryByRole('button', { name: 'Continue to Notion' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sign in with Notion instead' })).toBeNull();
   });
 
   it('explains an expired or used link', async () => {
@@ -949,7 +987,7 @@ describe('connect-account landing page', () => {
       serverRefusal(403, { error: { code: 'HTTP_FORBIDDEN', message: 'Your account has no email address, so Notion cannot be matched to you.' } }),
     );
     renderInTheme(<ConnectAccountClient />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Continue to Notion' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Notion instead' }));
     expect(await screen.findByText('Your account has no email address, so Notion cannot be matched to you.')).toBeTruthy();
   });
 

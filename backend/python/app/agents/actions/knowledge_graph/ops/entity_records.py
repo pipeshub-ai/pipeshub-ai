@@ -22,9 +22,9 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     ENTITY_INDEX_CACHE_KEY,
-    dates_note,
     limited_scope_note,
     load_entity_access_context,
+    reach_notes,
 )
 from app.agents.actions.knowledge_graph.views import (
     CITE_NOTE,
@@ -157,8 +157,8 @@ async def execute_find_records_by_entity(
         # After a page of results, "none found" reads as "this entity is empty"
         # and contradicts what the caller was just shown; it depends only on the call.
         if cursor:
-            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, dates_note(context))))
-        empty = " ".join(filter(None, (NO_ACCESSIBLE_RECORDS_MSG, limited_scope_note(context), dates_note(context))))
+            return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, reach_notes(context))))
+        empty = " ".join(filter(None, (NO_ACCESSIBLE_RECORDS_MSG, limited_scope_note(context), reach_notes(context))))
         note, _ = await _first_page_counts(
             state, context, resolved_id, resolved_type, wanted_types, page, say_how_many=say_how_many,
         )
@@ -196,7 +196,8 @@ async def execute_find_records_by_entity(
         next_cursor=next_cursor,
         capped=page.capped,
         # Later pages carry no total: the first page stated it.
-        shown=f"{len(page.records)} shown" if cursor or not say_how_many else _shown(len(page.records), total, wanted_types),
+        shown=f"{len(page.records)} shown" if cursor or not say_how_many
+        else _shown(len(page.records), total, wanted_types, left_out=context.leaves_out),
         shortener=shortener,
         cite_refs=cite_refs,
         frontend_url=await resolve_frontend_url(state.get("config_service")),
@@ -232,7 +233,7 @@ async def _first_page_counts(
         ))
         if all(c is not None for c in counts):
             together = functools.reduce(operator.or_, counts, total)
-    return _alias_note(family, together), total
+    return _alias_note(family, together, left_out=context.leaves_out), total
 
 
 async def _alias_family(
@@ -264,7 +265,7 @@ async def _alias_family(
     return family
 
 
-def _alias_note(family: list[dict[str, Any]], together: RecordCount | None) -> str:
+def _alias_note(family: list[dict[str, Any]], together: RecordCount | None, *, left_out: bool = False) -> str:
     """The call that lists each alias node, and how many readable records they are on together."""
     calls = "; ".join(
         f'{_trunc(node.get("name") or "")} ({node.get("kind")}): '
@@ -273,6 +274,8 @@ def _alias_note(family: list[dict[str, Any]], together: RecordCount | None) -> s
     )
     if together is None:
         how_many = "For a count, list them all and count each record_id once: a record can be under both."
+    elif together.exact and left_out:
+        how_many = f"Together with this entity they are on at least {together.count} readable record(s), each counted once."
     elif together.exact:
         how_many = (
             f"Together with this entity they are on {together.count} readable record(s), each counted once: "
@@ -422,7 +425,7 @@ def _render_page(
         lines.append(f"More records may exist: {_continue_call(entity_ref, entity_type, record_types, next_cursor)}")
     if capped:
         lines.append(_CAPPED_NOTE)
-    if note := dates_note(context):
+    if note := reach_notes(context):
         lines.append(note)
     if record_ids := [r["_key"] for r in records[:_MAX_READ_HINT_IDS]]:
         lines.append(
@@ -432,12 +435,13 @@ def _render_page(
     return "\n".join(lines)
 
 
-def _shown(shown: int, total: RecordCount | None, record_types: list[str] | None) -> str:
+def _shown(shown: int, total: RecordCount | None, record_types: list[str] | None, *, left_out: bool = False) -> str:
     if total is None:
         return f"{shown} shown; total not available this time - page to the end to count, never report the page size as the total"
     kind = f"{'/'.join(record_types)} " if record_types else ""
     if total.exact:
-        return f"{shown} shown of {total.count} readable {kind}record(s) in all"
+        return (f"{shown} shown; at least {total.count} readable {kind}record(s)" if left_out
+                else f"{shown} shown of {total.count} readable {kind}record(s) in all")
     return (
         f"{shown} shown; at least {total.count} readable {kind}record(s) - counting stopped "
         "before the last one, so this is a minimum, not the total"
@@ -497,11 +501,13 @@ class EntitySearchScope:
     """``truncated`` means some connected records were never checked (a cap
     or the scan budget was hit), so an empty or small scope is not the whole
     answer. ``entities_skipped`` counts requested entities past
-    ``SEARCH_SCOPE_MAX_ENTITIES`` that did not scope the search at all."""
+    ``SEARCH_SCOPE_MAX_ENTITIES`` that did not scope the search at all. ``left_out``:
+    not every source was read for them (``EntityAccessContext.leaves_out``)."""
 
     virtual_ids: list[str]
     truncated: bool
     entities_skipped: int = 0
+    left_out: bool = False
 
 
 async def resolve_entity_virtual_ids(
@@ -541,7 +547,7 @@ async def resolve_entity_virtual_ids(
                 seen.add(virtual_id)
                 virtual_ids.append(virtual_id)
     return EntitySearchScope(
-        virtual_ids=virtual_ids, truncated=truncated, entities_skipped=entities_skipped,
+        virtual_ids=virtual_ids, truncated=truncated, entities_skipped=entities_skipped, left_out=context.leaves_out,
     )
 
 

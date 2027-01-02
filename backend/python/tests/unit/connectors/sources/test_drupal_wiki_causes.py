@@ -51,6 +51,8 @@ from app.connectors.sources.drupal_wiki.causes import Problems, explained, whole
      "them in PipesHub until it lists them.", "allow the GraphQL query RoleMemberManagerData"),
     ("Could not read the page structure of 'HR', so their pages keep the structure they already have and new "
      "pages are placed at the top of their space.", "no page is missing because of it"),
+    ("Drupal Wiki refused to list the pages of 7 (desktop), 91 (trash) (personal spaces or the trash) to this token, so they are "
+     "not synced.", "Nothing, unless these pages belong in PipesHub"),
     ("Drupal Wiki does not list 1 space(s) of the Spaces filter to this token, so they are not synced: 99", "Make the token's user"),
     ("Drupal Wiki counts 40 page(s) in the space 30 'X' but lists only 12, so up to 28 may be missing in PipesHub",
      "Let the token's user read the others too"),

@@ -488,6 +488,13 @@ class TestASourceThatWasNotRead:
         _, text = await ask.once(self.world(), where=[], **({"sources": sources} if sources else {}))
         assert self.total(text) == f"Total: {said}"
 
+    async def test_the_states_left_out_are_least_numbers_too(self, ask: Asker) -> None:
+        listed = context("tracker")
+        ask.access.return_value = replace(listed, by_record_app_ids=frozenset({self.TRACKER}))
+        text = await ask(TestOpenIsMoreThanTheStateOpen.tracker(stored_open=1), field("state_category", "open"), limit=0)
+        assert policy.SOURCES_LEFT_OUT in self.total(text)
+        assert policy.OPEN_LEFT_OUT.format(counts="at least 3 not_started, at least 2 in_progress") in text.splitlines()
+
     async def test_one_that_is_not_to_be_named_reads_as_an_id_that_names_nothing(self, ask: Asker) -> None:
         ask.access.return_value = replace(ask.access.return_value, app_names=context(self.KB).app_names)
         said = [(await ask.once(self.world(), where=[], sources=[i]))[1].replace(i, "ID") for i in (self.TRACKER, uid("nowhere"))]

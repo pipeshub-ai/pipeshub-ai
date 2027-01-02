@@ -6,8 +6,9 @@ compared with what Drupal Wiki lets them read: a page is read by whoever reads i
 a space it is shared into (handbook node 461), never by a disabled account (node 248). An open space is read by
 everyone; a protected one by its members (node 226), as the member query names them, which is the connector's rule
 too (node 363 narrows it to the Reader role, which no documented API names): each step checks that nobody reads
-more than that allows, and that PipesHub gives exactly those reads, except a personal workspace's, which PipesHub
-cannot name. The trash (node 460) and a personal workspace (node 226) are never synced.
+more than that allows, and that PipesHub gives exactly those reads, except a personal workspace's while the member
+query does not name its owner. The trash (node 460) and a personal workspace (node 226) are synced like every other
+space, and are not open to everyone even if the wiki reports them as open.
 Used on Neo4j and ArangoDB by ``test_drupal_wiki_access_real_backends.py`` and on PostgreSQL by
 ``postgres/test_drupal_wiki_access.py``.
 """
@@ -18,6 +19,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from app.config.constants.arangodb import (
     CollectionNames,
@@ -35,7 +38,14 @@ from app.connectors.core.registry.filters import (
     FilterType,
     MultiselectOperator,
 )
-from app.connectors.sources.drupal_wiki.connector import DrupalWikiConnector
+from app.connectors.core.sync.sync_runner import (
+    _begin_full_sync_run,
+    _unlink_what_full_sync_missed,
+)
+from app.connectors.sources.drupal_wiki.connector import (
+    DrupalWikiConnector,
+    DrupalWikiIncompleteSync,
+)
 from app.models.entities import (
     AppUser,
     AppUserGroup,
@@ -54,7 +64,7 @@ ALICE, BOB, CAROL = "alice@wiki.test", "bob@wiki.test", "carol@wiki.test"
 OPEN_SPACE, PRIVATE_SPACE, TRASH_SPACE, PERSONAL_SPACE = 1, 2, 91, 90
 OPEN_PAGE, PRIVATE_PAGE, SUB_PAGE, TRASHED_PAGE, PERSONAL_PAGE = 20, 10, 11, 30, 40
 PAGES = (OPEN_PAGE, PRIVATE_PAGE, SUB_PAGE, TRASHED_PAGE, PERSONAL_PAGE)
-KEPT_ATTACHMENT, DELETED_ATTACHMENT = 201, 202
+KEPT_ATTACHMENT, DELETED_ATTACHMENT, PERSONAL_ATTACHMENT = 201, 202, 203
 
 
 class _Response:
@@ -96,14 +106,20 @@ class FakeWiki:
     })
     shares: dict[int, set[int]] = field(default_factory=dict)
     # page -> its attachments, read by whoever reads the page
-    attachments: dict[int, list[int]] = field(default_factory=lambda: {OPEN_PAGE: [KEPT_ATTACHMENT, DELETED_ATTACHMENT]})
+    attachments: dict[int, list[int]] = field(default_factory=lambda: {
+        OPEN_PAGE: [KEPT_ATTACHMENT, DELETED_ATTACHMENT], PERSONAL_PAGE: [PERSONAL_ATTACHMENT],
+    })
+    # spaces whose pages the wiki refuses to list to the token, and pages whose list of attachments fails
+    refused: set[int] = field(default_factory=set)
+    attachments_fail: set[int] = field(default_factory=set)
     # pages the next listing of their home space leaves out, as an offset listing does when
     # another page is deleted between two of its windows
     skipped_once: set[int] = field(default_factory=set)
 
     def readable(self, *, nameable_only: bool = False, excluded: tuple[int, ...] = ()) -> dict[str, set[str]]:
         """email -> pages the wiki lets them read; with ``nameable_only``, only the reads PipesHub can grant (not
-        a personal workspace's, nor those of spaces the sync filter leaves out)."""
+        a personal workspace's whose owner the member query does not name, nor those of spaces the sync filter leaves
+        out)."""
         enabled = {u["email"] for u in self.users.values() if u["status"] == "ENABLED"}
 
         def readers(space: int) -> set[str]:
@@ -113,7 +129,8 @@ class FakeWiki:
             if kind == "TRASH":
                 return set()  # node 460: only two system roles, none of these people
             if kind == "USERSPACE":
-                return set() if nameable_only else {ALICE} & enabled  # node 226: its owner alone
+                owner = {ALICE} & enabled  # node 226: its owner alone
+                return owner & set(self.readers.get(space, [])) if nameable_only else owner
             if self.spaces[space]["accessStatus"] != "PRIVATE":
                 return set(enabled)
             return set(self.readers.get(space, [])) & enabled
@@ -148,12 +165,16 @@ class FakeWiki:
         return _Response({"content": list(self.spaces.values()), "last": True})
 
     async def list_pages(self, space_id: int, **_: object) -> _Response:
+        if space_id in self.refused:
+            return _Response({"title": "Forbidden", "status": 403}, status=403)
         ids = [p for p, page in self.pages.items() if page["space"] == space_id or space_id in self.shares.get(p, set())]
         skipped = {p for p in self.skipped_once if self.pages[p]["space"] == space_id}
         self.skipped_once -= skipped
         return _Response({"content": [self._excerpt(p) for p in sorted(set(ids) - skipped)], "last": True})
 
     async def list_attachments(self, page_id: int, page: int = 0, **_: object) -> _Response:
+        if page_id in self.attachments_fail:
+            return _Response({"title": "Internal Server Error", "status": 500}, status=500)
         return _Response([
             {"id": a, "fileName": f"file-{a}.pdf", "lastModified": 1000} for a in self.attachments.get(page_id, [])
         ] if page == 0 else [])
@@ -199,6 +220,10 @@ class DrupalWorld:
             [{"id": self.connector_id, "_key": self.connector_id, "name": "Drupal Wiki",
               "type": Connectors.DRUPAL_WIKI.value, "appGroup": "Drupal Wiki", "scope": "team", "isActive": True,
               "orgId": self.org_id, **stamps}], collection=CollectionNames.APPS.value)
+        await self.graph.batch_create_edges(
+            [{"from_id": self.org_id, "from_collection": CollectionNames.ORGS.value, "to_id": self.connector_id,
+              "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": now}],
+            collection=CollectionNames.ORG_APP_RELATION.value)
         for email, user_id in self.user_ids.items():
             await self.graph.batch_upsert_nodes(
                 [{"id": user_id, "_key": user_id, "userId": user_id, "email": email, "orgId": self.org_id,
@@ -215,7 +240,11 @@ class DrupalWorld:
             send_event=AsyncMock(return_value=True),
         )
 
-    async def sync(self, *, excluded_spaces: tuple[int, ...] = (), trash: bool = False) -> None:
+    async def sync(
+        self, *, excluded_spaces: tuple[int, ...] = (), trash: bool = False, full: bool = False, incomplete: bool = False
+    ) -> None:
+        """One sync. ``full``: as the runner does a full one. ``incomplete``: the wiki does not give all of itself, and
+        the sync has to say so."""
         filters = FilterCollection(filters=[Filter(
             key="space_ids", type=FilterType.LIST, operator=MultiselectOperator.NOT_IN,
             value=[str(s) for s in excluded_spaces],
@@ -227,11 +256,22 @@ class DrupalWorld:
         connector.data_source = self.wiki
         connector.graphql = self.wiki
         connector.notify = AsyncMock()
+        if full:
+            await self.graph.delete_sync_points_by_connector_id(connector_id=self.connector_id)
+            _, seen = _begin_full_sync_run(connector, self.connector_id)
         with patch("app.connectors.sources.drupal_wiki.connector.load_connector_filters",
                    AsyncMock(return_value=(filters, FilterCollection()))), \
              patch("app.connectors.core.base.data_processor.data_source_entities_processor.is_soft_delete_enabled",
                    AsyncMock(return_value=trash)):
+            if incomplete:
+                with pytest.raises(DrupalWikiIncompleteSync):
+                    await connector.run_sync()
+                return
             await connector.run_sync()
+            if full:
+                assert connector.full_sync_coverage().complete
+                assert await _unlink_what_full_sync_missed(connector, self.connector_id, self.graph, logger, seen)
+                self.processor.end_full_sync_run(self.connector_id, seen)
         assert connector._failures == [], connector._failures
 
     async def store_as_an_older_sync_did(self) -> None:
@@ -245,18 +285,25 @@ class DrupalWorld:
             org_id=self.org_id, name="Private", external_group_id=str(PRIVATE_SPACE), connector_name=Connectors.DRUPAL_WIKI,
             connector_id=self.connector_id, group_type=RecordGroupType.DRUPAL_WIKI_SPACE, inherit_permissions=False,
         ), [Permission(external_id=None, email=BOB, type=PermissionType.READ, entity_type=EntityType.USER)])])
+        await self.store(f"page:{PRIVATE_PAGE}", PRIVATE_SPACE)
+        assert f"page:{PRIVATE_PAGE}" in (await self.observed())[BOB], "control: the old grant opens the page"
+
+    async def store(self, external_id: str, space: int) -> None:
+        """A page as a sync stores one that inherits its space."""
         await self.processor.on_new_records([(WebpageRecord(
             org_id=self.org_id, record_name="Page 10", record_type=RecordType.WEBPAGE,
-            external_record_id=f"page:{PRIVATE_PAGE}", external_revision_id="1000",
-            external_record_group_id=str(PRIVATE_SPACE), record_group_type=RecordGroupType.DRUPAL_WIKI_SPACE, version=0,
+            external_record_id=external_id, external_revision_id="1000",
+            external_record_group_id=str(space), record_group_type=RecordGroupType.DRUPAL_WIKI_SPACE, version=0,
             origin=OriginTypes.CONNECTOR, connector_name=Connectors.DRUPAL_WIKI, connector_id=self.connector_id,
             mime_type=MimeTypes.HTML.value, weburl="https://wiki.test/node/10", inherit_permissions=True,
         ), [])])
-        assert f"page:{PRIVATE_PAGE}" in (await self.observed())[BOB], "control: the old grant opens the page"
 
-    async def observed(self) -> dict[str, set[str]]:
+    async def observed(self, *also: str) -> dict[str, set[str]]:
         ids = {}
-        for external_id in [f"page:{p}" for p in PAGES] + [f"attachment:{a}" for a in (KEPT_ATTACHMENT, DELETED_ATTACHMENT)]:
+        for external_id in (
+            *(f"page:{p}" for p in PAGES), *(f"attachment:{a}" for a in (KEPT_ATTACHMENT, DELETED_ATTACHMENT, PERSONAL_ATTACHMENT)),
+            *also,
+        ):
             record = await self.processor.get_record_by_external_id(self.connector_id, external_id)
             if record is not None:
                 ids[record.id] = external_id
@@ -391,9 +438,61 @@ async def a_deleted_pages_sub_page_stays_readable(world: DrupalWorld) -> None:
     assert f"page:{SUB_PAGE}" in (await world.observed())[ALICE]
 
 
+async def a_page_in_the_wikis_trash_is_read_by_nobody_and_its_sub_page_stays_readable(world: DrupalWorld) -> None:
+    """The page moves into the trash space. The wiki moves the sub-page up and does not change it."""
+    world.wiki.pages[PRIVATE_PAGE]["modified"] = 5000  # after the sub-page, which the next sync then does not write again
+    await world.sync()
+    await world.check("a sub-page under its page")
+    world.wiki.pages[PRIVATE_PAGE]["space"] = TRASH_SPACE
+    world.wiki.pages[SUB_PAGE]["parent"] = None
+    await world.sync()
+    await world.check("the page above it moved into the trash space")
+    trashed = await world.processor.get_record_by_external_id(world.connector_id, f"page:{PRIVATE_PAGE}")
+    assert trashed.external_record_group_id == str(TRASH_SPACE)
+    assert f"page:{SUB_PAGE}" in (await world.observed())[ALICE]
+    sub_page = await world.processor.get_record_by_external_id(world.connector_id, f"page:{SUB_PAGE}")
+    assert sub_page.parent_external_record_id is None, "the page tree shows the sub-page in the trash"
+
+
+async def a_trashed_pages_attachments_are_read_by_nobody_though_their_list_fails(world: DrupalWorld) -> None:
+    await world.sync()
+    await world.check("the open page and its attachments")
+    world.wiki.pages[OPEN_PAGE]["space"] = TRASH_SPACE
+    world.wiki.attachments_fail.add(OPEN_PAGE)
+    await world.sync(incomplete=True)
+    await world.check("the open page moved into the trash, and the list of its attachments failed")
+    world.wiki.attachments_fail.clear()
+    await world.sync()
+    await world.check("the list is back")
+    for attachment in (KEPT_ATTACHMENT, DELETED_ATTACHMENT):
+        stored = await world.processor.get_record_by_external_id(world.connector_id, f"attachment:{attachment}")
+        assert stored.external_record_group_id == str(TRASH_SPACE)
+
+
+async def a_full_sync_refused_the_pages_of_a_personal_workspace_keeps_them(world: DrupalWorld) -> None:
+    """The sync does not fail for it, so it goes on to take away what it did not see. The refusal does not say that a
+    page is gone."""
+    world.wiki.readers[PERSONAL_SPACE] = [ALICE]
+    await world.sync()
+    await world.check("the personal workspace, read by its owner")
+    await world.store("nobody lists this", OPEN_SPACE)
+    assert "nobody lists this" in (await world.observed("nobody lists this"))[BOB], "control: bob reads it before"
+    world.wiki.refused.add(PERSONAL_SPACE)
+    await world.sync(full=True)
+    assert "nobody lists this" not in (await world.observed("nobody lists this"))[BOB], "control: what it did not see goes"
+    await world.check("a full sync that may not list the pages of the personal workspace")
+    assert {f"page:{PERSONAL_PAGE}", f"attachment:{PERSONAL_ATTACHMENT}"} <= (await world.observed())[ALICE]
+
+
 async def the_trash_personal_and_deleted_spaces_are_read_by_nobody(world: DrupalWorld) -> None:
     await world.sync()
     await world.check("the trash and a personal workspace, both reported open")
+    for page_id in (TRASHED_PAGE, PERSONAL_PAGE):
+        assert await world.processor.get_record_by_external_id(world.connector_id, f"page:{page_id}") is not None
+    world.wiki.readers[PERSONAL_SPACE] = [ALICE]
+    await world.sync()
+    await world.check("the wiki names the owner of the personal workspace")
+    assert f"page:{PERSONAL_PAGE}" in (await world.observed())[ALICE]
     del world.wiki.spaces[OPEN_SPACE]
     del world.wiki.pages[OPEN_PAGE]
     await world.sync()

@@ -34,7 +34,7 @@ import { SelectionActionBar, useKbUploadExtras, useListingExtraKeys, normalizeLi
 import { extrasKey, pickExtras, usableExtraKeys } from './listing-extras';
 import { useUploadStore, generateUploadId, dropRefusedUpload } from '@/lib/store/upload-store';
 import { SETUP_REQUIRED, missingSetupOf } from '@/lib/api/setup-required';
-import { checkUploadReady } from '@/lib/api/upload-readiness';
+import { checkUploadReady, refusedPictures } from '@/lib/api/upload-readiness';
 import { notifyUploadFailures } from '@/lib/utils/upload-failure-feedback';
 import { useUploadLimits } from '@/lib/hooks/use-upload-limits';
 import { FileRejectionReason, parseFileRejectionReason } from '@/lib/constants/file-rejection-reason';
@@ -1970,7 +1970,7 @@ function KnowledgeBasePageContent() {
     if (!canEditCollection || uploadAsking.current) return;
     uploadAsking.current = true;
     const pressedAt = uploadTargetRef.current;
-    // Setup that is missing is asked for here, before any file is picked.
+    // Setup that every file needs is asked for here, before any is picked; a picture's model once it is chosen.
     void checkUploadReady('files')
       .then((ready) => {
         if (ready && uploadTargetRef.current === pressedAt) setIsUploadSidebarOpen(true);
@@ -2130,6 +2130,14 @@ function KnowledgeBasePageContent() {
       // Signing out cancels the batch in flight and the rest: a later batch would go out
       // with the next person's token, into the last person's collection.
       const upload = new AbortController();
+      const stopOnSessionEnd = onSessionEnd(() => upload.abort());
+
+      const refused = new Set(await refusedPictures(validEntries));
+      if (upload.signal.aborted) {
+        stopOnSessionEnd();
+        return;
+      }
+      refused.forEach((entry) => failUpload(entry.storeId, t('uploadProgress.pictureNeedsModel')));
 
       let anySuccess = false;
 
@@ -2259,6 +2267,7 @@ function KnowledgeBasePageContent() {
       const standaloneEntries: FileEntry[] = [];
 
       for (const entry of validEntries) {
+        if (refused.has(entry)) continue;
         const folder = getTopLevelFolder(entry.filePath);
         if (folder) {
           if (!folderGroups.has(folder)) folderGroups.set(folder, []);
@@ -2284,7 +2293,6 @@ function KnowledgeBasePageContent() {
 
       remainingBatches.push(...createSizeBatches(standaloneEntries));
 
-      const stopOnSessionEnd = onSessionEnd(() => upload.abort());
       try {
         // Send priming batches sequentially to establish folder nodes
         const failedFolders = new Set<string>();

@@ -121,8 +121,14 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/notion/connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync left part of Notion unread; never a record's
     ('connectors/sources/s3/base_connector.py', 'keyword', '_skip_reason(code)'): 1,  # a log field: why init skipped a bucket
     ('connectors/sources/s3/base_connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
+    ('connectors/sources/salesforce/api_errors.py', 'keyword', 'reason'): 1,  # why Salesforce gave no content, told to whoever opens the record; the record handler writes it to one that failed, or that waits with a time
     ('connectors/sources/salesforce/connector.py', 'keyword', "'describe_malformed'"): 2,  # a log field: why a sync registered no custom field; never a record's
     ('connectors/sources/salesforce/connector.py', 'keyword', "'describe_unread'"): 1,  # a log field, as above
+    # Why a file has no content (Salesforce refuses it to the connected user): shown on the FAILED record and to whoever opens it,
+    # hidden while it is queued. The sync stores it with FAILED, or the indexer does from the refused download's detail.
+    ('connectors/sources/salesforce/connector.py', 'attribute', 'FILE_REFUSED'): 1,
+    ('connectors/sources/salesforce/connector.py', 'keyword', 'FILE_REFUSED'): 1,
+    ('connectors/sources/salesforce/connector.py', 'keyword', 'refusal'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'failed_page_reason(site_status)'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason or failed_page_reason(status_code)'): 1,
@@ -164,6 +170,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/code_graph/edge_build_runner.py', 'dict', 'type(exc).__name__'): 1,  # a log field (the exception class of a build that is waiting for memory or disk), never a record's; not shown
     ('modules/code_graph/edge_build_runner.py', 'keyword', 'str(exc)'): 1,
     # Why a dashboard's tile shows no number, a word of its answer (evaluate, and a description); never a record's.
+    ('modules/dashboards/evaluator.py', 'dict', "'needs_repair'"): 1,
     ('modules/dashboards/evaluator.py', 'dict', 'result.reason'): 1,
     ('modules/dashboards/evaluator.py', 'dict', 'why'): 1,
     # The same word kept in a report of a dashboard, and why a report is its maker's alone; never a record's.

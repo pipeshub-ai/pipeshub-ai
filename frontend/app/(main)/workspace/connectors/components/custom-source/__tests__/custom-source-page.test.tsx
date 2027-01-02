@@ -49,7 +49,7 @@ const open = (id = 'src-1') => {
 describe('CustomSourcePage: the list', () => {
   it('lists custom sources only, and opens one', async () => {
     renderWithCache(<CustomSourcePage enabled switchKnown />);
-    fireEvent.click(await screen.findByRole('button', { name: /CRM notes/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage CRM notes' }));
     expect(screen.queryByText('Drive')).toBeNull();
     expect(nav.push).toHaveBeenCalledWith('/workspace/connectors/team/?connectorType=Custom+Source&sourceId=src-1');
   });
@@ -194,7 +194,7 @@ describe('CustomSourcePage: the Labs switch off', () => {
 
   it('lists what exists, without a way to create', async () => {
     off();
-    expect(await screen.findByRole('button', { name: /CRM notes/ })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Manage CRM notes' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'New source' })).toBeNull();
   });
 

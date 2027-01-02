@@ -8,7 +8,8 @@ overrides the source's; a disagreement is reported (``conflict``), never resolve
 
 A source value that could not be read whole (``claims.unreadable``, or a list holding an item that is not a value of the
 key's type, or one longer than ``claims.MAX_STORED_VALUES``) is unknown for every type and cardinality: the source has
-a value, so it is never absent, and the part that was read is never the whole.
+a value, so it is never absent, and the part that was read is never the whole. A PERSON or REFERENCE value is one only
+in its stored form (``source_refs``).
 
 A key retyped since a claim was made (``AttributeDefinition.type_gen`` above 0) may hold a value that parses under the
 new type as another value. The source's claim is judged by ``values_pass.connector_stale``. An extracted claim or a
@@ -38,6 +39,7 @@ from app.modules.attributes.definition import (
     ClaimMethod,
 )
 from app.modules.attributes.governance import Verdict, VerdictAction
+from app.modules.attributes.source_refs import REF_TYPES, of_type
 
 _EXTRACTOR_VERSION = re.compile(r"@(\d+)$")
 
@@ -115,6 +117,11 @@ def canonical_claim_value(definition: AttributeDefinition, value: object) -> obj
             return canonical_epoch_ms(value)
         case AttributeType.BOOL:
             return canonical_bool(value)
+        case t if t in REF_TYPES:
+            # A bare id or name is no account or record: which one it names cannot be told, so it is unknown, never a
+            # value another form could equal.
+            text = canonical_keyword(value)
+            return text if of_type(t, text) is not None else None
         case _:
             return canonical_keyword(value)
 

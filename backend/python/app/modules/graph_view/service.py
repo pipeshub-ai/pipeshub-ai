@@ -166,7 +166,8 @@ class GraphViewService:
         found = await find(req.query, req.limit)
         shown = await policy.visible([n["id"] for n in found.get("nodes") or []])
         # The limit counts what the caller may see, not what was found.
-        return {"nodes": [n for n in found.get("nodes") or [] if n["id"] in shown][:req.limit]}
+        nodes = [n for n in found.get("nodes") or [] if n["id"] in shown][:req.limit]
+        return {"nodes": nodes, **({"incomplete": True} if found.get("incomplete") else {})}
 
     async def revalidate(self, req: RevalidateRequest, *, policy: VisibilityPolicy) -> dict:
         ids = list(dict.fromkeys(req.nodeIds))

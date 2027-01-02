@@ -237,6 +237,7 @@
     "uploadFailedDefault": "업로드 실패",
     "uploadIncomplete": "업로드 미완료",
     "serverError": "서버에서 업로드에 실패했습니다",
+    "pictureNeedsModel": "이미지를 읽으려면 AI 모델이 필요합니다. 모델이 연결되면 이 이미지를 다시 업로드하세요.",
     "skippedFolderFailed": "건너뜀: 폴더 생성 실패",
     "genericFailureHint": "업로드에 실패했습니다. 다시 시도하거나 지원되는 파일 형식을 사용하세요.",
     "ariaFailed": "{{name}}, 업로드 실패",
@@ -610,6 +611,7 @@
     "authorUnlisted": "이 목록에 없는 사람",
     "authorsMinChars": "사람을 찾으려면 3글자 이상 입력하세요.",
     "authorsNone": "일치하는 작성자가 없습니다. 이름을 더 입력하세요.",
+    "sourcesLeftOut": "레코드를 열 수 있는 소스 중 일부를 읽지 못했습니다.",
     "authorsError": "사람을 불러오지 못했습니다. 다시 시도하세요.",
     "authorsLimit": "작성자는 최대 {{max}}명까지 필터링할 수 있습니다. 처음 {{max}}명만 사용됩니다.",
     "createdAt": "생성 일시",
@@ -2590,6 +2592,17 @@
         "description": "PipesHub가 백업에서 복원되었습니다. 프로그램이 모든 항목을 다시 보낼 때까지 이 소스는 읽는 사용자에게 닫혀 있습니다. 그런 다음 PipesHub 서버를 운영하는 담당자에게 다시 열어 달라고 요청하세요.",
         "closedTitle": "소스가 닫혀 있습니다",
         "closedDescription": "프로그램이 모든 항목을 다시 보낼 때까지 이 소스는 읽는 사용자에게 닫혀 있습니다. 그런 다음 PipesHub 서버를 운영하는 담당자에게 다시 열어 달라고 요청하세요."
+      },
+      "details": {
+        "title": "세부 정보",
+        "type": "유형",
+        "typeValue": "콘텐츠는 사용자의 프로그램이 보냅니다"
+      },
+      "card": {
+        "noCredential": "자격 증명이 없습니다. 프로그램이 콘텐츠를 보낼 수 있도록 하나 만드세요.",
+        "failed": "색인하지 못한 레코드: {{count}}",
+        "open": "{{name}} 관리",
+        "records": "전체 {{total}}, 색인됨 {{indexed}}, 대기 {{waiting}}, 실패 {{failed}}"
       }
     },
     "users": {
@@ -4740,6 +4753,8 @@
         "message": "{{name}}이(가) 현재 활성화되어 있습니다. {{action}}하려면 먼저 자동으로 비활성화됩니다. 계속하시겠습니까?",
         "messageNoName": "이 커넥터는 현재 활성화되어 있습니다. {{action}}하려면 먼저 자동으로 비활성화됩니다. 계속하시겠습니까?",
         "removeMessage": "{{name}}을(를) 비활성화하고 모든 레코드와 함께 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
+        "restartMessage": "{{name}}이(가) 켜져 있습니다. 변경 사항을 저장하기 위해 PipesHub가 잠시 껐다가 다시 켜며, 새 설정으로 동기화가 시작됩니다.",
+        "restartProceed": "저장하고 다시 시작",
         "proceed": "비활성화 후 계속",
         "proceeding": "비활성화 중...",
         "cancel": "취소",
@@ -5453,7 +5468,19 @@
           "byType": "유형별",
           "showDetails": "자세히 보기",
           "hideDetails": "자세히 숨기기",
-          "onHold": "대기 중: 인덱싱 일시 중지"
+          "onHold": "대기 중: 인덱싱 일시 중지",
+          "inProgress": {
+            "title": "지금 인덱싱 중",
+            "row": "지금 인덱싱되고 있음"
+          },
+          "queued": {
+            "title": "대기열",
+            "row": "인덱싱 차례를 기다리는 중"
+          },
+          "notSupported": "지원되지 않음",
+          "infoLabel": "{{cell}}에 포함되는 항목",
+          "indexed": "인덱싱됨",
+          "indexingFailed": "인덱싱 실패"
         },
         "actions": {
           "syncNow": "지금 동기화",
@@ -5464,9 +5491,6 @@
           "showAll": "{{n, number}}개 모두 보기",
           "showFewer": "간략히 보기"
         },
-        "notIndexed": {
-          "title": "인덱싱되지 않음(설정 또는 항목 특성 때문)"
-        },
         "status": {
           "FAILED": "인덱싱 실패",
           "ENABLE_MULTIMODAL_MODELS": "이미지를 읽을 수 있는 AI 모델이 필요함",
@@ -5475,7 +5499,8 @@
           "EMPTY": "비어 있음",
           "SKIPPED": "건너뜀",
           "PAUSED": "일시 중지됨",
-          "PASSWORD_PROTECTED": "암호로 보호됨"
+          "PASSWORD_PROTECTED": "암호로 보호됨",
+          "NOT_STARTED": "시작 안 됨"
         },
         "history": {
           "title": "최근 동기화",
@@ -5691,10 +5716,16 @@
           "title": "{{name}}에 계정 연결",
           "description": "내 {{source}} 계정의 개인 액세스 토큰을 붙여넣으세요. PipesHub는 내 계정으로 열 수 있는 페이지만 보여 줍니다.",
           "howTo": "개인 액세스 토큰 만드는 방법",
+          "stepOpen": "{{source}} 토큰 페이지 열기",
+          "stepCreate": "New token을 선택하고 Notion API 기능과 최대 1년의 만료 기간을 고른 다음 토큰을 만드세요.",
+          "stepPaste": "토큰을 복사해 아래에 붙여넣으세요.",
+          "cannotCreate": "토큰을 만들 수 없나요? 일부 {{source}} 워크스페이스에서는 소유자만 만들 수 있습니다. 대신 로그인할 수 있습니다.",
+          "signInInstead": "대신 {{source}}(으)로 로그인",
+          "useToken": "대신 토큰 사용",
+          "useTokenHint": "{{source}}에서 선택한 페이지만 표시됩니다. 개인 액세스 토큰을 사용하면 열 수 있는 모든 페이지가 표시됩니다.",
           "tokenLabel": "개인 액세스 토큰",
           "submitting": "연결 중…",
           "errorFallback": "계정을 연결하지 못했습니다. 다시 시도하세요.",
-          "signInHint": "{{source}}에는 전체 액세스 권한이 있는 페이지만 표시됩니다. 선택한 페이지의 하위 페이지는 새로 만든 것까지 포함됩니다. 나중에 페이지를 더 추가하려면 다시 로그인하세요.",
           "signingIn": "{{source}} 응답을 기다리는 중…",
           "signInFailed": "로그인이 완료되지 않았습니다. 다시 시도하세요.",
           "popupBlocked": "브라우저가 로그인 창을 차단했습니다. 이 사이트의 팝업을 허용한 후 다시 시도하세요.",
@@ -5750,14 +5781,13 @@
         "link": {
           "title": "{{source}} 계정 연결",
           "forEmail": "{{email}}용",
-          "continue": "{{source}}(으)로 계속",
           "loading": "링크를 확인하는 중…",
           "alreadyConnected": "{{source}} 계정이 이미 연결되어 있습니다.",
           "openApp": "PipesHub 열기",
           "expired": "이 링크는 만료되었거나 이미 사용되었습니다. 관리자에게 새 링크를 요청하거나 PipesHub의 내 개인 커넥터에서 연결하세요.",
           "optedOut": "이 커넥터에 대한 알림을 더 이상 받지 않습니다.",
           "error": "문제가 발생했습니다. 1분 후에 다시 시도하세요.",
-          "noSignIn": "이 커넥터는 개인 액세스 토큰을 사용합니다. PipesHub를 열고 알림에서 연결을 선택해 토큰을 붙여 넣으세요.",
+          "noSignIn": "이 커넥터는 개인 액세스 토큰을 사용합니다. PipesHub를 열고 연결을 선택해 토큰을 붙여 넣으세요.",
           "done": "{{name}}이(가) 연결되었습니다. 몇 분 안에 PipesHub 검색에 페이지가 표시됩니다.",
           "doneUnnamed": "계정이 연결되었습니다. 몇 분 안에 PipesHub 검색에 페이지가 표시됩니다.",
           "failedTitle": "연결하지 못했습니다",
@@ -5771,12 +5801,8 @@
         "workspace": {
           "noun": "워크스페이스",
           "connectorNoun": "커넥터",
-          "chooseNamed": "{{source}}에서 묻는 경우 {{workspace}}을(를) 선택하세요.",
-          "askNamed": "{{source}}에서 어떤 워크스페이스를 선택할지 물을 수 있습니다. {{name}}에서 사용하는 워크스페이스는 관리자에게 문의하세요.",
           "tokenChooseNamed": "{{workspace}}에서 토큰을 만드세요.",
           "tokenAskNamed": "{{name}}에서 사용하는 {{source}} 워크스페이스는 관리자에게 문의하세요.",
-          "choose": "{{source}}에서 묻는 경우 {{workspace}} 워크스페이스를 선택하세요.",
-          "ask": "{{source}}에서 어떤 워크스페이스를 선택할지 물을 수 있습니다. {{name}} 커넥터가 사용하는 워크스페이스는 관리자에게 문의하세요.",
           "tokenChoose": "{{workspace}} 워크스페이스에서 토큰을 만드세요.",
           "tokenAsk": "{{name}} 커넥터가 사용하는 {{source}} 워크스페이스는 관리자에게 문의하세요."
         },
@@ -5790,7 +5816,6 @@
         "disconnectDialog": {
           "title": "{{name}}에서 내 계정 연결을 해제할까요?",
           "message": "다시 연결할 때까지 이 커넥터의 결과가 표시되지 않습니다.",
-          "pickAgain": "다시 연결하려면 {{source}}에 로그인하고 페이지를 다시 선택하세요.",
           "confirming": "연결 해제 중…"
         },
         "disconnected": "{{name}}에서 연결을 해제했습니다"
@@ -12465,7 +12490,11 @@
     },
     "member": {
       "title": "워크스페이스 설정이 완료되지 않았습니다",
-      "body": "워크스페이스 관리자에게 설정을 완료해 달라고 요청하세요."
+      "body": "워크스페이스 관리자에게 설정을 완료해 달라고 요청하세요.",
+      "llm": {
+        "title": "아직 설정된 AI 모델이 없습니다",
+        "body": "워크스페이스 관리자에게 모델을 연결해 달라고 요청하세요. 준비되면 여기에서 바로 질문할 수 있습니다."
+      }
     },
     "askAgain": "지금 질문하기",
     "dismiss": "닫기"
@@ -12741,7 +12770,8 @@
       "noMatches": "검색과 일치하는 대시보드가 없습니다",
       "noMatchesHint": "다른 단어로 검색해 보세요.",
       "loadFailed": "대시보드를 불러오지 못했습니다",
-      "loadFailedHint": "연결을 확인하고 다시 시도하세요."
+      "loadFailedHint": "연결을 확인하고 다시 시도하세요.",
+      "readers": "읽을 수 있는 사람: {{value}}"
     },
     "delete": {
       "title": "대시보드를 삭제할까요?",
@@ -12782,6 +12812,7 @@
       "moreSources": "추가 앱: {{value}}",
       "timezone": "날짜는 {{zone}} 시간대로 계산됩니다.",
       "narrowed": "로그인에 사용한 앱의 제한으로 이 숫자의 범위가 줄어듭니다.",
+      "usesHidden": "이 대시보드는 내가 열 수 없는 항목을 사용합니다.",
       "denied": "더 이상 열 수 없습니다.",
       "loadFailed": "이 대시보드를 불러오지 못했습니다",
       "newer": "이 대시보드에는 {{productName}}의 최신 버전이 필요합니다."
@@ -12818,6 +12849,7 @@
       "collectionAndFolder": "컬렉션을 폴더, 프로젝트 또는 스페이스와 함께 사용했습니다. 이들은 함께 집계할 수 없습니다.",
       "newer": "이 타일에는 {{productName}}의 최신 버전이 필요합니다.",
       "hiddenPart": "이 타일은 내가 열 수 없는 항목을 사용합니다.",
+      "needsRepair": "이 타일이 집계 기준으로 쓰던 사람이나 위치가 제거되었습니다. 필터를 고칠 때까지 아무것도 집계하지 않습니다.",
       "stale": "새로 고치지 못했습니다. {{time}} 기준 값입니다.",
       "withoutNumber": "{{field}} 값 없음: {{total}}개 중 {{value}}개",
       "lacking": "{{field}} 값이 없어 집계되지 않음: {{value}}",
@@ -12904,6 +12936,32 @@
       "blocker": "블로커",
       "won": "성사",
       "lost": "실패"
+    },
+    "share": {
+      "title": "대시보드 공유",
+      "words": "상대방이 읽게 될 내용",
+      "notice": "각자 자신의 수치를 봅니다. \"나에게 할당됨\"을 세는 타일은 내 티켓이 아니라 그 사람의 티켓을 세며, 전에 열 수 없던 레코드를 열 수 있게 되는 사람은 없습니다. 이 내용은 복사할 수 있고, 복사본은 그 사람에게 남습니다.",
+      "changed": "대시보드를 연 뒤에 내용이 바뀌었습니다. 지금 내용을 읽은 다음 공유하세요.",
+      "tooMany": "대시보드는 최대 100명과 공유할 수 있습니다.",
+      "unread": "지금은 타일이 무엇을 집계하는지 읽을 수 없어 아무도 추가하지 않았습니다. 잠시 후 다시 시도하세요.",
+      "notDescribed": "아무도 추가하지 않았습니다. 모든 타일에 집계 기준이 표시되어야 공유할 수 있습니다.",
+      "notMembers": "이 중 한 명은 더 이상 구성원이 아닙니다. 다시 선택하세요.",
+      "left": "더 이상 없는 사람",
+      "notLicensed": "아무도 추가할 수 없습니다. 현재 라이선스로는 대시보드를 공유할 수 없습니다. 관리자에게 라이선스 페이지를 확인해 달라고 요청하세요. 사용자를 제외하는 것은 계속할 수 있습니다."
+    },
+    "shared": {
+      "by": "{{name}} 님이 공유함",
+      "bySomebody": "나와 공유됨",
+      "nowOwnedBy": "현재 소유자: {{name}}",
+      "ownNumbers": "각자 자신의 수치를 봅니다",
+      "copy": "내 사본 만들기",
+      "copied": "사본이 저장되었습니다. 나만 볼 수 있습니다.",
+      "copyChanged": "대시보드를 연 뒤에 내용이 바뀌었습니다. 지금 내용을 읽은 다음 복사하세요.",
+      "copyTooMany": "한 사람이 보관할 수 있는 대시보드 수에 도달했습니다. 새로 저장하려면 하나를 삭제하세요.",
+      "copyFailed": "사본을 만들지 못했습니다. 다시 시도하세요.",
+      "stoppedBy": "{{name}} 님이 공유를 중지했습니다({{when}}). 이제 나만 열 수 있습니다.",
+      "stopped": "관리자가 공유를 중지했습니다({{when}}). 이제 나만 열 수 있습니다.",
+      "paused": "현재 라이선스에 공유가 포함되어 있지 않아 공유가 일시 중지되었습니다. 이제 나만 열 수 있습니다. 라이선스에 공유가 포함되면 공유받은 사람들이 다시 읽을 수 있습니다."
     }
   }
 }

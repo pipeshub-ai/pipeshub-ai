@@ -316,11 +316,11 @@ def _linker(linking: SimpleNamespace | Exception) -> MagicMock:
     return linker
 
 
-def _entity_search_patches(linker: MagicMock, scope: SimpleNamespace) -> object:
+def _entity_search_patches(linker: MagicMock, scope: SimpleNamespace, *, left_out: bool = False) -> object:
     from contextlib import ExitStack
 
     stack = ExitStack()
-    stack.enter_context(patch.object(et, "load_entity_access_context", AsyncMock(return_value=MagicMock())))
+    stack.enter_context(patch.object(et, "load_entity_access_context", AsyncMock(return_value=MagicMock(leaves_out=left_out))))
     stack.enter_context(patch.object(et, "load_named_entity_config", AsyncMock(return_value=SimpleNamespace(link_aliases=True))))
     stack.enter_context(patch.object(et, "build_linker", MagicMock(return_value=linker)))
     stack.enter_context(patch.object(et, "readable_records", AsyncMock(return_value=scope)))
@@ -362,6 +362,23 @@ async def test_names_are_searched_only_inside_the_readable_records_that_mention_
     assert payload["entities"].startswith("Entities:")
     assert payload["chunks"][0]["record"]["recordId"] == "r1"
     assert payload["chunks"][0]["text"] == "Acme renewed for 2027"
+
+
+@pytest.mark.parametrize("left_out", [False, True])
+@pytest.mark.parametrize("found", ["passages", "no passage", "no record"])
+async def test_a_search_by_names_says_when_a_source_was_left_out(found: str, left_out: bool) -> None:
+    import json
+
+    retrieval = MagicMock()
+    retrieval.search_with_filters = AsyncMock(
+        return_value=_hits() if found == "passages" else {"status_code": 200, "searchResults": [], "message": "none"})
+    scope = _scope([] if found == "no record" else ["v1"])
+    with _with_state(_state()), _entity_search_patches(_linker(_linking()), scope, left_out=left_out):
+        response = await et.records_by_entities(
+            _request(), et.EntityRecordsSearchQuery(mentions=[et.Mention(name="Acme")]), MagicMock(), retrieval)
+        said = et.render_preamble.call_args.kwargs["notes"]
+    assert (et.SOURCES_LEFT_OUT_NOTE in said) is left_out
+    assert json.loads(response.body)["incomplete"] is left_out
 
 
 async def test_without_a_query_the_names_are_what_is_searched() -> None:

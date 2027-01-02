@@ -18,6 +18,7 @@ from app.core.org_context import for_org
 from app.models.blocks import BlockType, GroupType
 from app.modules.parsers.csv.csv_parser import CSVParser
 from app.modules.parsers.excel.excel_parser import ExcelParser
+from app.utils.llm import LLMNotConfiguredError
 from tests.unit.modules.pipeline.ai_mode_support import FakeAiConfig, use_gate
 
 ORG = "org-1"
@@ -121,6 +122,21 @@ async def test_excel_and_csv_cloud_take_the_llm_path(mode: str | None) -> None:
         excel_llm.assert_awaited_once_with(llm)
     assert csv_llm.await_args.args[1] is llm
     assert [r.block_containers for r in records] == [sentinel, sentinel]
+
+
+async def test_excel_and_csv_with_no_model_set_up_are_plain_rows_not_a_failed_record() -> None:
+    use_gate(FakeAiConfig("cloud"))
+    proc, records = _processor({
+        ExtensionTypes.XLSX.value: ExcelParser(MagicMock(), MagicMock()),
+        ExtensionTypes.CSV.value: CSVParser(config_service=MagicMock()),
+    })
+    with patch("app.events.processor.get_llm_for_role", AsyncMock(side_effect=LLMNotConfiguredError)):
+        await _drain(proc.process_excel_document("b.xlsx", "rec-1", 1, "upload", ORG, _xlsx_bytes(ROWS), "vr-1"))
+        with for_org(ORG, job="test"):
+            await _drain(proc.process_delimited_document("b.csv", "rec-2", CSV_BYTES, "vr-2"))
+    assert len(records) == 2
+    for record in records:
+        _assert_plain_table(record.block_containers)
 
 
 @pytest.mark.parametrize("how", ["flag", "cpu org"])

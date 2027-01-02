@@ -33,6 +33,10 @@ if TYPE_CHECKING:
 ORG, ID = "org-of-the-caller", "id-of-the-caller"
 READS: dict[str, Callable[[Neo4jProvider, dict[str, Any]], Awaitable[Any]]] = {
     "people": lambda p, _: p.get_person_nodes(ORG, [ID]),
+    # The accounts of the people a people attribute is asked about, and of the values an answer names.
+    "accounts": lambda p, _: p.get_connector_accounts(ORG, ID, node_ids=[ID], source_ids=[ID]),
+    # The people whose address a people attribute stores.
+    "addresses": lambda p, _: p.find_nodes_by_emails(ORG, [ID]),
     "rows": lambda p, limit: p.get_record_query_rows(ORG, admitted=SimpleNamespace(ids=[ID], check_org=lambda _: None), pushdown={}, **limit),
     "candidates": lambda p, limit: p.get_record_query_candidates(ORG, connector_ids=[ID], pushdown={}, **limit),
     "a walk": lambda p, limit: p._record_query_walk(ORG, {"walk": {
@@ -98,7 +102,7 @@ async def behind_ended(p: Neo4jProvider) -> None:
 
 
 @pytest.mark.parametrize(("read", "how"), [
-    ("people", "the caller gives up"), *((read, how) for read in ("rows", "candidates", "a walk")
+    ("people", "the caller gives up"), ("accounts", "the caller gives up"), ("addresses", "the caller gives up"), *((read, how) for read in ("rows", "candidates", "a walk")
                                          for how in ("the caller gives up", "the store ends it"))])
 async def test_the_next_question_finds_the_plan(read: str, how: str) -> None:
     store = Store()

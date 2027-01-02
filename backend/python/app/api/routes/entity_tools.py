@@ -27,7 +27,7 @@ import asyncio
 import time
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -41,6 +41,7 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    SOURCES_LEFT_OUT_NOTE,
     limited_scope_note,
     load_entity_access_context,
 )
@@ -295,6 +296,11 @@ _PEOPLE_ROLES = {"author": AUTHOR_FACET_ROLES, "editor": LAST_MODIFIED_FACET_ROL
 _NO_AGENT_KEYS = frozenset({"agentIdPlaceholder"})
 
 
+# The answer is a bare list, so what it leaves out is said beside it. Node passes it on (``SOURCES_LEFT_OUT_HEADER`` in
+# ``ai.service.command.ts``).
+SOURCES_LEFT_OUT_HEADER = "X-Pipeshub-Sources-Left-Out"
+
+
 class PersonOption(BaseModel):
     id: str
     name: str
@@ -386,6 +392,7 @@ async def _caller_nodes(
 )
 async def search_people(
     request: Request,
+    response: Response,
     q: str = Query("", max_length=200),
     agentKey: str | None = Query(None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-:.]+$"),
     role: Literal["author", "editor"] = "author",
@@ -400,7 +407,9 @@ async def search_people(
     ``q`` lists the caller first, then the people linked by that role to the caller's most recent searchable (indexed)
     readable records (up to ``RECENT_RECORD_SCAN`` of them), newest first by the record's source last-modified time,
     else its update time. A listed person is named by their name; an exact-email search may not find them.
-    ``members`` also lists the org's other members after them (``add_org_members``), marked ``linked`` false."""
+    ``members`` also lists the org's other members after them (``add_org_members``), marked ``linked`` false.
+    ``SOURCES_LEFT_OUT_HEADER`` is set when not every source the caller may open records in was read: someone may then be
+    missing, and ``linked`` false is not known to be so."""
     org_id, user_id = _user(request)
     asked = " ".join(q.split())
     if asked and len(asked) < PEOPLE_MIN_QUERY_CHARS:
@@ -440,6 +449,8 @@ async def search_people(
     except PermissionVerificationUnavailableError as exc:
         logger.warning("search_people.lookup_failed", extra={"error_class": type(exc).__name__})
         raise HTTPException(status_code=503, detail=PEOPLE_LOOKUP_FAILED_MSG) from exc
+    if context.leaves_out:
+        response.headers[SOURCES_LEFT_OUT_HEADER] = "true"
     return [PersonOption(**p) for p in people]
 
 
@@ -560,10 +571,12 @@ async def records_by_entities(
             logger.exception("records by entities: lookup failed")
             raise HTTPException(status_code=503, detail=LOOKUP_FAILED_MSG) from exc
 
+        if context.leaves_out:
+            notes.append(SOURCES_LEFT_OUT_NOTE)
         preamble = render_preamble(linking, scope, match_all=match_all, notes=notes).strip()
         if not scope.virtual_record_ids:
             nothing = " ".join(filter(None, (_nothing_to_search(linking, match_all=match_all), limited_scope_note(context))))
-            return JSONResponse(content={"entities": f"{preamble}\n\n{nothing}", "chunks": [], "incomplete": False})
+            return JSONResponse(content={"entities": f"{preamble}\n\n{nothing}", "chunks": [], "incomplete": context.leaves_out})
 
         searched = question or " ".join(result.mention.name for result in linking.results)
         try:
@@ -590,11 +603,11 @@ async def records_by_entities(
         if status_code == 200 or results.get("status") in _EMPTY_RETRIEVAL_STATUSES:
             return JSONResponse(content={
                 "entities": preamble, "chunks": [],
-                "incomplete": bool(results.get("searchIncomplete")), "message": results.get("message"),
+                "incomplete": bool(results.get("searchIncomplete")) or context.leaves_out, "message": results.get("message"),
             })
         return JSONResponse(status_code=status_code, content={"message": results.get("message")})
     return JSONResponse(content={
         "entities": preamble,
         "chunks": _retrieve_chunks(results, body.maxChunksPerRecord)[: body.limit],
-        "incomplete": bool(results.get("searchIncomplete")),
+        "incomplete": bool(results.get("searchIncomplete")) or context.leaves_out,
     })

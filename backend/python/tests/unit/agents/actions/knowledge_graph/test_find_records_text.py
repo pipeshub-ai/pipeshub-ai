@@ -51,7 +51,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                                                       text_pending=1, no_searchable_text=1))
     monkeypatch.setattr(op, "run_record_query", engine)
     monkeypatch.setattr(op, "load_entity_access_context",
-                        AsyncMock(return_value=MagicMock(org_id="org", row_scopes=(), app_names={})))
+                        AsyncMock(return_value=MagicMock(org_id="org", row_scopes=(), app_names={}, leaves_out=False)))
     monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
     monkeypatch.setattr(op, "remember_record_ids", MagicMock())
     monkeypatch.setattr(op, "note_retrieved_by", MagicMock())
@@ -316,7 +316,7 @@ async def test_text_alone_never_reports_a_phrase_count_as_complete(monkeypatch: 
     retrieval.vector_db_service.exact_search_max_points = MagicMock(return_value=40_000)
     state["retrieval_service"] = retrieval
     monkeypatch.setattr(op, "load_entity_access_context",
-                        AsyncMock(return_value=MagicMock(org_id="org", row_scopes=(), app_names={})))
+                        AsyncMock(return_value=MagicMock(org_id="org", row_scopes=(), app_names={}, leaves_out=False)))
     monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
     state["graph_provider"].get_virtual_record_holders = AsyncMock(return_value={"v1": [{"id": "r1", "isDeleted": False}]})
     state["graph_provider"].get_record_query_rows = AsyncMock(return_value=[{"_key": "r1"}])
@@ -336,7 +336,7 @@ def _text_alone_state(monkeypatch: pytest.MonkeyPatch, **turn: Any) -> dict[str,
     retrieval.vector_db_service.exact_search_max_points = MagicMock(return_value=40_000)
     state["retrieval_service"] = retrieval
     monkeypatch.setattr(op, "load_entity_access_context",
-                        AsyncMock(return_value=MagicMock(org_id="org", row_scopes=(), app_names={})))
+                        AsyncMock(return_value=MagicMock(org_id="org", row_scopes=(), app_names={}, leaves_out=False)))
     monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
     return state
 

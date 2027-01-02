@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { withLogMessage } from '../../libs/errors/base.error';
-import { BadRequestError } from '../../libs/errors/http.errors';
+import { BadRequestError, HttpError } from '../../libs/errors/http.errors';
 import { ValidationError } from '../../libs/errors/validation.error';
 import type { Refusal } from './contract/reader';
 
@@ -18,6 +18,19 @@ export function forTheClientOnly<E extends Error>(
       if (said && Object.hasOwn(said, name))
         Object.defineProperty(said, name, { enumerable: false });
   return withLogMessage(error, logMessage);
+}
+
+/**
+ * For somebody a dashboard is shared with: a refusal of the query service can quote the definition, such as the name of a query,
+ * which no reader is told. They get its status, its code and when to ask again.
+ */
+export function codeAlone(error: unknown): unknown {
+  if (!(error instanceof HttpError)) return error;
+  const { metadata } = error as { metadata?: Record<string, unknown> };
+  delete metadata?.relayedDetails;
+  delete metadata?.fieldErrors;
+  error.message = 'This dashboard could not be read just now.';
+  return error;
 }
 
 export const refusedDefinition = (refusal: Refusal): BadRequestError =>

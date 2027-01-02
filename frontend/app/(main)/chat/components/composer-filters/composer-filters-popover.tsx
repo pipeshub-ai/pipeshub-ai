@@ -357,6 +357,13 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
     </Text>
   );
 
+  // Someone may be missing from the list, and a member shown as having nothing here may have something.
+  const leftOutNote = status === 'ready' && (peopleView ? people.leftOut : authorLookup.people.leftOut || editorLookup.people.leftOut) && (
+    <Text as="p" size="1" color="gray" data-testid="composer-filter-people-left-out" style={{ padding: 'var(--space-1) var(--space-2)' }}>
+      {t('filter.sourcesLeftOut')}
+    </Text>
+  );
+
   // The picker's modes become bounds the way the collections page maps them: On is one day on both sides.
   const applyDate = (start: string, end: string | undefined, type: DateFilterType) => {
     const today = todayUtc();
@@ -433,6 +440,7 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
           {moreNote}
         </Group>
       )}
+      {leftOutNote}
     </>
   );
 
@@ -463,6 +471,7 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
           {peopleMessage && <Message onRetry={status === 'error' ? retry : undefined}>{peopleMessage}</Message>}
         </Group>
       )}
+      {leftOutNote}
       {extras.groups.map(renderGroup)}
     </>
   );

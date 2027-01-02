@@ -25,7 +25,7 @@ Status = Literal["ok", "partial", "failed", "unsupported"]
 Ended = Literal["finished", "timed_out", "failed", "too_broad"]
 # Why this answer cannot count a tile at all, for anyone in the same position; never says what a record holds.
 Unsupported = Literal["switched_off", "people_not_allowed", "store_cannot_answer", "limited_to_folders",
-                      "collection_and_folder", "newer_version"]
+                      "collection_and_folder", "newer_version", "needs_repair"]
 Reason = Literal[
     "at_least", "source_unsettled",  # always with a value
     "nothing_visible", "unfinished", "undecided", "no_account_matched",  # never with one
@@ -139,10 +139,12 @@ def tile_result(outcome: RunOutcome, tile: Mapping[str, Any], facts: ViewerFacts
     if not result.total:
         return _zero(result, tile, facts, said, unread=unread, unjudged=unjudged)
     if unread or unjudged:
-        if counts and tile["type"] != "line":
+        # A record that is counted now may be one that does not match: what was found is then no lower bound of anything.
+        bound = policy.NO_LOWER_BOUND.isdisjoint(result.not_exact)
+        if counts and tile["type"] != "line" and bound:
             return replace(_valued(result, tile, said, whole=not (unread or open_ones)), status="partial", reason="at_least")
         why: Reason = "unfinished" if unread or counts else "undecided"
-        return replace(said, status="partial", reason=why, lower_bound=result.total)
+        return replace(said, status="partial", reason=why, lower_bound=result.total if bound else None)
     if tile["type"] == "line" and result.groups_capped:
         # The months shown are the latest of those that were held: one that was not may be later than all of them.
         # What was found is a least number only while no source is read again: then it can also be too high.

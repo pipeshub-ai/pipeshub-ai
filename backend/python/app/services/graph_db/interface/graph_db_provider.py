@@ -1480,8 +1480,8 @@ class IGraphDBProvider(ABC):
     async def lock_nodes(self, collection: str, node_ids: Collection[str], transaction: str) -> None:
         """Hold these nodes until *transaction* ends, and have what it reads after this call include whatever an earlier
         holder committed. Where a store cannot show it that, the call raises a write conflict
-        (``is_write_conflict``) and the caller runs its whole transaction again. Nothing about a node changes, and one
-        that is missing is left out.
+        (``is_write_conflict``) and the caller runs its whole transaction again. Nothing about a node changes but a
+        record's ``attrRev`` and ``changedAt`` (the lock is a write), and one that is missing is left out.
 
         Here: a write of the nodes as they are. It waits for the holder, and the next statement reads what is committed
         by then: Neo4j reads committed data, and a write transaction of PostgreSQL is READ COMMITTED, with a snapshot
@@ -2481,10 +2481,12 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
+        after_key: str | None = None,
     ) -> list[dict[str, Any]]:
         """The connector's code blocks (in *record_group_ids*, when given) with an ``externalRefs`` entry
         (``specifier:name``) starting with any of *prefixes*, in ``_key`` order, at most *limit*, each with its
-        ``externalRefs``. The groups filter before the limit applies."""
+        ``externalRefs``. The groups filter before the limit applies. *after_key* is a keyset cursor: only
+        blocks whose key sorts strictly after it, in the same order."""
         pass
 
     @abstractmethod
@@ -5727,6 +5729,26 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
+    async def get_connector_accounts(
+        self, org_id: str, connector_id: str, *, node_ids: list[str] | None = None,
+        source_ids: list[str] | None = None, source_keys: list[str] | None = None,
+    ) -> list[dict[str, str]]:
+        """The accounts of ``connector_id`` that people of ``org_id`` hold, matched by the person or by the account:
+
+        - a membership: each ``userAppRelation`` to the connector's app that carries a ``sourceUserId``, from a user of
+          the org (as :meth:`get_user_by_source_id` reads one) or from a person of the org (an external collaborator,
+          as :meth:`ensure_app_membership` writes one), for a node in ``node_ids`` or a ``sourceUserId`` in
+          ``source_ids``: ``{"collection": "users" or "person", "id", "sourceUserId"}``;
+        - an outsider's key: each person of the org in ``node_ids``, or stored under one of ``source_keys`` (exact
+          keys), with its ``sourceKey``: ``{"collection": "person", "id", "sourceKey"}``. Which keys are this
+          connector's is the caller's to say (``connectors.core.interfaces.connector.identity``).
+
+        Bounded by what is asked: one read of each side, never one per id. Nothing asked reads nothing. A failed read
+        raises: an account read as "nobody" would turn a record that names the person into a miss.
+        """
+        pass
+
+    @abstractmethod
     async def mark_people_merged(
         self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None,
     ) -> dict[str, Any] | None:
@@ -6877,7 +6899,9 @@ class IGraphDBProvider(ABC):
 
             Two keys are optional, for a store that cannot list all that a
             user reaches; no store returns them yet. With them a count says
-            "at least" where it would otherwise call itself exact.
+            "at least" where it would otherwise call itself exact, and a
+            list or a lookup says that it may be missing some, whether or
+            not it found any.
 
             - ``apps_by_record``: apps of which the user may open some
               records, where the store cannot say which without asking
@@ -11659,7 +11683,8 @@ class IGraphDBProvider(ABC):
         Each row is a dict:
           ``_key``, ``externalRecordId`` (the source's id), ``recordName``,
           ``recordType``, ``connectorName``,
-          ``connectorId``, ``recordGroupId``, ``webUrl``, ``createdAt``
+          ``connectorId``, ``recordGroupId``, ``externalParentId`` (the parent's id at
+          the source), ``externalGroupId`` (the record group's id at the source), ``webUrl``, ``createdAt``
           (``sourceCreatedAtTimestamp``), ``updatedAt``
           (``sourceLastModifiedTimestamp``), ``version``, ``sourceAttributes``
           (the JSON text of the source's own fields, ``Record.source_attributes``);

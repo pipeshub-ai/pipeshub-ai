@@ -192,6 +192,12 @@ class EntityAccessContext:
     def app_ids(self) -> frozenset[str]:
         return self.app_level_app_ids | self.record_level_app_ids
 
+    @property
+    def leaves_out(self) -> bool:
+        """Whether the user may be able to open something that is not read through this context: nothing found is then not
+        "none", and a list read to its end is not all there is."""
+        return self.left_out or bool(self.by_record_app_ids and not self.reads_by_record)
+
     def reading_by_record(self) -> EntityAccessContext:
         """This context with the apps whose records are read one by one among its own; itself when there are none. For a
         caller that decides every record, and every container it names, by the access check, and shows neither in which

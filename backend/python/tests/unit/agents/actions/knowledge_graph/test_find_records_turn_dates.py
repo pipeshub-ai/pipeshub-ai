@@ -35,7 +35,7 @@ def _state(turn: dict[str, int] | None) -> dict[str, Any]:
 def engine(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     run = AsyncMock(return_value=RecordQueryResult(total=0))
     monkeypatch.setattr(op, "run_record_query", run)
-    monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=MagicMock(org_id="org", row_scopes=())))
+    monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=MagicMock(org_id="org", row_scopes=(), leaves_out=False)))
     monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
     monkeypatch.setattr(op, "remember_record_ids", MagicMock())
     monkeypatch.setattr(op, "note_retrieved_by", MagicMock())

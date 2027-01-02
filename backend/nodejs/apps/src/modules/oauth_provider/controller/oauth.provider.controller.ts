@@ -552,7 +552,11 @@ export class OAuthProviderController {
     } catch (error) {
       // RFC 6749 5.2: a client that authenticated with the Authorization header is told the scheme.
       this.challengeBasic(req, res, error);
-      this.answerFailure(res, error);
+      // Our failure while checking a service token is 503, as on /introspect: the caller keeps the token and retries.
+      const exchange =
+        (req.body as Partial<TokenRequest> | undefined)?.grant_type ===
+        'urn:ietf:params:oauth:grant-type:token-exchange';
+      this.answerFailure(res, error, exchange ? 503 : 500);
     }
   }
 
@@ -1161,7 +1165,11 @@ export class OAuthProviderController {
   }
 
   /** Answers a failed RFC 6749 endpoint: a refusal with its code, anything else as our failure. */
-  private answerFailure(res: Response, error: unknown): void {
+  private answerFailure(
+    res: Response,
+    error: unknown,
+    ownFailureStatus: 500 | 503 = 500,
+  ): void {
     // The client's host, or our replay store, being down is not the client's credentials being
     // wrong: retry, keep the tokens.
     if (
@@ -1181,7 +1189,7 @@ export class OAuthProviderController {
       answerOAuthServerFailure(this.logger, res, error, 503, error.message);
       return;
     }
-    answerOAuthServerFailure(this.logger, res, error);
+    answerOAuthServerFailure(this.logger, res, error, ownFailureStatus);
   }
 
   private logRefusal(error: BaseError): void {

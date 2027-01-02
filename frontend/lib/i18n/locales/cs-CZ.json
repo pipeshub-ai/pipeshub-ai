@@ -241,6 +241,7 @@
     "uploadFailedDefault": "Nahrávání se nezdařilo",
     "uploadIncomplete": "Nahrávání nebylo dokončeno",
     "serverError": "Nahrávání se nezdařilo na straně serveru",
+    "pictureNeedsModel": "Obrázky lze číst jen pomocí modelu AI. Až bude připojen, nahrajte tento obrázek znovu.",
     "skippedFolderFailed": "Přeskočeno: vytvoření složky se nezdařilo",
     "genericFailureHint": "Nahrávání se nezdařilo. Zkuste to znovu nebo použijte podporovaný typ souboru.",
     "ariaFailed": "{{name}}, nahrávání se nezdařilo",
@@ -631,6 +632,7 @@
     "authorUnlisted": "Osoba mimo tento seznam",
     "authorsMinChars": "Zadejte alespoň 3 písmena pro hledání lidí.",
     "authorsNone": "Žádný autor neodpovídá. Zadejte více ze jména.",
+    "sourcesLeftOut": "Nepodařilo se načíst všechny zdroje, ve kterých můžete otevírat záznamy.",
     "authorsError": "Lidi se nepodařilo načíst. Zkuste to znovu.",
     "authorsLimit": "Filtrovat můžete nejvýše podle {{max}} autorů. Použije se jen prvních {{max}}.",
     "createdAt": "Vytvořeno",
@@ -2707,6 +2709,17 @@
         "description": "PipesHub byl obnoven ze zálohy. Tento zdroj zůstane pro čtenáře zavřený, dokud váš program vše nepošle znovu. Potom požádejte správce vašeho serveru PipesHub, aby ho znovu otevřel.",
         "closedTitle": "Zdroj je uzavřen",
         "closedDescription": "Tento zdroj zůstane pro čtenáře zavřený, dokud váš program vše nepošle znovu. Potom požádejte správce vašeho serveru PipesHub, aby ho znovu otevřel."
+      },
+      "details": {
+        "title": "Podrobnosti",
+        "type": "Typ",
+        "typeValue": "Obsah posílá váš program"
+      },
+      "card": {
+        "noCredential": "Chybí přihlašovací údaj. Vytvořte ho, aby váš program mohl posílat obsah.",
+        "failed": "Záznamy, které se nepodařilo indexovat: {{count}}",
+        "open": "Spravovat {{name}}",
+        "records": "celkem {{total}}, indexováno {{indexed}}, čeká {{waiting}}, selhalo {{failed}}"
       }
     },
     "users": {
@@ -4916,6 +4929,8 @@
         "message": "{{name}} je momentálně povolen. Aby bylo možné {{action}}, bude nejprve automaticky zakázán. Chcete pokračovat?",
         "messageNoName": "Tento konektor je momentálně povolen. Aby bylo možné {{action}}, bude nejprve automaticky zakázán. Chcete pokračovat?",
         "removeMessage": "{{name}} bude zakázán a smazán se všemi svými záznamy. Tuto akci nelze vrátit zpět.",
+        "restartMessage": "{{name}} je zapnutý. Aby se změny uložily, PipesHub ho na chvíli vypne a pak znovu zapne, čímž se spustí synchronizace s novým nastavením.",
+        "restartProceed": "Uložit a restartovat",
         "proceed": "Zakázat a pokračovat",
         "proceeding": "Zakazování...",
         "cancel": "Zrušit",
@@ -5633,7 +5648,19 @@
           "byType": "Podle typu",
           "showDetails": "Zobrazit podrobnosti",
           "hideDetails": "Skrýt podrobnosti",
-          "onHold": "Čeká: indexování pozastaveno"
+          "onHold": "Čeká: indexování pozastaveno",
+          "inProgress": {
+            "title": "Právě se indexuje",
+            "row": "Právě probíhá indexování"
+          },
+          "queued": {
+            "title": "Ve frontě",
+            "row": "Čekají, až na ně přijde řada"
+          },
+          "notSupported": "Nepodporováno",
+          "infoLabel": "Co zahrnuje „{{cell}}“",
+          "indexed": "Zaindexováno",
+          "indexingFailed": "Indexování selhalo"
         },
         "actions": {
           "syncNow": "Synchronizovat nyní",
@@ -5644,9 +5671,6 @@
           "showAll": "Zobrazit vše ({{n, number}})",
           "showFewer": "Zobrazit méně"
         },
-        "notIndexed": {
-          "title": "Neindexováno – kvůli nastavení nebo povaze obsahu"
-        },
         "status": {
           "FAILED": "Nelze indexovat",
           "ENABLE_MULTIMODAL_MODELS": "Vyžaduje model AI, který umí číst obrázky",
@@ -5655,7 +5679,8 @@
           "EMPTY": "Prázdné",
           "SKIPPED": "Přeskočeno",
           "PAUSED": "Pozastaveno",
-          "PASSWORD_PROTECTED": "Chráněno heslem"
+          "PASSWORD_PROTECTED": "Chráněno heslem",
+          "NOT_STARTED": "Nezahájeno"
         },
         "history": {
           "title": "Nedávné synchronizace",
@@ -5877,10 +5902,16 @@
           "title": "Připojit váš účet k {{name}}",
           "description": "Vložte osobní přístupový token ze svého vlastního účtu {{source}}. PipesHub vám zobrazí jen stránky, které může otevřít váš účet.",
           "howTo": "Jak vytvořit osobní přístupový token",
+          "stepOpen": "Otevřete stránku svých tokenů v {{source}}",
+          "stepCreate": "Vyberte New token, zvolte oprávnění Notion API a platnost nejvýše jeden rok a token vytvořte.",
+          "stepPaste": "Zkopírujte token a vložte ho níže.",
+          "cannotCreate": "Nemůžete vytvořit token? V některých pracovních prostorech {{source}} to smějí jen vlastníci. Místo toho se můžete přihlásit.",
+          "signInInstead": "Přihlásit se přes {{source}}",
+          "useToken": "Použít token",
+          "useTokenHint": "Vidíte jen stránky, které jste vybrali v {{source}}. S osobním přístupovým tokenem uvidíte každou stránku, kterou můžete otevřít.",
           "tokenLabel": "Osobní přístupový token",
           "submitting": "Připojování…",
           "errorFallback": "Váš účet se nepodařilo připojit. Zkuste to znovu.",
-          "signInHint": "{{source}} nabízí jen stránky, ke kterým máte plný přístup. Podstránky vybrané stránky jsou zahrnuty, i nové. Chcete-li později přidat další stránky, přihlaste se znovu.",
           "signingIn": "Čeká se na {{source}}…",
           "signInFailed": "Přihlášení nebylo dokončeno. Zkuste to znovu.",
           "popupBlocked": "Prohlížeč zablokoval přihlašovací okno. Povolte pro tento web vyskakovací okna a zkuste to znovu.",
@@ -5948,14 +5979,13 @@
         "link": {
           "title": "Připojte svůj účet {{source}}",
           "forEmail": "pro {{email}}",
-          "continue": "Pokračovat do {{source}}",
           "loading": "Ověřujeme odkaz…",
           "alreadyConnected": "Váš účet {{source}} je už připojen.",
           "openApp": "Otevřít PipesHub",
           "expired": "Platnost tohoto odkazu vypršela nebo už byl použit. Požádejte administrátora o nový, nebo se připojte v PipesHub v části Vaše osobní konektory.",
           "optedOut": "Další připomínky k tomuto konektoru už nedostanete.",
           "error": "Něco se pokazilo. Zkuste to znovu za minutu.",
-          "noSignIn": "Tento konektor používá osobní přístupové tokeny. Otevřete PipesHub a v oznámení vyberte Připojit, kam vložíte svůj token.",
+          "noSignIn": "Tento konektor používá osobní přístupové tokeny. Otevřete PipesHub a vyberte Připojit, kam vložíte svůj token.",
           "done": "{{name}} je připojen. Vaše stránky se ve vyhledávání PipesHub objeví během několika minut.",
           "doneUnnamed": "Váš účet je připojen. Vaše stránky se ve vyhledávání PipesHub objeví během několika minut.",
           "failedTitle": "Připojení se nezdařilo",
@@ -5969,12 +5999,8 @@
         "workspace": {
           "noun": "pracovní prostor",
           "connectorNoun": "konektor",
-          "chooseNamed": "Až se {{source}} zeptá, vyberte {{workspace}}.",
-          "askNamed": "{{source}} se může zeptat, který pracovní prostor vybrat. Správce vám řekne, který používá {{name}}.",
           "tokenChooseNamed": "Vytvořte token v {{workspace}}.",
           "tokenAskNamed": "Správce vám řekne, který pracovní prostor {{source}} používá {{name}}.",
-          "choose": "Až se {{source}} zeptá, vyberte pracovní prostor {{workspace}}.",
-          "ask": "{{source}} se může zeptat, který pracovní prostor vybrat. Správce vám řekne, který používá konektor {{name}}.",
           "tokenChoose": "Vytvořte token v pracovním prostoru {{workspace}}.",
           "tokenAsk": "Správce vám řekne, který pracovní prostor {{source}} používá konektor {{name}}."
         },
@@ -5988,7 +6014,6 @@
         "disconnectDialog": {
           "title": "Odpojit váš účet od {{name}}?",
           "message": "Dokud se znovu nepřipojíte, neuvidíte výsledky z tohoto konektoru.",
-          "pickAgain": "Pro opětovné připojení se přihlaste do {{source}} a znovu vyberte své stránky.",
           "confirming": "Odpojování…"
         },
         "disconnected": "Odpojeno od {{name}}"
@@ -13017,7 +13042,11 @@
     },
     "member": {
       "title": "Nastavení pracovního prostoru není dokončené",
-      "body": "Požádejte správce pracovního prostoru, aby dokončil jeho nastavení."
+      "body": "Požádejte správce pracovního prostoru, aby dokončil jeho nastavení.",
+      "llm": {
+        "title": "Zatím není nastavený žádný model AI",
+        "body": "Požádejte správce pracovního prostoru, aby nějaký připojil. Jakmile bude připravený, můžete se zde zeptat."
+      }
     },
     "askAgain": "Zeptat se teď",
     "dismiss": "Zavřít"
@@ -13293,7 +13322,8 @@
       "noMatches": "Vašemu hledání neodpovídá žádný přehled",
       "noMatchesHint": "Zkuste jiná slova.",
       "loadFailed": "Vaše přehledy se nepodařilo načíst",
-      "loadFailedHint": "Zkontrolujte připojení a zkuste to znovu."
+      "loadFailedHint": "Zkontrolujte připojení a zkuste to znovu.",
+      "readers": "Kolik lidí ho může číst: {{value}}"
     },
     "delete": {
       "title": "Smazat přehled?",
@@ -13334,6 +13364,7 @@
       "moreSources": "Další aplikace: {{value}}",
       "timezone": "Dny se počítají v časovém pásmu {{zone}}.",
       "narrowed": "Omezení aplikace, přes kterou jste přihlášeni, tato čísla zužuje.",
+      "usesHidden": "Tento přehled používá něco, co nemůžete otevřít.",
       "denied": "Toto už nemůžete otevřít.",
       "loadFailed": "Tento přehled se nepodařilo načíst",
       "newer": "Tento přehled vyžaduje novější verzi {{productName}}."
@@ -13370,6 +13401,7 @@
       "collectionAndFolder": "Spojuje kolekci se složkou, projektem nebo prostorem. Nelze je počítat dohromady.",
       "newer": "Tato dlaždice vyžaduje novější verzi {{productName}}.",
       "hiddenPart": "Tato dlaždice používá něco, co nemůžete otevřít.",
+      "needsRepair": "Osoba nebo místo, podle kterého tato dlaždice počítala, bylo odebráno. Dokud se filtr neopraví, nepočítá nic.",
       "stale": "Obnovení se nezdařilo. Hodnoty z {{time}}.",
       "withoutNumber": "Bez hodnoty pro {{field}}: {{value}} z {{total}}",
       "lacking": "Nezapočteno, bez hodnoty pro {{field}}: {{value}}",
@@ -13456,6 +13488,32 @@
       "blocker": "Blokující",
       "won": "Vyhráno",
       "lost": "Prohráno"
+    },
+    "share": {
+      "title": "Sdílet přehled",
+      "words": "Co si přečtou",
+      "notice": "Každý vidí svá vlastní čísla. Dlaždice, která počítá „přiřazeno mně“, počítá jejich úkoly, ne vaše, a nikdo neotevře záznam, který předtím otevřít nemohl. Tato slova si mohou zkopírovat a kopie jim zůstanou.",
+      "changed": "Tento přehled se od otevření změnil. Přečtěte si, co v něm teď stojí, a pak ho sdílejte.",
+      "tooMany": "Přehled lze sdílet nejvýše se 100 lidmi.",
+      "unread": "Co vaše dlaždice počítají, se teď nepodařilo načíst, takže nebyl nikdo přidán. Zkuste to za chvíli znovu.",
+      "notDescribed": "Nebyl nikdo přidán. Aby se přehled dal sdílet, musí být nejdřív u každé dlaždice uvedeno, co se v ní počítá.",
+      "notMembers": "Jeden z těchto lidí už není členem. Vyberte je znovu.",
+      "left": "Někdo, kdo už tu není",
+      "notLicensed": "Nikoho nelze přidat: sdílení dashboardů není s aktuální licencí k dispozici. Požádejte správce, aby zkontroloval stránku Licence. Odebírat lidi můžete i nadále."
+    },
+    "shared": {
+      "by": "Sdílí {{name}}",
+      "bySomebody": "Sdíleno s vámi",
+      "nowOwnedBy": "Nyní patří: {{name}}",
+      "ownNumbers": "Každý vidí svá vlastní čísla",
+      "copy": "Vytvořit vlastní kopii",
+      "copied": "Vaše kopie je uložena. Vidíte ji jen vy.",
+      "copyChanged": "Tento přehled se od otevření změnil. Přečtěte si, co v něm teď stojí, a pak ho zkopírujte.",
+      "copyTooMany": "Máte tolik přehledů, kolik si jedna osoba může ponechat. Chcete-li uložit další, jeden smažte.",
+      "copyFailed": "Kopii se nepodařilo vytvořit. Zkuste to znovu.",
+      "stoppedBy": "{{name}} ukončil(a) sdílení ({{when}}). Teď ho můžete otevřít jen vy.",
+      "stopped": "Správce ukončil sdílení ({{when}}). Teď ho můžete otevřít jen vy.",
+      "paused": "Sdílení je pozastaveno, protože ho aktuální licence nezahrnuje. Teď ho můžete otevřít jen vy. Lidé, se kterými ho sdílíte, ho budou moci znovu číst, jakmile ho licence bude zahrnovat."
     }
   }
 }

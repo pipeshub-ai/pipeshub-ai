@@ -1,7 +1,7 @@
-"""An address given to a new Confluence Cloud account, against a real Neo4j.
+"""An address given to a new Confluence Cloud account, against a real Neo4j and PostgreSQL.
 
 Requires the graph stack from deployment/docker-compose/integration/docker-compose.integration.graph-db.yml.
-Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD.
+Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD; PG_CORE_URL and PG_POOLER=none (scripts/prepare_pg_test_db.sh).
 
 An Atlassian account can be deleted and its email given to a new account with a new accountId
 (https://support.atlassian.com/user-management/docs/delete-a-managed-account/). Confluence's user search hides
@@ -41,12 +41,17 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from tests.integration.real_graph import backend_unavailable, connect_neo4j
+from tests.integration.real_graph import (
+    backend_unavailable,
+    connect_neo4j,
+    connect_postgres,
+)
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -66,15 +71,21 @@ def _resp(body: dict) -> MagicMock:
     return MagicMock(status=200, json=MagicMock(return_value=body))
 
 
-@pytest.fixture
-async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[dict[str, Any]]:
+@pytest.fixture(params=["neo4j", "postgres"])
+async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[dict[str, Any]]:
+    run = uuid.uuid4().hex[:10]
+    connector_id = f"cfc-{run}"
+    user_keys = [f"{run}-{name}" for name in PEOPLE]
+    if request.param == "postgres":
+        # Its org's rows are removed when the connection closes.
+        async with connect_postgres(logger) as (graph, _, org_id):
+            yield await _new_world(graph, run, org_id, connector_id, user_keys)
+        return
     try:
         graph = await connect_neo4j(logger, monkeypatch)
     except Exception as exc:
         backend_unavailable("neo4j", exc)
-    run = uuid.uuid4().hex[:10]
-    org_id, connector_id = f"org-cfc-{run}", f"cfc-{run}"
-    user_keys = [f"{run}-{name}" for name in PEOPLE]
+    org_id = f"org-cfc-{run}"
     try:
         yield await _new_world(graph, run, org_id, connector_id, user_keys)
     finally:
@@ -87,7 +98,7 @@ async def world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[dict[str, Any]
         await graph.disconnect()
 
 
-async def _new_world(graph: Neo4jProvider, run: str, org_id: str, connector_id: str, user_keys: list[str]) -> dict[str, Any]:
+async def _new_world(graph: IGraphDBProvider, run: str, org_id: str, connector_id: str, user_keys: list[str]) -> dict[str, Any]:
     now = get_epoch_timestamp_in_ms()
     assert await graph.batch_upsert_nodes(
         [{"id": org_id, "name": "Acme", "accountType": "enterprise", "isActive": True,
@@ -97,6 +108,10 @@ async def _new_world(graph: Neo4jProvider, run: str, org_id: str, connector_id: 
           "appGroup": "Atlassian", "scope": "team", "isActive": True, "isConfigured": True, "isAuthenticated": True,
           "authType": "API_TOKEN", "createdBy": "it-admin", "createdAtTimestamp": now, "updatedAtTimestamp": now}],
         collection=CollectionNames.APPS.value)
+    assert await graph.batch_create_edges(
+        [{"from_id": org_id, "from_collection": CollectionNames.ORGS.value, "to_id": connector_id,
+          "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": now}],
+        collection=CollectionNames.ORG_APP_RELATION.value)
     user_ids: dict[str, str] = {}
     for name, key in zip(PEOPLE, user_keys, strict=True):
         user_ids[name] = f"user-{key}"
@@ -109,7 +124,8 @@ async def _new_world(graph: Neo4jProvider, run: str, org_id: str, connector_id: 
               "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
               "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.BELONGS_TO.value)
 
-    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+    # The stored account state (SourceAccounts) is kept in the config store: a mock there fails every link write.
+    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
     processor.org_id = org_id
     processor.messaging_producer = AsyncMock()
     processor.messaging_producer.send_messages.side_effect = lambda _topic, messages, **_: [True] * len(messages)
@@ -264,11 +280,12 @@ async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_w
     remove.assert_not_awaited()
 
 
-async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any]) -> None:
+async def test_an_address_two_users_share_loses_only_the_replaced_accounts_grant(world: dict[str, Any]) -> None:
     """A second PipesHub user, the twin, holds dave's address in other case, linked to its own account, and dave's
-    account is replaced. The email upsert cannot place two accounts on one address, so this is left as on main, with
-    the real ``on_new_app_users`` (the search shows both accounts with it): nothing is removed, every user linked before stays linked and keeps what it read,
-    over three passes, as on main."""
+    account is replaced, with the real ``on_new_app_users`` (the search shows the new account and the twin's with the
+    address). The address changed hands, so the grant written for the replaced account ("old dave", which only its
+    restriction gives) goes, as in the Jira Cloud suite. Every user linked before stays linked, nothing else is taken
+    away, and the later passes of three change nothing more."""
     processor, graph, connector_id, run = world["processor"], world["graph"], world["connector_id"], world["run"]
     now = get_epoch_timestamp_in_ms()
     twin_key = f"{run}-dave-twin"
@@ -297,17 +314,26 @@ async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any
 
     linked_before = {u.id for u in await processor.get_all_app_users(connector_id)}
     remove = processor.remove_user_node_access_to_connector = AsyncMock(return_value=0)
+    removed: list[str] = []
+    remove_by_address = processor.remove_user_access_to_connector
+
+    async def spy(c: str, email: str, **kw: Any) -> int:  # noqa: ANN401
+        removed.append(email.lower())
+        return await remove_by_address(c, email, **kw)
+
+    processor.remove_user_access_to_connector = AsyncMock(side_effect=spy)
+    expected = {name: pages_read - {"old dave"} if name in ("dave", "twin") else pages_read
+                for name, pages_read in as_main.items()}
     _confluence(world, dave=NEW_DAVE, twin=True, emails_shown=True)
     for _ in range(3):
         await _sync_users_and_groups(world)
         assert linked_before <= {u.id for u in await processor.get_all_app_users(connector_id)}, "a link was lost"
-    remove.assert_not_awaited()
-    # As on main: nothing is taken away, and linking the new account moves "new dave" (its pseudo-group) to the
-    # user the lookup returns for the address.
-    after = await _readers(world, pages)
-    assert all(as_main[name] <= after[name] for name in as_main), "a user lost a page"
-    assert {name: after[name] - as_main[name] for name in after if after[name] != as_main[name]} in (
-        {"dave": {"new dave"}}, {"twin": {"new dave"}})
+        remove.assert_not_awaited()
+        after = await _readers(world, pages)
+        # Linking the new account moves "new dave" (its pseudo-group) to the user the lookup returns for the address.
+        assert {name: after[name] ^ want for name, want in expected.items()
+                if after[name] != want} in ({"dave": {"new dave"}}, {"twin": {"new dave"}})
+    assert removed == [_email("dave", run)], "the replaced account's grants go once, on the first pass"
 
 
 async def _add_user(world: dict[str, Any], name: str, email: str, account: str | None = None) -> None:
@@ -439,10 +465,8 @@ async def test_an_external_collaborators_address_given_to_a_new_account_takes_no
         "user", "acc-guest", PermissionType.READ, create_pseudo_group_if_missing=True)])])
 
     async def guest_holds_page() -> bool:
-        rows = await graph.client.execute_query(
-            "MATCH (:User {id: $u})-[:PERMISSION]->(:Record {id: $r}) RETURN count(*) AS n",
-            parameters={"u": guest.id, "r": page.id})
-        return rows[0]["n"] > 0
+        return await graph.get_edge(guest.id, CollectionNames.USERS.value, page.id, CollectionNames.RECORDS.value,
+                                    CollectionNames.PERMISSION.value, raise_on_error=True) is not None
 
     assert await guest_holds_page()
 

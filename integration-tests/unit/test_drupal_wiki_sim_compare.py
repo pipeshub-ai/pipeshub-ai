@@ -7,10 +7,13 @@ reader of each space, a disabled user, a user with no email, and an attachment o
 
 from __future__ import annotations
 
+from copy import deepcopy
+
 import pytest
 from connectors.drupal_wiki.sim_world import (
     DrupalWorld,
     Gap,
+    OtherSpace,
     Scope,
     apply_known,
     gap,
@@ -20,6 +23,7 @@ from connectors.drupal_wiki.sim_world import (
     scope_of,
     space_filter,
     wanted_records,
+    with_other_spaces,
 )
 
 ADMIN, ANN, BEN, GONE, NOMAIL = 1, 2, 3, 4, 5
@@ -192,6 +196,25 @@ def test_spaces_missing_or_extra_as_record_groups_are_reported(names: list[str],
 
 
 # ---- known gaps are narrowed to the exact case they stand for --------------------------------------------------
+
+
+@pytest.mark.parametrize(("kind", "access", "readers"), [
+    ("SYSTEMSPACE", "AUTHENTICATED", {ADMIN, ANN, BEN, NOMAIL}), ("CORPORATENEWSDRAFTS", "PRIVATE", {ANN}),
+    ("USERSPACE", "AUTHENTICATED", {ANN}), ("DESKTOP", "ANONYMOUS", {ANN}), ("TRASH", "AUTHENTICATED", {ANN}),
+])
+def test_a_space_the_oracle_leaves_out_is_expected_with_its_pages_and_readers(
+        kind: str, access: str, readers: set[int]) -> None:
+    others = {30: OtherSpace("Other", kind, access, members={ANN, GONE}, pages={9: {70: "kept.txt"}})}
+    wanted = wanted_records(with_other_spaces(deepcopy(ORACLE), others, Scope()), Scope())
+    assert {ext: (want.group, want.parent, want.readers) for ext, want in wanted.items() if want.group == "30"} == {
+        "page:9": ("30", None, readers), "attachment:70": ("30", "page:9", readers)}
+    assert set(wanted_records(ORACLE, Scope())) < set(wanted), "the oracle's own pages must stay"
+
+
+@pytest.mark.parametrize("scope", [Scope(exclude=[30]), Scope(include=[10])])
+def test_the_space_filter_leaves_such_a_space_out(scope: Scope) -> None:
+    others = {30: OtherSpace("Other", "SYSTEMSPACE", "AUTHENTICATED", pages={9: {}})}
+    assert with_other_spaces(deepcopy(ORACLE), others, scope) == ORACLE
 
 
 def _over_share(scope: Scope, *, user: str, ext: str) -> list[dict]:

@@ -39,12 +39,19 @@ interface FetchCommandError extends Error {
 
 const AI_SERVICE_TIMEOUT_MS = 620_000;
 
+// Response-headers deadline for a stream: a sizing margin over the query service's usual pre-header waits (TurnGate
+// MAX_WAIT_SECONDS 50 s + store reads), not a hard bound; a new account's first turn can add up to 30 s for the user ensure.
+export const STREAM_HEADERS_TIMEOUT_MS = 75_000;
+
 /**
  * Node's signed resolution of a legacy chat turn (CPD-10 §3). Only the query
  * service reads it, so only this command forwards it past the allow-list;
  * the chat proxy sites are its one source, never the client's request.
  */
 export const AI_RESOLVED_TURN_HEADER = 'x-pipeshub-resolved';
+
+/** Set by a list that did not read every source the caller may open records in (Python `entity_tools.py`). */
+export const SOURCES_LEFT_OUT_HEADER = 'x-pipeshub-sources-left-out';
 
 /** What this Node shows of a chat's stream (Python `node_features.py`): said by this command alone, never by a client. */
 const CHAT_FEATURES_HEADER = 'x-pipeshub-chat-features';
@@ -116,8 +123,17 @@ export class AIServiceCommand<T> extends BaseCommand<AIServiceResponse<T>> {
       statusCode: response.status,
       data: await this.readBody<T>(response),
       msg: response.statusText,
-      ...this.retryAfterHeaders(response),
+      ...this.passedOnHeaders(response),
     };
+  }
+
+  private passedOnHeaders(response: Response): {
+    headers?: Record<string, string>;
+  } {
+    const passed = this.retryAfterHeaders(response);
+    return response.headers.get(SOURCES_LEFT_OUT_HEADER) === 'true'
+      ? { headers: { ...passed.headers, [SOURCES_LEFT_OUT_HEADER]: 'true' } }
+      : passed;
   }
 
   private parseErrorPayload(rawPayload: string): unknown {
@@ -223,6 +239,15 @@ export class AIServiceCommand<T> extends BaseCommand<AIServiceResponse<T>> {
       if (held.call) endUpstreamCall(held.call, result);
       held.call = undefined;
     };
+    // Headers only: cleared at the response, so a long answer is never cut. Without it undici waits ~300 s.
+    const headersTimer = setTimeout(() => {
+      abortController.abort(
+        new DOMException(
+          `No response headers within ${String(STREAM_HEADERS_TIMEOUT_MS)} ms`,
+          'TimeoutError',
+        ),
+      );
+    }, STREAM_HEADERS_TIMEOUT_MS);
     let response: Response;
     try {
       response = await this.fetchWithRetry(
@@ -244,6 +269,8 @@ export class AIServiceCommand<T> extends BaseCommand<AIServiceResponse<T>> {
     } catch (error: unknown) {
       abortController.abort();
       throw error;
+    } finally {
+      clearTimeout(headersTimer);
     }
 
     if (!response.ok) {

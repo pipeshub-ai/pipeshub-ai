@@ -66,6 +66,15 @@ export interface DisableFirstDialogProps {
   /** The off is only to save a configuration change: the backend hides the connector's records only after 30 minutes. */
   forConfigSave?: boolean;
 
+  /** The connector goes back on once the action is done: the dialog says so, and that a sync starts. */
+  restarts?: boolean;
+
+  /** Called once the connector is off, also when the answer to switching it off was lost. */
+  onSwitchedOff?: () => void;
+
+  /** Shown last: what to know about the sync that starts. */
+  warning?: string;
+
   /** What the connector's records do while it is off. With `hide` and `forConfigSave`, the notice says they hide after 30 minutes. */
   recordsWhenOff?: RecordsWhenOff;
 
@@ -106,6 +115,9 @@ export function DisableFirstDialog({
   removes = false,
   disabledNoticeSource,
   forConfigSave = false,
+  restarts = false,
+  onSwitchedOff,
+  warning,
   recordsWhenOff,
   onProceed,
   container,
@@ -124,7 +136,9 @@ export function DisableFirstDialog({
       // panel to another connector nor change this one before the result is written.
       await ConnectorsApi.getConnectorInstance(connectorId)
         .then((fresh) => {
-          if (fresh && !fresh.isActive) markInactiveInStore(connectorId);
+          if (!fresh || fresh.isActive) return;
+          markInactiveInStore(connectorId);
+          onSwitchedOff?.();
         })
         .catch(() => {});
       setIsBusy(false);
@@ -151,6 +165,7 @@ export function DisableFirstDialog({
     // save-config) reads isActive=false and skips this dialog, preventing the
     // enable/disable oscillation that would otherwise occur.
     markInactiveInStore(connectorId);
+    onSwitchedOff?.();
 
     // Close dialog first, then run the follow-up action.
     // Closing before calling onProceed avoids "setState on unmounted component"
@@ -194,6 +209,8 @@ export function DisableFirstDialog({
         >
           {removes
             ? t('workspace.connectors.disableFirstDialog.removeMessage', { name: `"${connectorName}"` })
+            : restarts
+            ? t('workspace.connectors.disableFirstDialog.restartMessage', { name: `"${connectorName}"` })
             : connectorName
               ? t('workspace.connectors.disableFirstDialog.message', {
                   name: `"${connectorName}"`,
@@ -202,7 +219,7 @@ export function DisableFirstDialog({
               : t('workspace.connectors.disableFirstDialog.messageNoName', { action: actionLabel })}
         </Dialog.Description>
 
-        {disabledNoticeSource ? (
+        {disabledNoticeSource && !(restarts && recordsWhenOff !== 'hide') ? (
           <Text
             as="p"
             size="2"
@@ -211,6 +228,12 @@ export function DisableFirstDialog({
             {forConfigSave && recordsWhenOff === 'hide'
               ? t('workspace.connectors.disabledForSaveHiddenNotice')
               : t('workspace.connectors.disabledSearchNotice', { source: disabledNoticeSource })}
+          </Text>
+        ) : null}
+
+        {warning ? (
+          <Text as="p" size="2" style={{ color: 'var(--slate-11)', lineHeight: '20px', marginTop: 'var(--space-3)' }}>
+            {warning}
           </Text>
         ) : null}
 
@@ -235,7 +258,13 @@ export function DisableFirstDialog({
             loading={isBusy}
             loadingLabel={t('workspace.connectors.disableFirstDialog.proceeding')}
           >
-            {t(removes ? 'workspace.connectors.removeInstanceDialog.confirm' : 'workspace.connectors.disableFirstDialog.proceed')}
+            {t(
+              removes
+                ? 'workspace.connectors.removeInstanceDialog.confirm'
+                : restarts
+                  ? 'workspace.connectors.disableFirstDialog.restartProceed'
+                  : 'workspace.connectors.disableFirstDialog.proceed'
+            )}
           </LoadingButton>
         </Flex>
       </Dialog.Content>

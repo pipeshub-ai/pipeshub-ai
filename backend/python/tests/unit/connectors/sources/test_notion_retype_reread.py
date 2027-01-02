@@ -129,6 +129,43 @@ async def test_the_owe_survives_a_run_cut_off_between_it_and_the_save(monkeypatc
     assert await _stage_type(config) is AttributeType.NUMBER
 
 
+def _added() -> list[dict[str, Any]]:
+    """A property added to the deals in Notion: no row's last_edited_time need move."""
+    sources = copy.deepcopy(world.DATA_SOURCES)
+    sources[1]["properties"]["Won"] = {"id": "wn", "name": "Won", "type": "checkbox", "checkbox": {}}
+    return sources
+
+
+@pytest.mark.usefixtures("writing", "floor")
+async def test_a_property_added_in_notion_owes_its_data_source_before_the_catalog_is_saved() -> None:
+    connector, config, points = await _registered([_search_answer(_added())])
+    gens: list[int] = []
+    write = points.update_sync_point
+
+    async def noting(key: str, data: dict[str, Any]) -> None:
+        gens.append(await GenerationalCatalogStore(config).type_gen(ORG, CONNECTOR_ID))
+        await write(key, data)
+
+    before = await GenerationalCatalogStore(config).type_gen(ORG, CONNECTOR_ID)
+    points.update_sync_point = noting  # type: ignore[method-assign]
+    await connector._load_property_definitions()
+
+    assert _owed(connector, points) == [world.DS_DEALS]
+    assert gens == [before], "owed before the save published a new count"
+    stored = {d.key for d in await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR_ID)}
+    assert _key(world.DS_DEALS, "wn") in stored
+
+
+@pytest.mark.usefixtures("writing", "floor")
+async def test_a_failed_owe_of_an_added_property_saves_nothing() -> None:
+    connector, config, points = await _registered([_search_answer(_added())])
+    points.down = True
+    await connector._load_property_definitions()
+    assert not connector._property_read.read
+    stored = {d.key for d in await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR_ID)}
+    assert _key(world.DS_DEALS, "wn") not in stored, "the new property is seen again by the next run"
+
+
 def _query_answer(rows: list[dict[str, Any]], *, more: str | None = None) -> SimpleNamespace:
     body = {"object": "list", "results": rows, "has_more": more is not None, "next_cursor": more}
     return SimpleNamespace(success=True, status_code=200, error=None, data=SimpleNamespace(json=lambda: body))

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import Response
 
 import app.edition_config  # noqa: F401  (the route modules load cleanly only after this)
 from app.api.routes import entity_tools as et
@@ -53,7 +54,7 @@ async def _call(world: World, *, graph: MagicMock | None = None, user: dict | No
         request.state.user = user or {"orgId": ORG, "userId": USER, "email": "ada@acme.test"}
         request.app.container.logger.return_value = MagicMock()
         args = {"q": "", "agentKey": None, "role": "author", "limit": 20, "connectorIds": None, "members": True, **params}
-        return [p.model_dump() for p in await et.search_people(request, graph_provider=graph, **args)]
+        return [p.model_dump() for p in await et.search_people(request, Response(), graph_provider=graph, **args)]
 
 
 def _row(n: dict, *, linked: bool, me: bool = False) -> dict:

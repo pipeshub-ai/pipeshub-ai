@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ChatApi } from '@/chat/api';
 import type { PersonOption } from '@/chat/types';
+import type { Listed } from '@/lib/api/sources-left-out';
 
 /** The lookup needs two letters; an empty one lists the caller and recent people. */
 export const MIN_QUERY = 2;
@@ -14,7 +15,7 @@ export type PeopleRole = 'author' | 'editor';
 export type PeopleStatus = 'idle' | 'loading' | 'ready' | 'error' | 'short';
 /** How many people each group of hits shows on the home view; "Show all" leads into the kind's own view. */
 export const HIT_LIMIT = 3;
-const EMPTY_PEOPLE: PersonOption[] = [];
+const EMPTY_PEOPLE: Listed<PersonOption> = [];
 
 /**
  * The people lookup. A reply that arrives after a newer query started is dropped, so the list always matches what is
@@ -30,7 +31,7 @@ export function usePeopleOptions(opts: {
   // `forQuery`, `forRole` and `forAgentKey` are what the rows answer: rows of an older query, of the other field, or of
   // another agent are never offered for the one now asked.
   const [result, setResult] = useState<{
-    rows: PersonOption[];
+    rows: Listed<PersonOption>;
     forQuery: string;
     forRole: PeopleRole;
     forAgentKey: string | null | undefined;

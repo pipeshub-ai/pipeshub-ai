@@ -20,6 +20,8 @@ export const corsOptions = (
     'accept-ranges',
     'content-range',
     'content-length',
+    // A list of people says that not every source was read for it (`SOURCES_LEFT_OUT_HEADER`).
+    'x-pipeshub-sources-left-out',
     ...extraExposedHeaders,
   ],
   methods: [

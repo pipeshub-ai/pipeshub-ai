@@ -321,6 +321,13 @@ def atlassian_error(response: HTTPResponse) -> str:
 # Largest page the v2 space content listings return
 V2_CONTENT_LIST_LIMIT = 250
 
+# GET /pages/{id} and GET /blogposts/{id} filter by ``status`` and state no default, and an archived page is not found
+# unless ``archived`` is named. Every read by id names what it accepts; a trashed or deleted page still reads as gone.
+# The blog post's status enum has no ``archived``.
+PAGE_READ_STATUSES = ["current", "archived"]
+BLOGPOST_READ_STATUSES = ["current"]
+
+
 class GoneAtSource(Exception):
     """Confluence answered 404 for a stored record: it was deleted or the account lost access."""
 
@@ -335,6 +342,16 @@ class CommentsUnreadable(Exception):
 
 class CommentsGone(CommentsUnreadable):
     """Confluence answered 404 for a page's comment listing: the page was deleted or the account lost access."""
+
+
+def _held(records: Iterable[Record]) -> list[Record]:
+    """The stored records a sync treats as held: all but those this connector put in the trash.
+
+    A save of one in the connector's trash restores it. Only the content sync, which knows the filters, may bring one
+    back (the recovery of what is listed but not held), so the keep lists, the reads of access again and the state
+    writes work on these alone.
+    """
+    return [r for r in records if not in_connector_trash(r)]
 
 
 class ContentListing(NamedTuple):
@@ -2604,6 +2621,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                         sort_order="asc",
                         expand=CONTENT_EXPAND_PARAMS,
                         within_ids=within_ids,
+                        # A page read by id may be archived (recovered, owed its links, moved, or with changed files):
+                        # the search holds current content only unless told otherwise.
+                        content_statuses=["current", "archived"] if within_ids else None,
                     )
                 else:  # CONFLUENCE_BLOGPOST
                     response = await datasource.get_blogposts_v1(
@@ -3428,29 +3448,52 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             note_unread_parts()
             return False
         try:
-            stored = await self._stored_content(space.external_group_id, record_type)
+            stored = await self._stored_content(space.external_group_id, record_type, with_trash=True)
         except Exception as e:
             self.logger.warning(f"Could not read the stored records of space {space.short_name}; nothing removed: {e}")
             return False
+        # The trash is read only so that an item gone from the space leaves it too; every other step works on these.
+        held = _held(stored)
 
         recovered: set[str] = set()
         settled = True
         if not listing.full:
-            settled, recovered = await self._sync_listed_but_not_stored(space, record_type, existing, stored, listing)
+            settled, recovered = await self._sync_listed_but_not_stored(space, record_type, existing, held, listing)
+        # The search never returns an archived page, so a full listing (the first sync's too) stores none by itself.
+        archived_ok, archived_synced = await self._sync_listed_but_not_stored(
+            space, record_type, existing, held, listing, archived=True,
+        )
+        settled, recovered = settled and archived_ok, recovered | archived_synced
         # After the recovery, so a page brought back in this sync is stated in it too.
-        settled = await self._store_content_states(space, stored, existing, recovered) and settled
+        settled = await self._store_content_states(space, held, existing, recovered) and settled
+        archived_left_out: list[Record] = []
         if listing.full:
             # The content search leaves archived pages out; Confluence still shows them to those
-            # allowed, so a full sync keeps them rather than unlinking them, and reads their access again: no
-            # other step does.
-            archived = [r for r in stored if existing.get(r.external_record_id) == "archived"]
+            # allowed, so a full sync keeps them, unless the sync filters leave them out, and reads their access
+            # again: no other step does.
+            archived = [r for r in held if existing.get(r.external_record_id) == "archived"]
+            if archived and listing.complete:
+                verdict = await self._archived_the_filters_admit(space.short_name, record_type, archived)
+                if verdict is None:
+                    settled = False
+                else:
+                    admitted, unfound = verdict
+                    if unfound:
+                        self.logger.warning(
+                            f"{unfound} archived {record_type.value} records in space {space.short_name} were not found "
+                            "by the search; keeping them and the full sync owed"
+                        )
+                        settled = False
+                    kept_ids = {r.id for r in admitted}
+                    archived_left_out = [r for r in archived if r.id not in kept_ids]
+                    archived = admitted
             if archived:
                 self.data_entities_processor.note_kept_records(self.connector_id, [r.id for r in archived])
                 if self.data_entities_processor.full_sync_running(self.connector_id):
                     await self._refresh_archived_access(archived)
             if self.data_entities_processor.full_sync_running(self.connector_id):
                 try:
-                    kept = await self._dependents_kept_as_stored(space, stored, existing)
+                    kept = await self._dependents_kept_as_stored(space, held, existing)
                 except Exception as e:
                     self.logger.warning(
                         f"Could not read the stored comments and files of space {space.short_name}; "
@@ -3470,14 +3513,14 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             # Without filters a full listing should have seen every current item; one it missed
             # (a search index behind the database) is read again, or the full sync would unlink it.
             missed = [
-                r.external_record_id for r in stored
+                r.external_record_id for r in held
                 if existing.get(r.external_record_id) == "current" and r.external_record_id not in listing.seen
             ]
             if missed and not await self._read_missed_again(space, record_type, missed):
                 settled = False
         if listing.full and listing.complete and filters:
             missed = [
-                r.external_record_id for r in stored
+                r.external_record_id for r in held
                 if existing.get(r.external_record_id) == "current" and r.external_record_id not in listing.seen
             ]
             if missed:
@@ -3494,19 +3537,27 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                             "the listing but the search can't say why; keeping them and the full sync owed"
                         )
                         settled = False
-                    left_out = [r for r in stored if r.external_record_id in excluded]
+                    left_out = [r for r in held if r.external_record_id in excluded]
                     if left_out:
                         self.logger.debug(
                             f"Removing {len(left_out)} {record_type.value} records the sync filters now leave out "
                             f"in space {space.short_name}"
                         )
                     doomed.extend(left_out)
+        if listing.full and archived_left_out:
+            # Removed here as a current page the filters leave out is, so no later step of the sync (the restriction
+            # re-check among them) reads it again and keeps it.
+            self.logger.debug(
+                f"Removing {len(archived_left_out)} archived {record_type.value} records the sync filters leave out "
+                f"in space {space.short_name}"
+            )
+            doomed.extend(archived_left_out)
         if doomed:
             settled = await self._delete_content_records(doomed) and settled
         if record_type == RecordType.CONFLUENCE_PAGE:
             gone = {r.external_record_id for r in doomed}
             settled = await self._resync_moved_pages(
-                space, [r for r in stored if r.external_record_id not in gone], parents,
+                space, [r for r in held if r.external_record_id not in gone], parents,
                 just_listed=listing.full and not listing.resumed,
             ) and settled
         return settled
@@ -3608,8 +3659,11 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         existing: dict[str, str],
         stored: list[Record],
         listing: ContentListing,
+        *,
+        archived: bool = False,
     ) -> tuple[bool, set[str]]:
-        """Sync current items the space lists that are not stored, whatever their last modified time.
+        """Sync current items (``archived``: archived ones) the space lists that are not stored, whatever their last
+        modified time.
 
         An item removed because the account lost sight of it comes back here once
         the account can see it again: regaining access does not change its last
@@ -3619,14 +3673,21 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
         Items the search did not return (left out by the filters, or placeholder
         ancestors) are searched again once a day or when the filters change, not every run.
+        Archived pages are read by id in the same chunks (a read by id holds archived pages too): the listing is the
+        only place they show, and a full sync keeps them once stored.
         """
+        wanted = "archived" if archived else "current"
         # One this connector put in the trash is not held: the write here is what takes it out again.
-        stored_ids = {r.external_record_id for r in stored if not in_connector_trash(r)}
+        stored_ids = {r.external_record_id for r in _held(stored)}
         unstored = {
             item_id for item_id, status in existing.items()
-            if status == "current" and item_id not in stored_ids and item_id not in listing.seen
+            if status == wanted and item_id not in stored_ids and item_id not in listing.seen
         }
-        key = generate_record_sync_point_key(RecordType.WEBPAGE.value, "unstored", f"{record_type.value}/{space.short_name}")
+        if not unstored:
+            return True, set()
+        # Each kind remembers what the search did not return apart, so one run never drops the other's ids.
+        kind = "unstored-archived" if archived else "unstored"
+        key = generate_record_sync_point_key(RecordType.WEBPAGE.value, kind, f"{record_type.value}/{space.short_name}")
         filters_tag = hashlib.sha256(
             json.dumps(self._content_filter_kwargs(record_type), sort_keys=True, default=str).encode()
         ).hexdigest()
@@ -3750,10 +3811,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         record_type: RecordType | tuple[RecordType, ...],
         *,
         with_placeholders: bool = False,
+        with_trash: bool = False,
     ) -> list[Record]:
         """Stored records of this type (or these types) in the space, without placeholder ancestors unless asked.
 
-        Placeholders hold the breadcrumb of in-scope pages and are never listed themselves.
+        Placeholders hold the breadcrumb of in-scope pages and are never listed themselves. Records this connector put
+        in the trash are left out unless asked (``with_trash``, for a removal scan, which splits them off with
+        ``_held``): a save of one restores it, so only the content sync, which knows the filters, may write it.
         """
         types = record_type if isinstance(record_type, tuple) else (record_type,)
         stored: list[Record] = []
@@ -3766,6 +3830,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
             stored.extend(
                 r for r in page if r.record_type in types and (with_placeholders or not r.is_placeholder)
+                and (with_trash or not in_connector_trash(r))
             )
             if len(page) < RECORD_SCAN_PAGE_SIZE:
                 return stored
@@ -3798,7 +3863,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
     async def _filter_verdict(
         self, space_key: str, record_type: RecordType, ids: list[str], filters: dict[str, Any],
-        *, resumed: bool = False,
+        *, resumed: bool = False, content_statuses: list[str] | None = None,
     ) -> tuple[set[str], set[str]] | None:
         """Split ids the full listing missed into (left out by the filters, unexplained); None if a search failed.
 
@@ -3808,10 +3873,12 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         listing, one the filters still admit was read before it stopped, so only
         an id the search doesn't find is unexplained.
         """
-        anywhere = await self._search_ids_in_space(space_key, record_type, ids, {})
+        statuses = {"content_statuses": content_statuses} if content_statuses else {}
+        anywhere = await self._search_ids_in_space(space_key, record_type, ids, {}, **statuses)
         if anywhere is None:
             return None
-        in_scope = await self._search_ids_in_space(space_key, record_type, sorted(anywhere), filters) if anywhere else set()
+        in_scope = (await self._search_ids_in_space(space_key, record_type, sorted(anywhere), filters, **statuses)
+                    if anywhere else set())
         if in_scope is None:
             return None
         excluded = anywhere - in_scope
@@ -3819,10 +3886,36 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             return excluded, set(ids) - anywhere
         return excluded, set(ids) - excluded
 
+    async def _archived_the_filters_admit(
+        self, space_key: str, record_type: RecordType, archived: list[Record],
+    ) -> tuple[list[Record], int] | None:
+        """The stored archived pages a full sync keeps, and how many of them the search could not find at all.
+
+        Kept: all but those the sync filters are shown to leave out, which it removes as it does a current page the
+        filters leave out. Asked with the archived status, which the content search otherwise leaves out, and split as
+        ``_filter_verdict`` splits current pages: left out only when the search finds the page without the filters and
+        not with them. One the search cannot find (a lagging index) is kept, and the caller leaves the space unsettled
+        so the full sync stays owed. None when a search failed: the caller keeps every one, unsettled too."""
+        filters = self._content_filter_kwargs(record_type)
+        if not filters:
+            return archived, 0
+        # As after a resumed listing: every archived page is missing from the content listing by design, so only one
+        # the unfiltered search cannot find is unexplained, not one the filters admit.
+        verdict = await self._filter_verdict(
+            space_key, record_type, sorted(r.external_record_id for r in archived), filters,
+            resumed=True, content_statuses=["current", "archived"],
+        )
+        if verdict is None:
+            return None
+        excluded, unfound = verdict
+        return [r for r in archived if r.external_record_id not in excluded], len(unfound)
+
     async def _search_ids_in_space(
-        self, space_key: str, record_type: RecordType, ids: list[str], filters: dict[str, Any]
+        self, space_key: str, record_type: RecordType, ids: list[str], filters: dict[str, Any],
+        *, content_statuses: list[str] | None = None,
     ) -> set[str] | None:
-        """Which of ``ids`` a search of the space finds under ``filters``; None if a search failed."""
+        """Which of ``ids`` a search of the space finds under ``filters`` (current content only unless
+        ``content_statuses`` names others); None if a search failed."""
         datasource = await self._get_fresh_datasource()
         search = datasource.get_pages_v1 if record_type == RecordType.CONFLUENCE_PAGE else datasource.get_blogposts_v1
         found: set[str] = set()
@@ -3836,6 +3929,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     response = await search(
                         space_key=space_key, within_ids=chunk, start=offset, cursor=cursor,
                         limit=ID_SEARCH_CHUNK, **filters,
+                        **({"content_statuses": content_statuses} if content_statuses else {}),
                     )
                     data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
                 except Exception as e:
@@ -3893,7 +3987,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         its access again unless it is in ``synced`` (the folders this sync just saved).
         """
         try:
-            stored = [r for r in await self._stored_content(space.external_group_id, RecordType.FILE) if _is_folder(r)]
+            stored = [
+                r for r in await self._stored_content(space.external_group_id, RecordType.FILE, with_trash=True)
+                if _is_folder(r)
+            ]
         except Exception as e:
             self.logger.warning(f"Could not read the stored folders of space {space.short_name}: {e}")
             return
@@ -3906,7 +4003,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             # A failed listing keeps every stored folder. A folder filled in above an in-scope page is
             # not listed when the filters leave it out; unseen, the full sync would unlink it and hide its pages.
             unsynced: dict[str, Record] = {}
-            for folder in stored:
+            for folder in _held(stored):
                 if listed is None or (
                     str(folder.external_record_id) in listed
                     and await self.data_entities_processor.get_records_by_parent(
@@ -4976,9 +5073,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         if found:
             return adf_value
         if content_type == "page":
-            response = await datasource.get_page_content_v2(page_id=item_id, body_format="atlas_doc_format")
+            response = await datasource.get_page_content_v2(
+                page_id=item_id, body_format="atlas_doc_format", status=PAGE_READ_STATUSES,
+            )
         else:
-            response = await datasource.get_blogpost_content_v2(blogpost_id=item_id, body_format="atlas_doc_format")
+            response = await datasource.get_blogpost_content_v2(
+                blogpost_id=item_id, body_format="atlas_doc_format", status=BLOGPOST_READ_STATUSES,
+            )
         if not response or response.status != HttpStatusCode.SUCCESS.value:
             raise Exception(f"Failed to fetch ADF content: status={response.status if response else 'None'}")
         adf_value = _adf_value_of(response.json())
@@ -5385,11 +5486,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
             if record_type == RecordType.CONFLUENCE_PAGE:
                 response = await datasource.get_page_content_v2(
+                    status=PAGE_READ_STATUSES,
                     page_id=page_id,
                     body_format="styled_view"
                 )
             elif record_type == RecordType.CONFLUENCE_BLOGPOST:
                 response = await datasource.get_blogpost_content_v2(
+                    status=BLOGPOST_READ_STATUSES,
                     blogpost_id=page_id,
                     body_format="styled_view"
                 )
@@ -6769,11 +6872,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
         if record_type == RecordType.CONFLUENCE_PAGE:
             response = await datasource.get_page_content_v2(
+                status=PAGE_READ_STATUSES,
                 page_id=page_id,
                 body_format="atlas_doc_format"  # ADF format
             )
         elif record_type == RecordType.CONFLUENCE_BLOGPOST:
             response = await datasource.get_blogpost_content_v2(
+                status=BLOGPOST_READ_STATUSES,
                 blogpost_id=page_id,
                 body_format="atlas_doc_format"  # ADF format
             )
@@ -7023,6 +7128,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             datasource = await self._get_fresh_datasource()
             # The document format, which the page's links are read from (``page_mentions``).
             response = await datasource.get_page_content_v2(
+                status=PAGE_READ_STATUSES,
                 page_id=page_id,
                 body_format="atlas_doc_format"
             )
@@ -7094,6 +7200,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             datasource = await self._get_fresh_datasource()
             response = await datasource.get_blog_post_by_id(
                 id=int(blogpost_id),
+                status=BLOGPOST_READ_STATUSES,
                 body_format="atlas_doc_format"
             )
 

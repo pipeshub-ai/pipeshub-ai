@@ -118,8 +118,9 @@ _TEXT_RECORD_TYPES = ("FILE", "CODE_FILE")
 
 
 # Languages the parser extracts cross-file facts for (calls and imports). Every
-# other language is indexed for containment only, so an empty walk there says
-# nothing about the code -- and without saying so, it reads as "no callers".
+# other language has no import edges (name-only calls, symbols only, or containment
+# only), so an empty walk there says nothing about the code -- and without saying
+# so, it reads as "no callers".
 EDGE_LANGUAGES = frozenset(
     name for name, cfg in LANGUAGES.items() if cfg.call_types and cfg.import_handler_name
 )
@@ -128,6 +129,9 @@ EDGE_LANGUAGES = frozenset(
 NAME_ONLY_LANGUAGES = frozenset(
     name for name, cfg in LANGUAGES.items() if cfg.call_types and not cfg.import_handler_name
 )
+# Named symbols, outline and read_code by symbol, and no facts (T3): a config with no call types. A new language
+# config lands here, so the coverage note names it with no hand list.
+SYMBOLS_ONLY_LANGUAGES = frozenset(name for name, cfg in LANGUAGES.items() if not cfg.call_types)
 # Calls and imports resolve and types have methods, but no INHERITS/IMPLEMENTS/OVERRIDES:
 # Go satisfies interfaces implicitly, so nothing in the source names the link. (C has no
 # methods, so it has nothing to miss.)
@@ -167,7 +171,8 @@ def coverage_for(blocks: "Iterable[dict[str, Any]]") -> dict[str, Any] | None:
     if not languages and not no_heritage:
         return None
     name_only = sorted(languages & NAME_ONLY_LANGUAGES)
-    missing = sorted(languages - NAME_ONLY_LANGUAGES)
+    symbols_only = sorted(languages & SYMBOLS_ONLY_LANGUAGES)
+    missing = sorted(languages - NAME_ONLY_LANGUAGES - SYMBOLS_ONLY_LANGUAGES)
     parts = []
     if no_heritage:
         parts.append(
@@ -192,6 +197,8 @@ def coverage_for(blocks: "Iterable[dict[str, Any]]") -> dict[str, Any] | None:
                "are no IMPORTS edges. " + " ".join(_HERITAGE_NOTES[n] for n in with_heritage)
                + (f" {has(without)} no heritage edges." if without else ""))
         )
+    if symbols_only:
+        parts.append(f"For {', '.join(symbols_only)}: symbols and outline only; no call, import or inheritance edges.")
     if missing:
         parts.append(
             f"No CALLS, IMPORTS or heritage edges are extracted for {', '.join(missing)}; "
@@ -693,6 +700,40 @@ async def _readable_only(
     """Drop blocks whose owning record the caller cannot read, keeping order."""
     allowed = await access.readable(b.get("recordId") for b in blocks)
     return [b for b in blocks if b.get("recordId") in allowed]
+
+
+# Raw rows a capped read may scan per row it may return, as `_HOP_SCAN_LIMIT` is for walks.
+_PAGE_BUDGET = 4
+
+
+async def _readable_pages(
+    read: Callable[[str | None, int], Awaitable[list[dict[str, Any]] | None]], access: RecordAccess, cap: int,
+    accept: Callable[[dict[str, Any]], bool] | None = None,
+) -> tuple[list[dict[str, Any]], bool, bool]:
+    """Up to ``cap`` rows the caller can read (and ``accept`` keeps), in the store's key order:
+    ``(rows, over, incomplete)``.
+
+    ``read(after_key, n)`` returns the next ``n`` rows after ``after_key`` (``None``: from the start). Rows
+    filtered out fill neither ``cap`` nor ``over``, so a cap, a count or a hint built on these rows says
+    nothing about rows the caller cannot read. At most two reads: ``cap + 1`` rows (one read when the
+    caller can read them all), then the rest of the budget, so the second read is short (the store ran
+    out) or spends the budget (``incomplete``).
+    """
+    budget = _PAGE_BUDGET * cap
+    kept: list[dict[str, Any]] = []
+    scanned, after, n = 0, None, min(cap + 1, budget)
+    while True:
+        page = list(await read(after, n) or [])
+        scanned += len(page)
+        kept += await _readable_only(access, [r for r in page if accept is None or accept(r)])
+        if len(kept) > cap:
+            return kept[:cap], True, False
+        if len(page) < n:
+            return kept, False, False
+        if scanned >= budget:
+            # shortcut: stops after `budget` raw rows (said without a count); filter readability in the store query if this bites.
+            return kept, False, True
+        after, n = _key_of(page[-1]), budget - scanned
 
 
 async def _readable_blocks(

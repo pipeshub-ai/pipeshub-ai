@@ -137,6 +137,7 @@ describe('a tile says what state it is in', () => {
     ['unsupported', 'limited_to_folders', 'Your access is limited to certain folders or files, so this cannot be counted for you.'],
     ['unsupported', 'collection_and_folder', "This combines a collection with a folder, project or space. They can't be counted together."],
     ['unsupported', 'newer_version', 'This tile needs a newer version of PipesHub.'],
+    ['unsupported', 'needs_repair', 'A person or place this counted by was taken out. It counts nothing until its filter is repaired.'],
   ];
   it.each(NO_NUMBER)('%s, %s: its words, never a number, never good news', (status, reason, words) => {
     const page = show({ status, reason, value: null, total: undefined });

@@ -344,6 +344,8 @@ async def _option_rows(kit: Kit, viewer: str, *, parent: str | None = None, pare
     limit are the world's), its state built as ``knowledge_search._entity_state`` builds it."""
     from unittest.mock import AsyncMock, patch
 
+    from fastapi import Response
+
     from app.api.middlewares.auth import connection_limit
     from app.api.routes import entity_tools as et
     from app.api.routes.knowledge_search import _turn_scope
@@ -365,7 +367,7 @@ async def _option_rows(kit: Kit, viewer: str, *, parent: str | None = None, pare
         with patch.object(et, "_entity_state", AsyncMock(side_effect=lambda *_: dict(state))):
             for q in OPTION_QUERIES:
                 for person in await et.search_people(
-                    request, q=q, agentKey=None, role="author", limit=20, connectorIds=within, members=True,
+                    request, Response(), q=q, agentKey=None, role="author", limit=20, connectorIds=within, members=True,
                     graph_provider=kit.provider,
                 ):
                     found[person.id] = (person.name, person.isCurrentUser, person.linked)

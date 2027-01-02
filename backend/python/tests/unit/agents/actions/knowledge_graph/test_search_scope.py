@@ -114,7 +114,7 @@ async def test_a_scope_also_narrowed_by_entity_ids_keeps_only_their_overlap() ->
     retrieval.search_with_filters.return_value = _found()
     state = _state(retrieval)
     state["_kg_record_scoped_entities"] = {"rg-1": "record_group"}
-    scope = MagicMock(virtual_ids=["vr-2", "vr-3"], truncated=False, entities_skipped=0)
+    scope = MagicMock(virtual_ids=["vr-2", "vr-3"], truncated=False, entities_skipped=0, left_out=False)
     with ExitStack() as stack:
         for render_patch in _RENDER_PATCHES:
             stack.enter_context(render_patch)

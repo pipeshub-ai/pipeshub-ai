@@ -21,6 +21,10 @@ describe('noopEditionBoot', () => {
     expect(noopEditionBoot.cspSources).to.deep.equal({ connectSrc: [], scriptSrc: [], frameSrc: [] });
   });
 
+  it('lets nobody share a dashboard', async () => {
+    expect(await noopEditionBoot.dashboardSharing.available()).to.equal(false);
+  });
+
   it('mounts nothing and starts nothing', async () => {
     const app: any = { use: sinon.spy(), get: sinon.spy(), post: sinon.spy() };
 

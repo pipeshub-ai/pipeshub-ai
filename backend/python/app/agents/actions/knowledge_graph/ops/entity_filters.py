@@ -82,6 +82,10 @@ LIMITED_SCOPE_NOTE = (
     "it may exist outside them."
 )
 
+# Said by every answer of a tool that did not read each source the user may open records in
+# (``EntityAccessContext.leaves_out``). It names none.
+SOURCES_LEFT_OUT_NOTE = "Not every source you can open records in was read, so this may be missing some."
+
 
 def limited_scope_note(context: EntityAccessContext) -> str:
     """``LIMITED_SCOPE_NOTE`` when ``context`` is limited to part of its apps."""
@@ -91,6 +95,13 @@ def limited_scope_note(context: EntityAccessContext) -> str:
 def dates_note(context: EntityAccessContext) -> str:
     """``TURN_DATES_NOTE`` when the turn's dates hold ``context``."""
     return TURN_DATES_NOTE if context.time_range else ""
+
+
+def reach_notes(context: EntityAccessContext) -> str:
+    """What every answer read through ``context`` says about how far it reaches, one that found nothing and one that lists
+    all it found alike: ``dates_note``, and ``SOURCES_LEFT_OUT_NOTE`` when a source was left out. It depends on the context
+    alone, never on what was asked or found."""
+    return " ".join(filter(None, (dates_note(context), SOURCES_LEFT_OUT_NOTE if context.leaves_out else "")))
 
 
 def dated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None:
@@ -247,10 +258,12 @@ __all__ = [
     "TAXONOMY_ENTITY_TYPES",
     "is_filterable_entity",
     "LIMITED_SCOPE_NOTE",
+    "SOURCES_LEFT_OUT_NOTE",
     "dates_note",
     "limited_scope_note",
     "load_entity_access_context",
     "merge_filter_groups",
+    "reach_notes",
     "remember_entities",
     "remember_record_groups",
 ]

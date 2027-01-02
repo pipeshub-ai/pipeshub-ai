@@ -91,7 +91,7 @@ class PeopleLookupUndecided(PermissionVerificationUnavailableError):
 
 def narrowed(context: EntityAccessContext, connector_ids: Iterable[str] | None) -> EntityAccessContext:
     """``context`` kept to ``connector_ids`` (apps or collections) when given: a narrowing only, an id the caller does
-    not reach adds nothing."""
+    not reach adds nothing. One that is not listed by name adds nothing either, like an id that names no app."""
     if connector_ids is None:
         return context
     from dataclasses import replace
@@ -101,6 +101,7 @@ def narrowed(context: EntityAccessContext, connector_ids: Iterable[str] | None) 
         context,
         app_level_app_ids=context.app_level_app_ids & keep,
         record_level_app_ids=context.record_level_app_ids & keep,
+        by_record_app_ids=frozenset(context.listed_by_name(context.by_record_app_ids & keep)),
     )
 
 

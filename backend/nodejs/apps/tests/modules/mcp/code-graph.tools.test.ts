@@ -64,12 +64,28 @@ describe('MCP code-graph tools', () => {
     expect(register().get('pipeshub_code_impact')!.config.description.startsWith('Use first')).to.equal(true)
   })
 
-  it('tells the agent to run impact and grep on an incomplete answer or a non-call use, in a short paragraph', () => {
-    const skill = CODE_GRAPH_INSTRUCTIONS.split('\n\n').find((p) => p.includes('grep if'))!
+  it('asks for a text search only where the result says the server search was cut', () => {
+    const tools = register()
+    for (const [name, { config }] of tools) {
+      expect(config.description, name).to.not.include('at each level')
+    }
+    for (const name of ['pipeshub_code_neighbours', 'pipeshub_code_impact', 'pipeshub_code_impact_of_diff']) {
+      const d: string = tools.get(name)!.config.description
+      expect(d, name).to.include('server also searches')
+      expect(d, name).to.include('only when `unlinked_call_sites.truncated` is true')
+    }
+    for (const name of ['pipeshub_code_path', 'pipeshub_code_entry_points']) {
+      expect(tools.get(name)!.config.description, name).to.not.include('server also searches')
+    }
+    expect(CODE_GRAPH_INSTRUCTIONS).to.not.include('`complete: false`')
+  })
+
+  it('tells the agent to run impact and grep only on truncated call sites or a non-call use, in a short paragraph', () => {
+    const skill = CODE_GRAPH_INSTRUCTIONS.split('\n\n').find((p) => p.includes('grep only if'))!
     expect(skill.length).to.be.below(600)
     expect(skill).to.include('call pipeshub_code_impact')
     expect(skill).to.include('read only what it lists')
-    expect(skill).to.include('`complete: false`')
+    expect(skill.replace(/\s+/g, ' ')).to.include('grep only if they are `truncated`')
     expect(skill).to.include('used as a value') // call edges and the call-text scan see calls only
   })
 

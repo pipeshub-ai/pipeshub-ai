@@ -2,6 +2,7 @@
 import { Mutex } from 'async-mutex';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
+import type { AddressInfo } from 'net';
 import {
   aloneAmongProcesses,
   answerOtherProcesses,
@@ -102,7 +103,9 @@ void (async () => {
   say('starting');
   if (process.env.TEST_SETTING) await watchSetting(process.env.TEST_SETTING);
   if (!isFirstApiProcess()) await wait(Number(process.env.TEST_SLOW_START_MS));
-  app.listen(Number(process.env.TEST_PORT), '127.0.0.1', () => {
+  // Port 0 in a cluster: every process gets the same port, and keeps it while one of them listens.
+  const server = app.listen(0, '127.0.0.1', () => {
+    say(`port ${String((server.address() as AddressInfo).port)}`);
     started();
     say('serving');
   });

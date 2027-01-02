@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    SOURCES_LEFT_OUT_NOTE,
     dates_note,
     limited_scope_note,
     load_entity_access_context,
@@ -115,7 +116,9 @@ PREPARING_NOTE = (
 )
 
 
-def _mark_incomplete(payload: dict[str, Any], hits: list[EntityHit], *, others_incomplete: bool = False) -> None:
+def _mark_incomplete(
+    payload: dict[str, Any], hits: list[EntityHit], *, others_incomplete: bool = False, left_out: bool = False,
+) -> None:
     # Only ``EntitySearchHits`` reports a cut-short search; any other list is complete.
     searched = hits if isinstance(hits, EntitySearchHits) else None
     notes = []
@@ -123,6 +126,8 @@ def _mark_incomplete(payload: dict[str, Any], hits: list[EntityHit], *, others_i
         notes.append(INCOMPLETE_NOTE)
     if searched is not None and searched.preparing:
         notes.append(PREPARING_NOTE)
+    if left_out:
+        notes.append(SOURCES_LEFT_OUT_NOTE)
     if notes:
         payload["incomplete"] = True
         payload["incompleteNote"] = " ".join(notes)
@@ -581,7 +586,7 @@ async def execute_search_entities(
         payload["entityTypesNote"] = _entity_types_note(ignored)
     if kind_notes:
         payload["kindNotes"] = kind_notes
-    _mark_incomplete(payload, hits, others_incomplete=others.incomplete)
+    _mark_incomplete(payload, hits, others_incomplete=others.incomplete, left_out=context.leaves_out)
     _mark_more(payload, [*cut, *others.cut], say_how_many=choice is None)
     if note := dates_note(context):
         payload["datesNote"] = note

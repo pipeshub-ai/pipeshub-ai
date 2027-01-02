@@ -17,7 +17,14 @@ import {
 import { sessionOf } from '../mongo';
 import type { Tx } from '../uow';
 import type { DashboardDefinition } from '../../../modules/dashboards/contract/reader';
-import { numbered, readable, titleOf } from './definition';
+import {
+  numbered,
+  openDashboard,
+  readable,
+  storedPrincipals,
+  titleOf,
+  unconfirmed,
+} from './definition';
 import {
   KEPT_HAND_OVERS,
   CREATE_TRIES,
@@ -25,16 +32,21 @@ import {
   MAX_DASHBOARDS,
   MAX_SHARES,
   NO_PLACE_FOUND,
+  PENDING_MS,
   STEP_SIZE,
   type DashboardDto,
   type DashboardPerson,
   type DashboardRepository,
   type DashboardSummary,
+  type DashboardViewer,
   type ExpectedState,
   type HandedOver,
   type MadeDashboard,
   type NewDashboard,
+  type OpenDashboard,
   type ShareChange,
+  type SharingSummary,
+  type Unconfirmed,
   type VersionSummary,
 } from './types';
 
@@ -57,13 +69,24 @@ const FORGET_MAKER = {
   $unset: ['repeatKey', 'repeatDigest', 'place'],
 } as const;
 
+/**
+ * Not one that waits to be opened. Part of every filter, but for `settle`, an erase, the count and places of `create`, and what
+ * looks for readers or an earlier owner, whom a new dashboard does not have.
+ */
+const OPEN = { pendingUntil: null } as const;
+
 /** A person's own dashboard, the filter of everything they read or change; null when an id is no id. */
 const own = (
   { orgId, userId }: DashboardPerson,
   id: string,
-): { _id: StoredId; orgId: StoredId; ownerUserId: StoredId } | null =>
+): {
+  _id: StoredId;
+  orgId: StoredId;
+  ownerUserId: StoredId;
+  pendingUntil: null;
+} | null =>
   allValid(orgId, userId, id)
-    ? { _id: oid(id), orgId: oid(orgId), ownerUserId: oid(userId) }
+    ? { _id: oid(id), orgId: oid(orgId), ownerUserId: oid(userId), ...OPEN }
     : null;
 
 const person = (id: StoredId | null): string | null =>
@@ -82,6 +105,10 @@ const dto = (row: Row): DashboardDto => ({
     sharedAt: s.sharedAt,
   })),
   savedBy: person(row.savedBy),
+  sharingStopped: row.sharingStoppedAt
+    ? { by: person(row.sharingStoppedBy ?? null), at: row.sharingStoppedAt }
+    : null,
+  ownedSince: row.handOvers.at(-1)?.at ?? null,
   savedAt: row.savedAt,
   createdAt: row.createdAt,
 });
@@ -94,18 +121,49 @@ const dto = (row: Row): DashboardDto => ({
 async function freePlace(
   orgId: string,
   userId: string,
+  session?: ReturnType<typeof sessionOf>,
 ): Promise<number | null> {
   const mine = { orgId: oid(orgId), ownerUserId: oid(userId) };
   const rows = await Dashboard.find(
     { ...mine, place: { $gte: 1 } },
     { _id: 0, place: 1 },
+    { session },
   ).lean<{ place: number }[]>();
-  if ((await Dashboard.countDocuments(mine)) >= MAX_DASHBOARDS) return null;
+  const count = await Dashboard.countDocuments(mine, { session });
+  if (count >= MAX_DASHBOARDS) return null;
   const taken = new Set(rows.map((r) => r.place));
   let place = 1;
   while (taken.has(place)) place += 1;
   return place;
 }
+
+/** The readers besides the owner: an heir may have been one. */
+const READERS = {
+  $filter: {
+    input: '$shares',
+    cond: { $ne: ['$$this.principalId', { $toString: '$ownerUserId' }] },
+  },
+};
+
+/** Somebody besides the owner reads it. */
+const IS_SHARED = { $expr: { $gt: [{ $size: READERS }, 0] } };
+
+const readersIn = (shares: Row['shares'], owner: string): number =>
+  shares.filter((s) => s.principalId !== owner.toLowerCase()).length;
+
+/** The dashboards a viewer may open: their own, and what is shared with one of their principals now. */
+const openTo = ({
+  userId,
+  principals: theirs = [],
+}: DashboardViewer): Record<string, unknown> => ({
+  ...OPEN,
+  $or: [
+    { ownerUserId: oid(userId) },
+    ...storedPrincipals(theirs).map(({ type, id }) => ({
+      shares: { $elemMatch: { principalType: type, principalId: id } },
+    })),
+  ],
+});
 
 async function idsOf(
   filter: Record<string, unknown>,
@@ -139,34 +197,23 @@ async function step(
   }
 }
 
-/** The readers besides the owner: an heir may have been one. */
-const READERS = {
-  $filter: {
-    input: '$shares',
-    cond: { $ne: ['$$this.principalId', { $toString: '$ownerUserId' }] },
-  },
-};
-
-const ownedBy = (
-  orgId: string,
-  userId: string,
-): { orgId: StoredId; ownerUserId: StoredId } => ({
-  orgId: oid(orgId),
-  ownerUserId: oid(userId),
-});
-
 /** The dashboards that match, without their definitions. */
 async function summaries(
   filter: Record<string, unknown>,
   then: PipelineStage[] = [],
 ): Promise<DashboardSummary[]> {
   const rows = await Dashboard.aggregate<
-    Omit<DashboardSummary, '_id' | 'title'> & { _id: StoredId; title?: unknown }
+    Omit<DashboardSummary, '_id' | 'ownerUserId' | 'title'> & {
+      _id: StoredId;
+      ownerUserId: StoredId;
+      title?: unknown;
+    }
   >([
     { $match: filter },
     ...then,
     {
       $project: {
+        ownerUserId: 1,
         title: '$definition.title',
         version: 1,
         readers: { $size: READERS },
@@ -178,6 +225,7 @@ async function summaries(
   return rows.map((r) => ({
     ...r,
     _id: String(r._id),
+    ownerUserId: String(r.ownerUserId),
     title: titleOf(r.title),
   }));
 }
@@ -185,12 +233,14 @@ async function summaries(
 export class MongoDashboardRepository implements DashboardRepository {
   async create(
     input: NewDashboard,
+    tx?: Tx,
   ): Promise<MadeDashboard | 'key-reused' | 'too-many'> {
     const { orgId, userId } = input.owner;
     if (!allValid(orgId, userId))
       throw new Error('the owner of a dashboard must be a valid user id');
     const { data, nextTile } = numbered(input.definition, 1);
     const now = new Date();
+    const session = sessionOf(tx);
     const key =
       input.repeatKey === undefined
         ? undefined
@@ -203,51 +253,89 @@ export class MongoDashboardRepository implements DashboardRepository {
         (await Dashboard.findOne(
           { orgId, ownerUserId: userId, repeatKey: key.repeatKey },
           WITHOUT_HISTORY,
+          { session },
         ).lean<Row>());
       if (!first) return null;
-      return first.repeatDigest === key.repeatDigest
-        ? { ...dto(first), repeated: true }
+      if (first.repeatDigest !== key.repeatDigest) return 'key-reused';
+      if (!first.pendingUntil) return { ...dto(first), repeated: true };
+      return input.pending
+        ? { ...dto(first), repeated: true, pending: true }
         : 'key-reused';
     };
     for (let left = CREATE_TRIES; left > 0; left -= 1) {
       const before = await madeBefore();
       if (before) return before;
-      const place = await freePlace(orgId, userId);
+      const place = await freePlace(orgId, userId, session);
       // The last place may have gone to the same request, sent twice.
       if (place === null) return (await madeBefore()) ?? 'too-many';
       try {
-        const made = await Dashboard.create({
-          orgId,
-          ownerUserId: userId,
-          version: 1,
-          shareRevision: 0,
-          nextTile,
-          definition: data,
-          savedBy: userId,
-          savedAt: now,
-          place,
-          versions: [],
-          shares: [],
-          handOvers: [],
-          createdAt: now,
-          ...key,
-        });
-        return dto(made.toObject<Row>());
+        const [made] = await Dashboard.create(
+          [
+            {
+              orgId,
+              ownerUserId: userId,
+              version: 1,
+              shareRevision: 0,
+              nextTile,
+              definition: data,
+              savedBy: userId,
+              savedAt: now,
+              place,
+              versions: [],
+              shares: [],
+              handOvers: [],
+              createdAt: now,
+              ...key,
+              ...(input.pending && {
+                pendingUntil: new Date(now.getTime() + PENDING_MS),
+              }),
+            },
+          ],
+          { session },
+        );
+        return {
+          ...dto((made as NonNullable<typeof made>).toObject<Row>()),
+          ...(input.pending && { pending: true }),
+        };
       } catch (error) {
         // the key or the place was taken since it was looked for
-        if ((error as { code?: unknown }).code !== 11000) throw error;
+        // In a transaction that is a write conflict, which starts it again; after any other error nothing more can be done in it.
+        if (session || (error as { code?: unknown }).code !== 11000)
+          throw error;
       }
     }
     throw new Error(NO_PLACE_FOUND);
   }
 
-  async list(
+  async settle(
     { orgId, userId }: DashboardPerson,
+    id: string,
+    keep: boolean,
+  ): Promise<'opened' | 'was-open' | null> {
+    if (!allValid(orgId, userId, id)) return null;
+    const mine = { _id: id, orgId, ownerUserId: userId };
+    if (!keep) {
+      await Dashboard.deleteOne({ ...mine, pendingUntil: { $ne: null } });
+      return null;
+    }
+    const was = await Dashboard.findOneAndUpdate(
+      mine,
+      { $unset: { pendingUntil: 1 } },
+      { returnDocument: 'before', projection: { pendingUntil: 1 } },
+    ).lean<Pick<Row, 'pendingUntil'>>();
+    if (!was) return null;
+    return was.pendingUntil ? 'opened' : 'was-open';
+  }
+
+  async list(
+    viewer: DashboardViewer,
     query: { skip: number; limit: number; search?: string },
   ): Promise<{ rows: DashboardSummary[]; total: number }> {
+    const { orgId, userId } = viewer;
     if (!allValid(orgId, userId)) return { rows: [], total: 0 };
     const filter = {
-      ...ownedBy(orgId, userId),
+      orgId: oid(orgId),
+      ...openTo(viewer),
       ...(query.search && {
         'definition.title': {
           $regex: escapeRegExp(query.search),
@@ -267,24 +355,58 @@ export class MongoDashboardRepository implements DashboardRepository {
   }
 
   async findOpenableSummaries(
-    { orgId, userId }: DashboardPerson,
+    viewer: DashboardViewer,
     ids: readonly string[],
   ): Promise<DashboardSummary[]> {
+    const { orgId, userId } = viewer;
     if (!allValid(orgId, userId)) return [];
     return summaries({
-      ...ownedBy(orgId, userId),
+      orgId: oid(orgId),
+      ...openTo(viewer),
       _id: { $in: ids.filter((id) => allValid(id)).map(oid) },
     });
   }
 
   async findOpenable(
-    viewer: DashboardPerson,
+    viewer: DashboardViewer,
     id: string,
-  ): Promise<DashboardDto | null> {
-    const mine = own(viewer, id);
-    if (!mine) return null;
-    const row = await Dashboard.findOne(mine, WITHOUT_HISTORY).lean<Row>();
-    return row ? dto(row) : null;
+  ): Promise<OpenDashboard | null> {
+    const { orgId, userId } = viewer;
+    if (!allValid(orgId, userId, id)) return null;
+    const row = await Dashboard.findOne(
+      { _id: oid(id), orgId: oid(orgId), ...openTo(viewer) },
+      WITHOUT_HISTORY,
+    ).lean<Row>();
+    return row ? openDashboard(dto(row), userId) : null;
+  }
+
+  async holdOpenable(
+    viewer: DashboardViewer,
+    id: string,
+    tx?: Tx,
+  ): Promise<number | null> {
+    const { orgId, userId } = viewer;
+    if (!allValid(orgId, userId, id)) return null;
+    const one = { _id: oid(id), orgId: oid(orgId) };
+    const session = sessionOf(tx);
+    const theirs = { ...one, ...openTo(viewer) };
+    if (!session) {
+      const row = await Dashboard.findOne(theirs, { version: 1 }).lean();
+      return row?.version ?? null;
+    }
+    // A write in the transaction, taken back in it: every change of the same document conflicts with it.
+    const held = await Dashboard.findOneAndUpdate(
+      theirs,
+      { $inc: { shareRevision: 1 } },
+      { session, projection: { version: 1 } },
+    ).lean();
+    if (!held) return null;
+    await Dashboard.updateOne(
+      one,
+      { $inc: { shareRevision: -1 } },
+      { session },
+    );
+    return held.version;
   }
 
   async saveVersion(
@@ -292,11 +414,18 @@ export class MongoDashboardRepository implements DashboardRepository {
     id: string,
     expected: ExpectedState,
     definition: unknown,
-  ): Promise<DashboardDto | 'conflict' | null> {
+    confirmed = false,
+  ): Promise<DashboardDto | Unconfirmed | 'conflict' | null> {
     const seen = await this.seen(owner, id, expected);
     if (!seen) return this.missed(owner, id);
     const { data, nextTile } = numbered(definition, seen.row.nextTile);
-    // The version is part of the filter, so `nextTile` is still the one read above when this matches.
+    const readers = readersIn(seen.row.shares, owner.userId);
+    const ask = confirmed
+      ? null
+      : unconfirmed(seen.row.definition, data, readers);
+    if (ask) return ask;
+    // Version and share revision are part of the filter: when this matches, the definition, its readers and `nextTile` are
+    // still the ones read above.
     const row = await Dashboard.findOneAndUpdate(
       seen.filter,
       [
@@ -346,9 +475,11 @@ export class MongoDashboardRepository implements DashboardRepository {
     id: string,
     expected: ExpectedState,
     change: ShareChange,
+    tx?: Tx,
   ): Promise<DashboardDto | 'conflict' | 'too-many' | null> {
-    const seen = await this.seen(owner, id, expected);
-    if (!seen) return this.missed(owner, id);
+    const session = sessionOf(tx);
+    const seen = await this.seen(owner, id, expected, session);
+    if (!seen) return this.missed(owner, id, session);
     const add = principals(change.add);
     const gone = new Set(principals(change.remove));
     const kept = seen.row.shares.filter((s) => !gone.has(s.principalId));
@@ -363,29 +494,128 @@ export class MongoDashboardRepository implements DashboardRepository {
           principalId,
           sharedBy: oid(owner.userId),
           sharedAt: now,
+          ...(change.shareId && { shareId: change.shareId }),
         })),
     ];
-    if (shares.length > MAX_SHARES) return 'too-many';
+    // An owner who read it before keeps their entry and is no reader now. Taking somebody off is never too many.
+    if (
+      shares.length > kept.length &&
+      readersIn(shares, owner.userId) > MAX_SHARES
+    )
+      return 'too-many';
     // The share revision is part of the filter, so the list is still the one read above when this matches.
     const row = await Dashboard.findOneAndUpdate(
       seen.filter,
-      { $set: { shares }, $inc: { shareRevision: 1 } },
-      { returnDocument: 'after', projection: WITHOUT_HISTORY },
+      {
+        $set: { shares, sharesChangedAt: now },
+        $inc: { shareRevision: 1 },
+        ...(shares.length > kept.length && {
+          $unset: { sharingStoppedBy: 1, sharingStoppedAt: 1 },
+        }),
+      },
+      { returnDocument: 'after', projection: WITHOUT_HISTORY, session },
     ).lean<Row>();
-    return row ? dto(row) : this.missed(owner, id);
+    return row ? dto(row) : this.missed(owner, id, session);
   }
 
   async unshareAll(
     orgId: string,
     id: string,
-  ): Promise<{ ownerUserId: string } | null> {
-    if (!allValid(orgId, id)) return null;
+    by: string,
+  ): Promise<{ ownerUserId: string; readers: number } | null> {
+    if (!allValid(orgId, id, by)) return null;
+    const now = new Date();
     const row = await Dashboard.findOneAndUpdate(
-      { _id: id, orgId, 'shares.0': { $exists: true } },
-      { $set: { shares: [] }, $inc: { shareRevision: 1 } },
-      { returnDocument: 'after', projection: { ownerUserId: 1 } },
-    ).lean<Row>();
-    return row ? { ownerUserId: String(row.ownerUserId) } : null;
+      { _id: id, orgId, ...IS_SHARED },
+      {
+        $set: {
+          shares: [],
+          sharesChangedAt: now,
+          sharingStoppedBy: oid(by),
+          sharingStoppedAt: now,
+        },
+        $inc: { shareRevision: 1 },
+      },
+      { returnDocument: 'before', projection: { ownerUserId: 1, shares: 1 } },
+    ).lean<Pick<Row, 'ownerUserId' | 'shares'>>();
+    if (!row) return null;
+    const ownerUserId = String(row.ownerUserId);
+    return { ownerUserId, readers: readersIn(row.shares, ownerUserId) };
+  }
+
+  async takeBackShare(
+    orgId: string,
+    id: string,
+    { shareId, gone: left }: { shareId: string; gone: readonly string[] },
+  ): Promise<void> {
+    const gone = left.map((p) => p.toLowerCase());
+    if (!allValid(orgId, id, ...gone)) return;
+    const taken = [
+      { $in: ['$$this.principalId', gone] },
+      { $eq: ['$$this.shareId', literal(shareId)] },
+    ];
+    await Dashboard.updateOne(
+      {
+        _id: id,
+        orgId,
+        $or: [
+          { 'shares.principalId': { $in: gone } },
+          { 'shares.shareId': shareId },
+        ],
+      },
+      [
+        {
+          $set: {
+            shares: {
+              $filter: { input: '$shares', cond: { $not: [{ $or: taken }] } },
+            },
+            shareRevision: { $add: ['$shareRevision', 1] },
+            sharesChangedAt: new Date(),
+          },
+        },
+      ],
+      { updatePipeline: true },
+    );
+  }
+
+  async listShared(
+    orgId: string,
+    userId: string,
+    query: { skip: number; limit: number },
+  ): Promise<{ rows: SharingSummary[]; total: number }> {
+    if (!allValid(orgId, userId)) return { rows: [], total: 0 };
+    const filter = {
+      orgId: oid(orgId),
+      ownerUserId: oid(userId),
+      ...IS_SHARED,
+    };
+    const [rows, total] = await Promise.all([
+      Dashboard.aggregate<{
+        _id: StoredId;
+        readers: number;
+        changedAt: Date;
+      }>([
+        { $match: filter },
+        {
+          $project: {
+            readers: { $size: READERS },
+            changedAt: '$sharesChangedAt',
+          },
+        },
+        { $sort: { changedAt: -1, _id: -1 } },
+        { $skip: query.skip },
+        { $limit: query.limit },
+      ]),
+      Dashboard.countDocuments(filter),
+    ]);
+    return {
+      rows: rows.map((r) => ({
+        ...r,
+        _id: String(r._id),
+        ownerUserId: userId.toLowerCase(),
+      })),
+      total,
+    };
   }
 
   async history(owner: DashboardPerson, id: string): Promise<VersionSummary[]> {
@@ -469,6 +699,7 @@ export class MongoDashboardRepository implements DashboardRepository {
     if (giver === heir.toLowerCase()) return 0;
     return step(
       {
+        ...OPEN,
         orgId,
         ownerUserId: giver,
         ...(which === 'all'
@@ -594,6 +825,7 @@ export class MongoDashboardRepository implements DashboardRepository {
         { 'shares.principalId': text },
         { 'shares.sharedBy': id },
         { 'handOvers.userId': id },
+        { sharingStoppedBy: id },
       ],
     };
     // Again until none is found: a read of many can miss a dashboard that a save moves in the index meanwhile.
@@ -607,10 +839,25 @@ export class MongoDashboardRepository implements DashboardRepository {
               {
                 $set: {
                   savedBy: forget('$savedBy'),
+                  sharingStoppedBy: {
+                    $cond: [
+                      { $eq: ['$sharingStoppedBy', id] },
+                      '$$REMOVE',
+                      '$sharingStoppedBy',
+                    ],
+                  },
                   versions: forgetIn('$versions', 'savedBy'),
                   shares: without('$shares', 'principalId', text),
-                  handOvers: without('$handOvers', 'userId', id),
+                  // The time stays: since then its owner has it, which readers are told.
+                  handOvers: forgetIn('$handOvers', 'userId'),
                   shareRevision: { $add: ['$shareRevision', 1] },
+                  sharesChangedAt: {
+                    $cond: [
+                      { $in: [text, '$shares.principalId'] },
+                      '$$NOW',
+                      { $ifNull: ['$sharesChangedAt', '$$REMOVE'] },
+                    ],
+                  },
                 },
               },
               { $set: { shares: forgetIn('$shares', 'sharedBy') } },
@@ -627,17 +874,19 @@ export class MongoDashboardRepository implements DashboardRepository {
     owner: DashboardPerson,
     id: string,
     { version, shareRevision }: ExpectedState,
+    session?: ReturnType<typeof sessionOf>,
   ): Promise<{
     filter: Record<string, unknown>;
-    row: Pick<Row, 'nextTile' | 'shares'>;
+    row: Pick<Row, 'nextTile' | 'shares' | 'definition'>;
   } | null> {
     const mine = own(owner, id);
     if (!mine) return null;
     const filter = { ...mine, version, shareRevision };
-    const row = await Dashboard.findOne(filter, {
-      nextTile: 1,
-      shares: 1,
-    }).lean<Pick<Row, 'nextTile' | 'shares'>>();
+    const row = await Dashboard.findOne(
+      filter,
+      { nextTile: 1, shares: 1, definition: 1 },
+      { session },
+    ).lean<Pick<Row, 'nextTile' | 'shares' | 'definition'>>();
     return row ? { filter, row } : null;
   }
 
@@ -645,9 +894,13 @@ export class MongoDashboardRepository implements DashboardRepository {
   private async missed(
     owner: DashboardPerson,
     id: string,
+    session?: ReturnType<typeof sessionOf>,
   ): Promise<'conflict' | null> {
     const mine = own(owner, id);
-    return mine && (await Dashboard.exists(mine)) ? 'conflict' : null;
+    if (!mine) return null;
+    return (await Dashboard.findOne(mine, { _id: 1 }, { session }).lean())
+      ? 'conflict'
+      : null;
   }
 }
 

@@ -39,15 +39,16 @@ A request carries the definition. It says what to count and nothing about who co
 
 | When | Status, reason | Value |
 | --- | --- | --- |
-| switched off, people not allowed, the store cannot answer, a limit to folders, a whole source and a container in one condition, an unknown part | unsupported | none |
+| switched off, a key was taken out of the query (`needs_repair`), people not allowed, the store cannot answer, a limit to folders, a whole source and a container in one condition, an unknown part | unsupported | none |
 | what the person may open could not be read | failed, `unavailable` | none |
-| the query names another person, or no container or parent it names is shown to the viewer, and nothing was found, whatever the run did | partial, `nothing_visible`; `unfinished` where the list of what they may open was itself cut | none |
+| the query names another person, or no container or parent it names is shown to the viewer, and nothing was found, whatever the run did | partial, `nothing_visible`; `unfinished` where the list of what they may open was itself cut, or a source was left out of it | none |
 | the run gave no result | failed, `too_slow`, `unavailable`, `too_broad` | none |
-| zero, and candidates were left | partial, `unfinished` | none |
+| zero, and candidates were left, or a source they may open records in was not read | partial, `unfinished` | none |
 | zero, and records could not be judged, a source does not tell everybody who holds the role, or the zero is not settled | partial, `undecided` | none |
 | zero of "mine", and the person holds no role anywhere; or that is not known | partial, `no_account_matched`; `unfinished` | none |
 | zero | ok | 0 for a count or a sum, else none ("no values") |
-| found some, not all decided or judged, or a source does not tell everybody who holds the role: a line | partial, `unfinished` | none, a lower bound |
+| found some, not all decided or judged or not every source read, and a record that was found may turn out not to match (`NO_LOWER_BOUND`) | partial, `unfinished`; `undecided` for a sum, average, smallest or largest of which only records could not be judged | none, and no lower bound |
+| found some, not all decided or judged, not every source read, or a source does not tell everybody who holds the role: a line | partial, `unfinished` | none, a lower bound |
 | the same: a count, bars, rows | partial, `at_least` | what was found |
 | the same: a sum, average, smallest, largest | partial, `unfinished` or `undecided` | none, a lower bound |
 | a line that met more months than can be held, so the latest may be missing | partial, `unfinished` | none, a lower bound; not even that while the source is read again |
@@ -60,11 +61,17 @@ A request carries the definition. It says what to count and nothing about who co
 
 **A key that is hidden and one that does not exist take one path.** A container or parent the viewer is not shown is taken out of the question before the record query is asked (`plan.without_places`), alone or beside others, so naming it finds nothing more. What the tile then says is about the rest and says it plainly: slow is slow, none is 0. Only without any rest is there nothing to run, and nothing the person can open. `describe.py` makes the same reads for both and gives no name for both. Do not add a branch that knows which it was, not in a log line either. Whether a container is shown is for the access check to say (`admitted_node_ids`): `EntityAccessContext.record_group_ids` leaves out the containers of an app that opens as a whole.
 
+**A query that lost a key never runs.** A copy, and an owner who takes out what they cannot open, leave `removed: true` where the keys were (`contract.lost_a_key`). Without them the query would count something else, and under `not` more than before, so each tile of it is `needs_repair` for whoever asks. `describe` still says its sentence, with "something that was taken out" in it.
+
 **A place in the limits is kept until the answer was sent.** `Answer.sent` gives it back, as the response's background task, so that a request beside it is treated alike whatever the run did. Taking it is a part of the answer's time (`evaluator._taken`), and a claim that fails or is given up gives back all it took, also what the store took without answering (`Limits._hold` notes a claim before it asks).
 
 **A collection is an app, not a container.** So is any other source as a whole. An id of one that the viewer can open (`EntityAccessContext.app_ids`, `app_names`) counts what lies in it: `source.py` hands it to the record query as its limit to apps (`plan.named_apps`). An app they cannot open goes the way of every id that names nothing. A condition that names an app and a container, both shown to this viewer, is two questions: the tile says `collection_and_folder`, and a draft is refused (`misplaced`). Both depend on who looks, so the contract cannot say it.
 
+**A source that was left out is said, never named.** A store may say that the person could reach more than it read (`EntityAccessContext.leaves_out`). The result then has `left_out`, which changes only the sentence: it is about what the person may open, never about the key a query names, so it may stand where `nothing_visible` would.
+
 **An outage is not a zero, and not "nothing you can open" for the viewer's own access.** `Viewer.context` is None, `RunOutcome("failed")` or `NamesUnread`: none of them reads as absence. With `NamesUnread` nothing is run, since which places take part is not known. Where another person is named, an outage of that one run does read as nothing, on purpose.
+
+**A search for people that failed is said, but only by what fails for everybody.** `describe` is what a copy goes by, and "no name" would take somebody out whom the person can see. So it raises `NamesUnread` when the accounts of a key could not be read, or when the same look for the viewer's own account, made beside it, fails. The records a person stands on are read only for somebody who exists: a failure of that look alone is tried once more and then reads as not shown, or an outage would tell a hidden person from none. A late answer still reads as not shown.
 
 **A `Viewer` is made by `of_request` or `of_run`, once for each answer, and never kept.** Neither takes anything from a body. A setting that cannot be read (sample data, a limit) stops the answer, it is not skipped: a number shows nobody what is in it.
 

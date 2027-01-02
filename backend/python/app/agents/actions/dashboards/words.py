@@ -117,6 +117,7 @@ WHY: Final[Mapping[Reason | Unsupported, str]] = MappingProxyType({
     "limited_to_folders": "cannot be counted under a limit to folders",
     "collection_and_folder": "one condition names a whole collection and a place inside one: make a tile for each",
     "newer_version": "this part is from a newer version",
+    "needs_repair": "a person or a place it counted by was taken out; it counts nothing until its filter names one again",
 })
 
 

@@ -42,7 +42,7 @@ export const MOMENT_FIELDS = Object.freeze(["created", "updated", "resolved", "c
 export type MomentField = (typeof MOMENT_FIELDS)[number];
 
 /** Conditions and fields the record query has and a definition does not: refused by name. */
-export const NOT_OFFERED = Object.freeze(["organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state", "extension", "size_bytes", "mime_type", "subject", "sender_address", "sender_domain", "recipient_address", "recipient_domain", "has_attachment", "thread", "channel_type", "shared_channel", "in_thread", "has_file", "has_link", "edited", "writer_kind", "posting_app"] as const);
+export const NOT_OFFERED = Object.freeze(["organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state", "extension", "size_bytes", "mime_type", "subject", "sender_address", "sender_domain", "recipient_address", "recipient_domain", "has_attachment", "thread", "channel_type", "shared_channel", "in_thread", "has_file", "has_link", "edited", "writer_kind", "posting_app", "is_folder"] as const);
 export type NotOffered = (typeof NOT_OFFERED)[number];
 
 /** Fields that hold a number. A deal's amount is refused by name: beside another currency it filters, sorts and adds up wrongly. */
@@ -50,7 +50,7 @@ export const NUMBER_FIELDS = Object.freeze(["points", "progress", "resolution_da
 export type NumberField = (typeof NUMBER_FIELDS)[number];
 
 /** Every part of a definition by its name. A refusal's path is made of these, of positions and of the names of queries; any other name reads `?`. */
-export const PART_NAMES = Object.freeze(["schemaVersion", "title", "layout", "timezone", "weekStartsOn", "refreshSeconds", "queries", "tiles", "where", "field", "in", "from", "to", "missing", "person", "role", "is", "ids", "container", "parent", "all_of", "any_of", "not", "id", "type", "width", "query", "measure", "op", "columns", "sort", "rows", "group_by", "person_role", "month", "text"] as const);
+export const PART_NAMES = Object.freeze(["schemaVersion", "title", "layout", "timezone", "weekStartsOn", "refreshSeconds", "queries", "tiles", "where", "field", "in", "from", "to", "missing", "person", "role", "is", "ids", "removed", "container", "parent", "all_of", "any_of", "not", "id", "type", "width", "query", "measure", "op", "columns", "sort", "rows", "group_by", "person_role", "month", "text"] as const);
 export type PartName = (typeof PART_NAMES)[number];
 
 /** What a person is on a record. */

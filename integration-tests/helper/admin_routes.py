@@ -48,6 +48,9 @@ SHARED_SOURCE_READER_DIFFERS: dict[tuple[str, str], str] = {
     (method, f"/api/v1/data-explorer{path}"): "the router adds each route through a helper whose path is a variable"
     for method, path in (("GET", "/status"), ("POST", "/session"), ("POST", "/graph/schema"),
                          ("POST", "/graph/search"), ("POST", "/graph/node"), ("POST", "/graph/expand"))
+} | {
+    (method, f"/api/v1/dashboards{path}"): "the routes of sharing are added to the router by a function in the ee folder"
+    for method, path in (("GET", "/admin/shared"), ("POST", "/:dashboardId/admin-unshare"))
 }
 SOURCE_READER_DIFFERS: dict[tuple[str, str], str] = suite_extensions.add_items(
     SHARED_SOURCE_READER_DIFFERS, "SOURCE_READER_DIFFERS", _EXTENSIONS)  # type: ignore[assignment]

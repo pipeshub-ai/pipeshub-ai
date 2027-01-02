@@ -56,6 +56,7 @@ class KSpec:
     gate_out: dict[str, set[str]] = field(default_factory=dict)  # user -> apps the connector gate keeps them out of
     limits: dict[str, str] = field(default_factory=dict)  # app -> its accessLimit
     types: dict[str, str] = field(default_factory=dict)  # app -> its connector type
+    left_out: bool = False  # the store says that a source the reader may open records in was not read
 
 
 class KWorld:
@@ -243,7 +244,7 @@ class KWorld:
 
 
 async def _context(graph: KWorld, *, org_id: str, user_id: str, **k: object) -> NS:
-    return NS(user=user_id)
+    return NS(user=user_id, leaves_out=graph.spec.left_out)
 
 
 async def _probe(graph: KWorld, context: NS, entities: list[tuple[str, str]], **k: object) -> NS:
@@ -506,6 +507,22 @@ def _browse(monkeypatch, **by_node) -> list[dict]:
 
     monkeypatch.setattr(src.KnowledgeSource, "_navigator", lambda self, key: Nav())
     return seen
+
+
+@pytest.mark.parametrize("left_out", [False, True])
+def test_the_view_says_when_a_source_was_left_out(left_out: bool) -> None:
+    """A topic keeps the records that were found and a search its hits; both say that there may be more. A record's own links
+    are checked one by one, so nothing is left out of them."""
+    graph = world()
+    graph.spec.left_out = left_out
+    for opened, by_source in (("topic:P1", True), ("record:R1", False)):
+        got, same = expand(graph, "ada", [opened]).json(), expand(world(), "ada", [opened]).json()
+        assert got["page"]["incomplete"] is (left_out and by_source), opened
+        assert (got["nodes"], got["edges"]) == (same["nodes"], same["edges"])
+    for query in ("plan", "nothing is called this"):
+        found = search(graph, "ada", query).json()
+        assert found.get("incomplete", False) is left_out
+        assert found["nodes"] == search(world(), "ada", query).json()["nodes"]
 
 
 def test_ada_sees_her_records_neighbours_and_not_bens() -> None:

@@ -30,6 +30,7 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     execute_search_entities,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    SOURCES_LEFT_OUT_NOTE,
     load_entity_access_context,
 )
 from app.agents.actions.knowledge_graph.views import _compact_date
@@ -727,7 +728,10 @@ async def entity_neighbors(
         "relatedEntities": related,
         "relationTypes": relations,
         **({"nextCursor": next_cursor} if next_cursor else {}),
-        **({"note": "This entity has more records than one listing can scan; these are the newest of a sample."} if page.capped else {}),
+        **({"note": note} if (note := " ".join(filter(None, (
+            "This entity has more records than one listing can scan; these are the newest of a sample." if page.capped else "",
+            SOURCES_LEFT_OUT_NOTE if context.leaves_out else "",
+        )))) else {}),
         **({"relatedNote": "Related entities are counted over the records listed here, not the whole entity."} if next_cursor else {}),
     })
 

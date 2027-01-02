@@ -38,7 +38,7 @@ def _state(mode: KnowledgeGraphMode = KnowledgeGraphMode.FULL, *, record_query: 
 def engine(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     run = AsyncMock(return_value=RecordQueryResult(total=0))
     monkeypatch.setattr(op, "run_record_query", run)
-    monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=MagicMock(org_id="org", row_scopes=())))
+    monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=MagicMock(org_id="org", row_scopes=(), leaves_out=False)))
     monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
     monkeypatch.setattr(op, "remember_record_ids", MagicMock())
     monkeypatch.setattr(op, "note_retrieved_by", MagicMock())
@@ -319,7 +319,7 @@ async def test_each_row_is_cited_with_the_facts_it_shows_and_totals_are_not(engi
 
 
 async def test_under_a_selection_the_result_says_it_counts_only_the_selection(engine: AsyncMock) -> None:
-    op.load_entity_access_context.return_value = MagicMock(org_id="org", row_scopes=(MagicMock(),))
+    op.load_entity_access_context.return_value = MagicMock(org_id="org", row_scopes=(MagicMock(),), leaves_out=False)
     engine.return_value = RecordQueryResult(total=4)
     _, text = await op.execute_find_records(_state(), limit=0)
     assert text.splitlines()[1] == LIMITED_SCOPE_NOTE
