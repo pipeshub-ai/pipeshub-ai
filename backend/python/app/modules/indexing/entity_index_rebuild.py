@@ -888,11 +888,12 @@ class EntityIndexRebuilder:
                 "entity_index_rebuild: pass complete | %s=%s marker=%s",
                 run.collection, run.key, run.marker,
             )
+            # EXHAUSTED is cleared where a pass starts (_FRESH_PROGRESS), not here: set by now, it was set during this
+            # pass for a point lost behind the cursor (mark_connector_for_repair), and the next sweep must see it.
             await self.graph.update_node(run.key, run.collection, reset | {
                 EntityIndexState.STATE: run.marker,
                 EntityIndexState.ATTEMPTS: 0,
                 EntityIndexState.FAILURES: 0,
-                EntityIndexState.EXHAUSTED: False,
             })
             return
         attempts = run.attempts + 1
@@ -1257,6 +1258,16 @@ def _requeued_if_given_up(doc: dict[str, Any]) -> dict[str, Any]:
     return dict(_ONE_MORE_ATTEMPT) if doc.get(EntityIndexState.EXHAUSTED) is True else {}
 
 
+async def mark_connector_for_repair(graph: IGraphDBProvider, org_id: str, connector_id: str) -> bool:
+    """Have the org's next sweep queue the connector's pass once more, for a record or record group point that indexing
+    could not write. Only the flag is set, so a pass under way goes on. True when it was newly set; raises when the
+    graph cannot be read."""
+    app = await graph.get_document(connector_id, _APPS, raise_on_error=True)
+    if not app or app.get(EntityIndexState.EXHAUSTED) is True or _stored_org(app) not in ("", org_id):
+        return False
+    return await graph.update_node(connector_id, _APPS, {EntityIndexState.EXHAUSTED: True})
+
+
 def _org_due(state: object, swept: Any, marker: str, sweep_before: int) -> bool:  # noqa: ANN401
     return state != marker or swept is None or swept < sweep_before
 
@@ -1402,6 +1413,7 @@ __all__ = [
     "EntityIndexState",
     "entity_index_marker",
     "fingerprint_of",
+    "mark_connector_for_repair",
     "resolve_entity_store",
     "run_entity_index_rebuild_loop",
 ]
