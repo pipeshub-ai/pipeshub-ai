@@ -39,6 +39,8 @@ from app.utils.error_class import log_failure
 from harness_core.deadline import extra_s
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.agent_loop_lib.tools.base import ToolOutput
     from app.agents.agent_loop.context import AgentContext
     from app.utils.chat_helpers import RecordIdShortener
@@ -146,6 +148,8 @@ def resolve_block_cap(requested_max: int | None) -> int:
 _UNAVAILABLE_PHRASING = {
     "not_indexed_yet": "exists, but its content is not indexed yet",
     "content_being_prepared": "exists, and its content is being prepared — read it again a little later",
+    "no_own_content": "exists, and has fields but no text of its own",
+    "fields_did_not_fit": "exists, but its fields did not fit in this read, so it was not read — read it in a call of its own",
     "storage_error": "could not be read right now (storage error) — retrying may work",
     "not_available": "not available",
     "publication_answer_only": "published for answers only — use what search returned, it cannot be opened in full",
@@ -204,7 +208,7 @@ def _unavailable_note(
     described: list[str] = []
     for record_id in not_available:
         reason = reasons.get(record_id, "not_available")
-        if reason in ("not_indexed_yet", "content_being_prepared") and record_id in not_indexed:
+        if reason in ("not_indexed_yet", "content_being_prepared", "no_own_content") and record_id in not_indexed:
             entry = not_indexed[record_id]
             block = entry.get("context") or f"Record ID: {record_id}"
             if record_id_shortener is not None:
@@ -232,6 +236,21 @@ def _unavailable_note(
         lines.append(f"{ids_str}: {phrase}")
     note = "\n\nNote: " + "; ".join(lines) if lines else ""
     return note + "".join(f"\n\n{block}" for block in described)
+
+
+def _fields_within(
+    render: Callable[[dict[str, str]], str], not_available: list[str], reasons: dict[str, str], fits: Callable[[str], bool],
+    *, at_least: int,
+) -> str:
+    """``render``'s note with as many records described by their fields as ``fits`` allows, ``at_least`` as said. The
+    others are named as not read, never as read or as missing."""
+    reasons = dict(reasons)
+    note = render(reasons)
+    shown = [rid for rid in not_available if reasons.get(rid) == "no_own_content"]
+    while len(shown) > at_least and not fits(note):
+        reasons[shown.pop()] = "fields_did_not_fit"
+        note = render(reasons)
+    return note
 
 
 def _index_not_ready(
@@ -641,6 +660,7 @@ async def _execute_fetch_record(
         record_to_message_content,
     )
     from app.utils.fetch_full_record import (
+        NO_OWN_CONTENT,
         STORAGE_ERROR,
         UNAVAILABLE,
         create_fetch_full_record_tool,
@@ -863,13 +883,19 @@ async def _execute_fetch_record(
         focus_note = _focused_read_note(focus) if focus else ""
         budget.charge_framing(focus_note)
         not_available = result.get("not_available_ids", [])
-        unavailable_note = _unavailable_note(
-            not_available,
-            result.get("unavailable_reasons", {}),
-            record_id_shortener,
-            result.get("not_indexed_records"),
-            turn_filter_name(context.tool_state),
-        )
+        unavailable_reasons = result.get("unavailable_reasons") or {}
+
+        def describe_unavailable(why: dict[str, str]) -> str:
+            return _unavailable_note(
+                not_available, why, record_id_shortener, result.get("not_indexed_records"), turn_filter_name(context.tool_state),
+            )
+
+        unavailable_note = describe_unavailable(unavailable_reasons)
+        if private_tokens is not None:
+            unavailable_note = _fields_within(
+                describe_unavailable, not_available, unavailable_reasons,
+                lambda note: fetch_text_within(note, private_tokens // 4) == note, at_least=0,
+            )
         if (
             private_tokens is not None and unavailable_note
             and fetch_text_within(unavailable_note, private_tokens // 4) != unavailable_note
@@ -1138,12 +1164,27 @@ async def _execute_fetch_record(
     if isinstance(result, dict) and not result.get("ok") and result.get("not_available_ids"):
         name_pending()
         message = str(result.get("error") or "None of the requested records were available.")
-        message += _unavailable_note(
+        note = _unavailable_note(
             result["not_available_ids"], result.get("unavailable_reasons", {}), record_id_shortener,
             result.get("not_indexed_records"), turn_filter_name(context.tool_state),
         )
-        message += recovery_hint
+        message += note + recovery_hint
         reasons = result.get("unavailable_reasons") or {}
+        if any(reasons.get(rid) == NO_OWN_CONTENT for rid in result["not_available_ids"]):
+            # A folder, release or iteration was read: its fields are all of it. Any other id says its own reason
+            # beside it, as next to a record with text.
+            if private_tokens is not None:
+                note = _fields_within(
+                    lambda why: _unavailable_note(
+                        result["not_available_ids"], why, record_id_shortener, result.get("not_indexed_records"),
+                        turn_filter_name(context.tool_state),
+                    ),
+                    result["not_available_ids"], reasons,
+                    lambda text: fetch_text_within(text, private_tokens, recovery_hint) == text, at_least=1,
+                )
+                note = fetch_text_within(note, private_tokens, recovery_hint)
+                note_fetch_spent(context, note + recovery_hint)
+            return ToolOutput(success=True, data=(note + recovery_hint).strip()), citation_ref_mapper
         if all(reasons.get(rid) == OUTSIDE_FILTERS for rid in result["not_available_ids"]):
             # The tool worked: the user's own filters leave these out. Not a failure, and not a missing record.
             shown = [
