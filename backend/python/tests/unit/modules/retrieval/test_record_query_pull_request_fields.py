@@ -294,7 +294,8 @@ def test_the_postgres_row_reads_a_pull_requests_labels_milestone_and_dates() -> 
     assert collection == CollectionNames.PULLREQUESTS.value
     assert properties == {"status": "status", "stateCategory": "stateCategory", "labels": "labels",
                           "milestone": "milestone", "closedAt": "closedAtTimestamp", "mergedAt": "mergedAtTimestamp",
-                          "isDraft": "isDraft", "requestedTeams": "requestedTeams"}
+                          "isDraft": "isDraft", "requestedTeams": "requestedTeams",
+                          "reviewDecision": "reviewDecision", "reviewReadAt": "reviewReadAt"}
     row = pg._row("p", {"recordType": "PULL_REQUEST"}, {collection: {"labels": ["bug"], "closedAtTimestamp": 5}})
     assert row["pullRequest"]["labels"] == ["bug"] and row["pullRequest"]["closedAt"] == 5
     assert row["pullRequest"]["mergedAt"] is None and row["ticket"] is None

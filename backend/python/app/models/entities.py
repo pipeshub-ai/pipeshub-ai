@@ -3501,6 +3501,10 @@ _REQUESTED_REVIEWER_CONNECTORS: frozenset[Connectors] = frozenset({
 
 
 
+# GitHub's PullRequestReviewDecision values (docs.github.com/public/fpt/schema.docs.graphql).
+PULL_REQUEST_REVIEW_DECISIONS: tuple[str, ...] = ("APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED")
+
+
 class PullRequestRecord(Record):
     """Record class for Github Pull Request"""
     status: str | None = None
@@ -3526,6 +3530,10 @@ class PullRequestRecord(Record):
     # did not say (a connector that does not read them), which a query reads as not known.
     is_draft: bool | None = None
     requested_teams: list[str] | None = None
+    # GitHub's review decision (``PULL_REQUEST_REVIEW_DECISIONS``, or None where it gives none) and when it was read.
+    # No read time: not read (a missed read, or stored before it was), which a query reads as not known.
+    review_decision: str | None = None
+    review_read_at: int | None = None
     # The PR's people by the source's own account id, email where known. A source that exposes no emails (GitHub)
     # would otherwise link nobody. None: the connector names them by the email lists above only. Read by
     # record_people; not stored on the pull request node.
@@ -3644,6 +3652,8 @@ class PullRequestRecord(Record):
             "stateCategory": self._state_category_value(),
             "isDraft": self.is_draft,
             "requestedTeams": self.requested_teams,
+            "reviewDecision": self.review_decision,
+            "reviewReadAt": self.review_read_at,
         }
 
     @staticmethod
@@ -3700,6 +3710,8 @@ class PullRequestRecord(Record):
             state_category=pr_doc.get("stateCategory"),
             is_draft=pr_doc.get("isDraft"),
             requested_teams=pr_doc.get("requestedTeams"),
+            review_decision=pr_doc.get("reviewDecision"),
+            review_read_at=pr_doc.get("reviewReadAt"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
             **Record.stored_content_from_arango(record_doc),

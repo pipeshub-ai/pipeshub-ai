@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.config.constants.arangodb import Connectors
+from app.config.constants.arangodb import Connectors, RecordRelations
 from app.connectors.core.base.data_processor.record_links import mentions_in
 from app.connectors.sources.github_teams.common.utils import epoch_ms_or_now
 from app.connectors.sources.github_teams.issues import IssuesSync
@@ -109,7 +109,11 @@ async def test_a_full_sync_hands_an_unchanged_pull_request_to_the_save_with_its_
         created_at=_UPDATED, updated_at=_UPDATED, head=SimpleNamespace(sha="abc"),
         user=SimpleNamespace(login="carol", id=701), requested_reviewers=[],
     )
-    c.runtime.ds_call.side_effect = _dispatch(c, {"list_pulls": ok_response([pr])})
+    # The page's review state: one GraphQL call; the issue it may close is linked beside its mentions.
+    c.runtime.ds_call.side_effect = _dispatch(c, {"list_pulls": ok_response([pr]), "graphql_query": ok_response({
+        "rateLimit": {"cost": 1, "remaining": 4000, "resetAt": "2027-01-02T12:00:00Z"},
+        "repository": {"pr5": {"number": 5, "reviewDecision": None, "closingIssuesReferences": {"nodes": [
+            {"number": 7, "url": "https://github.com/acme/widgets/issues/7", "repository": {"databaseId": 1}}]}}}})})
 
     assert await PullRequestsSync(c).fetch_prs_batched(repo) is True
 
@@ -117,4 +121,6 @@ async def test_a_full_sync_hands_an_unchanged_pull_request_to_the_save_with_its_
     assert len(prs) == 1
     links = prs[0].related_external_records
     assert links is not None
-    assert links == mentions_in("Add feature", _BODY) and links
+    closes = [r for r in links if r.relation_type is RecordRelations.CLOSES]
+    assert [r for r in links if r not in closes] == mentions_in("Add feature", _BODY) and links
+    assert [(r.external_record_id, r.weburl) for r in closes] == [("1/issues/7", "https://github.com/acme/widgets/issues/7")]

@@ -645,9 +645,9 @@ def test_the_base_text_lists_no_lazy_field_and_points_to_describe_mail() -> None
         assert not re.search(rf"\b{name}\b", work_guide()), name
     assert LAZY_FIELDS_POINTER == ('Fields that only one record type has are not listed: pass describe=["MAIL"] (a record '
                                    "type) for mail's sender, recipient, subject, attachment and thread fields, "
-                                   'describe=["FILE"] for is_folder, and describe=["PULL_REQUEST"] for draft and '
-                                   'requested_team. Folders are FILE records too: a count or list of files adds '
-                                   '{"field": "is_folder", "in": ["FALSE"]}.')
+                                   'describe=["FILE"] for is_folder, and describe=["PULL_REQUEST"] for draft, '
+                                   'requested_team and review_decision. Folders are FILE records too: a count or list '
+                                   'of files adds {"field": "is_folder", "in": ["FALSE"]}.')
     assert LAZY_TYPES == MAIL_TYPES | {"FILE", "PULL_REQUEST"}
 
 

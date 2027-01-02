@@ -64,6 +64,7 @@ from app.modules.retrieval.record_fields import (
     MAIL_TYPES,
     OLDER_NO_VALUE_FORMS,
     POSTING_APP_NAMES_ROW_KEY,
+    PULL_REQUEST_READ_AT,
     ROLE_EDGES,
     ROLE_OF_EDGE,
     ROW_SECTIONS,
@@ -642,6 +643,9 @@ def _not_written(spec: RecordField, row: Row) -> bool:
     it (``_connector_unwritten``)."""
     if _connector_unwritten(spec, row):
         return True
+    if (read_at := PULL_REQUEST_READ_AT.get(spec.name)) and (row.get("pullRequest") or {}).get(read_at) is not None:
+        # Read, and the source gave none: known none.
+        return False
     if spec.name == CONTENT_STATE or (spec.missing_is_unknown and _of_types(spec, row) and not _folder(row)):
         return True
     if spec.store is Store.MAIL and _of_types(spec, row) and not answers_mail_fields(stored_value(row, FIELDS["source"])):

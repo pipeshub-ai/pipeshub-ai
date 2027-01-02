@@ -31950,7 +31950,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                     RETURN {{status: pr.status, stateCategory: pr.stateCategory, labels: pr.labels,
                             milestone: pr.milestone, closedAt: pr.closedAtTimestamp,
                             mergedAt: pr.mergedAtTimestamp, isDraft: pr.isDraft,
-                            requestedTeams: pr.requestedTeams}} LIMIT 1
+                            requestedTeams: pr.requestedTeams, reviewDecision: pr.reviewDecision,
+                            reviewReadAt: pr.reviewReadAt}} LIMIT 1
                   }}),
                   deal: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(d:Deals)

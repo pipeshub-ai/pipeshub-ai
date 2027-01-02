@@ -52,6 +52,7 @@ graph providers, or the `find_records` agent tool.
 | `labels`, `component`, `release`, `iteration` | list of values | ticket; `labels` also pull request | `Ticket.labels`, `.components`, `.fixVersions`, `.iterations`; a pull request's `labels`; a Confluence page's or blog post's `Webpage.labels` only for a connector in `PAGE_LABEL_CONNECTORS` (`carried_fields.py`, empty in this build, so a page's labels are never carried), where a page with none stored, with no `labelsReadAt`, or read longer ago than `PAGE_LABELS_FRESH_MS` (30 days, `app/models/page_labels.py`) is unknown: it neither matches nor is excluded and joins the not-known count, and an answer that names `labels` says `page labels as read on or after <day>`: the freshness bound (30 days back) when a `labels` condition lets the store drop pages, else the oldest read it took, plus `<N> pages: label list older than 30 days or never read` for the pages it left not known |
 | `milestone` | value | ticket, pull request | `Ticket.milestone`, a pull request's `milestone`; unknown for a pull request whose connector stores none (`PULL_REQUEST_MILESTONE_CONNECTORS` in `carried_fields.py`: GitLab keeps no milestone on a merge request) |
 | `draft`, `requested_team` | flag; list of values | pull request | the pull request node's `isDraft` and `requestedTeams` (team names), which both GitHub connectors read off the pull request listing. Found by name (lazy). Unknown for a pull request stored before they were written and for a connector that writes neither (GitLab): never `FALSE` or "no team". Decided in the engine, never pushed into the scan, and not held by the record index document |
+| `review_decision` | value (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`) | pull request | the pull request node's `reviewDecision`, GitHub's `PullRequest.reviewDecision`, read by both GitHub connectors in one GraphQL call per page of the pull request listing. `missing` is a pull request read (`reviewReadAt` set) that GitHub gave none for; one not read (stored before, a missed or rate-limited read, another connector) is unknown. Found by name (lazy); decided in the engine, never pushed |
 | `points` | number | ticket | `Ticket.storyPoints` |
 | `project_status` | text | project | `Project.status` |
 | `health` | value (source names) | project | `Project.health` |
@@ -274,6 +275,14 @@ those (XML, a spreadsheet) must map them first. A group's key is its value excep
 for one that begins with that character, so a filter by a group takes the
 `label`. Other keys have no such mark: `no_value`, `other`,
 `no_state_category:<status>`, and all of `described`.
+
+**Closing issues.** A GitHub pull request links to each issue it may close
+(`PullRequest.closingIssuesReferences`, read with `review_decision`) by a
+`CLOSES` record link, made only to an issue a connector stores (by its address,
+no placeholder). `{"linked_to": {"ids": [issue], "relation": "CLOSES"}}` finds
+the pull requests that close it, and the linked ids go through the same
+readability check as any `linked_to`: an issue the asker cannot open names
+nothing. A pull request whose read was missed keeps the links it had.
 
 **Pull requests.** `labels`, `milestone` and `resolved` read a pull request as
 they read a ticket, so a condition on one of them that names no record type counts

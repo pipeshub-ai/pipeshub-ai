@@ -20,7 +20,13 @@ from app.connectors.core.base.data_processor.record_people import (
     holds_one_person,
 )
 from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
-from app.models.entities import DeliveryStatus, Priority, RecordType, Status
+from app.models.entities import (
+    PULL_REQUEST_REVIEW_DECISIONS,
+    DeliveryStatus,
+    Priority,
+    RecordType,
+    Status,
+)
 from app.models.work_state import StateCategory
 from app.modules.retrieval.record_types import (
     DEAL_TYPES,
@@ -323,6 +329,13 @@ FIELDS: dict[str, RecordField] = by_name((
                 multi=True, missing_is_unknown=True, lazy=True,
                 description="a team still asked to review a pull request, by the team's name; GitHub drops a team "
                             "from the list once it has reviewed; \"in\" matches any"),
+    # Read per page of the pull request listing by the GitHub connectors; "none" only where the read time is stored
+    # (``PULL_REQUEST_READ_AT``), so a pull request not read is not known, never "no decision".
+    RecordField("review_decision", FieldKind.VALUE, Store.PULL_REQUEST, "reviewDecision", PULL_REQUEST_TYPES,
+                PULL_REQUEST_REVIEW_DECISIONS, missing_is_unknown=True, lazy=True,
+                description="GitHub's review decision on a pull request: APPROVED, CHANGES_REQUESTED or "
+                            "REVIEW_REQUIRED; \"missing\" is one GitHub gives none for; not known for pull requests "
+                            "not read"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
@@ -489,12 +502,16 @@ def canonical_field(name: str) -> str:
     return key
 
 
+# A pull request field whose "none" is known only once read: the row part's read time for it. Without one, a missing
+# value is not known.
+PULL_REQUEST_READ_AT: dict[str, str] = {"review_decision": "reviewReadAt"}
+
 # Where the fields only one record type has are found; said wherever the fields are listed without them. It names only
 # fields the registry has, so a model is never sent after one that does not exist.
 LAZY_FIELDS_POINTER = 'Fields that only one record type has are not listed: pass describe=["MAIL"] (a record type) for ' \
     "mail's sender, recipient, subject, attachment and thread fields, describe=[\"FILE\"] for is_folder, and " \
-    'describe=["PULL_REQUEST"] for draft and requested_team. Folders are FILE records too: a count or list of files ' \
-    'adds {"field": "is_folder", "in": ["FALSE"]}.'
+    'describe=["PULL_REQUEST"] for draft, requested_team and review_decision. Folders are FILE records too: a count ' \
+    'or list of files adds {"field": "is_folder", "in": ["FALSE"]}.'
 
 
 def field(name: str) -> RecordField:
@@ -604,6 +621,7 @@ __all__ = [
     "MAIL_LIST_CUT_AT",
     "MAIL_RECIPIENT_LISTS",
     "MAIL_RECIPIENT_PROPERTIES",
+    "PULL_REQUEST_READ_AT",
     "RECIPIENTS_PARTIAL_PROPERTY",
     "RECIPIENTS_PARTIAL_STORED",
     "recipients_may_be_missing",

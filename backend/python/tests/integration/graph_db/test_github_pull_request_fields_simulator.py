@@ -78,6 +78,17 @@ async def org(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
 
 async def test_the_team_connector_stores_each_pull_requests_draft_flag_and_requested_teams(
         org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _draft_and_teams(org, monkeypatch, review=False)
+
+
+async def test_the_team_connector_stores_each_pull_requests_review_decision_and_the_issues_it_closes(
+        org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One GraphQL call per page of pull requests: the decision is stored with its read time, and the issue the
+    pull request closes is joined to it by a CLOSES link that ``linked_to`` finds."""
+    await _draft_and_teams(org, monkeypatch, review=True)
+
+
+async def _draft_and_teams(org: Org, monkeypatch: pytest.MonkeyPatch, *, review: bool) -> None:
     token = f"ghp_sim_{SYNC_LOGIN}"
     api = {"Host": "api.github.com", "Authorization": f"token {token}"}
     http = httpx.AsyncClient(base_url=SIM, timeout=600)
@@ -100,7 +111,9 @@ async def test_the_team_connector_stores_each_pull_requests_draft_flag_and_reque
         {"op": "add_repo", "owner": owner, "name": name, "key": name, "visibility": "private",
          "files": {"README.md": "# pull requests\n"}},
         {"op": "add_team", "org": owner, "slug": team, "key": team, "members": [SYNC_LOGIN], "repos": {name: "write"}},
-        {"op": "add_pull", "repo": name, "title": "Draft work", "draft": True, "requested_teams": [team]},
+        {"op": "add_issue", "repo": name, "title": "Closed by draft", "key": f"{name}-issue"},
+        {"op": "add_pull", "repo": name, "title": "Draft work", "draft": True, "requested_teams": [team],
+         "review_decision": "CHANGES_REQUESTED", "closes": [f"{name}-issue"]},
         {"op": "add_pull", "repo": name, "title": "Ready work"},
     ])
     listed = (await call("GET", f"/repos/{owner}/{name}/pulls?state=all&per_page=100", as_api=True)).json()
@@ -136,4 +149,10 @@ async def test_the_team_connector_stores_each_pull_requests_draft_flag_and_reque
     assert found({"field": "draft", "in": ["TRUE"]}) == (["Draft work"], {})
     assert found({"field": "requested_team", "in": [team.upper()]}) == (["Draft work"], {})
     assert found({"field": "requested_team", "missing": True}) == (["Ready work"], {})
+    if review:
+        (issue,) = [d for d in await org.records(app_id) if d.get("recordType") == "TICKET"]
+        assert found({"field": "review_decision", "in": ["CHANGES_REQUESTED"]}) == (["Draft work"], {})
+        # Read with none: known none, never unknown.
+        assert found({"field": "review_decision", "missing": True}) == (["Ready work"], {})
+        assert found({"linked_to": {"ids": [issue["id"]], "relation": "CLOSES"}}) == (["Draft work"], {})
     await http.aclose()

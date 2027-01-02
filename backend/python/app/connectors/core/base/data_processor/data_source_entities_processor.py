@@ -1131,6 +1131,7 @@ class DataSourceEntitiesProcessor:
         RecordRelations.CAUSES.value,
         RecordRelations.CAUSED_BY.value,
         RecordRelations.RELATED.value,
+        RecordRelations.CLOSES.value,
         RecordRelations.LINKED_TO.value,
         RecordRelations.FOREIGN_KEY.value,
     ]
