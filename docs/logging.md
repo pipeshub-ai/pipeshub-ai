@@ -1261,6 +1261,12 @@ author's own words.
 A request whose answer depends on a person, a container or a parent that a dashboard names writes `http.request.end` and
 `upstream.call.end` without `duration_ms` (`leaveTimeOutOfLogs`): how long it took could tell whether that person found something.
 
+## Pins (Node)
+
+`pins.source_failed` (WARNING): a store that a person's list of pins depends on could not be read; the list is answered without it.
+`kind` is `dashboard` or `artifact`, and `error_class` the class of the failure. For files it comes beside the `upstream.call.end` of the
+call. Never which item, nor how many are hidden: that would tell of items the person may not know of. Pinning is no audit event.
+
 ## Configuration audit events (Node)
 
 Every settings change an admin saves through the configuration manager (`/api/v1/configurationManager`) is one INFO line on

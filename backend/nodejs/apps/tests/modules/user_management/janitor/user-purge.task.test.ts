@@ -19,6 +19,7 @@ import { createGroupPurgeTask } from '../../../../src/modules/user_management/ja
 import type { GroupDto } from '../../../../src/libs/repositories/group';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
 import { setDashboardRepository } from '../../../../src/libs/repositories/dashboard';
+import { setItemPinRepository } from '../../../../src/libs/repositories/item-pin';
 import { noDashboards } from '../../../helpers/no-dashboards';
 import { setSemanticSearchRepository } from '../../../../src/libs/repositories/semantic-search';
 import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
@@ -1202,10 +1203,12 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
   beforeEach(() => {
     setUserRepository({ getAny: async () => null } as never);
     setDashboardRepository(noDashboards());
+    setItemPinRepository({ erasePerson: async () => 0 } as never);
   });
   afterEach(() => {
     setUserRepository();
     setDashboardRepository();
+    setItemPinRepository();
     setConversationRepository();
     setSemanticSearchRepository();
     setActivityRepository();
@@ -1329,10 +1332,12 @@ describe("userPurge: the person's own documents", () => {
   beforeEach(() => {
     setUserRepository({ getAny: async () => null } as never);
     setDashboardRepository(noDashboards());
+    setItemPinRepository({ erasePerson: async () => 0 } as never);
   });
   afterEach(() => {
     setUserRepository();
     setDashboardRepository();
+    setItemPinRepository();
     setConversationRepository();
     setSemanticSearchRepository();
     setActivityRepository();
@@ -1387,13 +1392,14 @@ describe("userPurge: the person's own documents", () => {
     expect(await run({ heirUserId: HEIR }, [])).to.deep.equal({ failed: 'No admin is there to take the dashboards over', calls: [] });
   });
 
-  it('erases dashboards, chats, searches, activities, token calls, used reset links, revoked access tokens, sign-ins, picture and Slack links of the person, in their org', async () => {
+  it('erases dashboards, pins, chats, searches, activities, token calls, used reset links, revoked access tokens, sign-ins, picture and Slack links of the person, in their org', async () => {
     const calls: string[] = [];
     const note = (name: string) => async (...args: unknown[]) => {
       calls.push(`${name}:${String(args[0])}:${String(args[1])}`);
       return 0;
     };
     setDashboardRepository(noDashboards({ erasePerson: note('dashboards') }));
+    setItemPinRepository({ erasePerson: note('pins') } as never);
     setConversationRepository({ listOwnedForHandover: async () => [], softDeleteByOwner: note('chats') } as never);
     setSemanticSearchRepository({ deleteVisible: note('searches') } as never);
     setActivityRepository({ deleteForUser: note('activities') } as never);
@@ -1407,7 +1413,7 @@ describe("userPurge: the person's own documents", () => {
     await eraseUserDocs({ _id: U1, orgId: ORG, email: 'u1@test.local' } as UserDto, DELETED);
 
     expect(calls).to.deep.equal(
-      ['dashboards', 'chats', 'searches', 'activities', 'agentCalls', 'resetLinks', 'accessTokens', 'sessions', 'picture', 'slack'].map((n) => `${n}:${ORG}:${U1}`),
+      ['dashboards', 'pins', 'chats', 'searches', 'activities', 'agentCalls', 'resetLinks', 'accessTokens', 'sessions', 'picture', 'slack'].map((n) => `${n}:${ORG}:${U1}`),
     );
   });
 });

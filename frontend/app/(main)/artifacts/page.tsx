@@ -14,6 +14,7 @@ import {
   streamRecordForPreview,
 } from '@/app/components/file-preview/utils';
 import { KnowledgeBaseApi } from '@/app/(main)/knowledge-base/api';
+import { PinnedGroup, usePinsStore } from '@/app/components/pins';
 import { ShareSidebar } from '@/app/components/share';
 import { LibraryViews } from '@/app/components/library-views';
 import { toast } from '@/lib/store/toast-store';
@@ -317,6 +318,7 @@ function ArtifactsPageContent() {
     }
     const pageBefore = useArtifactsStore.getState().page;
     removeItem(item.artifactId);
+    usePinsStore.getState().forget({ kind: 'artifact', id: item.artifactId });
     // The row and its menu button are gone; keep keyboard focus in the list.
     listRef.current?.focus();
     if (previewItem?.artifactId === item.artifactId) closePreview();
@@ -412,6 +414,7 @@ function ArtifactsPageContent() {
           </TextField.Root>
         </Flex>
       )}
+      <PinnedGroup onEmptied={() => listRef.current?.focus()} />
       <ArtifactsFilterBar />
       <ArtifactsDataTable
         items={items}
