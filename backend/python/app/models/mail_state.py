@@ -10,6 +10,8 @@ property is ever written as null.
 
 from __future__ import annotations
 
+from app.config.constants.arangodb import Connectors
+
 MAIL_FLAG_STATUSES: tuple[str, ...] = ("FLAGGED", "COMPLETE", "NONE")
 MAIL_IMPORTANCES: tuple[str, ...] = ("HIGH", "NORMAL", "LOW")
 
@@ -28,3 +30,12 @@ MAIL_STATE_PROPERTIES: dict[str, str] = {
     "attachment_names": "attachmentNames",
     "list_id": "listId",
 }
+
+# The connectors whose mails carry their state to the store. Each addition is its own reviewed change, as for
+# ``mail_fields.MAIL_FIELD_WRITERS``; a connector not listed keeps every state property absent, so it reads as unknown.
+MAIL_STATE_WRITERS: frozenset[Connectors] = frozenset({Connectors.OUTLOOK, Connectors.OUTLOOK_INDIVIDUAL})
+
+
+def writes_mail_state(connector: object) -> bool:
+    """Whether ``connector`` (a ``Connectors`` member or its value) writes the mail state properties."""
+    return any(connector in (member, member.value) for member in MAIL_STATE_WRITERS)

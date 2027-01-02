@@ -125,6 +125,7 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     OutlookFolderInventoryMixin,
     cap_attachment_indexing,
     cap_mailbox_calls,
+    carries_mail_state,
     close_graph_client,
     graph_stream_error,
     iter_graph_stream,
@@ -132,6 +133,7 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     mail_core_fields,
     mail_sender,
     mail_sent_at,
+    mail_state_fields,
     mail_thread_ref,
     notify_sync_outcome,
     open_graph_stream,
@@ -2868,7 +2870,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 mailbox_id=user.source_user_id, recipient_tally=self._recipient_tally,
             )
             if email_update and await self._nothing_to_write(email_update):
-                email_update = None  # and no attachment listing
+                return ([email_update] if carries_mail_state(email_update.record) else []), True
             if email_update:
                 updates.append(email_update)
 
@@ -2984,6 +2986,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 internet_message_id=message.internet_message_id or '',
                 conversation_index=normalize_conversation_index(message.conversation_index),
                 **mail_core_fields(message, mailbox_id, recipient_tally),
+                **mail_state_fields(message),
             )
 
             held = held_metadata(existing_record)
