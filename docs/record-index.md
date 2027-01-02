@@ -268,8 +268,16 @@ names (`app/connectors/sources/atlassian/jira/enrichment/site_fields.py`).
   search's answer names the account or `GET /myself` confirms it. An open waits half a
   second for that; a slower answer counts for the next 10 minutes. Without one, the issue counts as not read.
 
-Jira Data Center and the other sources (Linear, GitHub, Salesforce) register no custom fields: each needs its own adapter
-and field-list read, like Jira Cloud's.
+Salesforce (`app/connectors/sources/salesforce/custom_fields.py`) registers, from the describe answers its record steps
+read anyway, the custom fields of deals, cases and tasks, every one `restricted` (field-level security decides per user),
+a custom lookup to a user as a person and one to a deal, case or task as a record reference, both restricted too; and the
+standard fields people filter on that no normalised field holds (a deal's stage, forecast category, lead source, type,
+probability and record type; a case's origin, reason, escalation and record type). A standard field is `record` when
+field-level security hides it from nobody who can read its object, by the rights the record steps follow in that sync,
+and no attribute at all otherwise, so its value is never asked for.
+
+Jira Data Center and the other sources (Linear, GitHub) register no custom fields: each needs its own adapter and
+field-list read, like Jira Cloud's.
 
 ## Projector
 

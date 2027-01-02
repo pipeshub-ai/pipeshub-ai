@@ -61,6 +61,10 @@ if TYPE_CHECKING:
 
 CONN = "conn-sf-1"
 ORG = "org-sf-1"
+# The standard fields the record queries select that are kept as attributes, open as nobody is hidden from them here
+# (test_salesforce_standard_attributes.py has the rest).
+SHOWN_STANDARD = frozenset({"Opportunity.StageName", "Opportunity.Type", "Opportunity.Probability"})
+REGISTERED = salesforce_world.ATTRIBUTE_IDS | SHOWN_STANDARD
 
 
 def _key(field_id: str) -> str:
@@ -239,7 +243,7 @@ class TestDefinitionsPass:
         connector = _connector(_Describes())
         await connector._load_attribute_fields("59.0")
         stored = await GenerationalCatalogStore(connector.config_service).load(ORG)
-        assert {d.key for d in stored} == {_key(f) for f in salesforce_world.ATTRIBUTE_IDS}
+        assert {d.key for d in stored} == {_key(f) for f in REGISTERED}
         assert connector._attribute_fields_read
 
     async def test_the_describes_are_shared_with_the_record_steps(self, values_on) -> None:
@@ -259,8 +263,7 @@ class TestDefinitionsPass:
     async def test_while_values_are_not_written_no_field_is_asked_for(self) -> None:
         connector = _connector(_Describes())
         await connector._load_attribute_fields("59.0")
-        assert len(await GenerationalCatalogStore(connector.config_service).load(ORG)) == len(
-            salesforce_world.ATTRIBUTE_IDS)
+        assert len(await GenerationalCatalogStore(connector.config_service).load(ORG)) == len(REGISTERED)
         assert connector._with_attribute_fields("Opportunity", OPPORTUNITY_SOQL) == OPPORTUNITY_SOQL
 
     async def test_every_other_connector_on_the_writers_list_leaves_salesforce_fields_unasked(
@@ -405,7 +408,7 @@ class TestCoverage:
 
     async def test_the_fetched_keys_are_indexed_after_a_complete_full_run(self, values_on) -> None:
         states = await self._states(complete=True)
-        assert set(states) == {_key(f) for f in salesforce_world.ATTRIBUTE_IDS}
+        assert set(states) == {_key(f) for f in REGISTERED}
         assert set(states.values()) == {INDEXED}
 
     async def test_otherwise_every_key_is_building(self, values_on) -> None:
