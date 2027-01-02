@@ -37,6 +37,7 @@ import type { ConnectorInstance, ConnectorConfig } from '../../types';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { PermissionLockIcon, useUserPermission } from '@/config';
 import { shownAccessMode } from '../../utils/user-access-mode';
+import { WorkspaceAccessValue } from '../user-access/workspace-access-warning';
 
 // ========================================
 // Props
@@ -326,7 +327,13 @@ export function InstanceCard({
         {accessMode ? (
           <InfoRow
             label={t('workspace.connectors.fields.notion.accessMode.label')}
-            value={t(`workspace.connectors.fields.notion.accessMode.options.${accessMode}`)}
+            value={
+              accessMode === 'workspace' ? (
+                <WorkspaceAccessValue />
+              ) : (
+                t(`workspace.connectors.fields.notion.accessMode.options.${accessMode}`)
+              )
+            }
           />
         ) : null}
 

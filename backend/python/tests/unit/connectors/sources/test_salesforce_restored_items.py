@@ -12,6 +12,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
+from urllib.parse import unquote
 
 import pytest
 
@@ -26,7 +27,9 @@ DEAL, TASK = "006000000000001AAA", "00T000000000001AAA"
 PLAN, NOTES, OFFER = "069000000000001AAA", "069000000000002AAA", "069000000000003AAA"      # the documents
 EMAIL = "02s000000000001AAA"
 OLD = "2024-05-01T10:00:00.000+0000"
-_IN = re.compile(r"(\w+) IN \(((?:'\w+',? ?)+)\)")
+_VALUE = r"'((?:[^'\\]|\\.)*)'"
+_IN = re.compile(rf"(\w+) IN \(((?:{_VALUE},? ?)+)\)")
+_FLAG = re.compile(r"\b(IsActive|IsFrozen) = true")
 _SINCE = re.compile(r"(\w+) (>=?|<=?) (\d{4}-\d\d-\d\dT[\d:]+)Z")
 CONNECTOR_ID = "salesforce-1"
 
@@ -49,8 +52,9 @@ class _Org:
 
     def add_file(self, document: str, name: str, record: str, record_type: str) -> None:
         self.add("ContentDocument", document)
+        extension = name.rpartition(".")[2]
         self.add("ContentVersion", f"068{document[3:]}", ContentDocumentId=document, Title=name, PathOnClient=name,
-                 ContentSize=3, FileExtension="pdf", FileType="PDF", Checksum=f"md5-{name}")
+                 ContentSize=3, FileExtension=extension, FileType=extension.upper(), Checksum=f"md5-{name}")
         self.add("ContentDocumentLink", f"{document}-{record}", ContentDocumentId=document, LinkedEntityId=record,
                  LinkedEntity={"Type": record_type})
 
@@ -71,15 +75,27 @@ class _Org:
     def _matches(self, row: dict[str, Any], where: str) -> bool:
         if "(SELECT" in where:
             return False      # deals and cases by their Chatter posts: there are none
-        named = [(row.get(field) or "", re.findall(r"\w+", values)) for field, values in _IN.findall(where)]
-        return all(value[:15] in {v[:15] for v in values} for value, values in named) and all(      # 15 or 18 characters
+        if not all(row.get(flag, True) for flag in _FLAG.findall(where)):
+            return False
+        named = [(field, row.get(field) or "", values) for field, values, _last in _IN.findall(where)]
+        return all(self._is_one_of(*one) for one in named) and all(
             {">=": row[field][:19] >= at, ">": row[field][:19] > at, "<=": row[field][:19] <= at, "<": row[field][:19] < at}[op]
             for field, op, at in _SINCE.findall(where)
         )
 
+    @staticmethod
+    def _is_one_of(field: str, value: str, values: str) -> bool:
+        """An id has 15 or 18 characters. Any other text is compared whole, upper and lower case alike."""
+        listed = [re.sub(r"\\(.)", r"\1", one) for one in re.findall(_VALUE, values)]
+        if field.endswith("Id"):
+            return value[:15] in {one[:15] for one in listed}
+        return value.lower() in {one.lower() for one in listed}
+
     def _query(self, q: str, *, deleted: bool) -> SalesforceResponse:
         sobject = re.search(r" FROM (\w+)", q).group(1)
         where = q.partition(" WHERE ")[2].partition(" ORDER BY ")[0]
+        if len(_IN.findall(where)) < where.count(" IN ('"):
+            return SalesforceResponse(success=False, error="MALFORMED_QUERY", status_code=400)      # an unescaped quote
         deleted = deleted and "IsDeleted = false" not in where
         found = [dict(r) for r in self.rows[sobject].values() if (deleted or not r["IsDeleted"]) and self._matches(r, where)]
         return SalesforceResponse(success=True, data={"records": found, "done": True, "totalSize": len(found)})
@@ -89,6 +105,13 @@ class _Org:
 
     async def soql_query_all(self, api_version: str, q: str) -> SalesforceResponse:
         return self._query(q, deleted=True)
+
+    async def composite(self, version: str, data: dict[str, Any]) -> SalesforceResponse:
+        answers = [(part, self._query(unquote(part["url"].partition("?q=")[2]), deleted="/queryAll/" in part["url"]))
+                   for part in data["compositeRequest"]]
+        return SalesforceResponse(success=True, data={"compositeResponse": [
+            {"referenceId": part["referenceId"], "httpStatusCode": answer.status_code or 200, "body": answer.data}
+            for part, answer in answers]})
 
     async def sobject_describe(self, api_version: str, sobject: str) -> SalesforceResponse:
         return SalesforceResponse(success=False, error="HTTP 404", status_code=404)      # every field is asked for
@@ -166,15 +189,15 @@ class TestSalesforceFiles(RestoredItemContract):
         assert source.where(source.item) == [LIVE]
         assert source.trash.indexed_again(source.item)
 
-    async def test_taken_off_its_deal_and_attached_again_it_comes_back_with_a_full_sync(self, source: _Salesforce) -> None:
-        """An incremental sync reads files that changed, and attaching one does not change it."""
+    async def test_taken_off_its_deal_and_attached_again_it_comes_back(self, source: _Salesforce) -> None:
+        """Attaching a file does not change the file itself."""
         await source.sync()
         link = source.org.rows["ContentDocumentLink"].pop(f"{PLAN}-{DEAL}")
         await source.sync()
         assert source.where(source.item) == [TRASH]
 
         source.org.rows["ContentDocumentLink"][link["Id"]] = link
-        await source.full_sync()
+        await source.sync()
 
         assert source.where(source.item) == [LIVE]
 

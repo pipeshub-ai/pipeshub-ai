@@ -14,6 +14,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 import { useUploadStore } from '@/lib/store/upload-store';
 import { clearSessionCache } from '@/lib/api/session-cache';
+import { refusedPictures } from '@/lib/api/upload-readiness';
 
 vi.mock('@/lib/store/auth-store', () => ({
   useAuthStore: { getState: () => ({ isHydrated: true }) },
@@ -119,6 +120,45 @@ describe('useKbStreamUpload', () => {
     const items = useUploadStore.getState().items;
     expect(items[0]!.status).toBe('failed');
     expect(items[0]!.errors).toEqual(['Unsupported file type']);
+  });
+
+  it('takes out a picture no model can read yet, sends the rest, and sends nothing when only pictures were chosen', async () => {
+    const { KnowledgeBaseApi } = await import('@/knowledge-base/api');
+    vi.mocked(refusedPictures).mockImplementation(async (entries) => entries.filter((e) => e.file.name === 'photo.png'));
+    scriptedEvents = [
+      { event: 'file:succeeded', data: { filePath: 'a.txt' } },
+      { event: 'done', data: {} },
+    ];
+    const hook = mountHook(() => useKbStreamUpload({ getKbId: async () => 'kb1' }));
+    const send = (...names: string[]) => act(async () => void (await hook.current.uploadFiles(names.map(makeFile))));
+
+    await send('photo.png');
+    expect(KnowledgeBaseApi.streamUpload).not.toHaveBeenCalled();
+    expect(useUploadStore.getState().items.map((i) => i.status)).toEqual(['failed']);
+
+    useUploadStore.getState().clearAll();
+    await send('a.txt', 'photo.png');
+    vi.mocked(refusedPictures).mockImplementation(async () => []);
+    expect(vi.mocked(KnowledgeBaseApi.streamUpload).mock.calls.map((c) => (c[2] as File[]).map((f) => f.name))).toEqual([['a.txt']]);
+    expect(Object.fromEntries(useUploadStore.getState().items.map((i) => [i.name, i.status]))).toEqual({
+      'a.txt': 'completed',
+      'photo.png': 'failed',
+    });
+  });
+
+  it('sends nothing when the person signs out while a picture is being asked about', async () => {
+    const { KnowledgeBaseApi } = await import('@/knowledge-base/api');
+    vi.mocked(refusedPictures).mockImplementationOnce(async () => {
+      clearSessionCache();
+      return [];
+    });
+    const hook = mountHook(() => useKbStreamUpload({ getKbId: async () => 'kb1' }));
+    let finished: boolean | undefined;
+    await act(async () => {
+      finished = await hook.current.uploadFiles([makeFile('a.txt'), makeFile('photo.png')]);
+    });
+    expect(finished).toBe(false);
+    expect(KnowledgeBaseApi.streamUpload).not.toHaveBeenCalled();
   });
 
   it('fails every file immediately, without calling streamUpload, when getKbId rejects', async () => {

@@ -6,6 +6,7 @@ import { activeOrgIds } from '../../../libs/repositories/agent-harness/active-or
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getCredentialRepository } from '../../../libs/repositories/credential';
 import { getDashboardRepository } from '../../../libs/repositories/dashboard';
+import { getItemPinRepository } from '../../../libs/repositories/item-pin';
 import { getOAuthTokenRepository } from '../../../libs/repositories/oauth-token';
 import { getPictureRepository } from '../../../libs/repositories/picture';
 import { getResetLinkRepository } from '../../../libs/repositories/reset-link';
@@ -208,7 +209,8 @@ async function passOnDashboards(
   }
 }
 
-/** Dashboards go to the heir (only the shared ones when their data is to be deleted), and the person's id leaves those of others.
+/** Dashboards go to the heir (only the shared ones when their data is to be deleted), and the person's id leaves those of others;
+ * their pins go.
  * Chats and search history go to their own purge (but for chats a project's people still open), then activities, the calls
  * made with their tokens, used reset links, their revoked access tokens, sign-ins (refresh-token families), picture and Slack links. */
 export async function eraseUserDocs(
@@ -237,6 +239,8 @@ export async function eraseUserDocs(
   await passOnDashboards(user, signal);
   stillOurs();
   await getDashboardRepository().erasePerson(orgId, userId, signal);
+  stillOurs();
+  await getItemPinRepository().erasePerson(orgId, userId);
   stillOurs();
   await eraseOwnChats(orgId, userId, deletedAt);
   stillOurs();

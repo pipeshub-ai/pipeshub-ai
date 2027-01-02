@@ -67,6 +67,20 @@ async def test_the_query_is_scoped_to_the_org_connector_and_repo(repo: base._Rep
     assert await _find(repo, ["requests:"], record_group_ids=[repo.group_id]) == {"function:fetch": ["requests:get"]}
 
 
+async def test_after_key_resumes_strictly_after_the_last_key_read(repo: base._Repo) -> None:
+    await base._build(repo)
+    prefixes = ["requests:", "yaml:"]
+    first = await repo.graph.find_blocks_by_external_ref_prefix(
+        repo.org_id, repo.connector_id, prefixes, 1, raise_on_error=True)
+    rest = await repo.graph.find_blocks_by_external_ref_prefix(
+        repo.org_id, repo.connector_id, prefixes, 10, raise_on_error=True, after_key=first[0]["_key"])
+    whole = await _find(repo, prefixes)
+    assert len(first) == 1 and len(rest) == 1 and first[0]["_key"] < rest[0]["_key"]
+    assert {r["qualifiedName"] for r in first + rest} == set(whole)
+    assert await repo.graph.find_blocks_by_external_ref_prefix(
+        repo.org_id, repo.connector_id, prefixes, 10, raise_on_error=True, after_key=rest[0]["_key"]) == []
+
+
 async def test_a_lapsed_owners_external_refs_never_replace_a_newer_builds(repo: base._Repo) -> None:
     """Two owners write the same blocks' lists, the older one late (its lease lapsed after its last check): the newer owner's stay."""
     await base._build(repo)

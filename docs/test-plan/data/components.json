@@ -1234,6 +1234,7 @@
         "backend/nodejs/apps/src/modules/agent-harness/application/run-followups-service.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/run-timeline-service.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/own-answers.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/dashboard-proposals.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/followups.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/run-content.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/activity-panel.ts",
@@ -1245,6 +1246,7 @@
         "backend/nodejs/apps/src/modules/agent-harness/transport/followups-controller.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/activity-journal.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/projection/r27rest-fu1-file-kinds.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/model-response.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/stream-http.ts",
         "backend/python/app/harness/activity.py",
         "backend/python/harness_core/activity/__init__.py",
@@ -1260,6 +1262,9 @@
         "contracts/harness/vectors/tool-display-names.json"
       ],
       "tests": [
+        "backend/nodejs/apps/tests/modules/agent-harness/dashboard-proposal-audience.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/dashboard-proposal-cut-runs.test.ts",
+        "backend/python/tests/unit/harness/test_dashboards_tools.py",
         "backend/nodejs/apps/tests/modules/agent-harness/projection/**",
         "backend/nodejs/apps/tests/integrations/slack-bot/tool-display.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/sse-sink.test.ts",

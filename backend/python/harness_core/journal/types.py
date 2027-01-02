@@ -289,6 +289,9 @@ ATTACHMENT_COUNT: Final = "attachment_count"
 # context.noted, a resolved note (MEM-V2 V1.5): Node names it only while every live worker can fold the event, so a
 # session never holds one that a worker in the fleet cannot read
 RESOLVED_NOTES: Final = "resolved_notes"
+# x.pipeshub.dashboard.proposed: a dashboard suggested to the run's person. Node names it once it shows a proposal to that
+# person alone, wherever a run is read; the tool that proposes is offered only then
+DASHBOARD_PROPOSALS: Final = "dashboard_proposals"
 # POST /runs/{runId}/live: a Node without a Redis server takes the run's live frames there
 LIVE_FRAMES: Final = "live_frames"
 
@@ -491,6 +494,7 @@ __all__ = [
     "COMMAND_ACTIVITY",
     "CONTEXT_COMPACTED",
     "CONTEXT_COMPACTED_AUTO",
+    "DASHBOARD_PROPOSALS",
     "RESOLVED_NOTES",
     "FOLLOWUPS",
     "CHILD_GRANTS",

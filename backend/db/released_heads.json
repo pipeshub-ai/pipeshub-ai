@@ -1,17 +1,18 @@
 {
-  "release": "v2.0.0",
+  "release": "v2.1.0",
   "epochs": {
     "content": 8,
     "conversation": 21,
-    "graph": 55,
+    "graph": 60,
     "harness": 18,
-    "identity": 13,
+    "identity": 15,
+    "ingest": 2,
     "integrations": 4,
     "kernel": 27,
     "kg": 42,
     "migration": 3,
     "oauth": 8,
-    "platform": 32,
+    "platform": 33,
     "platform_data": 14,
     "retrieval": 17
   },

@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.connectors.core.base.source_metadata import keep_shown_fields
 from app.models.entities import learn_app_types, substitute_user_email
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.utils.chat_helpers import (
@@ -118,6 +119,7 @@ async def cite_listed_records(
             link = doc.get("webUrl")
             if isinstance(link, str):  # a shared mailbox's link opens as the person who asked
                 listed[record_id]["webUrl"] = substitute_user_email(link, state.get("user_email"), doc.get("connectorName"))
+    await keep_shown_fields(listed.values())
     urls = {rid: listing_citation_url(build_record_page_web_url(frontend_url, rid)) for rid in listed}
     listed = {rid: doc for rid, doc in listed.items() if urls[rid]}
     if not listed:

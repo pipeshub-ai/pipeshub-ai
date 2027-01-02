@@ -4,7 +4,9 @@ Salesforce's getDeleted resource lists, per object, the ids deleted in a window 
 bin and hard deletes alike) for up to 15 days, or less once the org's delete log is purged
 (``earliestDateAvailable``). When the window since the last sync is no longer covered,
 the object's live ids are listed in full instead and whatever PipesHub holds that is not
-among them is removed.
+among them is removed. Not where the connected user need not see every record of the object
+(sight.py): the log names only what they could see. That goes, and once they see them all the
+log is read again from where they last did.
 
 Only a definite answer removes anything: a getDeleted response that lists the id, or a
 listing that ran to the end. A failed or partial read raises, so nothing is removed for that
@@ -25,7 +27,7 @@ from app.models.entities import RecordGroupType, RecordType
 from app.utils.time_conversion import parse_timestamp
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
     from logging import Logger
 
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -52,6 +54,8 @@ HELD_ACCOUNT_GROUPS_KEY = "deleted_Account_held"
 
 # getDeleted needs start more than a minute before end (seconds are ignored).
 _MIN_WINDOW_MS = 2 * 60 * 1000
+# Salesforce keeps the log for 15 days at most.
+_LOG_DAYS_MS = 14 * 24 * 60 * 60 * 1000
 
 
 class DeletionStart(Enum):
@@ -61,11 +65,16 @@ class DeletionStart(Enum):
 
     FROM_NOW = "from_now"     # a complete full sync just wrote everything: track an untracked object from its start
     RECONCILE = "reconcile"   # a complete sync: list the object's live ids and remove the rest
+    NAMED = "named"           # the connected user does not see all of them: remove what the log names, move no checkpoint
     LATER = "later"           # an incomplete sync: remove nothing the log does not list, move no checkpoint over it
 
 
 class DeletionReadError(RuntimeError):
     """Salesforce did not give a definite answer; nothing was removed."""
+
+
+class WentOutOfSight(Exception):
+    """Some of what a listing lacks is not gone: the connected user does not see it any more."""
 
 
 @dataclass(frozen=True)
@@ -79,6 +88,14 @@ class IdPages(Protocol):
     """(SOQL, through queryAll) -> pages of rows; a page that fails raises."""
 
     def __call__(self, soql: str, *, query_all: bool) -> AsyncIterator[list[dict[str, Any]]]: ...
+
+
+class BeforeRemoval(Protocol):
+    """Hears which ids of an object are about to be taken out as deleted. ``listed``: they are only missing from a listing
+    of it, and not named by the delete log. Raises ``WentOutOfSight`` when they may not go."""
+
+    def __call__(self, sobject: str, ids: list[str], *, listed: bool) -> Awaitable[None]: ...
+
 
 _SF_ID = re.compile(r"^[a-zA-Z0-9]{15}([a-zA-Z0-9]{3})?$")
 _IN_BATCH = 300
@@ -97,7 +114,12 @@ class SalesforceDeletions:
         logger: Logger,
         now_ms: Callable[[], int],
         list_ids: IdPages,
+        before_removal: Optional[BeforeRemoval] = None,
+        *,
+        links_read: bool = False,
     ) -> None:
+        """``links_read``: whether this sync has read the links of all records, so that the files on them are settled by
+        those (file_links.py)."""
         self._source = data_source
         self._processor = processor
         self._store = data_store_provider
@@ -106,6 +128,8 @@ class SalesforceDeletions:
         self._logger = logger
         self._now_ms = now_ms
         self._list_ids = list_ids
+        self._before_removal = before_removal
+        self._links_read = links_read
 
     async def run(self, api_version: str, run_started_ms: int, *, full_run: bool = False) -> None:
         """``full_run``: this sync read everything that exists, so only deletions from its
@@ -123,7 +147,11 @@ class SalesforceDeletions:
         mode: DeletionStart = DeletionStart.RECONCILE,
     ) -> None:
         key = f"deleted_{sobject}"
-        since = (await self._sync_point.read_sync_point(key) or {}).get("lastSyncTimestamp")
+        point = await self._sync_point.read_sync_point(key) or {}
+        since = point.get("lastSyncTimestamp")
+        if mode is DeletionStart.NAMED:
+            await self._remove_named(api_version, sobject, key, max(since or 0, point.get("namedUntil") or 0))
+            return
         if not since:
             if mode is DeletionStart.LATER:
                 return
@@ -155,6 +183,17 @@ class SalesforceDeletions:
             covered = window.covered_ms or end_ms
         await self._sync_point.update_sync_point(key, {"lastSyncTimestamp": checkpoint_for(covered)})
 
+    async def _remove_named(self, api_version: str, sobject: str, key: str, since_ms: int) -> None:
+        """``since_ms``: up to where the log was read, in whatever mode. The checkpoint stays behind, where the connected user
+        last saw every record: what was deleted out of their sight is named only when they see them all again."""
+        end_ms = self._now_ms()
+        start_ms = max(since_ms, end_ms - _LOG_DAYS_MS)
+        if end_ms - start_ms < _MIN_WINDOW_MS:
+            return
+        window = await self._read_deleted(api_version, sobject, start_ms, end_ms)
+        await self._remove(sobject, window.ids)
+        await self._sync_point.update_sync_point(key, {"namedUntil": checkpoint_for(window.covered_ms or end_ms)})
+
     async def _read_deleted(self, api_version: str, sobject: str, start_ms: int, end_ms: int) -> DeletedWindow:
         response = await self._source.s_object_get_deleted(
             sobject_api_name=sobject,
@@ -167,9 +206,8 @@ class SalesforceDeletions:
             if "INVALID_REPLICATION_DATE" in detail:
                 return DeletedWindow([], None, True)
             if response.status_code in (400, 404) and "REQUEST_LIMIT_EXCEEDED" not in detail:
-                # An object Salesforce does not replicate has no delete log: list it instead.
-                self._logger.warning("getDeleted is not available for %s (%s); listing it instead",
-                                     sobject, response.status_code)
+                # An object Salesforce does not replicate has no delete log: only a listing tells.
+                self._logger.warning("getDeleted is not available for %s (%s)", sobject, response.status_code)
                 return DeletedWindow([], None, True)
             # Salesforce's own answer stays the cause: the sync tells an outage of this one
             # read from a refused sign-in or a spent allowance by it (sync_notices.stops_the_run).
@@ -181,19 +219,18 @@ class SalesforceDeletions:
         if not isinstance(rows, list):
             raise DeletionReadError(f"getDeleted for {sobject} returned no deletedRecords list")
         earliest = _ms(data.get("earliestDateAvailable"))
-        if earliest is not None and earliest > start_ms:
-            return DeletedWindow([], None, True)
         ids = [str(r["id"]) for r in rows if isinstance(r, dict) and r.get("id")]
-        return DeletedWindow(ids, _ms(data.get("latestDateCovered")), False)
+        return DeletedWindow(ids, _ms(data.get("latestDateCovered")), earliest is not None and earliest > start_ms)
 
     # ------------------------------------------------------------------ removal
 
-    async def _remove(self, sobject: str, ids: list[str]) -> None:
+    async def _remove(self, sobject: str, ids: list[str], *, listed: bool = False) -> None:
+        """``listed``: these are missing from a listing."""
         if not ids:
             return
         # A record restored from the recycle bin since it was deleted is live again; the
         # log still lists the delete. Only ids a normal query no longer returns go.
-        ids = await self._still_deleted(sobject, ids)
+        ids = await self._still_deleted(sobject, ids, listed=listed)
         if not ids:
             return
         record_type = TRACKED[sobject]
@@ -210,7 +247,7 @@ class SalesforceDeletions:
         elif sobject == "ContentDocument":
             doc_ids = {i[:15] for i in ids}
             for node in await self._file_records():
-                if str(node.get("externalRecordId", "")).split("-")[0][:15] in doc_ids:
+                if str(node.get("externalRecordId", "")).split("-")[0][:15] in doc_ids and self._may_be_gone(node):
                     removed += await self._delete(node)
         elif sobject == "Account":
             removed += await self._remove_accounts(ids)
@@ -272,7 +309,7 @@ class SalesforceDeletions:
         elif sobject == "ContentDocument":
             for node in await self._file_records():
                 doc = str(node.get("externalRecordId") or "").split("-")[0]
-                if doc and doc[:15] not in live:
+                if doc and doc[:15] not in live and self._may_be_gone(node):
                     gone.append(doc)
         elif sobject == "Account":
             async with self._store.transaction() as tx_store:
@@ -284,9 +321,14 @@ class SalesforceDeletions:
             gone = [g["externalGroupId"] for g in groups or []
                     if g.get("groupType") == RecordGroupType.SALESFORCE_ORG.value
                     and g.get("externalGroupId") and str(g["externalGroupId"])[:15] not in live]
-        await self._remove(sobject, sorted(set(gone)))
+        await self._remove(sobject, sorted(set(gone)), listed=True)
 
-    async def _still_deleted(self, sobject: str, ids: list[str]) -> list[str]:
+    def _may_be_gone(self, copy: dict[str, Any]) -> bool:
+        """Not a file on a record whose links were read. Salesforce lists only files the connected user may open, so one
+        that is missing from its list need not be deleted."""
+        return not self._links_read or "-" not in str(copy.get("externalRecordId") or "")
+
+    async def _still_deleted(self, sobject: str, ids: list[str], *, listed: bool = False) -> list[str]:
         live: set[str] = set()
         valid = [i for i in dict.fromkeys(ids) if _SF_ID.match(i)]
         for start in range(0, len(valid), _IN_BATCH):
@@ -294,7 +336,10 @@ class SalesforceDeletions:
             soql, query_all = _live_ids_query(sobject, "Id IN ('" + "','".join(batch) + "')")
             async for page in self._list_ids(soql, query_all=query_all):
                 live.update(str(r["Id"])[:15] for r in page if r.get("Id"))
-        return [i for i in valid if i[:15] not in live]
+        deleted = [i for i in valid if i[:15] not in live]
+        if deleted and self._before_removal is not None:
+            await self._before_removal(sobject, deleted, listed=listed)
+        return deleted
 
     # ------------------------------------------------------------------ graph reads
 
@@ -355,4 +400,4 @@ def _ms(value: object) -> Optional[int]:
         return None
 
 
-__all__ = ["SalesforceDeletions", "DeletionReadError", "DeletionStart", "TRACKED"]
+__all__ = ["SalesforceDeletions", "DeletionReadError", "DeletionStart", "TRACKED", "WentOutOfSight"]

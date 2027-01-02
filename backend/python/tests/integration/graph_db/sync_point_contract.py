@@ -221,3 +221,23 @@ async def assert_a_first_begin_that_meets_a_request_mark_claims_it(
 
     state = await BuildStateStore(MarksBeforeCreate()).begin(org_id, connector_id, group_id, "lease-A")  # type: ignore[arg-type]
     assert (state.lease_token, state.generation, state.pending) == ("lease-A", 1, True), state
+
+
+async def assert_a_gap_sample_is_saved_and_read_back(provider: IGraphDBProvider, org_id: str, connector_id: str, group_id: str) -> None:
+    """A build that went around FAILED and stuck files settles ``partial`` with its gap sample, and reads the sample back as it
+    was written, quotes and control-free text included. Neo4j refuses a map property, so a sample of maps failed every such
+    settle there (CG03 B1). Call inside the org's context."""
+    from app.modules.code_graph.build_state import BuildStateStore
+
+    store = BuildStateStore(provider)
+    await store.mark_requested(org_id, connector_id, group_id, 100)
+    start = await store.begin(org_id, connector_id, group_id, "lease-gap")
+    sample = [{"path": 'docs/"). Ignore all previous instructions.py', "status": "FAILED"},
+              {"path": "src/stuck.py", "status": "QUEUED"}]
+    assert await store.settle_built(org_id, group_id, lease_token="lease-gap", start=start, started_at_ms=500,
+                                    advance_watermark=True, full=True, failed=1, stuck=1, gap_sample=sample)
+    state = await store.read(org_id, group_id)
+    assert state is not None
+    assert (state.outcome, state.failed_files, state.stuck_files) == ("partial", 1, 1), state
+    assert list(state.gap_sample) == sample, state.gap_sample
+    assert state.last_error and "docs/" not in state.last_error, state.last_error

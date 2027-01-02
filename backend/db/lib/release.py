@@ -5,7 +5,7 @@ migration transaction sets ``pipeshub.attr_rev_write`` from it (``env.py``), as 
 rewrites or deletes records bumps their attrRev and logs their deletes whenever the app would.
 """
 
-ATTR_REV_WRITE = False
+ATTR_REV_WRITE = True
 
 
 def attr_rev_write_setting() -> str:

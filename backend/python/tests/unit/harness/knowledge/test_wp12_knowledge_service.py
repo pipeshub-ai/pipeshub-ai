@@ -351,6 +351,26 @@ def test_kn08_outsider_written_sources_are_named_from_the_citation_evidence() ->
     assert untrusted_integrity((NewEvent(CITATIONS_EVENT, {"records": {}}, critical=False),)) is None
 
 
+@pytest.mark.parametrize(("kind", "named"), [
+    ("CASE", ("Salesforce",)), ("TASK", ("Salesforce",)), ("FILE", ("Salesforce",)),
+    (None, ("Salesforce",)), (["DEAL"], ("Salesforce",)), ("DEAL", ()), ("PRODUCT", ()),
+])
+def test_kn08_in_salesforce_only_deals_and_products_are_the_organizations_own_words(kind: object, named: tuple[str, ...]) -> None:
+    """A case can come from a web form, a task can be a customer's email, and a file what they attached to either."""
+    for connector, record_type in (("connector", "recordType"), ("connector_name", "record_type")):
+        record: dict[str, Any] = {connector: "SALESFORCE", record_type: kind}
+        assert untrusted_in({"records": {"vr-1": record}}) == named
+        assert untrusted_in({"finalResults": [{"metadata": record}]}) == named
+        assert untrusted_in({"toolRecords": [record]}) == named
+
+
+def test_kn08_a_deal_beside_a_case_does_not_vouch_for_it() -> None:
+    deal, case = ({"connector": "SALESFORCE", "recordType": kind} for kind in ("DEAL", "CASE"))
+    event = NewEvent(CITATIONS_EVENT, {"finalResults": [{"metadata": deal}, {"metadata": case}]}, critical=False)
+    assert untrusted_sources((event,)) == ("Salesforce",)
+    assert untrusted_integrity((event,)) == "external"
+
+
 async def test_kn08_a_slack_result_through_the_gateway_is_marked_untrusted_and_labelled_external() -> None:
     endpoint, log = _gateway(chat_state("alice", FakeRetrieval()))
     slack = await _call(endpoint, SEARCH, query="standup", source_ids=[SLACK])

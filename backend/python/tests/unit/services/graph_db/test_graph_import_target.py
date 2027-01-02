@@ -93,7 +93,10 @@ class _Tx:
     async def fetch(self, _sql: str, _org: str, points: list[str]) -> list[dict]:
         return [r for r in self.held if r["point"] in points]
 
-    async def execute(self, _sql: str, _org: str, _coll: str, payload: str) -> None:
+    async def execute(self, sql: str, *args: str) -> None:
+        if "import_nodes_as_stored" in sql:      # the switch the record trigger reads, set off for the copy's transaction
+            return
+        _org, _coll, payload = args
         self.written += [r["id"] for r in json.loads(payload)]
 
 

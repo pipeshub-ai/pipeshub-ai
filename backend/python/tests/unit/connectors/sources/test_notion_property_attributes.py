@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.config.constants.arangodb import Connectors
 from app.connectors.sources.notion import connector as connector_module
 from app.connectors.sources.notion import property_attributes
 from app.connectors.sources.notion.connector import NotionConnector, _is_unread
@@ -310,12 +311,14 @@ def _connector(answers: list[Any]) -> tuple[NotionConnector, InMemoryConfigServi
     connector._get_fresh_datasource = AsyncMock(return_value=datasource)
     connector._per_user = False
     connector.pages_sync_point = _SyncPoints()  # type: ignore[assignment]
+    # A reindex also reads each unchanged page's comments again: test_notion_comment_cost covers that.
+    connector._read_comments_again = AsyncMock()  # type: ignore[method-assign]
     return connector, config
 
 
 @pytest.fixture
 def writing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.NOTION}))
     monkeypatch.setattr(entities.attr_rev, "ATTR_REV_WRITE", True)
 
 
@@ -371,6 +374,18 @@ async def test_nothing_is_read_while_values_are_not_written() -> None:
     connector, _ = _connector([])
     await connector._load_property_definitions()
     connector._get_fresh_datasource.assert_not_awaited()
+
+
+async def test_every_other_connector_on_the_writers_list_leaves_notion_rows_unread_and_unwritten(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset(Connectors) - {Connectors.NOTION})
+    monkeypatch.setattr(entities.attr_rev, "ATTR_REV_WRITE", True)
+    connector, _ = _connector([_search_answer(world.DATA_SOURCES)])
+    await connector._load_property_definitions()
+    connector._get_fresh_datasource.assert_not_awaited()
+    record = _row_record(world.ROWS[0])
+    connector._set_row_values(record, world.ROWS[0])
+    assert record.source_attributes is None and record.source_version is None
 
 
 #: A row's last_edited_time: Notion rounds it down to the minute.

@@ -257,6 +257,18 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | `UPDATE_CHECK` | `off` turns off the daily check for a newer release (admins' update notice); it sends no data about the install. `install.sh` does not save it: add `UPDATE_CHECK=off` to `.env`, or to the `PIPESHUB_ENV_EXTRA` file on a first install | empty: on |
 | `PIPESHUB_UPDATE_HELPER` | `off` skips the [one-click upgrade helper](#one-click-upgrades-from-the-update-notice) and removes one already set up; `UPDATE_CHECK=off` does the same | empty: set up where supported |
 
+The stores' own usage reporting is off in every Compose file, whatever `TELEMETRY_COLLECTION_FLAG` says: Qdrant
+(`QDRANT__TELEMETRY_DISABLED=true`), Neo4j (`NEO4J_dbms_usage__report_enabled=false`, `NEO4J_client_allow__telemetry=false`),
+ArangoDB (`arangod --server.telemetrics-api=false`) and mongosh: scripted runs such as the healthcheck skip it in
+any Docker container, and the MongoDB service in `docker-compose.yml` (and every file that extends it) writes
+`/etc/mongosh.conf` with `forceDisableTelemetry: true` so an interactive shell reports nothing either. Redis has none. To turn one back on, override the variable or command in a Compose
+override file. `tests/store_telemetry_test.py` checks every Compose file.
+
+Next.js reports nothing either. The image builds the dashboard with `next build` and the hot-reload container runs
+`next dev`; both set `NEXT_TELEMETRY_DISABLED=1`, so building an image sends no usage data to Vercel. The installed app
+serves the built pages from the Node service and runs no Next.js process. `scripts/test_next_telemetry.py` checks every
+Dockerfile stage and script that runs Next.js.
+
 ### App container memory
 
 On a fresh install the installer sizes `APP_MEMORY_LIMIT` from what the machine
@@ -1413,6 +1425,9 @@ To erase the data, set `JANITOR_ORG_PURGE_DRY_RUN=false` in `.env` and run `dock
 hour and erases every organization that was deleted longer ago than the waiting period, including ones deleted before you
 set this. What it erased cannot be restored.
 
+To be sure that nothing is erased, set it to `true`. Left blank, the task follows the switch stored in the app (`orgPurge`
+in `dataRetention`, see below).
+
 The waiting period is 30 days and also applies to other deleted items. To change it (1 to 3650 days), read the settings
 with `GET /api/v1/configurationManager/platform/settings`, change `softDeleteGraceDays` in `dataRetention`, and send the
 whole `dataRetention` back with `POST` to the same path: a value you leave out of it goes back to its default.
@@ -1480,6 +1495,18 @@ MCP server and the web app's code tools before they stop waiting at 60 s. The
 web app's repository list (`/repos`) stops waiting at 15 s, so with a setting above
 that (the default included) it shows its own timeout error instead of the 503.
 Compose does not pass it on: set it in the query service's `environment:`.
+
+The graph explorer (`/api/v1/graph/*`) answers the same way after
+`GRAPH_VIEW_DEADLINE_SECONDS` (20 by default, `0` turns it off), with its own
+503 "Graph unavailable." and `Retry-After: 5`. A hung PostgreSQL can again add
+about 5 s. Keep the setting at most 24 s, so the 503 reaches the gateway's
+explorer relay before it stops waiting at 30 s. The local-repos reads
+(`GET /api/v1/local-repos` and `GET /api/v1/local-repos/{key}`, in the
+connectors service) use `CODE_GRAPH_DEADLINE_SECONDS` and answer their
+`graph_unavailable` 503; their writes are never cut. As above, Compose passes
+neither on: set them in the query and connectors services' `environment:`.
+A value above 300 is read as 300 (logged once): larger store-side limits
+overflow the PostgreSQL and Neo4j drivers and every read would fail.
 
 `/mcp` accepts OAuth access tokens and personal access tokens, not web session
 tokens. A client that sends the RFC 8707 `resource` parameter (this instance's

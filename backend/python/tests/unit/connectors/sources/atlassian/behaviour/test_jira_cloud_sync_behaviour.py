@@ -3891,8 +3891,11 @@ class TestCustomFields:
     @pytest.fixture(autouse=True)
     def _values_written(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.models import entities
+        from app.services.graph_db import attr_rev
 
-        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
+        # The upsert writes the map itself; with the store clock on the claim writer does (test_jira_cloud_claim_writes.py).
+        monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", False)
 
     async def test_a_sync_asks_for_the_custom_fields_and_the_ticket_keeps_their_values(
         self, api, site_db, checkpoints, search

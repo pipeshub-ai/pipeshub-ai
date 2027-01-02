@@ -50,9 +50,9 @@ const put = (doc: Document, path: string, value: unknown): void => {
 const covered = (i: UniqueIndex, value: string): Document => {
   const doc: Document = {};
   const only: Document = i.partialFilterExpression ?? {};
-  const free = Object.keys(i.key).filter((f) => only[f] === undefined || only[f]?.$type || only[f]?.$exists);
+  const free = Object.keys(i.key).filter((f) => only[f] === undefined || only[f]?.$type || only[f]?.$exists || only[f]?.$gte !== undefined);
   const last = free[free.length - 1];
-  const isText = (f: string): boolean => !only[f]?.$type || only[f].$type === 'string';
+  const isText = (f: string): boolean => only[f]?.$gte === undefined && (!only[f]?.$type || only[f].$type === 'string');
   for (const f of Object.keys(i.key)) put(doc, f, f !== last ? 'same' : isText(f) ? value : ['one', 'two', 'three'].indexOf(value) + 1);
   for (const [f, want] of Object.entries(only)) if (!(f in i.key)) put(doc, f, want?.$in ? want.$in[0] : want);
   return doc;

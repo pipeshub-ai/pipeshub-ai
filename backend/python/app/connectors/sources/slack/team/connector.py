@@ -100,6 +100,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.slack.common import channel_fields
 from app.connectors.sources.slack.common.apps import SlackWorkspaceApp
 from app.connectors.sources.slack.common.bursts import (
     SlackRegroupMixin,
@@ -116,23 +117,30 @@ from app.connectors.sources.slack.common.bursts import (
     unsaved_ts,
 )
 from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
-from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
-from app.connectors.sources.slack.common.people import (
-    SLACKBOT_USER_ID,
-    file_uploader,
-    message_authors,
+from app.connectors.sources.slack.common.full_sync_keep import (
+    AppSkipBoundNotStoredError,
+    SlackFullSyncKeepMixin,
 )
+from app.connectors.sources.slack.common.message_flags import message_flags
+from app.connectors.sources.slack.common.people import file_uploader, message_authors
 from app.connectors.sources.slack.common.rate_limits import Tier
 from app.connectors.sources.slack.common.stream_errors import (
     sanitize_retry_after,
     slack_stream_error,
 )
+from app.connectors.sources.slack.common.threads import is_thread_reply
 from app.connectors.sources.slack.common.token_renewal import (
     PASTED_ROTATING_TOKEN_MESSAGE,
     RENEWABLE_ERRORS,
     RenewingSlackDataSource,
     SlackTokenRenewal,
     source_outage,
+)
+from app.connectors.sources.slack.common.writers import (
+    SLACKBOT_USER_ID,
+    app_posted,
+    message_app_fields,
+    set_message_app_fields,
 )
 from app.ee.permission_sync.slack_team import SlackWorkspacePermissionsMixin
 from app.exceptions.non_retryable import NonRetryableError
@@ -167,7 +175,8 @@ from app.models.permission import EntityType, Permission, PermissionType
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.slack.slack import SlackClient
 from app.sources.external.slack.slack import SlackDataSource
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import log_skipped_failure, log_skipped_part
+from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -615,6 +624,10 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
     }
 
     full_sync_deletes_unseen = True
+    # The run's ``appMessagesSkippedFrom`` (epoch ms), and the value stored for it; set from the store by ``run_sync``.
+    _app_skip_from: int | None = None
+    _app_skip_from_stored: int | None = None
+    _history_limited: bool = False
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync reads messages from the sync window on, and a thread only
@@ -895,6 +908,16 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "slack_workspace", self.connector_id, self.logger
             )
+            self._read_from_sync_point = False
+            self._threads_left_pending = False
+            self._history_limited = False
+            app_messages_indexed = self.indexing_filters.is_enabled(IndexingFilterKey.BOT_MESSAGES)
+            # Where app-only messages began to be left out: this run only lowers it, and the clear below reads it.
+            self._app_skip_from_stored = await self.data_entities_processor.app_messages_skipped_from(self.connector_id)
+            self._app_skip_from = self._app_skip_from_stored
+            if not app_messages_indexed:
+                # Before any record is written, so no answer over this sync reads as exact on who posted.
+                await self.data_entities_processor.mark_app_messages_skipped(self.connector_id, skipped=True)
 
             # Phase 1 — Users (warms all user caches as a side-effect)
             await self._sync_users()
@@ -930,7 +953,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                         return
                     try:
                         await self.sync_channel_messages(rg.external_group_id)
-                    except SlackTokenRefusedError:
+                    except (SlackTokenRefusedError, AppSkipBoundNotStoredError):
                         raise
                     except Exception as exc:
                         self._full_sync_read_failed = True
@@ -949,6 +972,9 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             refused = next((r for r in results if isinstance(r, SlackTokenRefusedError)), None)
             if refused:
                 raise refused
+            unstored = next((r for r in results if isinstance(r, AppSkipBoundNotStoredError)), None)
+            if unstored:
+                raise unstored
 
             await self._keep_unread_channels()
 
@@ -968,6 +994,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 )
                 raise RuntimeError("conversations.list failed; channels not listed were not synced")
 
+            if app_messages_indexed:
+                await self._settle_app_messages_mark()
             self.logger.info("✅ Slack sync complete")
 
         except SlackTokenRefusedError:
@@ -1539,6 +1567,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # must not inherit from the App: membership is the grant.
                 inherit_permissions=False,
                 hide_children=True,
+                channel_type=channel_fields.channel_type(cd),
+                channel_sharing=channel_fields.channel_sharing(cd),
             )
         except Exception as exc:
             log_skipped_part(self.logger, exc, f"_to_channel_record_group({cid}): {exc}")
@@ -1576,6 +1606,9 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         )
         last_data     = await self.messages_sync_point.read_sync_point(sync_key)
         last_ts: Optional[str] = last_data.get("last_sync_time") if last_data else None
+        if last_ts:
+            # Not every conversation is read from its start: app-only records skipped before stay unread.
+            self._read_from_sync_point = True
         self.logger.debug(
             f"[MsgSync] sync_point read: key={sync_key!r}, "
             f"last_data={last_data!r}, last_ts_from_checkpoint={last_ts!r}"
@@ -1685,6 +1718,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     break
 
             msgs: list[dict[str, Any]] = resp.data.get("messages", [])
+            # Slack hides history past a plan limit: app-only messages there are not read back by this run.
+            self._history_limited = self._history_limited or bool(resp.data.get("is_limited"))
             if not msgs:
                 break
 
@@ -2116,6 +2151,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     for m in burst.messages
                 ),
                 is_reply=True,
+                in_thread=True,
                 mentioned_user_ids=list(mentioned_user_ids),
                 mentioned_group_ids=list(mentioned_group_ids),
                 start_ts=first_ts,
@@ -2125,6 +2161,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 block_containers=bc,
                 involved_user_source_ids=burst_authors,
                 authors=message_authors(burst.messages, ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags(burst.messages),
+                **message_app_fields(burst.messages),
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
@@ -2478,8 +2516,10 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             IndexingFilterKey.BOT_MESSAGES
         )
         if not bot_messages_enabled and all(
-            self._is_bot_message(m) for m in burst.messages
+            app_posted(m) for m in burst.messages
         ):
+            for m in burst.messages:
+                await self._note_app_skip(m)
             self.logger.debug(
                 f"[BotFilter] Skipping all-bot burst in channel={ctx.channel_id} "
                 f"({len(burst.messages)} msgs, first_ts={first_ts})"
@@ -2561,6 +2601,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 content=aggregated_text,
                 mentioned_user_ids=list(mentioned_user_ids),
                 mentioned_group_ids=list(mentioned_group_ids),
+                in_thread=all(is_thread_reply(m) for m in burst.messages),
                 # True when any message in the burst started a thread, as the
                 # deferred-thread loop below decides it.
                 has_replies=any(
@@ -2574,6 +2615,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 block_containers=bc,
                 involved_user_source_ids=burst_authors,
                 authors=message_authors(burst.messages, ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags(burst.messages),
+                **message_app_fields(burst.messages),
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
@@ -2611,7 +2654,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # RecordGroup). Bot replies in user-parent threads are still
                 # indexed because those flow through the normal thread path
                 # downstream.
-                if not bot_messages_enabled and self._is_bot_message(msg):
+                if not bot_messages_enabled and app_posted(msg):
+                    await self._note_app_skip(msg)
                     self.logger.debug(
                         f"[BotFilter] Skipping bot-parent thread ts={ts} in "
                         f"channel={ctx.channel_id}"
@@ -2648,9 +2692,10 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         # `_process_thread`/`_process_thread_incremental` and never reach this
         # method, so a bot reply in a user thread is unaffected.
         if (
-            self._is_bot_message(msg)
+            app_posted(msg)
             and not self.indexing_filters.is_enabled(IndexingFilterKey.BOT_MESSAGES)
         ):
+            await self._note_app_skip(msg)
             self.logger.debug(
                 f"[BotFilter] Skipping single bot message ts={ts} in "
                 f"channel={ctx.channel_id}"
@@ -2725,6 +2770,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 source_updated_at=upd_ts_ms,
                 content=text,
                 thread_id=thread_ts,
+                in_thread=is_thread_reply(msg),
                 has_replies=has_replies,
                 mentioned_user_ids=mentioned_user_ids,
                 mentioned_group_ids=mentioned_group_ids,
@@ -2736,6 +2782,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 block_containers=bc,
                 involved_user_source_ids=[msg.get("user", "")] if msg.get("user") else [],
                 authors=message_authors([msg], ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags([msg]),
+                **message_app_fields([msg]),
                 related_external_records=self._related_for_messages([msg]),
             )
         except Exception as exc:
@@ -3091,6 +3139,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # Content (with mentions replaced)
                 content=content_with_mentions,
                 thread_id=thread_ts,
+                in_thread=is_thread_reply(msg),
                 has_replies=(
                     (thread_ts == ts if thread_ts else False)
                     and msg.get("reply_count", 0) > 0
@@ -3100,6 +3149,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 is_edited=is_edited,
                 involved_user_source_ids=[user_id] if user_id else [],
                 authors=message_authors([msg], ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags([msg]),
+                **message_app_fields([msg]),
                 # Rebuilt for a reindex, which leaves the link records alone: None keeps
                 # the message's link edges as they are, in step with those records.
                 related_external_records=None,
@@ -3127,7 +3178,12 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 "edited": (m.get("edited") or {}).get("ts"),
                 "reply_count": m.get("reply_count"),
                 "reactions": [(r.get("name"), r.get("count")) for r in m.get("reactions") or []],
-                "files": [f.get("id") for f in m.get("files") or []],
+                # A deleted file keeps its id as a tombstone: it is marked, so the record loses it (and its
+                # has_file) at the next read, and a live file's part is what it always was.
+                "files": [
+                    {"tombstone": f.get("id")} if f.get("mode") == "tombstone" else f.get("id")
+                    for f in m.get("files") or []
+                ],
             }
             for m in sorted(msgs, key=lambda m: m.get("ts") or "")
         ]
@@ -3237,12 +3293,13 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
     # Threads whose replies Slack refused, read again on later syncs
     # =========================================================================
 
-    def _pending_parent_skipped(self, channel_id: str, ts: str, parent: dict[str, Any]) -> bool:
+    async def _pending_parent_skipped(self, channel_id: str, ts: str, parent: dict[str, Any]) -> bool:
         """A bot parent is not retried while bot messages are not indexed."""
         if self.indexing_filters.is_enabled(
             IndexingFilterKey.BOT_MESSAGES
-        ) or not self._is_bot_message(parent):
+        ) or not app_posted(parent):
             return False
+        await self._note_app_skip(parent)
         self.logger.debug(
             f"Thread ts={ts} in {channel_id} has a bot parent and bot messages "
             f"are not indexed; no longer retried"
@@ -3319,6 +3376,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     await self.audit_log_sync_point.update_sync_point(
                         chan_key, {"last_check_time": now_ms}
                     )
+                except AppSkipBoundNotStoredError:
+                    raise
                 except Exception as exc:
                     log_skipped_part(
                         self.logger, exc, f"Thread-growth detection failed for {cid}: {exc}",
@@ -3326,6 +3385,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
 
             self.logger.info("✅ Thread-growth detection complete")
 
+        except AppSkipBoundNotStoredError:
+            raise
         except Exception as exc:
             log_skipped_part(self.logger, exc, f"❌ Thread-growth detection failed: {exc}")
 
@@ -3410,6 +3471,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             msgs: list[dict[str, Any]] = resp.data.get("messages", [])
             # Slack hides part of the history (a plan limit): what it leaves out is not deleted.
             limited = limited or bool(resp.data.get("is_limited"))
+            self._history_limited = self._history_limited or limited
             if not msgs:
                 break
             lookback_msgs.extend(
@@ -3430,15 +3492,19 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                         subtype = md.get("subtype", "")
 
                 if subtype in SKIP_SUBTYPES:
+                    if subtype == "bot_message":
+                        # Left out like any app post while bot messages are not indexed: it lowers the bound.
+                        await self._note_app_skip(md)
                     continue
                 # Pure bot messages (bot_id without user) are dropped only
                 # when bot indexing is off; otherwise they participate in
                 # thread-growth detection like any other thread parent.
                 if (
-                    md.get("bot_id")
+                    app_posted(md)
                     and not md.get("user")
                     and not bot_messages_enabled
                 ):
+                    await self._note_app_skip(md)
                     continue
                 if md.get("thread_ts") and md.get("thread_ts") != ts:
                     continue
@@ -3446,7 +3512,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 if md.get("thread_ts") == ts:
                     # Bot-parent threads: skip when filter is off
                     # (no parent record, no thread RG, no replies).
-                    if not bot_messages_enabled and self._is_bot_message(md):
+                    if not bot_messages_enabled and app_posted(md):
+                        await self._note_app_skip(md)
                         continue
                     try:
                         parent = md
@@ -3482,6 +3549,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 await self._reconcile_channel_window(
                     channel_id, lookback_msgs, f"{reconcile_from:.6f}", now_ts,
                 )
+            except AppSkipBoundNotStoredError:
+                raise
             except Exception as exc:
                 # Nothing more is deleted: the stored records stay until a later read.
                 self.logger.warning(
@@ -3942,7 +4011,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # bot indexing is off. With the filter on, treat them like
                 # user messages so edits / thread growth flow through.
                 if (
-                    md.get("bot_id")
+                    app_posted(md)
                     and not md.get("user")
                     and not bot_messages_enabled
                 ):
@@ -3959,7 +4028,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     continue
 
 
-                if not bot_messages_enabled and self._is_bot_message(md):
+                if not bot_messages_enabled and app_posted(md):
                     continue
 
                 try:
@@ -4063,6 +4132,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 source_created_at=existing_base.source_created_at or src_ts_ms,
                 source_updated_at=upd_ts_ms,
                 content=text,
+                in_thread=is_thread_reply(md),
                 is_edited=is_edited,
                 start_ts=ts,
                 end_ts=ts,
@@ -4073,6 +4143,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 mentioned_group_ids=self._extract_channel_mentions(md.get("text", "")),
                 involved_user_source_ids=[md.get("user", "")] if md.get("user") else [],
                 authors=message_authors([md], ctx.user_id_to_email, ctx.user_id_to_name),
+                **message_flags([md]),
+                **message_app_fields([md]),
                 related_external_records=self._related_for_messages([md]),
             )
             await self.data_entities_processor.on_record_content_update(updated_rec)
@@ -4136,6 +4208,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         burst_rec.block_containers = bc
         # Rebuilt from every message, as the links are: saving drops the ones left out.
         burst_rec.related_external_records = self._related_for_messages(burst_msgs)
+        set_message_app_fields(burst_rec, burst_msgs)
         burst_rec.version      += 1
         # Synthetic revision forces _handle_updated_record to DB-upsert
         burst_rec.external_revision_id = str(get_epoch_timestamp_in_ms())
@@ -4646,9 +4719,80 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             url for msg in msgs for url in self._extract_urls(msg.get("text", ""))
         ])
 
-    @staticmethod
-    def _is_bot_message(msg: dict[str, Any]) -> bool:
-        return bool(msg.get("bot_id")) or msg.get("subtype") == "bot_message"
+    async def _note_app_skip(self, msg: dict[str, Any]) -> None:
+        """An app-only message left with no record: the bound falls to its conversation's start, since a thread is read
+        only by a run that reads from at or before its first message. A lower bound is written before this returns, so
+        no exit of the caller, a failed page included, loses it; a failed write raises ``AppSkipBoundNotStoredError``
+        and stops the run. Written only when it falls, under one lock across the channels synced side by side, so a
+        higher value never lands after a lower one."""
+        start = msg.get("thread_ts") or msg.get("ts")
+        try:
+            start_ms = int(float(start) * 1000)
+        except (TypeError, ValueError):
+            return
+        if start_ms <= 0:
+            return
+        async with self._app_skip_lock():
+            if self._app_skip_from is None or start_ms < self._app_skip_from:
+                self._app_skip_from = start_ms
+            if self._app_skip_from_stored is not None and start_ms >= self._app_skip_from_stored:
+                return
+            try:
+                await self.data_entities_processor.lower_app_messages_skipped_from(self.connector_id, start_ms)
+            except Exception as exc:
+                raise AppSkipBoundNotStoredError("app message skip bound not stored") from exc
+            self._app_skip_from_stored = start_ms
+
+    def _app_skip_lock(self) -> asyncio.Lock:
+        lock = self.__dict__.get("_app_skip_write_lock")
+        if lock is None:
+            lock = self.__dict__["_app_skip_write_lock"] = asyncio.Lock()
+        return lock
+
+    async def _settle_app_messages_mark(self) -> None:
+        """After a run with app messages indexed: clear the mark and its bound together when this run read every
+        conversation from before the bound (no bound: no app-only message was ever left out); else keep both and
+        tell the admin how to read them back. Where Slack hid history (a plan limit), no sync reads it back and both
+        stay: Slack does not say how far back it hid, so the bound may lie there."""
+        bound = self._app_skip_from_stored
+        window_start = self.full_sync_coverage().window_start_ms
+        read_all = self._read_every_message()
+        limited = self._history_limited
+        # Strictly before: Slack's ``oldest`` is exclusive, so a read from the bound itself leaves out a conversation
+        # that starts on it, and the window's millisecond is floored, so the same millisecond may start after it.
+        if read_all and not limited and (bound is None or (window_start is not None and window_start < bound)):
+            try:
+                await self.data_entities_processor.mark_app_messages_skipped(self.connector_id, skipped=False)
+            except Exception as exc:
+                # Both stay: answers on who posted keep saying they may miss app-only records.
+                log_skipped_failure(
+                    self.logger, "slack.app_messages_mark.not_cleared", exc, connector_id=self.connector_id,
+                )
+            return
+        log_event(self.logger, "slack.app_messages_mark.kept", connector_id=self.connector_id,
+                  skipped_from_ms=bound, window_start_ms=window_start, read_all=read_all, history_limited=limited)
+        if read_all and not limited and bound is not None:
+            since_day = datetime.fromtimestamp(bound / 1000, tz=timezone.utc).date()
+            since = since_day.isoformat()
+            # A day earlier: a read must start before the bound, and the setting's day may be read in another zone.
+            read_from = (since_day - timedelta(days=1)).isoformat()
+            await self.notify(
+                type=NotificationType.CONNECTOR_SYNC_ERROR,
+                severity=NotificationSeverity.WARNING,
+                title=f"{self.display_name}: app messages since {since} are not indexed",
+                message=(
+                    f"{self.display_name}: messages posted only by apps since {since} were left out while app "
+                    f"messages were not indexed, and this sync did not read back that far. Set \"Sync Messages From\" "
+                    f"to {read_from} or earlier and run a full sync."
+                ),
+            )
+
+    def _read_every_message(self) -> bool:
+        """Whether this run read every conversation from its start, so app-only records an earlier run left out are
+        stored now. A channel kept unread (refused, archived, gone, members not read) or a thread left pending is not
+        read, though no read failed: the deletion coverage (``_full_sync_read_failed``) does not count those."""
+        return not (self._read_from_sync_point or self._full_sync_read_failed or self._kept_channel_ids
+                    or self._threads_left_pending)
 
     @staticmethod
     def _bot_display_name(msg: dict[str, Any]) -> Optional[str]:

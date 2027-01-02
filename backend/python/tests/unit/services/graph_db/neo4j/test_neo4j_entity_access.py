@@ -93,7 +93,8 @@ class TestGetEntityAccessContext:
             # A hidden KB is reachable only when source_ids names it.
             "coalesce(app.isHidden, false) = false",
             "NOT (coalesce(a.permissionModel, '') = 'APP_LEVEL' AND coalesce(a.accessLimit, '') <> 'CREATOR')",
-            ".accessLimit}",
+            # The access limit decides reach; the skipped app messages mark an answer over the app as not exact.
+            ".accessLimit, .appMessagesSkipped}",
         ):
             assert fragment in query, fragment
 

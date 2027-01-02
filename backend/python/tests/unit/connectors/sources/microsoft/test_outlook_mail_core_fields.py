@@ -1,12 +1,13 @@
-"""Outlook mails carry the shared mail fields, read from what the delta read already selects, and the store gets
-them only once Outlook is listed as a writer."""
+"""Outlook mails carry the shared mail fields, read from what the delta read already selects; both Outlook connectors
+are listed as writers, so the store gets them and the record query answers each one from them."""
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from msgraph.generated.models.email_address import EmailAddress
 from msgraph.generated.models.message import Message
 from msgraph.generated.models.recipient import Recipient
@@ -19,10 +20,10 @@ from app.connectors.sources.microsoft.outlook_individual.connector import (
     OutlookIndividualConnector,
 )
 from app.models import mail_fields
+from app.modules.retrieval.record_query.evaluate import evaluate_all
+from app.modules.retrieval.record_query.model import RecordQuery
+from app.services.graph_db.postgres import record_query as pg_record_query
 from tests.support.data_store import runs_in_its_transaction
-
-if TYPE_CHECKING:
-    import pytest
 
 SENT = datetime(2026, 3, 1, 9, 5, tzinfo=timezone.utc)
 RECEIVED = datetime(2026, 3, 1, 9, 6, 30, tzinfo=timezone.utc)
@@ -65,6 +66,8 @@ class TestFieldsFromGraph:
             "is_draft": False,
             "received_at_timestamp": int(RECEIVED.timestamp() * 1000),
             "mailbox_id": "mbx-object-id",
+            # ...so the To list is partly parsed.
+            "recipients_partial": True,
         }
 
     def test_the_sender_is_from_not_the_delegate(self) -> None:
@@ -159,14 +162,99 @@ class TestWriterGate:
         )
         return update.record
 
-    async def test_nothing_is_written_while_outlook_is_not_a_writer(self) -> None:
-        doc = (await self._record()).to_arango_record()
-        assert not set(mail_fields.MAIL_FIELD_PROPERTIES.values()) & set(doc)
+    def test_both_outlook_connectors_are_writers(self) -> None:
+        assert {Connectors.OUTLOOK, Connectors.OUTLOOK_INDIVIDUAL} <= mail_fields.MAIL_FIELD_WRITERS
 
-    async def test_a_writer_writes_known_values_and_leaves_unknown_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(mail_fields, "MAIL_FIELD_WRITERS", frozenset({Connectors.OUTLOOK}))
+    async def test_a_writer_writes_known_values_and_leaves_unknown_out(self) -> None:
         doc = (await self._record()).to_arango_record()
         assert doc["fromAddress"] == "maria.lopez@acme.com"
         assert doc["mailboxId"] == "mbx-1"
         assert "hasAttachments" not in doc
         assert all(doc[prop] is not None for prop in mail_fields.MAIL_FIELD_PROPERTIES.values() if prop in doc)
+
+
+# ---------------------------------------------------------------- what the record query answers from what is written
+
+# The properties every store's row returns in its ``mail`` part.
+_ROW_MAIL_PROPERTIES = tuple(pg_record_query._TYPED["mail"][1])
+# A value each field matches on the stored ``_message()`` of mailbox mbx-1, written as a question may write it.
+_ASKED = {
+    "subject": "quote", "sender_address": "Maria Lopez <Maria.Lopez@ACME.com>", "sender_domain": "ACME.com",
+    "recipient_address": "pat@partner.example", "recipient_domain": "xn--bcher-kva.de", "has_attachment": "true",
+    "thread": "mbx-1:conv-1", "content_state": "current",
+}
+# A value each field does not match on that mail.
+_MISSED = {
+    "subject": "Invoice", "sender_address": "someone@else.example", "sender_domain": "else.example",
+    "recipient_address": "nobody@else.example", "recipient_domain": "else.example", "has_attachment": "false",
+    "thread": "mbx-1:conv-2", "content_state": "draft",
+}
+
+
+def _row(doc: dict[str, Any], connector: Connectors = Connectors.OUTLOOK) -> dict[str, Any]:
+    """The record query row a store returns for a stored Outlook mail."""
+    return {"_key": "r1", "recordName": "Quote", "recordType": "MAIL", "connectorName": connector.value, "createdAt": 0,
+            "updatedAt": 0, "ticket": None, "project": None, "deal": None, "people": [], "organizations": [],
+            "links": [], "mail": {p: doc[p] for p in _ROW_MAIL_PROPERTIES if p in doc}}
+
+
+def _verdict(cond: dict[str, Any], row: dict[str, Any]) -> bool | None:
+    return evaluate_all(RecordQuery.model_validate({"where": [cond]}).where, row).value
+
+
+async def _stored(message: Message, *, personal: bool = False) -> dict[str, Any]:
+    if personal:
+        update = await _ready(_personal())._process_single_email_with_folder(
+            "org-1", "owner@acme.com", message, "folder-1")
+    else:
+        update = await _ready(_team())._process_single_email_with_folder(
+            "org-1", "owner@acme.com", message, "folder-1", "Inbox", mailbox_id="mbx-1")
+    return update.record.to_arango_record()
+
+
+class TestOutlookMailAnswers:
+    @pytest.mark.parametrize("name", sorted(_ASKED))
+    async def test_each_field_of_a_synced_mail_matches_what_the_mail_says(self, name: str) -> None:
+        row = _row(await _stored(_message()))
+        assert _verdict({"field": name, "in": [_ASKED[name]]}, row) is True
+        assert _verdict({"field": name, "missing": True}, row) is False
+
+    @pytest.mark.parametrize("name", sorted(_MISSED))
+    async def test_each_field_of_a_synced_mail_misses_what_the_mail_does_not_say(self, name: str) -> None:
+        # Every To entry an address, so no recipient may be missing and a recipient not named is a known miss.
+        row = _row(await _stored(_message(to_recipients=[_r("ops@bücher.de")])))
+        assert _verdict({"field": name, "in": [_MISSED[name]]}, row) is False
+
+    async def test_a_recipient_not_named_on_a_mail_with_an_entry_that_is_no_address_is_unknown(self) -> None:
+        row = _row(await _stored(_message()))
+        assert row["mail"]["recipientsPartial"] is True
+        assert _verdict({"field": "recipient_address", "in": ["nobody@else.example"]}, row) is None
+
+    async def test_what_graph_did_not_return_is_unknown_not_none(self) -> None:
+        message = _message(from_=None, to_recipients=None, has_attachments=None, is_draft=None)
+        row = _row(await _stored(message))
+        for name in ("sender_address", "sender_domain", "recipient_address", "recipient_domain", "has_attachment",
+                     "content_state"):
+            assert _verdict({"field": name, "in": [_MISSED[name]]}, row) is None, name
+            assert _verdict({"field": name, "missing": True}, row) is None, name
+            assert _verdict({"field": name, "missing": False}, row) is None, name
+
+    async def test_a_personal_mail_answers_every_field_but_its_thread(self) -> None:
+        # The personal sync does not read the mailbox's object id, so the thread key cannot be composed.
+        row = _row(await _stored(_message(), personal=True), Connectors.OUTLOOK_INDIVIDUAL)
+        assert _verdict({"field": "thread", "in": [_ASKED["thread"]]}, row) is None
+        for name in sorted(set(_ASKED) - {"thread"}):
+            assert _verdict({"field": name, "in": [_ASKED[name]]}, row) is True, name
+
+    @pytest.mark.parametrize("name", sorted(set(_ASKED) - {"subject"}))
+    async def test_a_mail_stored_before_outlook_wrote_the_fields_is_unknown_never_a_miss(
+            self, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        # What an earlier build stored for the same mail: the subject and the raw headers, none of the shared fields.
+        monkeypatch.setattr(mail_fields, "MAIL_FIELD_WRITERS", frozenset())
+        doc = await _stored(_message())
+        assert not set(mail_fields.MAIL_FIELD_PROPERTIES.values()) & set(doc)
+        row = _row(doc)
+        assert _verdict({"field": name, "in": [_ASKED[name]]}, row) is None
+        assert _verdict({"field": name, "in": [_MISSED[name]]}, row) is None
+        assert _verdict({"field": name, "missing": True}, row) is None
+        assert _verdict({"field": name, "missing": False}, row) is None

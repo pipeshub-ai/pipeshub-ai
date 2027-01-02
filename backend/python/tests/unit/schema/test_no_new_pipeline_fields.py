@@ -100,10 +100,10 @@ RECORD_PROPERTIES = frozenset({
     # with them off a record still validates against the previous release's schema.
     "awaitingSend", "editionFields", "uploadConversationId", "uploaderAgentKey", "uploaderKind", "uploaderUserId",
     # A source's own fields (custom fields) by attribute catalog key, as JSON text: record content, not pipeline state.
-    # This release accepts it and writes none (entities.SOURCE_ATTRIBUTES_WRITE is off); the next one writes it.
+    # This release accepts it and writes none (entities.SOURCE_ATTRIBUTE_WRITERS is empty); the next one writes it.
     "sourceAttributes",
-    # Claims and their write fence: accepted from this release; written only with attr_rev.ATTR_REV_WRITE and
-    # entities.SOURCE_ATTRIBUTES_WRITE, which are off, so a record still validates against the previous schema.
+    # Claims and their write fence: accepted from this release; written only with attr_rev.ATTR_REV_WRITE on and the
+    # connector on entities.SOURCE_ATTRIBUTE_WRITERS (off and empty), so a record still validates against the previous schema.
     "extractedAttributes", "valuesAsOf", "sourceVersion", "attrRev", "changedAt",
     # Resolved values Neo4j keeps on the record node: accepted from this release; nothing writes them until the record index
     # projection does, a later release.
@@ -117,6 +117,11 @@ RECORD_PROPERTIES = frozenset({
     # How many people commented on a record: accepted from the release before the one whose connectors in
     # commenters.COMMENTER_WRITERS write it, so a record a writer wrote still validates against that release's schema.
     "commenterCount",
+    # Whether a record's commenters are a lower bound: accepted and written in one release. A process of an older
+    # release never narrows a live schema of a higher generation, keeps the property on an upsert and never reads it.
+    "commentersPartial",
+    # Whether a chat record's authors are a lower bound: accepted and written in one release, as commentersPartial.
+    "authorsPartial",
 })
 
 

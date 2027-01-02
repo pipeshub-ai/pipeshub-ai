@@ -237,6 +237,7 @@
     "uploadFailedDefault": "Upload failed",
     "uploadIncomplete": "Upload incomplete",
     "serverError": "Upload failed on the server",
+    "pictureNeedsModel": "Pictures need an AI model to be read. Once one is connected, upload this picture again.",
     "skippedFolderFailed": "Skipped: folder creation failed",
     "genericFailureHint": "Upload failed. Try again or use a supported file type.",
     "ariaFailed": "{{name}}, upload failed",
@@ -518,6 +519,20 @@
       "label": "Source deleted",
       "hint": "Its content was removed because a source it came from was deleted. Run the chat again to make it again."
     }
+  },
+  "pins": {
+    "title": "Pinned files and dashboards",
+    "seeAll": "See all",
+    "pin": "Pin",
+    "unpin": "Unpin",
+    "pinNamed": "Pin {{name}}",
+    "unpinNamed": "Unpin {{name}}",
+    "pinFailed": "Couldn't pin this",
+    "unpinFailed": "Couldn't unpin this",
+    "incomplete": "Some pinned items could not be loaded. They are still pinned.",
+    "loadFailed": "Couldn't load your pinned items",
+    "dashboard": "Dashboard",
+    "file": "File"
   },
   "notifications": {
     "title": "Notifications",
@@ -4766,6 +4781,8 @@
         "message": "{{name}} is currently enabled. To {{action}}, it will be automatically disabled first. Do you want to proceed?",
         "messageNoName": "This connector is currently enabled. To {{action}}, it will be automatically disabled first. Do you want to proceed?",
         "removeMessage": "This turns off {{name}} and deletes it with all its records. This cannot be undone.",
+        "restartMessage": "{{name}} is on. To save your changes, PipesHub turns it off for a moment and then on again, which starts a sync with the new settings.",
+        "restartProceed": "Save and restart",
         "proceed": "Disable & proceed",
         "proceeding": "Disabling...",
         "cancel": "Cancel",
@@ -5299,7 +5316,8 @@
         "notion": {
           "accessMode": {
             "label": "Who can see synced pages",
-            "help": "Notion workspace members in your organization: people whose email matches a Notion workspace member can search every page this connector can read. Notion guests are not included. Only people who connect their Notion account: each person finds only the pages they share from that account, and people who have not connected find nothing. After a change, search results update at the next sync. Switching to connected people only can stop pages opening right away.",
+            "help": "Only people who connect their Notion account: each person finds only the pages they share from that account, and people who have not connected find nothing.\nNotion workspace members in your organization: matched by email, Notion guests not included.\nAfter a change, search results update at the next sync. Switching to connected people only can stop pages opening right away.",
+            "warning": "Everyone whose email matches a member of this Notion workspace will be able to search every page this connector syncs, including pages they can't open in Notion. To avoid this, choose Only people who connect their Notion account.",
             "options": {
               "workspace": "Notion workspace members in your organization",
               "per_user": "Only people who connect their Notion account"
@@ -5410,6 +5428,12 @@
           "ofTotal": "Reading from {{source}} · {{found, number}} of {{total, number}}",
           "throttled": "Paused: {{source}} asked us to slow down · resumes about {{time}}",
           "stalled": "No progress for {{n, number}} min. The source may be slow or unreachable."
+        },
+        "leftOutBy": {
+          "folder": "{{n, number}} left out by the folder filter",
+          "date": "{{n, number}} left out by a date filter",
+          "extension": "{{n, number}} left out by the file extension filter",
+          "created_by": "{{n, number}} left out by the “Created by” filter"
         },
         "indexing": {
           "left": "Making searchable · {{n, number}} left",
@@ -5691,9 +5715,9 @@
           "peopleNamesFirst": "The first {{shown}} GitHub names: {{names}}",
           "peopleFix": "Fix: verify your company's domain in the GitHub organization and connect with an organization owner's account. Or ask each person to show an email address on their GitHub profile; for outside collaborators this is the only way. It must be the address they use in PipesHub, and it can take a day until it is noticed.",
           "peopleUnread": "The last sync could not read all people in GitHub, so others may not be linked without being named here. The next sync tries again. If this stays, connect with an organization owner's account.",
-          "rebuild": "This connector's permission index needs a full rebuild. Until then search checks each result, so nothing is hidden by it.",
           "unfinished": "A permission change did not finish cleanly. Ask whoever runs PipesHub to check this connector's permission index.",
           "stale": "Some items could not be checked by the faster search and are found by the classic search instead.",
+          "late": "Permission updates for this connector haven't finished in over a day. This can be normal for a very large connector. Otherwise, ask whoever runs PipesHub to check that the indexing service is running.",
           "sweep": "Permission updates keep failing for this connector. Ask whoever runs PipesHub to check its logs.",
           "other": "Something about this connector's permissions needs a person to look at it.",
           "unreadable": "The list of folders waiting to update can't be read. Ask whoever runs PipesHub to rebuild this connector's permission index. Search checks each result meanwhile."
@@ -5792,6 +5816,18 @@
           "rateLimited": "Too many attempts, try again in a minute.",
           "cancelled": "You cancelled the sign-in.",
           "signInFailed": "The sign-in did not finish. Try again."
+        },
+        "workspace": {
+          "noun": "workspace",
+          "connectorNoun": "connector",
+          "chooseNamed": "Choose {{workspace}} when {{source}} asks.",
+          "askNamed": "{{source}} may ask which workspace to choose. Your admin can tell you which one {{name}} uses.",
+          "tokenChooseNamed": "Create the token in {{workspace}}.",
+          "tokenAskNamed": "Your admin can tell you which {{source}} workspace {{name}} uses.",
+          "choose": "Choose the {{workspace}} workspace when {{source}} asks.",
+          "ask": "{{source}} may ask which workspace to choose. Your admin can tell you which one the {{name}} connector uses.",
+          "tokenChoose": "Create the token in the {{workspace}} workspace.",
+          "tokenAsk": "Your admin can tell you which {{source}} workspace the {{name}} connector uses."
         },
         "mine": {
           "title": "Connectors that need your account",
@@ -12550,7 +12586,11 @@
     },
     "member": {
       "title": "Workspace setup isn't finished",
-      "body": "Ask your workspace admin to finish setting up the workspace."
+      "body": "Ask your workspace admin to finish setting up the workspace.",
+      "llm": {
+        "title": "No AI model is set up yet",
+        "body": "Ask your workspace admin to connect one. You can ask your question here as soon as it's ready."
+      }
     },
     "askAgain": "Ask it now",
     "dismiss": "Dismiss"
@@ -12810,5 +12850,184 @@
     "upgradeFailed": "The upgrade to {{latest}} failed, and nothing was rolled back. Read .pipeshub-upgrade.log in the install folder before going back: it names the release that was running and what went wrong.",
     "upgradeRefused": "The server's upgrade helper refused the upgrade to {{latest}}.",
     "requestFailed": "The upgrade could not be requested. Try again, or run the upgrade command instead."
+  },
+  "dashboards": {
+    "title": "Dashboards",
+    "files": "Files",
+    "views": "Files or dashboards",
+    "atLeast": "At least {{value}}",
+    "atLeastShort": "≥ {{value}}",
+    "list": {
+      "searchPlaceholder": "Search dashboards",
+      "name": "Title",
+      "saved": "Last saved",
+      "empty": "No dashboards yet",
+      "emptyHint": "Dashboards you save will show up here.",
+      "noMatches": "No dashboards match your search",
+      "noMatchesHint": "Try other words.",
+      "loadFailed": "Couldn't load your dashboards",
+      "loadFailedHint": "Check your connection and try again."
+    },
+    "delete": {
+      "title": "Delete dashboard?",
+      "message": "\"{{name}}\" and its earlier versions will be permanently deleted.",
+      "failed": "The dashboard could not be deleted. Try again.",
+      "done": "Dashboard deleted"
+    },
+    "unavailable": {
+      "title": "Dashboards are not available in this workspace yet.",
+      "missing": "What is missing:",
+      "switchedOff": "Exact record queries are turned off in Labs.",
+      "store": "The store that holds the knowledge graph cannot answer record queries."
+    },
+    "card": {
+      "untitled": "Suggested dashboard",
+      "show": "Show numbers",
+      "save": "Save dashboard",
+      "saved": "Saved. Only you can see it.",
+      "savedBefore": "You saved this before.",
+      "open": "Open dashboard",
+      "failed": "The dashboard could not be saved. Try again.",
+      "changed": "This suggestion can't be used any more. Ask for it again.",
+      "tooMany": "You have as many dashboards as one person can keep. Delete one to save another.",
+      "gone": "This suggestion was removed because something it named was deleted. Ask for it again."
+    },
+    "page": {
+      "back": "All dashboards",
+      "options": "Options for this dashboard",
+      "whose": "Showing what you can open",
+      "checked": "Checked {{when}}",
+      "auto": "Automatic refresh",
+      "every": "Every {{value}} min",
+      "off": "Only when I refresh",
+      "refreshed": "Refreshed.",
+      "refreshedPartly": "Refreshed, but some tiles could not be checked.",
+      "synced": "{{app}} synced {{when}}",
+      "syncUnknown": "{{app}}: last sync not known",
+      "moreSources": "More apps: {{value}}",
+      "timezone": "Days are counted in the time zone {{zone}}.",
+      "narrowed": "A limit on the app you are signed in through narrows these numbers.",
+      "denied": "You can't open this any more.",
+      "loadFailed": "Couldn't load this dashboard",
+      "newer": "This dashboard needs a newer version of {{productName}}."
+    },
+    "tile": {
+      "untitled": "Tile",
+      "options": "Options for {{title}}",
+      "counts": "What this counts",
+      "hideCounts": "Hide what this counts",
+      "notDescribed": "This can be saved once every tile says what it counts.",
+      "asTable": "View as table",
+      "asChart": "View as chart",
+      "asNumber": "View as number",
+      "narrow": "Narrow the filter for an exact number.",
+      "unsettled": "A source is being read again, so this can still change.",
+      "nothing": "Nothing matches.",
+      "noValues": "No values",
+      "recordsCounted": "Records counted: {{value}}",
+      "unfinished": "Not finished checking. Try again.",
+      "tooMany": "Too many records to finish checking. Narrow the filter.",
+      "foundSoFar": "Found so far: {{value}}",
+      "undecided": "Some records could not be judged, so there is no number to show.",
+      "undecidedCount": "Could not be judged: {{value}}",
+      "nothingVisible": "Nothing here that you can open.",
+      "noAccount": "We could not match you to an account in your connected apps, so nothing can be counted for you.",
+      "tooSlow": "This took too long. Try again.",
+      "unavailable": "This could not be read. Try again.",
+      "tooBroad": "This covers too many records. Narrow the filter.",
+      "switchedOff": "Record queries are turned off in this workspace.",
+      "people": "Counting by person is not allowed in this workspace.",
+      "store": "This workspace cannot count this yet.",
+      "folders": "Your access is limited to certain folders or files, so this cannot be counted for you.",
+      "collectionAndFolder": "This combines a collection with a folder, project or space. They can't be counted together.",
+      "newer": "This tile needs a newer version of {{productName}}.",
+      "hiddenPart": "This tile uses something you can't open.",
+      "stale": "Could not refresh. Values from {{time}}.",
+      "withoutNumber": "No value for {{field}}: {{value}} of {{total}}",
+      "lacking": "Not counted, without a value for {{field}}: {{value}}",
+      "neverCarried": "Not counted, as {{field}} is not kept for them: {{value}}",
+      "archived": "Archived, not counted: {{value}}",
+      "otherGroups": "More groups, not shown: {{value}}",
+      "otherGroupsUnknown": "There may be more groups.",
+      "groupsCapped": "Very many groups were found, so these may not be the largest.",
+      "ungrouped": "In no group: {{value}}",
+      "older": "In earlier months: {{value}}",
+      "someRows": "These are some of them, in no particular order.",
+      "rowsShown": "{{shown}} of {{total}}",
+      "showMore": "Show more",
+      "moreFailed": "The next rows could not be read. Try again.",
+      "noValue": "No value",
+      "unnamed": "Without a name"
+    },
+    "chart": {
+      "person": "Person",
+      "month": "Month",
+      "records": "Records",
+      "measure": "Measure",
+      "value": "Value",
+      "barSummary": "{{title}}. Bar chart. Largest: {{label}}, {{value}}.",
+      "lineSummary": "{{title}}. Line chart, {{from}} to {{to}}. Latest: {{value}}. Highest: {{highest}} in {{month}}.",
+      "lineSummarySoFar": "{{title}}. Line chart, {{from}} to {{to}}. Latest: {{value}}."
+    },
+    "measures": {
+      "sum": "Sum: {{field}}",
+      "min": "Smallest: {{field}}",
+      "max": "Largest: {{field}}",
+      "avg": "Average: {{field}}"
+    },
+    "fields": {
+      "title": "Title",
+      "record_type": "Type",
+      "status": "Status",
+      "priority": "Priority",
+      "state_category": "State",
+      "deal_outcome": "Deal outcome",
+      "source": "App",
+      "source_status": "Status in the app",
+      "item_type": "Item type",
+      "labels": "Labels",
+      "component": "Component",
+      "release": "Release",
+      "iteration": "Iteration",
+      "milestone": "Milestone",
+      "project_status": "Project status",
+      "health": "Health",
+      "created": "Created",
+      "updated": "Updated",
+      "resolved": "Resolved",
+      "due": "Due",
+      "start_date": "Start date",
+      "target_date": "Target date",
+      "completed": "Completed",
+      "close_date": "Close date",
+      "points": "Points",
+      "progress": "Progress",
+      "resolution_days": "Days to resolve"
+    },
+    "values": {
+      "not_started": "Not started",
+      "in_progress": "In progress",
+      "open": "Open",
+      "done": "Done",
+      "cancelled": "Cancelled",
+      "new": "New",
+      "resolved": "Resolved",
+      "closed": "Closed",
+      "reopened": "Reopened",
+      "pending": "Pending",
+      "waiting": "Waiting",
+      "blocked": "Blocked",
+      "qa": "QA",
+      "unknown": "Unknown",
+      "lowest": "Lowest",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "highest": "Highest",
+      "critical": "Critical",
+      "blocker": "Blocker",
+      "won": "Won",
+      "lost": "Lost"
+    }
   }
 }

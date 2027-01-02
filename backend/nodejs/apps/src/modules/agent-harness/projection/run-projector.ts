@@ -6,6 +6,7 @@ import { RETIRED } from '../domain/operator-controls';
 import { APPROVAL_COUNTED } from '../domain/interactions';
 import type { YieldReason } from '../contracts/generated/core/enums';
 import { JournalEvent } from '../domain/journal';
+import { DASHBOARD_PROPOSED } from '../domain/dashboard-proposals';
 import { type AnswerAccess, frameFor, isQuestionTool } from './audiences';
 import { shapedForViewer } from '../domain/token-redaction';
 import { ArtifactAccess } from './artifact-access';
@@ -785,6 +786,19 @@ export class RunProjector {
             type: AGUI.CUSTOM,
             name: CONTEXT_COMPACTED_FRAME,
             value: compacted,
+            runId: this.context.runId,
+          });
+        }
+        return index;
+      }
+      case DASHBOARD_PROPOSED: {
+        const before = this.timeline.timeline.proposals.length;
+        this.timeline.apply(event);
+        for (const value of this.timeline.timeline.proposals.slice(before)) {
+          this.emit(out, 'j', {
+            type: AGUI.CUSTOM,
+            name: AGUI_CUSTOM.DASHBOARD_PROPOSED,
+            value,
             runId: this.context.runId,
           });
         }

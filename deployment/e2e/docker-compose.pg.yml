@@ -51,6 +51,11 @@ services:
       - PG_MIGRATE_PASSWORD=${PG_MIGRATE_PASSWORD:?}
       - PG_NODE_PASSWORD=${PG_NODE_PASSWORD:?}
       - PG_JOBS_PASSWORD=${PG_JOBS_PASSWORD:?}
+      # Empty on a stack from before these existed: such a login is created without a password and cannot sign in.
+      - PG_CONNECTORS_PASSWORD=${PG_CONNECTORS_PASSWORD:-}
+      - PG_QUERY_PASSWORD=${PG_QUERY_PASSWORD:-}
+      - PG_INDEXING_PASSWORD=${PG_INDEXING_PASSWORD:-}
+      - PG_KV_PASSWORD=${PG_KV_PASSWORD:-}
     volumes:
       - ${E2E_SRC:?}/backend:/backend:ro
       - ${E2E_PG_MIGRATE_SITE:?}:/site:ro
@@ -70,6 +75,10 @@ services:
       - PG_DATABASE=${PG_DATABASE}
       - PG_NODE_PASSWORD=${PG_NODE_PASSWORD}
       - PG_JOBS_PASSWORD=${PG_JOBS_PASSWORD}
+      - PG_CONNECTORS_PASSWORD=${PG_CONNECTORS_PASSWORD:-}
+      - PG_QUERY_PASSWORD=${PG_QUERY_PASSWORD:-}
+      - PG_INDEXING_PASSWORD=${PG_INDEXING_PASSWORD:-}
+      - PG_KV_PASSWORD=${PG_KV_PASSWORD:-}
     volumes:
       - ${E2E_SRC}/deployment/e2e:/e2e:ro
     networks:

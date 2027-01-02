@@ -114,6 +114,12 @@ describe('custom source push contract', () => {
     }
   });
 
+  it('puts every push route in the SDKs, and no admin route', () => {
+    for (const [route, operation] of operations) {
+      expect(operation['x-pipeshub-sdk'] === true, route).to.equal(!route.includes('/ingest-admin'));
+    }
+  });
+
   it('answers explain in the same shape as the connector explain route', () => {
     const connector = spec.paths['/connectors/{connectorId}/permissions/explain'].get;
     // the same, but that the list of codes may grow

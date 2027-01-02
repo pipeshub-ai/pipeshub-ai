@@ -577,21 +577,49 @@ describe('XSS Sanitization Middleware', () => {
     })
   })
 
-  it('leaves the search of the agents list as typed, and still checks its other query values', () => {
+  it('leaves the search of the agents list and of the dashboards list as typed, and still checks their other query values', () => {
+    for (const path of ['/api/v1/agents', '/api/v1/dashboards', '/api/v1/Dashboards/', '/api/v1/dashboards//'])
     for (const search of ['<b>', 'onboarding=2026', 'a < b > c']) {
-      const req = createMockRequest({ path: '/api/v1/agents', query: { search, sort_by: 'name' } })
+      const req = createMockRequest({ path, query: { search, sort_by: 'name' } })
       const next = createMockNext()
-      xssSanitizationMiddleware(req, createMockResponse(), next)
+      xssSanitizationMiddleware(req, createMockResponse(), next, true)
       expect(next.firstCall.args, search).to.have.length(0)
       expect(req.query).to.deep.equal({ search, sort_by: 'name' })
     }
     for (const [path, query] of [
       ['/api/v1/agents', { search: 'a', sort_by: '<b>' }],
+      ['/api/v1/dashboards', { search: 'a', page: '<b>' }],
+      ['/api/v1/dashboards/k1', { search: '<b>' }],
       ['/api/v1/agents/k1/conversations', { search: '<b>' }],
     ] as const) {
       const next = createMockNext()
-      xssSanitizationMiddleware(createMockRequest({ path, query }), createMockResponse(), next)
+      xssSanitizationMiddleware(createMockRequest({ path, query }), createMockResponse(), next, true)
       expect(next.firstCall.args[0], path).to.be.instanceOf(BadRequestError)
+    }
+  })
+
+  it('leaves what is posted to dashboards as sent, in every spelling of the address that is served', () => {
+    const body = { definition: { title: 'a < b & "c" <b>bold</b>' } }
+    const say = (path: string, method: string, served: boolean): unknown => {
+      const req = createMockRequest({ path, method, body: structuredClone(body) })
+      const next = createMockNext()
+      xssSanitizationMiddleware(req, createMockResponse(), next, served)
+      return next.firstCall.args[0] ?? req.body
+    }
+    for (const path of ['', '/', '//', '/preview', '//preview', '/k1', '//k1', '/K1/', '/k1/results', '//k1//results/'])
+      for (const method of ['POST', 'PUT']) expect(say(`/api/v1/dashboards${path}`, method, true), path).to.deep.equal(body)
+    for (const [path, method] of [['/k1/a/b', 'POST'], ['/k1', 'PATCH'], ['z', 'POST']] as const)
+      expect(say(`/api/v1/dashboards${path}`, method, true), path).to.be.instanceOf(BadRequestError)
+  })
+
+  it('checks an address of dashboards as any other where the build does not serve them', () => {
+    for (const [method, more] of [['POST', { body: { definition: { title: '<b>' } } }], ['GET', { query: { search: '<b>' } }]] as const) {
+      const said = ['/api/v1/dashboards', '/api/v1/dashboardz'].map((path) => {
+        const next = createMockNext()
+        xssSanitizationMiddleware(createMockRequest({ path, method, ...more }), createMockResponse(), next, false)
+        return String(next.firstCall.args[0])
+      })
+      expect(said[0]).to.equal(said[1]).and.to.contain('HTML')
     }
   })
 

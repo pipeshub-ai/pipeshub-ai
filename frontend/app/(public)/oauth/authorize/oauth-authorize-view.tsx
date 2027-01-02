@@ -126,6 +126,48 @@ function extractErrorFromRedirectUrl(
   }
 }
 
+/** The app's logo is on the app's own server: when it does not load, show the generic icon. */
+function AppLogo({ src }: { src?: string }) {
+  const [failed, setFailed] = useState(false);
+  if (src && !failed) {
+    return (
+      <Box
+        style={{
+          width: 24,
+          height: 24,
+          borderRadius: 4,
+          overflow: 'hidden',
+          flexShrink: 0,
+        }}
+      >
+        <img
+          src={src}
+          alt=""
+          onError={() => setFailed(true)}
+          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+        />
+      </Box>
+    );
+  }
+  return (
+    <Flex
+      align="center"
+      justify="center"
+      style={{
+        width: 24,
+        height: 24,
+        borderRadius: 4,
+        background: 'var(--gray-3)',
+        flexShrink: 0,
+      }}
+    >
+      <span className="material-icons-outlined" style={{ fontSize: 14 }}>
+        settings_applications
+      </span>
+    </Flex>
+  );
+}
+
 type ConsentOutcome =
   | { type: 'idle' }
   | { type: 'success'; redirectUrl: string; consent: 'granted' | 'denied' }
@@ -146,8 +188,6 @@ export function OAuthAuthorizeView() {
   const [errorCode, setErrorCode] = useState('');
   const [outcome, setOutcome] = useState<ConsentOutcome>({ type: 'idle' });
   const [consentData, setConsentData] = useState<ConsentData | null>(null);
-  // A logo that does not load shows the generic app icon instead of a broken image.
-  const [logoFailed, setLogoFailed] = useState(false);
   const [codeChallenge, setCodeChallenge] = useState('');
   const [codeChallengeMethod, setCodeChallengeMethod] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
@@ -574,40 +614,7 @@ export function OAuthAuthorizeView() {
       >
         <Flex direction="column" gap="4">
           <Flex align="center" gap="2">
-            {consentData.app.logoUrl && !logoFailed ? (
-              <Box
-                style={{
-                  width: 24,
-                  height: 24,
-                  borderRadius: 4,
-                  overflow: 'hidden',
-                  flexShrink: 0,
-                }}
-              >
-                <img
-                  src={consentData.app.logoUrl}
-                  alt=""
-                  onError={() => setLogoFailed(true)}
-                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                />
-              </Box>
-            ) : (
-              <Flex
-                align="center"
-                justify="center"
-                style={{
-                  width: 24,
-                  height: 24,
-                  borderRadius: 4,
-                  background: 'var(--gray-3)',
-                  flexShrink: 0,
-                }}
-              >
-                <span className="material-icons-outlined" style={{ fontSize: 14 }}>
-                  settings_applications
-                </span>
-              </Flex>
-            )}
+            <AppLogo key={consentData.app.logoUrl} src={consentData.app.logoUrl} />
             <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
               {appName}
             </Text>

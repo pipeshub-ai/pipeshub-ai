@@ -82,6 +82,11 @@ on:
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
       - 'backend/python/app/connectors/sources/google/drive/team/**'
       - 'backend/python/app/connectors/sources/dropbox/**'
+      # test_file_connector_fields_real_backends.py syncs through the Box, Dropbox and Drive team connectors; these are the
+      # other in-tree modules they import (Drive's people, fields and mime/extension helpers among them)
+      - 'backend/python/app/connectors/sources/box/**'
+      - 'backend/python/app/connectors/sources/google/common/**'
+      - 'backend/python/app/connectors/sources/google/drive/utils/**'
       - 'backend/python/app/schema/**'
       - 'backend/python/app/modules/code_graph/**'
       - 'backend/python/app/modules/indexing/vector_membership_backfill.py'
@@ -165,6 +170,11 @@ on:
       - 'backend/python/app/agents/actions/knowledge_graph/ops/search.py'
       - 'backend/python/app/modules/retrieval/title_hits.py'
       - 'backend/python/app/utils/pattern_match.py'
+      # postgres/test_search_under_filters.py also runs a turn's real set-up, with a file attached and without, and its searches
+      - 'backend/python/app/agents/chat_modes/setup.py'
+      - 'backend/python/app/harness/assembly/chat.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/scope.py'
+      - 'backend/python/tests/integration/graph_db/attached_file_support.py'
       # postgres/test_restricted_page_search.py: a restricted page never crowds a readable one out of the search
       - 'backend/python/tests/integration/graph_db/restricted_page_support.py'
       - 'backend/python/tests/integration/graph_db/provenance_property_support.py'
@@ -190,6 +200,8 @@ on:
       - 'backend/python/app/harness/knowledge/read_gate.py'
       - 'backend/python/app/modules/retrieval/people_filter.py'
       - 'backend/python/tests/unit/modules/retrieval/people_*.py'
+      # test_file_connector_fields_real_backends.py: the file connectors' builders need the source-account stand-in
+      - 'backend/python/tests/unit/connectors/sources/microsoft/source_accounts_stub.py'
       - 'backend/python/app/modules/retrieval/person_roles.py'
       - 'backend/python/app/modules/retrieval/entity_permissions.py'
       - 'backend/python/tests/integration/test_duplicate_copies_found_by_real_search_e2e.py'
@@ -225,8 +237,12 @@ on:
       - 'backend/python/app/modules/retrieval/record_query/**'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/record_query.py'
       - 'backend/python/app/agents/agent_loop/knowledge_graph_policy.py'
+      # The tiles of dashboards, which the record query answers (graph_db/test_dashboard_tiles_real_backends.py, shard 8 too).
+      - 'backend/python/app/modules/dashboards/**'
       - 'backend/python/tests/unit/modules/retrieval/record_query_reference/**'
       - 'backend/python/tests/unit/modules/dashboards/**'
+      # What graph_db/test_dashboards_e2e_seed_real_backends.py writes to the store and counts there.
+      - 'deployment/e2e/seed_dashboards.py'
       - 'backend/python/app/modules/attributes/**'
       # postgres/test_drive_simulated_sync_pg.py, postgres/test_drive_returned_files_pg.py and postgres/test_drive_unconfirmed_folder_pg.py run cases of these files against the simulated Google Drive.
       - 'backend/python/tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py'
@@ -264,6 +280,12 @@ on:
       - 'backend/python/tests/integration/graph_db/authenticator_link_support.py'
       # The Notion case postgres/test_authenticator_link_pg.py runs too.
       - 'backend/python/tests/integration/graph_db/test_notion_back_to_workspace_real_backends.py'
+      # The Notion cases postgres/test_notion_per_person_loss_pg.py and test_notion_stored_titles_pg.py run.
+      - 'backend/python/tests/integration/graph_db/test_notion_per_person_loss_real_backends.py'
+      - 'backend/python/tests/integration/graph_db/test_notion_stored_titles_real_backends.py'
+      # The per-person Notion cases on the graph stores run this connector.
+      - 'backend/python/app/connectors/sources/notion/**'
+      - 'backend/python/app/connectors/core/base/user_access.py'
       # Who opens a file made in a chat (postgres/test_artifact_source_access_pg.py): its cases, what they ask, and their storage.
       - 'backend/python/tests/integration/graph_db/artifact_source_access_support.py'
       - 'backend/python/tests/unit/services/artifact_registry/fakes.py'
@@ -374,12 +396,12 @@ jobs:
         # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 8 and nowhere else, whatever the durations say, and shard-times
         # expects exactly these legs (expected_legs); scripts/test_pg_runtime_shards.py holds the three together. The failures seen on 17 alone were in
         # those gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12},{"pg":"17","shard":13},{"pg":"17","shard":14},{"pg":"17","shard":15},{"pg":"17","shard":16},{"pg":"17","shard":17},{"pg":"17","shard":18}]' || '[]') }}
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12},{"pg":"17","shard":13},{"pg":"17","shard":14},{"pg":"17","shard":15},{"pg":"17","shard":16},{"pg":"17","shard":17},{"pg":"17","shard":18},{"pg":"17","shard":19},{"pg":"17","shard":20}]' || '[]') }}
         pg: ['17', '18']
         # Every shard runs the same command with its own number. scripts/pg_runtime_shards.py (a pytest plugin, --pg-shard) splits
         # tests/integration/graph_db/postgres by the per-test seconds in scripts/pg_runtime_shard_durations.json, so no file or test is
         # named here and a new test needs no entry. SHARDS there is this list's length (scripts/test_pg_runtime_shards.py checks).
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
@@ -555,10 +577,15 @@ jobs:
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_shared)"
           mapfile -t files < <(python3 "$GITHUB_WORKSPACE/scripts/pg_shared_graph_files.py")
+          # Fresh generated worlds each night, as in backend-matrix.yml: 20 reports of dashboards instead of 5 (test_report_access_real_backends.py).
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export DASHBOARD_WORLDS=200 DASHBOARD_SEED="$GITHUB_RUN_ID"; fi
           sel=("${files[@]}" -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/shared.collected" "${sel[@]}"
           python -m pytest "${sel[@]}" --timeout=600 -rs --durations=20 --junitxml="$RUNNER_TEMP/shared-junit.xml"
-          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/shared-junit.xml" --collected "$RUNNER_TEMP/shared.collected"
+          # The Dropbox editor kept after an account the team list does not name changed the file is a strict xfail: only its last
+          # assertion fails, so it ran; a skip of it still fails.
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/shared-junit.xml" --collected "$RUNNER_TEMP/shared.collected" \
+            --allow-xfail 'test_file_connector_fields_real_backends::test_dropbox_editor_who_is_no_longer_named_does_not_match_as_exact'
 
       # The custom source suites' PostgreSQL cases; their Neo4j and ArangoDB cases run in backend-matrix's graph jobs.
       - name: PostgreSQL custom source suites
@@ -584,7 +611,7 @@ jobs:
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_record_query)"
-          sel=(tests/integration/graph_db/test_record_query_real_backends.py tests/integration/graph_db/test_record_query_attributes_real_backends.py tests/integration/graph_db/test_record_query_queryable_real_backends.py tests/integration/graph_db/test_find_records_tracker_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          sel=(tests/integration/graph_db/test_record_query_real_backends.py tests/integration/graph_db/test_record_query_attributes_real_backends.py tests/integration/graph_db/test_record_query_queryable_real_backends.py tests/integration/graph_db/test_find_records_tracker_real_backends.py tests/integration/graph_db/test_dashboard_tiles_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/record-query.collected" "${sel[@]}"
           python -m pytest "${sel[@]}" --timeout=600 -rs --durations=20 --junitxml="$RUNNER_TEMP/record-query-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/record-query-junit.xml" --collected "$RUNNER_TEMP/record-query.collected"

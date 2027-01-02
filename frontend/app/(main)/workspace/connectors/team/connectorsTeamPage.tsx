@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useCallback, useMemo, useState, Suspense } from 'react';
+import { useEffect, useLayoutEffect, useCallback, useMemo, useRef, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@radix-ui/themes';
@@ -10,6 +10,7 @@ import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/s
 import { useFeatureFlagsStore, selectCustomSourcesEnabled, selectFeatureFlagsKnown, selectFeatureFlagsLoaded, selectVectorStoreRebuildEnabled } from '@/lib/store/feature-flags-store';
 import { useToastStore } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { CONNECTOR_LISTS_ITEM, refreshListsThenInstances, toastItemFailures } from '../utils/failure-messages';
 import { ServiceGate } from '@/app/components/ui/service-gate';
@@ -51,6 +52,7 @@ import { TeamVisibilityWarningDialog } from '../components/team-visibility-warni
 import { TEAM_CONNECTOR_VISIBILITY_WARNINGS } from '@/config';
 import { getConnectorDocumentationUrl } from '../utils/connector-metadata';
 import { normalizeConnectorTypeKey, useResolvedConnectorTypeParam } from '../utils/resolve-connector-type-param';
+import { useSuccessDialogForPage } from '../utils/use-success-dialog-for-page';
 import type { Connector, ConnectorInstance, TeamFilterTab } from '../types';
 import { CreateSourceDialog, CustomSourcePage, CUSTOM_SOURCE_TYPE, customSourceHref } from '../components/custom-source';
 import { showCustomSources } from '../components/custom-source/catalog';
@@ -81,6 +83,7 @@ function TeamConnectorsAccessGate() {
 function TeamConnectorsPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const showConfigSuccessDialog = useSuccessDialogForPage(searchParams.get('connectorType'));
   const addToast = useToastStore((s) => s.addToast);
   const isAdmin = useUserStore(selectIsAdmin);
   const { t } = useTranslation();
@@ -99,7 +102,6 @@ function TeamConnectorsPageContent() {
     teamFilterTab,
     instances,
     connectorTypeInfo,
-    showConfigSuccessDialog,
     newlyConfiguredConnectorId,
     instanceConfigs,
     setRegistryConnectors,
@@ -112,6 +114,7 @@ function TeamConnectorsPageContent() {
     setConnectorTypeInfo,
     clearInstanceData,
     openInstancePanel,
+    setInstancePanelTab,
     setShowConfigSuccessDialog,
     setNewlyConfiguredConnectorId,
     catalogRefreshToken,
@@ -314,8 +317,9 @@ function TeamConnectorsPageContent() {
       const isCreateMode = connectorId === undefined;
 
       if (connector.type === CUSTOM_SOURCE_TYPE) {
-        if (!isCreateMode) router.push(customSourceHref(connectorId));
-        else if (customSourcesOn) setCreatingSource(true);
+        // A switch this page could not read: the sources page says so and offers "Try again".
+        if (isCreateMode && customSourcesOn) setCreatingSource(true);
+        else router.push(customSourceHref(connectorId));
         return;
       }
 
@@ -452,6 +456,42 @@ function TeamConnectorsPageContent() {
     [openInstancePanel]
   );
 
+  // A notice's link to one connector's settings (`settingsFor`): open them once that connector has loaded.
+  const settingsFor = searchParams.get('settingsFor');
+  const openedSettingsFor = useRef<string | null>(null);
+  const rereadFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!settingsFor) {
+      openedSettingsFor.current = null;
+      rereadFor.current = null;
+      return;
+    }
+    // The cached list can be older than the connector the notice names: read it again, once.
+    if (teamList && rereadFor.current !== settingsFor && !teamList.connectors?.some((c) => c._key === settingsFor)) {
+      rereadFor.current = settingsFor;
+      void rereadTeamList();
+    }
+    const instance = instances.find((i) => i._key === settingsFor);
+    if (!instance || openedSettingsFor.current === settingsFor) return;
+    openedSettingsFor.current = settingsFor;
+    openInstancePanel(instance);
+    setInstancePanelTab('settings');
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete('settingsFor');
+    router.replace(`/workspace/connectors/team/?${params.toString()}`);
+  }, [settingsFor, instances, teamList, rereadTeamList, openInstancePanel, setInstancePanelTab, searchParams, router]);
+
+  // That read is quiet and is not repeated, so a failure is told here, with a way to try again.
+  useEffect(() => {
+    if (!settingsFor || !teamList || !teamListError || isUntoldFailure(teamListError)) return;
+    addToast({
+      variant: 'error',
+      title: t('workspace.connectors.toasts.loadError'),
+      description: describeFailure(teamListError, t('errorToast.somethingWentWrongDescription')),
+      action: { label: t('action.tryAgain'), onClick: () => void rereadTeamList() },
+    });
+  }, [settingsFor, teamList, teamListError, rereadTeamList, addToast, t]);
+
   const handleToggleSyncActive = useCallback(
     async (instance: ConnectorInstance) => {
       if (!instance._key || instance.status === CONNECTOR_INSTANCE_STATUS.DELETING) return;
@@ -504,6 +544,10 @@ function TeamConnectorsPageContent() {
 
   // Why the dialog's last start failed, kept with the connector it was for.
   const [startSyncError, setStartSyncError] = useState<{ id: string; message: string } | null>(null);
+  // The reason goes with the dialog, however it closes: the next save of that connector starts without it.
+  useEffect(() => {
+    if (!showConfigSuccessDialog) setStartSyncError(null);
+  }, [showConfigSuccessDialog]);
 
   // The dialog stays open (and closable) while the sync starts; the card shows it either way.
   const handleStartSyncingFromDialog = useCallback(async () => {
@@ -541,6 +585,11 @@ function TeamConnectorsPageContent() {
         return 'done';
       },
     });
+    const store = useConnectorsStore.getState();
+    if ((result === 'failed' || result === 'skipped') && store.autoStartingId === instanceId) {
+      // Not started: from here on it is an ordinary dialog, open until the person answers it.
+      store.setAutoStartingId(null);
+    }
     if (result === 'failed') {
       // Stay open so the person can try again from the button they pressed.
       await refreshConnectorRowQuiet(instanceId).catch(() => {});
@@ -574,7 +623,6 @@ function TeamConnectorsPageContent() {
     // Off: only what exists is shown, and the page sends the admin away when nothing does.
     return flagsLoaded ? <CustomSourcePage enabled={customSourcesOn} switchKnown={flagsKnown} /> : null;
   }
-  const hasCustomSources = activeConnectors.some((c) => c.type === CUSTOM_SOURCE_TYPE);
 
   // If connectorType query param is present, show the connector type page
   if (showConnectorTypePage && !activeListMissing) {
@@ -643,13 +691,6 @@ function TeamConnectorsPageContent() {
         registryConnectors={activeListMissing ? [] : showCustomSources(registryConnectors, t)}
         activeConnectors={activeListMissing ? [] : showCustomSources(activeConnectors, t)}
         noAddFor={customSourcesOn ? undefined : CUSTOM_SOURCE_TYPE}
-        headerActions={
-          customSourcesOn || hasCustomSources ? (
-            <Button size="2" variant="soft" onClick={() => router.push(customSourceHref())}>
-              {t('workspace.customSources.title')}
-            </Button>
-          ) : undefined
-        }
         onSetup={handleSetup}
         onAddInstance={handleAddInstanceFromCatalog}
         onCardClick={handleCardClick}

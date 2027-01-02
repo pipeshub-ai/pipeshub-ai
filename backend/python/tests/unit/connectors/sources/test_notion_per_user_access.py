@@ -1365,8 +1365,8 @@ class TestConnectorDeletion:
         assert await delete_connector_credentials(MagicMock(), config, "c1") is True
         deleted = [call.args[0] for call in config.delete_config.await_args_list]
         assert deleted == ["/services/connectors/c1/users/u1", "/services/connectors/c1/users/u2",
-                           "/services/connectors/c1/sign-in/u3", "/services/connectors/c1/members",
-                           "/services/connectors/c1/config"]
+                           "/services/connectors/c1/sign-in/u3", "/services/connectors/c1/workspace",
+                           "/services/connectors/c1/members", "/services/connectors/c1/config"]
 
     async def test_a_credential_left_behind_is_reported(self) -> None:
         from app.connectors.services.storage_release import delete_connector_credentials
@@ -2730,11 +2730,12 @@ class TestOtherPagesTitles:
                    "created_by": {"id": "n-1"}}
         notion = _Workspace({"page": [_paragraph("p", _typed("Text"))]}, {"page": [comment], "p": [comment]})
         connector = _reader(notion)
+        revision = f"{_EDITED}|comments:0123456789abcdef"  # the page's read found comments
         if cached:
             _, comments = await connector._fetch_page_attachments_and_comments("page")
-            connector._sync_comments["page"] = (_EDITED, comments)
+            connector._sync_comments["page"] = (revision, comments)
             notion.api.retrieve_comments.reset_mock()
-        body = json.dumps(await _streamed(connector))
+        body = json.dumps(await _streamed(connector, revision))
         assert cached is not bool(notion.api.retrieve_comments.await_count)
         assert "another page" in body and _SECRET not in body
 
@@ -2837,6 +2838,17 @@ class TestOtherPagesTitles:
         expected = ["f-own"] if per_user else ["f-theirs", "f-own"]
         assert [b["id"] for b in attachments] == expected
         assert ("theirs" in block_ids) is not per_user
+
+    @pytest.mark.parametrize("source", [{"type": "block_id", "block_id": "orig"}, {"block_id": "orig"}, {"type": "block_id"}])
+    async def test_a_copy_of_a_synced_block_gives_the_page_no_text_however_it_names_its_original(self, source: dict) -> None:
+        notion = _Workspace({
+            "page": [_block("copy", "synced_block", {"synced_from": source}, has_children=True),
+                     _block("own", "synced_block", {"synced_from": None}, has_children=True)],
+            "copy": [_paragraph("copied", _typed(_SECRET))], "orig": [_paragraph("original", _typed(_SECRET))],
+            "own": [_paragraph("mine", _typed("Kept text"))],
+        })
+        body = json.dumps(await _streamed(_reader(notion)))
+        assert _SECRET not in body and "Kept text" in body
 
 
 class TestPlaceholdersInPerUserMode:

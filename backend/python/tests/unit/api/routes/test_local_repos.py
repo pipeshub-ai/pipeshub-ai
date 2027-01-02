@@ -63,7 +63,7 @@ def world(tmp_path, monkeypatch):
         created.append(body)
         return {"connector": {"connectorId": cid}}
 
-    stats = {"data": {"stats": {"total": 0, "indexingStatus": {}}}}
+    stats = {"success": True, "data": {"stats": {"total": 0, "indexingStatus": {}}}}  # the providers' shape
     graph = SimpleNamespace(get_connector_stats=AsyncMock(side_effect=lambda org, cid: stats),
                             get_document=AsyncMock(side_effect=lambda cid, coll, **kw: registry.instances.get(cid)),
                             get_documents_paginated=AsyncMock(return_value=[]))
@@ -453,10 +453,14 @@ async def test_an_owed_build_is_marked_on_this_connectors_repository_and_a_failu
     from app.modules.code_graph import build_state
 
     marked = []
+    stored = SimpleNamespace(state=None)
 
     class Store:
         def __init__(self, graph) -> None:
             pass
+
+        async def read(self, org_id, group_id):
+            return stored.state
 
         async def mark_requested(self, org_id, connector_id, group_id, now_ms):
             marked.append((org_id, connector_id, group_id))
@@ -469,6 +473,15 @@ async def test_an_owed_build_is_marked_on_this_connectors_repository_and_a_failu
     monkeypatch.setattr(build_state, "BuildStateStore", Store)
     await local_repos._ask_for_owed_build(None, "org1", "u1", "c1")
     assert marked == [("org1", "c1", "g1")]
+    # Owed already, fresh or past the window: a new mark on every poll would keep the reconciler (due only past the window) from claiming it.
+    from app.modules.code_graph.build_state import BuildState, is_due
+    now = local_repos.get_epoch_timestamp_in_ms()
+    stored.state = BuildState(last_build=1, pending=True, requested_at=now)
+    await local_repos._ask_for_owed_build(None, "org1", "u1", "c1")
+    assert len(marked) == 1
+    stored.state = BuildState(last_build=1, pending=True, requested_at=now - 10 * 60_000)
+    await local_repos._ask_for_owed_build(None, "org1", "u1", "c1")
+    assert len(marked) == 1 and is_due(stored.state, local_repos.get_epoch_timestamp_in_ms())
 
     async def down(graph, org_id, user_id):
         raise RuntimeError("graph store down")
@@ -735,6 +748,19 @@ def test_a_repository_whose_graph_is_partial_is_ready_with_a_note_that_says_so(w
     monkeypatch.setattr(world.graph_module, "_graph_status", AsyncMock(return_value=("partial", 5)))
     body = world.c.get(f"/api/v1/local-repos/{KEY}").json()
     assert body["state"] == "ready" and body["codeGraph"] == "partial" and "graph" in body["note"].lower()
+
+
+def test_a_partial_graph_is_still_asked_for_the_build_a_later_code_only_commit_owes(world, monkeypatch):
+    """A commit whose code the sync wrote no record for owes a build no record asks for, partial graph or not."""
+    _synced(world)
+    built = SimpleNamespace(at=1)
+    monkeypatch.setattr(world.graph_module, "_graph_status", AsyncMock(side_effect=lambda *a: ("partial", built.at)))
+    body = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    assert body["state"] == "ready" and body["codeGraph"] == "partial"
+    world.ask_build.assert_awaited_once_with(world.graph, "org1", "u1", "c1")
+    built.at = 10**15
+    world.c.get(f"/api/v1/local-repos/{KEY}")
+    world.ask_build.assert_awaited_once()
 
 
 def test_a_resumable_manifest_page_reports_how_much_it_judged_and_a_plain_one_is_judged_whole(world, monkeypatch):
@@ -2691,6 +2717,110 @@ def test_a_put_whose_write_of_the_connector_fails_answers_that_failure_and_leave
         world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
     local_repos.delete_connector_instance.assert_awaited_once()
     assert list(world.registry.instances) == (["c1"] if delete_fails else [])
+
+
+def _local_client(world):
+    import httpx
+
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=world.c.app), base_url="http://t")
+
+
+@contextlib.contextmanager
+def _repo_lock_held(repo: store.Repo, kind: str, seconds: float):
+    """``repo``'s lock held by another server process (``file``) or another thread of this one (``thread``), for at most ``seconds``."""
+    taken, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with contextlib.ExitStack() as held:
+            if kind == "file":
+                held.enter_context(_flock_held(repo.dir / ".repo.lock"))
+            else:
+                held.enter_context(store._lock_for(str(repo.dir)))
+            taken.set()
+            release.wait(seconds)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert taken.wait(20)
+        yield holder
+    finally:
+        release.set()
+        holder.join(20)
+
+
+@pytest.mark.parametrize("kind", ["file", "thread"])
+@pytest.mark.parametrize(("method", "state"), [("file_count", "registered"), ("save_meta", "new"), ("update_meta", "renamed")])
+def test_a_registrations_store_call_waits_for_a_busy_repository_only_as_long_as_the_turn(world, monkeypatch, method, state, kind):
+    """The repository becomes busy just as the call starts. The user's other registrations wait behind this one, so it stops with the turn."""
+    if state != "new":
+        _pushed(world, KEY)
+    made = len(world.created)
+    monkeypatch.setattr(store, "REGISTRATION_LOCK_WAIT_SECONDS", 1)
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 30)
+    if method == "file_count":
+        monkeypatch.setattr(store.Repo, "_versioned_work", lambda self, db: {"other"})  # an open that has work to do, which is done under the lock
+    real = getattr(store.Repo, method)
+
+    still_held: list[bool] = []
+
+    def busy(self, *args, **kwargs):
+        # The holder keeps the repository for longer than the turn but well within the repository's own wait, so a
+        # call that waits as long as the repository allows gets it once the holder lets go, and is not refused.
+        with _repo_lock_held(self, kind, 8) as holder:
+            try:
+                return real(self, *args, **kwargs)
+            finally:
+                still_held.append(holder.is_alive())
+
+    monkeypatch.setattr(store.Repo, method, busy)
+    _assert_busy(world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop2" if state == "renamed" else "shop"}))
+    assert still_held == [True] and len(world.created) == made
+
+
+def test_a_queue_left_by_a_closed_event_loop_does_not_fail_the_next_registration(world, monkeypatch):
+    """The user's queue is bound to the loop it was first waited on, so it must not outlive its waiters."""
+    monkeypatch.setattr(store, "REGISTRATION_LOCK_WAIT_SECONDS", 5)
+
+    async def two_at_once(first: str, second: str) -> list[int]:
+        async with _local_client(world) as client:
+            done = await asyncio.gather(*(client.put(f"/api/v1/local-repos/{key}", json={"name": key}) for key in (first, second)))
+        return [r.status_code for r in done]
+
+    assert asyncio.run(two_at_once(KEY, "feedfacecafebeef")) == [201, 201]
+    assert asyncio.run(two_at_once("0123456789abcdef", "fedcba9876543210")) == [201, 201]
+
+
+async def test_a_registration_cancelled_while_it_removes_old_files_still_accounts_their_bytes(world, monkeypatch):
+    """The store's lock is busy while the files go, so the count is corrected after the turn, which the cancelled registration must still do."""
+    repo = store.Repo("org1", "u1", KEY)
+    await asyncio.to_thread(_pushed, world, KEY)
+    world.registry.instances.clear()  # its connector is gone: a registration removes the files first
+    base = repo.dir.parents[2]
+    name = str(repo.dir.relative_to(base))
+    assert budget.read_summary(base, store._physical_of)[name] > 0
+    started, go, destroyed = threading.Event(), threading.Event(), threading.Event()
+    real = store.Repo.destroy
+
+    def destroy(self, *args):
+        started.set()
+        assert go.wait(10)
+        out = real(self, *args)
+        destroyed.set()
+        return out
+
+    monkeypatch.setattr(store.Repo, "destroy", destroy)
+    async with _local_client(world) as client:
+        with _flock_held(base / budget.STORE_LOCK):
+            put = asyncio.create_task(client.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"}))
+            assert await until(started.is_set)
+            put.cancel()
+            await asyncio.sleep(0)
+            go.set()
+            assert await until(destroyed.is_set)
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait_for(put, 20)
+    assert await until(lambda: name not in budget.read_summary(base, store._physical_of))
 
 
 async def test_a_late_removal_does_not_forget_a_repository_registered_since(world, monkeypatch):

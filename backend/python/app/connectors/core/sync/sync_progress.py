@@ -319,8 +319,13 @@ class SyncProgress:
 
 
 def merged_run_history(stored: object, entry: dict[str, Any]) -> str:
-    """``entry`` ahead of the stored ``syncRuns``, newest first, capped; as stored text."""
+    """``entry`` ahead of the stored ``syncRuns``, newest first, capped; as stored text.
+
+    The last finished full run always stays: only it says what the filters leave out of the whole source."""
     runs = [entry, *(old for old in parse_run_history(stored) if old.get("runId") != entry.get("runId"))]
+    finished = [i for i, run in enumerate(runs) if run.get("full") and run.get("outcome") in ("succeeded", "partial")]
+    if finished and finished[0] >= SYNC_RUNS_KEPT:
+        runs[SYNC_RUNS_KEPT - 1] = runs[finished[0]]
     return json.dumps(runs[:SYNC_RUNS_KEPT], default=str)
 
 

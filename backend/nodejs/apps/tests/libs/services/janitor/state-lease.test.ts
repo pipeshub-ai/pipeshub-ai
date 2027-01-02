@@ -99,9 +99,11 @@ describe('janitor status', () => {
     const { tasks } = await readJanitorStatus(kv);
     expect(tasks.map((t) => t.name)).to.deep.equal(['heartbeat', 'ttlSweep']);
     expect(tasks[0]).to.deep.include({ service: 'python', lastOutcome: 'finished', lastCounts: { processed: 1, deleted: 0, skipped: 0, failed: 0 } });
-    // Where the next run resumes and when it may start are shown; the attempt ledger, which names failed items, is not.
-    expect(tasks[0]).to.deep.include({ cursor: { org: 'o1' }, nextAt: 77 });
-    expect(tasks[0]).to.not.have.any.keys('attempts');
-    expect(tasks[1]).to.deep.include({ service: 'node', dryRun: true, backlog: 4, cursor: {}, nextAt: null });
+    // When the next run may start is shown; the cursor and the attempt ledger, which name orgs and items, are not.
+    expect(tasks[0]).to.deep.include({ nextAt: 77 });
+    expect(tasks[0]).to.not.have.any.keys('attempts', 'cursor');
+    expect(JSON.stringify(tasks)).to.not.include('o1');
+    expect(tasks[1]).to.deep.include({ service: 'node', dryRun: true, backlog: 4, nextAt: null });
+    expect(tasks[1]).to.not.have.any.keys('cursor');
   });
 });

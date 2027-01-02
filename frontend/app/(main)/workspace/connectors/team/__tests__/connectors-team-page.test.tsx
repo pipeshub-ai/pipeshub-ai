@@ -608,3 +608,135 @@ describe('Team connectors page: starting a sync from the setup dialog', () => {
     );
   });
 });
+
+describe('Team connectors page: a connector the save switched off', () => {
+  function openAfterSave(page = 'connectorType=Jira') {
+    const instance = makeInstance({ isActive: false });
+    nav.params = new URLSearchParams(page);
+    api.getActiveConnectors.mockResolvedValue({ connectors: [instance] });
+    api.getConnectorInstance.mockResolvedValue(instance);
+    const store = useConnectorsStore.getState();
+    store.setNewlyConfiguredConnectorId('conn-1', 'Jira');
+    store.setAutoStartingId('conn-1');
+    store.setShowConfigSuccessDialog(true);
+    return renderInTheme(<TeamConnectorsPage />);
+  }
+
+  it('keeps the dialog open, with a busy button, while a failed start is tried again', async () => {
+    api.toggleConnector.mockRejectedValueOnce(new Error('Check the API token.'));
+    api.toggleConnector.mockReturnValue(new Promise(() => {}));
+    openAfterSave();
+    const dialog = await screen.findByRole('dialog', { name: 'Instance is configured and ready to sync!' });
+    const start = () => within(dialog).getByRole('button', { name: /Start syncing now/ });
+    await waitFor(() => expect(start().hasAttribute('disabled')).toBe(false));
+
+    fireEvent.click(start());
+
+    await waitFor(() => expect(api.toggleConnector).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(start().hasAttribute('disabled')).toBe(true);
+  });
+
+  it('waits for its own page when the save ends on another one, and says there why the start failed', async () => {
+    api.toggleConnector.mockRejectedValue(new Error('Check the API token.'));
+    openAfterSave('connectorType=Slack');
+    await screen.findAllByText('Slack');
+    expect(api.toggleConnector).not.toHaveBeenCalled();
+
+    nav.params = new URLSearchParams('connectorType=Jira');
+    act(() => useConnectorsStore.getState().setConnectorTypeInfo(null));
+
+    expect(await screen.findByRole('dialog', { name: 'Instance is configured and ready to sync!' })).toBeTruthy();
+    expect(api.toggleConnector).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not repeat an old reason on the dialog of the next save', async () => {
+    api.toggleConnector.mockRejectedValue(new Error('Check the API token.'));
+    openAfterSave();
+    expect((await screen.findByRole('alert')).textContent).toBeTruthy();
+    const store = useConnectorsStore.getState();
+    act(() => {
+      store.setShowConfigSuccessDialog(false);
+      store.setNewlyConfiguredConnectorId(null);
+    });
+
+    act(() => {
+      store.setNewlyConfiguredConnectorId('conn-1', 'Jira');
+      store.setShowConfigSuccessDialog(true);
+    });
+
+    const dialog = await screen.findByRole('dialog', { name: 'Instance is configured and ready to sync!' });
+    expect(within(dialog).queryByRole('alert')).toBeNull();
+  });
+
+  it.each(['back to the list', "another connector's page", 'another page'])('leaves no dialog behind when the admin goes to %s during the start', async (to) => {
+    api.toggleConnector.mockReturnValue(new Promise(() => {}));
+    const { unmount } = openAfterSave();
+    await waitFor(() => expect(api.toggleConnector).toHaveBeenCalled());
+
+    if (to === 'another page') {
+      unmount();
+    } else {
+      // As the browser's Back button does: only the address changes.
+      nav.params = new URLSearchParams(to === 'back to the list' ? '' : 'connectorType=Slack');
+      act(() => useConnectorsStore.getState().setConnectorTypeInfo(null));
+    }
+
+    const { showConfigSuccessDialog, autoStartingId, newlyConfiguredConnectorId } = useConnectorsStore.getState();
+    expect({ showConfigSuccessDialog, autoStartingId, newlyConfiguredConnectorId }).toEqual({
+      showConfigSuccessDialog: false,
+      autoStartingId: null,
+      newlyConfiguredConnectorId: null,
+    });
+  });
+});
+
+describe("Team connectors page: a notice's link to one connector's settings", () => {
+  it('opens that connector on its settings, then drops the parameter', async () => {
+    nav.params = new URLSearchParams('connectorType=Jira&settingsFor=c2');
+    api.getActiveConnectors.mockResolvedValue({
+      connectors: [makeInstance({ _key: 'c1' }), makeInstance({ _key: 'c2' })],
+    });
+    renderInTheme(<TeamConnectorsPage />);
+
+    await waitFor(() => expect(useConnectorsStore.getState().selectedInstance?._key).toBe('c2'));
+    expect(useConnectorsStore.getState().instancePanelTab).toBe('settings');
+    expect(nav.replace).toHaveBeenCalledWith('/workspace/connectors/team/?connectorType=Jira');
+  });
+
+  it('reads the list again when the one it holds predates the connector', async () => {
+    nav.params = new URLSearchParams('connectorType=Jira&settingsFor=c2');
+    api.getActiveConnectors
+      .mockResolvedValueOnce({ connectors: [makeInstance({ _key: 'c1' })] })
+      .mockResolvedValue({ connectors: [makeInstance({ _key: 'c1' }), makeInstance({ _key: 'c2' })] });
+    renderInTheme(<TeamConnectorsPage />);
+
+    await waitFor(() => expect(useConnectorsStore.getState().selectedInstance?._key).toBe('c2'));
+    expect(api.getActiveConnectors).toHaveBeenCalledTimes(2);
+  });
+
+  it('says when that read failed, and Try again opens the settings', async () => {
+    nav.params = new URLSearchParams('connectorType=Jira&settingsFor=c2');
+    api.getActiveConnectors
+      .mockResolvedValueOnce({ connectors: [makeInstance({ _key: 'c1' })] })
+      .mockRejectedValueOnce({ type: 'SERVER_ERROR', message: 'down', statusCode: 500 })
+      .mockResolvedValue({ connectors: [makeInstance({ _key: 'c1' }), makeInstance({ _key: 'c2' })] });
+    renderInTheme(<TeamConnectorsPage />);
+
+    await waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(toasts()[0].title).toBe('Failed to load connectors');
+    expect(useConnectorsStore.getState().selectedInstance).toBeNull();
+    toasts()[0].action?.onClick();
+
+    await waitFor(() => expect(useConnectorsStore.getState().selectedInstance?._key).toBe('c2'));
+  });
+
+  it('opens nothing for an id that is not one of these connectors', async () => {
+    nav.params = new URLSearchParams('connectorType=Jira&settingsFor=elsewhere');
+    api.getActiveConnectors.mockResolvedValue({ connectors: [makeInstance({ _key: 'c1' })] });
+    renderInTheme(<TeamConnectorsPage />);
+
+    await waitFor(() => expect(api.getConnectorConfig).toHaveBeenCalled());
+    expect(useConnectorsStore.getState().isInstancePanelOpen).toBe(false);
+  });
+});

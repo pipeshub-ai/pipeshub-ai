@@ -232,7 +232,7 @@ the auth middleware bound.
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `http.request.end` | INFO; DEBUG for a `/health*` answer below 400; INFO for a 4xx (WARNING for `reason=org_mismatch`); WARNING for a 5xx answered without an exception; an unhandled exception: ERROR with its stack (`internal`); an `HTTPException` of 500 or more that was raised: its class's level; WARNING at most, with no second stack, for an exception already logged; INFO with `error_class=cancelled reason=client_disconnect` when the client left before the answer was complete (see "When the client leaves" below) | `method`, `route`, `status`, `duration_ms`, `client_ip`, `outcome`, `error_class` (4xx, 5xx), `reason`, and for an exception the `log_failure` fields plus `cause_type` |
+| `http.request.end` | INFO; DEBUG for a `/health*` answer below 400; INFO for a 4xx (WARNING for `reason=org_mismatch`); WARNING for a 5xx answered without an exception; an unhandled exception: ERROR with its stack (`internal`); an `HTTPException` of 500 or more that was raised: its class's level; WARNING at most, with no second stack, for an exception already logged; INFO with `error_class=cancelled reason=client_disconnect` when the client left before the answer was complete (see "When the client leaves" below) | `method`, `route`, `status`, `duration_ms` (left out where a route asks for it with `leave_out_duration`, because the time of its answer is held to a rule), `client_ip`, `outcome`, `error_class` (4xx, 5xx), `reason`, and for an exception the `log_failure` fields plus `cause_type` |
 | `auth.unexpected_error` | ERROR (`internal`) | the `log_failure` fields without `error_message`; the stack with each exception as `Type: <message omitted>`. Written by the auth gate's catch-alls (`auth.py`), which answer the 500 `auth_error` |
 
 - `route` is the template (`/api/v1/kb/{kb_id}`), the same one `MetricsMiddleware` uses (`app/utils/route_template.py`); a request
@@ -1023,7 +1023,7 @@ which every Postgres graph provider runs through) write one record per call that
 | Event | Level | Fields |
 | --- | --- | --- |
 | `db.query.failed` | `level_for(error_class)`: WARNING, except `internal` and `misconfigured` (ERROR), and DEBUG for a code the caller declared expected with `db_query_log.expecting` (claiming an existing stage state: unique-constraint violation; Neo4j's wait for the replacement indexes at start, `_await_indexes_online`: a failed procedure call, an index still populating; a Neo4j cascade delete refused for transaction memory, which `_delete_nodes_by_keys` splits and sends again) | `backend` (`arango`, `neo4j`, `postgres`), `op` (the client method, or `fetch`/`execute`/... and `begin`, `prologue`, `check_alive`, `commit`, `copy`, `rollback_to` on Postgres), `site` (Postgres `/* pipeshub:<site> */` tag), `caller`, `code` (ArangoDB errorNum, Neo4j code, SQLSTATE), `status` (ArangoDB HTTP status), `error_class`, `error_type`, `duration_ms`, `outcome`; Neo4j memory limit adds `bulk`, `size`; Postgres adds `db_request_id` |
-| `db.query.slow` | WARNING, or `DB_SLOW_QUERY_LEVEL` | `backend`, `db_system` (the store as every slow record names it: `neo4j`, `arangodb`, `postgresql`, `qdrant`), `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id`; Neo4j `server_ms` and the statement fields below |
+| `db.query.slow` | WARNING, or `DB_SLOW_QUERY_LEVEL` | `backend`, `db_system` (the store as every slow record names it: `neo4j`, `arangodb`, `postgresql`, `qdrant`), `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id`; Neo4j `server_ms` and the statement fields below. A graph client or the Postgres runtime does not write it within `db_query_log.slow_queries_untold`, for an answer that must not tell how long it took, and leaves `duration_ms` out of `db.query.failed` there; a vector store (`slow_log.py`) writes its own as ever. (At DEBUG the record query still writes how much it scanned and in what time: do not run the query service at DEBUG where dashboards are on) |
 | `db.query.retry` | WARNING | `backend=neo4j`, `op`, `reason=connection_lost`, `error_type` |
 | `db.connect.failed`, `db.disconnect.failed`, `db.schema.failed`, `db.edge.failed` | `log_failure` | `backend`, `op` (schema or edge) |
 | `db.schema.read_timed_out`, `db.schema.no_time_left` | WARNING | `collection`, `timeout_s`: an ArangoDB schema update whose live-schema read did not finish within its timeout, or left no time for the write; no write was sent |
@@ -1242,11 +1242,30 @@ saved changes get no line here; the team service's own log has them.
 
 ## Dashboard audit events (Node)
 
-The same mechanism, for the dashboards people save. Never a title, a definition, a filter value or a number of theirs.
+The same mechanism, for the dashboards people save (`/api/v1/dashboards`). `target` is the dashboard's id unless a row says otherwise,
+and `version` the version a change made. `origin` is `proposal` when an answer had suggested this very dashboard to the same
+person, else `page`. Never a title, a definition, a filter value or a number of theirs.
 
 | Event | Outcome | `reason` | Notes |
 | --- | --- | --- | --- |
+| `dashboard.create` | `success` | | `version`, `origin`; none for a request sent again with its `Idempotency-Key`, which makes nothing |
+| `dashboard.save` | `success`, `failure` | failure: `not_found` | `version` and `origin` on success; a save that lost against another one (409) writes none |
+| `dashboard.delete` | `success`, `failure` | failure: `not_found` | |
+| `dashboard.open` | `failure` | `not_found` | opening it, or asking for its results |
 | `dashboard.hand_over`, `dashboard.give_back` | `success` | | a delete gave a person's dashboards to an admin, a restore gave them back; `target` is the person, `count` how many; none is written for none |
+
+`not_found` is one reason for a dashboard of another person, of another organisation and for none, as the answer is; an id that is no
+id is `invalid_id`. A refused definition is a 400 whose log line holds the code of the refusal and not its path, which can hold the
+author's own words.
+
+A request whose answer depends on a person, a container or a parent that a dashboard names writes `http.request.end` and
+`upstream.call.end` without `duration_ms` (`leaveTimeOutOfLogs`): how long it took could tell whether that person found something.
+
+## Pins (Node)
+
+`pins.source_failed` (WARNING): a store that a person's list of pins depends on could not be read; the list is answered without it.
+`kind` is `dashboard` or `artifact`, and `error_class` the class of the failure. For files it comes beside the `upstream.call.end` of the
+call. Never which item, nor how many are hidden: that would tell of items the person may not know of. Pinning is no audit event.
 
 ## Configuration audit events (Node)
 
@@ -1468,7 +1487,7 @@ run. Each says why it failed on the request's lines:
   temporarily_unavailable` with Retry-After and the limiter's `Rate limit exceeded` line. Anything else is ours, whatever its status (a
   stored secret that no longer decrypts, a lock timeout's 409, a driver error): one `oauth.request.failed` at
   `levelFor(classifyRequestError(error, 500))` with the error, the access line marked with that class, and the answer
-  `500 server_error` (`/revoke`, `/introspect`, the bearer check and `/userinfo`'s account read: `503 temporarily_unavailable`, so the client keeps
+  `500 server_error` (`/revoke`, `/introspect`, the token-exchange grant of `/token`, the bearer check and `/userinfo`'s account read: `503 temporarily_unavailable`, so the client keeps
   the token and retries; a `ServiceUnavailableError`, such as an identity being restored, also `503`, with its own sentence; `/authorize`: a
   `server_error` redirect) with a fixed description.
   `server_error` is never a refusal's code. A change that succeeds (an OAuth app, a personal access token, a code or token

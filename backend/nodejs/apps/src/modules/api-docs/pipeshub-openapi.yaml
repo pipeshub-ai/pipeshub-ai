@@ -24,7 +24,7 @@ info:
 
     **OAuth scopes.** On an operation whose `security` names `oauth2` scopes, an OAuth access token holding none of them gets `403 HTTP_FORBIDDEN` ("Insufficient scope. Required: ...") right after authentication. Session tokens are never scope-checked.
 
-    **Uploads.** A `multipart/form-data` upload past one of its route's limits (a file too large, too many files, form fields or parts, or the whole request over its byte cap) is answered `413 HTTP_PAYLOAD_TOO_LARGE`, and one that cannot be read (cut short, without a boundary, or a file under a part name the route does not expect) `400 HTTP_BAD_REQUEST`. Both are refused while the body is read, before the route's handler runs. The agent-harness workspace upload (`POST .../workspace/files` on a conversation or agent conversation) answers the same statuses, with its own code for a limit: `413 HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`.
+    **Uploads.** A `multipart/form-data` upload past one of its route's limits (a file too large, too many files, form fields or parts, or the whole request over its byte cap) is answered `413 HTTP_PAYLOAD_TOO_LARGE`, and one that cannot be read (cut short, without a boundary, or a file under a part name the route does not expect) `400 HTTP_BAD_REQUEST`. Both are refused while the body is read, before the route's handler runs. The agent-harness workspace upload (`POST .../workspace/files` on a conversation or agent conversation) answers the same statuses, with its own code for a limit: `413 HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`. An upload that sends nothing for `UPLOAD_IDLE_TIMEOUT_SECONDS` (default 60) is cut with `408 HTTP_REQUEST_TIMEOUT`, An upload the server buffers in memory takes a share of `UPLOAD_MEMORY_BUDGET_MB` (default 512) for its declared length (or as its bytes arrive, when none is declared). It is refused with `503 HTTP_SERVICE_UNAVAILABLE` and `Retry-After: 30` when its share would take the uploads held in memory past the budget while the others already hold more than half of it; send it again after that. Uploads streamed to disk (the agent-harness workspace upload and the skill uploads) take no share.
 
     **Store outages.** Any operation served by the Python services (connectors, search, chat, agents, records, teams) may answer `503` with a `Retry-After` header when a store or service it depends on could not answer, even where the operation lists no `503`. The body carries a "briefly unavailable, please try again" message, not the operation's own words (a service's `5xx` wording is shown only from the gateway's allowlist). A failure of ours is not answered `503`, and neither is a write the service knows partly took effect, such as a connector created without its settings: the service answers `500`, which the gateway relays as `502` with its generic sentence (see Relayed failures). Before sending such a write again, check whether it took effect. A `503` after a write can also follow a partial one: a connector create that saved its OAuth app before the outage rolls the connector back but keeps the app, so check the OAuth app list before you create again.
 
@@ -314,6 +314,11 @@ tags:
       Beta: Skills (SKILL.md packages) that agents load on demand — CRUD, versioning,
       resources, import (npm/URL/upload), and learning-loop candidate review. Gated by
       the ENABLE_SKILLS platform feature flag; disabled orgs get 403 on every route.
+  - name: Dashboards
+    description: |
+      Numbers, charts and lists of records that a person keeps, counted each time for whoever is looking, from what they can open.
+      With them, what a person has pinned: dashboards and files.
+      Not offered yet: these addresses answer `404` until a release turns them on.
   - name: Prompt Library
     description: |
       Prompts people save to use again. Each is private to its creator until an
@@ -583,7 +588,6 @@ tags:
       | `parent_not_defined` | Send the parent item; the link to it forms then. |
       | `group_not_defined` | Send the group. A deleted group needs a new id, and the access that named it has to be sent again. |
       | `email_pending` | Nothing to do now: the person has no access yet. If you need to send the entry again, it will appear as `resend_needed`. |
-      | `repeated_large_list` | Put the list on a container and let the items inherit it. |
   - name: Custom Source Admin
     description: 'Credentials, settings and checks of a custom source, for organization admins who are signed in.
       A source itself is created and removed with the connector routes, and is active at once. Pause it with `POST
@@ -660,6 +664,7 @@ x-pipeshub-nav:
           - Agent Conversations
           - Skills
           - Prompt Library
+          - Dashboards
   - name: Integrations
     modules:
       - name: Connector Manager
@@ -806,6 +811,21 @@ components:
         Names this turn so a client can send it again without a second run:
         a turn the durable agent harness admitted under the same key streams
         that run again. Without it, the body's `runId` names the turn.
+        1-128 characters of `A-Z a-z 0-9 . _ : -`; anything else is a `400`.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[A-Za-z0-9._:-]+$'
+    DashboardIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Makes it safe to send the request again: the same key with the same
+        definition answers with the dashboard that was made the first time, as it
+        is now. With another definition it is a `422`. It names nothing for
+        anybody else, and ends when the dashboard is deleted.
         1-128 characters of `A-Z a-z 0-9 . _ : -`; anything else is a `400`.
       schema:
         type: string
@@ -11668,17 +11688,20 @@ components:
                   description: The thread position Outlook gives a mail.
                 fromAddress:
                   type: string
+                  minLength: 1
                   description: >-
                     The sender's address in stored form (lower-cased; a non-ASCII domain as its A-label).
                     Absent when the sender is not known or is not an address.
                 fromDomain:
                   type: string
+                  minLength: 1
                   description: The domain of `fromAddress`. Absent when that is absent.
                 toAddresses:
                   type: array
                   maxItems: 500
                   items:
                     type: string
+                    minLength: 1
                   description: >-
                     The To addresses in stored form, deduplicated. A list of 500 is cut, so a recipient it
                     does not hold is not known. Absent when not read.
@@ -11687,12 +11710,14 @@ components:
                   maxItems: 500
                   items:
                     type: string
+                    minLength: 1
                   description: The Cc addresses, as `toAddresses`.
                 recipientDomains:
                   type: array
                   maxItems: 500
                   items:
                     type: string
+                    minLength: 1
                   description: The domains of the To and Cc addresses together, deduplicated.
                 hasAttachments:
                   type: boolean
@@ -11706,7 +11731,42 @@ components:
                   description: When the mailbox received the mail, epoch milliseconds. Absent when not known.
                 mailboxId:
                   type: string
+                  minLength: 1
                   description: The source's own id of the mailbox this copy was synced from. Absent when not known.
+                isRead:
+                  type: boolean
+                  description: Whether this mailbox's copy is marked read. Absent when not known.
+                flagStatus:
+                  type: string
+                  enum: [FLAGGED, COMPLETE, NONE]
+                  description: The follow-up flag on this mailbox's copy. Absent when not known.
+                importance:
+                  type: string
+                  enum: [HIGH, NORMAL, LOW]
+                  description: The importance the sender set. Absent when not known.
+                attachmentNames:
+                  type: array
+                  maxItems: 100
+                  uniqueItems: true
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+                  description: >-
+                    The file names of the attachments that `hasAttachments` counts, normalised and deduplicated.
+                    A list of 100 is cut, so a name it does not hold is not known. Absent when not read.
+                listId:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                  description: The mailing list identifier (RFC 2919), lower-cased. Absent when not known.
+                recipientsPartial:
+                  type: boolean
+                  description: >-
+                    True when the To or Cc list named an entry that is not an address, so a recipient the lists
+                    do not hold is not known. False only when both lists were read and every entry was an address.
+                    Absent beside a stored `toAddresses` or `ccAddresses` (a mail stored before the mark was) reads
+                    as true.
             ticketRecord:
               type: object
               nullable: true
@@ -16591,7 +16651,22 @@ components:
       properties:
         type:
           type: string
-          enum: [text, reasoning, tool_call, sub_agent, user_input, notice]
+          enum: [text, reasoning, tool_call, sub_agent, user_input, notice, dashboard_proposal]
+        proposalId:
+          type: string
+          description: |
+            On a `dashboard_proposal` part: the id of a dashboard the run suggests. Only the person who asked is given
+            this part; anyone else who reads the answer is not.
+        definition:
+          type: object
+          description: |
+            On a `dashboard_proposal` part: the whole dashboard. Empty once a record it was made from is deleted.
+        dashboardId:
+          type: string
+          description: "On a `dashboard_proposal` part that changes a dashboard: which one."
+        baseVersion:
+          type: integer
+          description: "On a `dashboard_proposal` part that changes a dashboard: the version it was made from."
         content:
           type: string
         code:
@@ -25418,8 +25493,8 @@ components:
       description: |
         How long leftover data is kept, deployment-wide, and switches for each background clean-up (janitor) task.
         Every key is optional; a missing key takes its default. GET returns every key with its default filled in.
-        A save replaces the stored value as a whole, except that a save without `tasks` keeps the stored task
-        switches. A stored value outside the bounds (edited by hand) is clamped by the readers.
+        A save replaces the stored value as a whole, except `tasks`, which merges by task name: a task not sent keeps
+        its stored switches, and a task sent as `{}` is back on its defaults. A stored value outside the bounds (edited by hand) is clamped by the readers.
       properties:
         softDeleteGraceDays: { type: integer, minimum: 1, maximum: 3650, default: 30, description: Days a soft-deleted item can be restored before it is purged }
         userActivitiesDays: { type: integer, minimum: 31, maximum: 3650, default: 180, description: Days of sign-in history kept (above the 30-day refresh token lifetime) }
@@ -25468,8 +25543,10 @@ components:
         tasks:
           type: object
           description: |
-            Per-task switches by task name (camelCase, matching `^[a-z][A-Za-z0-9]{1,63}$`); a task not listed
-            uses its own defaults
+            Per-task switches by task name (camelCase, matching `^[a-z][A-Za-z0-9]{1,63}$`); a task with no stored
+            switches uses its own defaults. A save merges by task name: a task not sent keeps its stored switches,
+            so send `{}` for each task to put back on its defaults. A `JANITOR_<TASK>_DRY_RUN` environment
+            variable still wins over both the stored switch and the default
           additionalProperties:
             type: object
             additionalProperties: false
@@ -25493,7 +25570,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [name, service, enabled, dryRun, lastRunAt, lastFinishedAt, lastOutcome, lastCounts, consecutiveFailures, nextAt, cursor]
+            required: [name, service, enabled, dryRun, lastRunAt, lastFinishedAt, lastOutcome, lastCounts, consecutiveFailures, nextAt]
             properties:
               name: { type: string, example: heartbeat }
               service: { type: string, enum: [python, node], description: The service that runs the task }
@@ -25519,10 +25596,6 @@ components:
                   failed: { type: integer }
               consecutiveFailures: { type: integer }
               nextAt: { type: integer, nullable: true, description: 'Earliest start of the next run, ms since the epoch (a failing task backs off); null when the task runs on its interval' }
-              cursor:
-                type: object
-                additionalProperties: true
-                description: Where the next run resumes, as the task stores it (for example the organization and the last id it reached); empty once a pass has finished
               backlog: { type: integer, description: Items the task reported still waiting }
 
     AgentHarnessPlatformSettings:
@@ -26372,6 +26445,337 @@ components:
     # -------------------- Skills Schemas --------------------
       additionalProperties: false
       required: [key, label, description, defaultEnabled]
+    # -------------------- Dashboards Schemas --------------------
+    DashboardDefinition:
+      type: object
+      additionalProperties: true
+      description: >-
+        What to count, never what was counted: a title, named queries and up to 12 tiles, at most 64 KiB. The contract is
+        `contracts/dashboards` in the PipesHub repository.
+    DashboardCapabilities:
+      type: object
+      additionalProperties: false
+      required: [available, reasons]
+      properties:
+        available:
+          type: boolean
+        reasons:
+          type: array
+          description: Such as `switched_off`, `store_cannot_answer` or `limited_to_folders`. Empty when available.
+          items:
+            type: string
+    DashboardList:
+      type: object
+      additionalProperties: false
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, title, savedAt]
+            properties:
+              id:
+                type: string
+              title:
+                type: string
+              savedAt:
+                type: string
+                format: date-time
+        pagination:
+          type: object
+          additionalProperties: false
+          required: [page, limit, totalCount, totalPages]
+          properties:
+            page:
+              type: integer
+            limit:
+              type: integer
+            totalCount:
+              type: integer
+            totalPages:
+              type: integer
+    Dashboard:
+      type: object
+      required: [id, version, shareRevision, definition, savedAt, createdAt]
+      properties:
+        id:
+          type: string
+        version:
+          type: integer
+          description: Goes up by one with every save.
+        shareRevision:
+          type: integer
+          description: Goes up with every change of who can read it.
+        definition:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: As `DashboardDefinition`. Null when a newer version of PipesHub saved it.
+        savedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+    OpenedDashboard:
+      allOf:
+        - $ref: '#/components/schemas/Dashboard'
+        - type: object
+          required: [description]
+          properties:
+            description:
+              type: object
+              nullable: true
+              description: Null for a token that may not read records, beside a definition that is null, and with `descriptionReason`.
+              anyOf:
+                - $ref: '#/components/schemas/DashboardDescription'
+                - type: object
+                  nullable: true
+                  enum: [null]
+            descriptionReason:
+              type: string
+              enum: [unavailable, too_many_requests]
+              description: Why there is no description now, though there will be one later. The dashboard opens all the same; its tiles cannot be counted until then.
+    DashboardSuggestedIn:
+      type: object
+      additionalProperties: false
+      description: |
+        The suggestion of an answer that this dashboard was saved from. It is noted in the audit log when that answer, asked
+        for by the same person, holds this very dashboard. It changes nothing else.
+      required: [conversationId, messageId, proposalId]
+      properties:
+        conversationId: { type: string, minLength: 1, maxLength: 64 }
+        messageId: { type: string, minLength: 1, maxLength: 64 }
+        proposalId: { type: string, minLength: 1, maxLength: 64 }
+    DashboardCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [definition]
+      properties:
+        definition:
+          $ref: '#/components/schemas/DashboardDefinition'
+        suggestedIn:
+          $ref: '#/components/schemas/DashboardSuggestedIn'
+    DashboardSaveRequest:
+      type: object
+      additionalProperties: false
+      required: [version, shareRevision, definition]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        shareRevision:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        definition:
+          $ref: '#/components/schemas/DashboardDefinition'
+        suggestedIn:
+          $ref: '#/components/schemas/DashboardSuggestedIn'
+    DashboardResultsRequest:
+      type: object
+      additionalProperties: false
+      required: [version, timezone, tiles]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: The version that was opened. Another one answers 409.
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+        tiles:
+          type: array
+          minItems: 1
+          maxItems: 12
+          description: The tiles of one entry of `requests` in the description.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 32
+        pageMarks:
+          type: array
+          maxItems: 12
+          description: The `nextPageMark` of a table's answer before, for its next rows.
+          items:
+            type: object
+            additionalProperties: false
+            required: [tile, mark]
+            properties:
+              tile:
+                type: string
+                minLength: 1
+                maxLength: 32
+              mark:
+                type: string
+                minLength: 1
+                maxLength: 8192
+        followUp:
+          type: boolean
+          description: |
+            Asks once more, with more time, for tiles that came back `too_slow`. A query has the longer time once a minute;
+            sooner, it is answered as without this.
+        askedByPerson:
+          type: boolean
+          description: |
+            The person pressed refresh: a tile that showed nothing is counted again before `checkAgainAfterSeconds` is over, at
+            most 3 times in 15 minutes. After that it is answered as without this.
+    DashboardPreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [definition, timezone]
+      properties:
+        definition:
+          $ref: '#/components/schemas/DashboardDefinition'
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+        tiles:
+          type: array
+          minItems: 1
+          maxItems: 12
+          description: A new tile has no id yet and is named by its place in the list, from 0.
+          items:
+            oneOf:
+              - type: string
+                minLength: 1
+                maxLength: 32
+              - type: integer
+                minimum: 0
+                maximum: 2147483647
+        pageMarks:
+          type: array
+          maxItems: 12
+          items:
+            type: object
+            additionalProperties: false
+            required: [tile, mark]
+            properties:
+              tile:
+                oneOf:
+                  - type: string
+                    minLength: 1
+                    maxLength: 32
+                  - type: integer
+                    minimum: 0
+                    maximum: 2147483647
+              mark:
+                type: string
+                minLength: 1
+                maxLength: 8192
+        followUp:
+          type: boolean
+          description: |
+            Asks once more, with more time, for tiles that came back `too_slow`. A query has the longer time once a minute;
+            sooner, it is answered as without this.
+        askedByPerson:
+          type: boolean
+          description: |
+            The person pressed refresh: a tile that showed nothing is counted again before `checkAgainAfterSeconds` is over, at
+            most 3 times in 15 minutes. After that it is answered as without this.
+    DashboardDescription:
+      type: object
+      required: [tiles, requests]
+      properties:
+        tiles:
+          type: array
+          description: Each tile's sentence in parts, or why it cannot be counted.
+          items:
+            type: object
+        requests:
+          type: array
+          description: How the tiles are to be asked for, one question for each entry.
+          items:
+            type: object
+            required: [tiles, keyed]
+            properties:
+              tiles:
+                type: array
+                items: {}
+              keyed:
+                type: boolean
+                description: The entry names a person, a container or a parent. At most two of these at once.
+        names:
+          type: array
+          description: What the definition names, and its name; null when you cannot open it or it is gone.
+          items:
+            type: object
+    DashboardResults:
+      type: object
+      required: [tiles]
+      properties:
+        tiles:
+          type: array
+          items:
+            type: object
+            required: [tile, type, status, reason, value]
+            properties:
+              tile: {}
+              type:
+                type: string
+                nullable: true
+              status:
+                type: string
+                enum: [ok, partial, failed, unsupported]
+              reason:
+                type: string
+                nullable: true
+                description: |
+                  Why the answer is not whole. `too_slow` also when the service was too busy to begin; `unavailable` also when what
+                  the tile names could not be read. Expect new values.
+              value:
+                type: number
+                nullable: true
+                description: Null means that no number may be shown, never zero.
+              checkAgainAfterSeconds:
+                type: integer
+                description: Only beside `nothing_visible`. The tile is not counted again before that, unless `askedByPerson`.
+        timezone:
+          type: string
+        timezoneOf:
+          type: string
+          enum: [viewer, dashboard]
+    PinnedItem:
+      type: object
+      additionalProperties: false
+      required: [kind, id, title, pinnedAt]
+      properties:
+        kind:
+          type: string
+          enum: [dashboard, artifact]
+        id:
+          type: string
+          description: As its own API names it. Do not build or read one.
+        title:
+          type: string
+        artifactType:
+          type: string
+          description: Of a file, such as `IMAGE`.
+        mimeType:
+          type: string
+          description: Of a file.
+        pinnedAt:
+          type: string
+          format: date-time
+    PinnedItemList:
+      type: object
+      additionalProperties: false
+      required: [items, incomplete]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/PinnedItem'
+        incomplete:
+          type: boolean
+          description: Something could not be read just now, so an item may be missing. It is still pinned.
     # -------------------- Prompt Library Schemas --------------------
     LibraryPrompt:
       type: object
@@ -35562,7 +35966,6 @@ components:
           - parent_not_defined
           - group_not_defined
           - email_pending
-          - repeated_large_list
         ref:
           type: string
           description: Your own id or address that the warning is about.
@@ -35583,8 +35986,7 @@ components:
           - group
         id:
           type: string
-          description: Your id. Left out when the entry had none that could be read, and by `/uploads/complete` and
-            `/uploads/abort`, which name an upload by `uploadId` only.
+          description: Your id. Left out when the entry had none that could be read.
         warnings:
           type: array
           items:
@@ -35664,7 +36066,8 @@ components:
           - group
         id:
           type: string
-          description: Your id. Left out when the entry had none that could be read.
+          description: Your id. Left out when the entry had none that could be read, and by `/uploads/complete` and
+            `/uploads/abort`, which name an upload by `uploadId` only.
         warnings:
           type: array
           items:
@@ -36244,54 +36647,14 @@ components:
         code:
           type: string
           description: '`indexing_failed`: it cannot be found in search, and `message` says why, as `indexingReason` of `/status`
-            does. `hash_mismatch`: the file received does not have the `sha256` you sent; upload it again. `resend_needed`:
-            send the entry again with its whole `access`, at the version it has.'
+            does. `unresolved`: its access could not be applied in full. `parent_in_other_container`: its parent
+            is in another container. `resend_needed`: send the entry again with its whole `access`, at the version
+            it has.'
           x-extensible-enum:
           - indexing_failed
-          - hash_mismatch
           - unresolved
           - resend_needed
-          - parent_not_defined
-          - group_not_defined
-          - repeated_large_list
-          - invalid_entry
-          - duplicate_id
-          - version_out_of_range
-          - item_deleted
-          - stale_version
-          - stale_access_version
-          - version_conflict
-          - access_conflict
-          - base_version_mismatch
-          - kind_conflict
-          - has_children
-          - too_many_grants
-          - too_many_items
-          - groups_not_supported
-          - group_id_retired
-          - source_paused
-          - org_grants_not_supported
-          - access_required
-          - restore_incomplete
-          - nothing_to_remove
-          - attribute_invalid
-          - content_ref_invalid
-          - content_missing
-          - upload_not_found
-          - size_mismatch
-          - type_not_allowed
-          - file_too_large
-          - not_uploaded
-          - not_supported_yet
-          - text_too_large
-          - container_not_found
           - parent_in_other_container
-          - parent_cycle
-          - too_deep
-          - not_processed
-          - access_applying
-          - entity_deleting
-          - too_many_uploads
         message:
           type: string
         at:
@@ -37160,7 +37523,16 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     CodeGraphUnavailable:
-      description: The query service could not be reached, or could not check access or read the graph. On `/code-graph/*` it is also the answer when the request did not finish within the code-graph deadline (`CODE_GRAPH_DEADLINE_SECONDS`, 45 s by default), which covers the whole request, the retrieval service a semantic search waits on included, so it does not always mean the graph failed to answer; `/graph/*` has no such deadline. Never an empty result.
+      description: The query service could not be reached, or could not check access or read the graph. On `/code-graph/*` it is also the answer when the request did not finish within the code-graph deadline (`CODE_GRAPH_DEADLINE_SECONDS`, 45 s by default), which covers the whole request, the retrieval service a semantic search waits on included, so it does not always mean the graph failed to answer. `/graph/*` answers `GraphViewUnavailable` instead. Never an empty result.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    GraphViewUnavailable:
+      description: The query service could not be reached, or could not check access or read the graph, or the request did not finish within the graph explorer's deadline (`GRAPH_VIEW_DEADLINE_SECONDS`, 20 s by default), which covers the whole request, the entity vector store and the feature-flag read included, so it does not always mean the graph failed to answer. Never an empty graph. Retry after `Retry-After`.
       headers:
         Retry-After:
           $ref: '#/components/headers/Retry-After'
@@ -37639,8 +38011,6 @@ x-ingest-codes:
       action: Send the group. A deleted group needs a new id, and the access that named it has to be sent again.
     email_pending:
       action: 'Nothing to do now: the person has no access yet. If you need to send the entry again, it will appear as `resend_needed`.'
-    repeated_large_list:
-      action: Put the list on a container and let the items inherit it.
 x-ingest-reserved-fields:
 - count
 - deleteHold
@@ -41325,7 +41695,8 @@ paths:
               ("The identity this application acts as no longer exists", "... is disabled"). While the
               identity is being restored the grant answers `503` instead.
 
-            A refusal is never `server_error`: that code is only PipesHub's own failure, answered `500`.
+            A refusal is never `server_error`: that code is only PipesHub's own failure, answered `500`
+            (a token exchange answers `503` `temporarily_unavailable` instead).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -41357,7 +41728,8 @@ paths:
                 $ref: '#/components/schemas/OAuthErrorResponse'
         '500':
           description: |
-            PipesHub could not complete the request (for example, its store did not answer, or a stored
+            PipesHub could not complete the request, other than a token exchange, which answers `503`
+            (for example, its store did not answer, or a stored
             client secret no longer decrypts): the flat OAuth body `{ "error": "server_error",
             "error_description": "The authorization server could not complete the request" }`. The
             description is always that text; the cause is in PipesHub's log. Retry later.
@@ -41383,6 +41755,9 @@ paths:
             used. The client was not refused: keep the code or refresh token, and retry with a newly
             signed `client_assertion` (a new `jti`): the one sent may already be recorded as used. The
             `error_description` is then "The authorization server could not complete the request".
+
+            Also any failure on PipesHub's side during a token exchange (for example, its store did not
+            answer): keep the `subject_token` and retry.
 
             Any other failure on PipesHub's side is the `500`.
           content:
@@ -56519,12 +56894,13 @@ paths:
           in: query
           description: |
             Comma-separated gallery artifact types, upper case: `CODE_OUTPUT`, `CHART`,
-            `DOCUMENT`, `IMAGE`, `SPREADSHEET`, `PRESENTATION`, `DATA_FILE`, `CODE`, `OTHER`
-            (not `TOOL_RESULT`). Whitespace around an item and empty items are ignored.
+            `DOCUMENT`, `IMAGE`, `SPREADSHEET`, `PRESENTATION`, `DATA_FILE`, `CODE`,
+            `DASHBOARD_SNAPSHOT` (a report of a dashboard), `OTHER` (not `TOOL_RESULT`).
+            Whitespace around an item and empty items are ignored.
           schema:
             type: string
             maxLength: 200
-            pattern: ^\s*(?:CODE_OUTPUT|CHART|DOCUMENT|IMAGE|SPREADSHEET|PRESENTATION|DATA_FILE|CODE|OTHER)?\s*(?:,\s*(?:CODE_OUTPUT|CHART|DOCUMENT|IMAGE|SPREADSHEET|PRESENTATION|DATA_FILE|CODE|OTHER)?\s*)*$
+            pattern: ^\s*(?:CODE_OUTPUT|CHART|DOCUMENT|IMAGE|SPREADSHEET|PRESENTATION|DATA_FILE|CODE|DASHBOARD_SNAPSHOT|OTHER)?\s*(?:,\s*(?:CODE_OUTPUT|CHART|DOCUMENT|IMAGE|SPREADSHEET|PRESENTATION|DATA_FILE|CODE|DASHBOARD_SNAPSHOT|OTHER)?\s*)*$
         - name: conversationId
           in: query
           schema:
@@ -56886,6 +57262,8 @@ paths:
       summary: Share an artifact
       description: |
         Give users of the caller's organization read access (view and download, including later versions) and notify them. Only the owner may share. Users who already have direct access are skipped.
+
+        A report of a dashboard (`DASHBOARD_SNAPSHOT`) cannot be viewed in the app yet. Where it refers to a person its file holds an id and not a name. Titles of records, and text that was typed in, such as the report's title, text tiles and filter values, are kept as they are and may name people. It is shared only when every user named can open every record in it, and never when a part of it is empty, incomplete or about records that are not in it, or when it was made from more than 2,000 records; otherwise the answer is 400 and it is shared with nobody.
 
         An OAuth token holding `connector:write` instead of `kb:write` is accepted too.
       operationId: shareArtifact
@@ -57998,6 +58376,10 @@ paths:
             OAuth token lacks the `kb:write` scope, or `kb:read` when a replacement file is sent; or the caller is only a READER
             on the record's knowledge base (`User lacks permission to edit records` for a rename,
             `You do not have permission to upload to this knowledge base` when a file is sent).
+            A personal access token or OAuth app limited to a folder may replace a file below that folder.
+            A file outside what the app is limited to is answered
+            `This item is not shared with this connected app. To change what the app can see,
+            connect it again or create a new token.`
           content:
             application/json:
               schema:
@@ -59573,7 +59955,9 @@ paths:
           required: false
           description: |
             Target folder ID. Omit to upload to the KB root. A folder that is not in this
-            knowledge base is answered `404`.
+            knowledge base is answered `404`. A token limited to certain knowledge gets `403`
+            instead when its limit does not cover the folder, or does not cover the knowledge
+            base and the folder is not in it (or no folder is sent).
           schema:
             type: string
             minLength: 1
@@ -59681,6 +60065,10 @@ paths:
               precedes the upload needs `kb:read`, so the caller gets
               `You do not have permission to upload to this knowledge base`
             - Caller is `READER`: `You do not have permission to upload to this knowledge base`
+            - A personal access token or OAuth app limited to a folder uploads into that folder and below it
+              (`folderId`), with its user's rights. Anywhere else, including the collection root:
+              `This item is not shared with this connected app. To change what the app can see,
+              connect it again or create a new token.`
           content:
             application/json:
               schema:
@@ -59792,11 +60180,11 @@ paths:
         person never waits on an upload that is then refused.
 
         **Query:** `kind` is `files` (default; a knowledge base upload: embedding model and file storage chosen,
-        and a chat model when a named file is a spreadsheet or an image, or when no `name` is given, since the
-        file may then be either) or `attachment` (a chat attachment: file storage chosen). `name` may repeat,
-        one per file already chosen; it is read only for its extension.
+        and a chat model when a named file is an image) or `attachment` (a chat attachment: file storage
+        chosen). `name` may repeat, one per file already chosen; it is read only for its extension. Without a
+        `name`, only what every file needs is checked, so an image may still be refused: ask again with its name.
 
-        **Answer:** `200` with `ready: true` when the upload would pass. Otherwise `424` `SETUP_REQUIRED`
+        **Answer:** `200` with `ready: true` when an upload of the named files would pass. Otherwise `424` `SETUP_REQUIRED`
         naming everything that is missing at once. A setting that cannot be read counts as ready, as it
         does on the upload routes. Nothing is stored. Any signed-in member may ask.
       operationId: getUploadReadiness
@@ -75598,6 +75986,7 @@ paths:
 
         Counts are worked out in the background when somebody asks, at most once a minute; `counts.at` says when.
       operationId: getIngestSource
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -75675,6 +76064,7 @@ paths:
         Where `capabilities.groups` of `GET /ingest` is false, each entry is refused with `groups_not_supported` and nothing
         is stored: name people in each grant instead.'
       operationId: upsertIngestGroups
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -75749,6 +76139,7 @@ paths:
         with `entity: container` to `/access/changes`, with `baseVersion` the `accessVersion` that `/status` answers;
         or send the container again in full. A large move that cannot be done at once is refused with `not_supported_yet`.'
       operationId: upsertIngestContainers
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -75841,6 +76232,7 @@ paths:
 
         On a live item the content is compared first, then the version. The same content answers `unchanged`; other content with a higher version is `applied`, with the same version `version_conflict`, with a lower one `stale_version`. A conflict in either part stops the whole entry.
       operationId: upsertIngestItems
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76145,6 +76537,7 @@ paths:
       summary: Replace the permissions of items
       description: Changes permissions only; nothing is indexed again. A request body is at most 1 MB.
       operationId: setIngestItemAccess
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76214,6 +76607,7 @@ paths:
         finds nothing is refused with `nothing_to_remove`. If one reader in `remove` is not stored, the whole entry is
         refused and nothing of it is saved, not even what is in `add`. A request body is at most 1 MB.
       operationId: changeIngestAccess
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76290,6 +76684,7 @@ paths:
         there and readable. A delete too large to finish at once is refused with `not_supported_yet` and nothing changes.
         A request body is at most 1 MB.'
       operationId: deleteIngestEntries
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76381,6 +76776,7 @@ paths:
 
         The file name must end in a type that can be indexed (`x-ingest-file-types`), otherwise `type_not_allowed`. Of a mail file (`eml`, `msg`) the headers and the body are read; its attachments are listed by name, type and size, not read, so send each one you want found as an item of its own. `/uploads/complete` compares the file with its `sha256` and answers `not_uploaded` if they differ.
       operationId: createIngestUploads
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76479,6 +76875,7 @@ paths:
       description: Checks each stored file and returns its `contentRef`. Calling it again gives the same answer. An
         unused upload is removed after 24 hours. A request body is at most 1 MB.
       operationId: completeIngestUploads
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76543,6 +76940,7 @@ paths:
       description: Nobody has to call this; unfinished uploads are removed by themselves. A request body is at most
         1 MB.
       operationId: abortIngestUploads
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76607,6 +77005,7 @@ paths:
         A client that loads many items does better with the counts of `GET /ingest` and with `GET /ingest/problems`.
         A request body is at most 1 MB.
       operationId: getIngestStatus
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76701,6 +77100,7 @@ paths:
         stored, so it is not here: the refusal is in the answer to the push. A page may hold fewer than `limit`, even
         none, while `hasMore` is true: follow `nextCursor` until it is null.
       operationId: listIngestProblems
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76738,17 +77138,6 @@ paths:
                       id: file-501
                       code: indexing_failed
                       message: The file could not be read.
-                      at: '2026-12-23T10:14:00Z'
-                    nextCursor: null
-                    hasMore: false
-                wrong-hash:
-                  summary: A file that does not match its sha256
-                  value:
-                    problems:
-                    - entity: item
-                      id: file-501
-                      code: hash_mismatch
-                      message: The file does not match its sha256.
                       at: '2026-12-23T10:14:00Z'
                     nextCursor: null
                     hasMore: false
@@ -76802,6 +77191,7 @@ paths:
         assistant uses them yet: `capabilities.attributeFilters` of the source says when they do. `filterable` and
         `facetable` will then apply to items already stored, without sending them again.
       operationId: setIngestSchema
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76890,6 +77280,7 @@ paths:
       summary: Get the declared attributes
       description: The set registered last, or the one `schemaVersion` names.
       operationId: getIngestSchema
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -77657,6 +78048,8 @@ paths:
 
         Each entry's `appGroup` (for example Google Workspace or Microsoft 365) and
         `appCategories` say what kind of system it connects to.
+
+        A type that is off until an admin turns it on in Labs, such as `Custom Source`, is listed only while it is on.
 
         **Filtering:**
 
@@ -79491,7 +79884,7 @@ paths:
                         description: Virtual records that search reads by the classic check.
                   attention:
                     type: array
-                    description: Codes of what needs a person or hides content.
+                    description: Codes of what needs a person or hides content. `sweep_failing` is listed from the third failure in a row; `not_finishing` when the connector is not up to date and was last seen up to date over a day ago (or, if never, was first seen then).
                     items:
                       type: string
                   warnings:
@@ -79608,6 +80001,12 @@ paths:
                               type: string
                             type:
                               type: string
+                            workspaceName:
+                              type: string
+                              nullable: true
+                              description: |-
+                                The source workspace to choose when connecting, as the source names it. Null when not
+                                known yet.
                             optedOut:
                               type: boolean
                               description: True when the caller asked not to be reminded to connect.
@@ -80164,6 +80563,10 @@ paths:
                     type: boolean
                   signInAvailable:
                     type: boolean
+                  workspaceName:
+                    type: string
+                    nullable: true
+                    description: The source workspace to choose when connecting; null when not known yet.
                   expiresAt:
                     type: integer
                     format: int64
@@ -90009,6 +90412,16 @@ paths:
           description: Unauthorized
         '403':
           description: The token lacks the required scope
+        '503':
+          description: The graph did not answer within the code-graph deadline (`CODE_GRAPH_DEADLINE_SECONDS`, 45 s by default), or a connection-limited token's limit could not be checked (`graph_unavailable`). A repository that alone could not be read is listed with `state` `unavailable` instead. Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
   /local-repos/{repoKey}:
     parameters:
       - $ref: '#/components/parameters/LocalRepoKey'
@@ -90063,7 +90476,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: Another request of yours is registering or removing a repository, or is changing this one (`repository_busy`), or a newer release of the server wrote it (`state_newer_release`). Retry after `Retry-After`.
+          description: Another request of yours is registering or removing a repository, or is changing this one (`repository_busy`), or a newer release of the server wrote it (`state_newer_release`). Or the graph could not answer just now (`graph_unavailable`). Each of these can come before the registration, when nothing was changed, or from reading the status it answers with, when the registration may have taken effect. `PUT` is idempotent, so retry after `Retry-After`.
           headers:
             Retry-After:
               schema:
@@ -90116,7 +90529,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: Another request is changing this repository (`repository_busy`), a newer release of the server wrote it (`state_newer_release`), or the repository's connector or its failed files could not be read from the graph just now (`graph_unavailable`). Every cause answers with the `LocalRepoRefusal` body and a `Retry-After`; retry after it.
+          description: Another request is changing this repository (`repository_busy`), a newer release of the server wrote it (`state_newer_release`), or the repository's connector, its record counts, its failed files or a connection-limited token's limit could not be read from the graph just now or within the code-graph deadline (`CODE_GRAPH_DEADLINE_SECONDS`, 45 s by default; `graph_unavailable`). Only this read and the list are bounded by the deadline; the status that `PUT` and `commit` answer with, and the graph reads before a write, still wait on a graph that does not answer (up to the gateway's 120 s). Every cause answers with the `LocalRepoRefusal` body and a `Retry-After`; retry after it.
           headers:
             Retry-After:
               schema:
@@ -90430,7 +90843,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`.
+          description: Another request is changing this repository (`repository_busy`), or the graph could not answer just now (`graph_unavailable`), before the commit or while reading the status it answers with; the commit may then have been queued, and the status shows whether it was. Retry after `Retry-After`.
           headers:
             Retry-After:
               schema:
@@ -90442,6 +90855,143 @@ paths:
 
         '424':
           $ref: '#/components/responses/SetupRequired'
+  # -------------------- Pins --------------------
+  /pins:
+    get:
+      tags:
+        - Dashboards
+      summary: List what you have pinned
+      description: >-
+        The dashboards and files you have pinned and can open now, the latest first. One that you cannot open is left out, and is back when it opens again.
+      operationId: listPins
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Your pinned items
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PinnedItemList'
+        '401':
+          description: >-
+            No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app has pins: a token of any other kind is refused (`APP_SESSION_REQUIRED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /pins/{kind}/{id}:
+    parameters:
+      - name: kind
+        in: path
+        required: true
+        description: "`dashboard` or `artifact`."
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      tags:
+        - Dashboards
+      summary: Pin an item
+      description: >-
+        Pins a dashboard or a file that you can open now. Nobody else can tell. One that is pinned already stays as it was.
+      operationId: pinItem
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The pinned item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PinnedItem'
+        '400':
+          description: The body is something else than an empty object (`VALIDATION_ERROR`). None is needed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: >-
+            No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app has pins: a token of any other kind is refused (`APP_SESSION_REQUIRED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            Nothing here that you can pin. The same answer for an item you cannot open, for one that does not exist and for a kind that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            You see as many pinned items as one person can have. Unpin some to pin another (`error.reasonCode` `too_many_pins`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          description: >-
+            Whether you can open the item could not be read now. Try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      tags:
+        - Dashboards
+      summary: Unpin an item
+      description: >-
+        Takes the item off your list. The answer is the same when it was not on it.
+      operationId: unpinItem
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: It is not pinned
+        '401':
+          description: >-
+            No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app has pins: a token of any other kind is refused (`APP_SESSION_REQUIRED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
   # -------------------- Skills --------------------
   /api-toolsets/validate:
     post:
@@ -91402,6 +91952,570 @@ paths:
         '503':
           $ref: '#/components/responses/StoreUnavailable'
 
+  # -------------------- Dashboards --------------------
+  /dashboards/capabilities:
+    get:
+      tags:
+        - Dashboards
+      summary: Tell whether dashboards can count anything here
+      description: >-
+        Whether tiles can be counted for you on this install, and why not.
+      operationId: getDashboardCapabilities
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Whether, and the reasons when not
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardCapabilities'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            The token may not read dashboards, or may not read records, or stands for no person (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: >-
+            This person has too many questions about tiles open, or asked too many in a minute (`error.reasonCode` `too_many_requests`). `Retry-After` says when to ask again.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '502':
+          description: >-
+            The query service failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >-
+            What a tile counts could not be read now (`error.reasonCode` `unavailable`). Try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: >-
+            No answer came in time.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /dashboards:
+    get:
+      tags:
+        - Dashboards
+      summary: List dashboards
+      description: >-
+        Your own dashboards, last saved first.
+      operationId: listDashboards
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: search
+          in: query
+          description: Text in the title, ignoring case.
+          schema:
+            type: string
+            maxLength: 200
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10000
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: One page of dashboards
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardList'
+        '400':
+          description: >-
+            A query parameter is invalid or unknown (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            The token may not read dashboards, or stands for no person (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+    post:
+      tags:
+        - Dashboards
+      summary: Save a new dashboard
+      description: >-
+        Keeps a definition as version 1. It is private to you.
+      operationId: createDashboard
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/DashboardIdempotencyKey'
+      requestBody:
+        description: What the dashboard counts.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardCreateRequest'
+      responses:
+        '201':
+          description: The dashboard as it was kept
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Dashboard'
+                  - type: object
+                    properties:
+                      repeated:
+                        type: boolean
+                        enum: [true]
+                        description: Only when the `Idempotency-Key` had made this dashboard before; nothing was made now.
+        '400':
+          description: >-
+            The definition is not one of the contract: `error.reasonCode` is `definition_refused` and `error.details.refusal` says what and where. Or the body names any other field (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            You have 200 dashboards or more, those taken over from others included, and can make no other (`error.reasonCode` `too_many_dashboards`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: >-
+            The body is too large.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: >-
+            The `Idempotency-Key` was used for another request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /dashboards/preview:
+    post:
+      tags:
+        - Dashboards
+      summary: Preview a dashboard that is not saved
+      description: >-
+        Without `tiles`: what each tile counts, in words, and how the tiles are to be asked for. With `tiles`: what those show now, for you. Nothing is kept.
+      operationId: previewDashboard
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      requestBody:
+        description: The draft, and the tiles to count.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardPreviewRequest'
+      responses:
+        '200':
+          description: The words, or the results of the tiles that were named
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/DashboardDescription'
+                  - $ref: '#/components/schemas/DashboardResults'
+        '400':
+          description: >-
+            The draft or the question is not understood; `error.reasonCode` says which.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            The token may not read dashboards, or may not read records, or stands for no person (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: >-
+            The draft is too large.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: >-
+            This person has too many questions about tiles open, or asked too many in a minute (`error.reasonCode` `too_many_requests`). `Retry-After` says when to ask again.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '502':
+          description: >-
+            The query service failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >-
+            What a tile counts could not be read now (`error.reasonCode` `unavailable`). Try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: >-
+            No answer came in time.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /dashboards/{dashboardId}:
+    parameters:
+      - name: dashboardId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags:
+        - Dashboards
+      summary: Open a dashboard
+      description: >-
+        The definition, and what each of its tiles counts in words. No numbers: ask for those at `/results`.
+      operationId: getDashboard
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: timezone
+          in: query
+          required: true
+          description: The time zone of whoever is looking, such as `Europe/Berlin`.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+      responses:
+        '200':
+          description: The dashboard
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenedDashboard'
+        '400':
+          description: >-
+            `timezone` is missing or not known.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            The token may not read dashboards, or stands for no person (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+    put:
+      tags:
+        - Dashboards
+      summary: Save a dashboard
+      description: >-
+        Makes the next version. The one before it is kept.
+      operationId: saveDashboard
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      requestBody:
+        description: The whole definition, and the state it was made from.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardSaveRequest'
+      responses:
+        '200':
+          description: The dashboard after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+        '400':
+          description: >-
+            As for a new dashboard. A tile keeps its id; a new one has none.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            It has changed since `version` and `shareRevision` (`error.reasonCode` `version_changed`). Open it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: >-
+            The body is too large.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+    delete:
+      tags:
+        - Dashboards
+      summary: Delete a dashboard
+      description: >-
+        Deletes it with all its versions.
+      operationId: deleteDashboard
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /dashboards/{dashboardId}/results:
+    parameters:
+      - name: dashboardId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags:
+        - Dashboards
+      summary: Count the tiles of a dashboard
+      description: >-
+        What the tiles show now, counted for you from what you can open. Never kept, and never the same as what somebody else sees.
+      operationId: getDashboardResults
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      requestBody:
+        description: Which tiles of which version.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardResultsRequest'
+      responses:
+        '200':
+          description: The tiles
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardResults'
+        '400':
+          description: >-
+            The question is not understood; `error.reasonCode` says why, such as `unknown_tile` or `ask_apart`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            The token may not read dashboards, or may not read records, or stands for no person (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            Another version is there now (`error.reasonCode` `version_changed`), or a newer PipesHub saved it (`newer_version`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: >-
+            The body is too large.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: >-
+            This person has too many questions about tiles open, or asked too many in a minute (`error.reasonCode` `too_many_requests`). `Retry-After` says when to ask again.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '502':
+          description: >-
+            The query service failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >-
+            What a tile counts could not be read now (`error.reasonCode` `unavailable`). Try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: >-
+            No answer came in time.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   # -------------------- Skills --------------------
   # -------------------- Prompt Library --------------------
   /prompt-library:
@@ -98035,7 +99149,7 @@ paths:
       description: |
         Writes the same forwarding settings to every entry of the connection in one compare-and-set, so its models never disagree. Credentials, endpoint and model id are left as stored. serviceApiKey is never returned; a read lists it under configuredFields.
         A save carrying a new secret (a non-empty `serviceApiKey`, or a typed value for a credential header such as `Ocp-Apim-Subscription-Key`) is refused with 400 `credential_reentry_required` when the connection's models do not all share one endpoint and baseUrl; nothing is stored. A save without a new secret applies to every entry whatever its endpoint.
-        On a LiteLLM or OpenAI Compatible connection, a save with forwarding turned on (`enabled: true`) and `serviceAuth: apiKey` with a key (new or stored) first runs a health check of every model of the connection with that key: a health-check request (workload `health_check`) sent with the service key. Only the connection's chat (`llm`) and embedding models are checked: background work calls no other kind through a gateway, and the health check has no check for the rest. If one is refused, the answer is 400 with a `message` naming the model and nothing is stored. If the AI service cannot run the check, or the check times out (504), the request fails with that status and nothing is stored.
+        On a LiteLLM, OpenAI Compatible or OpenRouter connection, a save with forwarding turned on (`enabled: true`) and `serviceAuth: apiKey` with a key (new or stored) first runs a health check of every model of the connection with that key: a health-check request (workload `health_check`) sent with the service key. Only the connection's chat (`llm`) and embedding models are checked: background work calls no other kind through a gateway, and the health check has no check for the rest. If one is refused, the answer is 400 with a `message` naming the model and nothing is stored. If the AI service cannot run the check, or the check times out (504), the request fails with that status and nothing is stored.
       operationId: setConnectionIdentityForwarding
       security:
         - bearerAuth: []
@@ -98143,6 +99257,20 @@ paths:
                         enum: [error]
                       message:
                         type: string
+        '500':
+          description: The check of a model with the service key for background work failed in the AI service (`model_check_failed`), so the key was neither accepted nor refused. Nothing was saved; try again.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, message]
+                properties:
+                  status:
+                    type: string
+                    enum: [error]
+                  message:
+                    type: string
         '502':
           description: The provider failed while answering the check of a model with the service key for background work, so the key was neither accepted nor refused. Nothing was saved; try again.
           content:
@@ -100146,8 +101274,8 @@ paths:
 
         `agentHarness` is optional; when omitted the stored value is kept.
 
-        `dataRetention` is optional; when sent it replaces the stored value as a whole, when omitted the stored
-        value is kept. A value outside its bounds, or an unknown key, is refused with 400.
+        `dataRetention` is optional; when sent it replaces the stored value as a whole, except `tasks`, which merges by
+        task name (a task sent as `{}` is back on its defaults); when omitted the stored value is kept. A value outside its bounds, or an unknown key, is refused with 400.
 
         **Overrides (UX1):** `featureFlags` holds the flags the admin changed. A flag set to its
         release default follows that default from then on; a flag not sent keeps its stored choice.
@@ -100391,7 +101519,6 @@ paths:
                     lastCounts: { processed: 1, deleted: 0, skipped: 0, failed: 0 }
                     consecutiveFailures: 0
                     nextAt: null
-                    cursor: {}
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':
@@ -103141,6 +104268,24 @@ paths:
                         last_error:
                           type: string
                           description: Why the last build failed. Absent when it did not.
+                        missing_files:
+                          type: object
+                          additionalProperties: false
+                          required: [failed, stuck, sample]
+                          description: Present while `graph_status` is `partial` because code files are missing from the graph for good, until a later build finds them indexed.
+                          properties:
+                            failed:
+                              type: integer
+                              description: Code files whose indexing failed; edges into or out of them are missing.
+                            stuck:
+                              type: integer
+                              description: Files that were still unfinished in indexing when the last build ran and that it went ahead without, once the repository's count of unfinished files had not dropped for the stuck threshold. The wait is measured for the repository, not per file, so a file queued during it can be counted without having waited that long itself. The count is from that build; a file that finishes later stays counted until the next build, which is asked for once no file in the repository is left unfinished.
+                            sample:
+                              type: array
+                              maxItems: 5
+                              description: Up to five of those files, ordered by record key. Each entry is the file's path with control characters removed and cut to 200 characters, or the record's id when no path could be read, so an entry is for display and is not always a usable path.
+                              items:
+                                type: string
                   truncated:
                     type: boolean
                     description: Present and `true` when trailing repositories were dropped to keep the answer under the size cap.
@@ -111896,7 +113041,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
   /graph/resolve:
     post:
       tags:
@@ -111971,7 +113116,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
   /graph/path:
     post:
       tags:
@@ -112042,7 +113187,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
   /code-graph/entry-points:
     post:
       tags:
@@ -112083,7 +113228,9 @@ paths:
         - Code Graph
       summary: Query a code graph
       description: |
-        Selects symbols from a repository with the code query language.
+        Selects symbols from a repository with the code query language. A `limit` above 200 returns
+        at most 200 rows, with `truncated` true when more matched. A directory listing applies the
+        limit to its subdirectories and its files separately, so it can return up to twice as many entries.
       operationId: queryCodeGraph
       security:
         - bearerAuth: []
@@ -112156,7 +113303,7 @@ paths:
         '403':
           $ref: '#/components/responses/GraphForbidden'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
         '404':
           description: Not readable. The same answer for hidden and missing.
           content:
@@ -112206,7 +113353,7 @@ paths:
         '403':
           $ref: '#/components/responses/GraphForbidden'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
   /graph/revalidate:
     post:
       tags:
@@ -112264,7 +113411,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
 
   # ── MCP (Model Context Protocol) ──────────────────────────────────
   # These endpoints are mounted at /mcp (root-level, NOT under /api/v1).
@@ -112287,8 +113434,9 @@ paths:
         `pipeshub_code_entry_points`. `pipeshub_code_impact`'s optional
         `edge_types` takes any of `CALLS`, `INDIRECT_CALL`, `IMPORTS_FROM`, `INHERITS`, `IMPLEMENTS` and
         `OVERRIDES`; another value is refused. Their usage guidance (call `pipeshub_code_impact`
-        before grep for who-calls and what-breaks questions) is sent in the `initialize` result's
-        `instructions`. They are listed and callable only when the caller can read at least one
+        before grep for who-calls and what-breaks questions, and search the call text only when a
+        result says it is incomplete or the symbol is used as a value, such as a callback) is sent in
+        the `initialize` result's `instructions`. They are listed and callable only when the caller can read at least one
         indexed code repository and, for an OAuth access token or personal access token, holds
         `code:read`.
         The repository check fails open: when the query service answers it with an error other
