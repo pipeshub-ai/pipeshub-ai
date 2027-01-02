@@ -54,6 +54,7 @@ from app.models.entities import (
     RecordGroup,
     User,
 )
+from app.models.page_labels import PAGE_LABELS_PROPERTY, PAGE_LABELS_READ_AT_PROPERTY
 from app.models.permission import EntityType, Permission, PermissionType
 from app.modules.attributes.claims import ClaimWriteOutcome
 from app.modules.attributes.values_pass import ChunkRead, write_chunk
@@ -63,6 +64,7 @@ from app.services.graph_db.common.app_visibility import is_app_deleting
 from app.services.graph_db.common.grant_locks import retried_work
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.transaction_timeout import transaction_timeout_limit
+from app.services.graph_db.conditions import EQ, Cond
 from app.services.graph_db.errors import UniqueConstraintViolation, error_text_matches
 from app.services.graph_db.ingest_rows import (
     DetailsRow,
@@ -708,6 +710,15 @@ class GraphTransactionStore(TransactionStore):
 
     async def batch_upsert_nodes(self, nodes: list[dict], collection: str) -> bool | None:
         return await self.graph_provider.batch_upsert_nodes(nodes, collection, transaction=self.txn)
+
+    async def forget_page_labels(self, org_id: str, record_ids: Collection[str]) -> None:
+        """Take the stored labels, with their read time, off these pages' Webpage nodes: a read that could not be kept whole leaves them unknown,
+        never the list an earlier read stored (app.models.page_labels). A page with no Webpage node is left as it is."""
+        for record_id in record_ids:
+            await self.graph_provider.update_node_fields_if(
+                record_id, CollectionNames.WEBPAGES.value, {}, (Cond("orgId", EQ, org_id),), transaction=self.txn,
+                unset=(PAGE_LABELS_PROPERTY, PAGE_LABELS_READ_AT_PROPERTY),
+            )
 
     async def name_default_knowledge_base(self, user_key: str, kb_key: str, expected: str | None) -> bool:
         """Name ``kb_key`` the user's default knowledge base, only while the name is still ``expected`` (None: none)."""
@@ -2942,6 +2953,7 @@ _wrap_patch("batch_upsert_nodes")
 _HARMLESS_WRITERS = frozenset({
     "delete_blocks_for_records",  # blocks are content: no edge, rule or place of a node changes
     "batch_upsert_nodes", "batch_update_nodes", "batch_upsert_people",
+    "forget_page_labels",  # a page's labels: no edge, rule or place of a node changes
     "upsert_person_by_email", "upsert_person_by_source_key", "ensure_app_membership", "reap_stale_external_app_relations", "create_user_group_hierarchy",
     "create_user_group_membership", "batch_create_user_app_edges", "batch_upsert_user_groups",
     "batch_upsert_app_roles", "batch_upsert_app_users", "ensure_team_app_edge", "upsert_authenticated_as", "remove_authenticated_as", "set_directory_link",

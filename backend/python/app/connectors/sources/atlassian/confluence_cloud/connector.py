@@ -26,6 +26,7 @@ from collections.abc import (
     Coroutine,
     Iterable,
 )
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from logging import Logger
 from typing import (
@@ -41,6 +42,7 @@ from fastapi.responses import StreamingResponse
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
     AccessRule,
+    CollectionNames,
     Connectors,
     MimeTypes,
     OriginTypes,
@@ -73,6 +75,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.data_store.graph_data_store import ensure_written
 from app.connectors.core.base.error.stream_errors import (
     connection_failure,
     connector_not_ready,
@@ -95,6 +98,7 @@ from app.connectors.core.base.sync_point.sync_point import (
 )
 from app.connectors.core.constants import (
     CONNECTOR_EMAIL_IDENTITY_INFO,
+    AuthFieldKeys,
     IconPaths,
     OAuthConfigKeys,
 )
@@ -128,11 +132,22 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts
+from app.connectors.sources.atlassian.confluence_cloud import labels_pass
 from app.connectors.sources.atlassian.confluence_cloud.block_parser import (
     ConfluenceBlockParser,
 )
 from app.connectors.sources.atlassian.confluence_cloud.declaration import (
     confluence_declaration,
+)
+from app.connectors.sources.atlassian.confluence_cloud.labels_pass import (
+    DAY_MS,
+    PAGE_LABELS_ROTATION_LIMIT,
+    ApiTokenPacer,
+    OAuthPacer,
+    RotationUnit,
+    needs_size,
+    pass_outlook,
+    rotation_order,
 )
 from app.connectors.sources.atlassian.confluence_cloud.page_links import page_mentions
 from app.connectors.sources.atlassian.core.adf_markdown import media_reference
@@ -180,7 +195,7 @@ from app.ee.permission_sync.confluence_cloud import (
     ID_SEARCH_CHUNK,
     ConfluenceCloudPermissionsMixin,
 )
-from app.models import content_state
+from app.models import content_state, page_labels
 from app.models.blocks import (
     Block,
     BlockComment,
@@ -225,6 +240,7 @@ from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.http.http_retry import is_retryable_status
 from app.sources.external.common.atlassian import AtlassianMultiSiteError
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from app.utils import clock
 from app.utils.api_call import ApiCallError
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import (
@@ -234,6 +250,7 @@ from app.utils.error_class import (
     log_skipped_part,
 )
 from app.utils.streaming import create_stream_record_response
+from app.utils.time_conversion import utc_day
 from app.utils.url_redaction import redact_urls_in_text
 
 # Confluence Cloud OAuth URLs
@@ -262,6 +279,13 @@ CONTENT_EXPAND_PARAMS = (
     "childTypes.comment,"
     + LISTING_RESTRICTION_EXPAND
 )
+
+
+def content_expand() -> str:
+    """The expansions of a page or blog post listing: with the page's labels while they are written (read at call time)."""
+    return f"{CONTENT_EXPAND_PARAMS},{page_labels.PAGE_LABELS_EXPAND}" if page_labels.PAGE_LABELS_WRITE else CONTENT_EXPAND_PARAMS
+
+
 
 # Page size Confluence gives an expanded v1 collection (children.attachment) when it names
 # no limit; CONTENT_EXPAND_PARAMS asks for none.
@@ -907,6 +931,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         self._close_after_sync = False
         # Pages just stored as blocks, whose comment records from older versions are dropped once saved.
         self._now_blocks: dict[str, RecordType] = {}
+        # Stored pages whose labels this run read and could not keep whole: their stored labels are taken off before the save.
+        self._labels_unread: set[str] = set()
+        # Stored pages whose labels this run's listing already stored: the labels pass does not write them again.
+        self._labels_stamped: set[str] = set()
         # The status the audit log was refused with this run (401/403), if it was.
         self._audit_log_refused: int | None = None
 
@@ -1247,6 +1275,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         self._in_use += 1
         self._sync_finished = False
         self._now_blocks = {}
+        self._labels_unread = set()
+        self._labels_stamped = set()
         self._content_reader().new_sync()
         try:
             # Reset so a value left by an earlier run never counts as this run's listing. The removal
@@ -2603,6 +2633,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                 # Determine pagination parameters based on token type
                 start_offset, cursor_token = self._split_pagination_token(pagination_token)
+                # Before the request, so a label changed while it is in flight is never taken as read after the change.
+                listed_at = clock.now_ms()
 
                 if record_type == RecordType.CONFLUENCE_PAGE:
                     response = await datasource.get_pages_v1(
@@ -2619,7 +2651,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                         include_children=True,
                         order_by="lastModified",
                         sort_order="asc",
-                        expand=CONTENT_EXPAND_PARAMS,
+                        expand=content_expand(),
                         within_ids=within_ids,
                         # A page read by id may be archived (recovered, owed its links, moved, or with changed files):
                         # the search holds current content only unless told otherwise.
@@ -2639,7 +2671,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                         blogpost_ids_operator=content_ids_operator_str,
                         order_by="lastModified",
                         sort_order="asc",
-                        expand=CONTENT_EXPAND_PARAMS,
+                        expand=content_expand(),
                         within_ids=within_ids,
                     )
 
@@ -2710,7 +2742,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                         # Transform to WebpageRecord with update tracking
                         webpage_record_update = await self._process_webpage_with_update(
-                            item_data, record_type, existing_record, permissions
+                            item_data, record_type, existing_record, permissions, labels_read_at=listed_at
                         )
 
                         if not webpage_record_update.record:
@@ -3276,6 +3308,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         """Save one listing page's records, then move the listing's checkpoint past them. ``links_saved``: the space,
         type and ids whose links the save carries, which are no longer owed once it succeeded."""
         if records_with_permissions:
+            await self._forget_unread_labels(r.id for r, *_ in records_with_permissions)
             await save_synced_records(self.data_entities_processor, records_with_permissions)
             if links_saved is not None:
                 space_key, record_type, ids = links_saved
@@ -3287,6 +3320,241 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             await self._save_batch_checkpoint(
                 sync_point_key, items, nothing_skipped=nothing_skipped, field=field, current=current,
             )
+
+    async def _forget_unread_labels(self, record_ids: Iterable[str]) -> None:
+        """Before a save, take off the stored labels of the pages among ``record_ids`` whose labels were read and could not
+        be kept whole. First, so a save that fails after it leaves them unknown, never the list of an earlier read."""
+        unread = [i for i in record_ids if i in self._labels_unread]
+        if not unread:
+            return
+        async with self.data_store_provider.transaction() as tx_store:
+            await tx_store.forget_page_labels(self.data_entities_processor.org_id, unread)
+        self._labels_unread.difference_update(unread)
+
+    async def _rotate_page_labels(self, space_keys: list[str]) -> None:
+        """Read the labels of every stored page and blog post again, in a pass that never ends, paced by one pacer a sync.
+
+        A label change moves no page version or modification time, so a listing by last change never sees one: a stored
+        list is only as fresh as this pass, and the reader takes one older than ``PAGE_LABELS_FRESH_MS`` as not known.
+        Over OAuth the pass keeps to its share of the app's hourly points (``labels_pass.OAuthPacer``, the ledger every
+        install of the app shares); over an API token it reads until Atlassian answers 429 or its time in the sync
+        (``labels_pass.PAGE_LABELS_API_TOKEN_BUDGET_S``) is spent. The unit whose last whole pass began longest ago goes
+        first (one with none before any), since its lists are the oldest; each reads on from its
+        cursor at most once a sync, and one whose pass ends starts the next at the next sync. Ends with one
+        ``labels_pass.end`` line, and a sync problem when a list will be older than ``PAGE_LABELS_FRESH_MS`` before it is read again.
+        """
+        if not page_labels.PAGE_LABELS_WRITE:
+            return
+        units: list[RotationUnit] = []
+        for space_key in space_keys:
+            for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
+                key = generate_record_sync_point_key(
+                    RecordType.WEBPAGE.value, "labels_rotation", f"{record_type.value}/{space_key}")
+                point = await self.pages_sync_point.read_sync_point(key) or {}
+                units.append(RotationUnit(space_key, record_type.value, point, key))
+        pacer = await self._labels_pacer()
+        if pacer is None:
+            return
+        read = written = 0
+        try:
+            # Before the read: a large site's read spends the pass, and its units are the ones to size.
+            await self._size_label_units(units, pacer)
+            for unit in rotation_order(units):
+                if pacer.stopped:
+                    break
+                space_key = unit.space_key
+                try:
+                    # Read again: the read writes its progress back whole, so it starts from the one holding the count.
+                    point = await self.pages_sync_point.read_sync_point(unit.key) or {}
+                    pages, stored = await self._rotate_page_labels_of(
+                        space_key, RecordType(unit.record_type), unit.key, point, pacer)
+                    read, written = read + pages, written + stored
+                except AtlassianQuotaExhausted:
+                    raise
+                except Exception as e:
+                    # The cursor stays, so the next sync reads on from where this one stopped.
+                    log_skipped_part(self.logger, e, f"Could not read the labels of space {space_key}: {e}")
+                    self._note_problem(f"Space {space_key}: couldn't read some page labels; the next sync goes on",
+                                       unread=False)
+        finally:
+            await pacer.close()
+        await self._end_labels_pass(units, pacer, read, written)
+
+    async def _size_label_units(self, units: list[RotationUnit], pacer: OAuthPacer | ApiTokenPacer) -> None:
+        """Count the units ``needs_size`` names, in the rotation's order, so the outlook can project the units behind them:
+        at most ``labels_pass.PAGE_LABELS_SIZINGS_PER_SYNC`` a sync, each count one request charged to ``pacer`` and
+        asked only while it allows. The count is kept in the unit's progress (``sizedPages``, ``sizings``) until its
+        pass ends. A count that fails or is refused leaves the unit uncounted, never counted as empty."""
+        asked = 0
+        datasource = None
+        for unit in rotation_order(units):
+            if asked >= labels_pass.PAGE_LABELS_SIZINGS_PER_SYNC:
+                break
+            point = await self.pages_sync_point.read_sync_point(unit.key) or {}
+            if not needs_size(point):
+                continue
+            if not await pacer.allow():
+                break
+            asked += 1
+            datasource = datasource or await self._get_fresh_datasource()
+            is_page = unit.record_type == RecordType.CONFLUENCE_PAGE.value
+            response = None
+            try:
+                # The pass lists archived pages too, so they are counted as it lists them.
+                response = await datasource.count_content_v1(
+                    unit.space_key, "page" if is_page else "blogpost",
+                    content_statuses=["current", "archived"] if is_page else None)
+                # Charged before the body is read: an answer that cannot be read still took its points.
+                pacer.charge(response.status if response else None, response.headers if response else None, [])
+                data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
+            except Exception as e:
+                if response is None:
+                    # Charged as asked: the request may have been answered and counted against the quota.
+                    pacer.charge(None, None, [])
+                # A count that cannot be read is no count: the unit stays unsized and the pass reads on.
+                log_skipped_part(self.logger, e, f"Could not count the pages of space {unit.space_key}")
+                continue
+            total = data.get("totalSize") if isinstance(data, dict) else None
+            if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
+                await self.pages_sync_point.update_sync_point(unit.key, {
+                    **point, "sizedPages": total, "sizings": (point.get("sizings") or 0) + 1})
+        self.logger.debug("confluence.labels_rotation.sized", extra={"units_counted": asked})
+
+    async def _labels_pacer(self) -> OAuthPacer | ApiTokenPacer | None:
+        """The pacer for this connection's auth. Over OAuth it needs the app's client id to find the shared ledger; with
+        none it is None, and the pass does not run rather than spend a quota it cannot count."""
+        config = await self.config_service.get_config(f"/services/connectors/{self.connector_id}/config")
+        auth = (config.get("auth") if isinstance(config, dict) else None) or {}
+        if str(auth.get("authType") or "OAUTH").upper() == "API_TOKEN":
+            return ApiTokenPacer()
+        client_id = auth.get(AuthFieldKeys.CLIENT_ID) or auth.get(AuthFieldKeys.CLIENT_ID_ALT)
+        oauth_config_id = auth.get(OAuthConfigKeys.OAUTH_CONFIG_ID)
+        if not client_id and oauth_config_id:
+            from app.edition_config import fetch_oauth_config_by_id
+            shared = await fetch_oauth_config_by_id(
+                oauth_config_id=oauth_config_id, connector_type="Confluence", config_service=self.config_service,
+                logger=self.logger, org_id=auth.get("inheritedFromOrgId"),
+            )
+            app_config = (shared or {}).get(OAuthConfigKeys.CONFIG) or {}
+            client_id = app_config.get(AuthFieldKeys.CLIENT_ID) or app_config.get(AuthFieldKeys.CLIENT_ID_ALT)
+        if not isinstance(client_id, str) or not client_id.strip():
+            self._note_problem("Couldn't find the OAuth app's client id, so page labels were not read again this sync",
+                               unread=False)
+            return None
+        site = self.external_client.get_client().get_base_url() if self.external_client else None
+        return OAuthPacer(self.config_service, client_id.strip(), site)
+
+    async def _end_labels_pass(
+        self, units: list[RotationUnit], pacer: OAuthPacer | ApiTokenPacer, read: int, written: int,
+    ) -> None:
+        outlook = pass_outlook([replace(unit, point=await self.pages_sync_point.read_sync_point(unit.key) or {})
+                                for unit in units], clock.now_ms())
+        share = outlook.fresh_share
+        days = outlook.projected_days
+        self.logger.info("labels_pass.end", extra={
+            "units": len(units), "requests": pacer.counts.requests, "points": pacer.counts.points,
+            "pages_read": read, "pages_written": written, "stopped": pacer.stopped,
+            "projected_days": round(days, 1) if days is not None else None,
+            "projection_floor": outlook.projection_floor,
+            "fresh_percent": round(share * 100) if share is not None else None,
+        })
+        if days is None or days * DAY_MS <= page_labels.PAGE_LABELS_FRESH_MS:
+            return
+        oldest = "some were never read" if outlook.never_read or outlook.oldest_read_at is None else (
+            f"the oldest was read on {utc_day(outlook.oldest_read_at)}")
+        fresh = f"{round(share * 100)}%" if share is not None else "an unknown share"
+        self._note_problem(
+            f"Page labels: some page label lists will be {'at least' if outlook.projection_floor else 'about'} "
+            f"{round(days)} days old before they are read again, "
+            f"longer than the 30 days a label list counts as current; {oldest}, and {fresh} of pages were read in the "
+            f"last 30 days",
+            unread=False,
+        )
+
+    async def _rotate_page_labels_of(
+        self, space_key: str, record_type: RecordType, key: str, point: dict[str, Any],
+        pacer: OAuthPacer | ApiTokenPacer,
+    ) -> tuple[int, int]:
+        """One unit's part of ``_rotate_page_labels``: from its cursor, by creation, ``PAGE_LABELS_ROTATION_LIMIT`` items
+        a request, metadata only, while ``pacer`` allows, each answer charged to it. Stores each stored page's labels with
+        the time the request was sent, but for one this run's listing already stored. A page of the listing that is not
+        read in full, or a failed write, keeps the cursor; a page whose labels cannot be kept whole has its stored labels
+        taken off. Returns the pages listed and the pages whose labels it stored."""
+        cursor: str | None = point.get("cursor") or None
+        started = point.get("passStartedAt")
+        if cursor is None or not isinstance(started, int) or isinstance(started, bool):
+            cursor, started = None, clock.now_ms()
+        datasource = await self._get_fresh_datasource()
+        list_content = datasource.get_pages_v1 if record_type == RecordType.CONFLUENCE_PAGE else datasource.get_blogposts_v1
+        # The sync keeps the archived pages the account can see; the search holds current content only unless told.
+        statuses = {"content_statuses": ["current", "archived"]} if record_type == RecordType.CONFLUENCE_PAGE else {}
+        pass_pages = point.get("passPages") if isinstance(point.get("passPages"), int) and cursor else 0
+        read = written = 0
+        while await pacer.allow():
+            # A next link names an offset or a cursor, and the listing sends a cursor in preference to an offset.
+            start, cursor_token = self._split_pagination_token(cursor)
+            # Before the request: a label changed while it is in flight is never taken as read after the change.
+            read_at = clock.now_ms()
+            response = await list_content(space_key=space_key, start=start, cursor=cursor_token,
+                                          limit=PAGE_LABELS_ROTATION_LIMIT, order_by="created", sort_order="asc",
+                                          expand=page_labels.PAGE_LABELS_EXPAND, **statuses)
+            data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
+            listed = read_page(data, listed_item_id) if data is not None else None
+            pacer.charge(response.status if response else None, response.headers if response else None,
+                         listed.results if listed is not None else [])
+            if listed is None:
+                self._note_problem(f"Space {space_key}: couldn't read a page of the labels pass; the next sync goes on",
+                                   unread=False)
+                break
+            stored = await self._stored_records_of(listed.results, with_attachments=False)
+            if not stored and any(isinstance(item, dict) and item.get("id") for item in listed.results):
+                # The batch read answers every id it was asked for (None for one not stored); nothing back is an outage,
+                # not "none of these pages are stored", so the cursor stays.
+                self._note_problem(f"Space {space_key}: couldn't read which pages are stored for the labels pass; "
+                                   "the next sync goes on", unread=False)
+                break
+            nodes, unread = [], []
+            for item in listed.results:
+                record = stored.get(str(item.get("id"))) if isinstance(item, dict) else None
+                if record is None or record.record_type != record_type or record.id in self._labels_stamped:
+                    continue
+                labels = page_labels.read_page_labels(item)
+                if labels.labels is not None:
+                    nodes.append({"id": record.id, "orgId": self.data_entities_processor.org_id,
+                                  page_labels.PAGE_LABELS_PROPERTY: labels.labels,
+                                  page_labels.PAGE_LABELS_READ_AT_PROPERTY: read_at})
+                elif labels.asked:
+                    unread.append(record.id)
+            if nodes or unread:
+                async with self.data_store_provider.transaction() as tx_store:
+                    if nodes:
+                        # A store answers a refused write with False: raised, so the cursor does not move past it.
+                        ensure_written(await tx_store.batch_upsert_nodes(nodes, CollectionNames.WEBPAGES.value),
+                                       "the labels of a space's pages")
+                    await tx_store.forget_page_labels(self.data_entities_processor.org_id, unread)
+            written += len(nodes)
+            read += len(listed.results)
+            pass_pages += len(listed.results)
+            next_url = (data.get("_links") or {}).get("next")
+            next_cursor = self._extract_cursor_from_next_link(next_url) if next_url else None
+            if next_url and (not next_cursor or next_cursor == cursor or not listed.results):
+                self._note_problem(f"Space {space_key}: couldn't follow the labels pass; the next sync goes on",
+                                   unread=False)
+                break
+            if not next_url:
+                # The pass ended: the next one starts at the next sync, from the first page created.
+                # A count sized this pass only: the next one is sized by this pass's pages. The write merges into the
+                # stored point, so the count is written empty, as the cursor is.
+                await self.pages_sync_point.update_sync_point(key, {
+                    **point, "cursor": "", "passStartedAt": "", "passPages": 0, "lastPassStartedAt": started,
+                    "lastPassEndedAt": clock.now_ms(), "lastPassPages": pass_pages, "sizedPages": "", "sizings": ""})
+                break
+            await self.pages_sync_point.update_sync_point(
+                key, {**point, "cursor": next_cursor, "passStartedAt": started, "passPages": pass_pages})
+            cursor = next_cursor
+        self.logger.debug("confluence.labels_rotation.read", extra={
+            "space_key": space_key, "record_type": record_type.value, "pages_read": read, "pages_written": written})
+        return read, written
 
     async def _save_batch_checkpoint(
         self, sync_point_key: str, items: list[dict[str, Any]], *, nothing_skipped: bool,
@@ -3339,6 +3607,14 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 log_skipped_part(self.logger, e, f"Could not sync space {space.short_name}: {e}")
                 self._note_problem(f"Space {space.short_name}: sync failed ({str(e)[:200]}); the next sync tries again")
             self.progress.advance_units("space")
+        try:
+            await self._rotate_page_labels([space.short_name for space in spaces])
+        except AtlassianQuotaExhausted:
+            raise
+        except Exception as e:
+            # Every cursor stays, so the next sync reads on from where this one stopped.
+            log_skipped_part(self.logger, e, f"Could not read the page labels: {e}")
+            self._note_problem("Couldn't read some page labels; the next sync goes on", unread=False)
 
     async def _sync_space_content(self, space: RecordGroup) -> None:
         """One space's folders, pages and blog posts, then what left it.
@@ -4497,6 +4773,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         existing_record: Record | None = None,
         *,
         comments_indexed: bool | None = None,
+        labels_read_at: int | None = None,
     ) -> WebpageRecord | None:
         """
         Unified transform for page/blogpost data to WebpageRecord.
@@ -4506,6 +4783,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             record_type: RecordType.CONFLUENCE_PAGE or RecordType.CONFLUENCE_BLOGPOST
             existing_record: Optional existing record to check for updates
             comments_indexed: The comment setting for the revision; None reads the loaded indexing filters
+            labels_read_at: When the request that listed ``data`` with its labels was sent (epoch ms); None: its labels
+                are not taken, whatever it holds
 
         Returns:
             WebpageRecord object or None if transformation fails
@@ -4654,6 +4933,15 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             ):
                 self._now_blocks[item_id] = record_type
 
+            labels = None
+            if page_labels.PAGE_LABELS_WRITE and labels_read_at is not None:
+                read = page_labels.read_page_labels(data)
+                labels = read.labels
+                if read.asked and labels is None and not is_new:
+                    self._labels_unread.add(record_id)
+                if labels is not None:
+                    self._labels_stamped.add(record_id)
+
             return WebpageRecord(
                 id=record_id,
                 org_id=self.data_entities_processor.org_id,
@@ -4679,6 +4967,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 source_updated_at=source_updated_at,
                 is_dependent_node=False,  # Pages are root nodes
                 parent_node_id=None,  # Pages have no parent node
+                labels=labels,
+                labels_read_at=labels_read_at if labels is not None else None,
                 **confluence_people(data),
             )
 
@@ -5113,7 +5403,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         data: dict[str, Any],
         record_type: RecordType,
         existing_record: Record | None,
-        permissions: list[Permission]
+        permissions: list[Permission],
+        *,
+        labels_read_at: int | None = None,
     ) -> RecordUpdate:
         """Process webpage with change detection.
 
@@ -5128,7 +5420,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         """
         # Transform with existing record context
         webpage_record = self._transform_to_webpage_record(
-            data, record_type, existing_record
+            data, record_type, existing_record, labels_read_at=labels_read_at
         )
         if webpage_record:
             webpage_record.rewrite_permissions = True

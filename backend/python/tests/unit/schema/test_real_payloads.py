@@ -166,6 +166,8 @@ _OVERRIDES: dict[type, dict[str, object]] = {
     E.RecordGroup: {"permission_model": PermissionModel.RECORD_GROUP_LEVEL},
     E.ArtifactsRecordGroup: {"permission_model": PermissionModel.RECORD_GROUP_LEVEL},
     E.Org: {"account_type": _ACCOUNT_TYPES[0]},  # an enum in the schema, free text on the model
+    # Labels are bounded by the rule and by the model (WebpageRecord._labels_within_the_rule), and go with their read time.
+    E.WebpageRecord: {"labels": ["ops", "runbook"], "labels_read_at": 1_767_225_600_000},
     # column_records.py always sets both; the schema requires them non-empty.
     E.SQLColumnRecord: {"fqn": "db.public.t.c", "table_fqn": "db.public.t"},
     # Every code-file writer sets the path. The hash is NOT overridden: it can be None (sha: str | None).
