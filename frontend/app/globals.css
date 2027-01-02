@@ -2873,6 +2873,16 @@ th code {
   }
 }
 
+/* A row of the chat rail (CHAT_ITEM_HEIGHT): the rows touch each other, so for a finger the row itself has to be 44px. */
+:root {
+  --rail-row-height: 36px;
+}
+@media (pointer: coarse) {
+  :root {
+    --rail-row-height: 44px;
+  }
+}
+
 /* Many cards and dialogs size their buttons to 44px inline for fingers. With a mouse a filled or outlined button goes
    back to its own Radix size, level with the fields beside it. Ghost buttons and auto-height rows keep theirs: there the
    44px is the row's height. New code should use .touch-size instead. */

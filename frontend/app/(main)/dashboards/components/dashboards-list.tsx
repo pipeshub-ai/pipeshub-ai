@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { PaginationFooter } from '@/app/components/data-display/pagination-footer';
 import { ListRowsSkeleton } from '@/app/components/data-display/page-skeletons';
 import { LibraryViews } from '@/app/components/library-views';
+import { PinnedGroup } from '@/app/components/pins';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ItemActionMenu } from '@/knowledge-base/components/item-action-menu';
 import { useDebouncedSearch } from '@/knowledge-base/hooks/use-debounced-search';
@@ -145,6 +146,7 @@ export function DashboardsList() {
     <Page>
       <PageHeader title={t('nav.allArtifacts')} />
       <LibraryViews current="dashboards" />
+      <PinnedGroup onEmptied={() => listRef.current?.focus()} />
       <Flex px="4" py="2" style={{ flexShrink: 0 }}>
         <TextField.Root
           value={input}

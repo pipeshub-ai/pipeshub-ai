@@ -9,7 +9,7 @@ import { requireAppSession } from '../../../src/libs/middlewares/require-app-ses
 import { userAdminCheck } from '../../../src/modules/user_management/middlewares/userAdminCheck';
 import { requirePerson } from '../../../src/modules/dashboards/middlewares/require-person.middleware';
 import { createDashboardsRouter } from '../../../src/modules/dashboards/routes/dashboards.routes';
-import { copyDashboardSchema, peopleSchema, previewSchema, resultsSchema, saveDashboardSchema, takeOutUnseenSchema } from '../../../src/modules/dashboards/validators/dashboards.validators';
+import { copyDashboardSchema, peopleSchema, previewSchema, restoreDashboardSchema, resultsSchema, saveDashboardSchema, takeOutUnseenSchema } from '../../../src/modules/dashboards/validators/dashboards.validators';
 import { getIdempotencyKey, IDEMPOTENCY_KEY_HEADER } from '../../../src/modules/storage/utils/idempotency';
 import { inlineErrors, schemaErrors } from '../ai_mode/support/spec-schemas';
 import { OPERATIONS } from './support/dashboards-http';
@@ -104,6 +104,13 @@ describe('dashboards API: its description', () => {
     expect(schemaErrors('DashboardCreateRequest', { definition: null }), 'nobody sends none').to.not.equal(null);
   });
 
+  it('the versions of a dashboard: what the route answers, and nothing more', () => {
+    const one = { version: 1, title: 'One', savedAt: '2026-05-01T10:00:00.000Z' };
+    expect(schemaErrors('DashboardVersions', { items: [one] })).to.equal(null);
+    expect(schemaErrors('DashboardVersions', { items: [], readers: 1 })).to.not.equal(null);
+    expect(schemaErrors('DashboardVersions', { items: [{ ...one, savedBy: 'u' }] })).to.not.equal(null);
+  });
+
   it('says that a create sent again made nothing, and that a first one says nothing of it', () => {
     const { schema } = (documented.get('post /dashboards')!.responses['201'] as { content: { 'application/json': { schema: { allOf?: Array<{ properties?: Record<string, unknown>; required?: string[] }> } } } }).content['application/json'];
     const more = schema.allOf?.[1];
@@ -163,6 +170,7 @@ describe('dashboards API: its description', () => {
       ['DashboardSaveRequest', saveDashboardSchema, save, [{ version: most }, { version: most + 1 }, { shareRevision: most }, { shareRevision: most + 1 }, { confirmAudience: most }, { confirmAudience: most + 1 }]],
       ['DashboardCopyRequest', copyDashboardSchema, { version: 1 }, [{ version: most }, { version: most + 1 }]],
       ['DashboardTakeOutRequest', takeOutUnseenSchema, seen, [{ version: most }, { version: most + 1 }, { shareRevision: most }, { shareRevision: most + 1 }, { confirmAudience: most }, { confirmAudience: most + 1 }]],
+      ['DashboardRestoreRequest', restoreDashboardSchema, { ...seen, restore: 1 }, ['version', 'shareRevision', 'restore', 'confirmAudience'].flatMap((n) => [{ [n]: most }, { [n]: most + 1 }])],
       ['DashboardPeopleRequest', peopleSchema, { ...seen, people: ['u'] }, [{ version: most }, { version: most + 1 }, { shareRevision: most }, { shareRevision: most + 1 }, { people: [] }, { people: [''] }, { people: ['u'.repeat(64)] }, { people: ['u'.repeat(65)] }, { people: Array(100).fill('u') }, { people: Array(101).fill('u') }]],
     ];
     for (const [name, schema, body, changes] of bodies)

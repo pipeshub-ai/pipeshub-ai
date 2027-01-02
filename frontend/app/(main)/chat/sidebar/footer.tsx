@@ -66,7 +66,7 @@ export function ChatSidebarFooter() {
             variant="soft"
             color="gray"
             size="3"
-            className={SIDEBAR_FOCUS_CLASS}
+            className={`${SIDEBAR_FOCUS_CLASS} touch-size`}
             style={{
               width: '100%',
               justifyContent: 'flex-start',

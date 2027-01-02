@@ -20,6 +20,9 @@ type Requester = Pick<AuthenticatedUserRequest, 'headers'>;
 /** A tile of the definition that was sent: its id or, for a new one, its place in the list. */
 type TileRef = string | number;
 
+/** What of the dashboard itself is said with its new value. */
+const TOLD = ['title', 'timezone', 'weekStartsOn'];
+
 /**
  * The refusal of a save that would change what readers read: how many they are, and the new words. The sentences are the query
  * service's, for this person; when it cannot answer they are left out, and the owner is asked all the same.
@@ -46,7 +49,9 @@ export async function readersSeeChanges(
       return {
         tile,
         parts,
-        ...(parts.includes('title') && { title: definition.title }),
+        ...Object.fromEntries(
+          TOLD.filter((p) => parts.includes(p)).map((p) => [p, definition[p]]),
+        ),
       };
     const ref: TileRef =
       places.has(tile) || parts.includes('removed')

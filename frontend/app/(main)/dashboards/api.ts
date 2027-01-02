@@ -2,7 +2,9 @@ import { apiClient } from '@/lib/api';
 import type {
   Dashboard,
   DashboardCapabilities,
+  DashboardDefinition,
   DashboardList,
+  DashboardVersion,
   DraftDescription,
   DraftRequest,
   DraftResults,
@@ -12,6 +14,7 @@ import type {
   ResultsRequest,
   SavedDashboard,
   SaveRequest,
+  SeenState,
 } from './types';
 
 const BASE_URL = '/api/v1/dashboards';
@@ -79,6 +82,27 @@ export const DashboardsApi = {
       headers: { 'Idempotency-Key': key }, ...quiet,
     });
     return { dashboard: data, savedBefore: data.repeated === true };
+  },
+
+  /** The next version. */
+  async save(id: string, change: SeenState & { definition: DashboardDefinition }): Promise<void> {
+    await apiClient.put(`${BASE_URL}/${encodeURIComponent(id)}`, change, quiet);
+  },
+
+  /** The version of now first. */
+  async versions(id: string): Promise<{ items: DashboardVersion[] }> {
+    const { data } = await apiClient.get<{ items: DashboardVersion[] }>(`${BASE_URL}/${encodeURIComponent(id)}/versions`, quiet);
+    return data;
+  },
+
+  /** Saves version `restore` once more, as the next one. */
+  async restore(id: string, change: SeenState & { restore: number }): Promise<void> {
+    await apiClient.post(`${BASE_URL}/${encodeURIComponent(id)}/restore`, change, quiet);
+  },
+
+  /** Takes out what the owner cannot open, and marks the place, so that they get the whole of it again. */
+  async takeOutUnseen(id: string, change: SeenState): Promise<void> {
+    await apiClient.post(`${BASE_URL}/${encodeURIComponent(id)}/take-out-unseen`, change, quiet);
   },
 
   async remove(id: string): Promise<void> {

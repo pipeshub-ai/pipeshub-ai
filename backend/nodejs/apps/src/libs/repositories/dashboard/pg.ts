@@ -4,7 +4,6 @@
  * else changes that dashboard comes before or after it. Row-level security holds every statement to the organisation.
  */
 import { canonicalSha256 } from '../../utils/canonical-json';
-import type { DashboardDefinition } from '../../../modules/dashboards/contract/reader';
 import type { Importable, ImportStats, NeutralDoc } from '../import';
 import { kernelTx } from '../pg';
 import {
@@ -476,7 +475,7 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
     owner: DashboardPerson,
     id: string,
     version: number,
-  ): Promise<DashboardDefinition | null> {
+  ): Promise<Pick<DashboardDto, 'definition'> | null> {
     if (!Number.isInteger(version) || Math.abs(version) > MAX_INT) return null;
     return forOwn(owner, id, false, null, async (k, me, oid) => {
       const { rows } = await k.query<{ definition: unknown }>(
@@ -486,7 +485,7 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
            WHERE d.org_id = $1 AND d.id = $2 AND d.owner_user_id = $3 AND (d.version = $4 OR v.version IS NOT NULL)`,
         [k.orgId, oid, me, version],
       );
-      return rows[0] ? readable(rows[0].definition) : null;
+      return rows[0] ? { definition: readable(rows[0].definition) } : null;
     });
   }
 

@@ -8,6 +8,7 @@ import { address, go, router } from './navigation';
 import { renderPage, switchOn } from './setup-page';
 
 vi.mock('next/navigation', async () => (await import('./navigation')).navigation);
+vi.mock('@/app/components/pins/api', async () => (await import('./pins')).pinsModule);
 
 const api = vi.hoisted(() => ({ capabilities: vi.fn(), list: vi.fn(), open: vi.fn(), results: vi.fn(), remove: vi.fn() }));
 vi.mock('../api', () => ({ DashboardsApi: api }));

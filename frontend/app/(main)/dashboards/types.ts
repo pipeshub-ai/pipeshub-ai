@@ -195,6 +195,27 @@ export interface DashboardCapabilities {
   reasons: string[];
 }
 
+/** A change that others would read: a tile of what is saved, or `tile: null` for the dashboard itself. */
+export interface ReaderChange {
+  tile: string | number | null;
+  /** Names of the contract's parts; `added` or `removed` for a whole tile. */
+  parts: string[];
+  title?: string;
+  text?: string;
+  /** Of the dashboard itself, when it changes; `viewer`: the zone of whoever is looking. */
+  timezone?: string;
+  weekStartsOn?: string;
+  /** Absent for a text, for a tile that cannot be counted here, and while it cannot be read. */
+  sentence?: SentencePart[];
+}
+
+export interface ReadersAsked {
+  readers: number;
+  /** Sent back as `confirmAudience`: the yes is for these readers. */
+  shareRevision: number;
+  changes: ReaderChange[];
+}
+
 /** People to add or take off, and the state the person saw. */
 export interface ReadersChange {
   version: number;
@@ -222,6 +243,20 @@ export interface SaveRequest {
   definition: unknown;
   /** The answer that suggested it, for the audit log. */
   suggestedIn?: { conversationId: string; messageId: string; proposalId: string };
+}
+
+/** What a change was made from; the server refuses it when that is no longer how things are. */
+export interface SeenState {
+  version: number;
+  shareRevision: number;
+  /** The `shareRevision` of the readers whose new words the person said yes to. */
+  confirmAudience?: number;
+}
+
+export interface DashboardVersion {
+  version: number;
+  title: string;
+  savedAt: string;
 }
 
 export interface SavedDashboard {

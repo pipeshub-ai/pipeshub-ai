@@ -1,9 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePinsStore } from '@/app/components/pins';
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { DashboardsApi } from './api';
 import { TileRefresher, UnreadTiles, type Tiles } from './refresh';
+import { accessEnded } from './sharing-words';
 import type { Dashboard } from './types';
 
 export type Opening =
@@ -50,6 +52,8 @@ export function useOpenDashboard(id: string): { opening: Opening; reopen: () => 
     };
     const end = (phase: 'denied' | 'failed') => {
       close();
+      // Its pin holds the title. A pin that is still good comes back with the next answer of the server.
+      if (phase === 'denied') usePinsStore.getState().forget({ kind: 'dashboard', id });
       setOpening({ phase });
     };
     const opened = (dashboard: Dashboard) => {
@@ -91,8 +95,8 @@ export function useOpenDashboard(id: string): { opening: Opening; reopen: () => 
       (dashboard) => {
         if (!aborter.signal.aborted) opened(dashboard);
       },
-      (error: { statusCode?: number } | undefined) => {
-        if (!aborter.signal.aborted) end([401, 403, 404].includes(error?.statusCode ?? 0) ? 'denied' : 'failed');
+      (error: unknown) => {
+        if (!aborter.signal.aborted) end(accessEnded(error) ? 'denied' : 'failed');
       },
     );
     const forget = onSessionEnd(({ refetch }) => {

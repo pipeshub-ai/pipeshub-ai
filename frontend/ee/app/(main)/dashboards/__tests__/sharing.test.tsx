@@ -16,6 +16,7 @@ import { go, router } from '@/app/(main)/dashboards/__tests__/navigation';
 import { renderPage, switchOn } from '@/app/(main)/dashboards/__tests__/setup-page';
 
 vi.mock('next/navigation', async () => (await import('@/app/(main)/dashboards/__tests__/navigation')).navigation);
+vi.mock('@/app/components/pins/api', async () => (await import('@/app/(main)/dashboards/__tests__/pins')).pinsModule);
 
 const api = vi.hoisted(() => ({ capabilities: vi.fn(), list: vi.fn(), open: vi.fn(), results: vi.fn(), remove: vi.fn(), share: vi.fn(), unshare: vi.fn(), copy: vi.fn() }));
 vi.mock('@/app/(main)/dashboards/api', () => ({ DashboardsApi: api }));

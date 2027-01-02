@@ -28,6 +28,12 @@ export function formatMonth(month: string): string {
   return new Intl.DateTimeFormat(appLocale(), { month: 'short', year: 'numeric', timeZone: 'UTC' }).format(date);
 }
 
+/** The days a week can begin with (contracts/dashboards), each as a day of June 2026. */
+const WEEK_STARTS: Record<string, number> = { monday: 1, saturday: 6, sunday: 7 };
+
+export const formatWeekday = (day: string): string =>
+  (WEEK_STARTS[day] ? new Intl.DateTimeFormat(appLocale(), { weekday: 'long', timeZone: 'UTC' }).format(Date.UTC(2026, 5, WEEK_STARTS[day])) : day);
+
 export function valueLabel(t: TFunction, field: string | undefined, value: string): string {
   if (field && WORD_FIELDS.has(field)) return ours(t, 'dashboards.values', value.toLowerCase(), value);
   if (field === 'record_type') return ours(t, 'recordView.labels.recordTypes', value);

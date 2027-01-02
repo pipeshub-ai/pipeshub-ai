@@ -2,15 +2,14 @@
 
 import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Button } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { newRequestKey } from '@/app/(main)/support/utils';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { toast } from '@/lib/store/toast-store';
 import { DashboardsApi } from '../api';
 import { reasonOf } from '../sharing-words';
 import type { SharedDashboard } from '../types';
 import { dashboardHref } from './dashboards-list';
+import { HeaderButton } from './page-header';
 
 const addressNow = (): string => window.location.pathname + window.location.search;
 
@@ -50,10 +49,5 @@ export function CopyButton({ dashboard, onOutdated }: { dashboard: SharedDashboa
     }
   };
 
-  return (
-    <Button variant="soft" color="gray" size="1" className="touch-size" aria-disabled={copying || undefined} onClick={() => void copy()}>
-      <MaterialIcon name="content_copy" size={14} />
-      {t('dashboards.shared.copy')}
-    </Button>
-  );
+  return <HeaderButton icon="content_copy" label={t('dashboards.shared.copy')} busy={copying} onClick={() => void copy()} />;
 }

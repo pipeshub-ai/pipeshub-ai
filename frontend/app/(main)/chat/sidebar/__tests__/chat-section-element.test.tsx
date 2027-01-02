@@ -303,7 +303,7 @@ describe('a chat someone shared', () => {
 
     const link = screen.getByRole('link', { name: 'Roadmap' });
     expect(screen.queryByText(/Shared by/)).toBeNull();
-    expect(link.style.height).toBe(`${CHAT_ITEM_HEIGHT}px`);
+    expect(link.style.height).toBe(CHAT_ITEM_HEIGHT);
   });
 });
 

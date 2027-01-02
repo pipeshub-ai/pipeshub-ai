@@ -17,7 +17,7 @@ import { DEFAULT_GRACE_DAYS } from '../../../../src/ee/modules/license/license-p
 import { LICENSE_FILES_KEY, type LicenseStore } from '../../../../src/ee/modules/license/license.service';
 import { LICENSE_FORMAT, type LicensePayload } from '../../../../src/ee/modules/license/license.types';
 import { setDashboardSharing } from '../../../../src/libs/edition/dashboard-sharing';
-import { setDashboardRepository, type DashboardRepository } from '../../../../src/libs/repositories/dashboard';
+import { getDashboardRepository, setDashboardRepository, type DashboardRepository } from '../../../../src/libs/repositories/dashboard';
 import { openDashboard } from '../../../../src/libs/repositories/dashboard/definition';
 import { getUserRepository } from '../../../../src/libs/repositories/user';
 import { DashboardsFeature } from '../../../../src/modules/dashboards/feature';
@@ -189,6 +189,23 @@ describe('dashboards API: where sharing is not licensed', () => {
     expect([status, body.sharingAvailable, body.readers.length]).to.deep.equal([200, false, 1]);
     licensed = true;
     expect((await ask(ADA, 'GET', `/${DASHBOARD}?timezone=UTC`)).body.sharingAvailable).to.equal(true);
+  });
+
+  it('the owner changes it, sees its versions, brings one back and deletes it as before', async () => {
+    const { data } = stored.definition!;
+    Object.assign(getDashboardRepository(), {
+      saveVersion: async () => ({ ...stored, version: 4 }),
+      history: async () => [{ version: 3, title: data.title, savedBy: ADA, savedAt: stored.savedAt }],
+      findVersion: async () => stored,
+      remove: async () => true,
+    });
+    const answers = [
+      await ask(ADA, 'PUT', `/${DASHBOARD}`, { version: 3, shareRevision: 0, definition: data }),
+      await ask(ADA, 'GET', `/${DASHBOARD}/versions`),
+      await ask(ADA, 'POST', `/${DASHBOARD}/restore`, { version: 3, shareRevision: 0, restore: 1 }),
+      await ask(ADA, 'DELETE', `/${DASHBOARD}`),
+    ];
+    expect(answers.map(({ status }) => status)).to.deep.equal([200, 200, 200, 204]);
   });
 
   it('taking somebody off works, and so do an administrator’s look and stop', async () => {

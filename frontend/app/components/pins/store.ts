@@ -8,7 +8,7 @@ interface PinsState {
   incomplete: boolean;
   failed: boolean;
   load: () => Promise<void>;
-  /** The item was deleted here: it is off the list at once, as it will be in the next answer. */
+  /** The item was deleted here, or may not be opened any more: it is off the list at once, as it will be in the next answer. */
   forget: (item: Pick<PinnedItem, 'kind' | 'id'>) => void;
   /** Shows the change at once, and takes it back when the server refuses it; then rejects with the server's error. */
   setPinned: (item: Pick<PinnedItem, 'kind' | 'id' | 'title'> & Partial<PinnedItem>, pinned: boolean) => Promise<void>;

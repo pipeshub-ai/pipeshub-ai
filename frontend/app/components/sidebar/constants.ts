@@ -37,9 +37,10 @@ export const ELEMENT_HEIGHT = 32;
 /**
  * Height for chat conversation items in the sidebar.
  * Distinct from ELEMENT_HEIGHT (32px) because chat items need
- * extra vertical space for readability.
+ * extra vertical space for readability. 36px, and 44px on a touch screen
+ * (globals.css).
  */
-export const CHAT_ITEM_HEIGHT = 36;
+export const CHAT_ITEM_HEIGHT = 'var(--rail-row-height)';
 
 /** Height of large header elements (logo, avatar) in header/footer slots */
 export const HEADER_ELEMENT_SIZE = 24;

@@ -45,7 +45,7 @@ export function PinnedItemsSection() {
         <ChatSectionHeader size="rail" title={t('pins.title')} />
       </div>
       {waiting ? (
-        <div data-pinned-room="" style={{ height: lastTime * CHAT_ITEM_HEIGHT }} />
+        <div data-pinned-room="" style={{ height: `calc(${lastTime} * ${CHAT_ITEM_HEIGHT})` }} />
       ) : (
         <>
           {shown.map((item) => (

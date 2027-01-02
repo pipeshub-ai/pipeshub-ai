@@ -25,7 +25,7 @@ import {
 } from './types';
 
 /** One lock for each person: whoever pins for them reads what they have only once it is held, and keeps it until the pin is there. */
-const PERSON_LOCK = registerLockKey('item_pins_person', 7406);
+const PERSON_LOCK = registerLockKey('item_pins_person', 7421);
 
 const lockOf = ({ orgId, userId }: PinOwner): number =>
   createHash('md5').update(`${orgId}/${userId}`).digest().readInt32BE(0);

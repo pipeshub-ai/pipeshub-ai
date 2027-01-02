@@ -16,6 +16,13 @@ const BUSY_WAIT_MS = 5_000;
 /** The longest a tile waits because the server asked for it; after that it says that it could not be read. */
 const BUSY_WAIT_MOST_MS = 60_000;
 const JITTER = 0.1;
+/**
+ * What one print asks for at most. The server counts 60 runs a minute for one person, one for each page of a table, and a page of
+ * twelve tiles takes up to twelve when it opens or refreshes.
+ */
+const PAPER_PAGES = 40;
+/** The dialog says it in words (`dashboards.page.printHint`). */
+const PAPER_WAIT_MS = 30_000;
 
 export interface TileState {
   /** The answer shown; null before the first one and once it was cleared. */
@@ -56,6 +63,12 @@ interface Group {
   keyed: boolean;
 }
 
+/** How long an answer is waited for. */
+interface Patience {
+  signal: AbortSignal;
+  until: number;
+}
+
 interface Bookkeeping {
   keyed: boolean;
   /** Goes up with every refresh of the tile: an answer to an earlier request is dropped. */
@@ -69,7 +82,7 @@ interface Bookkeeping {
 const EMPTY: TileState = { result: null, checkedAt: null, loading: false, failure: null, loadingMore: false, moreFailed: false };
 
 /** What the page needs of whoever holds the tiles. */
-export type Tiles = Pick<TileRefresher, 'state' | 'subscribe' | 'refresh' | 'setInterval' | 'showMore' | 'stop'>;
+export type Tiles = Pick<TileRefresher, 'state' | 'interval' | 'subscribe' | 'refresh' | 'setInterval' | 'showMore' | 'readForPaper' | 'stop'>;
 
 /** The tiles of a dashboard that opened while the server cannot say what they count: none is asked for, all can be tried again. */
 export class UnreadTiles implements Tiles {
@@ -93,8 +106,12 @@ export class UnreadTiles implements Tiles {
     this.tryAgain();
   }
 
+  readonly interval = null;
   setInterval(): void {}
   showMore(): void {}
+  readForPaper(): null {
+    return null;
+  }
   stop(): void {
     this.listeners.clear();
   }
@@ -105,6 +122,17 @@ export class UnreadTiles implements Tiles {
       tiles: new Map(this.tiles.filter((t) => t.type !== 'text').map((t) => [t.id, { ...EMPTY, ...tile }])),
     };
   }
+}
+
+/** Whether the next page of a table can be read. Of a count that stopped early the rows are only some, in no order. */
+function goesOn(result: TileResult | null | undefined): boolean {
+  return result?.nextPageMark !== undefined && result.reason !== 'at_least';
+}
+
+/** `shown` with the next page after it; null when that was not read. */
+function withPage(shown: TileResult, next: TileResult | undefined): TileResult | null {
+  if (next?.rows?.length) return { ...next, rows: [...(shown.rows ?? []), ...next.rows] };
+  return !next || next.status === 'failed' ? null : { ...shown, nextPageMark: undefined };
 }
 
 function showsValues(result: TileResult | null): boolean {
@@ -130,6 +158,8 @@ export class TileRefresher {
   private lastEndedAt = 0;
   private askAgain = false;
   private begun = false;
+  /** `refreshing` stands for the reading of the rest of the tables, so that nothing else begins. */
+  private forPaper = false;
   /** The next answer is the first of a refresh: what the last one said about apps and limits goes. */
   private anew = true;
 
@@ -181,6 +211,11 @@ export class TileRefresher {
     else void this.cycle(byPerson);
   }
 
+  /** Seconds between two refreshes, as chosen last. */
+  get interval(): number | null {
+    return this.intervalMs === null ? null : this.intervalMs / 1000;
+  }
+
   setInterval(seconds: number | null): void {
     this.intervalMs = seconds === null ? null : seconds * 1000;
     if (!this.state.refreshing) this.schedule();
@@ -190,9 +225,98 @@ export class TileRefresher {
     const tile = this.state.tiles.get(id);
     const book = this.books.get(id);
     if (!book || !tile?.result?.nextPageMark || tile.loading || tile.loadingMore || this.stopped) return;
-    book.pages += 1;
+    // From the rows that are there: paper may have brought more than were asked for here.
+    book.pages = this.pagesOf(id, tile.result) + 1;
     this.patch([id], { loadingMore: true, moreFailed: false });
     void this.readPages(id, tile.result, book.turn, true);
+  }
+
+  /**
+   * The rows of the tables that are not here yet, since none can be asked for from a sheet of paper. Ends when all are here or cannot
+   * be read, when `stop` says so, and at the limits above; what came stays until the next refresh. Gives whether the page
+   * is still there. Null: nothing to wait for.
+   */
+  readForPaper(stop: AbortSignal): Promise<boolean> | null {
+    if (this.stopped || stop.aborted) return null;
+    if (!this.state.refreshing && ![...this.state.tiles.values()].some((tile) => goesOn(tile.result))) return null;
+    return this.untilGivenUp(stop);
+  }
+
+  private async untilGivenUp(stop: AbortSignal): Promise<boolean> {
+    const giveUp = new AbortController();
+    const end = () => giveUp.abort();
+    const timer = setTimeout(end, PAPER_WAIT_MS);
+    const given = new Promise<void>((resolve) => giveUp.signal.addEventListener('abort', () => resolve()));
+    const ending = [stop, this.aborter.signal];
+    for (const signal of ending) signal.addEventListener('abort', end);
+    await Promise.race([this.readTheRest({ signal: giveUp.signal, until: Date.now() + PAPER_WAIT_MS }), given]);
+    clearTimeout(timer);
+    for (const signal of ending) signal.removeEventListener('abort', end);
+    end();
+    if (this.forPaper && !this.stopped) {
+      this.forPaper = false;
+      // A whole interval from now: a refresh would take the rows away before they are on paper.
+      this.lastEndedAt = Date.now();
+      this.ended();
+    }
+    return !this.stopped;
+  }
+
+  private async readTheRest(wait: Patience): Promise<void> {
+    while (this.state.refreshing) await this.nextChange();
+    if (wait.signal.aborted) return;
+    this.forPaper = true;
+    // Rows on their way for "Show more" are asked for again here.
+    const adding = [...this.state.tiles].filter(([, tile]) => tile.loadingMore).map(([id]) => id);
+    for (const id of adding) this.books.get(id)!.turn += 1;
+    this.patch(adding, { loadingMore: false }, { refreshing: true });
+    const over = new Set<string>();
+    for (let left = PAPER_PAGES; left > 0 && !wait.signal.aborted;) {
+      // One page of each table in turn, so that a long one does not take the place of the others.
+      const due = new Set([...this.state.tiles].filter(([id, tile]) => !over.has(id) && goesOn(tile.result)).map(([id]) => id).slice(0, left));
+      if (due.size === 0) return;
+      left -= due.size;
+      const asked = this.groups.map((group) => ({ ...group, tiles: group.tiles.filter((id) => due.has(id)) })).filter((group) => group.tiles.length > 0);
+      const unread = await Promise.all(asked.map((group) => this.nextPages(group, wait)));
+      for (const id of unread.flat()) over.add(id);
+    }
+  }
+
+  private nextChange(): Promise<void> {
+    return new Promise((resolve) => {
+      const unsubscribe = this.subscribe(() => {
+        unsubscribe();
+        resolve();
+      });
+    });
+  }
+
+  /** One more page of each of these tables. Gives those of which it could not be read. */
+  private async nextPages({ tiles, keyed }: Group, wait: Patience): Promise<string[]> {
+    const pageMarks = tiles.map((tile) => ({ tile, mark: this.state.tiles.get(tile)!.result!.nextPageMark! }));
+    let answer: ResultsAnswer | null = null;
+    try {
+      answer = await this.request({ tiles, pageMarks }, keyed, wait);
+    } catch (error) {
+      if (this.ends(error)) return tiles;
+    }
+    if (wait.signal.aborted) return tiles;
+    const unread: string[] = [];
+    for (const id of tiles) {
+      const shown = this.state.tiles.get(id)!.result;
+      // The rows on screen went meanwhile, as in `readPages`.
+      const more = shown && withPage(shown, answer?.tiles?.find((one) => one.tile === id));
+      if (more) this.patch([id], { result: whole(more), moreFailed: false });
+      else unread.push(id);
+    }
+    this.patch(unread.filter((id) => this.state.tiles.get(id)!.result), { moreFailed: true });
+    return unread;
+  }
+
+  /** Of the rows that are here. */
+  private pagesOf(id: string, { rows }: TileResult): number {
+    const size = this.options.definition.tiles.find((t) => t.id === id)?.rows ?? 1;
+    return Math.ceil((rows?.length ?? 0) / size);
   }
 
   private get stopped(): boolean {
@@ -251,7 +375,11 @@ export class TileRefresher {
     const answered = await Promise.all(due.map((g) => this.ask(g.tiles, g.keyed, byPerson ? { askedByPerson: true } : {})));
     if (this.stopped) return;
     this.lastEndedAt = Date.now();
-    this.set({ refreshing: false, ...(answered.includes(true) ? { checkedAt: this.lastEndedAt } : {}) });
+    this.ended(answered.includes(true) ? { checkedAt: this.lastEndedAt } : {});
+  }
+
+  private ended(change: Partial<RefresherState> = {}): void {
+    this.set({ ...change, refreshing: false });
     if (this.askAgain) {
       this.askAgain = false;
       void this.cycle(true);
@@ -296,10 +424,9 @@ export class TileRefresher {
   /** The pages after `first`, as many as the person asked to see, shown together. `more`: `first` is on screen already. */
   private async readPages(id: string, first: TileResult, turn: number, more = false): Promise<void> {
     const book = this.books.get(id)!;
-    const pageSize = this.options.definition.tiles.find((t) => t.id === id)?.rows ?? 1;
     let shown = first;
     let failed = false;
-    while (shown.nextPageMark && Math.ceil((shown.rows?.length ?? 0) / pageSize) < book.pages) {
+    while (shown.nextPageMark && this.pagesOf(id, shown) < book.pages) {
       let next: TileResult | undefined;
       try {
         const answer = await this.request({ tiles: [id], pageMarks: [{ tile: id, mark: shown.nextPageMark }] }, book.keyed);
@@ -310,30 +437,32 @@ export class TileRefresher {
       if (this.stopped || book.turn !== turn) return;
       // The rows on screen went meanwhile, five minutes after a refresh that failed: more of them would bring them back.
       if (more && !this.state.tiles.get(id)?.result) return;
-      if (!next?.rows?.length) {
-        failed = !next || next.status === 'failed';
-        if (!failed) shown = { ...shown, nextPageMark: undefined };
-        break;
-      }
-      shown = { ...next, rows: [...(shown.rows ?? []), ...next.rows] };
+      const longer = withPage(shown, next);
+      failed = longer === null;
+      if (!longer) break;
+      shown = longer;
     }
-    if (failed) book.pages = Math.max(1, Math.ceil((shown.rows?.length ?? 0) / pageSize));
+    if (failed) book.pages = Math.max(1, this.pagesOf(id, shown));
     // Rows added to an older answer do not make it younger.
     if (more) this.patch([id], { result: whole(shown), loadingMore: false, moreFailed: failed });
     else this.show(id, shown, failed);
   }
 
-  private async request(request: Omit<ResultsRequest, 'version' | 'timezone'>, keyed: boolean): Promise<ResultsAnswer> {
+  private async request(request: Omit<ResultsRequest, 'version' | 'timezone'>, keyed: boolean, wait?: Patience): Promise<ResultsAnswer> {
     if (keyed) await this.keyedPlace();
     try {
       try {
-        return await this.sendNow(request);
+        return await this.sendNow(request, wait?.signal);
       } catch (error) {
         const status = statusOf(error);
         // 401: the session was renewed meanwhile, and the client never sends a POST a second time by itself.
         if (status !== 429 && status !== 401) throw error;
-        if (status === 429) await new Promise((resolve) => setTimeout(resolve, this.busyWait(error)));
-        return await this.sendNow(request);
+        if (status === 429) {
+          const busy = this.busyWait(error);
+          if (wait && Date.now() + busy >= wait.until) throw error;
+          await new Promise((resolve) => setTimeout(resolve, busy));
+        }
+        return await this.sendNow(request, wait?.signal);
       }
     } finally {
       if (keyed) {
@@ -351,9 +480,9 @@ export class TileRefresher {
     return Math.min(wait, BUSY_WAIT_MOST_MS);
   }
 
-  private sendNow(request: Omit<ResultsRequest, 'version' | 'timezone'>): Promise<ResultsAnswer> {
-    if (this.stopped) return Promise.reject(new Error());
-    return this.options.send(request, this.aborter.signal);
+  private sendNow(request: Omit<ResultsRequest, 'version' | 'timezone'>, signal = this.aborter.signal): Promise<ResultsAnswer> {
+    if (signal.aborted) return Promise.reject(new Error());
+    return this.options.send(request, signal);
   }
 
   private async keyedPlace(): Promise<void> {

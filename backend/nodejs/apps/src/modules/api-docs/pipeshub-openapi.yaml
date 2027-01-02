@@ -26544,8 +26544,8 @@ components:
         readers:
           type: array
           description: >-
-            Who can read it besides you. There when it is opened, and after a change of the readers; if it is missing then,
-            the change is saved, and opening the dashboard gives them.
+            Who can read it besides you. There when it is opened, and after a save or a change of the readers; if it is missing
+            then, the change is saved, and opening the dashboard gives them.
           items:
             type: object
             additionalProperties: false
@@ -26789,6 +26789,48 @@ components:
             else reads the dashboard, or when only the order, a width or the refresh time changes.
         suggestedIn:
           $ref: '#/components/schemas/DashboardSuggestedIn'
+    DashboardRestoreRequest:
+      type: object
+      additionalProperties: false
+      required: [version, shareRevision, restore]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        shareRevision:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        restore:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: The version to bring back.
+        confirmAudience:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: As for a save. The `shareRevision` of the refusal whose new words you said yes to.
+    DashboardVersions:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [version, title, savedAt]
+            properties:
+              version:
+                type: integer
+              title:
+                type: string
+              savedAt:
+                type: string
+                format: date-time
     DashboardResultsRequest:
       type: object
       additionalProperties: false
@@ -92588,7 +92630,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: >-
-            It has changed since `version` and `shareRevision` (`error.reasonCode` `version_changed`): open it again. Or others read it and this change is new to them (`readers_see_changes`): `error.details` holds how many they are and the new words. Send it again with `confirmAudience` when that is meant.
+            It has changed since `version` and `shareRevision` (`error.reasonCode` `version_changed`): open it again. Or others read it and this change is new to them (`readers_see_changes`): `error.details` holds how many they are and the new words, with the time zone and the first day of the week where those change. Send it again with `confirmAudience` when that is meant.
           content:
             application/json:
               schema:
@@ -93133,6 +93175,126 @@ paths:
         '403':
           description: >-
             Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account. It takes an administrator of the organization.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /dashboards/{dashboardId}/versions:
+    parameters:
+      - name: dashboardId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags:
+        - Dashboards
+      summary: List the versions of a dashboard
+      description: >-
+        The version of now first, then up to 50 before it; older ones are gone. For the owner alone.
+      operationId: listDashboardVersions
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The versions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardVersions'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            The token may not read dashboards, or stands for no person (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /dashboards/{dashboardId}/restore:
+    parameters:
+      - name: dashboardId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags:
+        - Dashboards
+      summary: Bring a version back
+      description: >-
+        Saves an earlier version once more, as the next one. The version of now is kept like every other.
+      operationId: restoreDashboardVersion
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      requestBody:
+        description: The version to bring back, and the state it was chosen from.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardRestoreRequest'
+      responses:
+        '200':
+          description: The dashboard after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+        '400':
+          description: >-
+            The body is not as described.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            It has changed since `version` and `shareRevision` (`error.reasonCode` `version_changed`), the version asked for is not kept (`version_not_kept`), or a newer PipesHub saved it (`newer_version`). Or others read the dashboard and what comes back is new to them (`readers_see_changes`), as for a save.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: >-
+            The body is too large.
           content:
             application/json:
               schema:

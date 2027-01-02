@@ -84,7 +84,7 @@ async function fetchMoreChatsPage(
   };
 }
 
-/** The chat row's height, so a skeleton fills the list with as many rows as fit. */
+/** The least a chat row is high, so a skeleton always fills the list. */
 const ROW_HEIGHT = 36;
 /** Skeleton rows shown when the list's height is not known yet. */
 const MIN_SKELETON_ROWS = 3;
@@ -321,7 +321,7 @@ export const MoreChatsSidebar = React.memo(function MoreChatsSidebar({
           </TextField.Root>
         )}
 
-        {/* Chat list: rows sit flush, one 36px row after another, like the skeleton */}
+        {/* Chat list: rows sit flush, one row after another, like the skeleton */}
         <Flex
           ref={listRef}
           direction="column"

@@ -4642,6 +4642,17 @@
   },
   {
    "method": "POST",
+   "path": "/api/v1/dashboards/:dashboardId/restore",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
    "path": "/api/v1/dashboards/:dashboardId/results",
    "middleware": [
     "noStore",
@@ -4683,6 +4694,16 @@
     "requireAppSession",
     "requirePerson",
     "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/dashboards/:dashboardId/versions",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requirePerson",
+    "requireScopes"
    ]
   },
   {

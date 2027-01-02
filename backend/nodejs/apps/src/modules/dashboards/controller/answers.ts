@@ -27,7 +27,13 @@ export type Handler = (
 ) => Promise<void>;
 
 export type Act =
-  'open' | 'save' | 'delete' | 'share' | 'unshare' | 'admin_unshare';
+  | 'open'
+  | 'save'
+  | 'restore'
+  | 'delete'
+  | 'share'
+  | 'unshare'
+  | 'admin_unshare';
 
 export const paginationOf = (
   page: number,

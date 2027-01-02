@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 import { getI18n } from 'react-i18next';
+import { CHAT_ITEM_HEIGHT } from '@/app/components/sidebar/constants';
 import { installMemoryStorage } from '@/lib/api/__tests__/sse-response';
 import type { PinnedItem, PinnedItems } from '../api';
 
@@ -220,6 +221,28 @@ describe('the pin of a page', () => {
     await settle();
     expect(shownIds()).toEqual(['id-1', 'id-3']);
   });
+
+  it('a list that came during a change is asked for once more, when the change is through', async () => {
+    answers({ items: pins(2), incomplete: false });
+    show(<PinnedGroup />);
+    await screen.findByText('Item 2');
+    let late: (value: unknown) => void = () => undefined;
+    let through: (value: unknown) => void = () => undefined;
+    api.get.mockReturnValueOnce(new Promise((resolve) => { late = resolve; }));
+    api.delete.mockReturnValue(new Promise((resolve) => { through = resolve; }));
+    act(() => void usePinsStore.getState().load());
+    fireEvent.click(screen.getByRole('button', { name: 'Unpin Item 1' }));
+    // Somebody closed the second one meanwhile.
+    answers({ items: [], incomplete: false });
+    await act(async () => late({ data: { items: [pin(1)], incomplete: false } }));
+    await settle();
+    expect(links().map(([text]) => text?.slice(0, 6)), 'not shown, and not asked again yet').toEqual(['Item 2']);
+    expect(api.get).toHaveBeenCalledTimes(2);
+    await act(async () => through({}));
+    await waitFor(() => expect(screen.queryByText('Item 2')).toBeNull());
+    await settle();
+    expect(api.get).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('the group in All artifacts', () => {
@@ -339,7 +362,7 @@ describe('the group in the chat rail', () => {
     act(() => usePinsStore.setState(usePinsStore.getInitialState(), true));
     show(<PinnedItemsSection />);
     const room = document.querySelector<HTMLElement>('[data-pinned-room]');
-    expect(room).not.toBeNull();
+    expect(room?.style.height).toBe(`calc(2 * ${CHAT_ITEM_HEIGHT})`);
     await screen.findAllByRole('link');
     expect(document.querySelector('[data-pinned-room]')).toBeNull();
     // a number, never a title
@@ -389,6 +412,17 @@ describe("a file's menu", () => {
 });
 
 describe('the end of a session', () => {
+  it('a change of the first person that is still on its way holds nothing up for the next', async () => {
+    const press = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }));
+    api.put.mockReturnValue(new Promise(() => undefined));
+    show(<PinButton item={{ kind: 'dashboard', id: 'd1', title: 'Overdue' }} />);
+    await press('Pin Overdue');
+    act(() => clearSessionCache({ refetch: true }));
+    act(() => flag(true));
+    await press('Pin Overdue');
+    expect(api.put).toHaveBeenCalledTimes(2);
+  });
+
   it('leaves nothing about pins in the browser, not even that there were any', async () => {
     window.sessionStorage.setItem('pipeshub.rail.somebody-else.pinnedRows', '{"v":3,"at":1}');
     window.localStorage.setItem('pipeshub.rail.somebody-else.projects', '{"v":1,"at":1}');

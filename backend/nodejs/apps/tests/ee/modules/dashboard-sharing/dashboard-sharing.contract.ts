@@ -181,7 +181,7 @@ export function describeDashboardSharing(fx: () => DashboardFixture): void {
         const first = await make(ada, 'first words');
         const second = await share(dashboardOf(await repo.saveVersion(ada, first._id, first, definition('second words'))), ada, bob);
         const old = await repo.findVersion(ada, first._id, 1);
-        expect(await repo.saveVersion(ada, first._id, second, old!.data)).to.have.property('unconfirmed');
+        expect(await repo.saveVersion(ada, first._id, second, old!.definition!.data)).to.have.property('unconfirmed');
         expect(await titleFor(bob, first._id)).to.equal('second words');
       });
 
@@ -713,17 +713,20 @@ export function describeSharingWithPeople(fx: () => LeavingFixture, holds: Holds
       expect(JSON.stringify(await fx().stored(orgId))).to.not.contain(bob);
     });
 
-    it('a share beside the removal and the erase of that person: refused, or nothing of them is left', async () => {
-      const outcomes: Record<string, number> = {};
+    it('a person removed and erased after the share has read the dashboard, and before it looks at them: refused, and nothing of them is left', async () => {
+      const bob = await fx().account(orgId, 'member');
+      const d = await make();
+      expect(await around('findOpenable', { after: () => removeForGood(bob) }, () => share(d, bob))).to.equal('not-members');
+      expect(JSON.stringify(await fx().stored(orgId))).to.not.contain(bob);
+    });
+
+    it('a share beside the removal and the erase of that person: however they meet, nothing of them is left', async () => {
       for (let i = 0; i < 12; i += 1) {
         const bob = await fx().account(orgId, 'member');
         const d = await make();
         const [shared] = await Promise.all([wait((i % 6) * 2).then(() => share(d, bob)), removeForGood(bob)]);
-        const outcome = typeof shared === 'string' ? shared : 'shared';
-        outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
-        expect(JSON.stringify(await fx().stored(orgId)), `round ${String(i)}: ${outcome}`).to.not.contain(bob);
+        expect(JSON.stringify(await fx().stored(orgId)), `round ${String(i)}: ${typeof shared === 'string' ? shared : 'shared'}`).to.not.contain(bob);
       }
-      expect(Object.keys(outcomes)).to.include('not-members');
     }).timeout(300_000);
   });
 }
