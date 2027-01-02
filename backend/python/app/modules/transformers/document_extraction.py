@@ -3,6 +3,7 @@ import base64
 import io
 import logging
 from functools import lru_cache
+from itertools import groupby
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from langchain_core.exceptions import OutputParserException
@@ -549,6 +550,22 @@ def _structured_timeout(budget: "EndpointBudget") -> dict[str, float]:
     return {"call_timeout": budget.call_timeout_s} if budget.call_timeout_s is not None else {}
 
 
+def _fence_text_parts(content: list[dict]) -> list[dict]:
+    """*content* with its text inside ``<file_content>`` fences; image parts stay as they are, in place.
+
+    Neighbouring text parts share one fence: a fence per part would add tokens to every table row that the
+    content budget does not count, and a closing tag split over two parts would not be seen.
+    """
+    fenced: list[dict] = []
+    for kind, parts in groupby(content, key=lambda part: part["type"]):
+        if kind == "text":
+            text = "\n".join(part["text"] for part in parts)
+            fenced.append({"type": "text", "text": _as_untrusted("file_content", text)})
+        else:
+            fenced.extend(parts)
+    return fenced
+
+
 class DocumentExtraction(Transformer):
     def __init__(
         self, logger: logging.Logger, graph_provider: IGraphDBProvider, config_service: "ConfigurationService",
@@ -732,7 +749,7 @@ class DocumentExtraction(Transformer):
         """
         return (
             document_extraction_record_header
-            .replace("{record_name}", record_name or "(unknown)")
+            .replace("{record_name}", _as_untrusted("record_name", record_name or "(unknown)", sep=""))
             .replace("{record_type}", record_type or "(unknown)")
         )
 
@@ -835,7 +852,8 @@ class DocumentExtraction(Transformer):
         document = [
             {"type": "text", "text": self._record_header(record_name, record_type)},
             {"type": "text", "text": "Document Content: "},
-            *content,
+            # Off the loop too: it reads every character of the document.
+            *await asyncio.to_thread(_fence_text_parts, content),
         ]
         # The instructions go first and alone, so every record of the org sends
         # the same prefix and the provider can serve it from cache.

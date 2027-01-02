@@ -649,7 +649,7 @@ class TestExtractMetadata:
         # The fallback summary follows the same summary rules as structured extraction.
         sent = mock_fallback.await_args.args[1]
         assert "**Summary**" in sent[0]["text"]
-        assert sent[-1]["text"] == "Some content"
+        assert sent[-1]["text"] == "<file_content>\nSome content\n</file_content>"
 
     @pytest.mark.asyncio
     async def test_reply_without_tool_call_takes_the_summary_fallback(self) -> None:
@@ -697,7 +697,7 @@ class TestExtractMetadata:
         mock_fallback.assert_awaited_once()
         sent = mock_fallback.await_args.args[1]
         assert "**Summary**" in sent[0]["text"]
-        assert sent[-1]["text"] == "Some content"
+        assert sent[-1]["text"] == "<file_content>\nSome content\n</file_content>"
 
     @pytest.mark.asyncio
     async def test_extract_metadata_empty_content_returns_none(self) -> None:
@@ -1351,7 +1351,7 @@ class TestCacheablePrefix:
         assert "Q3 Board Deck.pdf" not in first[0].content
         assert "Engineering" in first[0].content
         assert "Q3 Board Deck.pdf" in first[1].content[0]["text"]
-        assert first[1].content[-1]["text"] == "Revenue grew 12%."
+        assert first[1].content[-1]["text"] == "<file_content>\nRevenue grew 12%.\n</file_content>"
 
     @pytest.mark.asyncio
     async def test_azure_requests_name_the_extraction_cache(self) -> None:

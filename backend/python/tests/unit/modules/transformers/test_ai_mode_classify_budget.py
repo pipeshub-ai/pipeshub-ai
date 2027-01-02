@@ -21,8 +21,9 @@ BLOCKS = [Block(index=i, type=BlockType.TEXT, format=DataFormat.TXT, data=f"word
 
 
 def _content_tokens(messages: list) -> int:
-    parts = messages[-1].content
-    return sum(module.count_tokens(p["text"]) for p in parts if p.get("type") == "text" and p["text"].startswith("word"))
+    # Each block is one line of the fenced text part.
+    lines = [line for p in messages[-1].content if p.get("type") == "text" for line in p["text"].split("\n")]
+    return sum(module.count_tokens(line) for line in lines if line.startswith("word"))
 
 
 async def _classify(mode: str | None, *, structured_answers: bool = True) -> tuple[AsyncMock, AsyncMock]:
