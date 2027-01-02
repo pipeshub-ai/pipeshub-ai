@@ -154,7 +154,7 @@ async def test_a_page_whose_cleared_mark_could_not_be_written_is_not_counted_rea
     connector = _workspace(_Notion(blocks=3))
     stored = _known(f"{_EDITED}|comments:none|bc:owed")
     connector.data_entities_processor.get_record_by_external_id.return_value = stored
-    connector.data_entities_processor.batch_update_nodes = _Records(fails=True).batch_update_nodes
+    connector.data_store_provider = _Records(fails=True)
     connector.pages_sync_point = _SyncPoint()
     connector._owed_budget = 1000
     await connector._read_owed_block_comments({_PAGE: _page()}, {_PAGE: stored})
