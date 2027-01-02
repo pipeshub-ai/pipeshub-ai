@@ -333,7 +333,8 @@ _TYPE_NOTES: dict[str, tuple[str, ...]] = {
         "likewise with sender_domain and recipient_domain.",
         "A company name is not a domain: find the domain with describe=[\"sender_domain\"] over the matches, or use "
         "organization.",
-        "Records of Gmail answer none of these fields yet: each is unknown for them, never a match or a miss.",
+        "A mail stored before its connector wrote these fields is unknown for each until a sync writes it again, "
+        "never a match or a miss.",
     ),
     "FILE": (
         "A folder is a FILE record too: files in a folder, without its subfolders, are inside the folder with "

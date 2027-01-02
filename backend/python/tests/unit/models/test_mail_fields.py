@@ -31,10 +31,11 @@ def _record(connector: Connectors = Connectors.OUTLOOK, **fields: object) -> Mai
     )
 
 
-def test_both_outlook_connectors_write_them_and_gmail_does_not() -> None:
+def test_both_outlook_and_both_gmail_connectors_write_them() -> None:
     # Each connector is added by its own reviewed change, a release after the schema that accepts the fields.
-    assert frozenset({Connectors.OUTLOOK, Connectors.OUTLOOK_INDIVIDUAL}) == mail_fields.MAIL_FIELD_WRITERS
-    assert not writes_mail_fields(Connectors.GOOGLE_MAIL) and not writes_mail_fields(Connectors.GOOGLE_MAIL_WORKSPACE)
+    assert frozenset({
+        Connectors.OUTLOOK, Connectors.OUTLOOK_INDIVIDUAL, Connectors.GOOGLE_MAIL, Connectors.GOOGLE_MAIL_WORKSPACE,
+    }) == mail_fields.MAIL_FIELD_WRITERS
 
 
 def test_the_schema_accepts_every_field_a_record_writes() -> None:
@@ -47,7 +48,8 @@ def test_the_gate_takes_a_member_or_its_value(monkeypatch: pytest.MonkeyPatch) -
     assert not writes_mail_fields(Connectors.GOOGLE_MAIL)
 
 
-def test_a_record_outside_the_gate_writes_none_of_them() -> None:
+def test_a_record_outside_the_gate_writes_none_of_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mail_fields, "MAIL_FIELD_WRITERS", frozenset({Connectors.OUTLOOK}))
     doc = _record(Connectors.GOOGLE_MAIL, **VALUES).to_arango_record()
     assert not set(MAIL_FIELD_PROPERTIES.values()) & set(doc)
 
@@ -56,6 +58,14 @@ def test_a_writer_writes_each_known_value(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(mail_fields, "MAIL_FIELD_WRITERS", frozenset({Connectors.OUTLOOK}))
     doc = _record(**VALUES).to_arango_record()
     assert {MAIL_FIELD_PROPERTIES[k]: v for k, v in VALUES.items()} == {p: doc[p] for p in MAIL_FIELD_PROPERTIES.values()}
+
+
+def test_a_gmail_record_writes_each_known_value_and_leaves_an_unknown_one_out() -> None:
+    for connector in (Connectors.GOOGLE_MAIL, Connectors.GOOGLE_MAIL_WORKSPACE):
+        doc = _record(connector, **VALUES).to_arango_record()
+        assert {MAIL_FIELD_PROPERTIES[k]: v for k, v in VALUES.items()} == {p: doc[p] for p in MAIL_FIELD_PROPERTIES.values()}
+        unread = _record(connector, **(VALUES | {"to_addresses": None, "has_attachments": None})).to_arango_record()
+        assert "toAddresses" not in unread and "hasAttachments" not in unread, connector
 
 
 def test_an_unknown_value_is_left_out_never_null(monkeypatch: pytest.MonkeyPatch) -> None:

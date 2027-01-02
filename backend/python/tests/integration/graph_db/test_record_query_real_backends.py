@@ -71,7 +71,7 @@ from app.models.entities import (
 )
 from app.models.page_labels import PAGE_LABELS_FRESH_MS
 from app.models.work_state import StateCategory, state_category_of
-from app.modules.retrieval import carried_fields
+from app.modules.retrieval import carried_fields, record_fields
 from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
 from app.modules.retrieval.record_fields import (
     MAIL_LIST_CUT_AT,
@@ -3499,6 +3499,7 @@ _MAIL_FIELDS: dict[str, dict[str, Any]] = {
     "m-no-thread": {"fromAddress": "zed@else.example", "fromDomain": "else.example", "toAddresses": [],
                     "ccAddresses": [], "recipientDomains": [], "hasAttachments": False, "isDraft": False,
                     "mailboxId": "mbx-1"},
+    # Of a connector still in MAIL_FIELDS_NOT_ANSWERED (``_in_the_gate``): unknown for each field whatever it stores.
     "m-gmail": {"fromAddress": _ANN_MAIL, "fromDomain": "acme.com", "toAddresses": [_BOB_MAIL], "ccAddresses": [],
                 "recipientDomains": ["partner.example"], "hasAttachments": True, "isDraft": False, "mailboxId": "mbx-3",
                 "threadId": "T1"},
@@ -3509,6 +3510,18 @@ _MAIL_FIELDS: dict[str, dict[str, Any]] = {
 }
 # A writer of the lists writes the partial mark beside them; m-bare, stored before its connector wrote any field, has none.
 _MAIL_FIELDS = {name: {**fields, "recipientsPartial": False} if fields else fields for name, fields in _MAIL_FIELDS.items()}
+
+
+def _in_the_gate(monkeypatch: pytest.MonkeyPatch, connector: Connectors) -> None:
+    """Puts ``connector`` in MAIL_FIELDS_NOT_ANSWERED for the evaluator, the pushdown and every store's prune: no mail
+    connector is left in it, and the gate must still hold for the next one that joins."""
+    from app.services.graph_db.arango import arango_http_provider
+    from app.services.graph_db.neo4j import neo4j_provider
+    from app.services.graph_db.postgres import record_query as pg_record_query
+
+    gated = frozenset({connector.value})
+    for module in (record_fields, neo4j_provider, pg_record_query, arango_http_provider):
+        monkeypatch.setattr(module, "MAIL_FIELDS_NOT_ANSWERED", gated)
 
 
 async def _seed_mail_fields(g: Graph, fields_by_name: dict[str, dict[str, Any]] = _MAIL_FIELDS) -> None:
@@ -3536,8 +3549,10 @@ def _names(g: Graph, result: Any) -> list[str]:  # noqa: ANN401
 
 
 @every_start
-async def test_the_mail_fields_are_read_from_the_mail_node_and_pruned_as_the_evaluator_decides(seeded: Graph) -> None:
+async def test_the_mail_fields_are_read_from_the_mail_node_and_pruned_as_the_evaluator_decides(
+        seeded: Graph, monkeypatch: pytest.MonkeyPatch) -> None:
     g = seeded
+    _in_the_gate(monkeypatch, Connectors.GOOGLE_MAIL)
     await _seed_mail_fields(g)
     rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(
         g.org, [g.rid(n) for n in _MAIL_FIELDS]), pushdown=Pushdown())
@@ -3677,11 +3692,11 @@ async def test_an_outlook_mail_answers_each_mail_field_from_its_own_write_and_an
                           indexing_status=ProgressStatus.COMPLETED.value, record_group_id=g.gid("jira"),
                           record_type=RecordType.MAIL, subject="Offer", thread_id="T1", **read)
 
-    # o-old is the same mail as an earlier build stored it: no shared field. Gmail reads them but is no writer. The
-    # personal connector reads no mailbox id, so its mail has no thread key.
+    # o-old is the same mail as an earlier build stored it: no shared field. The personal connector reads no mailbox
+    # id, so its mail has no thread key.
     personal = {**_OUTLOOK_READ, "mailbox_id": None}
     names = {"o-new": (Connectors.OUTLOOK, _OUTLOOK_READ), "o-personal": (Connectors.OUTLOOK_INDIVIDUAL, personal),
-             "o-old": (Connectors.OUTLOOK, {}), "o-gmail": (Connectors.GOOGLE_MAIL, _OUTLOOK_READ)}
+             "o-old": (Connectors.OUTLOOK, {})}
     await _add_to_jira(g, [mail(n, c, r) for n, (c, r) in names.items()], set(names))
 
     rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(
@@ -3690,11 +3705,11 @@ async def test_an_outlook_mail_answers_each_mail_field_from_its_own_write_and_an
     written = {"fromAddress", "fromDomain", "toAddresses", "ccAddresses", "recipientDomains", "hasAttachments", "isDraft",
                "mailboxId", "recipientsPartial"}
     assert written <= stored["o-new"] and written - {"mailboxId"} == stored["o-personal"] & written
-    assert not written & stored["o-old"] and not written & stored["o-gmail"]
+    assert not written & stored["o-old"]
 
     for name, asked, missed in _OUTLOOK_ASKED:
         hits = ["o-new"] if name == "thread" else ["o-new", "o-personal"]
-        unknown = {name: 4 - len(hits)}
+        unknown = {name: 3 - len(hits)}
         told = await _told(g, {"field": name, "in": [asked]})
         assert (told.total, _names(g, told), told.unknown) == (len(hits), hits, unknown), name
         told = await _told(g, {"field": name, "in": [missed]})
@@ -3706,11 +3721,70 @@ async def test_an_outlook_mail_answers_each_mail_field_from_its_own_write_and_an
     assert _names(g, told) == ["o-new", "o-personal"]
     told = await _told(g, mails, {"field": "content_state", "in": ["draft"]})
     assert told.total == 0
-    # The older mail and Gmail's hold no draft flag the query reads: their state is not known, so neither lacks it.
+    # The older mail holds no draft flag the query reads: its state is not known, so it neither lacks nor holds one.
     told = await _told(g, mails, {"field": "content_state", "missing": True})
-    assert (told.total, told.unknown) == (0, {"content_state": 2})
+    assert (told.total, told.unknown) == (0, {"content_state": 1})
     told = await _told(g, mails, {"field": "content_state", "missing": False})
-    assert (told.total, _names(g, told), told.unknown) == (2, ["o-new", "o-personal"], {"content_state": 2})
+    assert (told.total, _names(g, told), told.unknown) == (2, ["o-new", "o-personal"], {"content_state": 1})
+
+
+# What the Gmail connectors read of a mail (``gmail_core_fields``), set on the record as they set it. The team
+# connector's mailbox id is the account's Directory user id.
+_GMAIL_READ: dict[str, Any] = {**_OUTLOOK_READ, "mailbox_id": "1029384756"}
+_GMAIL_ASKED = [*_OUTLOOK_ASKED[:-1], ("thread", "1029384756:T1", "1029384756:T2")]
+
+
+@every_start
+async def test_a_gmail_mail_answers_each_mail_field_from_its_own_write_and_an_older_one_is_unknown_on_every_backend(
+        seeded: Graph) -> None:
+    g = seeded
+
+    def mail(name: str, connector: Connectors, read: dict[str, Any]) -> MailRecord:
+        return MailRecord(id=g.rid(name), org_id=g.org, external_record_id=g.rid(name), record_name=name,
+                          origin=OriginTypes.CONNECTOR, connector_name=connector, connector_id=g.app(JIRA), version=1,
+                          source_created_at=1, source_updated_at=1, extraction_status=ProgressStatus.COMPLETED.value,
+                          indexing_status=ProgressStatus.COMPLETED.value, record_group_id=g.gid("jira"),
+                          record_type=RecordType.MAIL, subject="Offer", thread_id="T1", **read)
+
+    # g-old is the same mail as an earlier build stored it: subject and thread id, no shared field. The personal
+    # connector reads no immutable mailbox id, so its mail has no thread key.
+    personal = {**_GMAIL_READ, "mailbox_id": None}
+    names = {"g-team": (Connectors.GOOGLE_MAIL_WORKSPACE, _GMAIL_READ), "g-personal": (Connectors.GOOGLE_MAIL, personal),
+             "g-old": (Connectors.GOOGLE_MAIL_WORKSPACE, {})}
+    await _add_to_jira(g, [mail(n, c, r) for n, (c, r) in names.items()], set(names))
+
+    rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(
+        g.org, [g.rid(n) for n in names]), pushdown=Pushdown())
+    stored = {r["_key"].removeprefix(f"{g.org}-"): {k for k, v in r["mail"].items() if v not in (None, "")} for r in rows}
+    written = {"fromAddress", "fromDomain", "toAddresses", "ccAddresses", "recipientDomains", "hasAttachments", "isDraft",
+               "mailboxId", "recipientsPartial"}
+    assert written <= stored["g-team"] and written - {"mailboxId"} == stored["g-personal"] & written
+    assert not written & stored["g-old"]
+
+    for name, asked, missed in _GMAIL_ASKED:
+        hits = ["g-team"] if name == "thread" else ["g-personal", "g-team"]
+        unknown = {name: 3 - len(hits)}
+        told = await _told(g, {"field": name, "in": [asked]})
+        assert (told.total, sorted(_names(g, told)), told.unknown) == (len(hits), hits, unknown), name
+        told = await _told(g, {"field": name, "in": [missed]})
+        assert (told.total, told.unknown) == (0, unknown), name
+        told = await _told(g, {"field": name, "missing": True})
+        assert (told.total, told.unknown) == (0, unknown), name
+    # Pushed down, a known miss is pruned and an older mail stays, as the evaluator reads it.
+    told = await _told(g, {"any_of": [{"field": "sender_address", "in": ["zed@else.example"]},
+                                      {"field": "recipient_address", "in": ["zed@else.example"]}]})
+    assert told.total == 0 and told.unknown and set(told.unknown) <= {"sender_address", "recipient_address"}
+    mails = {"field": "record_type", "in": ["MAIL"]}
+    told = await _told(g, mails, {"field": "content_state", "in": ["current"]})
+    assert sorted(_names(g, told)) == ["g-personal", "g-team"]
+    # Gmail always stored the subject, so the older mail answers it too.
+    told = await _told(g, {"field": "subject", "in": ["Offer"]})
+    assert (told.total, told.unknown) == (3, {})
+    # The older mail holds no draft flag: its state is not known, so it neither lacks nor holds one.
+    told = await _told(g, mails, {"field": "content_state", "missing": True})
+    assert (told.total, told.unknown) == (0, {"content_state": 1})
+    told = await _told(g, mails, {"field": "content_state", "missing": False})
+    assert (told.total, _names(g, told), told.unknown) == (2, ["g-personal", "g-team"], {"content_state": 1})
 
 
 # ------------------------------------------------- Linear "No priority" rewrite

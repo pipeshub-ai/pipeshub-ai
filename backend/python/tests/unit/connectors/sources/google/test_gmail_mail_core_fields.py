@@ -112,24 +112,24 @@ def test_the_rule_reads_no_state() -> None:
     assert not [name for name in vars(gmail_attachment_rule) if name.startswith("_cache")]
 
 
-def _message(**overrides: object) -> dict:
-    message = {
-        "id": "m1", "threadId": "t1", "labelIds": ["INBOX", "UNREAD"], "internalDate": "1767225600000",
-        "payload": _part("multipart/mixed", parts=[PLAIN, PDF]),
-    }
+HEADERS = [
+    ("From", '"Doe, John" <John.Doe@Example.COM>'),
+    ("To", '"Lee, Ann" <ann@partner.example>, ops@faß.de'),
+    ("Cc", "undisclosed-recipients:;"),
+]
+
+
+def _message(headers: list[tuple[str, str]] | None = None, **overrides: object) -> dict:
+    payload = _part("multipart/mixed", parts=[PLAIN, PDF])
+    payload["headers"] = [*payload["headers"], *({"name": n, "value": v} for n, v in (HEADERS if headers is None else headers))]
+    message = {"id": "m1", "threadId": "t1", "labelIds": ["INBOX", "UNREAD"], "internalDate": "1767225600000",
+               "payload": payload}
     message.update(overrides)
     return message
 
 
-HEADERS = {
-    "from": '"Doe, John" <John.Doe@Example.COM>',
-    "to": '"Lee, Ann" <ann@partner.example>, ops@faß.de',
-    "cc": "undisclosed-recipients:;",
-}
-
-
 def test_a_message_gives_the_stored_forms() -> None:
-    assert gmail_core_fields(_message(), HEADERS, "1029384756") == {
+    assert gmail_core_fields(_message(), "1029384756") == {
         "from_address": "john.doe@example.com",
         "from_domain": "example.com",
         "to_addresses": ["ann@partner.example", "ops@xn--fa-hia.de"],
@@ -144,20 +144,114 @@ def test_a_message_gives_the_stored_forms() -> None:
 
 
 def test_a_draft_is_told_by_its_system_label() -> None:
-    assert gmail_core_fields(_message(labelIds=["DRAFT"]), HEADERS, None)["is_draft"] is True
+    assert gmail_core_fields(_message(labelIds=["DRAFT"]), None)["is_draft"] is True
 
 
 def test_missing_labels_and_date_stay_unknown() -> None:
-    fields = gmail_core_fields(_message(labelIds=None, internalDate=None), {}, None)
+    fields = gmail_core_fields(_message([], labelIds=None, internalDate=None), None)
     assert fields["is_draft"] is None
     assert fields["received_at_timestamp"] is None
-    assert fields["from_address"] is None
-    # A header the message does not have: no recipients of that kind.
-    assert fields["to_addresses"] == []
+    assert fields["from_address"] is None and fields["from_domain"] is None
 
 
-def test_gmail_is_not_a_writer() -> None:
+def test_a_header_the_message_does_not_have_is_no_recipients_of_that_kind() -> None:
+    fields = gmail_core_fields(_message([("From", "a@x.com"), ("To", "b@y.com")]), None)
+    assert (fields["to_addresses"], fields["cc_addresses"]) == (["b@y.com"], [])
+    assert fields["recipient_domains"] == ["y.com"] and fields["recipients_partial"] is False
+
+
+@pytest.mark.parametrize("payload", [None, {}, {"headers": None}, {"headers": "To: b@y.com"}], ids=repr)
+def test_a_message_with_no_header_list_leaves_every_address_field_unknown(payload: object) -> None:
+    fields = gmail_core_fields({"id": "m1", "labelIds": ["INBOX"], "payload": payload}, None)
+    assert all(fields[k] is None for k in (
+        "from_address", "from_domain", "to_addresses", "cc_addresses", "recipient_domains", "recipients_partial"))
+
+
+def test_quoted_names_with_commas_comments_and_encoded_words_stay_one_recipient_each() -> None:
+    fields = gmail_core_fields(_message([
+        ("From", "=?UTF-8?B?Sm9obg==?= <j@x.com>"),
+        ("To", '"Lee, Ann" <ann@p.example>, "O\\"Neil, Pat" <pat@p.example>, c@d.com (Team West)'),
+    ]), None)
+    assert fields["from_address"] == "j@x.com"
+    assert fields["to_addresses"] == ["ann@p.example", "pat@p.example", "c@d.com"]
+    assert fields["recipients_partial"] is False
+
+
+def test_a_group_gives_its_members_and_an_empty_group_gives_none() -> None:
+    fields = gmail_core_fields(_message([
+        ("From", "a@x.com"), ("To", 'Team: b@y.com, "Doe, J" <j@z.example>;'), ("Cc", "undisclosed-recipients:;"),
+    ]), None)
+    assert fields["to_addresses"] == ["b@y.com", "j@z.example"] and fields["cc_addresses"] == []
+    assert fields["recipients_partial"] is False
+
+
+def test_a_header_with_no_address_in_it_is_unknown_not_empty() -> None:
+    fields = gmail_core_fields(_message([("From", "not an address"), ("To", "garbage"), ("Cc", "c@d.com")]), None)
+    assert fields["from_address"] is None and fields["from_domain"] is None
+    assert fields["to_addresses"] is None, "no address read is unknown, never no recipients"
+    assert fields["cc_addresses"] == ["c@d.com"]
+    assert fields["recipient_domains"] is None and fields["recipients_partial"] is True
+
+
+def test_a_malformed_entry_keeps_the_good_ones_and_marks_the_mail_partial() -> None:
+    fields = gmail_core_fields(_message([("From", "a@x.com"), ("To", 'b@y.com, "open <c@d.com>')]), None)
+    assert fields["to_addresses"] == ["b@y.com"] and fields["recipients_partial"] is True
+
+
+def test_a_repeated_header_gives_every_recipient_and_each_is_read_alone() -> None:
+    # RFC 5322 allows one To field; a second one still names recipients, and an open quote in one cannot eat the next.
+    fields = gmail_core_fields(_message([
+        ("From", "a@x.com"), ("To", '"open <b@y.com>'), ("To", "c@d.com"), ("Cc", "e@f.com"), ("Cc", "E@F.com"),
+    ]), None)
+    assert fields["to_addresses"] == ["c@d.com"] and fields["cc_addresses"] == ["e@f.com"]
+    assert fields["recipients_partial"] is True
+
+
+def test_two_different_senders_name_no_sender() -> None:
+    fields = gmail_core_fields(_message([("From", "a@x.com"), ("From", "b@y.com"), ("To", "c@d.com")]), None)
+    assert fields["from_address"] is None and fields["from_domain"] is None
+    same = gmail_core_fields(_message([("From", "a@x.com"), ("From", "a@x.com")]), None)
+    assert same["from_address"] == "a@x.com"
+
+
+def test_a_from_naming_several_authors_names_no_sender() -> None:
+    # RFC 5322 section 3.6.2: From is a mailbox-list, the author(s); a Sender field must go with more than one.
+    fields = gmail_core_fields(_message([
+        ("From", 'a@x.com, "Doe, B" <b@y.com>'), ("Sender", "a@x.com"), ("To", "c@d.com"),
+    ]), None)
+    assert fields["from_address"] is None and fields["from_domain"] is None
+    assert fields["to_addresses"] == ["c@d.com"]
+    quoted = gmail_core_fields(_message([("From", '"Doe, John" <j@x.com>')]), None)
+    assert quoted["from_address"] == "j@x.com"
+    twice = gmail_core_fields(_message([("From", "a@x.com, A@X.com")]), None)
+    assert twice["from_address"] == "a@x.com"
+
+
+@pytest.mark.parametrize("value", ["a@x.com, b@", "Doe, John <j@x.com>", "a@x.com, not an address"])
+def test_a_from_with_an_entry_that_is_no_address_names_no_sender(value: str) -> None:
+    # The entry that cannot be read may be a second author, so the one address that can be read is not the sender.
+    fields = gmail_core_fields(_message([("From", value), ("To", "c@d.com")]), None)
+    assert fields["from_address"] is None and fields["from_domain"] is None
+    assert fields["to_addresses"] == ["c@d.com"]
+
+
+def test_bcc_on_the_senders_copy_reaches_no_field() -> None:
+    # Gmail keeps Bcc only on the sender's copy; no shared field holds it, so no recipient's reader reaches it.
+    sent = _message([("From", "a@x.com"), ("To", "b@y.com"), ("Bcc", "hidden@z.example")], labelIds=["SENT"])
+    fields = gmail_core_fields(sent, None)
+    assert "hidden@z.example" not in repr(fields) and "z.example" not in repr(fields)
+    assert fields["to_addresses"] == ["b@y.com"] and fields["recipient_domains"] == ["y.com"]
+
+
+def test_delivered_to_and_reply_to_are_not_recipients() -> None:
+    fields = gmail_core_fields(_message([
+        ("From", "a@x.com"), ("To", "b@y.com"), ("Delivered-To", "me@z.example"), ("Reply-To", "r@w.example"),
+    ]), None)
+    assert fields["to_addresses"] == ["b@y.com"] and fields["recipient_domains"] == ["y.com"]
+
+
+def test_both_gmail_connectors_are_writers() -> None:
     from app.config.constants.arangodb import Connectors
 
-    assert Connectors.GOOGLE_MAIL not in MAIL_FIELD_WRITERS
-    assert Connectors.GOOGLE_MAIL_WORKSPACE not in MAIL_FIELD_WRITERS
+    assert Connectors.GOOGLE_MAIL in MAIL_FIELD_WRITERS
+    assert Connectors.GOOGLE_MAIL_WORKSPACE in MAIL_FIELD_WRITERS

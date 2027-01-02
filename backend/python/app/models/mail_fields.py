@@ -28,8 +28,9 @@ if TYPE_CHECKING:
 
     from app.utils.mail_address import MailAddressList
 
-# Gmail is not listed: its records answer no mail field (``record_fields.MAIL_FIELDS_NOT_ANSWERED``).
-MAIL_FIELD_WRITERS: frozenset[Connectors] = frozenset({Connectors.OUTLOOK, Connectors.OUTLOOK_INDIVIDUAL})
+MAIL_FIELD_WRITERS: frozenset[Connectors] = frozenset({
+    Connectors.OUTLOOK, Connectors.OUTLOOK_INDIVIDUAL, Connectors.GOOGLE_MAIL, Connectors.GOOGLE_MAIL_WORKSPACE,
+})
 
 # Mail record attribute -> stored property, in the order they are written.
 MAIL_FIELD_PROPERTIES: dict[str, str] = {

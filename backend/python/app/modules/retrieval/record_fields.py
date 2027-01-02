@@ -119,8 +119,9 @@ MAIL_TYPES = frozenset({RecordType.MAIL.value, RecordType.GROUP_MAIL.value})
 # after the writers store "" for it: older rows and older builds keep the placeholder.
 NO_SUBJECT = frozenset({"", "no subject", "(no subject)"})
 # The connectors whose records answer no mail field yet: each one is unknown for them, never a value and never "none".
-# A connector leaves this set in its own reviewed change.
-MAIL_FIELDS_NOT_ANSWERED = frozenset({Connectors.GOOGLE_MAIL.value, Connectors.GOOGLE_MAIL_WORKSPACE.value})
+# A connector leaves this set in its own reviewed change; every mail connector has left it. A mail its connector stored
+# before it wrote the fields holds none of them, and absent is unknown, so such a mail needs no entry here.
+MAIL_FIELDS_NOT_ANSWERED: frozenset[str] = frozenset()
 # Values an older build of a connector stored for "the source has none", by field and connector (as stored on the
 # record). Read as not known, neither the value nor none: the stored value no longer says which it was, and a record
 # keeps it until its connector reads it again. Zendesk wrote UNKNOWN for a ticket without a priority; it now writes

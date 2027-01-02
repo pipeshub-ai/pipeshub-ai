@@ -893,8 +893,8 @@ def _service_account_key() -> tuple[str, str]:
                                           serialization.PublicFormat.SubjectPublicKeyInfo).decode())
 
 
-async def test_gmail_record_type_filter_with_text_and_mail_fields_unknown(org: Org,
-                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_gmail_record_type_and_mail_fields_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shared mail fields Gmail writes, each asked once, against what the simulator serves."""
     from app.connectors.sources.google.common.gmail_endpoint import (
         ENV as GMAIL_BASE_ENV,
     )
@@ -909,19 +909,22 @@ async def test_gmail_record_type_filter_with_text_and_mail_fields_unknown(org: O
                "private_key": private, "client_email": "sync@joint-sim.iam.gserviceaccount.com",
                "client_id": "108000000000000000002", "token_uri": "https://oauth2.googleapis.com/token"}
     domain = "jointmail.example"
-    # (from, to, phrase, attachment): mail between two people of a tenant of the test's own.
-    seeded = [("alice", "bob", True, False), ("bob", "alice", True, True), ("alice", "bob", False, True)]
+    partner = "joint.partner@outside.example"
+    # (from, to, bcc, phrase, attachment): mail between people of a tenant of the test's own. The last one's Bcc is
+    # on alice's sent copy only, and no field may match it.
+    seeded = [("alice", ["bob"], [], True, False), ("bob", ["alice"], [], True, True),
+              ("alice", ["bob", f"ext:{partner}"], [], False, True), ("alice", ["bob"], ["carol"], True, False)]
     await sim.call("DELETE", "/_sim/faults")
     await sim.call("DELETE", "/_sim/gmail/behaviours")
     await sim.call("PUT", "/_sim/gmail/scenario", {
         "domain": domain, "app": {"client_email": account["client_email"], "public_key_pem": public},
-        "users": [{"key": "admin", "admin": True}, {"key": "alice"}, {"key": "bob"}],
-        "mail": [{"key": f"m{n}", "from": f, "to": [t], "subject": f"Joint mail {n}", "days_ago": 1,
+        "users": [{"key": "admin", "admin": True}, {"key": "alice"}, {"key": "bob"}, {"key": "carol"}],
+        "mail": [{"key": f"m{n}", "from": f, "to": to, "bcc": bcc, "subject": f"Joint mail {n}", "days_ago": 1,
                   "body": f"Seen near the dock: {PHRASE}." if phrase else "Nothing of note.",
                   **({"attachments": [{"name": f"a{n}.txt", "mime": "text/plain", "size": 200}]} if att else {})}
-                 for n, (f, t, phrase, att) in enumerate(seeded)]})
-    alice = f"alice@{domain}"
-    await org.setup([(f"{k}@{domain}", k.title()) for k in ("admin", "alice", "bob")])
+                 for n, (f, to, bcc, phrase, att) in enumerate(seeded)]})
+    alice, carol = f"alice@{domain}", f"carol@{domain}"
+    await org.setup([(f"{k}@{domain}", k.title()) for k in ("admin", "alice", "bob", "carol")])
 
     connector = await org.add_connector(
         GoogleGmailTeamConnector, Connectors.GOOGLE_MAIL_WORKSPACE.value, "Google Workspace",
@@ -937,13 +940,28 @@ async def test_gmail_record_type_filter_with_text_and_mail_fields_unknown(org: O
     assert len(copies) == len(seeded), [c["key"] for c in copies]
     mine = {str(c["id"]) for c in copies}
     assert mine <= set(ids), sorted(mine - set(ids))
-    marked = {str(c["id"]) for c in copies if seeded[int(str(c["key"])[1:])][2]}
+    spec = {str(c["id"]): seeded[int(str(c["key"])[1:])] for c in copies}
+    marked = {e for e in mine if spec[e][3]}
     apps = [connector.connector_id]
-    await _ask_and_check(org, alice, apps, [{"field": "record_type", "in": ["MAIL"]}], want={ids[e] for e in mine},
-                         marked={ids[e] for e in marked}, label="mail")
-    # Gmail's records answer no mail field yet: every one of alice's mails is unknown for it, none is a match.
-    result, _ = await org.ask(alice, apps, {"where": [{"field": "has_attachment", "in": ["TRUE"]}]})
-    assert result.total == 0 and sum(result.unknown.values()) == len(mine), (result.total, result.unknown)
+
+    async def check(where: list[dict[str, Any]], pick: Any, label: str) -> None:  # noqa: ANN401
+        want = {e for e in mine if pick(e)}
+        await _ask_and_check(org, alice, apps, where, want={ids[e] for e in want},
+                             marked={ids[e] for e in marked & want}, label=label)
+
+    await check([{"field": "record_type", "in": ["MAIL"]}], lambda e: True, "mail")
+    await check([{"field": "sender_address", "in": [alice]}], lambda e: spec[e][0] == "alice", "sender address")
+    await check([{"field": "sender_domain", "in": [domain]}], lambda e: True, "sender domain")
+    await check([{"field": "recipient_address", "in": [alice]}], lambda e: "alice" in spec[e][1], "recipient address")
+    await check([{"field": "recipient_domain", "in": ["outside.example"]}], lambda e: f"ext:{partner}" in spec[e][1],
+                "recipient domain")
+    await check([{"field": "has_attachment", "in": ["TRUE"]}], lambda e: spec[e][4], "attachment")
+    await check([{"field": "content_state", "in": ["current"]}], lambda e: True, "not a draft")
+    one = copies[0]
+    await check([{"field": "thread", "in": [f"{one['owner_id']}:{one['thread']}"]}],
+                lambda e: next(c for c in copies if str(c["id"]) == e)["thread"] == one["thread"], "thread")
+    # Bcc is in no field: carol, blind-copied on alice's sent copy, is a known miss there, never a match.
+    await check([{"field": "recipient_address", "in": [carol]}], lambda e: False, "bcc")
 
 
 # ---- Outlook ---------------------------------------------------------------------------------------------------

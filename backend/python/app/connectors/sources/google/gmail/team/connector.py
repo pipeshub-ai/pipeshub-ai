@@ -640,7 +640,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 cc_emails=cc_emails,
                 bcc_emails=bcc_emails,
                 internet_message_id=internet_message_id,
-                **gmail_core_fields(message, parsed_headers, mailbox_id),
+                **gmail_core_fields(message, mailbox_id),
             )
 
             # The mailbox record group holds the owner's grant. A message inherits

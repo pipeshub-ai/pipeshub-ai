@@ -146,27 +146,25 @@ GMAIL_CONNECTORS = (Connectors.GOOGLE_MAIL.value, Connectors.GOOGLE_MAIL_WORKSPA
 
 
 @pytest.mark.parametrize("connector", GMAIL_CONNECTORS)
-def test_a_gmail_mail_reads_its_subject_as_unknown_whatever_it_stores(connector: str) -> None:
-    # No mail field is answered for a Gmail record yet: never a match, never a zero, never "has no subject".
+def test_a_gmail_mail_answers_its_subject_and_its_placeholder_is_no_subject(connector: str) -> None:
+    # Gmail always stored the subject, so a Gmail mail answers it whenever it was stored.
     row = _mail("g1") | {"connectorName": connector}
-    assert field_value(row, "subject") is None
-    for cond in ({"field": "subject", "in": [SUBJECT]}, {"field": "subject", "in": ["Other"]},
-                 {"field": "subject", "missing": True}, {"field": "subject", "missing": False},
-                 {"not": {"field": "subject", "in": [SUBJECT]}}):
-        verdict = evaluate_all(q(where=[cond]).where, row)
-        assert verdict.value is None and verdict.unknown_fields == frozenset({"subject"}), cond
+    assert field_value(row, "subject") == SUBJECT
+    assert _verdict({"field": "subject", "in": [SUBJECT]}, row) is True
+    assert _verdict({"field": "subject", "in": ["Other"]}, row) is False
+    assert _verdict({"field": "subject", "missing": True}, row) is False
     placeholder = _mail("g2", subject="(No Subject)") | {"connectorName": connector}
-    assert _verdict({"field": "subject", "missing": True}, placeholder) is None
+    assert _verdict({"field": "subject", "missing": True}, placeholder) is True
+    assert _verdict({"field": "subject", "in": ["(No Subject)"]}, placeholder) is False
 
 
-def test_a_total_over_gmail_mail_is_never_an_exact_zero_and_a_grouping_puts_it_with_the_unread() -> None:
+def test_a_total_over_gmail_and_outlook_mail_counts_both() -> None:
     gmail = _mail("g1") | {"connectorName": Connectors.GOOGLE_MAIL.value}
     rows = [gmail, _mail("o1")]
     total = engine._result(q(where=[{"field": "subject", "in": [SUBJECT]}]), rows, approximate=False, app_names={})
-    assert total.total == 1 and total.unknown == {"subject": 1}
+    assert total.total == 2 and not total.unknown
     grouped = engine._result(q(group_by={"field": "subject"}), rows, approximate=False, app_names={})
-    assert [(g.key, g.count) for g in grouped.groups] == [(SUBJECT, 1)]
-    assert [(g.label, g.count) for g in grouped.unassigned] == [("unknown (subject not read)", 1)]
+    assert [(g.key, g.count) for g in grouped.groups] == [(SUBJECT, 2)]
 
 
 @pytest.mark.parametrize("missing", [True, False])
