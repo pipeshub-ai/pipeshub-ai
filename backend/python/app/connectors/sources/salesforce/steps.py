@@ -116,7 +116,7 @@ _PARENT_LOOKUPS: dict[str, tuple[str, ...]] = {
 }
 # Lookups read for a value only (a person's name or email, a flag), never as a stored parent.
 _VALUE_LOOKUPS = frozenset({
-    "id", "ownerid", "owner", "createdbyid", "createdby", "whoid", "contact",
+    "id", "ownerid", "owner", "createdbyid", "createdby", "lastmodifiedbyid", "whoid", "contact",
     "convertedcontactid", "contentdocumentid", "contentdocument",
 })
 
