@@ -868,3 +868,18 @@ def test_a_negated_all_of_with_a_part_on_a_key_the_record_is_outside_of_leaves_i
     assert attr.not_applicable(ticket, SEVERITY)
     found = tally(q(where=[{"not": {"all_of": [{"field": SEVERITY, "in": ["Web"]}, sibling]}}]), [ticket])
     assert ([r["_key"] for r in found.matched], dict(found.unknown)) == ([], {})
+
+
+def test_a_negated_all_of_stays_unknown_for_an_undecided_key_a_false_sibling_hides() -> None:
+    """not(all_of(Other in [x], priority in [LOW])) on a HIGH ticket holding no value of a key whose context it cannot
+    judge: lacking the key, the all_of is false and its negation a match; the key not applying, the all_of is outside
+    and the ticket left out. The readings differ, so the ticket is unknown for the key, as not(Other in [x]) is."""
+    bug_only = _definition(_OTHER_KEY, "Other", AttributeType.KEYWORD,
+                           applicability=(ApplicabilityContext(connector=JIRA, record_type="10004"),))
+    binding = attr.AttributeBinding({_OTHER_KEY: bug_only}, frozenset({_OTHER_KEY}))
+    ticket = attr.resolve_row(_row(1, {POINTS: 3}, claims_mode=True), binding)
+    assert attr.undecided(ticket) == (_OTHER_KEY,)
+    for where in ([{"not": {"all_of": [{"field": _OTHER_KEY, "in": ["x"]}, {"field": "priority", "in": ["LOW"]}]}}],
+                  [{"not": {"field": _OTHER_KEY, "in": ["x"]}}]):
+        found = tally(q(where=where), [ticket])
+        assert ([r["_key"] for r in found.matched], dict(found.unknown)) == ([], {_OTHER_KEY: 1}), where
