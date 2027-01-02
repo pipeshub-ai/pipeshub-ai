@@ -91,6 +91,11 @@ from app.connectors.sources.google.common.drive_file_fields import (
     DRIVE_WORKSPACE_SYNC_FILE_RESOURCE_FIELDS,
     DRIVE_WORKSPACE_SYNC_FILES_LIST_FIELDS,
 )
+from app.connectors.sources.google.common.drive_label_sync import (
+    DRIVE_LABELS_SCOPE,
+    DriveLabelSync,
+    apply_label_values,
+)
 from app.connectors.sources.google.common.drive_people import drive_file_people, drive_shared_with, set_drive_people
 from app.connectors.sources.google.drive.utils.drive_export import (
     GoogleExportStreamer,
@@ -906,8 +911,25 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
     _drive_metadata: DriveMetadata = HELD_DRIVE_METADATA
 
     def _with_metadata(self, source: GoogleDriveDataSource) -> GoogleDriveDataSource:
-        """``source``, asking Drive for what the sync's metadata reads need where it needs it."""
-        return source_metadata().drive_source(source, lambda: self._drive_metadata)
+        """``source``, asking Drive for what the sync's metadata reads and its labels need where it needs it."""
+        return source_metadata().drive_source(self._labels.wrap(source), lambda: self._drive_metadata)
+
+    @property
+    def _labels(self) -> DriveLabelSync:
+        sync = self.__dict__.get("_label_sync")
+        if sync is None:
+            sync = self.__dict__["_label_sync"] = DriveLabelSync(self, self._labels_service)
+        return sync
+
+    async def _labels_service(self, reader: str | None) -> object:
+        """A Labels API client as ``reader`` (the admin when None). Its token asks for the labels scope alone: a
+        delegation grant without it refuses this token only, never the Drive tokens the sync runs on."""
+        client = await GoogleClient.build_from_services(
+            service_name="drivelabels", logger=self.logger, config_service=self.config_service, is_individual=False,
+            version="v2", user_email=reader, connector_instance_id=self.connector_id,
+            delegated_scopes=[DRIVE_LABELS_SCOPE],
+        )
+        return client.get_client()
 
     async def _refresh_drive_metadata(self) -> None:
         """The sync's metadata reads, prepared with the scopes the reader names; none when they are not granted."""
@@ -938,6 +960,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._sync_ledger = FullSyncLedger()
         self._my_drive_root_ids = set()
         self._run_report = self._new_run_report()
+        # Only a full run lists every file, so only one that completes can make the label keys indexed.
+        full_run = self.data_entities_processor.full_sync_running(self.connector_id) is True
         try:
             await self._run_sync_steps()
             await keep_failed_items_linked(
@@ -947,10 +971,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self._run_report.note_failure(e)
             self._run_report.note_unreadable_folders(sorted(self._blocked_folder_ids | self._unseen_folder_ids))
             await self._run_report.finish(complete=False)
+            await self._labels.finish(complete=False)
             raise
         self._run_report.note_unreadable_folders(sorted(self._blocked_folder_ids | self._unseen_folder_ids))
         complete = not self._sync_ledger.has_gaps
         await self._run_report.finish(complete=complete)
+        await self._labels.finish(complete=full_run and complete)
         if not complete:
             raise incomplete_run_error(self._sync_ledger)
         self.logger.info("Google Drive enterprise connector sync completed successfully")
@@ -992,6 +1018,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self.logger.info("Starting Google Drive enterprise connector sync")
         self._shortcut_cache = {}
         await self._refresh_drive_metadata()
+        await self._labels.load()
 
         # Load sync and indexing filters
         self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -4912,6 +4939,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             set_drive_people(file_record, people)
             held = held_metadata(existing_record)
             if apply_source_metadata(file_record, existing_record, self._drive_metadata.fields_for(metadata, held)):
+                is_updated = True
+                metadata_changed = True
+            if apply_label_values(file_record, existing_record,
+                                  self._labels.values(metadata, await self._labels.readable_for(user_email))):
                 is_updated = True
                 metadata_changed = True
 

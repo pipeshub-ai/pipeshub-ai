@@ -93,6 +93,11 @@ from app.connectors.sources.google.common.drive_file_fields import (
     DRIVE_PERSONAL_SYNC_FILE_RESOURCE_FIELDS,
     DRIVE_PERSONAL_SYNC_FILES_LIST_FIELDS,
 )
+from app.connectors.sources.google.common.drive_label_sync import (
+    DRIVE_LABELS_SCOPE,
+    DriveLabelSync,
+    apply_label_values,
+)
 from app.connectors.sources.google.common.drive_people import drive_file_people, drive_shared_with, set_drive_people
 from app.connectors.sources.google.drive.utils.drive_export import (
     GoogleExportStreamer,
@@ -235,6 +240,9 @@ _MEMBERSHIP_REQUIRED = "teamDriveMembershipRequired"
             scopes=OAuthScopeConfig(
                 personal_sync=[
                     "https://www.googleapis.com/auth/drive.readonly",
+                    # Labels are read only when the consent holds it: a connection made before it was asked for
+                    # keeps syncing without labels (``DriveLabelSync``).
+                    DRIVE_LABELS_SCOPE,
                 ],
                 team_sync=[],
                 agent=[]
@@ -660,6 +668,10 @@ class GoogleDriveIndividualConnector(BaseConnector):
             )
             held = held_metadata(existing_record)
             if apply_source_metadata(file_record, existing_record, self._drive_metadata.fields_for(metadata, held)):
+                is_updated = True
+                metadata_changed = True
+            if apply_label_values(file_record, existing_record,
+                                  self._labels.values(metadata, await self._labels.readable_for(None))):
                 is_updated = True
                 metadata_changed = True
 
@@ -2513,8 +2525,30 @@ class GoogleDriveIndividualConnector(BaseConnector):
     _drive_metadata: DriveMetadata = HELD_DRIVE_METADATA
 
     def _with_metadata(self, source: GoogleDriveDataSource) -> GoogleDriveDataSource:
-        """``source``, asking Drive for what the sync's metadata reads need where it needs it."""
-        return source_metadata().drive_source(source, lambda: self._drive_metadata)
+        """``source``, asking Drive for what the sync's metadata reads and its labels need where it needs it."""
+        return source_metadata().drive_source(self._labels.wrap(source), lambda: self._drive_metadata)
+
+    @property
+    def _labels(self) -> DriveLabelSync:
+        sync = self.__dict__.get("_label_sync")
+        if sync is None:
+            sync = self.__dict__["_label_sync"] = DriveLabelSync(self, self._labels_service, self._granted_scopes)
+        return sync
+
+    async def _labels_service(self, reader: str | None) -> object:
+        client = await GoogleClient.build_from_services(
+            service_name="drivelabels", logger=self.logger, config_service=self.config_service, is_individual=True,
+            version="v2", connector_instance_id=self.connector_id,
+        )
+        return client.get_client()
+
+    async def _granted_scopes(self) -> frozenset[str] | None:
+        """The scopes the user consented to, as the stored token says; None when it does not say."""
+        creds = await GoogleClient.get_individual_token("drive", self.logger, self.config_service, self.connector_id)
+        raw = (creds or {}).get("scope")
+        if isinstance(raw, str):
+            return frozenset(raw.split())
+        return frozenset(raw) if isinstance(raw, list) else None
 
     async def _refresh_drive_metadata(self) -> None:
         """The sync's metadata reads, prepared with the scopes the reader names; none when they are not granted."""
@@ -2540,6 +2574,8 @@ class GoogleDriveIndividualConnector(BaseConnector):
         self._sync_ledger = FullSyncLedger()
         report = DriveRunReport(personal=True, notify=self.notify, title=self._notification_title,
                                 sync_point=self.drive_delta_sync_point, logger=self.logger)
+        # Only a full run lists every file, so only one that completes can make the label keys indexed.
+        full_run = self.data_entities_processor.full_sync_running(self.connector_id) is True
         try:
             await self._run_sync_steps()
             await keep_failed_items_linked(
@@ -2549,10 +2585,12 @@ class GoogleDriveIndividualConnector(BaseConnector):
             report.note_failure(e)
             report.note_unreadable_folders(sorted(self._blocked_folder_ids | self._unseen_folder_ids))
             await report.finish(complete=False)
+            await self._labels.finish(complete=False)
             raise
         report.note_unreadable_folders(sorted(self._blocked_folder_ids | self._unseen_folder_ids))
         complete = not self._sync_ledger.has_gaps
         await report.finish(complete=complete)
+        await self._labels.finish(complete=full_run and complete)
         if not complete:
             raise incomplete_run_error(self._sync_ledger)
 
@@ -2582,6 +2620,7 @@ class GoogleDriveIndividualConnector(BaseConnector):
         self._sync_ledger = FullSyncLedger()
         self._shortcut_cache = {}
         await self._refresh_drive_metadata()
+        await self._labels.load()
         self._member_drive_ids = set()
         if self._folder_seed_ids:
             self.logger.info(
