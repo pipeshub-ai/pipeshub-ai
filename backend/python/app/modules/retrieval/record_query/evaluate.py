@@ -895,7 +895,8 @@ def _readings(conditions: list[Condition], row: Row, keys: list[str], *, recall:
 
 def _misses_either_way(cond: Condition, row: Row, *, recall: bool) -> bool:
     """Whether ``cond``, one condition that must hold, is a miss under every reading of the undecided keys it is open
-    for: an ``any_of`` when every branch is, anything else by its own readings while they stay within the cap."""
+    for: an ``any_of`` when every branch is, an ``all_of`` when one part is, a double negation when what it negates is,
+    anything else by its own readings while they stay within the cap."""
     verdict = _settle_carried([cond], row, recall=recall)
     if verdict.value is not None:
         return verdict.value is False
@@ -904,6 +905,10 @@ def _misses_either_way(cond: Condition, row: Row, *, recall: bool) -> bool:
         return False
     if isinstance(cond, AnyOf):
         return all(_misses_either_way(branch, row, recall=recall) for branch in cond.any_of)
+    if isinstance(cond, AllOf):
+        return any(_misses_either_way(part, row, recall=recall) for part in _joined(cond.all_of))
+    if isinstance(cond, Not) and isinstance(cond.not_, Not):
+        return _misses_either_way(cond.not_.not_, row, recall=recall)
     if len(keys) > _MAX_UNDECIDED_READINGS:
         return False
     return {r.value for r in _readings([cond], row, keys, recall=recall)} == {False}
