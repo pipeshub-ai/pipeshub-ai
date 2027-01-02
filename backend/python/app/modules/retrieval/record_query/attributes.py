@@ -54,6 +54,7 @@ from app.modules.attributes.resolver import (
     parse_extracted_claims,
     resolve,
 )
+from app.modules.attributes.source_refs import REF_TYPES
 from app.modules.attributes.values_pass import connector_stale
 from app.modules.retrieval.attribute_key_scope import in_key_scope
 from app.modules.retrieval.record_query.model import (
@@ -90,6 +91,12 @@ _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 _KEYWORD_TYPES = (AttributeType.KEYWORD, AttributeType.ENUM, AttributeType.BOOL)
 _RANGE_TYPES = (AttributeType.NUMBER, AttributeType.DATE)
+#: Keys a grouping may name, when the definition is also facetable. A PERSON key groups by account, each group named
+#: only through ``attribute_refs``.
+_GROUPABLE = (*_KEYWORD_TYPES, AttributeType.PERSON)
+#: Keys whose condition words are kept as asked, for the conditions as applied: an enum's option ids and a PERSON or
+#: REFERENCE key's resolved ids name nothing the model asked in.
+_WORDS_KEPT = (AttributeType.ENUM, *REF_TYPES)
 
 
 class AttributeQueryError(ValueError):
@@ -179,13 +186,13 @@ def bind(query: RecordQuery, definitions: Mapping[str, AttributeDefinition]) -> 
     asked: dict[str, list[tuple[str, ...]]] = {}
     for cond in walk_conditions(query.where):
         if isinstance(cond, FieldCondition) and cond.attribute:
-            if cond.in_ is not None and bound[cond.field].type is AttributeType.ENUM:
+            if cond.in_ is not None and bound[cond.field].type in _WORDS_KEPT:
                 asked.setdefault(cond.field, []).append(tuple(cond.in_))
             _check_condition(cond, bound[cond.field])
     by = query.group_by
     if by is not None and is_attribute_key(by.field):
         d = bound[str(by.field)]
-        if d.type not in _KEYWORD_TYPES or not d.effective_capabilities.facetable:
+        if d.type not in _GROUPABLE or not d.effective_capabilities.facetable:
             raise AttributeQueryError(f"{d.label} ({d.type.value}) cannot be grouped by; group by a value attribute")
     if query.aggregate.op != "count" and is_attribute_key(query.aggregate.field):
         d = bound[str(query.aggregate.field)]
@@ -198,12 +205,31 @@ def bind(query: RecordQuery, definitions: Mapping[str, AttributeDefinition]) -> 
 #: asker can read. A deprecated definition's missing options were removed at the source.
 UNKNOWN_OPTION = "(unknown option)"
 REMOVED_OPTION = "(removed option)"
+#: How a PERSON value is shown when no person the asker may see is known for its account, and a REFERENCE value whose
+#: record the asker cannot open: never the stored id, which is the source's own and names nothing readable.
+UNNAMED_PERSON = "(a person not known here)"
+UNNAMED_RECORD = "(a record you cannot open)"
+
+
+class Named(str):
+    """A PERSON or REFERENCE value as ``attribute_refs`` named it: shown as it is, never read again as a stored form (a
+    readable record may be titled ``x:Launch``)."""
+
+    __slots__ = ()
 
 
 def shown_value(d: AttributeDefinition, value: Any) -> Any:  # noqa: ANN401 - a stored value, or a list of them
     """A stored value as an answer shows it: an enum option by its label (``AttributeDefinition.enum_label``), an
     option the definition does not list as ``UNKNOWN_OPTION``; any other type as stored. Only the values passed in are
-    looked up, so an answer reads the options of the values it shows and no others."""
+    looked up, so an answer reads the options of the values it shows and no others. A PERSON or REFERENCE value shows
+    as the name ``attribute_refs`` put in its place, and one still in its stored form as a fixed label."""
+    if d.type in REF_TYPES and value is not None:
+        if isinstance(value, (list, tuple, frozenset, set)):
+            return list(dict.fromkeys(shown_value(d, v) for v in value))
+        if isinstance(value, Named):
+            return value
+        # Not named (a path that named nothing): never the stored id, whatever it holds.
+        return UNNAMED_PERSON if d.type is AttributeType.PERSON else UNNAMED_RECORD
     if d.type is not AttributeType.ENUM or value is None:
         return value
     if isinstance(value, (list, tuple, frozenset, set)):
@@ -252,10 +278,30 @@ def with_shown_values(rows: Iterable[Mapping[str, Any]], key: str, d: AttributeD
     return out
 
 
+def with_identities(rows: Iterable[Mapping[str, Any]], key: str, identity: Mapping[str, str]) -> list[dict[str, Any]]:
+    """``rows`` with each of ``key``'s values replaced by who or what it names (``attribute_refs.identities``), for
+    counting by them: two values naming one person count a record once."""
+    out = []
+    for row in rows:
+        values = row.get(VALUES) or {}
+        value = values.get(key)
+        if value is None:
+            out.append(dict(row))
+            continue
+        items = value if isinstance(value, (list, tuple, set, frozenset)) else [value]
+        mapped = list(dict.fromkeys(identity.get(v, v) if isinstance(v, str) else v for v in items))
+        out.append({**row, VALUES: {**values, key: mapped if isinstance(value, (list, tuple, set, frozenset))
+                                    else mapped[0]}})
+    return out
+
+
 def _check_condition(cond: FieldCondition, d: AttributeDefinition) -> None:
     if not d.effective_capabilities.filterable:
         raise AttributeQueryError(f"{d.label} ({d.type.value}) is not a filter; pass its words in text.about")
     if cond.missing is not None:
+        return
+    if cond.in_ is not None and d.type in REF_TYPES:
+        # People or records, resolved to their stored forms at planning (``attribute_refs``), never compared as asked.
         return
     if cond.in_ is not None:
         if d.type not in _KEYWORD_TYPES:
@@ -402,11 +448,14 @@ class AttributeSummary:
 
 def summarize(
     key: str, rows: Iterable[Mapping[str, Any]], *, top: int = MAX_ATTRIBUTE_VALUES,
-    definition: AttributeDefinition | None = None,
+    definition: AttributeDefinition | None = None, identity: Mapping[str, str] | None = None,
 ) -> AttributeSummary:
-    """``definition``: the key's, so its values are counted as shown (``shown_value``)."""
+    """``definition``: the key's, so its values are counted as shown (``shown_value``). ``identity``: a PERSON or
+    REFERENCE key's values by who or what they name (``with_identities``)."""
     if definition is not None and definition.type is AttributeType.ENUM:
         rows = with_shown_values(rows, key, definition)
+    if identity is not None:
+        rows = with_identities(rows, key, identity)
     out = AttributeSummary(key)
     counts: Counter[str] = Counter()
     numbers: list[float] = []
@@ -447,5 +496,6 @@ __all__ = [
     "ABSENT", "EXTRACTED", "MAX_ATTRIBUTE_VALUES", "NAMED", "UNKNOWN", "VALUES", "AttributeBinding", "AttributeQueryError",
     "AttributeSummary", "Route", "RouteReason", "UnknownAttribute", "applies", "bind", "is_unknown", "judged_words", "relative_bounds",
     "needs_coverage", "resolve_row", "route", "summarize", "value_of", "visible",
-    "REMOVED_OPTION", "UNKNOWN_OPTION", "options_of", "shown_value", "with_shown_values",
+    "REMOVED_OPTION", "UNKNOWN_OPTION", "Named", "UNNAMED_PERSON", "UNNAMED_RECORD", "options_of", "shown_value",
+    "with_identities", "with_shown_values",
 ]

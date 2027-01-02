@@ -415,6 +415,14 @@ def _attribute(cond: FieldCondition, row: Row) -> Verdict:
         # An applicable record known to hold no value is a miss for that reason alone, which a negation reports; a
         # record of another connector is outside the key and lacks nothing.
         return Verdict(False, absent=frozenset({key}) if attr.applies(row, key) else frozenset())
+    if cond.in_ is not None and cond.refs is not None:
+        held = keyword_set(value, Case.PRESERVE)
+        if held & cond.refs.matches:
+            return Verdict(True)
+        # An account no person is known for may be the one asked about: unknown, never a miss.
+        if cond.refs.unknown is None or held & cond.refs.unknown:
+            return Verdict(None, frozenset({key}))
+        return Verdict(False)
     if cond.in_ is not None:
         wanted = keyword_set(cond.in_, Case.PRESERVE)
         return Verdict(bool(keyword_set(value, Case.PRESERVE) & wanted))

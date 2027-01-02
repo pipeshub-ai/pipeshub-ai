@@ -458,6 +458,7 @@ class TestAbstractMethodInventory:
         "get_person_by_source_key",
         "get_people_by_source_key_range",
         "get_people_by_source_keys",
+        "get_connector_accounts",
         "mark_people_merged",
         "move_merged_person_relations",
         "delete_merged_person",

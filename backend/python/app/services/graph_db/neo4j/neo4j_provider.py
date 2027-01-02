@@ -23516,6 +23516,58 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         )
         return [dict(r) for r in rows or []]
 
+    async def get_connector_accounts(
+        self, org_id: str, connector_id: str, *, node_ids: list[str] | None = None,
+        source_ids: list[str] | None = None, source_keys: list[str] | None = None,
+    ) -> list[dict[str, str]]:
+        """See :meth:`IGraphDBProvider.get_connector_accounts`: memberships by the user's or person's id (an index seek
+        each) or by the account id over the app's links, as ``get_user_by_source_id`` reads one; outsiders' keys by id
+        or by the ``(orgId, sourceKey)`` index."""
+        ids = sorted({str(i) for i in node_ids or () if i})
+        accounts = sorted({str(i) for i in source_ids or () if i})
+        keys = sorted({str(k) for k in source_keys or () if k})
+        if not org_id or not connector_id or not (ids or accounts or keys):
+            return []
+        user = collection_to_label(CollectionNames.USERS.value)
+        person = collection_to_label(CollectionNames.PEOPLE.value)
+        app = collection_to_label(CollectionNames.APPS.value)
+        link = edge_collection_to_relationship(CollectionNames.USER_APP_RELATION.value)
+        rows = await self._run_or_plan_behind(
+            f"""
+            CALL {{
+              UNWIND $ids AS uid
+              MATCH (u:{user} {{id: uid}})-[r:{link}]->(:{app} {{id: $connector_id}})
+              WHERE u.orgId = $org_id AND r.sourceUserId IS NOT NULL
+              RETURN $users AS collection, u.id AS id, r.sourceUserId AS sourceUserId, null AS sourceKey
+              UNION
+              UNWIND $ids AS pid
+              MATCH (u:{person} {{id: pid}})-[r:{link}]->(:{app} {{id: $connector_id}})
+              WHERE u.orgId = $org_id AND r.sourceUserId IS NOT NULL
+              RETURN $people AS collection, u.id AS id, r.sourceUserId AS sourceUserId, null AS sourceKey
+              UNION
+              UNWIND CASE WHEN size($accounts) > 0 THEN [1] ELSE [] END AS asked
+              MATCH (u)-[r:{link}]->(:{app} {{id: $connector_id}})
+              WHERE r.sourceUserId IN $accounts AND u.orgId = $org_id AND (u:{user} OR u:{person})
+              RETURN CASE WHEN u:{user} THEN $users ELSE $people END AS collection, u.id AS id,
+                     r.sourceUserId AS sourceUserId, null AS sourceKey
+              UNION
+              UNWIND $ids AS pid
+              MATCH (p:{person} {{id: pid}}) WHERE p.orgId = $org_id AND p.sourceKey IS NOT NULL
+              RETURN $people AS collection, p.id AS id, null AS sourceUserId, p.sourceKey AS sourceKey
+              UNION
+              UNWIND $keys AS key
+              MATCH (p:{person} {{orgId: $org_id, sourceKey: key}})
+              RETURN $people AS collection, p.id AS id, null AS sourceUserId, p.sourceKey AS sourceKey
+            }}
+            RETURN collection, id, sourceUserId, sourceKey ORDER BY collection, id, sourceUserId, sourceKey
+            """,
+            {
+                "org_id": org_id, "connector_id": connector_id, "ids": ids, "accounts": accounts, "keys": keys,
+                "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
+            },
+        )
+        return [{k: str(v) for k, v in dict(r).items() if v is not None} for r in rows or []]
+
     async def mark_people_merged(
         self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None,
     ) -> dict[str, Any] | None:
@@ -31150,7 +31202,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         def keyset(coll: str) -> str:
             return f"($ac IS NULL OR $ac < ${coll} OR ($ac = ${coll} AND n.id > $aid))"
 
-        rows = await self.client.execute_query(
+        rows = await self._run_or_plan_behind(
             f"""
             CALL {{
                 MATCH (n:User) WHERE {match} AND {keyset("users")}
@@ -31165,7 +31217,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                    n.lastName AS lastName, n.email AS email
             ORDER BY collection, id LIMIT $limit
             """,
-            parameters={
+            {
                 "org_id": org_id, "emails": wanted, "limit": max(1, EMAIL_NODES_MAX if limit is None else limit),
                 "ac": after[0] if after else None, "aid": after[1] if after else None,
                 "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,

@@ -98,6 +98,56 @@ it can combine source fields, no alias lands a source's own field name on it
 name up in the attribute catalog, where the source's own field keeps its
 exact name.
 
+**People and record attributes.** A `person` attribute stores the source's
+accounts (`u:<source id>`, the id the connector gives `SourcePerson` and its
+user sync) or addresses (`e:<address>`); a `reference` attribute stores the
+records it points at (`x:<external record id>`, a record of the key's own
+connector). Only `app/modules/attributes/source_refs.py` builds or reads those
+forms (a guard test holds it); they are not the permission scope tokens and
+are never compared with them. A value in no form is unknown, never a value.
+`in` on a person key takes what a person condition takes (`me`, an email, a
+full name, ids from `search_entities`), resolved by the tool after the key is
+bound, so a key the asker may not see fails closed before anyone is looked up;
+`in` on a reference key takes record ids. The words of one `in` are alternatives:
+a required condition is refused only when none of them names anyone. A name or
+email that resolves to nobody the asker may see answers with one fixed sentence
+(`NOT_RESOLVED_MSG`), the same whether or not such a person exists, required or
+inside `any_of` or `not`: names resolve only for people linked by a role to a
+readable record, and the sentence offers a grouping by the key instead. Before the scan
+(`record_query/attribute_refs.py`) a person becomes their accounts on the
+key's connector (`get_connector_accounts`: a member's `userAppRelation`, an
+outsider's source key) and addresses, and `me` the accounts of every node of the
+asker and their address, as a person condition's `me`; a record becomes its external id only when the asker can read it and it
+is of the key's connector (`get_records_by_record_ids`). A record holding an
+account no person is known for is unknown for every person asked about, not a
+miss, unless the connector lists the accounts it could not name
+(`UNRESOLVED_ACCOUNTS`, empty here); so is a bot's account, stored as given.
+The prune holds the resolved values, or only the key when every other value is
+unknown. A grouping or a summary counts who or what a value names, read over the
+matches before either is bounded (`identities`: every account, address and node of one person
+is one group, every unnamed value one more; a read of people that reaches its
+node limit is read again in halves, and one person, the asker for `me` or the ids an
+`in` gives that reach it refuse the query; past `MAX_IDENTITY_VALUES` distinct values
+the count says it is not exact), so a person's rank never depends on how
+their records split across accounts. After the scan only the values an answer
+shows are named, the rows beside the page (a text ranking, possible matches)
+included (`name_views`; the judge reads possible matches named, and a failure to
+name them leaves the exact answer with the recall check marked as not run): a person by `labels_for`, a readable record by its title
+(`get_records_by_connector_external_ids`), anything else by one fixed label, each
+marked `attributes.Named` so a title is never read as a stored form. A stored id
+is never shown. Resolving before the scan stops at the query's deadline; naming
+after it gets the rest of the deadline or `NAMING_FLOOR_SECONDS`, and a count it
+cannot name in time fails. A mode that offers no people (taxonomy) refuses a
+person key in a condition, a grouping or `describe`, and a `describe` by name
+finds no person attribute (`held_by_name`), judged by the stored definition's
+type, not the cached one. A `describe` summary says when its people may be
+counted apart. A question that matched nothing never reads a person or record
+key's values for its retry hint. Resolving the words of `in` runs within the
+question's deadline. That refusal, and any other
+reply before the scan about a bound key (a name of nobody or of several people,
+a record asked by name), is given only once a readable record holds every key;
+until then the answer is the holder check's, as for a key that does not exist.
+
 **Mail fields.** The six fields above and `subject` are `lazy`: the tool's base text leaves them out and points to `describe=["MAIL"]`, which lists the fields only that record type has, from the registry (no data, so no access check), with the recipes: mail involving an address is an `any_of` of `sender_address` and `recipient_address` (no `participant` field); a company name is not a domain. Every one of them is unknown for a record of a connector in `MAIL_FIELDS_NOT_ANSWERED` (both Gmail connectors), and for a mail whose row has no `mail` part. The connectors in `mail_fields.MAIL_FIELD_WRITERS` store the fields: both Outlook connectors (team and personal), from what the mail delta read already selects (`outlook_folders.mail_core_fields`). A value Graph did not return is left out, so it reads as unknown. The personal connector does not read the mailbox's Graph object id, so its mail has no `thread` key. A Microsoft 365 group post stores only its thread, not its sender, recipients or attachment flag. An Outlook mail stored before its connector wrote the fields holds none of them and is unknown for each until a sync writes it again (a new or changed mail, or any mail on a full sync), never a miss. Gmail is not a writer. For the six, absent is unknown, never "none", and `missing` is unknown too; an empty stored text (a `threadId` the source gave none for) is not stored, in the evaluator and in every store's prune alike. One reader, `record_fields.recipients_may_be_missing`, says whether a mail's stored recipients may lack one it has: a recipient list (`toAddresses`, `ccAddresses`, `recipientDomains`) is absent or at the writers' cut (`MAIL_RECIPIENTS_STORED_MAX`), or the mail's `recipientsPartial` mark (To or Cc named an entry that is not an address) is not false. The mail schema stores the mark (generation 2 of the `mails` rule) and a writer of the lists writes it beside them, so `RECIPIENTS_PARTIAL_STORED` is on: every store's row holds it in the `mail` part, and a mark absent beside stored lists reads as partial. On such a mail a `recipient_address` or `recipient_domain` hit is a hit and no hit is unknown, never a miss; every store's prune keeps it (all three lists stored, none at the cut, and the mark false, before a mail is dropped); and a grouping by either field says more groups may exist only when a row in hand is such a mail. `subject` keeps its own rule (its row above): on a mail of a connector that answers mail fields, an empty subject is no subject, so `missing: true` matches it and a subject value does not. With members' emails hidden (`HIDE_EMAIL`), a grouping or describe of `sender_address` or `recipient_address` is refused (it would list every address among the matches); a typed address still filters. Bcc is in no field, pushdown key or index term: a mail is read only by its mailbox's audience, and only the sender's copy holds Bcc. `content_state` reads a mail's `Mail.isDraft` where the record stores no state: `draft`, else `current`, so a draft is `content_state: draft` (no `draft` field); unknown where the flag is not stored or the connector answers no mail field, for a value, for `missing: true` and `missing: false` and in a grouping alike.
 
 **A file's own facts.** `extension`, `size_bytes` and `mime_type` are what
@@ -1882,7 +1932,10 @@ under `KnowledgeGraphPolicy.record_query`, only on a first page, and only
 with possible matches to judge; `judge.JUDGE_ENABLED` switches it off.
 
 - **Input**: the conditions as applied (the same echo the result prints,
-  with the names of the ids it holds), then up to `MAX_JUDGED` (10)
+  with the names of the ids it holds: on a PERSON or REFERENCE key, `me` as
+  the asker, a person id `search_entities` returned by its current name and a
+  record id by its title when the asker can open it; any other id stays as
+  asked, so no name or title is told for it), then up to `MAX_JUDGED` (10)
   candidates, each with the fields the graph knows (`row_view`, no id) and
   its own best passages from the recall search: at most 3, 1,200 characters
   in all (about 300 tokens). Passages are matched to a candidate by its
