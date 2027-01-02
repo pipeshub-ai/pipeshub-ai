@@ -252,3 +252,7 @@ PUT /skills/{name}/resource/file the `detail` response's property `type` changed
 # Creating the first organisation needs a setup token: the server refuses every such request without one, so the schema
 # says so. A client written before it is refused either way (see CHANGELOG, breaking changes).
 POST /org added the new required request property `setupToken`
+# The server already refuses a knowledge base record to a token without `kb:read` (#8560), so the spec lists that scope
+# next to `connector:read`. The server asks no more than before: one matching scope still reads a record of its family.
+# A client credentials SDK now asks for both, so an app holding only `connector:read` must be granted `kb:read` too.
+GET /connectors/record/{recordId}/content the security scope `kb:read` was added to the endpoint's security scheme `oauth2`
