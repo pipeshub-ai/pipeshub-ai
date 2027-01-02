@@ -426,10 +426,14 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._role_ticket_access: dict[str, str] = {}
         self._roles_complete = False
         self._custom_status_labels: dict[str, str] = {}
+        # Custom status id -> the label agents see (``_fetch_custom_status_labels``), for the agent status value.
+        self._custom_status_agent_labels: dict[str, str] = {}
         self._ticket_sync_complete = False
         # This run's custom field definitions (`_load_ticket_fields`); none until they are read.
         self._ticket_fields = DefinitionsPass(())
         self._ticket_fields_read = False
+        # Lookup field id -> the object type it links (``custom_fields.LOOKUP_TARGETS``), from this run's field walk.
+        self._lookup_targets: dict[str, str] = {}
         # Whether this run's field walk finished registering the fields or restricting the stored ones.
         self._ticket_fields_settled = False
         # The catalog generation this run started over: it restricts only that one (``AttributeKit.restrict_stored``).
@@ -1000,6 +1004,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         """
         self._ticket_fields = DefinitionsPass(())
         self._ticket_fields_read = False
+        self._lookup_targets = {}
         self._ticket_values_unwritten = False
         self._ticket_values_unread = set()
         if self._ticket_fields_generation is None:
@@ -1033,6 +1038,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             await self._restrict_unconfirmed_ticket_fields()
             return
         self._ticket_fields = found
+        self._lookup_targets = {
+            str(f["id"]): f["relationship_target_type"] for f in fields
+            if isinstance(f, dict) and f.get("id") is not None and f.get("type") in custom_fields.LOOKUP_TYPES
+            and f.get("relationship_target_type") in custom_fields.LOOKUP_TARGETS
+        }
         self._ticket_fields_read = True
         self._ticket_fields_settled = True
         log_event(self.logger, "zendesk.ticket_fields.registered", connector_id=self.connector_id,
@@ -1077,10 +1087,13 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             return
         record.source_version = updated_at
         if self._ticket_fields_read:
-            builtin, unread = custom_fields.builtin_values(ticket_data, self._ticket_names())
-            self._ticket_values_unread |= unread
+            names = self._ticket_names()
+            builtin, unread = custom_fields.builtin_values(ticket_data, names)
+            lookups, lookup_unread = custom_fields.lookup_values(ticket_data, self._lookup_targets, names)
+            self._ticket_values_unread |= unread | ({"lookup"} if lookup_unread else set())
             record.source_attributes = self._ticket_field_kit().values(
-                {**ticket_data, custom_fields.BUILTIN_VALUES: builtin}, self._ticket_fields.fetched)
+                {**ticket_data, custom_fields.BUILTIN_VALUES: builtin, custom_fields.LOOKUP_VALUES: lookups},
+                self._ticket_fields.fetched)
         elif entities.writes_claims(self.connector_name):
             record.source_attributes = {}
         else:
@@ -1091,7 +1104,14 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         return custom_fields.TicketNames(
             organizations=self._sideloaded_names["organizations"], brands=self._sideloaded_names["brands"],
             forms=self._sideloaded_names["ticket_forms"], metric_sets=self._sideloaded_metric_sets,
+            user_name=self._user_name, group_name=self._group_name, agent_statuses=self._custom_status_agent_labels,
         )
+
+    def _user_name(self, user_id: object) -> str | None:
+        return str(self._user_data(user_id).get("name") or "").strip() or None
+
+    def _group_name(self, group_id: object) -> str | None:
+        return str((self._group_id_to_data.get(str(group_id)) or {}).get("name") or "").strip() or None
 
     @staticmethod
     def _ticket_includes(base: str) -> str:
@@ -1171,8 +1191,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         A ticket's ``status`` is only the category ("open") its custom status sits in,
         so this is what tells "In Progress" from plain "Open". The end-user label, not the
         agent one: a ticket's requester and CCs read it too, and Zendesk shows them only
-        that. Non-fatal: without it a ticket falls back to its category.
+        that. Non-fatal: without it a ticket falls back to its category. The agent labels are
+        kept beside it (``_custom_status_agent_labels``) for the staff-only agent status value;
+        without them that value reads unknown.
         """
+        self._custom_status_agent_labels = {}
         datasource = await self._get_fresh_datasource()
         try:
             response = await self._call_api_with_retry(
@@ -1187,9 +1210,14 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 getattr(response, "status_code", None),
             )
             return {}
+        statuses = self._extract_list(response.data, "custom_statuses")
+        self._custom_status_agent_labels = {
+            str(status["id"]): status["agent_label"]
+            for status in statuses if status.get("id") is not None and status.get("agent_label")
+        }
         return {
             str(status["id"]): status["end_user_label"]
-            for status in self._extract_list(response.data, "custom_statuses")
+            for status in statuses
             if status.get("id") is not None and status.get("end_user_label")
         }
 

@@ -13,14 +13,25 @@ Zendesk type              Value kind               Why
 ``integer``, ``decimal``  NUMBER
 ``date``                  DATE                     a calendar date (``YYYY-MM-DD``)
 ``text``, ``regexp``      KEYWORD                  one short line, matched as written
+``lookup``                KEYWORD, one             the linked user's or organization's name, or the linked
+``multi_lookup``          KEYWORD, many            ticket's id; staff-only (``LOOKUP_TARGETS``)
 ``textarea``              not an attribute         long text belongs to text search
 ``partialcreditcard``     not an attribute         a card number fragment is never stored as a filter
-``lookup``,               not an attribute         a link to a user, an organization or a record: a role or a
-``multi_lookup``                                   link, not a value
-system fields             not an attribute         subject, status, priority, type, group and assignee are the
-                                                   ticket's own fields or deliberately not stored
-                                                   (``TICKET_GRANT_MODEL`` in ``connector.py``)
+lookup to a custom        not an attribute         the value is a record id; its name costs a request per
+object                                             record
+system fields             not an attribute         subject, status, priority and type are the ticket's own
+                                                   fields; group and assignee are built-in values below
 ========================  =======================  ===========================================================
+
+A lookup field's value is the linked object's id ("the id is stored as the lookup field value"; a ``multi_lookup``'s is
+an array of ids). A linked user is named from the users the sync already holds (the staff it lists and the users the
+ticket pages sideload), an organization from the organizations the pages sideload, and a ticket by its id, which is how
+people name a ticket. An id none of those names is stored as unreadable: unknown, never none. Every lookup field is
+staff-only whatever ``visible_in_portal`` says: its value names a user or an organization an end user reading the ticket
+may not be shown (the organization built-in is staff-only for the same reason), and Zendesk lets a ``multi_lookup`` be
+shown in the portal only when it links custom objects.
+https://developer.zendesk.com/api-reference/ticketing/lookup_relationships/lookup_relationships/
+https://developer.zendesk.com/api-reference/ticketing/tickets/ticket_fields/
 
 Ticket properties kept beside them (``BUILTIN_SPECS``). Zendesk's field list does not hold them, so the connector adds
 ``BUILTIN_DEFINITIONS`` to every definitions pass; their ids are words, so they never meet a custom field's numeric id.
@@ -28,7 +39,12 @@ Who sees each is read from the Requests API, the end-user view of a ticket: it r
 returns neither tags, brand nor satisfaction rating. It returns ``organization_id`` but not the organization's name, and
 a CC from another organization may not read that name, so the organization is staff-only. The ticket form is shown to
 end users only "if the form is visible to end users", a per-form rule, so it is staff-only too. ``solved_at`` comes from
-the ticket metrics, which Zendesk serves to agents alone. A satisfaction rating's comment is the end user's own words and
+the ticket metrics, which Zendesk serves to agents alone. The Requests API returns the assignee and the group only "if
+the field is visible to end users", a per-account setting, so both are staff-only; it never returns the followers, who
+are agents. It returns the CCs, but a CC's name may be one another reader is not shown, so the CCs are staff-only too.
+The agent status is a custom status's agent label, which end users never see (they see ``end_user_label``, the ticket's
+stored status). People are kept by name: a person named here is a value to filter on, not a role edge, which every
+reader of the ticket would see. A satisfaction rating's comment is the end user's own words and
 is never kept: only its score.
 https://developer.zendesk.com/api-reference/ticketing/tickets/ticket-requests/
 https://developer.zendesk.com/api-reference/ticketing/tickets/ticket_metrics/
@@ -52,8 +68,8 @@ https://support.zendesk.com/hc/en-us/articles/4408828883738-Editing-and-managing
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.connectors.core.attributes.kit import AttributeKit
@@ -84,14 +100,21 @@ FIELD_TYPES: dict[str, tuple[AttributeType, Cardinality]] = {
     "text": (AttributeType.KEYWORD, Cardinality.ONE),
     "regexp": (AttributeType.KEYWORD, Cardinality.ONE),
 }
+#: Lookup field type -> cardinality; their value kind is KEYWORD, resolved from the linked id (``lookup_values``).
+LOOKUP_TYPES: dict[str, Cardinality] = {"lookup": Cardinality.ONE, "multi_lookup": Cardinality.MANY}
+#: The linked objects a lookup is kept for. A custom object record is named only by a request per record.
+LOOKUP_USER, LOOKUP_ORGANIZATION, LOOKUP_TICKET = "zen:user", "zen:organization", "zen:ticket"
+LOOKUP_TARGETS = frozenset({LOOKUP_USER, LOOKUP_ORGANIZATION, LOOKUP_TICKET})
 #: Types left out on purpose, so a reader of the map sees they were weighed (see the table above).
-NOT_ATTRIBUTES = frozenset({"textarea", "partialcreditcard", "lookup", "multi_lookup"})
+NOT_ATTRIBUTES = frozenset({"textarea", "partialcreditcard"})
 
 
 #: Marks a definition the connector adds (``BUILTIN_DEFINITIONS``); no item of Zendesk's field list carries it.
 BUILTIN_MARK = "pipeshub_builtin"
 #: Where ``builtin_values`` puts a ticket's built-in values for ``record_fields``.
 BUILTIN_VALUES = "pipeshub_builtin_values"
+#: Where ``lookup_values`` puts a ticket's lookup field values, by field id, for ``record_fields``.
+LOOKUP_VALUES = "pipeshub_lookup_values"
 SATISFACTION_SCORES = (("offered", "Offered"), ("unoffered", "Unoffered"), ("good", "Good"), ("bad", "Bad"))
 _ALL = frozenset({STAFF, END_USER})
 _STAFF = frozenset({STAFF})
@@ -105,6 +128,13 @@ BUILTIN_SPECS: dict[str, FieldSpec] = {s.field_id: s for s in (
     FieldSpec("satisfaction", "Satisfaction rating", AttributeType.ENUM, _STAFF, aliases=("CSAT", "Satisfaction"),
               enum_values=SATISFACTION_SCORES),
     FieldSpec("solved_at", "Solved date", AttributeType.DATE, _STAFF, aliases=("Solved",)),
+    FieldSpec("assignee", "Assignee", AttributeType.KEYWORD, _STAFF, aliases=("Assigned agent", "Assigned to")),
+    FieldSpec("group", "Group", AttributeType.KEYWORD, _STAFF, aliases=("Assigned group", "Team")),
+    FieldSpec("followers", "Followers", AttributeType.KEYWORD, _STAFF, cardinality=Cardinality.MANY,
+              aliases=("Follower",)),
+    FieldSpec("ccs", "CCs", AttributeType.KEYWORD, _STAFF, cardinality=Cardinality.MANY, aliases=("CC", "Email CCs")),
+    FieldSpec("agent_status", "Agent status", AttributeType.KEYWORD, _STAFF,
+              aliases=("Custom status", "Ticket status for agents")),
 )}
 BUILTIN_DEFINITIONS: tuple[dict[str, Any], ...] = tuple({"id": i, BUILTIN_MARK: True} for i in BUILTIN_SPECS)
 
@@ -132,15 +162,23 @@ VIA_TYPES: dict[int, str] = {
 }
 
 
+def _no_name(_raw_id: object) -> str | None:
+    return None
+
+
 @dataclass(frozen=True)
 class TicketNames:
-    """What the ticket pages sideload to name a ticket's ids: organization, brand and form names by id, and each
-    ticket's metric set by ticket id."""
+    """What names a ticket's ids: organization, brand and form names by id and each ticket's metric set by ticket id
+    (the ticket pages sideload them), a user's and a group's name by id (the staff and groups the sync lists, and the
+    users the pages sideload), and a custom status's agent label by id."""
 
     organizations: Mapping[str, str]
     brands: Mapping[str, str]
     forms: Mapping[str, str]
     metric_sets: Mapping[str, Mapping[str, Any]]
+    user_name: Callable[[object], str | None] = _no_name
+    group_name: Callable[[object], str | None] = _no_name
+    agent_statuses: Mapping[str, str] = field(default_factory=dict)
 
 
 def _named(raw_id: object, names: Mapping[str, str]) -> str | None:
@@ -195,8 +233,86 @@ def builtin_values(ticket: Mapping[str, Any], names: TicketNames) -> tuple[dict[
         unread.add("solved_at")
     elif metric_set.get("solved_at"):
         out["solved_at"] = metric_set["solved_at"]
+    for field_id, raw_id, name_of in (("assignee", ticket.get("assignee_id"), names.user_name),
+                                      ("group", ticket.get("group_id"), names.group_name)):
+        if raw_id is None:
+            continue
+        name = name_of(raw_id)
+        if name:
+            out[field_id] = name
+        else:
+            unread.add(field_id)
+    ccs = ticket.get("email_cc_ids")
+    # ``collaborator_ids`` is what an account without CCs and followers enabled holds.
+    for field_id, ids in (("followers", ticket.get("follower_ids")),
+                          ("ccs", ccs if ccs is not None else ticket.get("collaborator_ids"))):
+        people = _names(ids, names.user_name)
+        if people is None:
+            unread.add(field_id)
+        elif people:
+            out[field_id] = people
+    status_id = ticket.get("custom_status_id")
+    if status_id is not None:
+        label = names.agent_statuses.get(str(status_id))
+        if label:
+            out["agent_status"] = label
+        else:
+            unread.add("agent_status")
     out.update(dict.fromkeys(unread, Unreadable.READ_FAILED))
     return out, frozenset(unread)
+
+
+def _names(ids: object, name_of: Callable[[object], str | None]) -> list[str] | None:
+    """The names of ``ids`` in order, once each; None when one of them has no name, so the value reads unknown rather
+    than as a shorter list."""
+    if ids is None:
+        return []
+    if not isinstance(ids, list):
+        return None
+    out: dict[str, None] = {}
+    for raw_id in ids:
+        if raw_id is None or isinstance(raw_id, bool):
+            continue
+        name = name_of(raw_id)
+        if not name:
+            return None
+        out[name] = None
+    return list(out)
+
+
+def lookup_values(ticket: Mapping[str, Any], targets: Mapping[str, str],
+                  names: TicketNames) -> tuple[dict[str, Any], bool]:
+    """The ticket's lookup field values by field id, for the fields in ``targets`` (field id -> linked object type),
+    and whether some linked id could not be named. An unnamed one is stored as ``Unreadable.READ_FAILED``, so the
+    ticket reads unknown for that field, never none; an unset field is left as Zendesk gives it (null)."""
+    out: dict[str, Any] = {}
+    unread = False
+    for entry in ticket.get("custom_fields") or ():
+        if not isinstance(entry, Mapping) or entry.get("id") is None:
+            continue
+        target = targets.get(str(entry["id"]))
+        value = entry.get("value")
+        if target is None or value is None or value == [] or value == "":
+            continue
+        if target == LOOKUP_TICKET:
+            def name_of(raw_id: object) -> str | None:
+                return str(raw_id).strip() or None
+        elif target == LOOKUP_USER:
+            name_of = names.user_name
+        else:
+            def name_of(raw_id: object) -> str | None:
+                return _named(raw_id, names.organizations)
+        if isinstance(value, list):
+            named = _names(value, name_of)
+        else:
+            one = name_of(value) if not isinstance(value, (bool, dict)) else None
+            named = one or None
+        if named is None:
+            out[str(entry["id"])] = Unreadable.READ_FAILED
+            unread = True
+        else:
+            out[str(entry["id"])] = named
+    return out, unread
 
 
 def _alias(text: object, label: str) -> str | None:
@@ -233,7 +349,12 @@ class ZendeskAttributeSource(AttributeSource):
     def field_spec(self, raw: Mapping[str, Any]) -> FieldSpec | None:
         if raw.get(BUILTIN_MARK) is True:
             return BUILTIN_SPECS.get(str(raw.get("id") or ""))
-        kind = FIELD_TYPES.get(str(raw.get("type") or ""))
+        raw_type = str(raw.get("type") or "")
+        kind = FIELD_TYPES.get(raw_type)
+        lookup = raw_type in LOOKUP_TYPES
+        if lookup:
+            kind = ((AttributeType.KEYWORD, LOOKUP_TYPES[raw_type])
+                    if raw.get("relationship_target_type") in LOOKUP_TARGETS else None)
         field_id = str(raw.get("id") or "")
         label = str(raw.get("title") or raw.get("raw_title") or "").strip()
         if kind is None or not field_id or not label:
@@ -245,7 +366,7 @@ class ZendeskAttributeSource(AttributeSource):
         return FieldSpec(
             field_id=field_id, label=label, type=attr_type, cardinality=cardinality, aliases=aliases,
             # Only an explicit true proves end users see the field; anything else leaves it to staff.
-            audiences=(self.record_audiences if raw.get("visible_in_portal") is True and not deactivated
+            audiences=(self.record_audiences if raw.get("visible_in_portal") is True and not deactivated and not lookup
                        else frozenset({STAFF})),
             enum_values=_options(raw) if attr_type is AttributeType.ENUM else (),
             deprecated=deactivated,
@@ -260,9 +381,9 @@ class ZendeskAttributeSource(AttributeSource):
     def record_fields(self, record: Mapping[str, Any]) -> Mapping[str, Any]:
         out = {str(f.get("id")): f.get("value") for f in record.get("custom_fields") or ()
                if isinstance(f, dict) and f.get("id") is not None}
-        builtin = record.get(BUILTIN_VALUES)
-        if isinstance(builtin, Mapping):
-            out.update(builtin)
+        for values in (record.get(LOOKUP_VALUES), record.get(BUILTIN_VALUES)):
+            if isinstance(values, Mapping):
+                out.update(values)
         return out
 
     def declaration(self) -> ConnectorDeclaration:
