@@ -80,12 +80,12 @@ PARSER_VERSION = "2026.12.13"
 # same-named parameter); `x := F()` / `x := pkg.F()` give `=F()` / `=pkg.F()`, which the builder types from F's
 # declared first result, recorded in the type table as `F()`; a local bound with no usable type is `=` (never the
 # imported package of that name).
-# java, c, cpp, python 2026.12.30 (parsers/code_parser/bindings.py): `bound:jni:<key>` on a Java `native` method,
+# java, c, cpp, python 2027.01.02 (parsers/code_parser/bindings.py): `bound:jni:<key>` on a Java `native` method,
 # `binds:jni:<key>` on a C/C++ `Java_..` function, `bound:py:<key>` on a `.pyi` definition; a pybind11/nanobind
 # `m.def("n", &f)` is a resident BINDS fact.
-LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"java": "2026.12.30", "kotlin": "2026.12.29", "ruby": "2026.12.29",
-                                            "go": "2026.12.31", "c": "2026.12.30", "cpp": "2026.12.30",
-                                            "python": "2026.12.30"}
+LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"java": "2027.01.02", "kotlin": "2026.12.29", "ruby": "2026.12.29",
+                                            "go": "2026.12.31", "c": "2027.01.02", "cpp": "2027.01.02",
+                                            "python": "2027.01.02"}
 
 
 def parse_version(value: str) -> tuple[int, int, int]:
@@ -129,8 +129,8 @@ def parser_version_for(language: str | None) -> str:
 # `Outer`, a bare name only a top-level type).
 # 2026.12.24 (shared with the tsconfig paths change): a repository connector's tsconfig/jsconfig is read from
 # its stored lines (its `paths` and `baseUrl` apply).
-# 2026.12.30: BINDS edges (JNI, pybind11 to a `.pyi`) and binding CALLS into a pybind11 module, always INFERRED.
-EDGE_RULES_VERSION = "2026.12.30"
+# 2027.01.02: BINDS edges (JNI, pybind11 to a `.pyi`) and binding CALLS into a pybind11 module, always INFERRED.
+EDGE_RULES_VERSION = "2027.01.02"
 
 # What a code record embeds besides its blocks (class header units, the residue unit). It is folded into code
 # groups' content hashes only, so a bump re-indexes each class while unchanged blocks keep their vectors.

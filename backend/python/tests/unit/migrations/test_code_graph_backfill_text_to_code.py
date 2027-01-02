@@ -40,6 +40,9 @@ _NEW_LANGUAGES = {"sql": frozenset({"sql"}), "bash": frozenset({"sh", "bash"})}
 @pytest.fixture(autouse=True)
 def _backfill_on(monkeypatch) -> None:
     monkeypatch.setenv("CODE_GRAPH_BACKFILL", "true")
+    # Only what a test moves is bumped, whatever the live versions (a live python bump would select main.py).
+    for language in list(version.LANGUAGE_PARSER_VERSIONS):
+        monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, language, PARSER_VERSION)
 
 
 @pytest.fixture
