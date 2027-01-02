@@ -112,7 +112,10 @@ def test_pins_not_read_or_read_too_long_ago_are_not_known(channel: dict | None) 
 
 
 def test_a_fresh_read_at_the_edge_of_the_window_still_counts() -> None:
-    assert pinned_value(_channel_record(), _pins(read_at=NOW - CHANNEL_PINS_FRESH_MS)) == "FALSE"
+    read_at = NOW - CHANNEL_PINS_FRESH_MS
+    before = _channel_record(f"{read_at // 1000 - 90}.000000", f"{read_at // 1000 - 1}.000000")
+    assert pinned_value(before, _pins(read_at=read_at)) == "FALSE"
+    assert pinned_value(before, _pins(read_at=read_at - 1)) is None
 
 
 def test_a_record_with_a_message_posted_after_the_read_is_not_known_unless_a_pin_is_in_it() -> None:

@@ -61,7 +61,7 @@ def test_pins_with_their_read_time_are_accepted_and_none_is_a_known_answer() -> 
 
 
 def test_the_longest_list_and_entry_are_accepted() -> None:
-    _accepted(**{CHANNEL_PINS_PROPERTY: [f"{n}".rjust(CHANNEL_PIN_MAX_LENGTH, "1") for n in range(CHANNEL_PINS_STORED_MAX)],
+    _accepted(**{CHANNEL_PINS_PROPERTY: [f"{n:0{CHANNEL_PIN_MAX_LENGTH}d}" for n in range(CHANNEL_PINS_STORED_MAX)],
                  CHANNEL_PINS_READ_AT_PROPERTY: READ_AT})
 
 
