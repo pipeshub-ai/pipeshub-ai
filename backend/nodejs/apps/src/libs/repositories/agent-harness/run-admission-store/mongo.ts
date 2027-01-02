@@ -164,6 +164,7 @@ import {
   AgentNextRunModel,
   AgentRunModel,
   runFromDocument,
+  activeSessionFilter,
 } from '../execution/schema/execution.schema';
 import { envFlag } from '../../../utils/env-flags';
 import { RunKeyDigest } from '../../../../modules/agent-harness/domain/run-key-digest';
@@ -387,7 +388,9 @@ export class MongoRunAdmissionStore
             });
           }
           const active = await AgentRunModel.findOne({
-            activeSessionKey: activeSessionKey(command.orgId, sessionId),
+            activeSessionKey: activeSessionFilter(
+              activeSessionKey(command.orgId, sessionId),
+            ),
           })
             .session(mongoSession)
             .lean();
@@ -876,7 +879,9 @@ export class MongoRunAdmissionStore
       }
       if (
         await AgentRunModel.exists({
-          activeSessionKey: activeSessionKey(command.orgId, sessionId),
+          activeSessionKey: activeSessionFilter(
+            activeSessionKey(command.orgId, sessionId),
+          ),
         })
       ) {
         throw new HarnessConflictError(
@@ -1067,7 +1072,9 @@ export class MongoRunAdmissionStore
     const idle: Array<{ orgId: string; sessionId: string }> = [];
     for (const { _id } of waiting) {
       const busy = await AgentRunModel.exists({
-        activeSessionKey: activeSessionKey(_id.orgId, _id.sessionId),
+        activeSessionKey: activeSessionFilter(
+          activeSessionKey(_id.orgId, _id.sessionId),
+        ),
       });
       if (!busy) idle.push({ orgId: _id.orgId, sessionId: _id.sessionId });
     }
