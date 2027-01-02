@@ -48,6 +48,7 @@ from app.connectors.sources.box.acl import (
     read_item_acl,
 )
 from app.connectors.sources.box.governor import CallClass, call_class
+from app.connectors.sources.box.trash import in_trash, is_gone
 from app.sources.client.box.box import BoxResponse
 from app.utils import error_class
 
@@ -414,21 +415,23 @@ class BoxWalk:
     async def _owner_read_once(
         self, owner: str, entry: dict, item_id: str,
     ) -> Optional[tuple[Optional[dict], Optional[list[str]], bool]]:
-        """None: the owner's answer was a 404 that does not name the trash."""
+        """None: the owner's answer was a 404 and the item is not in the owner's trash."""
         self.report.owner_reads += 1
         response = await self._get_item(owner, entry, item_id)
         if not response.success:
             if self.c._refused_as_user(response):
                 await self._settle(owner, response)
             elif isinstance(response, BoxResponse) and response.status == 404:
-                return (None, None, True) if response.code == "trashed" else None
+                trashed = await in_trash(self.view(owner), item_id, is_folder=entry.get("type") == "folder",
+                                         to_dict=self.c._to_dict)
+                return (None, None, True) if trashed else None
             else:
                 self.c._mark_read_incomplete(response)
             return None, None, False
         # The same read answers the event path's read of the item as this owner later in the run (``_read_as``).
         self.c._item_reads[(owner, item_id)] = response
         got = self.c._to_dict(response.data)
-        if got.get("item_status") == "trashed":
+        if is_gone(got):
             return None, None, True
         path = [str(p.get("id")) for p in ((got.get("path_collection") or {}).get("entries") or []) if p.get("id")]
         return got, [p for p in path if p != ROOT_ID], False
@@ -444,8 +447,9 @@ class BoxWalk:
             response = await self._get_item(seer, entry, item_id)
             if response.success:
                 self.c._item_reads[(seer, item_id)] = response
-                return self.c._to_dict(response.data).get("item_status") != "trashed"
-            if isinstance(response, BoxResponse) and response.code == "trashed":
+                return not is_gone(self.c._to_dict(response.data))
+            if isinstance(response, BoxResponse) and response.status == 404 and await in_trash(
+                    self.view(seer), item_id, is_folder=entry.get("type") == "folder", to_dict=self.c._to_dict):
                 return False
             if self.c._refused_as_user(response):
                 await self._settle(seer, response)

@@ -171,8 +171,10 @@ class FakeBoxApi(BaseAdapter):
         self.unnamed_owners: set[str] = set()
         # (path, As-User, callback): run once when the first such request arrives, before Box answers it (``flip``).
         self._flips: list[tuple[str, str | None, Any]] = []
-        # Items in the trash, by id: Box answers 404 "trashed" for them to everyone who could see them (``trash``).
+        # Items in the trash, by id (``trash``). Box answers a read of any of them with its documented 404, and its trash
+        # read (``GET /files/{id}/trash``) finds only the item moved to the trash itself, not what lies under it.
         self.trash_bin: dict[str, dict[str, Any]] = {}
+        self.trashed_roots: set[str] = set()
         # False: the enterprise stream answers every type whatever `event_type` asks for.
         self.filters_event_types = True
         # Requests being answered right now, and the most at once.
@@ -304,6 +306,7 @@ class FakeBoxApi(BaseAdapter):
             grew = bool(more)
         for i in below:
             self.trash_bin[i] = self.items.pop(i)
+        self.trashed_roots.add(item_id)
 
     def fail(
         self, method: str, path: str, status: int, times: int = 1, headers: dict[str, str] | None = None,
@@ -555,9 +558,12 @@ class FakeBoxApi(BaseAdapter):
                     "parent": {"type": "folder", "id": item["parent"]}, "owned_by": self._mini_user(item["owner"]),
                 }, created_by=self._mini_user(viewer))
                 return self._response(request, 302, None, {"Location": f"https://dl.boxcloud.test/d/{file_id}"})
+            case ["files" | "folders", item_id, "trash"]:
+                if item_id not in self.trashed_roots or item_id not in self.trash_bin:
+                    return self._error(request, 404, "not_found")
+                return self._json(request, self._only({**self._render(self.trash_bin[item_id], viewer),
+                                                       "item_status": "trashed"}, q))
             case ["files" | "folders", item_id, "collaborations"]:
-                if item_id in self.trash_bin:
-                    return self._error(request, 404, "trashed", message="Item is trashed")
                 if not self._visible(item_id, viewer):
                     return self._error(request, 404, "not_found")
                 return self._json(request, self._marker_page(self.collaborations.get(item_id, []), q))
@@ -736,8 +742,6 @@ class FakeBoxApi(BaseAdapter):
     def _item_or_404(
         self, request: requests.PreparedRequest, item_id: str, kind: str, viewer: str, q: dict[str, str] | None = None
     ) -> requests.Response:
-        if item_id in self.trash_bin:
-            return self._error(request, 404, "trashed", message="Item is trashed")
         item = self.items.get(item_id)
         if item is None or item["type"] != kind or not self._visible(item_id, viewer):
             return self._error(request, 404, "not_found")

@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any
 from app.connectors.core.registry.filters import FilterOption, FilterOptionsResponse
 from app.connectors.sources.box.governor import CallClass, call_class
 from app.connectors.sources.box.scope import ROOT_ID, box_folder_id
+from app.connectors.sources.box.trash import in_trash, is_gone
 from app.core.org_context import spawn_in_request
 
 if TYPE_CHECKING:
@@ -139,7 +140,7 @@ def folder_label(entry: dict[str, Any]) -> str:
 
 def folder_option(entry: dict[str, Any]) -> FilterOption | None:
     folder_id = str(entry.get("id") or "")
-    if entry.get("type") != "folder" or box_folder_id(folder_id) != folder_id or entry.get("item_status") == "trashed":
+    if entry.get("type") != "folder" or box_folder_id(folder_id) != folder_id or is_gone(entry):
         return None
     return FilterOption(id=folder_id, label=folder_label(entry))
 
@@ -515,8 +516,7 @@ class BoxFilterPickers:
         response = await view.folders_get_folder_by_id(folder_id, fields=FOLDER_FIELDS)
         if response.success:
             return self.c._to_dict(response.data)
-        if response.code == "trashed":
-            # Box names the trash to everyone: no other reader would find the folder either.
+        if response.status == 404 and await in_trash(view, folder_id, is_folder=True, to_dict=self.c._to_dict):
             return {"id": folder_id, "type": "folder", "item_status": "trashed"}
         if _not_there(response):
             return None

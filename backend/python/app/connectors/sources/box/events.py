@@ -46,6 +46,7 @@ from app.connectors.core.base.connector.connector_service import (
 )
 from app.connectors.sources.box.expiry import EXPIRY_UNWRITTEN
 from app.connectors.sources.box.governor import counting_calls
+from app.connectors.sources.box.trash import in_trash, is_gone
 from app.models.entities import AppUserGroup, RecordType
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.utils import error_class
@@ -1158,9 +1159,10 @@ class EventReconciler:
             if response.success:
                 entry, owner = c._to_dict(response.data), box_id
                 break
-            if response.status == 404 and response.code == 'trashed' and box_id in owners:
-                # The owner's read names the trash (Box documents a plain 404 as "not found, or no access", so
-                # only this answer is taken as gone).
+            if response.status == 404 and box_id in owners and await in_trash(
+                    c.data_source.for_user(box_id), mark.id, is_folder=is_folder, to_dict=c._to_dict):
+                # Box documents a plain 404 as "not found, or no access": only the owner's trash read finding it is
+                # taken as gone.
                 await c._execute_deletions([mark.id])
                 return
             if c._refused_as_user(response) and box_id in c._linked_users:
@@ -1207,7 +1209,7 @@ class EventReconciler:
                 mark.waits_for = mark.refused if read is not None else set()
                 c._read_complete = False
             return
-        if entry.get('item_status') == 'trashed':
+        if is_gone(entry):
             await c._execute_deletions([mark.id])
             return
         ds = c.data_source.for_user(owner)

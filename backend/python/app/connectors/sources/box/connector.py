@@ -193,6 +193,7 @@ from app.connectors.sources.box.state import (
     WalkCheckpoint,
     WalkState,
 )
+from app.connectors.sources.box.trash import in_trash, is_gone
 from app.connectors.sources.box.walk import KEEP_PARENT, BoxWalk, Listing
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.ee.permission_sync.box import BoxPermissionsMixin
@@ -527,7 +528,7 @@ class _Placement:
             else:
                 response = await view.files_get_file_by_id(record.external_record_id, fields=ITEM_FIELDS)
             entry = self.c._to_dict(response.data) if response.success else {}
-            if str((entry.get('owned_by') or {}).get('id') or '') == owner and entry.get('item_status') != 'trashed':
+            if str((entry.get('owned_by') or {}).get('id') or '') == owner and not is_gone(entry):
                 path = owner_view_place(entry).parents
         self.paths[record.external_record_id] = path
         return path
@@ -3056,7 +3057,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             owner_asked = box_id in (seen, stored_owner)
             if response.success:
                 entry = self._to_dict(response.data)
-                if entry.get('item_status') == 'trashed':
+                if is_gone(entry):
                     if answered is not None:
                         answered.add(item_id)
                     if sweep is not None and owner_asked:
@@ -3071,11 +3072,13 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 failed = True
                 continue
             if self._is_final_answer(response):
-                if sweep is None or (response.status == 404 and response.code == 'trashed'):
-                    # Box names the trash to everyone who could see the item.
+                trashed = sweep is not None and response.status == 404 and await in_trash(
+                    ds if box_id == stored_owner else self.data_source.for_user(box_id), item_id,
+                    is_folder=is_folder, to_dict=self._to_dict)
+                if sweep is None or trashed:
                     if answered is not None:
                         answered.add(item_id)
-                    if sweep is not None and owner_asked and response.code == 'trashed':
+                    if trashed and owner_asked:
                         sweep.trashed_by_owner.add(item_id)
                     return None, box_id
                 continue
@@ -3109,7 +3112,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         owner = str((entry.get('owned_by') or {}).get('id') or '')
         if owner and owner != reader and self._can_read_as(owner):
             response = await self._read_as(owner, item_id, is_folder=is_folder)
-            if response.success and (moved := self._to_dict(response.data)) and moved.get('item_status') != 'trashed':
+            if response.success and (moved := self._to_dict(response.data)) and not is_gone(moved):
                 entry, reader = moved, owner
             elif self._refused_as_user(response):
                 await self._settle_refused_as_user(self._linked_users[owner], response)
@@ -3606,7 +3609,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
     async def _delete_trashed_after_a_gap(self, sweep: "_Sweep") -> None:
         """A gap lost the events since the stored position, a DELETE among them. After the walk that stands in for
-        them, a stored record its owner's read answers "trashed" for is deleted, as its DELETE event would have deleted
+        them, a stored record its owner reads as trashed or deleted, or finds in its trash, is deleted, as its DELETE event would have deleted
         it. Every other unreached record stays with the sweep's rule: it only rescues. Box documents a plain 404
         as "not found, or the user does not have access", so only the trash is taken as gone."""
         gone = sorted(sweep.trashed_by_owner - sweep.shown)
@@ -4047,11 +4050,12 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     # Not asked again about this folder, nor about each of their others.
                     self._refused_ids, queue = self._refused_ids | {owner}, [owner, *queue]
                 self.logger.debug("box.scope.chosen_folder_unread", extra={"item_id": folder_id})
-                if response.status == 404 and response.code == 'trashed':
+                if response.status == 404 and await in_trash(
+                        self.data_source.for_user(owner), folder_id, is_folder=True, to_dict=self._to_dict):
                     self._trashed_chosen(folder_id)
                 continue
             entry = self._to_dict(response.data)
-            if entry.get('item_status') == 'trashed':
+            if is_gone(entry):
                 self._trashed_chosen(folder_id)
                 return None
             actual = str((entry.get('owned_by') or {}).get('id') or '')
@@ -4095,7 +4099,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
     async def _owner_named_to(self, folder_id: str, readers: Sequence[str]) -> tuple[str | None, bool]:
         """The owner Box names to the first of ``readers`` who sees this folder, read ``_READS_AT_ONCE`` at a time as
         the folder picker reads Box, so no batch is read after the one that sees it. With no owner: whether every reader
-        got Box's plain 404, a settled answer. A trashed folder (404 "trashed") may be restored, and an error, 429 or
+        got Box's plain 404, a settled answer. A folder in the trash (its trash read finds it) may be restored, and an error, 429 or
         5xx may pass, so none of them settles it."""
         settled = True
         for start in range(0, len(readers), _READS_AT_ONCE):
@@ -4103,13 +4107,14 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             answers = await asyncio.gather(*(
                 self.data_source.for_user(r).folders_get_folder_by_id(folder_id, fields=ITEM_FIELDS) for r in batch
             ))
-            for response in answers:
+            for reader, response in zip(batch, answers, strict=True):
                 if response.success:
                     if owner := str((self._to_dict(response.data).get('owned_by') or {}).get('id') or ''):
                         return owner, False
                     settled = False
                 elif response.status == 404:
-                    settled = settled and response.code != 'trashed'
+                    settled = settled and not await in_trash(
+                        self.data_source.for_user(reader), folder_id, is_folder=True, to_dict=self._to_dict)
                 else:
                     settled = False
                     self.logger.warning("box.scope.owner_probe_unread", extra={

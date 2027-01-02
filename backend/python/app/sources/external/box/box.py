@@ -433,6 +433,21 @@ class BoxDataSource:
         except Exception as e:
             return _failure(e)
 
+    async def trashed_item_get(self, item_id: str, *, is_folder: bool, fields: str | None = None) -> BoxResponse:
+        """A file or folder read from the trash: ``GET /files/{file_id}/trash`` or ``GET /folders/{folder_id}/trash``.
+        Box answers 200 for an item moved to the trash itself, and 404 for any other, one whose parent folder was
+        trashed among them."""
+        try:
+            client = await self._get_client()
+            manager = getattr(client, 'trashed_folders' if is_folder else 'trashed_files', None)
+            if manager is None:
+                return BoxResponse(success=False, error="Manager for the trash not found")
+            read = manager.get_trashed_folder_by_id if is_folder else manager.get_trashed_file_by_id
+            response = await self._run(lambda: read(item_id, fields=fields.split(",") if fields else None))
+            return BoxResponse(success=True, data=response)
+        except Exception as e:
+            return _failure(e)
+
     async def files_delete_file_by_id(self, file_id: str, **kwargs) -> BoxResponse:
         """Delete a file by ID
 
