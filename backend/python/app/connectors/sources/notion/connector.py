@@ -4995,8 +4995,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if same_edit and (
             (forbidden and _holds_comments(existing.external_revision_id) and (
                 obj_id in refused or not _reads_own_comments_only(existing.external_revision_id)))
-            # What another person's read stored stays: written over by turns, the page would be indexed at every sync.
-            or (unread and not forbidden and _comments_read(existing.external_revision_id))
+            # What another person's read stored stays, a refusal too: written over by turns, the page would be indexed at
+            # every sync.
+            or (unread and not forbidden and (
+                _comments_read(existing.external_revision_id)
+                or _COMMENTS_REFUSED in existing.external_revision_id.split("|")))
         ):
             # Indexed again now, it would lose the comments it is indexed with. Not an owed page whose own comments this
             # read saw: it is indexed with those alone, and would gain the comments of the blocks Notion did show.

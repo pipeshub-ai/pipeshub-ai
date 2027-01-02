@@ -662,6 +662,38 @@ async def test_comments_one_person_is_told_are_not_there_are_read_as_the_next(ed
     assert world.search("bob", SAID) == [PAGE], "indexing asks bob too"
 
 
+@pytest.mark.parametrize("refused_block", [PAGE, f"b-{PAGE}"], ids=["the_pages_own", "one_block"])
+@pytest.mark.parametrize("edited", [True, False], ids=["edited", "reindexed"])
+async def test_a_page_one_person_is_told_404_and_the_next_403_settles(edited: bool, refused_block: str) -> None:
+    world = World("ann", "bob", pages=3)
+    world.notion.say(PAGE, "own", "own remark")
+    for _ in range(2):
+        await world.sync()
+    world.notion.comment_status["ann"] = 404
+    read = world.notion.retrieve_comments
+
+    async def refused_to_bob(block_id: str, **kwargs: object) -> _Response:
+        connection = active_connection()
+        if connection is not None and connection.user_id == "bob" and block_id == refused_block:
+            return _Response({"object": "error", "code": "restricted_resource"}, 403)
+        return await read(block_id, **kwargs)
+
+    world.notion.retrieve_comments = refused_to_bob
+    if edited:
+        world.notion.pages[PAGE]["last_edited_time"] = NEWER
+    else:
+        await world.reindex()
+
+    queued = [(await world.sync()).count(PAGE) for _ in range(6)]
+
+    assert queued[1:] == [0] * 5, queued
+    world.notion.comment_status.clear()
+    world.notion.retrieve_comments = read
+    for _ in range(2):
+        await world.sync()
+    assert world.search("bob", SAID) == world.search("bob", "own remark") == [PAGE]
+
+
 async def test_a_page_whose_comments_nobody_is_shown_any_more_is_not_indexed_at_every_sync() -> None:
     world = await _indexed_world("ann", "bob", pages=3)
     world.notion.comment_status.update(ann=404, bob=404)
