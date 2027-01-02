@@ -24,7 +24,7 @@ from app.models.page_labels import PAGE_LABELS_FRESH_MS
 from app.utils import clock
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from app.config.configuration_service import ConfigurationService
 
@@ -207,53 +207,78 @@ def _int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def pass_outlook(points: list[dict[str, Any]], now: int) -> PassOutlook:
-    """From each unit's progress (``passStartedAt``, ``passPages`` of the pass under way; ``lastPassStartedAt``,
-    ``lastPassEndedAt``, ``lastPassPages`` of the last whole one): how long a whole pass takes, the oldest a stored
-    list can be, and the share of pages read in the last ``PAGE_LABELS_FRESH_MS``.
+@dataclass(frozen=True)
+class RotationUnit:
+    """One (space, content type) of the labels pass, with its stored progress."""
 
-    What a reader sees is how old a list is, so a unit counts as the oldest age a list of it will have when a pass reads
-    it again, at least as long as its pass under way is projected to take (from the last whole pass's size and this
-    one's pace; a first pass with no size known yet counts as at least as long as it has run). A pass reads by creation,
-    as the last one did, so a page not reached yet holds the last pass's read: it is read again the last pass's length
-    after that read, plus however much slower this pass is, and never younger than it is now. With no pass under way the
-    next one starts with the pages read longest ago, so every list is read again at about the age of the oldest. Units
-    run one after another in the rotation's order (the last pass begun longest ago first), so a unit's lists also age by
-    the rest of every pass ahead of it: the rest of one under way, a whole last pass for one not begun. With no last
-    pass, or no progress at all yet, some lists were never read."""
+    space_key: str
+    record_type: str
+    point: Mapping[str, Any]
+    key: str = ""
+
+
+def rotation_order(units: Iterable[RotationUnit]) -> list[RotationUnit]:
+    """The order the pass visits its units: the one whose last whole pass began longest ago first (one with none before
+    any), then by space and type. The connector reads in this order, and ``pass_outlook`` projects it."""
+    return sorted(units, key=lambda u: (_int(u.point.get("lastPassStartedAt")) or 0, u.space_key, u.record_type))
+
+
+def pass_outlook(units: Iterable[RotationUnit], now: int) -> PassOutlook:
+    """How the pass stands, from each unit's progress (``passStartedAt``, ``passPages`` of the pass under way;
+    ``lastPassStartedAt``, ``lastPassEndedAt``, ``lastPassPages`` of the last whole one).
+
+    ``projected_days`` is the oldest a label list will be when the pass reads it again, which is what a reader sees. It
+    plays the rotation out: the units in ``rotation_order``, one after another, each read by creation as its last pass
+    was, with a clock ``t`` from now. A page not reached holds its last pass's read, spread evenly over that pass. The
+    pass under way goes on at its own pace; every other unit is read at that pace too (at its own last pace when none is
+    under way). So a unit's pages are read again from ``now + t``, and ``t`` then grows by the time its rest takes. A
+    first pass with no size known counts as at least as long as it has run. With no last pass, or no progress at all,
+    some lists were never read (``never_read``); ``fresh_pages`` counts the pages read in the last
+    ``PAGE_LABELS_FRESH_MS``."""
     outlook = PassOutlook()
-    waited = 0
-    for point in sorted(points, key=lambda p: _int(p.get("lastPassStartedAt")) or 0):
-        started, pages = _int(point.get("passStartedAt")), _int(point.get("passPages")) or 0
+    ordered = rotation_order(units)
+    pace = next((per_page for u in ordered if (per_page := _own_pace(u.point, now)) is not None), None)
+    t = 0.0
+    for unit in ordered:
+        point = unit.point
+        started, done = _int(point.get("passStartedAt")), _int(point.get("passPages")) or 0
         last_start, last_end = _int(point.get("lastPassStartedAt")), _int(point.get("lastPassEndedAt"))
-        last_pages = _int(point.get("lastPassPages"))
-        total = max(last_pages or 0, pages)
-        last_length = max(last_end - last_start, 0) if last_start is not None and last_end is not None else 0
-        days: float | None = None
-        rest = last_length
+        n = _int(point.get("lastPassPages")) or 0
+        q = (last_end - last_start) / n if last_start is not None and last_end is not None and n else 0.0
+        age: float | None = None
         if started is not None:
             elapsed = max(now - started, 0)
-            length = elapsed * total / pages if pages and last_pages else elapsed
-            days, rest = length / DAY_MS, max(length - elapsed, 0)
-            outlook.fresh_pages += pages if elapsed <= PAGE_LABELS_FRESH_MS else 0
-            if last_start is not None:
-                reached = min(pages / total, 1.0) if total else 0.0
-                # The first page not reached, as old as it is now, and the last, read again after this pass's rest.
-                next_page = max(now - last_start - reached * last_length, 0)
-                last_page = max(started - last_start, 0) + max(length - last_length, 0)
-                days = max(days, next_page / DAY_MS, last_page / DAY_MS)
-        elif last_start is not None:
-            days = max(now - last_start, 0) / DAY_MS
-        if days is not None:
-            days += waited / DAY_MS
-        waited += rest
+            outlook.fresh_pages += done if elapsed <= PAGE_LABELS_FRESH_MS else 0
+            if last_start is None:
+                age = t + elapsed
+            else:
+                per_page = _own_pace(point, now) or q
+                m = min(done, n)
+                if n > m:
+                    # The first page not reached, and the last: the two ends of a straight line of ages.
+                    first = now + t - last_start - m * q
+                    last = first + (n - 1 - m) * (per_page - q)
+                    age = max(first, last)
+                t += max(n - m, 0) * per_page
+        elif last_start is not None and n:
+            per_page = pace if pace is not None else q
+            age = now + t - last_start + max((n - 1) * (per_page - q), 0.0)
+            t += n * per_page
         if last_start is not None:
+            total = max(n, done)
             if now - last_start <= PAGE_LABELS_FRESH_MS:
-                outlook.fresh_pages += max(total - pages, 0) if started is not None else total
+                outlook.fresh_pages += max(total - done, 0) if started is not None else total
             outlook.oldest_read_at = last_start if outlook.oldest_read_at is None else min(outlook.oldest_read_at, last_start)
         else:
             outlook.never_read = True
-        outlook.pages += total
-        if days is not None:
+        outlook.pages += max(n, done)
+        if age is not None:
+            days = age / DAY_MS
             outlook.projected_days = days if outlook.projected_days is None else max(outlook.projected_days, days)
     return outlook
+
+
+def _own_pace(point: Mapping[str, Any], now: int) -> float | None:
+    """The time a page takes in the pass under way, from how far it has got; None with none under way or no page read."""
+    started, done = _int(point.get("passStartedAt")), _int(point.get("passPages")) or 0
+    return max(now - started, 0) / done if started is not None and done else None

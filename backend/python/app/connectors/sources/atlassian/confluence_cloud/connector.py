@@ -26,6 +26,7 @@ from collections.abc import (
     Coroutine,
     Iterable,
 )
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from logging import Logger
 from typing import (
@@ -142,7 +143,9 @@ from app.connectors.sources.atlassian.confluence_cloud.labels_pass import (
     PAGE_LABELS_ROTATION_LIMIT,
     ApiTokenPacer,
     OAuthPacer,
+    RotationUnit,
     pass_outlook,
+    rotation_order,
 )
 from app.connectors.sources.atlassian.confluence_cloud.page_links import page_mentions
 from app.connectors.sources.atlassian.core.adf_markdown import media_reference
@@ -3340,25 +3343,25 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         """
         if not page_labels.PAGE_LABELS_WRITE:
             return
-        units: list[tuple[int, str, RecordType, str, dict[str, Any]]] = []
+        units: list[RotationUnit] = []
         for space_key in space_keys:
             for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
                 key = generate_record_sync_point_key(
                     RecordType.WEBPAGE.value, "labels_rotation", f"{record_type.value}/{space_key}")
                 point = await self.pages_sync_point.read_sync_point(key) or {}
-                last = point.get("lastPassStartedAt")
-                units.append((last if isinstance(last, int) and not isinstance(last, bool) else 0,
-                              space_key, record_type, key, point))
+                units.append(RotationUnit(space_key, record_type.value, point, key))
         pacer = await self._labels_pacer()
         if pacer is None:
             return
         read = written = 0
         try:
-            for _, space_key, record_type, key, point in sorted(units, key=lambda u: (u[0], u[1], u[2].value)):
+            for unit in rotation_order(units):
                 if pacer.stopped:
                     break
+                space_key = unit.space_key
                 try:
-                    pages, stored = await self._rotate_page_labels_of(space_key, record_type, key, point, pacer)
+                    pages, stored = await self._rotate_page_labels_of(
+                        space_key, RecordType(unit.record_type), unit.key, dict(unit.point), pacer)
                     read, written = read + pages, written + stored
                 except AtlassianQuotaExhausted:
                     raise
@@ -3369,7 +3372,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                                        unread=False)
         finally:
             await pacer.close()
-        await self._end_labels_pass([key for *_, key, _ in units], pacer, read, written)
+        await self._end_labels_pass(units, pacer, read, written)
 
     async def _labels_pacer(self) -> OAuthPacer | ApiTokenPacer | None:
         """The pacer for this connection's auth. Over OAuth it needs the app's client id to find the shared ledger; with
@@ -3396,14 +3399,14 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         return OAuthPacer(self.config_service, client_id.strip(), site)
 
     async def _end_labels_pass(
-        self, keys: list[str], pacer: OAuthPacer | ApiTokenPacer, read: int, written: int,
+        self, units: list[RotationUnit], pacer: OAuthPacer | ApiTokenPacer, read: int, written: int,
     ) -> None:
-        points = [await self.pages_sync_point.read_sync_point(key) or {} for key in keys]
-        outlook = pass_outlook(points, clock.now_ms())
+        outlook = pass_outlook([replace(unit, point=await self.pages_sync_point.read_sync_point(unit.key) or {})
+                                for unit in units], clock.now_ms())
         share = outlook.fresh_share
         days = outlook.projected_days
         self.logger.info("labels_pass.end", extra={
-            "units": len(keys), "requests": pacer.counts.requests, "points": pacer.counts.points,
+            "units": len(units), "requests": pacer.counts.requests, "points": pacer.counts.points,
             "pages_read": read, "pages_written": written, "stopped": pacer.stopped,
             "projected_days": round(days, 1) if days is not None else None,
             "fresh_percent": round(share * 100) if share is not None else None,
