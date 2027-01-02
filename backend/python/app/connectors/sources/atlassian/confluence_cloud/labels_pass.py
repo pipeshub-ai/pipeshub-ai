@@ -192,6 +192,7 @@ class PassOutlook:
     """How the pass over every space and type stands, from each unit's stored progress (estimates, not counts)."""
 
     projected_days: float | None = None
+    projection_floor: bool = False
     oldest_read_at: int | None = None
     never_read: bool = False
     pages: int = 0
@@ -232,13 +233,18 @@ def pass_outlook(units: Iterable[RotationUnit], now: int) -> PassOutlook:
     was, with a clock ``t`` from now. A page not reached holds its last pass's read, spread evenly over that pass. The
     pass under way goes on at its own pace; every other unit is read at that pace too (at its own last pace when none is
     under way). So a unit's pages are read again from ``now + t``, and ``t`` then grows by the time its rest takes. A
-    first pass with no size known counts as at least as long as it has run. With no last pass, or no progress at all,
-    some lists were never read (``never_read``); ``fresh_pages`` counts the pages read in the last
-    ``PAGE_LABELS_FRESH_MS``."""
+    first pass with no size known counts as at least as long as it has run.
+
+    A unit's rest is not known when it has no whole pass to size it (a first pass, or none begun) or its pass under way
+    has read past its last size (the listing has not ended). It adds nothing to ``t``, so a unit behind it is projected
+    at the least it will wait and ``projection_floor`` says ``projected_days`` is a floor; it becomes a count again once
+    that unit finishes a pass. With no last pass, or no progress at all, some lists were never read (``never_read``);
+    ``fresh_pages`` counts the pages read in the last ``PAGE_LABELS_FRESH_MS``."""
     outlook = PassOutlook()
     ordered = rotation_order(units)
     pace = next((per_page for u in ordered if (per_page := _own_pace(u.point, now)) is not None), None)
     t = 0.0
+    rest_unknown = False
     for unit in ordered:
         point = unit.point
         started, done = _int(point.get("passStartedAt")), _int(point.get("passPages")) or 0
@@ -246,6 +252,8 @@ def pass_outlook(units: Iterable[RotationUnit], now: int) -> PassOutlook:
         n = _int(point.get("lastPassPages")) or 0
         q = (last_end - last_start) / n if last_start is not None and last_end is not None and n else 0.0
         age: float | None = None
+        unknown_ahead = rest_unknown
+        rest_unknown |= last_start is None or (started is not None and done >= n)
         if started is not None:
             elapsed = max(now - started, 0)
             outlook.fresh_pages += done if elapsed <= PAGE_LABELS_FRESH_MS else 0
@@ -273,6 +281,7 @@ def pass_outlook(units: Iterable[RotationUnit], now: int) -> PassOutlook:
             outlook.never_read = True
         outlook.pages += max(n, done)
         if age is not None:
+            outlook.projection_floor |= unknown_ahead
             days = age / DAY_MS
             outlook.projected_days = days if outlook.projected_days is None else max(outlook.projected_days, days)
     return outlook

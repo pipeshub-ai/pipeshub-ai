@@ -3409,6 +3409,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             "units": len(units), "requests": pacer.counts.requests, "points": pacer.counts.points,
             "pages_read": read, "pages_written": written, "stopped": pacer.stopped,
             "projected_days": round(days, 1) if days is not None else None,
+            "projection_floor": outlook.projection_floor,
             "fresh_percent": round(share * 100) if share is not None else None,
         })
         if days is None or days * DAY_MS <= page_labels.PAGE_LABELS_FRESH_MS:
@@ -3417,7 +3418,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             f"the oldest was read on {utc_day(outlook.oldest_read_at)}")
         fresh = f"{round(share * 100)}%" if share is not None else "an unknown share"
         self._note_problem(
-            f"Page labels: some page label lists will be about {round(days)} days old before they are read again, "
+            f"Page labels: some page label lists will be {'at least' if outlook.projection_floor else 'about'} "
+            f"{round(days)} days old before they are read again, "
             f"longer than the 30 days a label list counts as current; {oldest}, and {fresh} of pages were read in the "
             f"last 30 days",
             unread=False,
