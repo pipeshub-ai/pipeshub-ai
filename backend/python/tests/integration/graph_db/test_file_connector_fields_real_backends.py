@@ -152,6 +152,21 @@ async def test_dropbox_file_fields_and_editor_read_back_on_every_store(world: rq
     assert (await _ids(g, dropbox, _role("editor")))[0] == ["dbx-plan"]
 
 
+async def test_dropbox_times_the_source_does_not_give_read_as_not_known_on_every_store(world: rq.Graph) -> None:
+    g = world
+    conn = _dropbox(g)
+    folder = FolderMetadata(name="Plans", id="id:folder", path_lower="/team/plans", path_display="/Team/Plans")
+    plan = await _dropbox_record(conn, _dropbox_file(ANN_ACCOUNT))
+    assert plan.source_created_at is None and plan.source_updated_at is not None
+    await _store(g, {"dbx-plan": plan, "dbx-folder": await _dropbox_record(conn, folder)})
+    dropbox = _of(Connectors.DROPBOX)
+    # No creation time for either, no change time for the folder: each store keeps them, and they are not known.
+    found, unknown = await _ids(g, dropbox, {"field": "created", "from": "2020-01-01", "to": "2030-12-31"})
+    assert found == [] and unknown.get("created") == 2
+    found, unknown = await _ids(g, dropbox, {"field": "updated", "from": "2020-01-01", "to": "2030-12-31"})
+    assert found == ["dbx-plan"] and unknown.get("updated") == 1
+
+
 async def _dropbox_changed_by_an_outsider(g: rq.Graph) -> None:
     """ann's file, then the same file changed since by an account the team list does not name."""
     conn = _dropbox(g)
