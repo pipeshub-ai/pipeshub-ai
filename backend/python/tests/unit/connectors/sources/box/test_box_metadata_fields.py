@@ -219,13 +219,19 @@ class _Templates:
         return BoxResponse(success=True, data={"entries": self.pages[index], "next_marker": nxt, "limit": limit})
 
 
+class _Connector(SimpleNamespace):
+    """A stand-in connector a weak reference can name, as the real one can."""
+
+
 def _sync(templates: _Templates) -> BoxAttributes:
-    connector = SimpleNamespace(
+    connector = _Connector(
         connector_id=CONN, connector_name=Connectors.BOX, config_service=InMemoryConfigService(),
         data_entities_processor=SimpleNamespace(org_id=ORG), data_source=templates,
         logger=logging.getLogger("test.box.attributes"), _to_dict=lambda obj: obj if isinstance(obj, dict) else {},
     )
-    return BoxAttributes(connector)
+    attributes = BoxAttributes(connector)
+    attributes.keep = connector  # the test holds the connector, as the platform does
+    return attributes
 
 
 @pytest.fixture

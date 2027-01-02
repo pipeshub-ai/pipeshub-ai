@@ -14,6 +14,7 @@ them; an incremental run keeps what a walk earned.
 from __future__ import annotations
 
 import logging
+import weakref
 from typing import TYPE_CHECKING, Any
 
 from app.connectors.core.attributes.kit import DefinitionsPass, read_definitions
@@ -35,8 +36,13 @@ class TemplatesUnread(Exception):
 
 class BoxAttributes:
     def __init__(self, connector: Any) -> None:  # noqa: ANN401
-        self.c = connector
+        # Weak: the connector holds this, and a connector dropped without cleanup() must be freed at once, threads and all.
+        self._connector = weakref.ref(connector)
         self.reset()
+
+    @property
+    def c(self) -> Any:  # noqa: ANN401
+        return self._connector()
 
     def reset(self) -> None:
         """A new run: the next listing reads the definitions again."""
