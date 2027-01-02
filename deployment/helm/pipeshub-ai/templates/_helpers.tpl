@@ -885,8 +885,8 @@ the same thing.
        the image has one. */ -}}
 {{- $mode = ternary "broker" "docker" (and $brokerImage (eq (include "pipeshub-ai.hardened" .) "true")) -}}
 {{- end -}}
-{{- if not (has $mode (list "local" "docker" "e2b" "broker" "off")) -}}
-  {{- fail (printf "config.sandboxMode=%q is not a supported coding sandbox. Use one of: broker, local, docker, e2b, off." $raw) -}}
+{{- if not (has $mode (list "local" "docker" "e2b" "broker" "boxd" "off")) -}}
+  {{- fail (printf "config.sandboxMode=%q is not a supported coding sandbox. Use one of: broker, local, docker, e2b, boxd, off." $raw) -}}
 {{- end -}}
 {{- if and (eq $mode "broker") (not $brokerImage) -}}
   {{- fail (printf "config.sandboxMode=broker, but image.capabilities (%q) does not list sandbox-broker: the image is older than the sandbox broker. Use config.sandboxMode=docker, or an image that has it." (.Values.image.capabilities | default "none" | toString)) -}}
@@ -924,7 +924,7 @@ proxy binds 127.0.0.1 only, so "localhost" resolving to ::1 first would miss.
 {{- end -}}
 
 {{/*
-How run_code actually executes: local | e2b | dind | external.
+How run_code actually executes: local | e2b | boxd | dind | external.
 
 Deploying the sidecar and USING it are independent — `sandbox.dind.enabled`
 creates a privileged container whatever the backend is, while
@@ -2963,7 +2963,7 @@ An extraEnv entry of the same name wins. */}}
             {{- end }}
             {{- end }}
             {{- /* Not docker or local: their sandboxes run in or beside the app, and nothing but a broker would end them. */}}
-            {{- if has (include "pipeshub-ai.sandboxMode" .) (list "e2b" "off") }}
+            {{- if has (include "pipeshub-ai.sandboxMode" .) (list "e2b" "boxd" "off") }}
             {{- $extraNames := list }}
             {{- range .Values.extraEnv }}
             {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}

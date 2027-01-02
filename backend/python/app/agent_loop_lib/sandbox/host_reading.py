@@ -18,7 +18,7 @@ which is the Docker host when the daemon runs on the same machine.
   node, so this mode never reads it;
 - broker mode, where the app has no credential for the Docker proxy: no
   reading, since the app cannot ask whether the daemon shares this kernel;
-- E2B runs elsewhere: no reading.
+- E2B and boxd run elsewhere: no reading.
 
 Every reader returns a ``HostSample`` and never raises; a field it cannot
 read is ``None``.
@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from app.agent_loop_lib.sandbox.capacity import fingerprint_same_machine
+from app.agent_loop_lib.sandbox.capacity import fingerprint_same_machine, is_remote
 from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
@@ -419,7 +419,7 @@ def resolve_live_mode(
     Blocking: it may ask the Docker proxy. Never raises."""
     if not settings.enabled:
         return LiveMode.off("disabled", "disabled by SANDBOX_LIVE_LIMIT")
-    if capacity.mode == "e2b":
+    if is_remote(capacity.mode):
         return LiveMode.off("remote", "remote backend")
     if capacity.mode == "local":
         return LiveMode(mode="on:cgroup", reader=cgroup_reader(), profile="cgroup", note="own cgroup")

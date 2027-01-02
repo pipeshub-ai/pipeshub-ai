@@ -230,7 +230,7 @@ class CodeSandboxOff(unittest.TestCase):
 
     def test_sbx4_a_mode_without_sandboxes_of_its_own_says_there_is_no_broker(self) -> None:
         dind = ["--set", "sandbox.dind.enabled=true"]
-        for mode in ("e2b", "off"):
+        for mode in ("e2b", "boxd", "off"):
             with self.subTest(mode=mode):
                 env = app_env(render(*RWX, "--set", f"config.sandboxMode={mode}"))
                 self.assertEqual(env["SANDBOX_BROKER_BACKEND"], "")
