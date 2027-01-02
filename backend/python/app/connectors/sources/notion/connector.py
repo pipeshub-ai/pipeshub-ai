@@ -724,7 +724,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     _COMMENT_RECHECK_UNTIMED_MS = 60 * 60 * 1000
     # Times a run tries one page, so a page one person cannot read may still be read as another.
     _COMMENT_RECHECK_TRIES_PER_RUN = 2
-    # The owed pages whose last read failed that the re-check's point keeps, to read them after the others.
+    # The owed pages an owed read tried and that still owe them, kept in the re-check's point to read after the others.
     _OWED_FAILED_MAX = 1000
     # Notion's average limit per connection (https://developers.notion.com/reference/request-limits), as the
     # connector declares it. The owed block comments a run reads cost at most half of what the time since the
@@ -829,8 +829,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._owed_budget: int | None = None
         # The re-check's point as this run first read it (None: not read yet).
         self._recheck_point_read: dict[str, Any] | None = None
-        # Owed pages whose last read failed, oldest failure first, as the re-check's point keeps them: read after
-        # the others, in that order. An ordered set (a dict's keys): a page that fails again moves to the end.
+        # Owed pages an owed read tried and that still owe them (it failed or was refused), oldest attempt first, as
+        # the re-check's point keeps them: read after the others, in that order. An ordered set (a dict's keys): a
+        # page tried again moves to the end; a read in full takes it off.
         self._owed_failed: dict[str, None] | None = None
         # The queue as this run last stored it, or read it when it stored none.
         self._owed_failed_stored: tuple[str, ...] = ()
@@ -2704,16 +2705,21 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return
         if self._owed_budget is None:
             self._owed_budget = await self._owed_request_budget()
-        # Newest first, a page whose last owed read was refused (its comments stored as unknown) after those, and one
-        # whose last read failed last of all, the oldest failure first: newest first alone, one page that fails every
-        # run would spend every run's budget, and the pages behind it would never get a turn.
+        # Pages no owed read has tried first, newest first; then every page one tried that still owes them (it failed,
+        # or Notion refused some of its comments), oldest attempt first. Newest first alone, one page that fails or is
+        # refused every run would spend every run's budget, and the pages behind it would never get a turn. The queue
+        # keeps the key it had when it held failed reads only, so a list stored before reads as the queue.
         queue = list(dict.fromkeys((await self._recheck_point_before()).get("owed_failed") or ()))
         if self._owed_failed is None:
             self._owed_failed = dict.fromkeys(queue)
             self._owed_failed_stored = tuple(queue)
-        failed_before = set(queue)
+        for i in queue:
+            if i in stored and i not in owed:
+                self._owed_failed.pop(i, None)  # no longer owed: read in full by another pass, or edited in full
+        tried = set(queue)
         todo_ids = set(todo)
-        todo = sorted((i for i in todo if i not in failed_before), key=lambda i: (
+        # Among the untried, an unknown comment state means a read before the queue existed was refused.
+        todo = sorted((i for i in todo if i not in tried), key=lambda i: (
             _reads_own_comments_only(owed[i]), _edit_part(owed[i]) or "", i), reverse=True)
         todo += [i for i in queue if i in todo_ids]
         # A person's token may lack "Read comments": it would read every block as having none.
@@ -2734,8 +2740,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if records:
                 batch.extend(records)
             if obj_id in self._comments_refused:
-                # Notion refused some of its comments: still owed (the read kept the mark), read by a later run.
+                # Notion refused some of its comments: still owed (the read kept the mark), read by a later run after
+                # the others, as a failed one is.
                 self._owed_failed.pop(obj_id, None)
+                self._owed_failed[obj_id] = None
                 continue
             if records is None or records:
                 read += 1
@@ -2749,7 +2757,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self._owed_failed[obj_id] = None  # to the end of the queue
         await self._keep_unread_owed_pages(unread)
         # Against what this run last stored, not what it first read: another person's pass may have written since.
-        failed = tuple(self._owed_failed)[-self._OWED_FAILED_MAX:]  # full: the oldest failures drop out
+        failed = tuple(self._owed_failed)[-self._OWED_FAILED_MAX:]  # full: the oldest attempts drop out
         if failed != self._owed_failed_stored:
             await self.pages_sync_point.update_sync_point(self._recheck_sync_point_key(), {"owed_failed": list(failed)})
             self._owed_failed_stored = failed
