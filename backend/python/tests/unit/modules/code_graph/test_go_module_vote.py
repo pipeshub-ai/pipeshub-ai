@@ -78,5 +78,5 @@ async def test_a_record_left_out_of_a_vote_read_is_read_again_before_the_vote_is
             reads.append(set(ids))
             return {r: facts(int(r[1:])) for r in ids if not (r == "r1" and len(reads) == 1)}     # r1 fails the first read only
 
-    assert await _go_specifiers(index, "o", Flaky()) == {"mod/0", "mod/1", "mod/2"}
+    assert await _go_specifiers(index, "o", Flaky()) == ({"mod/0", "mod/1", "mod/2"}, frozenset(), frozenset())
     assert reads == [{"r0", "r1", "r2"}, {"r1"}]

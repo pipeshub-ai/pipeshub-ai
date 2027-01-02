@@ -91,9 +91,9 @@ class World:
         self.lookups = 0
         real = self.blob.get_document_id_by_virtual_record_id
 
-        async def counted(vrid: str) -> dict | None:
+        async def counted(vrid: str, *, strict: bool = False) -> dict | None:
             self.lookups += 1
-            return await real(vrid)
+            return await real(vrid, strict=strict)
 
         self.blob.get_document_id_by_virtual_record_id = counted
 
