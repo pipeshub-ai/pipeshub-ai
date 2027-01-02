@@ -276,6 +276,17 @@ def page_labels_read_note(query: RecordQuery, rows: Iterable[Row]) -> str | None
     return policy.PAGE_LABELS_READ_SINCE.format(day=utc_day(min(stamps)))
 
 
+def page_labels_not_known_note(query: RecordQuery, rows: Iterable[Row]) -> str | None:
+    """``policy.PAGE_LABELS_NOT_KNOWN`` for the pages whose labels the query names but whose list it could not take, being
+    older than ``PAGE_LABELS_FRESH_MS`` or never stamped; None when it does not name labels or every list was taken."""
+    if not _names_labels(query):
+        return None
+    count = sum(1 for row in rows if carried_fields.reads_page_labels(row) and not (
+        isinstance((row.get(PAGE_ROW_SECTION) or {}).get(PAGE_LABELS_PROPERTY), list)
+        and fresh_read_at((row.get(PAGE_ROW_SECTION) or {}).get(PAGE_LABELS_READ_AT_PROPERTY)) is not None))
+    return policy.PAGE_LABELS_NOT_KNOWN.format(count=count) if count else None
+
+
 async def _run_record_query(
     graph_provider: IGraphDBProvider,
     context: EntityAccessContext,
@@ -496,6 +507,8 @@ async def _run_record_query(
     result.notes = _notes(query, walk, approximate=result.approximate)
     if read_since := page_labels_read_note(query, admitted_rows):
         result.notes.append(read_since)
+    if not_known := page_labels_not_known_note(query, admitted_rows):
+        result.notes.append(not_known)
     archived_matched = tally(query, archived).matched
     result.told_ids = _told(result, archived_matched) if of_rows else None
     if archived_matched:

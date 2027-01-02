@@ -33,6 +33,8 @@ NO_READABLE_PARENT = "(no parent you can open)"
 
 # A page's labels move no version, so an answer that read them says from when: the oldest read it took a list from.
 PAGE_LABELS_READ_SINCE = "page labels as read on or after {day}"
+# And how many pages it could not take a list from, with the same words each time: their labels are not known.
+PAGE_LABELS_NOT_KNOWN = "{count} pages: label list older than 30 days or never read"
 
 # Said, with the same words, whenever a person condition that commenters can answer meets a source whose commenters
 # are not all read yet: it names no record and no person, so it tells nothing about what the asker cannot open.
