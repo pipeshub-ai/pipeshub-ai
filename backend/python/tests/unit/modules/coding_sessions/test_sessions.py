@@ -245,6 +245,14 @@ def test_a_secret_in_a_path_or_a_branch_never_reaches_a_record() -> None:
     assert "Files changed" in stored[0] and "/a.py" in stored[0] and "Branch: fix/«REDACTED" in stored[0]
 
 
+@pytest.mark.parametrize("tool,name", [("Write", "file_path"), ("Edit", "file_path"), ("NotebookEdit", "notebook_path")])
+def test_an_assigned_secret_in_a_path_never_reaches_a_record(tool: str, name: str) -> None:
+    value = "q7Rk2mXv9Tz4" + "Lp8Wn3Yc6Bd1"
+    log = Log().user("Hello").tool(tool, {name: f"client_secret: {value}", "content": "x", "new_string": "x", "new_source": "x"})
+    stored = json.dumps(documents(log), ensure_ascii=False)
+    assert value not in stored and f"{tool} client_secret: «REDACTED:generic-secret»" in stored
+
+
 def test_a_slash_command_keeps_the_words_around_a_removed_secret() -> None:
     log = Log().user(_slash_command("staging --token hunter2hunter2"))
     assert [t.prompt for t in read_session(log.lines).turns] == ["/deploy staging --token «REDACTED:flag-secret»"]

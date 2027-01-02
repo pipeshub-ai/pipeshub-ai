@@ -298,7 +298,7 @@ class _Reader:
             path = _str(args.get("file_path") or args.get("notebook_path"))
             if path and path not in self.s.files:
                 self.s.files.append(path)
-            self.add("edit", f"{name} {path}\n{_diff(name, args)}", at)
+            self.add("edit", f"{name} {redact_text(path)}\n{_diff(name, args)}", at)
             if name == "Write" and is_plan_path(path):
                 self.plan(_str(args.get("content")), at, path)
         elif name == "ExitPlanMode":
