@@ -259,7 +259,7 @@ for (const theme of ['light', 'dark'] as const) {
         const card = (id: string) => page.getByTestId(`custom-source-card-${id}`);
         await expect(card('src-1')).toContainText('38 total, 38 indexed, 0 waiting, 0 failed');
         await expect(card('src-1')).toContainText('Ada Admin');
-        await expect(card('src-1')).toContainText(/Nov 3, 2026/);
+        await expect(card('src-1')).toContainText(/3 Nov 2026/);
         await expect(card('src-1').locator('img[src^="data:image/svg"]')).toBeVisible();
         await expect(card('paused')).toContainText('Paused');
         await expect(card('bare')).toContainText('No credential');
