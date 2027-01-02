@@ -6,10 +6,11 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import pytest
+
 from app.config.constants.arangodb import Connectors
 from app.connectors.sources.microsoft.common import column_attributes
 from app.connectors.sources.microsoft.common.column_sync import (
@@ -24,6 +25,9 @@ from app.modules.attributes.definition import AttributeType, Cardinality, Visibi
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.unit.connectors.attributes import sharepoint_world as world
 
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
 ORG, CONNECTOR, NAME = "org-1", "sp-1", Connectors.SHAREPOINT_ONLINE.value
 LOG = logging.getLogger("test.sharepoint.columns")
 
@@ -36,7 +40,7 @@ def _page(columns: list[Any], next_link: str | None = None) -> SimpleNamespace:
     return SimpleNamespace(value=columns, odata_next_link=next_link)
 
 
-def _reader(*pages: SimpleNamespace):
+def _reader(*pages: SimpleNamespace) -> Callable[[str | None], Awaitable[SimpleNamespace]]:
     calls: list[str | None] = []
 
     async def read(link: str | None) -> SimpleNamespace:

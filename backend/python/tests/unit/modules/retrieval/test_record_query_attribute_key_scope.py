@@ -12,6 +12,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+from app.config.constants.arangodb import Connectors
+from app.connectors.sources.notion.property_attributes import attribute_kit_for
+from app.models.entities import RecordType
+from app.modules.attributes.claims import encode_map
+from app.modules.attributes.definition import AttributeDefinition, AttributeType
 from app.modules.retrieval.attribute_key_scope import (
     GROUP_ROW_KEY,
     KEY_RECORD_TYPES,
@@ -23,12 +29,6 @@ from app.modules.retrieval.attribute_key_scope import (
     KEYS_SCOPED_BY_REPOSITORY,
     in_key_scope,
 )
-
-from app.config.constants.arangodb import Connectors
-from app.connectors.sources.notion.property_attributes import attribute_kit_for
-from app.models.entities import RecordType
-from app.modules.attributes.claims import encode_map
-from app.modules.attributes.definition import AttributeDefinition, AttributeType
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.evaluate import (
     NO_VALUE,
@@ -316,7 +316,6 @@ def test_a_sharepoint_column_key_applies_only_to_the_files_of_its_library() -> N
     from app.connectors.sources.microsoft.common.column_attributes import (
         attribute_kit_for as sharepoint_kit,
     )
-
     from tests.unit.connectors.attributes import sharepoint_world as sp
 
     kit = sharepoint_kit("sp-app", Connectors.SHAREPOINT_ONLINE.value)
@@ -353,7 +352,6 @@ def test_a_sharepoint_file_whose_fields_were_not_read_is_unknown_never_missing()
     from app.connectors.sources.microsoft.common.column_attributes import (
         attribute_kit_for as sharepoint_kit,
     )
-
     from tests.unit.connectors.attributes import sharepoint_world as sp
 
     kit = sharepoint_kit("sp-app", Connectors.SHAREPOINT_ONLINE.value)

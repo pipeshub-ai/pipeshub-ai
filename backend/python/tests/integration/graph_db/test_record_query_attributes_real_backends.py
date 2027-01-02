@@ -41,6 +41,9 @@ from app.connectors.sources.github.issue_labels import (
     issue_record,
     repository_definition,
 )
+from app.connectors.sources.microsoft.common.column_attributes import (
+    attribute_kit_for as sharepoint_kit_for,
+)
 from app.connectors.sources.notion.property_attributes import attribute_kit_for
 from app.models.entities import (
     CommentRecord,
@@ -73,7 +76,7 @@ from tests.integration.real_graph import (
     connect_neo4j,
     connect_postgres,
 )
-from tests.unit.connectors.attributes import notion_world
+from tests.unit.connectors.attributes import notion_world, sharepoint_world
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -729,6 +732,71 @@ async def test_a_github_label_key_is_missing_only_on_the_issues_of_its_own_repos
     assert await ask({"field": web, "missing": True}) == ({"gh-web-none"}, {})
     assert await ask({"field": web, "missing": False}) == ({"gh-web-bug"}, {})
     assert await ask({"field": web, "missing": True}, answered=False) == (set(), {web: 2})
+
+
+async def _seed_sharepoint(g: Graph) -> tuple[str, dict[str, AttributeDefinition]]:
+    """A SharePoint connector of Ann's with two libraries' columns: in Contracts one file signed, one holding a choice
+    since removed and one with no value, and a folder; in Invoices one file, whose Status is another key. Each file's
+    group at the source is its library's drive, as the connector stores it, and a site page of the connector holds no
+    column."""
+    app, ann = f"{g.org}-app-sharepoint", f"{g.org}-ann"
+    kit = sharepoint_kit_for(app, Connectors.SHAREPOINT_ONLINE.value)
+    found = kit.definitions(sharepoint_world.DEFINITIONS)
+    await g.graph.batch_upsert_nodes([{"id": app, "orgId": g.org, "name": "SharePoint", "type": "SHAREPOINT ONLINE",
+                                       "appGroup": "Microsoft", "scope": "team", "isActive": True,
+                                       "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], C.APPS.value)
+    await g.graph.batch_create_edges([_edge(ann, C.USERS.value, app, C.APPS.value, syncState="COMPLETED",
+                                            lastSyncUpdate=1)], C.USER_APP_RELATION.value)
+    lib_c, lib_i = sharepoint_world.LIB_CONTRACTS, sharepoint_world.LIB_INVOICES
+    files = {"sp-signed": (lib_c, sharepoint_world.RECORDS[0]), "sp-archived": (lib_c, sharepoint_world.RECORDS[1]),
+             "sp-bare": (lib_c, {"drive_id": lib_c, "fields": {}}), "sp-invoice": (lib_i, sharepoint_world.RECORDS[2])}
+    common = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_name": Connectors.SHAREPOINT_ONLINE,
+              "connector_id": app, "version": 1, "source_created_at": NOW - DAY,
+              "indexing_status": ProgressStatus.COMPLETED.value, "extraction_status": ProgressStatus.COMPLETED.value}
+    await g.graph.batch_upsert_records([
+        *[FileRecord(id=g.rid(name), external_record_id=g.rid(name), record_name=f"{name}.docx",
+                     record_type=RecordType.FILE, is_file=True, extension="docx", weburl=f"https://example.test/{name}",
+                     external_record_group_id=drive, source_updated_at=NOW - i * 1000, **common)
+          for i, (name, (drive, _)) in enumerate(files.items())],
+        WebpageRecord(id=g.rid("sp-page"), external_record_id=g.rid("sp-page"), record_name="Home",
+                      record_type=RecordType.SHAREPOINT_PAGE, weburl="https://example.test/sp-page",
+                      external_record_group_id=lib_c, source_updated_at=NOW, **common),
+    ])
+    for name, (_, payload) in files.items():
+        values = kit.values(payload, found.fetched)
+        await _set_claims(g, g.rid(name), {"sourceAttributes": encode_map(values) if values else None})
+    names = [*files, "sp-page"]
+    await g.graph.batch_create_edges([_edge(app, C.APPS.value, g.rid(n), C.RECORDS.value, relationshipType="PARENT_CHILD")
+                                      for n in names], C.NODE_RELATIONS.value)
+    await g.graph.batch_create_edges([_edge(g.rid(n), C.RECORDS.value, app, C.APPS.value) for n in names],
+                                     C.BELONGS_TO.value)
+    await g.graph.batch_create_edges([_edge(ann, C.USERS.value, g.rid(n), C.RECORDS.value, type="USER", role="READER")
+                                      for n in names], C.PERMISSION.value)
+    return app, {d.key: d for d in found.definitions}
+
+
+async def test_a_sharepoint_column_key_is_missing_only_on_the_files_of_its_own_library(seeded: Graph) -> None:
+    """Contracts' Status is a key of Contracts: the Invoices file (whose Status is another key) and the site page are in
+    neither ``missing: true`` nor ``missing: false``, and not unknown while the key is read; a choice since removed
+    from the column still holds the key."""
+    g = seeded
+    app, defs = await _seed_sharepoint(g)
+    context = dataclasses.replace(_context(g), record_level_app_ids=frozenset({*g.apps.values(), app}))
+    status = f"{app}/{sharepoint_world.ref(sharepoint_world.LIB_CONTRACTS, 'Status')}"
+    invoice_status = f"{app}/{sharepoint_world.ref(sharepoint_world.LIB_INVOICES, 'Status')}"
+
+    async def ask(cond: dict[str, Any], *, answered: bool = True) -> tuple[set[str], dict[str, int]]:
+        binding = attr.AttributeBinding(defs, frozenset(defs) if answered else frozenset())
+        query = RecordQuery.model_validate({"where": [cond], "limit": 50})
+        result = await run_record_query(g.graph, context, query, attributes=binding, anchor=TimeAnchor(NOW), window=3,
+                                        people_and_companies=True)
+        return {r["record_id"].removeprefix(f"{g.org}-") for r in result.rows}, dict(result.unknown)
+
+    assert await ask({"field": status, "missing": True}) == ({"sp-bare"}, {})
+    assert await ask({"field": status, "missing": False}) == ({"sp-signed", "sp-archived"}, {})
+    assert await ask({"field": status, "in": ["Signed"]}) == ({"sp-signed"}, {})
+    assert await ask({"field": invoice_status, "missing": False}) == ({"sp-invoice"}, {})
+    assert await ask({"field": status, "missing": True}, answered=False) == (set(), {status: 3})
 
 
 # ---------------------------------------------------------------- a record type its connector writes no values on
