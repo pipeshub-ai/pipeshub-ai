@@ -519,6 +519,9 @@ def test_the_view_says_when_a_source_was_left_out(left_out: bool) -> None:
         got, same = expand(graph, "ada", [opened]).json(), expand(world(), "ada", [opened]).json()
         assert got["page"]["incomplete"] is (left_out and by_source), opened
         assert (got["nodes"], got["edges"]) == (same["nodes"], same["edges"])
+        counted = expand(graph, "ada", [opened], count=True).json()
+        assert [a["atLeast"] for a in counted["anchors"]] == [left_out and by_source], opened
+        assert counted["page"]["truncated"] is False
     for query in ("plan", "nothing is called this"):
         found = search(graph, "ada", query).json()
         assert found.get("incomplete", False) is left_out

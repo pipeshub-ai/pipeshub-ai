@@ -7100,8 +7100,8 @@ components:
             required: [id, total]
             properties:
               id: { type: string }
-              total: { type: integer, description: "Edges the read held for this anchor, counted up to the first edge after the page. Exact when `page.truncated` is false; a lower bound when it is true. On a counted read (`count: true`, first page), the edges the caller may see, up to 1,000." }
-              atLeast: { type: boolean, description: "Present on a counted read. True when the count stopped at 1,000 or at the scan budget, so `total` is a lower bound." }
+              total: { type: integer, description: "Edges the read held for this anchor, counted up to the first edge after the page. Exact when `page.truncated` and `page.incomplete` are both false; otherwise a lower bound. On a counted read (`count: true`, first page), the edges the caller may see, up to 1,000; `atLeast` then says whether it is a lower bound." }
+              atLeast: { type: boolean, description: "Present on a counted read. True when the count stopped at 1,000 or at the scan budget, or not every source the caller can open records in could be read, so `total` is a lower bound." }
         page:
           type: object
           additionalProperties: false
@@ -34053,7 +34053,8 @@ components:
             the caller's access, so an entity the caller can reach may be missing. Every listed result
             was checked; search again for the rest. Also when not every source the caller can open
             records in could be read, which searching again does not change; `incompleteNote` says which.
-            Absent when the search finished. A search that checked nothing at all fails with 503 instead.
+            Absent when the search finished and every such source was read. A search that checked nothing at
+            all fails with 503 instead.
         incompleteNote:
           type: string
           description: Set with `incomplete`; says what it means for the results.
@@ -34447,7 +34448,7 @@ components:
             $ref: '#/components/schemas/RetrieveChunk'
         incomplete:
           type: boolean
-          description: True when part of the search could not run.
+          description: True when part of the search could not run, or not every source the caller can open records in could be read.
         message:
           type: string
           nullable: true
@@ -113710,12 +113711,12 @@ paths:
         answer is `404` with the same body every time.
 
         `limit` caps the neighbours read, so a response holds at most 100 new nodes. `anchors[].total` counts the
-        edges the read held for each anchor, up to the first edge after the page: exact when `page.truncated` is
-        false and a lower bound when it is true. Page with
+        edges the read held for each anchor, up to the first edge after the page: exact when `page.truncated` and
+        `page.incomplete` are both false, otherwise a lower bound. Page with
         `page.nextCursor`: an opaque offset into the same deterministic walk, so a cursor from another request
         is harmless; a malformed one is `400`. Paging ends about 5,100 rows into one walk: past that `page.truncated`
         stays true with no `page.nextCursor`. `page.incomplete` is true only when the scan budget ran out before
-        every edge was seen. The scope is the source's own: `code:read` for `code`, `kb:read` for `knowledge`. A failed access check or store
+        every edge was seen, or not every source the caller can open records in could be read. The scope is the source's own: `code:read` for `code`, `kb:read` for `knowledge`. A failed access check or store
         read is `503`, never an empty graph. Large bodies are gzip-compressed when the client accepts it.
         Answers are never cached (`Cache-Control: private, no-store`).
 

@@ -81,7 +81,9 @@ A request carries the definition. It says what to count and nothing about who co
 
 **One clock reading an answer.** `Viewer.now_ms` is the only one; every relative date and every tile reads it.
 
-**One odd record costs its own value.** `source._Rows` leaves out numbers and dates that no source should have sent (not a number, infinite, beyond any calendar) before the record query sees them.
+**One odd record costs its own value.** `source._Rows` leaves out numbers and dates that no source should have sent (not a number, infinite, beyond any calendar) before the record query sees them, in a row and in a combination of rows. A new read of record values raises there until it has the same bounds.
+
+**The page counts records by what they have in common.** Its route alone asks for that (`RecordsSource(folded=True)`): the store then hands over each combination of the deciding values once, and the result names no record (`matched_ids` is None). A source that a tool wraps leaves it off, since the label of an answer needs the ids. What is read is in `record_query/folded.py`; a field added to a condition or a grouping is covered by its test, which walks the field registry. A value that the judging reads and the count does not ask for makes the tile slow and not wrong: its records are read one by one, and `_tell` writes `record_query.counted_one_by_one` with the lines of the answer.
 
 **The engine is called as it is.** No limit of the record query is repaired here, and no record is counted from rows. A count made from rows would have to go through `split_archived`.
 

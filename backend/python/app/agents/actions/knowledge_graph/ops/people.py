@@ -152,7 +152,7 @@ async def execute_find_records_by_person(
                 asked, wanted_roles, wanted_types, next_cursor,
                 is_self=is_self, limit=bounded_limit,
             )
-            return True, f"No readable records in this part of the listing yet. Continue with: {again}"
+            return True, _dated(f"No readable records in this part of the listing yet. Continue with: {again}", context)
         if cursor:
             return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, reach_notes(context))))
         return True, _dated(_no_match(state, asked, context), context)

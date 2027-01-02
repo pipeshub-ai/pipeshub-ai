@@ -16,6 +16,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
 )
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
+from app.modules.retrieval.record_query.policy import SOURCES_LEFT_OUT
 from app.modules.retrieval.record_query.pushdown import pushdown
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 
@@ -94,6 +95,37 @@ async def test_a_capped_count_of_the_callers_roles_is_reported_as_at_least(engin
     _, text = await op.execute_find_records(_state(TURN), where=[{"person": {"ids": ["me"]}}])
     assert op.CALLER_HOLDS_AT_LEAST_MSG.format(n=20_000) in text
     assert op.CALLER_HOLDS_OTHER_MSG.format(n=20_000) not in text
+
+
+LEFT_OUT = {"sources_left_out": True, "not_exact": [SOURCES_LEFT_OUT]}
+
+
+@pytest.mark.parametrize("dated", [False, True])
+async def test_no_role_is_not_said_where_a_source_was_left_out(engine: AsyncMock, dated: bool) -> None:
+    """With the turn's dates a second count asks for any role; without them the listing itself has asked it."""
+    engine.side_effect = lambda *_, **__: RecordQueryResult(total=0, **LEFT_OUT)
+    _, text = await op.execute_find_records(_state(TURN if dated else None), where=[{"person": {"ids": ["me"]}}])
+    assert engine.call_count == 1 + dated
+    assert "You hold" not in text and SOURCES_LEFT_OUT in text
+
+
+async def test_no_role_is_not_said_where_the_count_of_roles_stopped(engine: AsyncMock) -> None:
+    engine.side_effect = [RecordQueryResult(total=0), RecordQueryResult(total=0, approximate=True, stopped="incomplete")]
+    _, text = await op.execute_find_records(_state(TURN), where=[{"person": {"ids": ["me"]}}])
+    assert "You hold" not in text
+
+
+@pytest.mark.parametrize(("listing", "said"), [
+    ({}, op.CALLER_HOLDS_AT_LEAST_MSG),  # the sources it keeps to were all read, so none of the caller's records meets it
+    (LEFT_OUT, op.CALLER_HOLDS_READ_MSG),
+])
+async def test_the_callers_roles_are_a_least_number_where_a_source_was_left_out(
+    engine: AsyncMock, listing: dict[str, Any], said: str,
+) -> None:
+    engine.side_effect = [RecordQueryResult(total=0, **listing), RecordQueryResult(total=3, **LEFT_OUT)]
+    _, text = await op.execute_find_records(_state(TURN), where=[{"person": {"ids": ["me"]}}])
+    assert said.format(n=3) in text.splitlines()
+    assert text.count("You hold") == 1
 
 
 async def test_a_failed_caller_note_keeps_the_completed_empty_listing(engine: AsyncMock) -> None:

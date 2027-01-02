@@ -9,12 +9,14 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import os
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from app.modules.dashboards.evaluator import Asked, answer
 from app.modules.dashboards.limits import Limits
+from app.modules.dashboards.source import RecordsSource
 from app.utils import clock
 from tests.integration.graph_db.test_dashboard_tiles_real_backends import (
     Written,
@@ -97,7 +99,8 @@ async def test_every_person_is_shown_what_the_reference_says(store: IGraphDBProv
     assert values or WORLDS < 5
 
 
-async def test_a_count_says_that_something_was_left_out(store: IGraphDBProvider) -> None:  # noqa: F811
+@pytest.mark.parametrize("folded", [True, False])
+async def test_a_count_says_that_something_was_left_out(store: IGraphDBProvider, folded: bool) -> None:  # noqa: F811
     async with written(store, tickets("team", 3)) as listed:
         said = []
         for label in ("", "nobody writes this"):
@@ -105,7 +108,8 @@ async def test_a_count_says_that_something_was_left_out(store: IGraphDBProvider)
             world = _wrapped(listed, left_out=True)
             definition = served.definition([{"type": "number", "title": "a", "width": "half", "query": "q"}], {"q": where})
             got = await answer(Asked(definition, ("t1",)), lambda world=world: world.viewer(t.Request(w.ADMIN)), Limits(served.Leases()),
-                               org_id=world.org, user_id=world.id(w.ADMIN), started=clock.monotonic())
+                               org_id=world.org, user_id=world.id(w.ADMIN), started=clock.monotonic(),
+                               source_of=partial(RecordsSource, folded=folded))
             (tile,) = got.body["tiles"]
             said.append((tile["status"], tile["reason"], tile["value"], tile.get("leftOut")))
     assert said == [("partial", "at_least", 3, True), ("partial", "unfinished", None, True)]

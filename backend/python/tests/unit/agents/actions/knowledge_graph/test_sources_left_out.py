@@ -9,7 +9,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -52,7 +52,7 @@ from tests.unit.agents.actions.knowledge_graph import test_timeline as dated
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterator
 
 APP, FAR = "app-1", "far-1"
 CONTEXT = EntityAccessContext(
@@ -66,8 +66,17 @@ GAPS = {
     "more, without saying which": {"left_out": True},
 }
 _EMPTY = EntityRecordPage(records=[], next_offset=None)
+_LOADING = (co_mentions, entity_search, search_op, op, values, entity_records, people, entity_discovery)
+_REAL = [module.load_entity_access_context for module in _LOADING]
 ANN = {"id": "u-ann", "fullName": "Ann Lee", "email": "ann@x.io"}
 NAMESAKE = {"id": "u-ann2", "fullName": "Ann Lee", "email": "ann.lee@y.io"}
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _the_next_file_loads_the_real_context() -> Iterator[None]:
+    """Once every patch of this file is undone: a stand-in that stays would be the context of whatever runs next."""
+    yield
+    assert [module.load_entity_access_context for module in _LOADING] == _REAL
 
 
 def _rows(count: int) -> list[dict[str, Any]]:
@@ -86,7 +95,7 @@ class World:
     def __init__(self, patcher: pytest.MonkeyPatch, context: EntityAccessContext) -> None:
         self.context, self.patch = context, patcher
         patcher.setattr(entity_filters, "get_entity_access_context", AsyncMock(return_value=context))
-        for module in (co_mentions, entity_search, search_op, op, values, entity_records, people, entity_discovery):
+        for module in _LOADING:
             patcher.setattr(module, "load_entity_access_context", AsyncMock(return_value=context))
             if hasattr(module, "resolve_frontend_url"):
                 patcher.setattr(module, "resolve_frontend_url", AsyncMock(return_value=None))
@@ -113,6 +122,12 @@ class World:
 
     async def nobody_by_the_name(self) -> str:
         return await self.by_person({}, [])
+
+    async def nothing_yet_in_a_persons_listing(self) -> str:
+        pages = {"u-ann": EntityRecordPage(records=[], next_offset=7)}
+        text = await self.by_person(pages, [ANN])
+        assert "Continue with: " in text
+        return text
 
     async def namesakes(self) -> str:
         page = EntityRecordPage(records=_rows(1), next_offset=None)
@@ -312,6 +327,7 @@ class World:
 
 ANSWERS = [
     World.a_persons_records, World.nobody_by_the_name, World.namesakes, World.past_a_persons_last_page,
+    World.nothing_yet_in_a_persons_listing,
     World.an_entitys_records, World.an_entity_with_an_alias, World.no_record_of_an_entity, World.past_an_entitys_last_page,
     World.mentioned_together, World.nothing_of_this_kind_mentioned_together, World.no_record_to_be_mentioned_in,
     World.records_with_a_value, World.no_record_with_a_value, World.past_the_last_value, World.a_value_in_no_source_read,
@@ -348,7 +364,8 @@ async def test_a_search_says_when_titles_were_not_looked_up_everywhere(monkeypat
     """The content of a search is read by its own access: only the names of records not indexed yet may be missing."""
     async def said(context: EntityAccessContext, *matches: object) -> str:
         with monkeypatch.context() as patcher:
-            result, _, rendering = await _search_with(patcher, context, found=found, matches=matches)
+            _loading(patcher, context)
+            result, _, rendering = await titles._search(titles._found() if found else titles._empty(), list(matches))
             rendering.lookup.assert_awaited_once()
         return str(result)
 
@@ -360,29 +377,22 @@ async def test_a_search_says_when_titles_were_not_looked_up_everywhere(monkeypat
         assert (await said(context, titles._match())).count(note) == 1
 
 
-async def _search_with(patcher: pytest.MonkeyPatch, context: EntityAccessContext, *, found: bool, matches: tuple[object, ...]) -> Any:  # noqa: ANN401
+def _loading(patcher: pytest.MonkeyPatch, context: EntityAccessContext) -> None:
+    """The search reads ``context``: on the rendering's own stack, which is undone in the order it was built."""
     entered = titles._Rendering.__enter__
 
     def enter(rendering: titles._Rendering) -> titles._Rendering:
         entered(rendering)
-        patcher.setattr(search_op, "load_entity_access_context", AsyncMock(return_value=context))
+        rendering.stack.enter_context(patch.object(search_op, "load_entity_access_context", AsyncMock(return_value=context)))
         return rendering
 
     patcher.setattr(titles._Rendering, "__enter__", enter)
-    return await titles._search(titles._found() if found else titles._empty(), list(matches))
 
 
 async def test_a_failed_title_lookup_says_only_that(monkeypatch: pytest.MonkeyPatch) -> None:
     """That note already says that a record may exist though it is not listed."""
     with monkeypatch.context() as patcher:
-        entered = titles._Rendering.__enter__
-
-        def enter(rendering: titles._Rendering) -> titles._Rendering:
-            entered(rendering)
-            patcher.setattr(search_op, "load_entity_access_context", AsyncMock(return_value=replace(CONTEXT, left_out=True)))
-            return rendering
-
-        patcher.setattr(titles._Rendering, "__enter__", enter)
+        _loading(patcher, replace(CONTEXT, left_out=True))
         result, _, _ = await titles._search(titles._found(), RuntimeError("down"))
     assert search_op.TITLE_LOOKUP_GAP_NOTE in result and search_op.TITLE_SOURCES_LEFT_OUT_NOTE not in result
 

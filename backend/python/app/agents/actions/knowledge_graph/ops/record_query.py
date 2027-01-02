@@ -208,6 +208,8 @@ NO_MATCHES_MSG = "No records you can open match these conditions."
 # An empty listing by the caller reads like a lookup that missed them: these say it did not.
 CALLER_HOLDS_OTHER_MSG = "You hold a role on {n} records you can open; none of them meets these conditions."
 CALLER_HOLDS_AT_LEAST_MSG = "You hold a role on at least {n} records you can open; none of them meets these conditions."
+# Beside a source that was not read, which may hold a record that meets them.
+CALLER_HOLDS_READ_MSG = "You hold a role on at least {n} records you can open; none of those that were read meets these conditions."
 CALLER_HOLDS_NONE_MSG = "You hold no role on any record you can open, so no listing by you can find records."
 PEOPLE_NOT_ALLOWED_MSG = (
     "People and organisation conditions are not available in this workspace; filter by the other fields."
@@ -298,6 +300,7 @@ _PHRASE_WHY = {
     "no_lexical_index": "there is no keyword index to look it up in",
     "timeout": "the lookups timed out",
     "partial_matches": "the count of matches stopped, so only part of them were tested",
+    "sources_left_out": "not every source you can open records in was read",
     "no_filter": "with no filter, a lookup cannot be checked to the end; each text is counted once",
     "turn_filters": "a lookup over every record cannot keep to this conversation's people or dates; add a condition "
                     "(a source, project or date) to count it",
@@ -1011,7 +1014,8 @@ async def _caller_note(
     apps: list[str] | None, correlation_id: str, people_and_companies: bool,
 ) -> str:
     """For an empty listing by the caller, whether they hold any role on a
-    readable record at all: counted by the engine, so through the same access check."""
+    readable record at all: counted by the engine, so through the same access check. Nothing where that is not known: a
+    source was not read, or the count stopped."""
     if result.total or result.approximate or not _asks_for_caller(query):
         return ""
     anyone = RecordQuery.model_validate({"where": [{"person": {"ids": [SELF_ID]}}]})
@@ -1019,7 +1023,7 @@ async def _caller_note(
     if not query.turn_window and [c.model_dump(exclude_none=True) for c in query.where] == [
         c.model_dump(exclude_none=True) for c in anyone.where
     ]:
-        return CALLER_HOLDS_NONE_MSG
+        return "" if result.sources_left_out else CALLER_HOLDS_NONE_MSG
     try:
         held = await run_record_query(state["graph_provider"], context, anyone, apps=apps,
                                       correlation_id=correlation_id, user_id=knowledge_user_id_of(state),
@@ -1027,9 +1031,11 @@ async def _caller_note(
     except EntityAccessError:  # the note is advisory: it never turns a completed listing into a failed lookup
         logger.warning("record query %s caller note: did not run", correlation_id)
         return ""
+    more = held.approximate or held.sources_left_out
     if not held.total:
-        return CALLER_HOLDS_NONE_MSG
-    return (CALLER_HOLDS_AT_LEAST_MSG if held.approximate else CALLER_HOLDS_OTHER_MSG).format(n=held.total)
+        return "" if more else CALLER_HOLDS_NONE_MSG
+    holds = CALLER_HOLDS_AT_LEAST_MSG if more else CALLER_HOLDS_OTHER_MSG
+    return (CALLER_HOLDS_READ_MSG if result.sources_left_out else holds).format(n=held.total)
 
 
 def _states_left_out(cond: Condition) -> list[str]:
@@ -1947,9 +1953,14 @@ def _text_lines(
     scope = ("records you can open" if not query.where
              else f"among the {searchable} matches searchable by text" if unsearchable else "matches")
     for found in result.contains:
+        # A count over every match that was read, where more may match in a source that was not.
+        reason = found.reason if not found.complete else "sources_left_out" if result.sources_left_out else None
+        complete = found.complete and reason is None
         # "At least 0" reads as a finding; a lookup that found nothing before it stopped counted nothing.
-        count = f"{found.count}" if found.complete else f"at least {found.count}" if found.count else "not counted"
-        why = "" if found.complete else f"; {_PHRASE_WHY.get(found.reason or '', 'not every passage was checked')}"
+        count = f"{found.count}" if complete else "not counted" if not found.count else (
+            # Matches that may be too many give no lower bound of those that hold the phrase either.
+            f"{found.count}" if found.complete and _unbounded(result) else f"at least {found.count}")
+        why = "" if complete else f"; {_PHRASE_WHY.get(reason or '', 'not every passage was checked')}"
         lines.append(f'Contains "{found.phrase}" ({number_label(NumberClass.CONTAINS)}): {count} {scope}{why}')
     return lines
 

@@ -21,7 +21,12 @@ from app.modules.retrieval.record_query.model import (
     RecordQueryResult,
 )
 from app.modules.retrieval.record_query.paging import NEWEST, encode_cursor
-from app.modules.retrieval.record_query.policy import WORDS_ONLY_RANKING
+from app.modules.retrieval.record_query.policy import (
+    CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND,
+    SOURCES_LEFT_OUT,
+    SOURCES_LEFT_OUT_NO_BOUND,
+    WORDS_ONLY_RANKING,
+)
 from app.modules.retrieval.record_query.text_step import (
     TEXT_EMBED_WAIT_SECONDS,
     Hits,
@@ -93,6 +98,21 @@ async def test_a_phrase_count_that_could_not_finish_is_at_least_and_says_why(wor
     world["outcome"] = TextOutcome(contains=[PhraseCount(phrase="refund", count=4, complete=False, reason="lookups_spent")])
     _, text = await op.execute_find_records(_state_with_search(), where=WHERE, text={"phrases": ["refund"]})
     assert ": at least 4 among the 2 matches searchable by text; too many records hold its words to check them all" in text
+
+
+@pytest.mark.parametrize(("count", "lines", "said"), [
+    (1, [SOURCES_LEFT_OUT], "at least 1"),
+    (0, [SOURCES_LEFT_OUT], "not counted"),
+    (1, [CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND, SOURCES_LEFT_OUT_NO_BOUND], "1"),  # the matches may be too many, so those that hold the phrase may be too
+])
+async def test_a_phrase_count_is_no_final_number_beside_a_source_left_out(
+    world: dict[str, Any], count: int, lines: list[str], said: str,
+) -> None:
+    world["engine"].return_value.sources_left_out = True
+    world["engine"].return_value.not_exact = lines
+    world["outcome"] = TextOutcome(contains=[PhraseCount(phrase="refund", count=count, complete=True)])
+    _, text = await op.execute_find_records(_state_with_search(), where=WHERE, text={"phrases": ["refund"]})
+    assert f"): {said} among the 2 matches searchable by text; not every source you can open records in was read" in text
 
 
 @pytest.mark.parametrize(("outcome", "line"), [

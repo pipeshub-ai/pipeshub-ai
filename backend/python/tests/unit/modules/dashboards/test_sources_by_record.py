@@ -10,6 +10,7 @@ import pytest
 
 from app.agents.actions.dashboards import tools
 from app.agents.actions.dashboards import words as said_to_the_model
+from app.config.constants.arangodb import Connectors
 from app.modules.dashboards.evaluator import Asked
 from app.modules.retrieval.record_query import engine, policy
 from app.modules.retrieval.record_query.model import RecordQuery
@@ -70,8 +71,11 @@ def _without_marks(body: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _tile(store: Store, where: tuple[dict[str, Any], ...] = (TICKETS,), request: t.Request = ADMIN, **tile: Any) -> dict[str, Any]:  # noqa: ANN401
+    """As the page shows it, whose records are counted by what they have in common. Counted one by one it says the same."""
     definition = served.definition([{**NUMBER, **tile}], {"q": where})
-    return (await served.ask(store, Asked(definition, ("t1",)), request))["tiles"][0]
+    folded, each = [_without_marks(await served.ask(store, Asked(definition, ("t1",)), request, folded=folded))["tiles"][0] for folded in (True, False)]
+    assert folded == each
+    return {k: v for k, v in folded.items() if k != "nextPageMark" or v}
 
 
 EVERY_APP = frozenset({w.RECORD_LEVEL_APP, w.APP_LEVEL_APP, w.DEMO_APP})
@@ -144,6 +148,47 @@ async def test_what_was_left_out_is_said(monkeypatch: pytest.MonkeyPatch, tile: 
     assert "nextPageMark" not in got
     assert "otherGroups" not in got
     assert (whole["status"], "leftOut" in whole) == ("ok", False)
+
+
+@pytest.mark.parametrize("seed", range(SEED, SEED + 25))
+async def test_of_any_question_both_ways_of_counting_say_what_was_left_out(monkeypatch: pytest.MonkeyPatch, seed: int) -> None:
+    ((case, definition),) = said_by_a_dashboard(seed, 1)
+    asked = Asked(definition, ("t1",))
+    with served.serving(monkeypatch), clock.use_clock(NOW_MS):
+        for request in case.requests:
+            for store in (Store(case.records, left_out=True), Store(case.records, EVERY_APP, left_out=True)):
+                folded, each = [_without_marks(await served.ask(store, asked, request, folded=way)) for way in (True, False)]
+                assert folded == each, (seed, request)
+                (tile,) = folded["tiles"]
+                assert tile["status"] != "ok"
+                assert tile.get("leftOut") or tile["value"] is None, (seed, request, tile)
+
+
+class Chats(Store):
+    """Everything comes from a chat source, of whose records some may not name every author yet."""
+
+    async def get_entity_access_context(self, *args: Any, **kw: Any) -> dict[str, Any]:  # noqa: ANN401
+        found = await super().get_entity_access_context(*args, **kw)
+        return {**found, "apps": [{**a, "type": Connectors.SLACK_WORKSPACE.value} for a in found["apps"]]}
+
+    async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        return dict.fromkeys(app_ids)
+
+
+@pytest.mark.parametrize("tile", [{}, {"type": "bar", "group_by": {"field": "status"}}])
+@pytest.mark.parametrize(("where", "left_out", "reason", "value"), [
+    ({"person": {"role": "author", "is": "me"}}, False, "at_least", 2), ({"person": {"role": "author", "is": "me"}}, True, "at_least", 2),
+    ({"not": {"person": {"role": "author", "is": "me"}}}, False, "source_unsettled", 2),
+    ({"not": {"person": {"role": "author", "is": "me"}}}, True, "unfinished", None),
+], ids=["mine", "mine, and a source left out", "not mine", "not mine, and a source left out"])
+async def test_a_number_that_may_be_too_high_is_no_least_number_beside_a_source_left_out(
+    monkeypatch: pytest.MonkeyPatch, where: dict[str, Any], left_out: bool, reason: str, value: int | None, tile: dict[str, Any],
+) -> None:
+    records = [*tickets("mine", 2, people=[w.person_on("AUTHORED_BY", w.ADMIN)]), *tickets("theirs", 2)]
+    with served.serving(monkeypatch):
+        got = await _tile(Chats(records, left_out=left_out), (where,), **tile)
+    assert (got["status"], got["reason"], got["value"], got.get("leftOut", False)) == ("partial", reason, value, left_out)
+    assert "lowerBound" not in got
 
 
 @pytest.mark.parametrize("where", [

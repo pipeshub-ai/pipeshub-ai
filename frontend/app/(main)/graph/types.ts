@@ -61,7 +61,7 @@ export interface ExpandRequest {
 export interface ExpandResponse {
   nodes: GraphNode[];
   edges: GraphEdge[];
-  /** `total` is exact when `page.truncated` is false, or on a counted read when `atLeast` is false. */
+  /** `total` is exact when `page.truncated` and `page.incomplete` are false, or on a counted read when `atLeast` is false. */
   anchors: { id: NodeId; total: number; atLeast?: boolean }[];
   page: { truncated: boolean; incomplete: boolean; nextCursor?: string };
   graphStatus: GraphStatus;
