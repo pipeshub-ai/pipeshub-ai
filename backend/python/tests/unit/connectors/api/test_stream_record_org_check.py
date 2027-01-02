@@ -16,6 +16,7 @@ from fastapi import HTTPException
 import app.edition_config  # noqa: F401  (binds the edition seams before the router loads)
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.api import router as router_mod
+from tests.support.log_capture import assert_not_logged
 from tests.support.record_access import InMemoryRecordAccess
 
 SENTINEL = object()
@@ -132,3 +133,30 @@ async def test_internal_content_route_org_matrix(claims: dict, record_org: objec
         assert out["is_admin"] is False and out["org_id"] == "org-1"
     else:
         assert graph.access.asked_about == []
+
+
+async def _refused_stream(graph: MagicMock, caplog: pytest.LogCaptureFixture) -> list[Any]:
+    async def refuse_folder(**_: object) -> None:
+        raise HTTPException(status_code=400, detail="Cannot stream folder Payroll 2026")
+
+    with patch.object(router_mod, "_resolve_record_content_response", new=refuse_folder), \
+            caplog.at_level("INFO"), pytest.raises(HTTPException):
+        await router_mod.stream_record(
+            _request({"orgId": "org-1", "userId": "u1"}), RECORD_ID, convertTo=None, version=None,
+            graph_provider=graph, config_service=MagicMock(),
+        )
+    return [r for r in caplog.records if r.getMessage() == "record.stream_refused"]
+
+
+async def test_a_refused_open_logs_which_record_and_what_refused_it(caplog: pytest.LogCaptureFixture) -> None:
+    with patch.object(router_mod.logger, "propagate", True):
+        (line,) = await _refused_stream(_graph(_record("org-1")), caplog)
+    assert (line.record_id, line.connector_id, line.status) == (RECORD_ID, "conn-1", 400)
+    assert line.connector_name == Connectors.GOOGLE_DRIVE.value
+    assert line.refused_by.endswith("refuse_folder")
+    assert_not_logged(caplog.records, "Payroll 2026")
+
+
+async def test_a_record_the_reader_may_not_open_is_not_logged_as_one(caplog: pytest.LogCaptureFixture) -> None:
+    with patch.object(router_mod.logger, "propagate", True):
+        assert await _refused_stream(_graph(_record("org-2")), caplog) == []

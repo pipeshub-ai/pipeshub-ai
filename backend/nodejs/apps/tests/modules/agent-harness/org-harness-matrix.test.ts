@@ -262,6 +262,21 @@ describe('ADR-OPS-08: switch on + Labs off is switch off, for every item Node ow
       ),
     );
     expectMatrix(answers, [true, true]);
+
+    await inWorld('switch on, Labs on', () =>
+      runWithOrgContext(
+        makeOrgContext({ orgId: ORG, userId: 'user-1', kind: 'user', source: 'jwt' }),
+        async () => {
+          recordOrgHarnessReader(() => Promise.reject(new Error('store down')));
+          const failed = await sessionForks(container)().then(
+            () => undefined,
+            (error: { statusCode?: number; message?: string }) => error,
+          );
+          expect(failed?.statusCode, 'unknown is not off').to.equal(503);
+          expect(failed?.message).to.not.include('store down');
+        },
+      ),
+    );
   });
 
   for (const [stop, settings] of [

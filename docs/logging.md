@@ -1506,6 +1506,9 @@ call has its `upstream.call.end`, and a read or a change is told by the access l
 path (`bindPathLogFields`, after `guardPathParams`). The record stream answers its own errors: a status the connector service
 answered is relayed with no line of its own; no answer is 504 (timeout) or 503 (unreachable), and a stream that breaks
 midway is one WARNING. A refused signed-URL upload is one WARNING with `status`; the storage vendor's body is never read.
+A 4xx for a record the reader may open is told by the connector service's `record.stream_refused` (INFO): `record_id`,
+`connector_id`, `connector_name`, `record_type`, `status`, and `refused_by`, the function that refused it. The answer's own
+sentence is left out, as it can name the file.
 
 An upload batch writes one `kb.upload.batch.end` line when it ends, with `outcome` (`success`, `partial` or `failure`),
 `duration_ms`, and `files`, `succeeded` and `failed` (counts, the same as the stream's `done` summary: a file the processor

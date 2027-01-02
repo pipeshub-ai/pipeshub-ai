@@ -2871,6 +2871,23 @@ async def _authorize_record_read(
     return record, version, org_id, user_id
 
 
+def _log_stream_refused(record: Record, refusal: HTTPException) -> None:
+    """Which record a reader could not open, and which code refused it: the 4xx answer names neither, and a folder (nothing
+    to open) and a record that lost its stored data answer alike. The answer's own sentence is not logged: it can name the file."""
+    if not HttpStatusCode.BAD_REQUEST.value <= refusal.status_code < HttpStatusCode.INTERNAL_SERVER_ERROR.value:
+        return
+    frame = refusal.__traceback__
+    while frame is not None and frame.tb_next is not None:
+        frame = frame.tb_next
+    code = frame.tb_frame.f_code if frame is not None else None
+    log_event(
+        logger, "record.stream_refused", record_id=record.id, connector_id=record.connector_id,
+        connector_name=getattr(record.connector_name, "value", record.connector_name),
+        record_type=getattr(record.record_type, "value", record.record_type),
+        status=refusal.status_code, refused_by=code.co_qualname if code is not None else None,
+    )
+
+
 @router.get("/api/v1/stream/record/{record_id}", response_model=None, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))])
 @inject
 async def stream_record(
@@ -2886,6 +2903,7 @@ async def stream_record(
     """
     Stream a record to the client.
     """
+    record: Record | None = None
     try:
         logger.debug(f"Stream Record Start: {time.time()}")
         logger.debug(f"Convert To: {convertTo}")
@@ -2915,6 +2933,8 @@ async def stream_record(
         )
 
     except HTTPException as e:
+        if record is not None:  # past the access check
+            _log_stream_refused(record, e)
         _without_validators(e)
         raise
     except Exception as e:

@@ -2,8 +2,8 @@ import { NextFunction, Response } from 'express';
 import type { StoreSession } from '../../../libs/repositories/agent-harness/durable-transaction';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
+  BadRequestError,
   ForbiddenError,
-  ServiceUnavailableError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
@@ -17,7 +17,13 @@ import {
   extendedTurnFor,
 } from '../services/conversation/http/conversation-context';
 
-/** The fork service where the harness is on for the request's org; undefined otherwise. */
+export const PRIVATE_COPY_NEEDS_HARNESS =
+  'Continuing a conversation privately needs the agent harness, which is off for this workspace. If this install offers it, an admin can turn it on in Labs.';
+
+/**
+ * The fork service where the harness is on for the request's org; undefined where it is off. Throws when that cannot be
+ * told.
+ */
 export type SessionForkSource = () =>
   | SessionForkService<StoreSession>
   | undefined
@@ -40,9 +46,11 @@ export const forkConversation =
     try {
       const service = await forks();
       if (service === undefined) {
-        throw new ServiceUnavailableError(
-          'Continuing a conversation privately is not available',
-        );
+        // Off, not down: trying again cannot help until an admin turns it on. A setting that cannot be read is a 503,
+        // which the source throws.
+        throw new BadRequestError(PRIVATE_COPY_NEEDS_HARNESS, {
+          reasonCode: 'agent_harness_off',
+        });
       }
       const orgId: unknown = getCurrentOrgId();
       const actorId: unknown = req.user?.userId;

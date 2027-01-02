@@ -94,10 +94,13 @@ import {
   recordOrgHarnessTurnedOn,
   erasureMayRun,
   erasureOnDelete,
+  agentHarnessSwitchedOn,
+  orgHarnessLabsFlag,
   orgHarnessOn,
   type OrgHarnessReader,
   runHistoryByReferenceEnabled,
 } from './config';
+import { ServiceUnavailableError } from '../../libs/errors/http.errors';
 import { storePreparedGauge } from './adapters/observability/store-preparation-metrics';
 import type { OrgCapabilityRepair } from './application/org-capability-repair';
 import {
@@ -2045,10 +2048,19 @@ export function sessionForks(
   if (!container.isBound(AGENT_HARNESS_SESSION_FORKS)) {
     return () => Promise.resolve(undefined);
   }
-  return async () =>
-    (await orgHarnessOn(getCurrentOrgId()))
+  return async () => {
+    const orgId = getCurrentOrgId();
+    if (!agentHarnessSwitchedOn() || !orgId) return undefined;
+    // Told apart from "off": the caller is told to try again only when the setting could not be read.
+    const on = await orgHarnessLabsFlag(orgId).catch(() => null);
+    if (on === null)
+      throw new ServiceUnavailableError(
+        'Continuing a conversation privately is not available right now. Please try again in a moment.',
+      );
+    return on
       ? container.get<SessionForkService<StoreSession>>(
           AGENT_HARNESS_SESSION_FORKS,
         )
       : undefined;
+  };
 }
