@@ -304,6 +304,7 @@ export function ConnectorOverview({
     : indexing;
   const onHold = Boolean(indexingShown?.onHold) && backlog > 0;
   const backlogEta = etaFor(backlog);
+  const beingIndexedLabel = t(`${K}.records.${onHold ? 'onHold' : 'indexing'}`);
   const lineView = view && indexingShown ? { ...view, indexing: indexingShown } : view;
 
   const byReason = stats?.byReason ?? [];
@@ -528,13 +529,13 @@ export function ConnectorOverview({
               info={infoFor(t(`${K}.records.searchable`), [t(`${K}.records.indexed`)])}
             />
             <Stat
-              label={t(`${K}.records.${onHold ? 'onHold' : 'indexing'}`)}
+              label={beingIndexedLabel}
               value={backlog}
               sub={backlog > 0 && !onHold
                 ? (backlogEta != null ? etaLabel(t, backlogEta) : t(`${K}.eta.unknown`))
                 : undefined}
               onClick={onViewRecords ? () => onViewRecords(BEING_INDEXED, backlog) : undefined}
-              info={infoFor(t(`${K}.records.indexing`), [t(`${K}.records.queued.title`), t(`${K}.records.inProgress.title`)])}
+              info={infoFor(beingIndexedLabel, [t(`${K}.records.queued.title`), t(`${K}.records.inProgress.title`)])}
             />
             <Stat
               label={t(`${K}.count.failed`)}

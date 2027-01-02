@@ -45,11 +45,30 @@ describe('CategoryInfo', () => {
     await waitFor(() => expect(screen.queryByText('Paused')).toBeNull());
   });
 
-  it('opens from the keyboard and closes on Escape', async () => {
+  it('opens from the keyboard and closes on Escape, handing focus back to the button', async () => {
     const button = renderInfo();
     fireEvent.click(button);
     const bubble = await screen.findByRole('dialog');
     fireEvent.keyDown(bubble, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('leaves focus where the reader is when a hover opens and closes it', async () => {
+    renderInTheme(
+      <>
+        <input aria-label="Search" />
+        <CategoryInfo label="What Not indexed includes" categories={['Not started', 'Paused']} />
+      </>,
+    );
+    const input = screen.getByRole('textbox', { name: 'Search' });
+    input.focus();
+    const button = screen.getByRole('button', { name: 'What Not indexed includes' });
+    pointer(button, 'pointerover', 'mouse');
+    expect(await screen.findByText('Paused')).toBeTruthy();
+    expect(document.activeElement).toBe(input);
+    pointer(button, 'pointerout', 'mouse');
+    await waitFor(() => expect(screen.queryByText('Paused')).toBeNull());
+    expect(document.activeElement).toBe(input);
   });
 });

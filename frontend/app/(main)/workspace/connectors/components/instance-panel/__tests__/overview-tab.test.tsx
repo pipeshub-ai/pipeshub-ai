@@ -337,6 +337,7 @@ describe('OverviewTab: record status', () => {
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ QUEUED: 7 })} />);
     expect(await screen.findByText(/7 waiting\. Indexing is paused/)).toBeTruthy();
     expect(section('Records').getByText('Waiting: indexing is paused')).toBeTruthy();
+    expect(section('Records').getByRole('button', { name: 'What Waiting: indexing is paused includes' })).toBeTruthy();
     expect(screen.queryByText('Being indexed')).toBeNull();
     expect(screen.queryByText('No estimate yet')).toBeNull();
     expect(screen.queryByText(/may be waiting behind other work/)).toBeNull();

@@ -11,9 +11,12 @@ import { Flex, Popover, Text } from '@radix-ui/themes';
 export function CategoryInfo({ label, categories }: { label: string; categories: string[] }) {
   const [open, setOpen] = useState(false);
   const pointer = useRef<string | null>(null);
+  const closedByHover = useRef(false);
   // A finger has no hover: its enter and leave come with the tap, which toggles it instead.
   const hover = (next: boolean) => (e: React.PointerEvent) => {
-    if (e.pointerType !== 'touch') setOpen(next);
+    if (e.pointerType === 'touch') return;
+    closedByHover.current = !next;
+    setOpen(next);
   };
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -54,6 +57,11 @@ export function CategoryInfo({ label, categories }: { label: string; categories:
         style={{ maxWidth: 'min(280px, calc(100vw - 32px))' }}
         // Opened by hovering, it must not pull focus away from where the reader is.
         onOpenAutoFocus={(e) => e.preventDefault()}
+        // Nor closed by the pointer leaving; Escape still hands focus back to the button.
+        onCloseAutoFocus={(e) => {
+          if (closedByHover.current) e.preventDefault();
+          closedByHover.current = false;
+        }}
       >
         <Flex direction="column" gap="1">
           {categories.map((c) => (
