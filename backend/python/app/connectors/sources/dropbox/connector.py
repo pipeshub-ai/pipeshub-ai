@@ -603,11 +603,15 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 file_record.last_modified_by = editor
             else:
                 not_told.append(EntityRelations.LAST_MODIFIED_BY.value)
-            owner = space_owner(entry, record_group_id if is_person_folder else None, self._people_by_member)
+            own_space = bool(is_person_folder) and getattr(entry, "sharing_info", None) is None
+            owner = space_owner(entry, record_group_id if own_space else None, self._people_by_member)
             if owner is not None:
                 file_record.owners = [owner]
-            else:
+            elif own_space:
+                # The space member still owns it; only the team list did not name them.
                 not_told.append(EntityRelations.OWNED_BY.value)
+            # Outside a member's own space the owner an earlier sync linked no longer holds (the item moved into a
+            # shared or team folder), so that link goes; with no owner edge it reads as not known, never as nobody's.
             file_record.people_unknown = not_told
             file_record.inherit_permissions = True
             file_record.rewrite_permissions = new_permissions is not None
