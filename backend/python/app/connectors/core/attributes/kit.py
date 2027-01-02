@@ -491,7 +491,8 @@ class AttributeKit:
 
     async def record_coverage(self, config: ConfigurationService, org_id: str,
                               definitions: Iterable[AttributeDefinition], fetched: Iterable[AttributeDefinition], *,
-                              complete: bool, log: logging.Logger, carried: Iterable[str] = ()) -> bool:
+                              complete: bool, log: logging.Logger, carried: Iterable[str] = (),
+                              stale: bool = False) -> bool:
         """The coverage of every defined key, not only the fetched ones, so a filter on any of them is never answered
         as a missing attribute. A key reads ``indexed`` only while every pass since it became indexed read it: chunk 1
         (the ``fetched`` keys) is ``indexed`` once one pass read every record with its values and wrote every claim,
@@ -501,8 +502,10 @@ class AttributeKit:
         of a later chunk keeps ``indexed`` its values pass gave it, when its chunk is ``carried`` from the stored scope
         (``DefinitionsPass.carried``): this pass stamped chunk 1 only, so its chunk's stamps still say which records
         hold current values. A key placed by this pass may have been ``indexed`` in another chunk, so it is
-        ``building``. A write that fails is logged and answers False: ``indexed`` then
-        waits for the next call that says ``complete``."""
+        ``building``. ``stale``: this pass's reads cannot show the values current (a listing that starts at a sync
+        window never reaches the records last changed before it), so a chunk 1 key that was ``indexed`` goes back to
+        ``building`` instead of keeping it through an incomplete pass. A write that fails is logged and answers False:
+        ``indexed`` then waits for the next call that says ``complete``."""
         ordered = list(definitions)
         read = {d.key for d in fetched}
         done = {FIRST_CHUNK} if complete else set()
@@ -516,7 +519,7 @@ class AttributeKit:
                     out[key] = INDEXED if key in kept and current.get(key) == INDEXED else BUILDING
                 elif key not in read:
                     out[key] = BUILDING if planned == INDEXED else planned
-                elif planned == BUILDING and current.get(key) == INDEXED:
+                elif planned == BUILDING and current.get(key) == INDEXED and not stale:
                     out[key] = INDEXED
                 else:
                     out[key] = planned

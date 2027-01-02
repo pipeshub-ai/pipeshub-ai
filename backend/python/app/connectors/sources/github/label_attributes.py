@@ -349,8 +349,12 @@ class LabelAttributes:
         Nothing is recorded without this run's definitions."""
         if self.found is None or not self.claims_on():
             return
-        complete = not self.claims_unwritten and set(self.found.fetched) <= self.listed_whole | self.covered
+        # A window set after the keys were indexed, or a relative one that moved since, leaves issues no run reads
+        # again: their keys must not keep ``indexed`` through this run, as they would through a merely unfinished one.
+        windowed = sync_window_start(self.c.sync_filters) is not None
+        complete = (not windowed and not self.claims_unwritten
+                    and set(self.found.fetched) <= self.listed_whole | self.covered)
         await self.kit().record_coverage(
             self.c.config_service, self.c.data_entities_processor.org_id, self.found.definitions,
-            self.found.fetched.values(), complete=complete, log=self.c.logger,
+            self.found.fetched.values(), complete=complete, log=self.c.logger, stale=windowed,
         )
