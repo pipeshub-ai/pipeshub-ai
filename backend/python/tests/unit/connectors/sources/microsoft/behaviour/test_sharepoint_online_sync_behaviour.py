@@ -2054,6 +2054,20 @@ class TestGuests:
         (request,) = api.calls("GET", "/v1.0/users")
         assert "userType" in api.query(request)["$select"].split(",")
 
+    async def test_a_guest_is_in_neither_tenant_wide_claim_group(self, connector, api, db) -> None:
+        # Microsoft's pages disagree on whether guests hold the Everyone claim (it turns on tenant age and the
+        # ShowEveryoneClaim setting, which Graph does not expose), so a guest is left out of both groups.
+        db.user_groups["sharepoint-everyone"] = ["ana@contoso.com", "bob@partner.com"]
+        api.on("GET", "/v1.0/users", page([
+            {"id": "u1", "displayName": "Ana", "mail": "ana@contoso.com", "accountEnabled": True, "userType": "Member"},
+            {"id": "u2", "displayName": "Bob", "mail": "bob@partner.com", "accountEnabled": True, "userType": "Guest"},
+        ], count=2))
+
+        await connector._sync_users()
+
+        assert db.user_groups["sharepoint-everyone"] == ["ana@contoso.com"], "the stored membership is replaced"
+        assert db.user_groups["sharepoint-everyone-except-external"] == ["ana@contoso.com"]
+
 
 class TestRunSafety:
     async def test_a_batch_the_database_refuses_keeps_the_delta_token(self, connector, api, db, checkpoints, monkeypatch) -> None:
