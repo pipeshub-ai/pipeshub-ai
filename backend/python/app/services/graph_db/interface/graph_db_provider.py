@@ -667,6 +667,7 @@ if TYPE_CHECKING:
     )
     from app.modules.named_entities.graph_ops import NamedEntityQuery
     from app.modules.retrieval.entity_permissions import AdmittedIds
+    from app.modules.retrieval.record_query.folded import RowFields
     from app.modules.retrieval.record_query.pushdown import Pushdown
     from app.services.graph_db.common.full_sync_unlink import FullSyncRemovalPlan
     from app.services.graph_db.common.record_filter_spec import RecordFilterSpec
@@ -11705,6 +11706,25 @@ class IGraphDBProvider(ABC):
             Exception: on any query failure, including the timeout.
         """
         pass
+
+    async def count_record_query_rows(
+        self,
+        org_id: str,
+        *,
+        admitted: "AdmittedIds",
+        pushdown: "Pushdown",
+        fields: "RowFields",
+        timeout_seconds: float | None = None,
+    ) -> list[tuple[dict[str, Any], int]]:
+        """What the rows of ``get_record_query_rows`` say of ``fields``, each different combination once, with how many
+        of the ``admitted`` ids hold it. A combination holds every name of ``fields`` and nothing else: ``None`` for a
+        value the record does not hold, and for a node it does not have. The people it holds are at least those
+        ``pushdown``'s facts decide on, whole and in one order. Two values that are equal to the store may be one combination only
+        where they are the same number (1 and 1.0); a combination may come more than once."""
+        from app.modules.retrieval.record_query.folded import fold_rows
+
+        rows = await self.get_record_query_rows(org_id, admitted=admitted, pushdown=pushdown, timeout_seconds=timeout_seconds)
+        return fold_rows(rows, fields)
 
     @abstractmethod
     async def get_role_carriers(self, org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:

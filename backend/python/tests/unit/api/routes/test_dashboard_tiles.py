@@ -401,3 +401,18 @@ async def test_the_handle_on_the_counts_is_closed_with_the_service(monkeypatch: 
 
 async def _note(closed: list[int]) -> None:
     closed.append(1)
+
+
+async def test_the_page_has_its_records_counted_by_what_they_have_in_common(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Many records of few kinds come back as few rows, but for a table, which shows them."""
+    tiles = [{"type": "number", "title": "a", "width": "half", "query": "q"},
+             {"type": "table", "title": "a", "width": "full", "query": "q", "columns": ["title"], "sort": "newest", "rows": 5}]
+    data = served.definition(tiles, {"q": (TICKETS,)}).data
+    folded = []
+    for tile in ("t1", "t2"):
+        store = served.Store(tickets("t", 30))
+        with web(monkeypatch):
+            got = await Service(store).post("evaluate", {"definition": data, "timezone": "UTC", "tiles": [tile]})
+        assert got.json()["tiles"][0]["status"] == "ok"
+        folded.append(store.counters.combinations)
+    assert folded == [[1], []]

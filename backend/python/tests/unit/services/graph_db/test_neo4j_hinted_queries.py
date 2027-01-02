@@ -463,7 +463,7 @@ class TestRecordQueryUndecidedSeed:
     _PUSHED = {"entities": [{"type": "topic", "id": "t1"}]}
 
     async def test_a_missing_index_falls_back_with_the_same_parameters_and_timeout(self) -> None:
-        execute = AsyncMock(side_effect=[_error("Neo.ClientError.Schema.IndexNotFound"), [{"id": "r1", "sort_ts": 5}]])
+        execute = AsyncMock(side_effect=[_error("Neo.ClientError.Schema.IndexNotFound"), [{"keys": [["r1", 5]]}]])
         provider = _provider(execute)
         found = await provider.get_record_query_candidates(
             "org-1", connector_ids=["c1"], pushdown=self._PUSHED, timeout_seconds=7.0,

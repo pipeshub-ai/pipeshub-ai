@@ -58,8 +58,9 @@ EDITION_PATHS = (
     re.compile(r"^deployment/.*\.ee\."),
 )
 
-# The ee/ directories this repository ships: the paid features a licence key turns on (permission sync's readers
-# and the licence check), kept in their own named directories so the line between free and paid stays visible.
+# The ee/ directories this repository ships: the paid features a licence key turns on (permission sync's readers, SAML
+# sign-in, sharing dashboards and their reports) and the licence check, kept in their own named directories so the line
+# between free and paid stays visible.
 # A file under one of these, or an import of one, passes rules 1 and 2. Every other ee/ path or import still fails.
 OPEN_EE_ROOTS = (
     "backend/python/app/ee/permission_sync/",
@@ -80,6 +81,12 @@ OPEN_EE_ROOTS = (
     "frontend/ee/app/(public)/auth/sign-in/samlSso/",
     "frontend/ee/lib/auth/",
     "frontend/ee/app/(main)/workspace/authentication/components/forms/xml-upload-field.tsx",
+    # Sharing dashboards, and their reports (the Python part).
+    "backend/nodejs/apps/src/ee/modules/dashboard-sharing/",
+    "backend/nodejs/apps/tests/ee/modules/dashboard-sharing/",
+    "frontend/ee/app/(main)/dashboards/",
+    "backend/python/app/ee/dashboard_sharing/",
+    "backend/python/tests/unit/ee/dashboard_sharing/",
     # The PipesHub Enterprise License, one copy at the top of each ee/ directory above.
     "backend/python/app/ee/LICENSE",
     "backend/python/tests/unit/ee/LICENSE",
@@ -98,9 +105,12 @@ def _open_ee_path(path: str) -> bool:
     return any(path.startswith(root) if root.endswith("/") else path == root for root in OPEN_EE_ROOTS)
 
 
+_OPEN_PYTHON_PACKAGES = ("app.ee.permission_sync", "app.ee.dashboard_sharing")
+
+
 def _open_python_import(text: str) -> bool:
     targets = _PYTHON_EE_TARGET.findall(text)
-    return bool(targets) and all(t == "app.ee.permission_sync" or t.startswith("app.ee.permission_sync.") for t in targets)
+    return bool(targets) and all(any(t == p or t.startswith(f"{p}.") for p in _OPEN_PYTHON_PACKAGES) for t in targets)
 
 
 # Script imports with a relative specifier, resolved against the importing file: one that lands under an ee/ directory

@@ -86,7 +86,7 @@ jobs:
           - shard: upkeep
             files: tests/test_upkeep.py tests/test_partitions.py
           - shard: upgrade
-            files: tests/test_pins_upgrade.py
+            files: tests/test_pins_upgrade.py tests/test_dashboards_sharing_upgrade.py
           - shard: kg
             files: tests/test_kg_schema.py tests/test_kg_writers.py tests/test_kg_downgrade.py tests/test_kg_stats.py tests/test_kg_viewer_grants_stats.py
     steps:

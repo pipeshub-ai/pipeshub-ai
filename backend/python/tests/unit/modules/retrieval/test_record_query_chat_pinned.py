@@ -165,18 +165,17 @@ def test_a_record_that_is_not_a_chat_message_is_never_pinned() -> None:
 _APP = Path(__file__).resolve().parents[4] / "app"
 
 
-@pytest.mark.parametrize("provider", [_APP / "services" / "graph_db" / "neo4j" / "neo4j_provider.py",
-                                      _APP / "services" / "graph_db" / "arango" / "arango_http_provider.py"],
-                         ids=lambda p: p.name)
-def test_every_store_builds_the_inputs(provider: Path) -> None:
-    text = provider.read_text()
+def test_arango_builds_the_inputs() -> None:
+    text = (_APP / "services" / "graph_db" / "arango" / "arango_http_provider.py").read_text()
     for key, node in (("pinnedMessages", "cg"), ("pinsReadAt", "cg"), ("startTs", "mg"), ("endTs", "mg"),
                       ("threadId", "mg")):
-        assert re.search(rf"\b{key}: {node}\.{key}\b", text), f"{provider.name} builds no {key}"
+        assert re.search(rf"\b{key}: {node}\.{key}\b", text), f"arango builds no {key}"
 
 
-def test_postgres_builds_the_message_inputs() -> None:
-    from app.services.graph_db.postgres.record_query import _TYPED
+def test_the_row_parts_neo4j_and_postgres_read_hold_the_inputs() -> None:
+    from app.modules.retrieval.record_fields import ROW_NODES
 
-    assert {k: _TYPED["message"][1].get(k) for k in ("startTs", "endTs", "threadId")} == {
+    assert {k: ROW_NODES["message"].get(k) for k in ("startTs", "endTs", "threadId")} == {
         "startTs": "startTs", "endTs": "endTs", "threadId": "threadId"}
+    assert {k: ROW_NODES["channel"].get(k) for k in ("pinnedMessages", "pinsReadAt")} == {
+        "pinnedMessages": "pinnedMessages", "pinsReadAt": "pinsReadAt"}

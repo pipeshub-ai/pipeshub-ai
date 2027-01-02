@@ -25,7 +25,7 @@ Status = Literal["ok", "partial", "failed", "unsupported"]
 Ended = Literal["finished", "timed_out", "failed", "too_broad"]
 # Why this answer cannot count a tile at all, for anyone in the same position; never says what a record holds.
 Unsupported = Literal["switched_off", "people_not_allowed", "store_cannot_answer", "limited_to_folders",
-                      "collection_and_folder", "newer_version"]
+                      "collection_and_folder", "newer_version", "needs_repair"]
 Reason = Literal[
     "at_least", "source_unsettled",  # always with a value
     "nothing_visible", "unfinished", "undecided", "no_account_matched",  # never with one
@@ -39,9 +39,10 @@ LINE_MONTHS: Final = GROUPS
 _NO_RESULT: Final[Mapping[Ended, Reason]] = MappingProxyType(
     {"timed_out": "too_slow", "failed": "unavailable", "too_broad": "too_broad"})
 _NOTHING: Final[Mapping[str, int]] = MappingProxyType({})
-# What the record query says when a source does not tell everybody who holds a role: a record may be missing from the count, and
+# What the record query says when a source does not tell everybody who holds a role, or does not yet: a record may be missing from the count, and
 # none is in it that should not be. Any other of its lines is about a source that is read again, whose number can go either way.
-_MAY_BE_MORE: Final = frozenset({policy.COMMENTERS_NOT_ALL_READ, policy.ROLES_STILL_CHECKED, *PARTIAL_ROLE_NOTES.values()})
+_MAY_BE_MORE: Final = frozenset({
+    policy.COMMENTERS_NOT_ALL_READ, policy.CHAT_AUTHORS_NOT_ALL_READ, policy.ROLES_STILL_CHECKED, *PARTIAL_ROLE_NOTES.values()})
 
 
 @dataclass(frozen=True)

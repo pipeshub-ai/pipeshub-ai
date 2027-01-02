@@ -42,6 +42,7 @@ from app.models.page_labels import (
 from app.models.work_state import StateCategory, state_category_of
 from app.modules.attributes.canonical import Case, canonical_keyword, keyword_set
 from app.modules.retrieval.carried_fields import (
+    CORE_FIELD_WRITERS,
     PULL_REQUEST_MILESTONE_CONNECTORS,
     Carries,
     carries,
@@ -132,12 +133,11 @@ def state_category(row: Row) -> str | None:
     """Where a record or project stands. A ticket stored before categories
     were (no ``stateCategory``) is categorised from its stored status as a
     write would categorise it now; a project's status names no category."""
-    ticket, project = row.get("ticket") or {}, row.get("project") or {}
-    if ticket:
+    if ticket := row.get("ticket"):
         return ticket.get("stateCategory") or state_category_of(ticket.get("status"))
     if pull := row.get("pullRequest"):
         return pull.get("stateCategory") or pull_request_state_category(pull.get("status"))
-    return project.get("stateCategory") or None
+    return (row.get("project") or {}).get("stateCategory") or None
 
 
 def is_work_item(row: Row) -> bool:
@@ -220,8 +220,9 @@ def _pull_request_unwritten(row: Row, spec: RecordField) -> bool:
 def _pull_request_may_hold(row: Row, spec: RecordField) -> bool:
     """Whether a pull request holding no value for ``spec`` may have one, judged as a value condition judges it
     (``_not_written``): also one whose node is not written yet. A ticket's answer is not this one's."""
-    is_pull_request = bool(row.get("pullRequest")) or row.get("recordType") == "PULL_REQUEST"
-    return spec.pull_requests and not row.get("ticket") and is_pull_request and _not_written(spec, row)
+    if not spec.pull_requests or row.get("ticket"):  # asked first: no other field needs the pull request node read
+        return False
+    return (bool(row.get("pullRequest")) or row.get("recordType") == "PULL_REQUEST") and _not_written(spec, row)
 
 
 def stored_value(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - as the provider returned it
@@ -669,7 +670,8 @@ def _not_written(spec: RecordField, row: Row) -> bool:
 def _connector_unwritten(spec: RecordField, row: Row) -> bool:
     """Whether a record of the field's types may hold a value its row lacks because its connector is not among those
     that store the field (``carried_fields.CORE_FIELD_WRITERS``). Callers ask it of a row that holds no value."""
-    return _of_types(spec, row) and unwritten_by_connector(spec.name, stored_value(row, FIELDS["source"]))
+    return spec.name in CORE_FIELD_WRITERS and _of_types(spec, row) and unwritten_by_connector(
+        spec.name, stored_value(row, FIELDS["source"]))
 
 
 def _of_types(spec: RecordField, row: Row) -> bool:
@@ -1129,26 +1131,33 @@ def record_type(row: Row) -> str:
 
 
 def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int = 0) -> Tally:
+    """A row that stands for several records (``folded.AskedRow``) is judged once, and counts for each of them: it is that
+    many times among ``matched``."""
     out = Tally()
     for row in rows:
-        verdict = settle(query.where, row)
-        if verdict.value is not False or verdict.absent or verdict.never_carried:
+        verdict, times = settle(query.where, row), getattr(row, "times", 1)
+
+        def count(names: Iterable[str], into: Counter[str], times: int = times) -> None:
+            for name in names:
+                into[name] += times
+
+        if (verdict.value is not False or verdict.absent or verdict.never_carried) and not hasattr(row, "times"):
             out.told.add(str(row["_key"]))
         if verdict.value is True:
-            out.matched.append(row)
-            out.included.update(verdict.included)
+            out.matched.extend([row] * times)
+            count(verdict.included, out.included)
             for counted in (("total", ""), *(("included", name) for name in verdict.included)):
-                out.kinds[counted][record_type(row)] += 1
+                out.kinds[counted][record_type(row)] += times
         elif verdict.value is False:
-            out.lacking.update(verdict.absent)
+            count(verdict.absent, out.lacking)
             for name in verdict.absent:
-                out.kinds["lacking", name][record_type(row)] += 1
-            out.never_carried.update(verdict.never_carried)
+                out.kinds["lacking", name][record_type(row)] += times
+            count(verdict.never_carried, out.never_carried)
         elif verdict.value is None:
-            out.unknown.update(verdict.unknown_fields)
-            out.unjudged += 1
+            count(verdict.unknown_fields, out.unknown)
+            out.unjudged += times
             if STATE_CATEGORY in verdict.unknown_fields and is_work_item(row):
-                out.no_state_category[raw_status(row)] += 1
+                out.no_state_category[raw_status(row)] += times
             if NOT_CLASSIFIED in verdict.unknown_fields and len(out.not_classified) < keep_not_classified:
                 out.not_classified.append(row)
     return out

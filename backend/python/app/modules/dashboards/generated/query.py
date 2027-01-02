@@ -16,6 +16,6 @@ class Query(BaseModel):
         populate_by_name=True,
     )
     where: Annotated[
-        list[conditions.RecordTypeIn | conditions.StatusIn | conditions.PriorityIn | conditions.StateCategoryIn | conditions.DealOutcomeIn | conditions.FreeValueIn | conditions.MomentFrom | conditions.MomentTo | conditions.MomentBetween | conditions.DayFrom | conditions.DayTo | conditions.DayBetween | conditions.NumberFrom | conditions.NumberTo | conditions.NumberBetween | conditions.FieldMissing | conditions.PersonIs | conditions.PersonIds | conditions.PersonMissing | conditions.ContainerIds | conditions.ParentIds | conditions.ParentMissing | conditions.Condition1 | conditions.Condition2 | conditions.Condition3],
+        list[conditions.RecordTypeIn | conditions.StatusIn | conditions.PriorityIn | conditions.StateCategoryIn | conditions.DealOutcomeIn | conditions.FreeValueIn | conditions.MomentFrom | conditions.MomentTo | conditions.MomentBetween | conditions.DayFrom | conditions.DayTo | conditions.DayBetween | conditions.NumberFrom | conditions.NumberTo | conditions.NumberBetween | conditions.FieldMissing | conditions.PersonIs | conditions.PersonIds | conditions.PersonRemoved | conditions.PersonMissing | conditions.ContainerIds | conditions.ContainerRemoved | conditions.ParentIds | conditions.ParentRemoved | conditions.ParentMissing | conditions.Condition1 | conditions.Condition2 | conditions.Condition3],
         Field(max_length=20),
     ]

@@ -1,4 +1,4 @@
-import type { Dashboard, DashboardDefinition, ResultsAnswer, TileDefinition, TileResult } from '../types';
+import type { OwnDashboard, DashboardDefinition, ResultsAnswer, TileDefinition, TileResult } from '../types';
 
 /** Words nobody but the author, a source or the server could have written: they must never reach a log. */
 export const SECRET = {
@@ -37,12 +37,14 @@ const SENTENCE = [
 ];
 
 /** `requests`: the groups of the server, which marks those of a query called `keyed…`. */
-export function dashboard(tiles: TileDefinition[], over: Partial<Dashboard> & { requests?: string[][]; refreshSeconds?: number | null } = {}): Dashboard {
+export function dashboard(tiles: TileDefinition[], over: Partial<OwnDashboard> & { requests?: string[][]; refreshSeconds?: number | null } = {}): OwnDashboard {
   const { requests, refreshSeconds = 300, ...rest } = over;
   return {
     id: 'd-1',
+    relation: 'owner',
     version: 3,
     shareRevision: 0,
+    sharingAvailable: true,
     definition: definition(tiles, { refreshSeconds }),
     description: {
       tiles: tiles.map((t) => ({ tile: t.id, status: 'ok' as const, namesNothingYouCanOpen: false, sentence: t.type === 'text' ? [] : SENTENCE })),

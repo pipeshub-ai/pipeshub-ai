@@ -14875,6 +14875,363 @@
         "path": ""
       },
       "hostile": true
+    },
+    {
+      "name": "a key taken out of a person",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "person": {
+              "role": "owner",
+              "removed": true
+            }
+          }
+        }
+      ],
+      "accepted": true,
+      "keys": {
+        "q": [],
+        "other": []
+      }
+    },
+    {
+      "name": "a key taken out beside keys that stayed",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "person": {
+              "role": "owner",
+              "ids": [
+                "p-1"
+              ],
+              "removed": true
+            }
+          }
+        }
+      ],
+      "accepted": true,
+      "keys": {
+        "q": [
+          [
+            "person",
+            "p-1"
+          ]
+        ],
+        "other": []
+      }
+    },
+    {
+      "name": "a key taken out of a container",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "container": {
+              "removed": true
+            }
+          }
+        }
+      ],
+      "accepted": true,
+      "keys": {
+        "q": [],
+        "other": []
+      }
+    },
+    {
+      "name": "a key taken out of a parent",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "parent": {
+              "ids": [
+                "r-1"
+              ],
+              "removed": true
+            }
+          }
+        }
+      ],
+      "accepted": true,
+      "keys": {
+        "q": [
+          [
+            "parent",
+            "r-1"
+          ]
+        ],
+        "other": []
+      }
+    },
+    {
+      "name": "a key taken out under not and any_of",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "not": {
+              "any_of": [
+                {
+                  "person": {
+                    "role": "owner",
+                    "removed": true
+                  }
+                },
+                {
+                  "field": "labels",
+                  "in": [
+                    "a"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "accepted": true,
+      "keys": {
+        "q": [],
+        "other": []
+      }
+    },
+    {
+      "name": "a key taken out, said to be none",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "container": {
+              "ids": [
+                "c-1"
+              ],
+              "removed": false
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "wrong_value",
+        "path": "queries.q.where[0].container.removed"
+      }
+    },
+    {
+      "name": "a number of keys taken out",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "container": {
+              "removed": 2
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "wrong_value",
+        "path": "queries.q.where[0].container.removed"
+      }
+    },
+    {
+      "name": "no keys beside one taken out",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "container": {
+              "ids": [],
+              "removed": true
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "wrong_value",
+        "path": "queries.q.where[0].container.ids"
+      }
+    },
+    {
+      "name": "a key taken out beside me",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "person": {
+              "role": "owner",
+              "is": "me",
+              "removed": true
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "misplaced",
+        "path": "queries.q.where[0].person.removed"
+      }
+    },
+    {
+      "name": "a key taken out of nobody",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "parent": {
+              "missing": true,
+              "removed": true
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "misplaced",
+        "path": "queries.q.where[0].parent.removed"
+      }
+    },
+    {
+      "name": "a key taken out without a role",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "person": {
+              "removed": true
+            }
+          }
+        }
+      ],
+      "refused": {
+        "code": "missing_part",
+        "path": "queries.q.where[0].person.role"
+      }
+    },
+    {
+      "name": "a value taken out of a field",
+      "form": "draft",
+      "base": "draft",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "field": "labels",
+            "in": [
+              "a"
+            ],
+            "removed": true
+          }
+        }
+      ],
+      "refused": {
+        "code": "unknown_part",
+        "path": "queries.q.where[0].removed"
+      }
+    },
+    {
+      "name": "stored: a key taken out",
+      "form": "stored",
+      "base": "stored",
+      "edits": [
+        {
+          "at": [
+            "queries",
+            "q",
+            "where",
+            0
+          ],
+          "value": {
+            "container": {
+              "removed": true
+            }
+          }
+        }
+      ],
+      "tiles": {
+        "t1": null,
+        "t2": null
+      }
     }
   ]
 }

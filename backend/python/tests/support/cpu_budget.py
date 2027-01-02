@@ -18,12 +18,27 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 
 @dataclass
 class CpuReading:
     seconds: float = 0.0
+
+
+def cost_problem(work: Callable[[int], object], size: int, *, enough: float) -> str | None:
+    """What is wrong with the cost of ``work(size)``, or None. Within ``enough`` CPU seconds it passes. Above that it still passes when it
+    grew in step with its input: coverage makes pure Python about ten times slower, so a fixed number of seconds alone
+    fails linear code there. Four times the input costs linear work 4 times as much and quadratic work 16 times."""
+    with thread_cpu() as whole:
+        work(size)
+    if whole.seconds < enough:
+        return None
+    with thread_cpu() as quarter:
+        work(size // 4)
+    if whole.seconds < 8 * quarter.seconds:
+        return None
+    return f"size {size} took {whole.seconds:.1f}s of CPU and a quarter of it {quarter.seconds:.1f}s: more than linear"
 
 
 @contextlib.contextmanager

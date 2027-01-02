@@ -34,6 +34,7 @@ from app.modules.retrieval.record_fields import (
 )
 from app.modules.retrieval.record_query import engine, evaluate, inside
 from app.modules.retrieval.record_query.evaluate import field_value, stored_value
+from app.modules.retrieval.record_query.folded import RowFields
 from app.modules.retrieval.record_types import (
     CONTENT_TYPES,
     DEAL_TYPES,
@@ -50,6 +51,7 @@ from app.services.graph_db.common.record_visibility import (
     cypher_live_record,
     sql_live_record,
 )
+from tests.support.record_row_reads import row_reads
 
 _APP = Path(__file__).resolve().parents[4] / "app"
 _RECORD_QUERY = _APP / "modules" / "retrieval" / "record_query"
@@ -177,7 +179,7 @@ def test_providers_build_the_row_key_the_registry_names(provider: Path, name: st
     # The registry is the only map from field to row key, so a provider that renamed a key would read as no value.
     spec = FIELDS.get(name) or INTERNAL_FIELDS[name]
     pattern = rf'(?<![\w.])"?{re.escape(spec.row_name)}"?\s*:\s*\w+\.{re.escape(spec.property)}\b'
-    assert re.search(pattern, provider.read_text()), f"{provider.name} builds no {spec.row_name}: <node>.{spec.property}"
+    assert re.search(pattern, row_reads()[provider.name]), f"{provider.name} builds no {spec.row_name}: <node>.{spec.property}"
 
 
 _RECEIVER_STORE = {"row": Store.RECORD, "ticket": Store.TICKET, "project": Store.PROJECT, "deal": Store.DEAL}
@@ -276,7 +278,7 @@ _ACCESS_MODULE = Path("app/modules/retrieval/entity_permissions.py")
 # Jobs with no asker that may read record facts; each stores or checks access another way.
 _SYSTEM_JOB_CALLERS = frozenset({Path("app/modules/record_index/backfill.py")})
 # Provider methods that return record facts; each takes ``admitted`` and no bare ids.
-_FACT_METHODS = frozenset({"get_record_query_rows"})
+_FACT_METHODS = frozenset({"get_record_query_rows", "count_record_query_rows"})
 _FACT_CALLER_DIRS = (Path("app/modules/retrieval/record_query"), Path("app/agents/actions/knowledge_graph"))
 _GRANT_TERMS = ("PERMISSION", "INHERIT_PERMISSIONS", "grantedIds", "kh_")
 _FRAGMENTS = _APP / "services" / "graph_db" / "common" / "record_query_fragments.py"
@@ -354,6 +356,27 @@ def test_a_narrowed_or_merged_proof_stays_one_asker_in_one_org() -> None:
         proof.merged(AdmittedIds.for_system_job("other", ["c"]))
     with pytest.raises(ValueError, match="another org"):
         proof.check_org("other")
+
+
+@pytest.mark.parametrize("read", sorted(_FACT_METHODS))
+@pytest.mark.parametrize("store", ["neo4j", "arango", "postgres"])
+async def test_no_store_reads_records_admitted_in_another_org(store: str, read: str) -> None:
+    """Refused before a statement is sent."""
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+    sent = MagicMock()
+    if store == "postgres":
+        provider = PostgresGraphProvider(MagicMock(), sent)
+    else:
+        provider = object.__new__(Neo4jProvider if store == "neo4j" else ArangoHTTPProvider)
+        provider.client = provider.http_client = sent
+        provider.logger = MagicMock()
+    more = {"fields": RowFields((("recordType", "recordType"),))} if read == "count_record_query_rows" else {}
+    with for_org("org-1", job="a test"), pytest.raises(ValueError, match="another org"):
+        await getattr(provider, read)("org-1", admitted=AdmittedIds.for_system_job("org-2", ["r1"]), pushdown={}, **more)
+    assert not sent.mock_calls
 
 
 async def test_admit_keeps_what_the_check_admits_in_order_and_raises_as_it_does(
