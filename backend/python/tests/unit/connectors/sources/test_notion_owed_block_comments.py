@@ -294,3 +294,20 @@ async def test_a_page_whose_owed_read_failed_waits_behind_the_others_next_run() 
     await connector._read_owed_block_comments(live, {"newest": stored["newest"]})
     assert reads == ["newest"]
     assert connector.pages_sync_point.point["owed_failed"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_page_one_persons_pass_failed_and_the_next_read_leaves_the_failed_list() -> None:
+    """In per-user mode each person's pass writes the list. One pass failed the page, the next read it: the list is
+    back to what the run first read, but not to what was stored since."""
+    connector = _bare()
+    live, stored = _world(("newest", "2026-03-01T00:00:00.000Z", True))
+    connector._owed_budget = 1000
+    _reads(connector, fail=frozenset({"newest"}))
+    with acting_as(_connection("u1")):
+        await connector._read_owed_block_comments(live, stored)
+    assert connector.pages_sync_point.point["owed_failed"] == ["newest"]
+    _reads(connector)
+    with acting_as(_connection("u2")):
+        await connector._read_owed_block_comments(live, stored)
+    assert connector.pages_sync_point.point["owed_failed"] == []

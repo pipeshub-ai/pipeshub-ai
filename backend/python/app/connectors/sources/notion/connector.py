@@ -831,6 +831,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._recheck_point_read: dict[str, Any] | None = None
         # Owed pages whose last read failed, as the re-check's point keeps them: read after the others.
         self._owed_failed: set[str] | None = None
+        # The list as this run last stored it, or read it when it stored none.
+        self._owed_failed_stored: frozenset[str] = frozenset()
         # Stored file ids by page, read once a run when an owed page the pass did not read must be kept.
         self._stored_files_by_page: dict[str, list[str]] | None = None
         self._requests = 0
@@ -2635,6 +2637,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._owed_budget = None
         self._recheck_point_read = None
         self._owed_failed = None
+        self._owed_failed_stored = frozenset()
         self._stored_files_by_page = None
         self._requests = 0
         self._recheck = None
@@ -2706,6 +2709,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         failed_before = set((await self._recheck_point_before()).get("owed_failed") or ())
         if self._owed_failed is None:
             self._owed_failed = set(failed_before)
+            self._owed_failed_stored = frozenset(failed_before)
         todo.sort(key=lambda i: (
             i not in failed_before, _reads_own_comments_only(owed[i]), _edit_part(owed[i]) or "", i), reverse=True)
         # A person's token may lack "Read comments": it would read every block as having none.
@@ -2739,10 +2743,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 unread.append(stored[obj_id])
                 self._owed_failed.add(obj_id)
         await self._keep_unread_owed_pages(unread)
-        if self._owed_failed != failed_before:
+        # Against what this run last stored, not what it first read: another person's pass may have written since.
+        if self._owed_failed != self._owed_failed_stored:
             await self.pages_sync_point.update_sync_point(
                 self._recheck_sync_point_key(), {"owed_failed": sorted(self._owed_failed)[: self._OWED_FAILED_MAX]},
             )
+            self._owed_failed_stored = frozenset(self._owed_failed)
         if batch and not await self._save_content_records(batch):
             self._mark_read_failed(_ROW_VALUES_UNSTORED)
         log_event(self.logger, "notion.block_comments.owed_pass", connector_id=self.connector_id,
