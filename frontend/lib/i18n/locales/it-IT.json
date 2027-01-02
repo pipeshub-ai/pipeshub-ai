@@ -12806,7 +12806,11 @@
     },
     "member": {
       "title": "La configurazione dello spazio di lavoro non è completa",
-      "body": "Chiedi all'amministratore dello spazio di lavoro di completare la configurazione."
+      "body": "Chiedi all'amministratore dello spazio di lavoro di completare la configurazione.",
+      "llm": {
+        "title": "Nessun modello AI è ancora configurato",
+        "body": "Chiedi all'amministratore dello spazio di lavoro di collegarne uno. Potrai fare la tua domanda qui appena sarà pronto."
+      }
     },
     "askAgain": "Chiedi ora",
     "dismiss": "Chiudi"

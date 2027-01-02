@@ -13020,7 +13020,11 @@
     },
     "member": {
       "title": "Nastavení pracovního prostoru není dokončené",
-      "body": "Požádejte správce pracovního prostoru, aby dokončil jeho nastavení."
+      "body": "Požádejte správce pracovního prostoru, aby dokončil jeho nastavení.",
+      "llm": {
+        "title": "Zatím není nastavený žádný model AI",
+        "body": "Požádejte správce pracovního prostoru, aby nějaký připojil. Jakmile bude připravený, můžete se zde zeptat."
+      }
     },
     "askAgain": "Zeptat se teď",
     "dismiss": "Zavřít"

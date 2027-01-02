@@ -12586,7 +12586,11 @@
     },
     "member": {
       "title": "Die Einrichtung des Workspace ist noch nicht abgeschlossen",
-      "body": "Bitten Sie Ihren Workspace-Admin, die Einrichtung des Workspace abzuschließen."
+      "body": "Bitten Sie Ihren Workspace-Admin, die Einrichtung des Workspace abzuschließen.",
+      "llm": {
+        "title": "Es ist noch kein KI-Modell eingerichtet",
+        "body": "Bitten Sie den Administrator Ihres Arbeitsbereichs, eines zu verbinden. Sobald es bereit ist, können Sie Ihre Frage hier stellen."
+      }
     },
     "askAgain": "Jetzt fragen",
     "dismiss": "Schließen"

@@ -12586,7 +12586,11 @@
     },
     "member": {
       "title": "Workspace setup isn't finished",
-      "body": "Ask your workspace admin to finish setting up the workspace."
+      "body": "Ask your workspace admin to finish setting up the workspace.",
+      "llm": {
+        "title": "No AI model is set up yet",
+        "body": "Ask your workspace admin to connect one. You can ask your question here as soon as it's ready."
+      }
     },
     "askAgain": "Ask it now",
     "dismiss": "Dismiss"
