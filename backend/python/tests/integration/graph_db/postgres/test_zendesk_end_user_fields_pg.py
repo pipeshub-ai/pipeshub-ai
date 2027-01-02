@@ -18,6 +18,7 @@ from tests.integration.graph_db.zendesk_end_user_fields_support import (
     build_world,
     check_refresh_clears_an_outside_agents_person_edges,
     check_refresh_clears_what_zendesk_hides,
+    check_refresh_stores_no_priority_where_zendesk_has_none,
 )
 
 from .test_kg_read import flip
@@ -33,7 +34,8 @@ def _strict_schema(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize("check", [
     check_refresh_clears_what_zendesk_hides, check_refresh_clears_an_outside_agents_person_edges,
-], ids=["member_agent", "outside_agent_person_node"])
+    check_refresh_stores_no_priority_where_zendesk_has_none,
+], ids=["member_agent", "outside_agent_person_node", "no_priority"])
 async def test_a_refreshed_ticket_holds_nothing_zendesk_hides_from_its_requester(
     pg_provider, pg_db, monkeypatch, check
 ) -> None:

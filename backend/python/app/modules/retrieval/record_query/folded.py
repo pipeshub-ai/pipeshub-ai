@@ -20,11 +20,13 @@ from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_EDGES_ROW_KEY,
 )
 from app.connectors.core.base.data_processor.partial_marks import AUTHORS_PARTIAL_FIELD
+from app.modules.retrieval.carried_fields import CORE_FIELD_WRITERS
 from app.modules.retrieval.record_fields import (
     FIELDS,
     FILE_FIELDS,
     MAIL_CUT_LISTS,
     MAIL_RECIPIENT_LISTS,
+    OLDER_NO_VALUE_FORMS,
     RECIPIENTS_PARTIAL_PROPERTY,
     ROW_NODES,
     ROW_SECTIONS,
@@ -40,6 +42,7 @@ from app.modules.retrieval.record_query.evaluate import (
     AUTHORED_BY,
     COMMENTER,
     CONTENT_STATE,
+    POSTING_APP,
     ROLE_CARRIERS,
     ROLES_HELD,
 )
@@ -79,7 +82,8 @@ _OF_A_MAIL = {
     "recipient_address": MAIL_RECIPIENT_LISTS, "recipient_domain": MAIL_RECIPIENT_LISTS,
 }
 # Which source a record is from decides whether a value it lacks is none or not known: of a mail, of a pull request's milestone,
-# and of who holds a role, and whether several people can.
+# of a field that not every connector stores, and of who holds a role, and whether several people can. It also decides whether a
+# stored value is an older word for none.
 _SOURCE = ("connectorName", "connectorName")
 _DERIVED = {
     "resolution_days": ("resolved", "created"),
@@ -210,6 +214,8 @@ def _foldable_field(name: str | None) -> bool:
     """Whether ``row_fields`` knows where the values that tell the field are kept: on a node it has no entry for, they are read record by record."""
     if name is None or is_attribute_key(name) or name not in FIELDS:
         return False
+    if name == POSTING_APP:  # its groups take the name on the newest record, which a combination cannot tell
+        return False
     spec = FIELDS[name]
     if spec.pull_requests and name not in _OF_A_PULL_REQUEST:
         return False
@@ -288,7 +294,7 @@ def row_fields(query: RecordQuery, *, people_known: bool = True) -> RowFields:
             on_its(ROW_SECTIONS[Store.MAIL], *_OF_A_MAIL[name])
         if name in MAIL_CUT_LISTS and recipients_partial_stored():
             on_its(ROW_SECTIONS[Store.MAIL], RECIPIENTS_PARTIAL_PROPERTY)
-        if spec.store is Store.MAIL or name == "milestone":
+        if spec.store is Store.MAIL or name == "milestone" or name in CORE_FIELD_WRITERS or name in OLDER_NO_VALUE_FORMS:
             record.add(_SOURCE)
     grouped_by_person = by is not None and (by.by_person or by.person_role is not None)
     commenters = COMMENTER in {by and by.person_role, *(c.person.role for c in conditions if isinstance(c, PersonCondition))}

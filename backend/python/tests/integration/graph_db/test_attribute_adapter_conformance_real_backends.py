@@ -43,7 +43,7 @@ READ_AT = 1_766_000_000_000
 
 @pytest.fixture(params=["neo4j", "postgres", "arango"])
 async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[object, str]]:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
     async with store_with_claims(request.param, monkeypatch) as store:
         yield store
 

@@ -24,6 +24,12 @@ from functools import cache
 from pathlib import Path
 
 
+# A suite gated on a simulator's URL (CONNSIM_URL for the connectors simulator, SLACK_SIM_URL, and any ``<NAME>SIM_URL`` after
+# them) skips where no simulator is served. A job that serves none leaves such suites out by this name, so the next
+# simulator suite needs no edit to every job's list; each is run against its simulator.
+SIMULATOR_URL = r"\b[A-Z][A-Z0-9_]*SIM_URL\b"
+
+
 class Tree:
     def __init__(self, root: Path) -> None:
         self.root = root

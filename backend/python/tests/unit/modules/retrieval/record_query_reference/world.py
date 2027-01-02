@@ -366,7 +366,8 @@ def holds(
     tree: dict[str, Any], record: Record, parent: str | None = None, *, asker: str = "", zone: str = "UTC",
 ) -> bool | str | None:
     """Whether the condition holds; None when the record does not say, OUTSIDE when it asks for what is not kept
-    for the record's kind. Sync writes a ticket's values, so one without a value has none; only its state category can be unsaid. A record
+    for the record's kind. Sync writes a ticket's values, so one without a value has none; only its state category and its due
+    date can be unsaid. A record
     that is no ticket does not say who holds no role, nor what its source keeps of labels or a state and nobody reads.
     Beside others a condition the record is outside of counts for less than one that may still turn out either way:
     ``settled`` says when it decides. ``parent`` is the record's parent as the asker sees it, ``zone`` where their today is read.
@@ -394,6 +395,10 @@ def holds(
         wanted = frozenset().union(*(same_person(asker if i == "me" else i) for i in tree["person"]["ids"]))
         return any(p["id"] in wanted and role in (None, _ROLE_OF[p["role"]]) for p in record.people)
     asked = (tree.get("field"), "missing" if "missing" in tree else "in" if "in" in tree else "range")
+    if asked[0] == "due" and record.kind == "TICKET" and record.due is None:
+        # The world's source is not one known to store a due date on every ticket it writes: a ticket without one may
+        # have one at its source, for "missing" and a range alike.
+        return None
     if asked[1] == "missing" and asked[0] in ("due", "parent", "points"):
         return ({"due": record.due, "parent": parent, "points": record.points}[asked[0]] is None) is tree["missing"]
     if asked == ("due", "range"):

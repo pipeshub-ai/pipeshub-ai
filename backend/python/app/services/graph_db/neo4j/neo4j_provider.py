@@ -12208,7 +12208,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
               // then a limited one for whom its limit admits.
               AND __APP_OF_ORG__ AND __TEAM_APP_IN_ORG__
               AND ((__UNLIMITED__) OR __LIMIT_ADMITS__)
-            RETURN collect(app {{.id, .name, .type, .permissionModel, .accessLimit}}) AS apps
+            RETURN collect(app {{.id, .name, .type, .permissionModel, .accessLimit, .appMessagesSkipped}}) AS apps
         }}
 
         WITH u, principals, apps,

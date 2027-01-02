@@ -19,6 +19,7 @@ from app.connectors.core.base.data_processor import commenters
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILL_VERSION,
 )
+from app.models.entities import Priority
 from app.modules.retrieval import record_fields
 from app.modules.retrieval.entity_permissions import AdmittedIds
 from app.modules.retrieval.record_fields import (
@@ -32,6 +33,7 @@ from app.modules.retrieval.record_fields import (
 )
 from app.modules.retrieval.record_query import engine, policy
 from app.modules.retrieval.record_query.engine import run_record_query
+from app.modules.retrieval.record_query.evaluate import POSTING_APP
 from app.modules.retrieval.record_query.folded import (
     _DERIVED,
     _OF_A_PULL_REQUEST,
@@ -77,7 +79,8 @@ NODES = {
     "mail": {"subject": "Report", "fromAddress": "ada@example.com", "fromDomain": "example.com", "toAddresses": ["bob@example.org", "ada@example.com"],
              "ccAddresses": [], "recipientDomains": ["example.org", "example.com"], "hasAttachments": True, "isDraft": True, "mailboxId": "m1", "threadId": "t1",
              "recipientsPartial": False},
-    "message": {"inThread": True, "hasAttachments": True, "hasLinks": False, "hasEdits": True},
+    "message": {"inThread": True, "hasAttachments": True, "hasLinks": False, "hasEdits": True,
+                "writerKind": "MIXED", "appIds": ["a1"], "appNames": ["Deploys"]},
     "channel": {"channelType": "PUBLIC", "channelSharing": "EXTERNAL"},
 }
 PEOPLE = [{"role": "ASSIGNED_TO", "id": "u1", "collection": "users", "name": "Ada", "email": "ada@example.com"},
@@ -91,7 +94,7 @@ WANTED = {FieldKind.DATE: {"from": "1970-01-05"}, FieldKind.NUMBER: {"from": 1}}
 OF_ITS_FORM = {"sender_address": ["ada@example.com"], "sender_domain": ["example.com"], "recipient_address": ["ada@example.com"],
                "recipient_domain": ["example.com"], "thread": ["m1:t1"], "channel_type": ["PUBLIC"], "shared_channel": ["EXTERNAL"], "in_thread": ["TRUE"],
                "has_file": ["TRUE"], "has_link": ["TRUE"], "edited": ["TRUE"]}
-STORED = [name for name, spec in FIELDS.items() if spec.store not in (Store.EDGE, Store.PARENT)]
+STORED = [name for name, spec in FIELDS.items() if spec.store not in (Store.EDGE, Store.PARENT) and name != POSTING_APP]
 
 
 def records() -> list[Row]:
@@ -128,7 +131,11 @@ def records() -> list[Row]:
     # whose channel says nothing of the file.
     chats = [{**bare, "_key": "top", "message": {**dict.fromkeys(NODES["message"]), "inThread": False}, "channel": {"channelType": "DM", "channelSharing": "NONE"}, "people": []},
              {**bare, "_key": "with a file", "file": NODES["file"], "people": []}, {**folder, "_key": "sent file", "attachedFile": False, "channel": NODES["channel"]}]
-    return [*out, *mails, *chats, {**folder, "_key": "folder", "mimeType": None, "sizeInBytes": 5, "file": {**NODES["file"], "isFile": False}},
+    # An older build of one connector stored a word for "no priority", which is none only for its own tickets.
+    ticket = next(r for r in out if r["ticket"])
+    worded = [{**ticket, "_key": f"worded {c.value}", "connectorName": c.value, "ticket": {**NODES["ticket"], "priority": Priority.UNKNOWN.value}}
+              for c in (Connectors.ZENDESK, Connectors.JIRA)]
+    return [*out, *mails, *chats, *worded, {**folder, "_key": "folder", "mimeType": None, "sizeInBytes": 5, "file": {**NODES["file"], "isFile": False}},
             *({**bare, "_key": f"{key} {mark}", "people": people, "authorsPartial": mark} for mark in (None, True, False)
               for key, people in (("written", [{**PEOPLE[0], "role": "AUTHORED_BY"}]), ("unwritten", [])))]
 
@@ -177,6 +184,13 @@ def test_a_question_about_any_field_gets_one_answer_both_ways(name: str) -> None
         classes = combined(row_fields(query), rows)
         assert sum(c.times for c in classes) == len(rows) > len(classes)
         assert ordered(answered(query, classes, named=False)) == ordered(answered(query, rows, named=True)), query
+
+
+@pytest.mark.parametrize("asked", [{"group_by": {"field": "posting_app"}}, {"where": [{"field": "posting_app", "in": ["Deploys"]}]},
+                                   {"where": [{"not": {"field": "posting_app", "missing": True}}]}])
+def test_who_posted_is_read_record_by_record(asked: dict[str, Any]) -> None:
+    """A group of an app takes the name on its newest record, which a combination cannot tell."""
+    assert not folds(RecordQuery.model_validate({**asked, "limit": 0}))
 
 
 @pytest.mark.parametrize("name", STORED)

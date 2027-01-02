@@ -42,7 +42,7 @@ graph providers, or the `find_records` agent tool.
 | `source_status` | text | ticket | `Ticket.sourceStatus` |
 | `priority` | value (`Priority`) | ticket | `Ticket.priority` |
 | `resolved` | date | ticket, pull request | `Ticket.resolvedAtTimestamp`; a pull request's `closedAtTimestamp`, else its `mergedAtTimestamp`, once it is done or cancelled (none while open; unknown when closed without either date) |
-| `due` | date | ticket | `Ticket.dueDateTimestamp` |
+| `due` | date | ticket | `Ticket.dueDateTimestamp`; a ticket with none is unknown, never "no due date", unless its connector is in `CORE_FIELD_WRITERS["due"]` (`carried_fields.py`; Core fields a connector writes, below) |
 | `amount` | number | deal | `Deal.amount` |
 | `close_date` | date | deal | `Deal.closeDate` |
 | `deal_outcome` | value: WON, LOST, OPEN | deal | derived from `Deal.isClosed`, `Deal.isWon` |
@@ -70,6 +70,8 @@ graph providers, or the `find_records` agent tool.
 | `shared_channel` | value: EXTERNAL, ORG, NONE | chat message | `RecordGroup.channelSharing` of the record's root group; absent is unknown, never NONE |
 | `in_thread` | value: TRUE, FALSE | chat message | `Message.inThread`, written on each save that read the messages (a thread's records, and a channel message or run of them that are all thread replies, are TRUE); absent is unknown, so a record saved before the field existed reads not known until it is read again. `isReply` is not read: older records hold it false without having read it. There is no `has_replies`: the channel record that holds a thread's parent is not saved again when the first reply comes, so its stored `hasReplies` can stay false |
 | `has_file`, `has_link`, `edited` | value: TRUE, FALSE | chat message | `Message.hasAttachments`, `.hasLinks`, `.hasEdits`: any message the record holds carries a shared file (a legacy message attachment is not a file), links a web address (`<https://...>` in Slack's text or mrkdwn, a rich_text link element in its blocks, or a legacy attachment's title link, text, pretext, field values or its own blocks; mentions, channels and mail addresses do not count), or was edited (`slack/common/message_flags.py`). Written true or false on every save, never null; a record saved before they existed holds none and is unknown, except that one with a live file stored as its `ATTACHMENT` has an attachment. Only a chat record's row reads that file (`attachedFile`), so a mail never matches `has_file`. The stored `isEdited` is not offered. A save that only adds them leaves the revision, so it publishes no indexing event |
+| `writer_kind` | value: HUMAN, APP, MIXED | chat message | `Message.writerKind`: whether people, apps or both posted the record's messages (`slack/common/writers.py`, one definition for the authors, the bot-message filter and this field). Leave app noise out with `in [HUMAN, MIXED]`. Absent is unknown; a record of only system messages has none |
+| `posting_app` | value, list | chat message | `Message.appIds` (key: the app id, else the bot id) and `Message.appNames` (the app's name, never the per-message `username`). A grouping is by key, its group value `app:<key>`, labelled with the name on its newest admitted record; the cap on groups counts keys, so a rename splits no group. `describe` shows the same `app:<key>` values, each with its newest name, so every value it shows selects the records it counted. A value in the `app:<key>` form matches that one app across a rename and never a name; any other value matches a stored name, case aside, and never a key (an app may be named like another's key). A save that read the messages writes all three properties, `null` where it cannot tell, so an earlier save's list never outlives it. `[]` for a record people wrote (a miss); absent or null (unknown) for older records, a record with more than 20 apps, or an app message that names no app. No list of apps exists beside the records, so an app is seen only through records the asker can read. When a sync ran with app messages left out, the connector holds `appMessagesSkipped` and an answer on either field over it is not exact |
 | `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r". An edge of r decides it on any record: the condition is false. With no edge of r it is true only where the connector's role carriers say it writes r for the record type and the connector does not write r on some of its records only (`PARTIAL_ROLE_WRITERS`) or, for the assignee, where the source tells of every one (`STATED_ASSIGNEES`) and the record's own node names nobody; an assignee the node names decides it like an edge; else unknown |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
@@ -96,7 +98,7 @@ it can combine source fields, no alias lands a source's own field name on it
 name up in the attribute catalog, where the source's own field keeps its
 exact name.
 
-**Mail fields.** The six fields above and `subject` are `lazy`: the tool's base text leaves them out and points to `describe=["MAIL"]`, which lists the fields only that record type has, from the registry (no data, so no access check), with the recipes: mail involving an address is an `any_of` of `sender_address` and `recipient_address` (no `participant` field); a company name is not a domain. Every one of them is unknown for a record of a connector in `MAIL_FIELDS_NOT_ANSWERED` (both Gmail connectors), and for a mail whose row has no `mail` part. The connectors in `mail_fields.MAIL_FIELD_WRITERS` store the fields: both Outlook connectors (team and personal), from what the mail delta read already selects (`outlook_folders.mail_core_fields`). A value Graph did not return is left out, so it reads as unknown. The personal connector does not read the mailbox's Graph object id, so its mail has no `thread` key. A Microsoft 365 group post stores only its thread, not its sender, recipients or attachment flag. An Outlook mail stored before its connector wrote the fields holds none of them and is unknown for each until a sync writes it again (a new or changed mail, or any mail on a full sync), never a miss. Gmail is not a writer. For the six, absent is unknown, never "none", and `missing` is unknown too; an empty stored text (a `threadId` the source gave none for) is not stored, in the evaluator and in every store's prune alike. One reader, `record_fields.recipients_may_be_missing`, says whether a mail's stored recipients may lack one it has: a recipient list (`toAddresses`, `ccAddresses`, `recipientDomains`) is absent or at the writers' cut (`MAIL_RECIPIENTS_STORED_MAX`), or the mail's `recipientsPartial` mark (To or Cc named an entry that is not an address) is not false. The mail schema stores the mark (generation 2 of the `mails` rule) and a writer of the lists writes it beside them, so `RECIPIENTS_PARTIAL_STORED` is on: every store's row holds it in the `mail` part, and a mark absent beside stored lists reads as partial. On such a mail a `recipient_address` or `recipient_domain` hit is a hit and no hit is unknown, never a miss; every store's prune keeps it (all three lists stored, none at the cut, and the mark false, before a mail is dropped); and a grouping by either field says more groups may exist only when a row in hand is such a mail. `subject` keeps its own rule (its row above): on a mail of a connector that answers mail fields, an empty subject is no subject, so `missing: true` matches it and a subject value does not. With members' emails hidden (`HIDE_EMAIL`), a grouping or describe of `sender_address` or `recipient_address` is refused (it would list every address among the matches); a typed address still filters. Bcc is in no field, pushdown key or index term: a mail is read only by its mailbox's audience, and only the sender's copy holds Bcc. `content_state` reads a mail's `Mail.isDraft` where the record stores no state: `draft`, else `current`, so a draft is `content_state: draft` (no `draft` field); unknown where the flag is not stored or the connector answers no mail field.
+**Mail fields.** The six fields above and `subject` are `lazy`: the tool's base text leaves them out and points to `describe=["MAIL"]`, which lists the fields only that record type has, from the registry (no data, so no access check), with the recipes: mail involving an address is an `any_of` of `sender_address` and `recipient_address` (no `participant` field); a company name is not a domain. Every one of them is unknown for a record of a connector in `MAIL_FIELDS_NOT_ANSWERED` (both Gmail connectors), and for a mail whose row has no `mail` part. The connectors in `mail_fields.MAIL_FIELD_WRITERS` store the fields: both Outlook connectors (team and personal), from what the mail delta read already selects (`outlook_folders.mail_core_fields`). A value Graph did not return is left out, so it reads as unknown. The personal connector does not read the mailbox's Graph object id, so its mail has no `thread` key. A Microsoft 365 group post stores only its thread, not its sender, recipients or attachment flag. An Outlook mail stored before its connector wrote the fields holds none of them and is unknown for each until a sync writes it again (a new or changed mail, or any mail on a full sync), never a miss. Gmail is not a writer. For the six, absent is unknown, never "none", and `missing` is unknown too; an empty stored text (a `threadId` the source gave none for) is not stored, in the evaluator and in every store's prune alike. One reader, `record_fields.recipients_may_be_missing`, says whether a mail's stored recipients may lack one it has: a recipient list (`toAddresses`, `ccAddresses`, `recipientDomains`) is absent or at the writers' cut (`MAIL_RECIPIENTS_STORED_MAX`), or the mail's `recipientsPartial` mark (To or Cc named an entry that is not an address) is not false. The mail schema stores the mark (generation 2 of the `mails` rule) and a writer of the lists writes it beside them, so `RECIPIENTS_PARTIAL_STORED` is on: every store's row holds it in the `mail` part, and a mark absent beside stored lists reads as partial. On such a mail a `recipient_address` or `recipient_domain` hit is a hit and no hit is unknown, never a miss; every store's prune keeps it (all three lists stored, none at the cut, and the mark false, before a mail is dropped); and a grouping by either field says more groups may exist only when a row in hand is such a mail. `subject` keeps its own rule (its row above): on a mail of a connector that answers mail fields, an empty subject is no subject, so `missing: true` matches it and a subject value does not. With members' emails hidden (`HIDE_EMAIL`), a grouping or describe of `sender_address` or `recipient_address` is refused (it would list every address among the matches); a typed address still filters. Bcc is in no field, pushdown key or index term: a mail is read only by its mailbox's audience, and only the sender's copy holds Bcc. `content_state` reads a mail's `Mail.isDraft` where the record stores no state: `draft`, else `current`, so a draft is `content_state: draft` (no `draft` field); unknown where the flag is not stored or the connector answers no mail field, for a value, for `missing: true` and `missing: false` and in a grouping alike.
 
 **A file's own facts.** `extension`, `size_bytes` and `mime_type` are what
 every file connector already stores for a `FILE` record, so they need no
@@ -230,6 +232,31 @@ is unknown too, a grouping puts them under `unknown (<field> not stored)`, not
 under `(no <field>)`, and a `min`, `max` or `avg` of `resolved` counts them as not
 known. An open pull request has no resolved date.
 
+**Core fields a connector writes.** `CORE_FIELD_WRITERS` in `carried_fields.py`
+maps a core field to the connectors that store it for every record of the
+field's types, so that a record of theirs holding none has none. A record of
+the field's types that holds no value and whose `connectorName` is not in the
+field's set may have one at its source: it is unknown for a value, a range,
+`missing: true` and `missing: false` alike, and a grouping by the field puts it
+under `unknown (<field> not stored)`, not under `(no <field>)`, so a total over a
+scope that holds such a connector tells those records as not counted. A stored
+value always decides, whatever the connector. A record of a listed connector,
+and every field the table does not name, is judged by the field alone. No
+store prunes on such a field or on a core field's `missing` before the
+evaluator (`Pushdown` has no key for either), so every store returns these
+records. The first entry is `due`: Jira (Cloud and Data Center, team and
+personal, and `JIRA PERSONAL`, the name Jira Cloud personal tickets synced
+before its rename still carry), GitLab (team and personal) and Linear store the source's due date on
+every ticket they write. Zendesk is not in it: its tickets stored before it
+wrote due dates are not known to be written again, so a Zendesk ticket with no
+due date is unknown until a pass that read every stored ticket says otherwise.
+Salesforce is not in it: it stores none on a case. Nor is the custom source:
+a pushed item's fields are what its pusher sent, and one left out says
+nothing. A test keeps every connector whose code passes a due date to a record
+either in the set or in a named not-yet set. A connector joins a set in
+its own change, once every record it stored before is known to hold the field.
+The record query names no connector; it reads the table.
+
 A record with both a ticket and a pull request node reads the ticket's values, and
 the candidate scan prunes on the ticket's labels too: a pull request's labels are
 read only where the record has no ticket.
@@ -284,6 +311,16 @@ match in the states left out (`policy.OPEN_LEFT_OUT`): a second count by the
 engine, through the same access check, on the first page of such a question
 only. It holds archived records when the question's own count does. One that
 names `not_started` or `in_progress` alone means just that.
+
+**"Issues" are not the type `ISSUE`.** People call every ticket of a tracker
+an issue; the stored type `ISSUE` holds only the tickets whose source gives them
+no other type, so a Linear sub-issue, bug or feature is not among them. When a
+question names `ISSUE`, alone or with `SUB_ISSUE`, one line after the total says
+how many more tickets its other conditions match, by type, and to ask for issues
+by `record_type` `TICKET` without `item_type` (`policy.ISSUES_LEFT_OUT`). They
+are counted as the states left out are; a count that stops early is not said, and
+one that is not exact says why, and how many tickets could not be judged. A
+question that names another type too means just those.
 
 A top-level `state_category` or list-field `in` is pushed into the scan as a
 prune of known misses (`state_categories`, `lists`): a record whose type
@@ -453,13 +490,16 @@ one for an id that exists nowhere, and the records linking to it cannot tell it
 exists.
 
 **No value is a miss; not written yet is unknown.** A field the sync writes
-(a ticket's due date, priority or status, a deal's amount) that holds no
-value means the record has none: a miss for any value or range, counted in
-`lacking` and named ("N lack due"), and a match for `missing` and under
-`not`. So a ticket with no due date is never a possible match for "past
-due", and a negated condition that admits it says so ("3 with no due"),
-counted in `included_without_value`. A record is unknown for the field only
-while its value cannot be known yet: its type node (ticket, deal, project,
+(a ticket's priority or status, a deal's amount, and a ticket's due date where
+its connector is in `CORE_FIELD_WRITERS["due"]`) that holds no value means
+the record has none: a miss for any value or range, counted in `lacking` and
+named ("N lack due"), and a match for `missing` and under `not`. So a Jira
+ticket with no due date is never a possible match for "past due", and a
+negated condition that admits it says so ("3 with no due"), counted in
+`included_without_value`. A record is unknown for the field only while its
+value cannot be known yet: its connector is not known to store the field
+(Core fields a connector writes, above; a Zendesk ticket with no due date is
+a possible match for "past due"), its type node (ticket, deal, project,
 mail) is not in the row, a derived field's input node is not written
 (`resolution_days` reads the ticket, `deal_outcome` the deal;
 `DERIVED_INPUT_NODE`), a list field was stored before the property existed,
@@ -476,9 +516,25 @@ holds where the source leaves the priority empty. It does not yet hold where
 "no priority" is a value the source sends and the connector passes it through
 the shared priority mapper (`app/connectors/utils/value_mapper.py`), which
 maps `none`, `no priority`, `0` and `p0` to `UNKNOWN`: a GitHub issue whose
-Priority field is set to a "No priority" option, and a Zendesk ticket without
-one, store `UNKNOWN`. So for those sources a ticket with no priority may be
-under `in [UNKNOWN]` rather than `missing: true`.
+Priority field is set to a "No priority" option stores `UNKNOWN`. So for that
+source a ticket with no priority may be under `in [UNKNOWN]` rather than
+`missing: true`.
+
+**A Zendesk ticket without a priority holds no value.** Zendesk's priority is
+optional (urgent, high, normal or low, null when unset), and the connector now
+stores null as no value. It stored `UNKNOWN` for it before, and a ticket keeps
+what was stored until the connector reads it again: when the ticket changes,
+or when every ticket is re-read (the re-read that starts with the ticket
+values). Until then a Zendesk ticket holding `UNKNOWN` is unknown for
+`priority`: `missing` either way, `in` any values, and a grouping by priority
+(`unknown (priority not stored)`), never `UNKNOWN` and never "no priority".
+A `find_records` row (and so its citation) shows no priority for it, not
+`UNKNOWN` and not its project's.
+The connector wrote `UNKNOWN` only for a null priority (the mapper keeps any
+other unmapped word as written), so every `UNKNOWN` on a Zendesk ticket is that
+older form. The table of such forms, by field and connector, is
+`record_fields.OLDER_NO_VALUE_FORMS`; on any other connector `UNKNOWN` stays a
+value.
 
 **Linear's "No priority" (priority 0) holds no value.** The Linear connector
 maps Linear's numbers itself, not through the shared mapper: 0 is no value,
@@ -647,7 +703,8 @@ there are.
   An approximate answer gives the line with no number. A record with no
   stored state is not stated: counted as before, and unknown (neither a match
   nor a miss) under a `content_state` value condition; `missing` stays a
-  fact. The rule is one predicate on the stored `contentState`
+  fact, except on a mail, whose state comes from its draft flag: with no
+  flag read it is unknown for `missing` too. The rule is one predicate on the stored `contentState`
   (`engine.split_archived`), whatever the connector, applied on every path
   that lists records: the count, the recall check (an archived hit is never
   a possible match) and text alone (archived hits leave the ranking after it
@@ -1595,7 +1652,7 @@ record never read (no `commenterCount`).
 
 - **Writers.** Only a connector in `COMMENTER_WRITERS`
   (`connectors/core/base/data_processor/commenters.py`) writes the edges and
-  the count: Jira Cloud and Confluence Cloud. They joined in the release
+  the count: Jira Cloud, Confluence Cloud and Linear. They joined in the release
   after the one whose stores first keep the edges, so no process of an
   earlier release meets an edge it would drop; below that release a sync
   drops commenter edges, so it is the floor a rollback may go to. Each connector has one function
@@ -1619,6 +1676,24 @@ record never read (no `commenterCount`).
   indexes the text again with the commenters it wrote. An issue stored with
   `updated` alone keeps that revision until `updated` moves, so turning the
   writer on indexes no unchanged issue again.
+- **Linear** reads an issue's commenters at sync, from the comments the sync
+  already reads (the issue listing carries the first 10 with their author,
+  `issueComments` pages the rest), taken through `comments_the_text_shows`
+  (`connectors/sources/linear/commenters.py`), the list the issue's text is
+  built from; an answer with no comment list leaves them as stored. Every
+  comment on an issue is seen by everyone who can open the issue, so each
+  one counts. The author is the comment's `user`, linked by its Linear id and
+  email; a `user` with `app` set is an installed application, nobody. A
+  comment with no `user` is an app's, nobody and never counted, only when
+  `botActor` is set and neither `externalUser` nor `botActor.userDisplayName`
+  names a person: Linear sets `botActor` on a comment an integration relayed
+  for someone too. Any other comment with no `user` (an integration's
+  external user, a relayed author, a deleted account) is counted and never
+  linked, so the record is marked. The
+  issue's revision already carries which comments its text was made from, so a
+  comment deleted in Linear is read again with the commenters. A project's
+  text shows comments too, but its commenters are not written: a project has
+  no count, and a commenter question on one is unknown.
 - **Confluence Cloud** reads them where comments are already read: when a
   page or blog post is streamed for indexing, and only when "Index page/blog
   post comments" is on (off, nothing is read and the count stays absent).
@@ -1640,8 +1715,11 @@ record never read (no `commenterCount`).
   5 minutes per run, resuming from a cursor in the connector's sync point. The
   time is checked before each read chunk and the cursor saved after it, so a
   run can pass 5 minutes by one chunk and always keeps what it finished: Jira
-  reads a page's owed issues in one bulk fetch (one chunk per page), Confluence
-  one page or blog post per chunk.
+  reads a page's owed issues in one bulk fetch (one chunk per page), Linear
+  50 issues a chunk (one issue listing by id, which stays under Linear's
+  10,000-point query cap), Confluence one page or blog post per chunk. Linear
+  leaves an issue whose `updatedAt` moved, or that its answer leaves out, to
+  the sync.
   It writes edges, the count and the mark only; no record is indexed again.
   `COMMENTERS_BACKFILL_VERSION` is 2: the pass also settles every record's
   mark, so a connector stamped at 1 is passed again. A record that stores a
