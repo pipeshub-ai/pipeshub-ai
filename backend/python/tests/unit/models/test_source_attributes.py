@@ -30,10 +30,10 @@ def _base_doc(**over: object) -> dict:
     return doc
 
 
-def test_this_release_accepts_source_attributes_and_writes_none() -> None:
-    """Expand, then contract: the release whose schema first takes the field writes none, so a process of the
-    previous release never reads back a record it would refuse to write."""
-    assert entities.SOURCE_ATTRIBUTE_WRITERS == frozenset()
+def test_the_record_accepts_source_attributes_and_a_connector_off_the_list_writes_none() -> None:
+    """Expand, then contract: a connector writes the field only once it joins the list, in a release after the one whose
+    schema first takes it, so a process of the previous release never reads back a record it would refuse to write."""
+    assert not entities.writes_values(Connectors.JIRA)
     record = Record.from_arango_base_record(_base_doc(sourceAttributes=parse_json(VALUES)))
     assert record.source_attributes == VALUES
     assert "sourceAttributes" not in record.to_arango_base_record()
@@ -124,7 +124,7 @@ def test_a_custom_source_writes_them_already_and_no_other_connector_does() -> No
     field (its schema does not know the connector), so writing it adds no way for a rollback to fail."""
     record = Record.from_arango_base_record(_base_doc(connectorName="CUSTOM SOURCE"))
     record.source_attributes = VALUES
-    assert entities.SOURCE_ATTRIBUTE_WRITERS == frozenset()
+    assert not entities.writes_values(Connectors.JIRA)
     assert parse_source_attributes(record.to_arango_base_record()["sourceAttributes"]) == VALUES
     record.source_attributes = {}
     assert record.to_arango_base_record()["sourceAttributes"] is None
