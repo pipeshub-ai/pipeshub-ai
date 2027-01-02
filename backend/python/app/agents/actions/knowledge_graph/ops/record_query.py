@@ -667,7 +667,8 @@ async def _find_records(
     if shown and judge_module.JUDGE_ENABLED:
         try:
             # The judge reads a row as the answer shows it: people and records named, enum options by label.
-            judged = await _judge(state, query, people, names, shown, passages, qid, context.app_names, binding,
+            judge_names = await _judge_names(state, context, binding, names, qid, naming_s)
+            judged = await _judge(state, query, people, judge_names, shown, passages, qid, context.app_names, binding,
                                   views={str(r.get("_key")): v for r, v in zip(shown, possible, strict=True)})
         except Exception as exc:  # the judge is advisory: its failure never fails the call
             logger.warning("record query %s judge: did not run (%s)", qid, type(exc).__name__)
@@ -726,21 +727,27 @@ def _told_ids(
 ) -> frozenset[str] | None:
     """Every record the reply rests on, its figures' and its possible matches', shown or not. None where a line may rest on
     one that is not named, or where the answer's list can't hold them all."""
-    if result.told_ids is None or open_ids is None or not _people_on_matches(query, result, people):
+    if result.told_ids is None or open_ids is None or not _people_on_matches(
+            query, result, people, asker_email=str(state.get("user_email") or "")):
         return None
     told = result.told_ids | open_ids | {str(row["_key"]) for row in (recall.possible if recall is not None else ())}
     return told if len(told.union(state.get(TALLIED_STATE_KEY) or ())) <= MAX_SOURCES_READ else None
 
 
-def _people_on_matches(query: RecordQuery, result: RecordQueryResult, people: Mapping[str, str]) -> bool:
+def _people_on_matches(
+    query: RecordQuery, result: RecordQueryResult, people: Mapping[str, str], *, asker_email: str = "",
+) -> bool:
     """Whether each person the reply names in full is the one who asked, or stands on every record that matched. Who has no
     match beside them was found on a record nothing names."""
+    from app.agents.actions.knowledge_graph.ops import people as people_op
+
+    email = asker_email.strip().casefold()
     required = _required(query.where)
     asked = [c for c in walk_conditions(query.where) if isinstance(c, PersonCondition) and c.person.name is not None]
     return all(
         any(SELF_ID in (c.person.ids or ()) or (result.total and id(c) in required)
             for c in asked if str(c.person.name).casefold() == name.casefold())
-        for name in people
+        for name in people if not (name.casefold() in people_op.SELF_NAMES or (email and name.casefold() == email))
     )
 
 
@@ -1148,6 +1155,48 @@ def _search(
     return search
 
 
+async def _judge_names(
+    state: ChatState, context: EntityAccessContext, binding: attr.AttributeBinding | None, names: Mapping[str, str],
+    qid: str, timeout_s: float,
+) -> dict[str, str]:
+    """``names`` with each id a PERSON or REFERENCE condition was asked in named as the asker may see it: a person
+    ``search_entities`` returned by ``current_entity_name``, a record by its title when they can open it. Unnamed, the
+    judge would read a passage naming that person or record as naming another and drop a possible match. Any other id
+    stays as asked, so no name or title is told for it; a read that fails leaves the rest so, the judge being advisory."""
+    out = dict(names)
+    if binding is None:
+        return out
+    shortener = get_record_id_shortener_if_enabled(state)
+    index = state.get(ENTITY_INDEX_CACHE_KEY) or {}
+    allowed = knowledge_graph_policy_in(state).entity_types
+    persons: dict[str, tuple[str, str, str]] = {}
+    records: dict[str, str] = {}
+    for key, groups in binding.asked.items():
+        d = binding.definitions.get(key)
+        for word in dict.fromkeys(w.strip() for group in groups for w in group if w.strip()):
+            full = shortener.resolve(word) if shortener is not None else word
+            entry = index.get(full)
+            if (d is not None and d.type is AttributeType.PERSON and isinstance(entry, dict) and entry.get("name")
+                    and entry.get("type") in allowed):
+                persons[word] = (full, str(entry["type"]), str(entry["name"]))
+            elif d is not None and d.type is AttributeType.REFERENCE and _ID_FORM.fullmatch(full):
+                records[word] = full
+    if not persons and not records:
+        return out
+    try:
+        async with asyncio.timeout(timeout_s):
+            for word, (entity_id, entity_type, name) in persons.items():
+                if now := await current_entity_name(state, context, entity_id, entity_type, name, allowed_types=allowed):
+                    out[word] = now
+            if records:
+                titles = await attribute_refs.readable_titles(state["graph_provider"], context, records.values())
+                out.update({word: titles[i] for word, i in records.items() if i in titles})
+    except Exception as exc:
+        log_failure(logger, "record_query.judge.names_unread", exc, level=logging.WARNING, include_error_text=False,
+                    query_id=qid)
+    return out
+
+
 def _judge_conditions(
     query: RecordQuery, people: Mapping[str, str], names: Mapping[str, str], binding: attr.AttributeBinding | None,
     rows: Iterable[Mapping[str, Any]] = (),
@@ -1267,8 +1316,7 @@ async def resolve_person_names(
         if asked.casefold() in people_op.SELF_NAMES or (email and asked.strip().casefold() == email.casefold()):
             for cond in conds:
                 cond.person.ids = [SELF_ID]
-            label = people_op._label(await people_op._caller(state, graph, context))
-            labels[asked] = label if label.startswith("you") else f"you: {label}"
+            labels[asked] = await _caller_label(state, context)
             continue
         roles = [c.person.role for c in conds]
         edges = list(PERSON_EDGES) if None in roles else list(dict.fromkeys(e for r in roles for e in ROLE_EDGES[r]))
@@ -1297,6 +1345,13 @@ async def resolve_person_names(
             cond.person.ids = [u["id"] for u in group]
     logger.debug("find_records people by name resolved=%d", len(labels))
     return None, labels
+
+
+async def _caller_label(state: ChatState, context: EntityAccessContext) -> str:
+    from app.agents.actions.knowledge_graph.ops import people as people_op
+
+    label = people_op._label(await people_op._caller(state, state["graph_provider"], context))
+    return label if label.startswith("you") else f"you: {label}"
 
 
 async def _once_held(
@@ -1358,6 +1413,11 @@ async def resolve_attribute_words(
         folded = word.casefold()
         if folded in people_op.SELF_NAMES or (email and folded == email):
             resolved[word] = [SELF_ID]
+            # Named as a person condition's ``me`` is, so the judge reads the asker's own name on a passage as theirs.
+            try:
+                labels[word] = await _caller_label(state, context)
+            except Exception as exc:
+                raise EntityAccessError("person lookup failed") from exc
             continue
         if word in by_id:
             resolved[word] = [word]

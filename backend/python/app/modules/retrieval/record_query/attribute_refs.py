@@ -414,6 +414,21 @@ async def _readable_targets(
     return {stored: found[ext] for stored, ext in ids.items() if key_of.get(ext) in readable}
 
 
+async def readable_titles(
+    graph: IGraphDBProvider, context: EntityAccessContext, record_ids: Iterable[str],
+) -> dict[str, str]:
+    """``{record id: title}`` of each of ``record_ids`` the asker can open; any other is left out, so its title is never
+    told."""
+    wanted = sorted({i for i in record_ids if i})
+    readable = await admitted_node_ids(graph, context, wanted) if wanted else frozenset()
+    if not readable:
+        return {}
+    found = await graph.get_records_by_record_ids(sorted(readable), context.org_id, fields=["recordName"],
+                                                 raise_on_error=True)
+    out = {str(r.get("_key") or r.get("id") or ""): str(r.get("recordName") or "") for r in found}
+    return {i: title for i, title in out.items() if i in readable and title}
+
+
 async def _record_identities(
     graph: IGraphDBProvider, context: EntityAccessContext, d: AttributeDefinition, wanted: Sequence[str],
 ) -> dict[str, str]:

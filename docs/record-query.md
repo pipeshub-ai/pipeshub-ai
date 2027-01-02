@@ -1825,7 +1825,10 @@ under `KnowledgeGraphPolicy.record_query`, only on a first page, and only
 with possible matches to judge; `judge.JUDGE_ENABLED` switches it off.
 
 - **Input**: the conditions as applied (the same echo the result prints,
-  with the names of the ids it holds), then up to `MAX_JUDGED` (10)
+  with the names of the ids it holds: on a PERSON or REFERENCE key, `me` as
+  the asker, a person id `search_entities` returned by its current name and a
+  record id by its title when the asker can open it; any other id stays as
+  asked, so no name or title is told for it), then up to `MAX_JUDGED` (10)
   candidates, each with the fields the graph knows (`row_view`, no id) and
   its own best passages from the recall search: at most 3, 1,200 characters
   in all (about 300 tokens). Passages are matched to a candidate by its
