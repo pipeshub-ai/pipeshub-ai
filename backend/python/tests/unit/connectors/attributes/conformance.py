@@ -61,6 +61,14 @@ from app.modules.attributes.values_pass import key_is_unknown, merge_chunk
 from app.modules.record_index.catalog import AttributeCatalog, definitions_to_rows
 from app.modules.record_index.document import BuildNotes, build_document
 from app.modules.record_index.projection import project_record
+from app.modules.retrieval.attribute_key_scope import (
+    GROUP_ROW_KEY,
+    KEYS_SCOPED_BY_OBJECT,
+    KEYS_SCOPED_BY_PARENT,
+    KEYS_SCOPED_BY_REPOSITORY,
+    PARENT_ROW_KEY,
+    in_key_scope,
+)
 from app.modules.retrieval.record_query import attributes as record_query_attributes
 from app.modules.retrieval.record_query.evaluate import (
     evaluate,
@@ -262,7 +270,7 @@ def marker_reads_unknown(definition: AttributeDefinition, connector_id: str) -> 
     ``in`` or a range, ``missing`` either way, group by and the index projection. Never a match, a miss or empty."""
     key = definition.key
     claims = {key: unreadable(Unreadable.CUT)}
-    row = {"_key": "r1", "connectorId": connector_id, "recordType": "TICKET", "sourceAttributes": encode_map(claims)}
+    row = {**holder_row(definition, connector_id), "sourceAttributes": encode_map(claims)}
     binding = record_query_attributes.AttributeBinding({key: definition}, frozenset({key}))
     resolved = record_query_attributes.resolve_row(dict(row), binding)
     assert key in resolved[record_query_attributes.UNKNOWN], f"{key}: the unreadable marker does not read as unknown"
@@ -485,6 +493,22 @@ class _Retyped:
         return dataclasses.replace(spec, cardinality=flipped)
 
 
+def holder_row(definition: AttributeDefinition, connector_id: str) -> dict[str, Any]:
+    """A record query row of a record that can hold ``definition``'s key: of its connector and inside the scope the key
+    names (``attribute_key_scope``: a Notion key's data source as the row's parent, a Salesforce key's object as its type,
+    a GitHub key's repository as its group)."""
+    row: dict[str, Any] = {"_key": "r1", "connectorId": connector_id, "recordType": "TICKET"}
+    first = keys.parse_key(definition.key).parts[0]
+    if definition.connector_name in KEYS_SCOPED_BY_PARENT:
+        row[PARENT_ROW_KEY] = first
+    if (objects := KEYS_SCOPED_BY_OBJECT.get(definition.connector_name)) is not None:
+        row["recordType"] = objects[first.partition(".")[0]]
+    if definition.connector_name in KEYS_SCOPED_BY_REPOSITORY:
+        row[GROUP_ROW_KEY] = f"{keys.parse_key(definition.key).parts[-1]}-work-items"
+    assert in_key_scope(definition.connector_name, definition.key, row)
+    return row
+
+
 def _state(node: Mapping[str, Any], definition: AttributeDefinition, connector_id: str) -> tuple[str, bool]:
     """The key's state on the record in the record query, and whether the index lists it unknown."""
     key = definition.key
@@ -542,7 +566,7 @@ def check_retype_reads_unknown_until_read_again(case: ConformanceCase) -> None:
         coverage = await CoverageStore(config).load(org, case.connector_id)  # type: ignore[arg-type]
         assert coverage.get(before.key) == BUILDING, f"{before.key}: a retyped key kept indexed"
         keys_of_chunk = [d.key for d in first.fetched.values()]
-        node = {"_key": "r1", "connectorId": case.connector_id, "recordType": "TICKET", "sourceVersion": 100,
+        node = {**holder_row(after, case.connector_id), "sourceVersion": 100,
                 **merge_chunk({}, 1, keys_of_chunk, plain, 100, first.read_gen)}
         assert _state(node, after, case.connector_id) == ("unknown", True), (
             f"{before.key}: a value read under the old type is not unknown after the retype")

@@ -848,10 +848,10 @@ async def test_drive_extension_filter_with_text(org: Org, monkeypatch: pytest.Mo
         auth={"adminEmail": admin, "connectorScope": "team", "serviceAccountJson": GOOGLE_KEY},
         sync={"folder_ids": {"operator": "in", "type": "list", "value": [folder["id"]]}})
     await org.full_sync(connector)
-    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "FILE"
-            and d.get("isFile") is not False]
+    # The folder is a FILE record too; isFile, which tells it apart, is stored with the file's own fields.
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "FILE"]
     ids = _by_external(docs)
-    assert set(made) == set(ids), (sorted(made), sorted(ids))
+    assert set(ids) == set(made) | {folder["id"]}, (sorted(made), folder["id"], sorted(ids))
     await org.index(connector, kinds={"FILE"})
     apps = [connector.connector_id]
     await _ask_and_check(org, owner, apps, [{"field": "extension", "in": ["txt"]}], want={ids[e] for e in txt},

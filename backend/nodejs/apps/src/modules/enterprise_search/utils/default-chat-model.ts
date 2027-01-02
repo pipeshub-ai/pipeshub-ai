@@ -348,9 +348,8 @@ export const requireChatModelForRunIn = (
       : undefined,
   );
 
-// Spreadsheets and images are read by a model while they are indexed, so without one they only fail there.
-const NEEDS_MODEL =
-  /\.(csv|tsv|xls[xm]?|png|jpe?g|webp|gif|bmp|tiff?|svg|heic|heif)$/i;
+// Images are read by a model while they are indexed, so without one they only fail there.
+const NEEDS_MODEL = /\.(png|jpe?g|webp|gif|bmp|tiff?|svg|heic|heif)$/i;
 
 /** `requireChatModel` for an upload, only when one of its files needs a model to be read. */
 export const requireChatModelForFiles = (

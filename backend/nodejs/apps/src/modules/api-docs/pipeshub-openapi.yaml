@@ -41688,7 +41688,8 @@ paths:
               ("The identity this application acts as no longer exists", "... is disabled"). While the
               identity is being restored the grant answers `503` instead.
 
-            A refusal is never `server_error`: that code is only PipesHub's own failure, answered `500`.
+            A refusal is never `server_error`: that code is only PipesHub's own failure, answered `500`
+            (a token exchange answers `503` `temporarily_unavailable` instead).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -41720,7 +41721,8 @@ paths:
                 $ref: '#/components/schemas/OAuthErrorResponse'
         '500':
           description: |
-            PipesHub could not complete the request (for example, its store did not answer, or a stored
+            PipesHub could not complete the request, other than a token exchange, which answers `503`
+            (for example, its store did not answer, or a stored
             client secret no longer decrypts): the flat OAuth body `{ "error": "server_error",
             "error_description": "The authorization server could not complete the request" }`. The
             description is always that text; the cause is in PipesHub's log. Retry later.
@@ -41746,6 +41748,9 @@ paths:
             used. The client was not refused: keep the code or refresh token, and retry with a newly
             signed `client_assertion` (a new `jti`): the one sent may already be recorded as used. The
             `error_description` is then "The authorization server could not complete the request".
+
+            Also any failure on PipesHub's side during a token exchange (for example, its store did not
+            answer): keep the `subject_token` and retry.
 
             Any other failure on PipesHub's side is the `500`.
           content:
@@ -60168,11 +60173,11 @@ paths:
         person never waits on an upload that is then refused.
 
         **Query:** `kind` is `files` (default; a knowledge base upload: embedding model and file storage chosen,
-        and a chat model when a named file is a spreadsheet or an image, or when no `name` is given, since the
-        file may then be either) or `attachment` (a chat attachment: file storage chosen). `name` may repeat,
-        one per file already chosen; it is read only for its extension.
+        and a chat model when a named file is an image) or `attachment` (a chat attachment: file storage
+        chosen). `name` may repeat, one per file already chosen; it is read only for its extension. Without a
+        `name`, only what every file needs is checked, so an image may still be refused: ask again with its name.
 
-        **Answer:** `200` with `ready: true` when the upload would pass. Otherwise `424` `SETUP_REQUIRED`
+        **Answer:** `200` with `ready: true` when an upload of the named files would pass. Otherwise `424` `SETUP_REQUIRED`
         naming everything that is missing at once. A setting that cannot be read counts as ready, as it
         does on the upload routes. Nothing is stored. Any signed-in member may ask.
       operationId: getUploadReadiness

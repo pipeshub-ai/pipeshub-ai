@@ -424,13 +424,23 @@ async def test_an_issue_record_carries_its_label_values_with_no_extra_request(mo
     c.runtime.ds_call.assert_not_awaited()
 
 
-async def test_without_a_pass_an_issue_keeps_what_it_holds(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("clock", "held"), [
+    # The upsert writes the map: None leaves what is stored.
+    (False, None),
+    # The claim writer owns the map: the upsert records this read's version and no claim follows, so the values read
+    # as unknown until a pass writes them.
+    (True, {}),
+])
+async def test_without_a_pass_an_issue_keeps_what_it_holds(
+    monkeypatch: pytest.MonkeyPatch, clock: bool, held: dict | None,
+) -> None:
     monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB}))
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", clock)
     c = _connector()
     c.label_attributes = LabelAttributes(c)
     update = await GitHubPersonalIssuesSync(c)._process_issue_to_ticket(
         make_repo(repo_id=901, name="api"), _listed_issue(5, [_label(12, "P1")]))
-    assert update.record.source_attributes is None
+    assert update.record.source_attributes == held
 
 
 async def test_the_personal_scope_is_kept_for_the_label_pass() -> None:
@@ -733,11 +743,14 @@ def _stored(c: MagicMock) -> dict[str, Any]:
     (False, failed_response("boom", 502), False),
     (True, ok_response([_label(11, "bug")]), False),
 ])
+@pytest.mark.parametrize("clock", [False, True], ids=["map_written_by_the_upsert", "claims"])
 async def test_an_issue_stored_without_the_values_it_owes_keeps_the_watermark(
-    monkeypatch: pytest.MonkeyPatch, writes: bool, labels_page: Any, held: bool,  # noqa: ANN401
+    monkeypatch: pytest.MonkeyPatch, writes: bool, labels_page: Any, held: bool, clock: bool,  # noqa: ANN401
 ) -> None:
     monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB} if writes else ()))
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", clock)
     c = _connector()
+    c.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock()
     repo = make_repo(repo_id=901, name="api")
     sync = _sweep(c, repo, [_listed_issue(5, [_label(11, "bug")])], labels_page)
 

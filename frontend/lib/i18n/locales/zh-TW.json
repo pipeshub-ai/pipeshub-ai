@@ -237,6 +237,7 @@
     "uploadFailedDefault": "上傳失敗",
     "uploadIncomplete": "上傳未完成",
     "serverError": "伺服器端上傳失敗",
+    "pictureNeedsModel": "讀取圖片需要 AI 模型。連接模型後，請重新上傳此圖片。",
     "skippedFolderFailed": "已略過：資料夾建立失敗",
     "genericFailureHint": "上傳失敗。請再試一次或使用支援的檔案類型。",
     "ariaFailed": "{{name}}，上傳失敗",
@@ -4740,6 +4741,8 @@
         "message": "{{name}} 目前已啟用。若要{{action}}，系統會先自動將其停用。要繼續嗎？",
         "messageNoName": "此連接器目前已啟用。若要{{action}}，系統會先自動將其停用。要繼續嗎？",
         "removeMessage": "{{name}} 將被停用，並連同其所有記錄一起刪除。此操作無法復原。",
+        "restartMessage": "{{name}} 已啟用。為儲存變更，PipesHub 會暫時將其停用，然後重新啟用，並以新設定開始同步。",
+        "restartProceed": "儲存並重新啟動",
         "proceed": "停用並繼續",
         "proceeding": "正在停用...",
         "cancel": "取消",
@@ -12465,7 +12468,11 @@
     },
     "member": {
       "title": "工作區尚未完成設定",
-      "body": "請管理員完成工作區設定。"
+      "body": "請管理員完成工作區設定。",
+      "llm": {
+        "title": "尚未設定 AI 模型",
+        "body": "請工作區管理員連接一個模型。準備就緒後，您即可在此提問。"
+      }
     },
     "askAgain": "立即提問",
     "dismiss": "關閉"

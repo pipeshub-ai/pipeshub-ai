@@ -188,3 +188,23 @@ def test_the_kit_and_the_attribute_engine_hold_no_connector_branch() -> None:
 def test_the_connector_branch_guard_catches_a_planted_branch() -> None:
     planted = "def f(d):\n    if d.connector_name == 'JIRA':\n        return 1\n    return Connectors.SLACK\n"
     assert connector_branches(planted) == {"'JIRA'", "Connectors", "Connectors.SLACK"}
+
+
+def test_the_fake_covers_people_and_references_with_a_restricted_people_key() -> None:
+    case = fake_case()
+    found = {d.key.rpartition("/")[2]: d for d in case.kit.definitions(case.definitions).definitions}
+    assert (found["110"].type, found["110"].cardinality.value) == (AttributeType.PERSON, "many")
+    assert (found["111"].type, found["111"].cardinality.value) == (AttributeType.REFERENCE, "many")
+    assert found["112"].type is AttributeType.PERSON and found["112"].fails_closed
+    assert "112" in case.hidden[END_USER]
+
+
+def test_the_suite_fails_an_adapter_that_stores_a_bare_account_id() -> None:
+    """A person value is an account in its stored form: a bare id is no value of the type."""
+
+    class StoresBareAccount(FakeTicketsSource):
+        def plain_value(self, raw: object) -> object:
+            return str(raw["user_id"]) if isinstance(raw, dict) and raw.get("user_id") else super().plain_value(raw)
+
+    with pytest.raises(AssertionError, match="not readable as its declared type"):
+        CHECKS["values_readable_as_declared"](fake_case(StoresBareAccount(), name="broken-bare-account"))
