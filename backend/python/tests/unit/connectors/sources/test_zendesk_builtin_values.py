@@ -119,7 +119,8 @@ class TestBuiltinMap:
     def test_builtins_come_first_so_the_custom_fields_cannot_push_them_out(self) -> None:
         fields = [{"id": 360000 + i, "type": "text", "title": f"F{i}", "visible_in_portal": True, "active": True}
                   for i in range(10)]
-        found = AttributeKit(SOURCE, CONN, "ZENDESK").definitions([*fields, *BUILTIN_DEFINITIONS], max_fetched=7)
+        found = AttributeKit(SOURCE, CONN, "ZENDESK").definitions([*fields, *BUILTIN_DEFINITIONS],
+                                                             max_fetched=len(BUILTIN_SPECS))
         assert set(found.fetched) == set(BUILTIN_SPECS)
 
 

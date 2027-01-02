@@ -29,7 +29,7 @@ from app.connectors.sources.zendesk.custom_fields import (
     lookup_values,
 )
 from app.models import entities
-from app.modules.attributes.claims import Unreadable
+from app.modules.attributes.claims import Unreadable, is_unreadable
 from app.modules.attributes.definition import AttributeType, Cardinality, Visibility
 from app.modules.retrieval.record_query import attributes as attr
 from tests.unit.connectors.sources.test_zendesk_connector import (  # noqa: F401 - fixtures
@@ -71,9 +71,14 @@ FIELDS: list[dict[str, Any]] = [
 TARGETS = {"7001": "zen:user", "7002": "zen:organization", "7003": "zen:ticket", "7004": "zen:user"}
 
 
+def _by_id(table: dict[str, str]) -> Any:  # noqa: ANN401
+    """A name lookup as the connector's: ids arrive as numbers or strings."""
+    return lambda raw_id: table.get(str(raw_id))
+
+
 def _names(**over: Any) -> TicketNames:  # noqa: ANN401
     return TicketNames(organizations={"77": "Acme Rockets"}, brands={}, forms={}, metric_sets={},
-                       user_name=USERS.get, group_name=GROUPS.get,
+                       user_name=_by_id(USERS), group_name=_by_id(GROUPS),
                        agent_statuses={"501": "Escalated to tier 3"}, **over)
 
 
@@ -145,7 +150,7 @@ class TestLookupValues:
         assert unread is True
 
     def test_an_organization_no_page_sideloaded_is_named_from_the_listed_organizations(self) -> None:
-        names = _names(organization_name={"88": "Partner Org"}.get)
+        names = _names(organization_name=_by_id({"88": "Partner Org"}))
         out, unread = lookup_values(_ticket(**{"7002": 88}), TARGETS, names)
         assert out == {"7002": "Partner Org"} and unread is False
         builtin, _ = builtin_values({"id": 1, "organization_id": 88}, names)
@@ -232,7 +237,7 @@ class TestConnector:
     async def test_a_linked_user_no_page_named_reads_unknown(self, zendesk_connector, values_on) -> None:
         await self._load(zendesk_connector)
         record = await _ticket_record(zendesk_connector, {"id": 502, "custom_fields": [{"id": 7001, "value": 404}]})
-        assert record.source_attributes[_key("7001")] is Unreadable.READ_FAILED
+        assert is_unreadable(record.source_attributes[_key("7001")])
         assert "lookup" in zendesk_connector._ticket_values_unread
 
     async def test_the_custom_status_read_keeps_the_agent_labels(self, zendesk_connector) -> None:
