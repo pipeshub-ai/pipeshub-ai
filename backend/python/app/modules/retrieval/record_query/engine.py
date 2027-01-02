@@ -265,7 +265,12 @@ def _attribute_connectors(query: RecordQuery, binding: attr.AttributeBinding | N
 
 def _names_labels(query: RecordQuery) -> bool:
     return (any(isinstance(c, FieldCondition) and c.field == "labels" for c in walk_conditions(query.where))
-            or (query.group_by is not None and query.group_by.field == "labels"))
+            or _shows_labels(query))
+
+
+def _shows_labels(query: RecordQuery) -> bool:
+    """Whether the answer shows the matched records' labels: grouped by them, or described."""
+    return (query.group_by is not None and query.group_by.field == "labels") or "labels" in query.describe
 
 
 def page_labels_read_note(query: RecordQuery, rows: Iterable[Row]) -> str | None:
@@ -284,10 +289,11 @@ def page_labels_read_note(query: RecordQuery, rows: Iterable[Row]) -> str | None
 def page_labels_not_known_note(query: RecordQuery, rows: Iterable[Row]) -> str | None:
     """``policy.PAGE_LABELS_NOT_KNOWN`` for the pages whose list the answer could not take (older than
     ``PAGE_LABELS_FRESH_MS`` or never stamped) and that are not known for it: the labels condition left them undecided,
-    or a grouping by labels puts them under unknown. A page another condition rules out is a miss, not counted. None when
+    or a grouping by labels puts them under unknown (or a description of labels shows none of theirs). A page another
+    condition rules out is a miss, not counted. None when
     the query does not name labels or no such page was read."""
     in_where = any(isinstance(c, FieldCondition) and c.field == "labels" for c in walk_conditions(query.where))
-    grouped = query.group_by is not None and query.group_by.field == "labels"
+    grouped = _shows_labels(query)
     if not (in_where or grouped):
         return None
     count = 0
