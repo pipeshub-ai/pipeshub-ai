@@ -4400,13 +4400,15 @@ class TestArchivedPagesOnTheIncrementalPermissionPaths:
 
         assert "11" not in db.records
 
-    async def test_a_full_sync_keeps_an_archived_page_a_lagging_search_cannot_find(
-        self, api, db, checkpoints, search
+    @pytest.mark.parametrize("excluded", ["99", "11"])
+    async def test_a_full_sync_keeps_an_archived_page_a_lagging_search_cannot_find_and_stays_owed(
+        self, api, db, checkpoints, search, excluded: str,
     ) -> None:
         """An empty answer is not "left out by the filters": the page is left out only when the search finds it without
-        the filters and not with them."""
+        the filters and not with them. One the search cannot find is kept, and the full sync stays owed, whether the
+        filters would admit it or not."""
         connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
-        self._exclude(connector, "99")
+        self._exclude(connector, excluded)
         checkpoints.sync_points.clear()
         db.full_sync = True
         real = search.__call__
@@ -4420,6 +4422,7 @@ class TestArchivedPagesOnTheIncrementalPermissionPaths:
         await connector._sync_spaces_content([ENG])
 
         assert "11" in db.records and db.records["11"].id in db.kept_records
+        assert connector.full_sync_coverage().complete is False, "the page's filter membership is not known"
 
     async def test_a_full_sync_keeps_an_archived_page_the_filters_admit(self, api, db, checkpoints, search) -> None:
         connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
