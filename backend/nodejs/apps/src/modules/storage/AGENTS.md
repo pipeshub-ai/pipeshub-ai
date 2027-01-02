@@ -79,6 +79,9 @@ An upload, update, read, copy, rename or removal that worked writes nothing at I
 **A write that changes a stored document's bytes runs inside `withWriteWindow`.**
 The window registers a writer token before the first byte and removes it after, so the verified read (`storage.fingerprint.ts`) never trusts a fingerprint taken mid-write. A store timeout on `beginWrite` is a 504 on both document stores (MongoDB through `mapMongoError`), raised before any byte, so the indexing service's keyed upload retries it; renew and end failures are logged and never change the write's outcome. Pinned by `storage.write-window.test.ts` and `storage.internal-upload.mongo-timeout.http.test.ts`.
 
+**A tree move on an object store relocates a few documents at once, each in its own fixed order.**
+`moveTreeRemote` runs `relocateDocument` for at most `TREE_MOVE_CONCURRENCY` documents at a time (one at a time on local storage). Within a document the order stays: move its files, save its row, then delete the old folder. Never save the rows in a batch after the loop: a failure would leave rows pointing at files that are gone. Pinned by `storage.controller.relocate.test.ts` ("moveTree, document by document").
+
 **An optional provider method is optional at run time too.**
 `StorageServiceAdapter` rejects with "… not implemented for this storage provider" when the configured provider lacks a method (`conditionalCapabilities` instead answers "no conditional operations"). Today only the local provider has `writeObject`, `writeObjectIfAbsent`, `writeObjectIfMatch`, `openObject` and `locateDocuments`, and only S3, Azure and Google Cloud Storage have `objectExists` and `signObjectUrl`. Call one only on a path that runs on a provider that has it, or implement it in every provider.
 
