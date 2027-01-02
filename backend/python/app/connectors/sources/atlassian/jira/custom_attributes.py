@@ -1,14 +1,22 @@
 """Jira custom fields as attribute catalog entries and record attribute values.
 
 Jira's field list (``/rest/api/3/field``, ``/rest/api/2/field``) says each custom
-field's id, name and type. A field becomes a catalog attribute when its values
-can be filtered and counted: numbers, dates, single and multi selects, cascading
-selects, labels-like string lists and short text. Long text belongs to text
-search, and people to the person roles, so neither is an attribute.
+field's id, name and type (``schema.type``, ``schema.items`` for a list, ``schema.custom``
+for the custom type). A field becomes a catalog attribute when its values can be
+filtered and counted: numbers, dates, single and multi selects, cascading selects,
+labels-like string lists, short text and URLs, version and group pickers, and user
+pickers. Long text belongs to text search. A user picker's value is a person
+(``u:<accountId>``, the id the user sync stores), resolved at plan time like any
+PERSON attribute; the issue's own assignee, reporter and creator stay person roles.
+A project picker is left out: it may name a project the reader cannot open.
+Sprints and story points are read as the ticket's iterations and points
+(``work_fields.py``), so they are not attributes here.
 
-Jira has no per-user field security (a field configuration hides a field for a
-project, not for a person), so every attribute here is visible to whoever may
-read the issue.
+Jira has no per-user field security of its own (a field configuration hides a field
+for a project, not for a person), so a field of one of Jira's own types is visible to
+whoever may read the issue. A type an app defines (a Forge or Connect field) may
+be hidden by that app from some readers, which the field list does not say: such a
+field is RESTRICTED.
 
 ``JiraAttributeSource`` is Jira's adapter for the shared kit
 (``app.connectors.core.attributes``); the functions below keep the names the
@@ -23,6 +31,7 @@ from typing import Any
 from app.connectors.core.attributes import kit as attribute_kit
 from app.connectors.core.attributes.kit import AttributeKit
 from app.connectors.core.attributes.source import AttributeSource, FieldSpec, Unreadable
+from app.modules.attributes import source_refs
 from app.modules.attributes.definition import Cardinality
 from app.modules.record_index.catalog import (
     AttributeDefinition,
@@ -46,8 +55,20 @@ _SCALAR_TYPES: dict[str, AttributeType] = {
     "string": AttributeType.KEYWORD,
     "option": AttributeType.KEYWORD,
     "option-with-child": AttributeType.KEYWORD,
+    "user": AttributeType.PERSON,
+    "version": AttributeType.KEYWORD,
+    "group": AttributeType.KEYWORD,
 }
-_ARRAY_ITEMS: dict[str, AttributeType] = {"option": AttributeType.KEYWORD, "string": AttributeType.KEYWORD}
+_ARRAY_ITEMS: dict[str, AttributeType] = {
+    "option": AttributeType.KEYWORD,
+    "string": AttributeType.KEYWORD,
+    "user": AttributeType.PERSON,
+    "version": AttributeType.KEYWORD,
+    "group": AttributeType.KEYWORD,
+}
+#: Custom type prefixes of Jira's own fields (and Jira Software's and Service Management's): Jira shows their values to
+#: every reader of the issue. Any other type is an app's, whose values the app may hide from some readers.
+_JIRA_OWN_TYPE_PREFIXES = ("com.atlassian.", "com.pyxis.greenhopper.jira:")
 #: Custom types whose string values are long text or machinery, not values to filter on.
 _SKIPPED_CUSTOM = frozenset({
     "com.atlassian.jira.plugin.system.customfieldtypes:textarea",
@@ -73,6 +94,22 @@ def _is_array(field_def: Mapping[str, Any]) -> bool:
     return isinstance(schema, Mapping) and str(schema.get("type") or "") == "array"
 
 
+def _audiences(field_def: Mapping[str, Any]) -> frozenset[str] | None:
+    """Every issue reader for a field of Jira's own type; None (not said, so restricted) for an app's."""
+    schema = field_def.get("schema") or {}
+    custom = str(schema.get("custom") or "") if isinstance(schema, Mapping) else ""
+    return JiraAttributeSource.record_audiences if custom.startswith(_JIRA_OWN_TYPE_PREFIXES) else None
+
+
+def _person(user: Mapping[str, Any]) -> Any:  # noqa: ANN401
+    """A user picker's value in the stored PERSON form; a user with no usable account id is a value we cannot read,
+    never an empty one."""
+    try:
+        return source_refs.account(user.get("accountId"))
+    except source_refs.InvalidRef:
+        return Unreadable.READ_FAILED
+
+
 def _field_order(field_id: str) -> tuple[int, str]:
     """``customfield_10016`` by its number, so a site's fields keep one order whatever order /field returns them in."""
     _, _, number = field_id.rpartition("_")
@@ -91,7 +128,7 @@ class JiraAttributeSource(AttributeSource):
         if attr_type is None or not field_id or not name:
             return None
         return FieldSpec(
-            field_id=field_id, label=name, type=attr_type, audiences=self.record_audiences,
+            field_id=field_id, label=name, type=attr_type, audiences=_audiences(raw),
             aliases=tuple(str(c) for c in raw.get("clauseNames") or () if str(c) != field_id and "[" not in str(c)),
             # A multi select or a labels-like list holds several values: each is matched and grouped on its own.
             cardinality=Cardinality.MANY if _is_array(raw) else Cardinality.ONE,
@@ -99,6 +136,8 @@ class JiraAttributeSource(AttributeSource):
 
     def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
         if isinstance(raw, Mapping):
+            if "accountId" in raw or "accountType" in raw:
+                return _person(raw)
             if "value" in raw:
                 child = raw.get("child")
                 child_value = child.get("value") if isinstance(child, Mapping) else None
