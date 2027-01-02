@@ -1,6 +1,6 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { renderWithCache, source } from './fixtures';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() }));
@@ -70,6 +70,17 @@ describe('a custom source card', () => {
     credentials = [];
     list();
     expect(await within(await card()).findByRole('button', { name: 'Action needed' })).toBeTruthy();
+  });
+
+  it('does not ask for a credential while custom sources are turned off, as none can be created', async () => {
+    counts = { total: 0, indexed: 0, indexing: 0, failed: 0, indexingStatus: {} };
+    credentials = [];
+    renderWithCache(<CustomSourcePage enabled={false} switchKnown />);
+    const c = within(await card());
+    await c.findByText('0 total, 0 indexed, 0 waiting, 0 failed');
+    await waitFor(() => expect(http.get.mock.calls.some(([u]) => String(u).endsWith('/credentials'))).toBe(true));
+    await act(async () => {});
+    expect(c.queryByRole('button', { name: 'Action needed' })).toBeNull();
   });
 
   it('does not save a name while a word is still being composed', async () => {

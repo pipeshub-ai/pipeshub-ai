@@ -21,10 +21,13 @@ const CARD_POLL_MS = 60_000;
 /** A custom source in the look of an instance card, without what only a synced connector has. */
 export function SourceCard({
   source,
+  enabled,
   onOpen,
   onRenamed,
 }: {
   source: Connector;
+  /** Custom sources are turned on: a credential can only be created then. */
+  enabled: boolean;
   onOpen: () => void;
   onRenamed: (name: string) => void;
 }) {
@@ -44,7 +47,7 @@ export function SourceCard({
   });
   const actionItems = [
     ...(source.actionItems ?? []),
-    ...(credentials?.length === 0 ? [warning('no_credential', t('workspace.customSources.card.noCredential'))] : []),
+    ...(enabled && credentials?.length === 0 ? [warning('no_credential', t('workspace.customSources.card.noCredential'))] : []),
     ...(counts?.failed ? [warning('failed_records', t('workspace.customSources.card.failed', { count: counts.failed }))] : []),
   ];
 

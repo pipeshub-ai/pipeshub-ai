@@ -145,6 +145,7 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
                 <SourceCard
                   key={item._key}
                   source={item}
+                  enabled={enabled}
                   onOpen={() => router.push(customSourceHref(item._key))}
                   onRenamed={(name) => renamed(item._key as string, name)}
                 />
