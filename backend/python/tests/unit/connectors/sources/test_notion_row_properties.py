@@ -547,6 +547,8 @@ class TestTheMark:
         connector = _connector(notion)
         marked = f"{_EDITED}|view:{ROW_FORMAT}"
         connector.data_entities_processor.get_record_by_external_id.return_value = _stored(marked)
+        # The re-check writes only that its comments are none: a failed write would read as not read.
+        connector.data_entities_processor.batch_update_nodes = AsyncMock(return_value=True)
         assert await connector._records_for_search_object(notion.page, "page", recheck_comments=True) is None
         rows = await connector._records_for_search_object(notion.page, "page")
         assert rows[0][0].external_revision_id == marked
