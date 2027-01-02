@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import random
 from typing import Any
 
 import pytest
@@ -33,6 +34,7 @@ from app.modules.retrieval.record_query.evaluate import (
     NO_VALUE,
     VALUE_UNKNOWN,
     _group_keys,
+    _settle_carried,
     evaluate,
     settle,
     tally,
@@ -907,3 +909,50 @@ def test_a_sibling_that_decides_every_reading_decides_past_the_readings_cap(
     where = [{joined: [*({"field": k, "in": ["x"]} for k in keys), sibling]}]
     found = tally(q(where=where), [ticket])
     assert ([r["_key"] for r in found.matched], dict(found.unknown)) == (matched, {})
+
+
+def _random_tree(rng: random.Random, keys: list[str], *, repeat: bool) -> dict[str, Any]:
+    """A condition over ``keys`` (each named once, or some twice with ``repeat``) and a priority or two, in any_of,
+    all_of and not, nested."""
+    def key_leaf(k: str) -> dict[str, Any]:
+        return rng.choice([{"field": k, "in": ["x"]}, {"field": k, "missing": True}, {"field": k, "missing": False}])
+    leaves = [key_leaf(k) for k in keys] + [key_leaf(rng.choice(keys)) for _ in range(rng.randint(1, 2) if repeat else 0)]
+    leaves += [{"field": "priority", "in": [rng.choice(["HIGH", "LOW"])]} for _ in range(rng.randint(0, 2))]
+    rng.shuffle(leaves)
+
+    def build(parts: list[dict[str, Any]]) -> dict[str, Any]:
+        if len(parts) == 1:
+            node = parts[0]
+        else:
+            cut = sorted(rng.sample(range(1, len(parts)), min(len(parts) - 1, rng.randint(1, 2))))
+            groups = [parts[a:b] for a, b in zip([0, *cut], [*cut, len(parts)], strict=True)]
+            node = {rng.choice(["any_of", "all_of"]): [build(g) for g in groups]}
+        return {"not": node} if rng.random() < 0.3 else node
+    return build(leaves)
+
+
+@pytest.mark.parametrize("named", [4, 5])
+@pytest.mark.parametrize("repeat", [False, True])
+def test_settle_agrees_with_every_joint_reading_of_the_undecided_keys(named: int, repeat: bool) -> None:
+    """Over generated conditions: settle's answer is the one every joint reading of the undecided keys gives, and
+    unknown only where they differ. With each key named once this holds exactly past the cap too; with a key named
+    twice past the cap, settle may stay unknown where the readings agree, but never answers otherwise."""
+    bug_only = (ApplicabilityContext(connector=JIRA, record_type="10004"),)
+    keys = _FIVE[:named]
+    binding = attr.AttributeBinding(
+        {k: _definition(k, f"Field {i}", AttributeType.KEYWORD, applicability=bug_only) for i, k in enumerate(keys)},
+        frozenset(keys))
+    ticket = attr.resolve_row(_row(1, {POINTS: 3}, claims_mode=True), binding)
+    rng = random.Random(f"{named}-{repeat}")
+    for _ in range(300):
+        tree = _random_tree(rng, keys, repeat=repeat)
+        conditions = list(q(where=[tree]).where)
+        every = {_settle_carried(conditions, attr.read_as(ticket, [k for i, k in enumerate(keys) if m >> i & 1],
+                                                          [k for i, k in enumerate(keys) if not m >> i & 1])).value
+                 for m in range(1 << named)}
+        exact = every.pop() if len(every) == 1 else None
+        got = settle(conditions, ticket).value
+        if repeat and named > 4:
+            assert got in (None, exact), tree
+        else:
+            assert got == exact, tree
