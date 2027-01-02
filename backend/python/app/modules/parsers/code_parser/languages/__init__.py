@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from app.modules.parsers.code_parser.languages import (
     c_family,
     csharp,
+    go,
     kotlin,
     php,
     ruby,
@@ -32,7 +33,8 @@ HERITAGE_HANDLERS: dict[str, Callable] = {"csharp": csharp.heritage, "php": php.
                                           "kotlin": kotlin.heritage}
 TYPE_TABLE_HANDLERS: dict[str, Callable] = {"csharp": csharp.type_table, "php": php.type_table,
                                             "rust": rust.type_table, "cpp": c_family.type_table,
-                                            "kotlin": kotlin.type_table, "ruby": ruby.type_table}
+                                            "kotlin": kotlin.type_table, "ruby": ruby.type_table,
+                                            "go_scoped": go.type_table}
 # Keyed by type-table handler name: the node types whose own type table types a receiver before the file's.
 FUNCTION_SCOPES: dict[str, tuple[str, ...]] = {"kotlin": ("function_declaration", "catch_block"),
                                                "ruby": ("method", "singleton_method")}
@@ -46,7 +48,7 @@ CALLEE_HANDLERS: dict[str, Callable] = {"rust": rust.callee, "ruby": ruby.callee
 MACRO_ARGUMENT_HANDLERS: dict[str, Callable] = {"rust": rust.macro_arguments}
 # Keyed by language name: (call node, source, per-function cache, config, the file-wide table's type for the
 # receiver) -> the receiver's type, or `=expr` for the builder to evaluate, in place of the engine's own lookup.
-RECEIVER_TYPE_HANDLERS: dict[str, Callable] = {"rust": rust.receiver_type}
+RECEIVER_TYPE_HANDLERS: dict[str, Callable] = {"rust": rust.receiver_type, "go": go.receiver_type}
 # (root, source, table, config) -> macros the table's caps dropped; the table is name -> [line, called names].
 MACRO_TABLE_HANDLERS: dict[str, Callable] = {"c_family": c_family.macro_table}
 # Keyed by language name: (definition node, source) -> the symbol's modifiers.

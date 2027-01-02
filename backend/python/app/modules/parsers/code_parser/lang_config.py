@@ -447,7 +447,8 @@ _GO = LanguageConfig(
     decorator_wrapper_types=frozenset({"type_declaration"}),
     import_types=frozenset({"import_declaration", "package_clause"}),
     import_handler_name="go",
-    type_table_handler_name="go",
+    # The core table plus `F()` result types (languages/go.py); receivers are typed by languages.go.receiver_type.
+    type_table_handler_name="go_scoped",
     name_fallback_child_types=_C_FAMILY_NAMES,
     body_fallback_child_types=("block",),
     docstring_style=_LINE_DOC,
