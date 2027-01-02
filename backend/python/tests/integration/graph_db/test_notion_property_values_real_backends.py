@@ -173,7 +173,7 @@ async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
 async def notion(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Notion]:
     # Both switches as the release that writes Notion values will have them: the row upsert stores only the source
     # version, the claim writer the values.
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.NOTION}))
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
     async with contextlib.AsyncExitStack() as stack:
         if request.param == "postgres":
