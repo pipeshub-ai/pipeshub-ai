@@ -1692,7 +1692,8 @@ It is a bounded hybrid search beside the engine
   on some records only, and the record they did not tell keeps no edge
   (`Record.people_unknown` keeps the stored ones). `PARTIAL_ROLE_WRITERS` in
   `record_people.py` lists those `(connector, record type, edge)`: Dropbox
-  `FILE` last editor (told only inside a shared folder), Google Drive `FILE`
+  `FILE` last editor (told only inside a shared folder) and owner (told only for
+  an item of a member's own space, outside any shared folder), Google Drive `FILE`
   author, last editor, owner and direct shares (a person without an address,
   a parent whose sharing could not be read), and Box `FILE` direct shares
   (collaborations read only on a whole read with a licence key). Box's last

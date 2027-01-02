@@ -102,6 +102,8 @@ def holds_one_person(edge_type: EntityRelations, record_type: object, connector:
 PARTIAL_ROLE_WRITERS: frozenset[tuple[str, str, EntityRelations]] = frozenset({
     # Dropbox names who last changed a file only inside a shared folder (``FileSharingInfo.modified_by``).
     (Connectors.DROPBOX.value, RecordType.FILE.value, EntityRelations.LAST_MODIFIED_BY),
+    # Dropbox's owner of an item is the member whose own space holds it; inside a shared or team folder it is not told.
+    (Connectors.DROPBOX.value, RecordType.FILE.value, EntityRelations.OWNED_BY),
     # Google Drive gives no address for some people, and such a person is not linked (``drive_people.set_drive_people``);
     # the direct shares are not told when a parent's sharing could not be read (``drive_people.drive_shared_with``).
     *((connector.value, RecordType.FILE.value, edge)
@@ -117,7 +119,8 @@ PARTIAL_ROLE_WRITERS: frozenset[tuple[str, str, EntityRelations]] = frozenset({
 _DRIVE_PARTLY = ("not exact: Google Drive does not give every person's address, so a file's owner, author, last editor or "
                  "the people it was shared with are not always known")
 PARTIAL_ROLE_NOTES: dict[str, str] = {
-    Connectors.DROPBOX.value: "not exact: Dropbox does not say who last changed a file outside a shared folder",
+    Connectors.DROPBOX.value: ("not exact: Dropbox does not say who last changed a file outside a shared folder, "
+                               "nor who owns an item inside a shared or team folder"),
     Connectors.GOOGLE_DRIVE.value: _DRIVE_PARTLY,
     Connectors.GOOGLE_DRIVE_WORKSPACE.value: _DRIVE_PARTLY,
     Connectors.BOX.value: "not exact: Box does not always say whom a file was shared with directly",

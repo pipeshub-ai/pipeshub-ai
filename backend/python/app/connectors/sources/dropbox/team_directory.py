@@ -47,6 +47,29 @@ class TeamMembers:
                 people[account_id] = SourcePerson(source_id=profile.team_member_id, email=profile.email, display_name=name)
         return people
 
+    def people_by_member(self) -> dict[str, SourcePerson]:
+        """Each listed member as a person, by team member id (``dbmid:``): the id a member's own listing runs under."""
+        return {
+            member.profile.team_member_id: SourcePerson(
+                source_id=member.profile.team_member_id, email=member.profile.email,
+                display_name=getattr(getattr(member.profile, "name", None), "display_name", None))
+            for member in self.raw
+        }
+
+
+def space_owner(entry: Any, space_member_id: str | None, people: dict[str, SourcePerson]) -> SourcePerson | None:  # noqa: ANN401 - a Dropbox SDK entry
+    """The member who owns an item of their own space, or None when Dropbox does not tell it to us.
+
+    ``space_member_id`` is the member whose personal space the item is stored under (its record group), never the
+    member it was read as: a file shared on its own is read as any member who can open it. ``sharing_info`` is set on
+    a file or folder inside a shared folder, and on a shared folder's mount point (files.stone
+    ``FileMetadata.sharing_info``, ``FolderMetadata.sharing_info``). Without it the item lives in that member's own
+    namespace, so it is theirs. Inside a shared folder, or in a team folder, the owner is another read (the folder's
+    members), so it stays unknown, never "nobody"; so does a member the team list did not name."""
+    if not space_member_id or getattr(entry, "sharing_info", None) is not None:
+        return None
+    return people.get(space_member_id)
+
 
 def last_editor(entry: Any, people: dict[str, SourcePerson]) -> SourcePerson | None:  # noqa: ANN401 - a Dropbox SDK entry
     """The member who last changed a file, or None when Dropbox does not say who it is to us: the file is not in a shared

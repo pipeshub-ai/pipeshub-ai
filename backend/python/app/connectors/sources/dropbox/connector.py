@@ -117,6 +117,7 @@ from app.connectors.sources.dropbox.sync_notices import SyncNotices
 from app.connectors.sources.dropbox.team_directory import (
     last_editor,
     read_team_members,
+    space_owner,
     withdrawn,
 )
 from app.connectors.sources.dropbox.weblinks import WebLinks
@@ -386,6 +387,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         self._team_list_complete = True
         # This run's members by account id, so a file's last editor is named as the member it is.
         self._people_by_account: dict[str, SourcePerson] = {}
+        self._people_by_member: dict[str, SourcePerson] = {}
 
     async def init(self) -> bool:
         """Initializes the Dropbox client using credentials from the config service."""
@@ -594,12 +596,19 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 and await self._copies_no_source_access()
             )
             file_record.is_shared = bool(getattr(entry, "sharing_info", None)) or bool(new_permissions) or gated_shared
+            # A role Dropbox does not tell is unknown, not "nobody": its stored link stays.
+            not_told: list[str] = []
             editor = last_editor(entry, self._people_by_account) if is_file else None
             if editor is not None:
                 file_record.last_modified_by = editor
             else:
-                # Not told by Dropbox, not "nobody": the stored link stays.
-                file_record.people_unknown = [EntityRelations.LAST_MODIFIED_BY.value]
+                not_told.append(EntityRelations.LAST_MODIFIED_BY.value)
+            owner = space_owner(entry, record_group_id if is_person_folder else None, self._people_by_member)
+            if owner is not None:
+                file_record.owners = [owner]
+            else:
+                not_told.append(EntityRelations.OWNED_BY.value)
+            file_record.people_unknown = not_told
             file_record.inherit_permissions = True
             file_record.rewrite_permissions = new_permissions is not None
 
@@ -1715,6 +1724,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         open anything (suspended, invited, removed) withdrawn. Returns the members."""
         members = await read_team_members(self.data_source)
         self._people_by_account = members.people_by_account()
+        self._people_by_member = members.people_by_member()
         # Active, invited and suspended members alike.
         listing = self._user_listing = SourceUserListing(includes_inactive=True)
         if members.auth_error:
