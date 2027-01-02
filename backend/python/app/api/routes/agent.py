@@ -3654,6 +3654,13 @@ def assistant_as_quick_search(
     })
 
 
+# Node opens this stream with no bound of its own (executeStream; undici's ~300 s header timeout), after it has already
+# sent the browser its SSE head: a hung store answers 503 + Retry-After here, which Node turns into a RUN_ERROR frame.
+# PostgreSQL adds ABORT_TIMEOUT_S (5 s) for the rollback.
+# shortcut: a copy of code_graph's deadline guard with no env knob; fold into a shared deadline helper once one exists.
+_CHAT_STREAM_PRE_S = 8.0
+
+
 @router.post(
     "/{agent_id}/chat/stream",
     dependencies=[
@@ -3667,6 +3674,24 @@ def assistant_as_quick_search(
 )
 async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
     """Chat with an agent using streaming response"""
+    # Bounds only the reads before the first byte: the handler returns the StreamingResponse, whose body (the model
+    # turn) runs after this block has exited, with no bound and no store deadline.
+    guard = asyncio.timeout(_CHAT_STREAM_PRE_S)
+    try:
+        # The store's own limit ends a second after the guard, so the guard (a 503) answers, not a store-side error.
+        with store_deadline(time.monotonic() + _CHAT_STREAM_PRE_S + 1.0):
+            async with guard:
+                return await _chat_stream(request, agent_id)
+    except TimeoutError as exc:
+        if not guard.expired():
+            raise  # a step's own timeout, not this bound
+        error_class.log_failure(request.app.container.logger(), "agent.chat_stream_deadline_exceeded", exc,
+                                include_error_text=False, level=logging.WARNING, deadline_s=_CHAT_STREAM_PRE_S)
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=DATABASE_UNREACHABLE,
+                            headers={"Retry-After": "5"}) from None
+
+
+async def _chat_stream(request: Request, agent_id: str) -> StreamingResponse:
     timer = StageTimer()
     resolved = None
     try:
