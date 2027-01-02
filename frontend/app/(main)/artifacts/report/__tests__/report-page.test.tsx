@@ -135,6 +135,18 @@ describe('an open report', () => {
     expect(screen.getByRole('listitem').textContent).toBe('“Tile slow” was not counted completely.');
   });
 
+  it('a table of which the report holds the first rows says on paper that it is not whole', async () => {
+    const row = (i: number) => ({ id: `r${i}`, title: `Row ${i}`, url: '', app: 'Jira', cells: {} });
+    await open(report({ tiles: [
+      counted('cut', { type: 'table', columns: ['title'], rows: [row(1), row(2)], value: 120, total: 120 }),
+      counted('whole', { type: 'table', columns: ['title'], rows: [row(3)], value: 1, total: 1 }),
+    ] }));
+    expect(within(tile('Tile cut')).getByText('2 of 120')).toBeTruthy();
+    act(() => { window.dispatchEvent(new Event('beforeprint')); });
+    expect(within(tile('Tile cut')).getByText('Only 2 of 120 rows are on this paper.')).toBeTruthy();
+    expect(within(tile('Tile whole')).getByText('1 of 1')).toBeTruthy();
+  });
+
   it('is printed by the browser', async () => {
     const print = vi.spyOn(window, 'print').mockImplementation(() => {});
     await open(report());

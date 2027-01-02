@@ -23,11 +23,12 @@ import type { Dashboard, OwnDashboard, SharingState } from '../types';
 import { useOpenDashboard } from '../use-open-dashboard';
 import { BusyLine } from './busy-line';
 import { CopyButton } from './copy-button';
-import { usePrinting } from '../use-printing';
+import { usePrint, usePrinting } from '../use-printing';
 import { DeleteDialog, type ToDelete } from './delete-dialog';
 import { EditDashboard } from './edit-dashboard';
 import { HeaderButton, Page, PageHeader } from './page-header';
 import { PageMessage } from './page-message';
+import { PrintDialog } from './print-dialog';
 import { ReportDialog } from './report-dialog';
 import { TakeOut } from './take-out';
 import { TileGrid } from './tile-grid';
@@ -110,8 +111,8 @@ function OpenDashboard({ dashboard, refresher, onEdit, onReload }: OpenDashboard
   const own = dashboard.relation === 'owner' ? { ...dashboard, ...sharing } : null;
   // Without a description nothing can be counted now, and so nothing kept. A reader's report holds what they can open.
   const report = dashboard.description !== null && { icon: 'summarize', label: t('dashboards.report.save'), onClick: () => setToReport(true) };
-  // Once the menu is gone.
-  const print = { icon: 'print', label: t('dashboards.page.print'), onClick: () => void setTimeout(() => window.print(), 100) };
+  const toPaper = usePrint(refresher);
+  const print = { icon: 'print', label: t('dashboards.page.print'), onClick: toPaper.print };
   const asked = useRef(false);
   // The rail asks for the pins too, but a phone does not show it.
   usePinnedItems();
@@ -207,10 +208,12 @@ function OpenDashboard({ dashboard, refresher, onEdit, onReload }: OpenDashboard
           onRetry={refresh}
           onShowMore={(id) => refresher.showMore(id)}
           explained={printing}
+          onPaper={printing}
         />
       </div>
       <ReportDialog open={toReport} dashboard={{ id: dashboard.id, version: dashboard.version, definition }} onClose={() => setToReport(false)} />
       {own ? <VersionHistory dashboard={own} open={isHistoryOpen} onOpenChange={setIsHistoryOpen} onReload={onReload} /> : null}
+      <PrintDialog printing={toPaper} tiles={state.tiles} />
       <DeleteDialog dashboard={toDelete} onClose={() => setToDelete(null)} onDeleted={(id) => { if (isAt(id)) router.replace('/dashboards/'); }} />
       {shareAdapter ? <ShareSidebar open={isShareOpen} onOpenChange={setIsShareOpen} adapter={shareAdapter} /> : null}
     </Page>

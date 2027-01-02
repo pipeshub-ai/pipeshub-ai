@@ -79,8 +79,8 @@ function Line({ children }: { children: string }) {
 
 function OpenReport({ report, onNamesAgain }: { report: DashboardReport; onNamesAgain: () => void }) {
   const { t } = useTranslation();
-  // For its light theme: the words of a report are the same on paper.
-  usePrinting();
+  // The words of a report are the same on paper, but for the rows that it does not hold.
+  const printing = usePrinting();
   const { tiles, states } = useMemo(() => drawn(report, t), [report, t]);
   const { when, zone } = madeWhen(report);
   const why = report.own ? whyOnlyForMaker(report.onlyForMaker, (id) => tiles.find((tile) => tile.id === id)?.title, t) : [];
@@ -103,7 +103,7 @@ function OpenReport({ report, onNamesAgain }: { report: DashboardReport; onNames
           </Flex>
         ) : null}
       </Flex>
-      <TileGrid tiles={tiles} descriptions={[]} state={{ tiles: states, fixedTimezone: zone }} explained kept onRetry={() => {}} onShowMore={() => {}} />
+      <TileGrid tiles={tiles} descriptions={[]} state={{ tiles: states, fixedTimezone: zone }} explained kept onPaper={printing} onRetry={() => {}} onShowMore={() => {}} />
     </div>
   );
 }

@@ -38,10 +38,12 @@ export interface TileProps {
   explained?: boolean;
   /** The values of a report: counted once, so nothing is offered that would count them again. */
   kept?: boolean;
+  /** A sheet of paper is made of it: a table says there which of its rows are missing. */
+  onPaper?: boolean;
   heading?: 'h2' | 'h3';
 }
 
-export function Tile({ definition, description, state, timezone, onRetry, onShowMore, explained = false, kept = false, heading: Heading = 'h2' }: TileProps) {
+export function Tile({ definition, description, state, timezone, onRetry, onShowMore, explained = false, kept = false, onPaper = false, heading: Heading = 'h2' }: TileProps) {
   const { t } = useTranslation();
   const headingId = useId();
   const [asTable, setAsTable] = useState(false);
@@ -111,6 +113,7 @@ export function Tile({ definition, description, state, timezone, onRetry, onShow
           timezone={timezone}
           state={state}
           onShowMore={onShowMore}
+          onPaper={onPaper}
         />
       ) : null}
 

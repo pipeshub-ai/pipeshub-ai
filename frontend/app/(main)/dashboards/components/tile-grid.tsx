@@ -12,7 +12,7 @@ const SPANS: Record<TileWidth, string> = { third: 'span 2', half: 'span 3', full
 /** The columns a tile takes where there are six. */
 export const spanOf = (width: TileWidth | undefined): string => SPANS[width ?? 'full'] ?? SPANS.full;
 
-export interface TileGridProps extends Pick<TileProps, 'explained' | 'kept' | 'heading' | 'onRetry'> {
+export interface TileGridProps extends Pick<TileProps, 'explained' | 'kept' | 'onPaper' | 'heading' | 'onRetry'> {
   tiles: TileDefinition[];
   descriptions: TileDescription[];
   state: Pick<RefresherState, 'tiles' | 'fixedTimezone'>;

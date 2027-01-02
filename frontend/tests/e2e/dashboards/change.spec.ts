@@ -216,6 +216,11 @@ test.describe('on paper', () => {
       expect(all, 'what a tile counts').toContain('where due is before today');
       // Nothing of the app around it, and nothing to press.
       for (const word of ['New chat', 'Refresh', 'Show more', 'Every 5 min']) expect(all).not.toContain(word);
+      // The browser's own print command waits for no further rows: the sheet says which are missing, and of a whole table nothing.
+      expect(all).not.toContain('Receipt has no address');
+      expect(all).toContain('Only 3 of 7 rows are on this paper.');
+      expect(all.match(/on this paper/g)).toHaveLength(1);
+      expect(all).toContain('50 of 50');
       // The page is as it was.
       await expect(page.getByRole('button', { name: 'Refresh', exact: true })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.classList.contains('dark'))).toBe(THEME === 'dark');
@@ -251,5 +256,101 @@ test.describe('on paper', () => {
       await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
       await page.emulateMedia({ media: null });
     }
+  });
+
+  const LATER = ['Receipt has no address', 'Card is asked for twice', 'Currency is missing in the export', 'Old invoices cannot be searched'];
+  const printed = (page: Page) => page.evaluate(() => (window as unknown as { printed: number }).printed);
+  /** What our own Print puts on paper: the sheet is made when the page asks the browser for it, and not before. */
+  async function paperOf(page: Page): Promise<string> {
+    await expect.poll(() => printed(page)).toBe(1);
+    return (await wordsOf(await page.pdf({ format: 'A4', printBackground: true }))).join(' ');
+  }
+  /** A browser without a printer: it counts how often it is asked. */
+  const withoutPrinter = (page: Page) => page.addInitScript(() => {
+    Object.assign(window, { printed: 0, print: () => { (window as unknown as { printed: number }).printed += 1; } });
+  });
+
+  test('our own Print reads the rows that a table does not show yet, and all of them are on the sheet', async ({ page }) => {
+    await withoutPrinter(page);
+    const world = await serveDashboards(page, EVERYDAY);
+    await page.goto(PAGE);
+    await choose(page, 'Print');
+    const paper = await paperOf(page);
+    for (const row of LATER) expect(paper).toContain(row);
+    expect(paper).toContain('7 of 7');
+    for (const word of ['on this paper', 'Getting the page ready']) expect(paper).not.toContain(word);
+    expect(world.asked.flatMap((one) => one.pageMarks ?? [])).toEqual([{ tile: 't6', mark: 'next' }, { tile: 't6', mark: 'next1' }]);
+    await expect(page.getByRole('button', { name: 'Options for this dashboard' })).toBeFocused();
+  });
+
+  for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const) {
+    test(`${name}: the waiting is seen, can be cancelled, and can be cut short by a sheet that says what is missing`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await withoutPrinter(page);
+      const world = await serveDashboards(page, EVERYDAY);
+      await page.goto(PAGE);
+      await expect(page.getByText('3 of 7')).toBeVisible();
+      const release = world.hold();
+      await choose(page, 'Print');
+      const dialog = page.getByRole('alertdialog', { name: 'Getting the page ready for paper' });
+      await expect(dialog.getByText('3 of 7 rows')).toBeVisible();
+      await expectAccessible(page, dialog);
+      expect(await sideways(page)).toBeLessThanOrEqual(0);
+      await shoot(page, 'dashboard-print-wait');
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Options for this dashboard' })).toBeFocused();
+
+      await choose(page, 'Print');
+      await dialog.getByRole('button', { name: 'Print without the rest' }).click();
+      const paper = await paperOf(page);
+      expect(paper).toContain('Only 3 of 7 rows are on this paper.');
+      expect(paper).not.toContain(LATER[0]);
+      release();
+      await expect(page.getByText('3 of 7', { exact: true })).toBeVisible();
+    });
+  }
+
+  test('more rows than one print may ask for, or rows that cannot be read: the sheet says how many it has', async ({ page }) => {
+    await withoutPrinter(page);
+    const one = (i: number) => ({ id: `l${i}`, title: `Line ${i}.`, url: `/record/l${i}`, app: 'Jira', cells: {} });
+    const world = await serveDashboards(page, [
+      EVERYDAY[0],
+      {
+        definition: { type: 'table', title: 'One at a time', width: 'full', columns: ['title'], rows: 1 },
+        result: { value: 60, total: 60, nextPageMark: 'next', rows: [one(1)] },
+        later: Array.from({ length: 59 }, (_, i) => [one(i + 2)]),
+      },
+    ]);
+    await page.goto(PAGE);
+    await choose(page, 'Print');
+    const paper = await paperOf(page);
+    expect(paper).toContain('Line 41.');
+    expect(paper).not.toContain('Line 42.');
+    expect(paper).toContain('Only 41 of 60 rows are on this paper.');
+
+    await page.reload();
+    await expect(page.getByText('1 of 60')).toBeVisible();
+    world.failWith(503);
+    await choose(page, 'Print');
+    const short = await paperOf(page);
+    expect(short).toContain('Only 1 of 60 rows are on this paper.');
+    expect(short).not.toContain('Try again');
+  });
+
+  test('in German', async ({ page }) => {
+    await page.addInitScript(() => window.localStorage.setItem('pipeshub-lang-state', JSON.stringify({ state: { language: 'de-DE' }, version: 0 })));
+    await withoutPrinter(page);
+    const world = await serveDashboards(page, EVERYDAY);
+    await page.goto(PAGE);
+    await expect(page.getByText('3 von 7')).toBeVisible();
+    world.hold();
+    await page.getByRole('button', { name: 'Optionen für dieses Dashboard' }).click();
+    await page.getByRole('menuitem', { name: 'Drucken' }).click();
+    const dialog = page.getByRole('alertdialog', { name: 'Die Seite wird für den Druck vorbereitet' });
+    await expect(dialog.getByText('3 von 7 Zeilen')).toBeVisible();
+    await shoot(page, 'dashboard-print-wait-de');
+    await dialog.getByRole('button', { name: 'Ohne den Rest drucken' }).click();
+    expect(await paperOf(page)).toContain('Nur 3 von 7 Zeilen sind auf diesem Ausdruck.');
   });
 });
