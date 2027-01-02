@@ -1,4 +1,4 @@
-"""A file parses to the same facts and blocks under any hash seed (CG58).
+"""A file parses to the same facts and blocks under any hash seed.
 
 Each parse worker is its own process with its own PYTHONHASHSEED, so a pick that follows a set's order changes a
 file's blocks between syncs. Rust's type table picked among `a::T` / `b::T` that way (ripgrep's `ignore/src/dir.rs`).
