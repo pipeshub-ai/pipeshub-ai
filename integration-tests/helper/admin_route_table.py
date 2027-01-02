@@ -403,6 +403,8 @@ PYTHON_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
           ("GET", "/problems", "list_problems"),
           ("POST", "/credentials/:clientId/revoke-and-close", "revoke_and_close"),
           ("POST", "/reopen", "reopen"),
+          ("GET", "/full-sync", "read_full_sync"),
+          ("POST", "/full-sync/:holdId/decision", "decide_full_sync"),
       )),
     # Moves every skill of one user to another. The admin's request names users that do not exist, so it is
     # answered 404 and nothing moves.
@@ -730,6 +732,7 @@ CUSTOM_SOURCE_CHANGES = frozenset({
     ("PUT", f"{_CUSTOM_SOURCE}/settings"),
     ("POST", f"{_CUSTOM_SOURCE}/reopen"),
     ("POST", f"{_CUSTOM_SOURCE}/held-emails/confirm"),
+    ("POST", f"{_CUSTOM_SOURCE}/full-sync/:holdId/decision"),
 })
 
 

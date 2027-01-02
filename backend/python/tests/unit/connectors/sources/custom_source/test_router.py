@@ -50,6 +50,7 @@ from app.connectors.sources.custom_source.upload_storage import (
     StorageBusy,
     StorageRejected,
 )
+from app.connectors.sources.custom_source.writer import RequestRefused
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from app.services.graph_db.ingest_rows import DetailsRow, Page
@@ -79,7 +80,8 @@ def matches_spec(component: str, value: object) -> None:
         if not isinstance(node, dict):
             return node
         out = {k: json_schema(v) for k, v in node.items() if k != "nullable"}
-        return {"anyOf": [out, {"type": "null"}]} if node.get("nullable") is True else out
+        # OpenAPI 3.0 honours `nullable` only beside a `type`.
+        return {"anyOf": [out, {"type": "null"}]} if node.get("nullable") is True and "type" in node else out
 
     root = {"components": {"schemas": json_schema(openapi_spec()["components"]["schemas"])},
             "$ref": f"#/components/schemas/{component}"}
@@ -1116,6 +1118,7 @@ def test_the_description_names_the_routes_with_the_smaller_body() -> None:
               if tag["name"] == "Custom Source Push"]
     assert set(re.findall(r"`(/[^`]*)`", said[1])) == {
         "/access/changes", "/items/access", "/delete", "/status", "/schema", "/uploads/complete", "/uploads/abort",
+        "/sessions", "/sessions/{sessionId}/complete", "/sessions/{sessionId}/abort",
     }
 
 
@@ -1401,6 +1404,21 @@ async def test_what_was_sent_and_not_saved_is_noted_for_the_full_sync(world: Wor
     assert noted == [(SOURCE, "s-1", [("item", "bad")], ["'a '"])]
 
 
+async def test_a_session_that_closed_meanwhile_does_not_hide_what_was_saved(world: World) -> None:
+    async def seen_in_session(*_args: object) -> None:
+        raise RequestRefused("session_closed")
+
+    world.writer.seen_in_session = seen_in_session
+    world.context = replace(world.context, capabilities=frozenset({"fullSync"}))
+    bad = {"id": "bad", "version": "x"}
+    answer = await world.post("/items", {"session": "s-1", "items": [{"id": "good", "version": 1, "title": "t"}, bad]})
+
+    assert answer.status_code == 200, answer.text
+    assert [(r["id"], "error" in r) for r in answer.json()["results"]] == [("good", False), ("bad", True)]
+    # Where nothing of the request was saved, the refusal says the session is over.
+    assert reason(await world.post("/items", {"session": "s-1", "items": [bad]})) == (409, "session_closed")
+
+
 async def test_the_routes_of_a_full_sync(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     store = Store()
     store.source()
@@ -1418,6 +1436,13 @@ async def test_the_routes_of_a_full_sync(world: World, monkeypatch: pytest.Monke
     second = await world.post("/sessions", {"syncId": "other"})
     assert reason(second) == (409, "session_open") and second.headers["retry-after"] == "30"
     assert (await world.send("GET", f"/sessions/{session}")).json()["state"] == "open"
+    # What the source's state says of it, and what an admin is told when none waits.
+    said = (await world.send("GET")).json()
+    assert said["openSession"]["sessionId"] == session
+    matches_spec("IngestSource", said)
+    matches_spec("IngestHeldFullSync", openapi_spec()["components"]["schemas"]["IngestHeldFullSync"]["example"])
+    assert reason(await world.post("/sessions", {"syncId": "a\u0000b"})) == (400, "invalid_request")
+    assert reason(await world.post("/items/access", {"session": session, "items": []})) == (400, "invalid_request")
     assert reason(await world.send("GET", "/sessions/unknown")) == (404, "not_found")
     gone = await world.post(f"/sessions/{session}/abort", {})
     assert gone.json()["state"] == "aborted"

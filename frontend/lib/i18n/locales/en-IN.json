@@ -2585,6 +2585,7 @@
         "confirmMessage": "Items and empty folders that weren't sent are deleted. Groups, and folders that still hold something, stay but give nobody access until they are sent again. You can't undo deletions.",
         "approvedToast": "Removal approved",
         "rejectedToast": "Nothing will be removed",
+        "stopped": "Nothing was removed. Start a new full sync from your program.",
         "changed": "What waits for a decision has changed. Check it and decide again.",
         "failed": "Couldn't save your decision",
         "decideLater": "You can decide after custom sources are turned on in Labs."

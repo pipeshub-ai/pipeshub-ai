@@ -6,14 +6,20 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 
-from app.connectors.sources.custom_source import sweep
+from app import edition_services
+from app.connectors.sources.custom_source import sweep, writer
+from app.connectors.sources.custom_source.cleanup import CustomSourceCleanupTask
 from app.connectors.sources.custom_source.model import AccessChange, Change, Content
 from app.connectors.sources.custom_source.writer import RequestRefused
 from app.core.org_context import for_org
+from app.services.graph_db.ingest_rows import ingest_rows_for
 from tests.integration.graph_db.test_custom_source_graph_writes import (
     _connect,
     _disconnect,
@@ -96,6 +102,25 @@ async def test_an_entry_sent_and_not_saved_stays_and_without_the_note_it_goes(s:
     second = await opened(s, "s2")
     await s.writer.apply(s.ctx, named(second, box("box", "ann"), doc("kept", "bob")))
     assert (await finished(s, second, items=1))["removed"] == 1
+
+
+async def test_a_new_entry_sent_and_not_saved_is_forgotten_in_time(s: Source) -> None:
+    session = await opened(s)
+
+    async def undefined() -> int:
+        return (await s.provider.get_document(s.conn, "apps"))["ingestTotals"].get("undefined", 0)
+
+    before = await undefined()
+    await s.writer.seen_in_session(s.ctx, session, [("item", "never-saved"), ("item", "gone")])
+    assert await undefined() == before + 1
+    row = await s.row("item", "never-saved")
+    assert row.expires_at is not None and (await s.row("item", "gone")).expires_at is None
+    store = s.processor.data_store_provider
+    task = CustomSourceCleanupTask(AsyncMock(), ingest_rows_for(store.graph_provider), store, writer=s.writer)
+    later = SimpleNamespace(now_ms=row.expires_at + 1, dry_run=False, logger=logging.getLogger("test"))
+    await task._expired(later, s.org, None)
+    assert await s.row("item", "never-saved") is None
+    assert await undefined() == before
 
 
 async def test_a_push_naming_a_closed_or_another_source_s_session_changes_nothing(s: Source) -> None:
@@ -248,6 +273,33 @@ async def test_a_pass_killed_part_way_goes_on_and_counts_each_once(s: Source, mo
     assert (done["state"], done["removed"]) == ("done", 2)
 
 
+async def test_the_clean_up_takes_a_pass_up_again_without_waiting_for_it(s: Source, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = await two_gone(s)
+    delete, go_on, calls = s.writer.delete, asyncio.Event(), []
+
+    async def slow(*args: object, **kwargs: object) -> list:
+        calls.append(1)
+        await go_on.wait()
+        return await delete(*args, **kwargs)
+
+    monkeypatch.setattr(s.writer, "delete", slow)
+    monkeypatch.setattr(
+        edition_services, "custom_source_edition",
+        lambda: SimpleNamespace(capabilities=AsyncMock(return_value=s.ctx.capabilities)),
+    )
+    store = s.processor.data_store_provider
+    task = CustomSourceCleanupTask(AsyncMock(), ingest_rows_for(store.graph_provider), store, writer=s.writer)
+    later = SimpleNamespace(now_ms=2**52, dry_run=False, logger=logging.getLogger("test"))
+    for _ in range(2):  # the next pass of the clean-up comes while this one still runs
+        await asyncio.wait_for(task._sessions(later, s.org, None), timeout=5)
+    running = list(task._sweeps.values())
+    assert len(running) == 1
+    go_on.set()
+    await asyncio.gather(*running)
+    done = sweep.view(await sweep.read_session(s.writer, s.ctx, session))
+    assert (done["state"], done["removed"], len(calls)) == ("done", 2, 1)
+
+
 async def test_an_entry_sent_between_the_read_and_the_delete_stays(s: Source, monkeypatch: pytest.MonkeyPatch) -> None:
     session = await two_gone(s)
     delete, sent = s.writer.delete, []
@@ -291,3 +343,51 @@ async def test_a_folder_given_access_under_the_mark_is_counted_and_closed_again(
     assert (done["state"], done["hold"]["kinds"]) == ("held", ["containers"])
     await approved(s, session, done)
     assert await s.who("box", "container") == set()
+
+
+async def test_a_stamp_saved_after_a_full_sync_opened_carries_its_round(s: Source, monkeypatch: pytest.MonkeyPatch) -> None:
+    # An abandoned full sync leaves what is stored a round behind, so sending it again writes the round down.
+    await sweep.abort(s.writer, s.ctx, await opened(s, "abandoned"))
+    read_source, reading, go_on, reads = writer._own_app, asyncio.Event(), asyncio.Event(), []
+
+    async def read_then_wait(*args: object) -> object:
+        found = await read_source(*args)
+        reads.append(1)
+        if len(reads) == 2:  # the first looks up what has to be stored; the second is the write's own
+            reading.set()
+            await go_on.wait()
+        return found
+
+    monkeypatch.setattr(writer, "_own_app", read_then_wait)
+    push = asyncio.create_task(s.writer.apply(s.ctx, [doc("gone", "bob")]))
+    await reading.wait()
+    session = await opened(s, "s2")
+    go_on.set()
+    [outcome] = await push
+    assert outcome.error is None
+    await s.writer.apply(s.ctx, named(session, box("box", "ann"), doc("kept", "bob")))
+    done = await finished(s, session, items=1)
+    assert (done["state"], done["removed"], await s.who("gone")) == ("done", 0, {"bob"})
+
+
+async def test_a_row_s_round_never_goes_back(s: Source) -> None:
+    await opened(s)
+    await s.writer.apply(s.ctx, [doc("kept", "bob")])
+    held_row = await s.row("item", "kept")
+    assert held_row.round == 1
+    # As a save from a read made before the round was raised.
+    async with s.processor.data_store_provider.transaction() as tx:
+        await tx.save_ingest_rows(s.org, [dataclasses.replace(held_row, round=0)])
+    assert (await s.row("item", "kept")).round == 1
+
+
+async def test_an_unchanged_push_takes_the_source_s_lock_only_to_write_a_new_round_down(s: Source) -> None:
+    async def taken() -> int:
+        # Every write of the source under its lock counts one here.
+        before = (await s.provider.get_document(s.conn, "apps"))["ingestSeq"]
+        await s.writer.apply(s.ctx, [box("box", "ann"), doc("kept", "bob"), doc("gone", "bob")])
+        return (await s.provider.get_document(s.conn, "apps"))["ingestSeq"] - before
+
+    assert await taken() == 0
+    await sweep.abort(s.writer, s.ctx, await opened(s, "abandoned"))
+    assert [await taken(), await taken()] == [1, 0]

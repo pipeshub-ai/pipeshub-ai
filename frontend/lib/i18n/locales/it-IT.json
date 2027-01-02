@@ -2655,6 +2655,7 @@
         "confirmMessage": "Gli elementi e le cartelle vuote non inviati vengono eliminati. I gruppi e le cartelle che contengono ancora qualcosa restano, ma non danno accesso a nessuno finché non vengono inviati di nuovo. Le eliminazioni non si possono annullare.",
         "approvedToast": "Rimozione approvata",
         "rejectedToast": "Non verrà rimosso nulla",
+        "stopped": "Non è stato rimosso nulla. Avvia una nuova sincronizzazione completa dal tuo programma.",
         "changed": "Ciò che attende una decisione è cambiato. Controlla e decidi di nuovo.",
         "failed": "Impossibile salvare la decisione",
         "decideLater": "Potrai decidere dopo l'attivazione delle fonti personalizzate in Labs."

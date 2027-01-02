@@ -577,8 +577,12 @@ class ItemsRequest(_Model):
     items: Entries
 
 
+class ItemAccessRequest(_Model):
+    items: Entries
+
+
 class SessionRequest(_Model):
-    syncId: Annotated[str, Field(min_length=1, max_length=256)]
+    syncId: _matching(TEXT_PATTERN, 1, 256)
 
 
 _Count = Annotated[StrictInt, Field(ge=0, le=MAX_SAFE_INTEGER)]
@@ -637,7 +641,7 @@ BATCHES: dict[str, tuple[type[_Model], str, type[_Model]]] = {
     "/groups": (GroupsRequest, "groups", GroupEntry),
     "/containers": (ContainersRequest, "containers", ContainerEntry),
     "/items": (ItemsRequest, "items", ItemEntry),
-    "/items/access": (ItemsRequest, "items", ItemAccessEntry),
+    "/items/access": (ItemAccessRequest, "items", ItemAccessEntry),
     "/access/changes": (AccessChangesRequest, "changes", AccessChangeEntry),
     "/delete": (DeleteRequest, "deletes", DeleteEntry),
     "/uploads": (UploadsRequest, "uploads", UploadEntry),

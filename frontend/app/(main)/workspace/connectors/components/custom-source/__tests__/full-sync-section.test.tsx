@@ -1,6 +1,8 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { useSWRConfig, type ScopedMutator } from 'swr';
+import { SWR_NS } from '@/lib/api/swr-cache';
 import { refused, renderWithCache } from './fixtures';
 import { useToastStore } from '@/lib/store/toast-store';
 
@@ -52,6 +54,38 @@ describe('FullSyncSection', () => {
     fireEvent.click(within(ask).getByRole('button', { name: 'Approve removal' }));
     await waitFor(() => expect(titles()).toContain('Removal approved'));
     expect(http.post).toHaveBeenCalledWith(`${url}/h-1/decision`, { decision: 'approve' }, expect.anything());
+  });
+
+  it('approves the hold the dialog was opened for, not one read since', async () => {
+    http.post.mockRejectedValue(refused(409));
+    let mutate!: ScopedMutator;
+    const Probe = () => {
+      ({ mutate } = useSWRConfig());
+      return null;
+    };
+    renderWithCache(
+      <>
+        <FullSyncSection sourceId="src-1" />
+        <Probe />
+      </>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve removal' }));
+    const ask = await screen.findByRole('alertdialog');
+    http.get.mockResolvedValue({ data: { held: { state: 'held', hold: { ...hold, holdId: 'h-2', badIds: ['other'] } } } });
+    await mutate([SWR_NS.customSources, 'full-sync', 'src-1']);
+    await waitFor(() => expect(screen.getByTestId('custom-source-held-sync').textContent).toContain('other'));
+    fireEvent.click(within(ask).getByRole('button', { name: 'Approve removal' }));
+    await waitFor(() => expect(titles()).toContain('What waits for a decision has changed. Check it and decide again.'));
+    expect(http.post).toHaveBeenCalledWith(`${url}/h-1/decision`, { decision: 'approve' }, expect.anything());
+  });
+
+  it('does not call a removal approved when the full sync has stopped', async () => {
+    http.post.mockResolvedValue({ data: { state: 'stopped' } });
+    renderWithCache(<FullSyncSection sourceId="src-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve removal' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Approve removal' }));
+    await waitFor(() => expect(titles()).toContain('Nothing was removed. Start a new full sync from your program.'));
+    expect(titles()).not.toContain('Removal approved');
   });
 
   it('keeps everything without asking, and says when what waits has changed', async () => {

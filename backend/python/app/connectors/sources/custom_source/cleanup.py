@@ -9,6 +9,7 @@ Rows: the ledger's rows that have passed their date.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections import Counter
 from dataclasses import replace
@@ -38,6 +39,7 @@ from app.services.cache.invalidation_hooks import notify_connector_permissions_c
 from app.services.graph_db.ingest_rows import RowKey, UploadRow, ingest_rows_for
 from app.services.janitor.task import BatchResult
 from app.services.janitor.tasks.orgs import advance, org_ids, position
+from app.utils import error_class
 
 if TYPE_CHECKING:
     from app.connectors.sources.custom_source.model import LedgerRow
@@ -78,6 +80,7 @@ class CustomSourceCleanupTask:
     ) -> None:
         self._parts = None if content is None else (content, rows, store)
         self._writer = writer
+        self._sweeps: dict[str, asyncio.Task] = {}  # the passes taken up again that are still running, by session
 
     def _built(self, ctx: JanitorContext) -> tuple[Content, IngestRows, Any]:
         if self._parts is None:
@@ -142,13 +145,20 @@ class CustomSourceCleanupTask:
                 if session.state == "open":
                     await sweep.expire(await self._sender(ctx), source, session.session_id)
                 elif session.counts.get("step") == "sweeping":
-                    await sweep.run(await self._sender(ctx), source, session.session_id)
+                    # Beside the batch, which has a deadline and other work: a pass takes as long as the source needs.
+                    sender = await self._sender(ctx)
+                    self._sweeps = {key: task for key, task in self._sweeps.items() if not task.done()}
+                    if session.session_id not in self._sweeps:
+                        self._sweeps[session.session_id] = sweep.start(set(), sender, source, session.session_id)
                 else:
                     async with store.transaction(explicit=True) as tx:
                         await rows.delete_sessions(tx.txn, org, [session.session_id], ctx.now_ms)
-            except Exception:
+            except Exception as e:
                 counts["failed"] += 1
-                ctx.logger.warning("%s: a full sync is left for later", self.name, exc_info=True)
+                error_class.log_failure(
+                    ctx.logger, "custom_source.full_sync_left", e, level=logging.WARNING, include_error_text=False,
+                    connector_id=session.connector_id, session_id=session.session_id,
+                )
         return counts, page.next
 
     async def _settle_doors(self, ctx: JanitorContext, org: str, after: str | None) -> tuple[dict[str, int], str | None]:
@@ -313,6 +323,7 @@ class CustomSourceCleanupTask:
             keys = [RowKey(r.id, r.entity, r.external_id) for r in found]
             held = await rows.lock_rows(tx.txn, org, connector, keys)
             gone: list[str] = []
+            uncounted = 0
             kept: list[LedgerRow] = []
             for row in held.values():
                 # A row the lock has just inserted was deleted meanwhile.
@@ -325,11 +336,12 @@ class CustomSourceCleanupTask:
                 if not inserted:
                     await graph_writes.remove_nodes(tx, [graph_writes.Node(org, connector, row.entity, row.id)])
                 gone.append(row.id)
+                uncounted += not inserted and row.state == "undefined"
             if kept:
                 await rows.save_rows(tx.txn, org, kept)
             deleted = await rows.delete_rows(tx.txn, org, connector, gone) if gone else 0
             # Take turns with whatever else is writing this source; it may be gone itself.
-            await rows.touch_source(tx.txn, org, connector, {})
+            await rows.touch_source(tx.txn, org, connector, {"undefined": -uncounted} if uncounted else {})
         return deleted
 
     @staticmethod

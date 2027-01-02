@@ -2585,6 +2585,7 @@
         "confirmMessage": "Nicht gesendete Elemente und leere Ordner werden gelöscht. Gruppen und Ordner, die noch etwas enthalten, bleiben, geben aber niemandem Zugriff, bis sie erneut gesendet werden. Löschungen lassen sich nicht rückgängig machen.",
         "approvedToast": "Entfernen genehmigt",
         "rejectedToast": "Nichts wird entfernt",
+        "stopped": "Es wurde nichts entfernt. Starten Sie aus Ihrem Programm eine neue vollständige Synchronisierung.",
         "changed": "Was auf eine Entscheidung wartet, hat sich geändert. Prüfen Sie es und entscheiden Sie erneut.",
         "failed": "Ihre Entscheidung konnte nicht gespeichert werden",
         "decideLater": "Sie können entscheiden, sobald benutzerdefinierte Quellen in Labs aktiviert sind."

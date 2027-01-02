@@ -767,8 +767,14 @@ class Writer:
                 session = await self._named_session(tx, ctx, {session_id})
                 source = check_source(ctx, await tx.touch_ingest_source(ctx.org_id, ctx.connector_id, {}))
                 if found:
+                    # A new row has the life of any undefined one, so the clean-up takes it and its count again.
+                    until = self._now() + rules.UNDEFINED_MS
                     await tx.save_ingest_rows(ctx.org_id, [
-                        replace(row, round=source.round, session=session_id) for row in found
+                        replace(
+                            row, round=source.round, session=session_id,
+                            expires_at=until if _fresh(row) else row.expires_at,
+                        )
+                        for row in found
                     ])
                 if new:
                     await tx.touch_ingest_source(ctx.org_id, ctx.connector_id, {"undefined": new})
@@ -1173,13 +1179,20 @@ class Writer:
             if named := {w.change.session for w in group if w.change is not None and w.change.session is not None}:
                 state.session = await self._named_session(tx, ctx, named)
             # A row the claim inserted is counted, so it writes the source too.
-            writes = bool(state.fresh)
+            writes, saves = bool(state.fresh), False
             for work in group:
                 if writes:
                     break
                 row = rows.get(state.id(work.entity, work.external_id))
                 if row is not None:
-                    writes = _wants_write((await self._decide(state, work, row))[0].writes)
+                    decided = (await self._decide(state, work, row))[0].writes
+                    writes, saves = _wants_write(decided), saves or decided is not None
+            if saves and not writes:
+                # Only the row is saved, and it carries the source's round: read that under the lock a full sync
+                # raises it under, or one that opened since the read above takes the entry as not sent.
+                state.source = check_source(
+                    ctx, await tx.touch_ingest_source(ctx.org_id, ctx.connector_id, {})
+                )
             if writes:
                 state.source = check_source(
                     ctx, await tx.touch_ingest_source(ctx.org_id, ctx.connector_id, {})

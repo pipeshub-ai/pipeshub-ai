@@ -22,7 +22,8 @@ export function FullSyncSection({ sourceId, readOnly = false }: { sourceId: stri
   const { data, mutate } = useSWR([SWR_NS.customSources, 'full-sync', sourceId], () =>
     CustomSourceApi.fullSync(sourceId),
   );
-  const [asking, setAsking] = useState(false);
+  // The hold the dialog was opened for: what is read meanwhile may be another one, which nobody was asked about.
+  const [asking, setAsking] = useState<string | null>(null);
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null);
   const hold = data?.hold;
   if (!hold) {
@@ -34,16 +35,17 @@ export function FullSyncSection({ sourceId, readOnly = false }: { sourceId: stri
     ) : null;
   }
 
-  const decide = async (decision: 'approve' | 'reject') => {
+  const decide = async (decision: 'approve' | 'reject', holdId: string) => {
     setBusy(decision);
     try {
-      await CustomSourceApi.decideHeldSync(sourceId, hold.holdId, decision);
-      addToast({ variant: 'success', title: t(`${K}.${decision === 'approve' ? 'approvedToast' : 'rejectedToast'}`) });
+      const state = await CustomSourceApi.decideHeldSync(sourceId, holdId, decision);
+      if (state === 'stopped') addToast({ variant: 'error', title: t(`${K}.stopped`) });
+      else addToast({ variant: 'success', title: t(`${K}.${decision === 'approve' ? 'approvedToast' : 'rejectedToast'}`) });
     } catch (failure) {
       if ((failure as ProcessedError).statusCode === 409) addToast({ variant: 'error', title: t(`${K}.changed`) });
       else toastApiFailure(failure, t(`${K}.failed`));
     } finally {
-      setAsking(false);
+      setAsking(null);
       setBusy(null);
       await mutate();
     }
@@ -63,26 +65,26 @@ export function FullSyncSection({ sourceId, readOnly = false }: { sourceId: stri
         <Flex gap="2" wrap="wrap">
           <LoadingButton
             size="1" variant="outline" color="gray" className="touch-hit"
-            loading={busy === 'reject'} disabled={busy !== null} onClick={() => void decide('reject')}
+            loading={busy === 'reject'} disabled={busy !== null} onClick={() => void decide('reject', hold.holdId)}
           >
             {t(`${K}.keep`)}
           </LoadingButton>
-          <Button size="1" className="touch-hit" disabled={busy !== null} onClick={() => setAsking(true)}>
+          <Button size="1" className="touch-hit" disabled={busy !== null} onClick={() => setAsking(hold.holdId)}>
             {t(`${K}.remove`)}
           </Button>
         </Flex>
       )}
       <ConfirmationDialog
-        open={asking}
+        open={asking !== null}
         onOpenChange={(open) => {
-          if (!open && busy === null) setAsking(false);
+          if (!open && busy === null) setAsking(null);
         }}
         title={t(`${K}.confirmTitle`)}
         message={t(`${K}.confirmMessage`)}
         confirmLabel={t(`${K}.remove`)}
         confirmLoadingLabel={t('action.processing')}
         isLoading={busy === 'approve'}
-        onConfirm={() => void decide('approve')}
+        onConfirm={() => asking && void decide('approve', asking)}
       />
     </Callout.Root>
   );

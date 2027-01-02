@@ -567,6 +567,19 @@ describe('custom source push door', function () {
       expect(standIn.seen[0]!.body.toString()).to.equal('not json');
     });
 
+    it('passes on no session id that would name another route', async () => {
+      const { origin } = await application();
+      for (const id of ['%2E%2E', '%2E', 'a%2F..']) {
+        const out = await send(
+          origin,
+          `/api/v1/connectors/source-1/ingest/sessions/${id}/abort`,
+          { body: '{}' },
+        );
+        expect(out.status, id).to.equal(404);
+      }
+      expect(standIn.seen).to.have.length(0);
+    });
+
     it('logs the access line under the route, without the query', async () => {
       const { origin } = await application();
       await send(origin, `${ITEMS}?cursor=SECRETCURSOR`);

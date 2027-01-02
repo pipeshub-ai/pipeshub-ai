@@ -29,6 +29,7 @@ from app.services.graph_db.ingest_rows import SessionRow
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
+    import asyncio
     from collections.abc import AsyncIterator, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
@@ -199,7 +200,7 @@ def in_step(sessions: Sequence[SessionRow], step: str) -> SessionRow | None:
     return next((s for s in sessions if _step(s) == step), None)
 
 
-def start(tasks: set, writer: Writer, ctx: IngestContext, session_id: str) -> None:
+def start(tasks: set, writer: Writer, ctx: IngestContext, session_id: str) -> asyncio.Task:
     """The pass runs beside the request that completed or approved. One that is cut off is taken up again by the
     clean-up."""
     task = spawn_in_request(run(writer, ctx, session_id), name="custom-source-full-sync")
@@ -210,6 +211,7 @@ def start(tasks: set, writer: Writer, ctx: IngestContext, session_id: str) -> No
             "custom_source.full_sync_later connector_id=%s error_type=%s", ctx.connector_id, type(done.exception()).__name__
         )
     )
+    return task
 
 
 # -- the pass -------------------------------------------------------------------------------------------------------

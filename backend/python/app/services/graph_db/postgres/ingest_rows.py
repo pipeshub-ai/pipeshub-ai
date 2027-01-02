@@ -44,7 +44,11 @@ _SAVE_ROWS = """/* pipeshub:ingest.save_rows */ WITH u AS (UPDATE ingest.ingest_
     WHERE l.org_id = $1 AND l.id = ANY($3::text[]) AND l.id = x.id AND l.connector_id = x.connector_id RETURNING 1)
     SELECT count(*) FROM u""".format(
     cols=", ".join(c for c in _LEDGER_COLS if c not in ("org_id", "connector_id", "id")),
-    values=", ".join(f"x.{c}" for c in _LEDGER_COLS if c not in ("org_id", "connector_id", "id")),
+    # A round never goes back, whatever the row saved was read from: a full sync takes a lower one as not sent.
+    values=", ".join(
+        "greatest(x.round, l.round)" if c == "round" else f"x.{c}"
+        for c in _LEDGER_COLS if c not in ("org_id", "connector_id", "id")
+    ),
 )
 
 _TOUCH = """/* pipeshub:ingest.touch_source */ UPDATE graph.nodes n SET doc = n.doc

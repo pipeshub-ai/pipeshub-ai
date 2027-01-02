@@ -235,7 +235,13 @@ class Neo4jIngestRows:
         saved = await self._run(
             fill("""UNWIND $rows AS r
             MATCH (n:<<label>> {id: r.id}) WHERE <<of_org>> AND coalesce(n.connectorId, '') = r.connectorId
-            SET n = r RETURN count(n) AS c""", label=known_label(label), of_org=_OF_ORG),
+            // The first write takes the node's lock, so that the round read next is the committed one. A round never
+            // goes back, whatever the row saved was read from: a full sync takes a lower one as not sent.
+            SET n.id = n.id
+            WITH n, r, n.round AS had
+            SET n = r
+            FOREACH (_ IN CASE WHEN had > r.round THEN [1] ELSE [] END | SET n.round = had)
+            RETURN count(n) AS c""", label=known_label(label), of_org=_OF_ORG),
             tx, rows=[by_id[i] for i in sorted(by_id)], org=org_id,
         )
         if (saved[0]["c"] if saved else 0) != len(by_id):

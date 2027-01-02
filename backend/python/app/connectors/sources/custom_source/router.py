@@ -494,14 +494,23 @@ async def _typed(
 async def _mark_seen(
     request: Request, ctx: IngestContext, session: str, decoded: Decoded, results: Iterable[dict],
 ) -> None:
-    """A full sync must not take what was sent and not saved. Fails the request if it cannot be noted."""
+    """A full sync must not take what was sent and not saved. Fails the request if it cannot be noted and nothing of
+    it was saved: a request that saved entries always answers for them."""
+    results = list(results)
     keys = [
         (r["entity"], r["id"]) for r in results
         if "entity" in r and "id" in r and r.get("error", {}).get("code") not in (None, "not_processed", "source_paused")
     ]
     bad = [refused.bad_id for refused in decoded.refused if refused.bad_id]
     if keys or bad or not decoded.changes:
-        await _session_call(_writer(request).seen_in_session(ctx, session, keys, bad))
+        try:
+            await _writer(request).seen_in_session(ctx, session, keys, bad)
+        except RequestRefused as refused:
+            if not any(r.keys() & {"content", "access", "result"} for r in results):
+                raise _refuse(refused.code) from None
+            logger.warning(
+                "custom_source.full_sync_not_noted connector_id=%s reason=%s", ctx.connector_id, refused.code
+            )
 
 
 async def _session_call(call: Awaitable) -> object:

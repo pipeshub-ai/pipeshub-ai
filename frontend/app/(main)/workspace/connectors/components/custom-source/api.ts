@@ -106,8 +106,14 @@ export const CustomSourceApi = {
     return { hold: hold?.holdId && hold.notSeen ? hold : null, failed: !!data?.failed };
   },
 
-  async decideHeldSync(sourceId: string, holdId: string, decision: 'approve' | 'reject'): Promise<void> {
-    await apiClient.post(`${admin(sourceId)}/full-sync/${encodeURIComponent(holdId)}/decision`, { decision }, QUIET);
+  /** The full sync's state after the decision; `stopped`: the source changed meanwhile, and it removes nothing. */
+  async decideHeldSync(sourceId: string, holdId: string, decision: 'approve' | 'reject'): Promise<string | undefined> {
+    const { data } = await apiClient.post<{ state?: string }>(
+      `${admin(sourceId)}/full-sync/${encodeURIComponent(holdId)}/decision`,
+      { decision },
+      QUIET,
+    );
+    return data?.state;
   },
 
   heldEmails: (sourceId: string, cursor: string | null) =>

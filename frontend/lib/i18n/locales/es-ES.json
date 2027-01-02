@@ -2633,6 +2633,7 @@
         "confirmMessage": "Se eliminan los elementos y las carpetas vacías que no se enviaron. Los grupos y las carpetas que aún contienen algo se conservan, pero no dan acceso a nadie hasta que se envíen de nuevo. Las eliminaciones no se pueden deshacer.",
         "approvedToast": "Eliminación aprobada",
         "rejectedToast": "No se eliminará nada",
+        "stopped": "No se ha eliminado nada. Inicia una nueva sincronización completa desde tu programa.",
         "changed": "Lo que espera una decisión ha cambiado. Revíselo y decida de nuevo.",
         "failed": "No se pudo guardar su decisión",
         "decideLater": "Podrá decidir cuando las fuentes personalizadas estén activadas en Labs."

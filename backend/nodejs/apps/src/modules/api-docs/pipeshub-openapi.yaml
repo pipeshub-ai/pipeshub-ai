@@ -512,7 +512,7 @@ tags:
 
       **New source.** A source is `active` as soon as it is created; there is no connection test.
 
-      **Sizes.** A body is at most 8 MB (1 MB for `/access/changes`, `/items/access`, `/delete`, `/status`, `/schema`, `/uploads/complete` and `/uploads/abort`), with at most 100 entries, 10,000 grants and 200,000 JSON arrays and objects (brackets inside text are not counted), and no object with more than 256 names. Fill a request by bytes as well as by count. Wait 60 seconds for an answer. Bodies are not compressed.
+      **Sizes.** A body is at most 8 MB (1 MB for `/access/changes`, `/items/access`, `/delete`, `/status`, `/schema`, `/uploads/complete`, `/uploads/abort`, `/sessions`, `/sessions/{sessionId}/complete` and `/sessions/{sessionId}/abort`), with at most 100 entries, 10,000 grants and 200,000 JSON arrays and objects (brackets inside text are not counted), and no object with more than 256 names. Fill a request by bytes as well as by count. Wait 60 seconds for an answer. Bodies are not compressed.
 
       **Changes to this API.** New optional fields, codes, results, warnings and states may appear at any time: ignore fields you do not know and treat an unknown value as other. Unknown fields in a request are refused; these names are reserved for later: `count`, `deleteHold`, `deny`, `grantsRef`, `holdId`, `membersRef`, `orgGrants`, as are `inheritFrom: source`, the grant types `team`, `domain`, `anyone` and `role`, and nested groups.
 
@@ -35877,6 +35877,7 @@ components:
           type: string
           minLength: 1
           maxLength: 256
+          pattern: ^[^\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]+$
           description: A name you choose, new for each full sync. The same name gives the same session.
     IngestSessionCounts:
       type: object
@@ -36013,14 +36014,23 @@ components:
       - held
       properties:
         held:
-          allOf:
-          - $ref: '#/components/schemas/IngestSession'
+          type: object
           nullable: true
+          oneOf:
+          - $ref: '#/components/schemas/IngestSession'
+          # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+          - { type: object, nullable: true, enum: [null] }
         failed:
-          description: The last full sync of the source, if it failed.
-          allOf:
-          - $ref: '#/components/schemas/IngestSession'
+          type: object
           nullable: true
+          description: The last full sync of the source, if it failed.
+          oneOf:
+          - $ref: '#/components/schemas/IngestSession'
+          # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+          - { type: object, nullable: true, enum: [null] }
+      example:
+        held: null
+        failed: null
     IngestStatusRequest:
       type: object
       additionalProperties: false
@@ -36789,7 +36799,11 @@ components:
         openSession:
           type: object
           nullable: true
-          description: Reserved; always `null`.
+          description: The full sync that is open, or `null`.
+          oneOf:
+          - $ref: '#/components/schemas/IngestSession'
+          # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+          - { type: object, nullable: true, enum: [null] }
         resyncRequired:
           type: boolean
         resendNeeded:
