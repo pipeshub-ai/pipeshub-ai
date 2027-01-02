@@ -198,9 +198,24 @@ def test_a_field_of_a_type_jira_defines_is_open_to_issue_readers_and_an_app_s_is
 
 def test_the_team_field_is_a_keyword_by_team_name_and_a_team_not_visible_is_unreadable() -> None:
     defs = _picker_defs()
-    assert defs["customfield_32"].type is AttributeType.KEYWORD and defs["customfield_33"].type is AttributeType.KEYWORD
-    assert defs["customfield_32"].visibility is Visibility.RECORD
+    assert defs["customfield_32"].type is AttributeType.KEYWORD and defs["customfield_32"].visibility is Visibility.RECORD
     team = {"id": "36885b3c-1bf0-4f85-a357-c5b858c31de4", "name": "Platform", "title": "Platform", "isVisible": True,
             "isShared": True}
-    values = ca.issue_attributes({"customfield_32": team, "customfield_33": {**team, "isVisible": False}}, _picker_defs())
-    assert values == {"jira-1/customfield_32": "Platform", "jira-1/customfield_33": unreadable(Unreadable.READ_FAILED)}
+    assert ca.issue_attributes({"customfield_32": team}, defs) == {"jira-1/customfield_32": "Platform"}
+    assert ca.issue_attributes({"customfield_32": {**team, "isVisible": False}}, defs) == {
+        "jira-1/customfield_32": unreadable(Unreadable.READ_FAILED)}
+
+
+def test_a_built_in_type_the_spec_does_not_list_is_left_out_never_typed_from_its_schema() -> None:
+    """``atlassian-team`` is not among the built-in types ``POST /rest/api/3/field`` lists, so its type is unknown."""
+    assert "customfield_33" not in _picker_defs()
+
+
+def test_pickers_are_typed_by_their_built_in_type_key_not_by_schema_type() -> None:
+    """The spec's own example of a multi-user picker gives ``"type": "array"`` without ``items``; an app's field whose
+    ``schema.type`` says ``user`` is not a person."""
+    site = [_field("customfield_50", "Watchers+", "array", _CT + "multiuserpicker"),
+            _field("customfield_51", "App user", "user", "ari:cloud:ecosystem::extension/0e1f/static/u")]
+    defs = {d.field_id: d for d in ca.catalog_definitions(site, connector_id="jira-1", connector_name="JIRA")[0]}
+    assert defs["customfield_50"].type is AttributeType.PERSON and defs["customfield_50"].cardinality is Cardinality.MANY
+    assert "customfield_51" not in defs
