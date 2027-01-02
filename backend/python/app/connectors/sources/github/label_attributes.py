@@ -42,13 +42,17 @@ from app.connectors.core.attributes.kit import DefinitionsPass, DefinitionsUnrea
 from app.connectors.core.attributes.type_gen_floor import type_gen_floor
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.sources.github import issue_labels
-from app.connectors.sources.github_teams.common.utils import resume_fields_to_clear, sync_window_start
+from app.connectors.sources.github_teams.common.utils import (
+    resume_fields_to_clear,
+    sync_window_start,
+)
 from app.connectors.sources.github_teams.constants import ISSUE_PAGE_SIZE
 from app.connectors.sources.github_teams.issues import IssuesSync
 from app.connectors.sources.github_teams.models import GitHubLiterals
 from app.models import entities
 from app.models.entities import TicketRecord
 from app.modules.attributes import keys as attribute_keys
+from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageStore
 from app.modules.attributes.values_pass import ChunkRead
 from app.utils import error_class
 from app.utils.logging_fields import log_event
@@ -102,6 +106,7 @@ class LabelAttributes:
         self.claims_unwritten = False
         self.claim_write_failures = 0  # counted, so a sweep can tell a failure of its own from another repository's
         self._unvalued: set[str] = set()  # issues stored this run without their values (claim writer only)
+        self.unvalued_stored = 0  # counted, so a sweep can tell whether it stored an issue without its values
 
     def kit(self) -> AttributeKit:
         name = self.c.connector_name
@@ -163,6 +168,11 @@ class LabelAttributes:
         module docstring). A write that fails raises, so the sweep does not run on a mark it could not keep."""
         if not group_id.endswith(_WORK_ITEMS) or not entities.writes_values(self.c.connector_name) or not self.claims_on():
             return checkpoint
+        if checkpoint.get(LISTED_WHOLE) and sync_window_start(self.c.sync_filters) is not None:
+            # Before the sweep, so one that fails cannot leave the mark: the listing starts at the window (or from a
+            # watermark behind one) and never reaches the issues last changed before it, so once the window is lifted
+            # the repository is listed whole again before it counts.
+            checkpoint = await self.drop_listed_whole(group_id, checkpoint)
         if self.found is None:
             if checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is not None or checkpoint.get(REREAD_OWED):
                 return checkpoint
@@ -181,6 +191,14 @@ class LabelAttributes:
                       repo_id=group_id.removesuffix(_WORK_ITEMS))
         return {**checkpoint, **change}
 
+    async def drop_listed_whole(self, group_id: str, checkpoint: dict[str, Any]) -> dict[str, Any]:
+        """``checkpoint`` without ``LISTED_WHOLE``, stored: the repository has issues whose values no sweep since the mark
+        read, so it counts again only once a sweep lists it from its first issue."""
+        if not checkpoint.get(LISTED_WHOLE):
+            return checkpoint
+        await self.c.record_sync_point.update_sync_point(IssuesSync._checkpoint_key(group_id), {LISTED_WHOLE: None})
+        return {**checkpoint, LISTED_WHOLE: None}
+
     def _paced(self, group_id: str, checkpoint: dict[str, Any]) -> bool:
         """Whether this run starts listing from its first issue a fetched repository swept from a watermark that was
         never listed whole (see the module docstring), within this run's ``PACED_REREAD_PAGES``. Not under a sync
@@ -189,8 +207,11 @@ class LabelAttributes:
                 or checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is None
                 or group_id.removesuffix(_WORK_ITEMS) not in self.found.fetched):
             return False
-        total = checkpoint.get(GitHubLiterals.ISSUE_TOTAL.value)
-        pages = max(1, -(-int(total) // ISSUE_PAGE_SIZE)) if isinstance(total, int) and total > 0 else 1
+        # The listing pages through pull requests too, while the total counts issues only; the highest number, which
+        # issues and pull requests share, bounds both.
+        counts = [n for n in (checkpoint.get(GitHubLiterals.ISSUE_TOTAL.value), checkpoint.get(GitHubLiterals.ISSUE_TOP.value))
+                  if isinstance(n, int) and n > 0]
+        pages = max(1, -(-max(counts) // ISSUE_PAGE_SIZE)) if counts else 1
         if self._paced_pages and self._paced_pages + pages > PACED_REREAD_PAGES:
             return False
         self._paced_pages += pages
@@ -207,13 +228,8 @@ class LabelAttributes:
             return
         repo_id = str(repo.id)
         if sync_window_start(self.c.sync_filters) is not None:
-            # The listing starts at the window (or from a watermark behind one), so an issue it never reaches may
-            # hold a value read before the window was set or narrowed: no sweep under a window shows the values
-            # current. The earlier mark goes too, so once the window is lifted the repository is listed whole again
-            # before it counts.
-            if checkpoint.get(LISTED_WHOLE):
-                await self.c.record_sync_point.update_sync_point(
-                    IssuesSync._checkpoint_key(f"{repo_id}{_WORK_ITEMS}"), {LISTED_WHOLE: None})
+            # An issue the windowed listing never reaches may hold a value read before the window was set or narrowed
+            # (``sweep_checkpoint`` already dropped the mark).
             return
         if not from_first:
             if checkpoint.get(LISTED_WHOLE):
@@ -303,6 +319,7 @@ class LabelAttributes:
             # The upsert then records this read's version and no claim follows: the values read as unknown.
             values = {}
             self._unvalued.add(ticket.external_record_id)
+            self.unvalued_stored += 1
         elif values is not None and claims and found is not None:
             self._read_under[ticket.external_record_id] = found
         ticket.source_attributes = values
@@ -343,11 +360,26 @@ class LabelAttributes:
         found = (self._reindexed.pop(r.external_record_id, None) for r in records)
         return [t for t in found if t is not None]
 
+    async def _demote_indexed(self) -> None:
+        """Every ``indexed`` key back to ``building``, for a run under a sync window with no definitions to record
+        coverage against (the pass waited, failed, or saw an incomplete scope)."""
+        try:
+            await CoverageStore(self.c.config_service).update(
+                self.c.data_entities_processor.org_id, self.c.connector_id,
+                lambda current: {k: BUILDING if v == INDEXED else v for k, v in current.items()})
+        except Exception as e:
+            error_class.log_failure(self.c.logger, "github.labels.coverage_failed", e, include_error_text=False,
+                                    connector_id=self.c.connector_id)
+
     async def record_coverage(self) -> None:
         """Chunk 1's keys are ``indexed`` once every fetched repository was listed whole, in this run or an earlier
         one since its last retype, and this run wrote every claim; otherwise a key not read stays out of ``indexed``.
         Nothing is recorded without this run's definitions."""
-        if self.found is None or not self.claims_on():
+        if not self.claims_on():
+            return
+        if self.found is None:
+            if sync_window_start(self.c.sync_filters) is not None:
+                await self._demote_indexed()
             return
         # A window set after the keys were indexed, or a relative one that moved since, leaves issues no run reads
         # again: their keys must not keep ``indexed`` through this run, as they would through a merely unfinished one.

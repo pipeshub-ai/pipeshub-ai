@@ -267,9 +267,14 @@ class GitHubPersonalIssuesSync(IssuesSync):
         group_id = f"{repo.id}-work-items"
         self._checkpoints.pop(group_id, None)
         self._sweeps_owed.discard(group_id)
-        failures_before = labels.claim_write_failures
+        failures_before, unvalued_before = labels.claim_write_failures, labels.unvalued_stored
         ok = await super().fetch_issues_batched(repo)
         checkpoint = self._checkpoints.get(group_id)
+        if checkpoint is not None and labels.unvalued_stored > unvalued_before:
+            # Issues stored without their values (the pass waited or failed) read as unknown until a sweep reads them
+            # again, and one reading on from the watermark never will: the repository is listed whole again first.
+            checkpoint = await labels.drop_listed_whole(group_id, checkpoint)
+            self._checkpoints[group_id] = checkpoint
         if ok and checkpoint is not None:
             from_first = self._listed_from_the_first_issue(group_id)
             if from_first and sync_window_start(self.c.sync_filters) is not None:
@@ -280,7 +285,8 @@ class GitHubPersonalIssuesSync(IssuesSync):
                 log_event(self.logger, "github.labels.reread_windowed", level=logging.WARNING,
                           connector_id=self.c.connector_id, repo_id=str(repo.id))
             await labels.sweep_done(repo, checkpoint, from_first=from_first,
-                                    claims_written=labels.claim_write_failures == failures_before)
+                                    claims_written=labels.claim_write_failures == failures_before
+                                    and labels.unvalued_stored == unvalued_before)
         return ok
 
     def _listed_from_the_first_issue(self, group_id: str) -> bool:
