@@ -9,6 +9,7 @@ from typing import Any
 from app.connectors.sources.atlassian.jira.custom_attributes import (
     SOURCE as JIRA_SOURCE,
 )
+from app.connectors.sources.box.metadata_fields import BoxAttributeSource
 from app.connectors.sources.github.issue_labels import SOURCE as GITHUB_SOURCE
 from app.connectors.sources.linear.label_groups import (
     GUEST,
@@ -22,6 +23,7 @@ from app.connectors.sources.notion.property_attributes import (
 from app.connectors.sources.salesforce.custom_fields import SOURCE as SALESFORCE_SOURCE
 from app.connectors.sources.zendesk.custom_fields import SOURCE as ZENDESK_SOURCE
 from tests.unit.connectors.attributes import (
+    box_world,
     github_world,
     notion_world,
     salesforce_world,
@@ -162,6 +164,12 @@ ZENDESK = ConformanceCase(
     hidden=zendesk_world.HIDDEN, connector_id="zendesk-account-1", connector_name="ZENDESK",
 )
 
+BOX = ConformanceCase(
+    name="box", source=BoxAttributeSource(), definitions=box_world.DEFINITIONS, records=box_world.RECORDS,
+    attribute_ids=box_world.ATTRIBUTE_IDS, renamed=box_world.renamed, twin=box_world.twin, hidden=box_world.HIDDEN,
+    connector_id="box-enterprise-1", connector_name="BOX",
+)
+
 #: Every adapter in ``app/`` by its class name, plus the test fake that shows the suite passes on two audiences.
 CASES: dict[str, ConformanceCase] = {
     "JiraAttributeSource": JIRA,
@@ -170,5 +178,6 @@ CASES: dict[str, ConformanceCase] = {
     "SalesforceAttributeSource": SALESFORCE,
     "NotionAttributeSource": NOTION,
     "ZendeskAttributeSource": ZENDESK,
+    "BoxAttributeSource": BOX,
     "FakeTicketsSource": fake_case(),
 }
