@@ -276,11 +276,12 @@ async def test_an_address_given_to_a_new_account_takes_nothing_the_old_account_w
     remove.assert_not_awaited()
 
 
-async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any]) -> None:
+async def test_an_address_two_users_share_loses_only_the_replaced_accounts_grant(world: dict[str, Any]) -> None:
     """A second PipesHub user, the twin, holds dave's address in other case, linked to its own account, and dave's
-    account is replaced. The email upsert cannot place two accounts on one address, so this is left as on main, with
-    the real ``on_new_app_users`` (the search shows both accounts with it): nothing is removed, every user linked before stays linked and keeps what it read,
-    over three passes, as on main."""
+    account is replaced, with the real ``on_new_app_users`` (the search shows the new account and the twin's with the
+    address). The address changed hands, so the grant written for the replaced account ("old dave", which only its
+    restriction gives) goes, as in the Jira Cloud suite. Every user linked before stays linked, nothing else is taken
+    away, and the later passes of three change nothing more."""
     processor, graph, connector_id, run = world["processor"], world["graph"], world["connector_id"], world["run"]
     now = get_epoch_timestamp_in_ms()
     twin_key = f"{run}-dave-twin"
@@ -309,18 +310,24 @@ async def test_an_address_two_users_share_is_left_as_it_was(world: dict[str, Any
 
     linked_before = {u.id for u in await processor.get_all_app_users(connector_id)}
     remove = processor.remove_user_node_access_to_connector = AsyncMock(return_value=0)
+    removed: list[str] = []
+    remove_by_address = processor.remove_user_access_to_connector
+
+    async def spy(c: str, email: str, **kw: Any) -> int:  # noqa: ANN401
+        removed.append(email.lower())
+        return await remove_by_address(c, email, **kw)
+
+    processor.remove_user_access_to_connector = AsyncMock(side_effect=spy)
     _confluence(world, dave=NEW_DAVE, twin=True, emails_shown=True)
     for _ in range(3):
         await _sync_users_and_groups(world)
         assert linked_before <= {u.id for u in await processor.get_all_app_users(connector_id)}, "a link was lost"
-    remove.assert_not_awaited()
-    # As on main: nothing is taken away, and linking the new account moves "new dave" (its pseudo-group) to the
-    # user the lookup returns for the address.
-    after = await _readers(world, pages)
-    lost = {name: as_main[name] - after[name] for name in as_main if as_main[name] - after[name]}
-    assert not lost, f"a user lost a page: {lost}"
-    assert {name: after[name] - as_main[name] for name in after if after[name] != as_main[name]} in (
-        {"dave": {"new dave"}}, {"twin": {"new dave"}})
+        remove.assert_not_awaited()
+        after = await _readers(world, pages)
+        # Linking the new account moves "new dave" (its pseudo-group) to the user the lookup returns for the address.
+        assert {name: after[name] ^ (as_main[name] - {"old dave"}) for name in after
+                if after[name] != as_main[name] - {"old dave"}} in ({"dave": {"new dave"}}, {"twin": {"new dave"}})
+    assert removed == [_email("dave", run)], "the replaced account's grants go once, on the first pass"
 
 
 async def _add_user(world: dict[str, Any], name: str, email: str, account: str | None = None) -> None:
