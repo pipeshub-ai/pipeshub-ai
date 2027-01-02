@@ -64,7 +64,8 @@ from tests.unit.modules.retrieval.test_record_query_attributes import q
 
 CONN = "zd-conn-1"
 ORG = "org-zd-1"
-STAFF_ONLY = frozenset({"organization", "tags", "brand", "ticket_form", "satisfaction", "solved_at"})
+STAFF_ONLY = frozenset({"organization", "tags", "brand", "ticket_form", "satisfaction", "solved_at", "assignee", "group",
+                        "followers", "ccs", "agent_status"})
 NAMES = TicketNames(
     organizations={"77": "Acme Rockets"}, brands={"5": "Rocket Support"}, forms={"9": "Hardware fault"},
     metric_sets={"501": {"ticket_id": 501, "solved_at": "2026-02-03T10:00:00Z"}, "502": {"ticket_id": 502,
@@ -118,7 +119,8 @@ class TestBuiltinMap:
     def test_builtins_come_first_so_the_custom_fields_cannot_push_them_out(self) -> None:
         fields = [{"id": 360000 + i, "type": "text", "title": f"F{i}", "visible_in_portal": True, "active": True}
                   for i in range(10)]
-        found = AttributeKit(SOURCE, CONN, "ZENDESK").definitions([*fields, *BUILTIN_DEFINITIONS], max_fetched=7)
+        found = AttributeKit(SOURCE, CONN, "ZENDESK").definitions([*fields, *BUILTIN_DEFINITIONS],
+                                                             max_fetched=len(BUILTIN_SPECS))
         assert set(found.fetched) == set(BUILTIN_SPECS)
 
 
