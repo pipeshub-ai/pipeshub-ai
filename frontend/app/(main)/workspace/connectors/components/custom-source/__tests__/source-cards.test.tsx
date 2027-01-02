@@ -78,9 +78,51 @@ describe('a custom source card', () => {
     const field = c.getByRole('textbox');
     fireEvent.change(field, { target: { value: 'CRM にほ' } });
     fireEvent.keyDown(field, { key: 'Enter', isComposing: true });
+    // Safari's confirming Enter: no longer composing, but with the input method's key code.
+    fireEvent.keyDown(field, { key: 'Enter', keyCode: 229 });
     expect(http.put).not.toHaveBeenCalled();
     fireEvent.keyDown(field, { key: 'Enter' });
     await waitFor(() => expect(http.put).toHaveBeenCalledTimes(1));
+  });
+
+  it('says what its name does, and takes the focus back after Enter or Escape', async () => {
+    http.put.mockResolvedValue({ data: {} });
+    list();
+    const c = within(await card());
+    const name = () => c.getByRole('button', { name: /^CRM/, description: 'Rename' });
+    fireEvent.keyDown(name(), { key: 'Enter' });
+    fireEvent.keyDown(c.getByRole('textbox'), { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(name()));
+
+    fireEvent.keyDown(name(), { key: 'Enter' });
+    fireEvent.change(c.getByRole('textbox'), { target: { value: 'CRM notes 2' } });
+    fireEvent.keyDown(c.getByRole('textbox'), { key: 'Enter' });
+    await waitFor(() => expect(c.queryByRole('textbox')).toBeNull());
+    expect(document.activeElement).toBe(name());
+  });
+
+  it('leaves the focus alone when the name is saved by going elsewhere', async () => {
+    list();
+    const c = within(await card());
+    fireEvent.click(c.getByText('CRM notes'));
+    fireEvent.blur(c.getByRole('textbox'));
+    await waitFor(() => expect(c.queryByRole('textbox')).toBeNull());
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it.each([
+    ['/credentials', 'Credential'],
+    ['/progress', 'Records'],
+  ])('says so when %s could not be read', async (path, label) => {
+    const answer = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith(path)) throw new Error('down');
+      return answer(url);
+    });
+    list();
+    const c = within(await card());
+    expect(await c.findByText("This couldn't be loaded")).toBeTruthy();
+    expect(c.getByText(label)).toBeTruthy();
   });
 
   it('shows nothing to act on when all is well, and a dash for somebody gone', async () => {

@@ -32,8 +32,9 @@ export function SourceCard({
   const { t } = useTranslation();
   const id = source._key as string;
   const removing = source.status === CONNECTOR_INSTANCE_STATUS.DELETING;
-  const counts = useSourceProgress(id, CARD_POLL_MS).data?.recordCounts;
-  const { data: credentials } = useSourceCredentials(id);
+  const { data: progress, error: progressError } = useSourceProgress(id, CARD_POLL_MS);
+  const counts = progress?.recordCounts;
+  const { data: credentials, error: credentialsError } = useSourceCredentials(id);
 
   const warning = (code: string, title: string): ConnectorActionItem => ({
     code,
@@ -99,6 +100,9 @@ export function SourceCard({
       ) : (
         <>
           <SourceFacts source={source} />
+          {credentialsError && !credentials ? (
+            <InfoRow label={t('workspace.customSources.credential.title')} value={t('common.loadFailed')} />
+          ) : null}
           <InfoRow
             label={t('workspace.customSources.status.items')}
             value={
@@ -113,6 +117,8 @@ export function SourceCard({
                     })}
                   </NextLink>
                 </Link>
+              ) : progressError ? (
+                t('common.loadFailed')
               ) : (
                 '—'
               )

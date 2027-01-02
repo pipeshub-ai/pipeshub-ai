@@ -50,6 +50,7 @@ export function InlineEditableName({
     isBusy,
     renameError,
     inputRef,
+    nameRef,
     measureRef,
     inputWidth,
     startEditing,
@@ -117,6 +118,7 @@ export function InlineEditableName({
         </Flex>
       ) : (
         <Flex
+          ref={nameRef}
           align="center"
           gap="2"
           onClick={(e) => {
@@ -132,7 +134,7 @@ export function InlineEditableName({
               startEditing();
             },
           })}
-          title={disabledReason}
+          title={disabledReason ?? (locked ? undefined : t('menu.rename'))}
           aria-disabled={disabledReason ? true : undefined}
           style={{
             cursor: locked || disabledReason ? 'default' : 'pointer',
