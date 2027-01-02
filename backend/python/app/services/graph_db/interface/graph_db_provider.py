@@ -5393,8 +5393,11 @@ class IGraphDBProvider(ABC):
         self,
         record_id: str,
         transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict | None:
-        """Get parent folder/kb info for a record."""
+        """Get parent folder/kb info for a record; None at the root. A failed read answers None too, unless
+        ``raise_on_error``."""
         pass
 
     @abstractmethod
