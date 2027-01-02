@@ -4318,6 +4318,22 @@ class TestPageLabels:
     def _rotation_reads(search: ContentSearch, kind: str = "type=page") -> list[dict[str, Any]]:
         return [q for q in search.queries if "order by created" in q.get("cql", "") and q.get("cql", "").startswith(kind)]
 
+    @pytest.mark.usefixtures("writing")
+    async def test_the_pass_reads_archived_pages_again_as_the_sync_stores_them(self, api, db, checkpoints, search) -> None:
+        """The sync keeps archived pages the account can see, so their labels go stale unless the pass lists them too."""
+        api.on("GET", f"{V2}/spaces/77/pages", in_space())
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        self._listing(search)
+        search.by_created = {None: search_page([])}
+        connector, _ = await ready_connector(db, checkpoints)
+
+        await connector._rotate_page_labels(["ENG"])
+
+        (pages,) = self._rotation_reads(search)
+        assert json.loads(pages["cqlcontext"]) == {"contentStatuses": ["current", "archived"]}
+        (posts,) = self._rotation_reads(search, "type=blogpost")
+        assert "cqlcontext" not in posts, "the sync keeps current blog posts only"
+
     async def test_the_rotation_reads_stored_pages_by_creation_with_the_time_it_asked_and_starts_again_when_done(
         self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
