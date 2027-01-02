@@ -16,6 +16,7 @@ import pytest
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.attributes.kit import source_field_id
 from app.connectors.sources.salesforce import custom_fields
+from app.connectors.sources.salesforce.api_errors import SalesforceRequestFailed
 from app.connectors.sources.salesforce.connector import (
     SalesforceCase,
     SalesforceOpportunity,
@@ -79,6 +80,7 @@ CASE_FIELDS: list[dict[str, Any]] = [
      "picklistValues": _picklist("Installation", "Breakdown")},
     {"name": "IsEscalated", "label": "Escalated", "type": "boolean", "custom": False},
     {"name": "Status", "label": "Status", "type": "picklist", "custom": False, "picklistValues": _picklist("New")},
+    {"name": "RecordTypeId", "label": "Case Record Type", "type": "reference", "custom": False, "referenceTo": ["RecordType"]},
 ]
 
 
@@ -224,7 +226,7 @@ def _connector(hidden: frozenset[str] = frozenset()) -> Any:  # noqa: ANN401
     connector.data_source = _Describes()
     connector.config_service = InMemoryConfigService()
     connector.data_entities_processor.org_id = ORG
-    connector._field_rights = AsyncMock(return_value=(frozenset({"opportunity.leadsource"}), hidden))
+    connector._hidden_fields = AsyncMock(return_value=hidden)
     return connector
 
 
@@ -252,7 +254,9 @@ class TestConnector:
 
     async def test_rights_that_cannot_be_read_save_nothing(self, values_on) -> None:
         connector = _connector()
-        connector._field_rights = AsyncMock(side_effect=RuntimeError("FieldPermissions unreadable"))
+        unread = RuntimeError("FieldPermissions unreadable")
+        unread.__cause__ = SalesforceRequestFailed(503, "[]")
+        connector._hidden_fields = AsyncMock(side_effect=unread)
         await connector._load_attribute_fields("59.0")
 
         assert await GenerationalCatalogStore(connector.config_service).load(ORG) == []

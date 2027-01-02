@@ -3829,12 +3829,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
     async def _mark_shown(self, api_version: str, sobject: str, items: list[Any]) -> list[Any]:
         """``items`` with each standard field in ``custom_fields.STANDARD_FIELDS`` that field-level security hides from
-        nobody who can read ``sobject`` marked ``SHOWN_KEY``: the same rights the record steps follow this sync
-        (``_field_rights``), so a field hidden since the last sync is never asked for. Raises when they cannot be read."""
+        nobody who can read ``sobject`` marked ``SHOWN_KEY``: by what this sync noted before any step wrote a record
+        (``_hidden_fields``), the rule the record texts follow, so a field hidden since the last sync is never asked for.
+        Raises when Salesforce has to be asked and cannot say."""
         names = salesforce_attributes.STANDARD_FIELDS.get(sobject, ())
         if not names:
             return items
-        _, hidden = await self._field_rights(api_version, sobject)
+        hidden = await self._hidden_fields(api_version, sobject) or frozenset()
         return [
             {**item, salesforce_attributes.SHOWN_KEY: f"{sobject}.{item['name']}".lower() not in hidden}
             if isinstance(item, dict) and item.get("name") in names else item
@@ -4239,7 +4240,6 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     reads_every_record and not products_point.get("lastSyncTimestamp")
                 )
                 self._full_run_parents = set() if full_run else None
-                await self._load_attribute_fields(api_version)
                 coverage_due = True
                 # Deals, cases and tasks whose record group changed this run: their files move too.
                 self._moved_parents = set()
@@ -4251,6 +4251,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 await self._look_around(api_version, run_started_ms)
                 # Once the people are linked: a partner or customer among them counts already.
                 await self._take_out_hidden_fields(api_version)
+                # After the hidden fields are noted: a standard field is open only while the note hides it from nobody.
+                await self._load_attribute_fields(api_version)
 
                 # Step 2: Incremental sync for roles
                 self.logger.info("Syncing roles and role permissions (incremental)...")
