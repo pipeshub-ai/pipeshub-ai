@@ -512,6 +512,7 @@ Tests clone the [pipeshub-ai/integration-test](https://github.com/pipeshub-ai/in
 | `sample-data/sample_data.py` | Clones sample-data repo and returns path to files. |
 | `conftest.py` (package root) | Env load, HTML report hooks, session fixtures: Pipeshub client, Neo4j, sample_data_root. |
 | `connectors/*/` | Per-connector lifecycle test modules. |
+| `validation/schemas/*.yaml` | The fields each graph entity may carry; a connector graph check rejects any other. A field added to a model in `app/models/entities.py` gets its entry here in the same change, or `unit/test_graph_entity_schemas.py` fails. |
 | `helper/integration_report.py` | Builds the HTML report (root cause parsing, cascade hints, full tracebacks). |
 | `reports/INTEGRATION_TEST_REPORT_<graph_db>_<timestamp>.html` | HTML report per run (only report artifact). |
 

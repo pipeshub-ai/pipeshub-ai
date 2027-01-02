@@ -1,3 +1,9 @@
 name: webpage_layer
-description: WebpageRecord fields not on Record (none beyond base)
-fields: {}
+description: WebpageRecord fields not on Record. labels and labels_read_at are written together or not at all; absent reads back as None
+fields:
+  labels:
+    required: false
+    type: array
+  labels_read_at:
+    required: false
+    type: integer
