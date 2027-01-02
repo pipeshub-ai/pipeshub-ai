@@ -2,12 +2,14 @@
 
 import logging
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
 
+from app.connectors.sources.salesforce import sync_notices
 from app.connectors.sources.salesforce.api_errors import (
     SalesforceRequestFailed,
     salesforce_error,
@@ -20,8 +22,10 @@ from app.connectors.sources.salesforce.deletions import (
 )
 from app.connectors.sources.salesforce.eligibility import SalesforceEligibility
 from app.connectors.sources.salesforce.file_links import SalesforceFileLinks
+from app.connectors.sources.salesforce.record_files import FilesSeen
 from app.connectors.sources.salesforce.sync_notices import (
     SyncProblems,
+    nothing_can_be_asked,
     stopped_sync_notice,
 )
 from app.connectors.sources.salesforce.sync_window import (
@@ -54,7 +58,7 @@ def test_checkpoint_is_the_start_less_the_overlap() -> None:
 
 def _rows(answers) -> Callable[[str], AsyncIterator[list[dict]]]:
     async def rows(soql) -> AsyncIterator[list[dict]]:
-        answer = answers[soql]
+        answer = next(a for asked, a in answers.items() if soql.startswith(asked.partition("{now}")[0]))
         if isinstance(answer, Exception):
             raise answer
         yield answer
@@ -99,6 +103,7 @@ def _store(nodes) -> MagicMock:
     async def by_field(collection, field, values, return_fields=None, *, raise_on_error=False) -> list[dict]:
         return [n for n in nodes if n.get(field) in values]
     tx.get_nodes_by_field_in = AsyncMock(side_effect=by_field)
+    tx.filter_linked_record_ids = AsyncMock(side_effect=lambda ids: ids)
     provider = MagicMock()
     ctx = MagicMock()
     ctx.__aenter__ = AsyncMock(return_value=tx)
@@ -261,7 +266,10 @@ def _file_links(rows_by_prefix, nodes) -> tuple[SalesforceFileLinks, MagicMock]:
                 yield answer
                 return
         yield []
-    return SalesforceFileLinks(rows, processor, _store(nodes), "conn-1", LOG), processor
+    links = SalesforceFileLinks(
+        rows, rows, AsyncMock(return_value=False), AsyncMock(return_value=set()), MagicMock(), processor, _store(nodes), "conn-1",
+        LOG, FilesSeen())
+    return links, processor
 
 
 def _file(record_id, entity) -> dict:
@@ -325,6 +333,14 @@ def test_salesforce_error_reads_rest_and_oauth_answers() -> None:
         assert salesforce_error(outer) is rest
 
 
+def test_what_is_kept_of_an_answer_leaves_out_the_query_it_quotes() -> None:
+    """Salesforce quotes the whole query first, which is often longer than what is kept."""
+    ids = "','".join(f"001{n:012d}AAA" for n in range(200))
+    why = "Implementation restriction: FeedItem requires a filter by Id"
+    quoted = f"\nSELECT Id FROM FeedItem WHERE ParentId IN ('{ids}')\n^\nERROR at Row:1:Column:1\n{why}"
+    assert SalesforceRequestFailed(400, [{"errorCode": "MALFORMED_QUERY", "message": quoted}]).detail == why
+
+
 def test_chatter_hourly_limit_is_a_rate_limit_with_an_hour_to_wait() -> None:
     error = _failed(503, "REQUEST_LIMIT_EXCEEDED", "You have reached the Chatter API's hourly request limit")
     assert error.status_code == 429
@@ -352,6 +368,29 @@ def test_a_stopped_sync_says_why(status, code, event) -> None:
         notice = stopped_sync_notice(e)
     assert notice.event == event
     assert "nothing it had not read was removed" in notice.message
+
+
+@pytest.mark.parametrize("error,nothing", [
+    (SalesforceRequestFailed(401, [{"errorCode": "INVALID_SESSION_ID"}]), True),
+    (SalesforceRequestFailed(400, {"error": "invalid_grant"}), True),
+    (HTTPException(status_code=409, detail="reconnect"), True),       # how the stream helpers hand on a 401
+    (SalesforceRequestFailed(403, [{"errorCode": "REQUEST_LIMIT_EXCEEDED"}]), True),
+    # The hour's Chatter allowance, a permission, one server error, a lost line: other requests may still be answered.
+    (SalesforceRequestFailed(503, [{"errorCode": "REQUEST_LIMIT_EXCEEDED"}]), False),
+    (SalesforceRequestFailed(403, [{"errorCode": "INSUFFICIENT_ACCESS"}]), False),
+    (SalesforceRequestFailed(500, None), False),
+    (SalesforceRequestFailed(None, None), False),
+    (ConnectionError(), False),
+])
+def test_only_a_refused_sign_in_and_a_spent_allowance_answer_no_request_at_all(error, nothing) -> None:
+    assert nothing_can_be_asked(error) is nothing
+
+
+def test_that_goes_by_the_answer_and_not_by_the_title_people_read(monkeypatch) -> None:
+    monkeypatch.setattr(sync_notices, "stopped_sync_notice", lambda error: replace(stopped_sync_notice(error), event="reworded"))
+
+    assert nothing_can_be_asked(SalesforceRequestFailed(403, [{"errorCode": "REQUEST_LIMIT_EXCEEDED"}])) is True
+    assert nothing_can_be_asked(SalesforceRequestFailed(503, [{"errorCode": "REQUEST_LIMIT_EXCEEDED"}])) is False
 
 
 def test_a_clean_sync_sends_nothing_and_problems_are_listed_once() -> None:

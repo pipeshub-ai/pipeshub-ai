@@ -11,6 +11,9 @@ with or without a PipesHub account: their access is stored before they first ope
 
 Only a user with the View Setup and Configuration permission may read these lists. For any other, and when a list
 cannot be complete, every field that can be hidden counts as hidden (``unread``).
+
+A product's list price stands in a price book, an object of its own: who may not read price books, or finds them closed by
+their sharing default, sees no price.
 """
 
 from __future__ import annotations
@@ -41,8 +44,14 @@ _HELD_SOQL = (
 )
 _READING_SOQL = (
     "SELECT ParentId, SobjectType FROM ObjectPermissions WHERE PermissionsRead = true "
-    "AND SobjectType IN ('Product2', 'Opportunity', 'Case', 'Contact')"
+    "AND SobjectType IN ('Product2', 'Opportunity', 'Case', 'Contact', 'Pricebook2')"
 )
+SHARING_DEFAULTS_SOQL = (
+    "SELECT QualifiedApiName, InternalSharingModel FROM EntityDefinition "
+    "WHERE QualifiedApiName IN ('Product2', 'Pricebook2')"
+)
+# With any other default, such as Private, a person reads only the records that are shared with them in some other way.
+_OPEN_TO_ALL = frozenset({"Read", "ReadSelect", "ReadWrite", "ReadWriteTransfer", "FullAccess"})
 # Everybody who signs in reads users: Salesforce has no object permission for them.
 _READ_BY_ALL = frozenset({"User"})
 _SHOWING_SOQL = (
@@ -55,9 +64,10 @@ _ASKED_AGAIN_AT_MOST = 100
 
 
 def refused_for_good(error: BaseException) -> bool:
-    """Whether Salesforce refused what was asked, rather than failing on it or counting it against the allowance."""
+    """Whether Salesforce refused what was asked, rather than failing on it, giving up on it after two minutes or counting
+    it against the allowance."""
     answer = salesforce_error(error)
-    return answer is not None and answer.status in _REFUSED and answer.error_code != "REQUEST_LIMIT_EXCEEDED"
+    return answer is not None and answer.status in _REFUSED and answer.error_code not in ("REQUEST_LIMIT_EXCEEDED", "QUERY_TIMEOUT")
 
 
 class IncompleteListError(Exception):
@@ -78,7 +88,33 @@ class FieldSecurity:
         self._hidden: dict[tuple[str, str], tuple[tuple[frozenset[str], frozenset[str]], frozenset[str]]] = {}
         # Per object, the fields asked about and the sets that show each: the same for every kind of record.
         self._showing: dict[str, tuple[frozenset[str], dict[str, set[str]]]] = {}
+        # Of products and price books, those the sharing default opens to everybody in the company.
+        self._open: frozenset[str] | None = None
+        # Whether a restriction rule hides tasks from somebody, or may. The connector asks and notes it here.
+        self.tasks_ruled: bool | None = None
         self.unread = False
+
+    @property
+    def people_read(self) -> bool:
+        """Whether Salesforce gave the sets each person holds: then the connected user may read such lists."""
+        return self._held is not None
+
+    async def open_to_all(self, sobject: str) -> bool:
+        """Whether the sharing default of ``sobject`` (``Product2``, ``Pricebook2``) opens its records to everybody in the
+        company who may read that object. Not when Salesforce does not say so. Raises an answer that may pass."""
+        if self._open is None:
+            found: set[str] = set()
+            try:
+                async for page in self._rows(SHARING_DEFAULTS_SOQL):
+                    found.update(
+                        str(row.get("QualifiedApiName")) for row in page if row.get("InternalSharingModel") in _OPEN_TO_ALL
+                    )
+            except Exception as e:
+                if not refused_for_good(e) and not isinstance(e, IncompleteListError):
+                    raise
+                found.clear()
+            self._open = frozenset(found)
+        return sobject in self._open
 
     async def hidden(
         self, sobject: str, fields: Collection[str], *, on: str | None = None, plain: Collection[str] = (),
@@ -166,5 +202,5 @@ class FieldSecurity:
         if not held or not all(held.values()) or not reading:
             raise IncompleteListError
         reading["Task"] = tasks
-        self._reading = {kind: reading[kind] | everything for kind in (*READ_AS.values(), "Contact")}
+        self._reading = {kind: reading[kind] | everything for kind in (*READ_AS.values(), "Contact", "Pricebook2")}
         self._held = {frozenset(sets) for sets in held.values()}

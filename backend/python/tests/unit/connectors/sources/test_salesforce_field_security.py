@@ -36,16 +36,19 @@ from tests.support.trash_store import LIVE, TrashStore
 from tests.unit.connectors.sources.test_salesforce_restored_items import (
     DEAL,
     TASK,
+    _now,
     _Org,
     _Salesforce,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable
 
 CASE, PRODUCT, LINE = "500000000000001AAA", "01t000000000001AAA", "00k000000000001AAA"
+VALVE, PRICE = "01t000000000002AAA", "01u000000000001AAA"
+DOWN = (503, "SERVER_UNAVAILABLE")
 ANA, BO, GUS = "005000000000001AAA", "005000000000002AAA", "005000000000003AAA"
-KINDS = ("Opportunity", "Case", "Product2", "Contact")
+KINDS = ("Opportunity", "Case", "Product2", "Contact", "Pricebook2")
 
 # The fields of each object as describe gives them: name -> (label, whether field-level security applies to it).
 FIELDS: dict[str, dict[str, tuple[str, bool]]] = {
@@ -107,12 +110,17 @@ class _OrgWithRights(_Org):
         super().__init__()
         self.sets = {"sales": _Set(), "support": _Set()}
         self.held = {ANA: ["sales"], BO: ["support"]}
+        self.user_types: dict[str, str] = {}      # of those who are no employees
+        self.switched_off: set[str] = set()      # they have a row still, and nobody finds one of theirs in ``held``
         self.refused: dict[str, tuple[int, str]] = {}      # object -> (status, errorCode)
         self.undescribed: set[str] = set()
         self.no_object: set[str] = set()      # not there for the connected user
+        self.unlisted: set[str] = set()      # fields the connected user may not see: as if the org had none of that name
         self.right_after: dict[str, Callable[[], object]] = {}      # object -> what happens once, right after it is read
         self.cut_short: str | None = None      # the query that begins so says more rows follow, and no way to them
         self.feed: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self.sharing = {"Product2": "ReadWrite", "Pricebook2": "ReadSelect"}      # the defaults for the company
+        self.rules: list[dict[str, Any]] = []      # the restriction rules
         self.asked: list[str] = []
 
     def hide(self, field: str, name: str = "support") -> None:
@@ -127,8 +135,9 @@ class _OrgWithRights(_Org):
             ids = re.search(rf"\b{field} IN \(([^)]*)", where)
             return ids is None or f"'{person}'" in ids.group(1)
 
-        if sobject == "User" and "UserType IN" in where:
-            return [{"Id": person, "UserType": "Standard"} for person in self.held if named("Id", person)]
+        if sobject == "User" and ("UserType IN" in where or where.startswith("Id IN")):
+            people = [*self.held, *(() if "IsActive = true" in where else sorted(self.switched_off))]
+            return [{"Id": person, "UserType": self.user_types.get(person, "Standard")} for person in people if named("Id", person)]
         if sobject == "PermissionSetAssignment" and "Product2" not in where and "PermissionsViewAllData = true" not in where:
             return [
                 {"AssigneeId": person, "PermissionSetId": name, "PermissionSet": {
@@ -148,6 +157,9 @@ class _OrgWithRights(_Org):
             return [{"ParentId": name, "SobjectType": field.split(".")[0], "Field": field}
                     for name, held in self.sets.items() for field in named
                     if field in held.shows and FIELDS[field.split(".")[0]][field.split(".")[1]][1]]
+        if sobject == "EntityDefinition":
+            return [{"QualifiedApiName": name, "InternalSharingModel": model}
+                    for name, model in self.sharing.items() if f"'{name}'" in where]
         return None
 
     def _query(self, q: str, *, deleted: bool) -> SalesforceResponse:
@@ -157,6 +169,9 @@ class _OrgWithRights(_Org):
             status, code = self.refused[sobject]
             return SalesforceResponse(success=False, error=f"HTTP {status}", status_code=status,
                                       message=json.dumps([{"errorCode": code, "message": "no"}]))
+        if self.unlisted & {f"{sobject}.{item.strip()}" for item in q.removeprefix("SELECT ").partition(" FROM ")[0].split(",")}:
+            return SalesforceResponse(success=False, error="HTTP 400", status_code=400,
+                                      message='[{"errorCode": "INVALID_FIELD", "message": "No such column"}]')
         rows = self._rights(sobject, q.partition(" WHERE ")[2])
         self.right_after.pop(sobject, lambda: None)()
         if rows is not None:
@@ -194,8 +209,12 @@ class _OrgWithRights(_Org):
         return SalesforceResponse(success=True, status_code=200, data={"label": sobject, "fields": [
             {"name": name, "label": label, "permissionable": hideable, "custom": name.endswith("__c"),
              "relationshipName": name[:-2] if name.endswith("Id") and name != "Id" else None}
-            for name, (label, hideable) in FIELDS[sobject].items()
+            for name, (label, hideable) in FIELDS[sobject].items() if f"{sobject}.{name}" not in self.unlisted
         ]})
+
+    async def tooling_query(self, version: str, q: str) -> SalesforceResponse:
+        assert " FROM RestrictionRule" in q
+        return SalesforceResponse(success=True, data={"records": self.rules, "done": True, "totalSize": len(self.rules)})
 
     async def record_feed_elements(self, record_group_id: str, version: str) -> SalesforceResponse:
         return SalesforceResponse(success=True, data={"elements": self.feed[record_group_id], "nextPageUrl": None})
@@ -208,9 +227,11 @@ class _OrgWithRights(_Org):
 
 
 class _World(_Salesforce):
+    kind_of_org = _OrgWithRights
+
     def __init__(self) -> None:
         super().__init__()
-        self.org = _OrgWithRights()
+        self.org = self.kind_of_org()
         self.org.add("Opportunity", DEAL, Name="Big deal", StageName="Open", Amount=50000.0, ExpectedRevenue=25000.0,
                      Probability=50.0, Description="The board wants a discount", CloseDate="2024-09-01", OwnerId=ANA)
         ana, bo = {"Name": "Ana Ruiz", "Email": "ana@example.com"}, {"Name": "Bo Lind", "Email": "bo@example.com"}
@@ -228,6 +249,8 @@ class _World(_Salesforce):
         for name in ("_field_rights", "_sync_products", "_sync_sold_in_edges"):
             vars(connector).pop(name, None)      # the real ones
         connector._fetch_standard_pricebook_prices = AsyncMock(return_value={})
+        self.limit: str | None = None      # who reads the connector, when not everybody Salesforce lets
+        self.trash.processor.get_access_limit = AsyncMock(side_effect=lambda _connector_id: self.limit)
 
     def stored(self, external_id: str) -> dict[str, Any]:
         """The record's own row and the row of its kind, as one."""
@@ -241,8 +264,8 @@ class _World(_Salesforce):
         """What is indexed of the record, as ``connector`` serves it (the one that syncs, unless given)."""
         record = await self.trash.processor.get_record_by_external_id(self.connector.connector_id, external_id)
         connector = connector or self.connector
-        build = {DEAL: connector._process_deal_record, CASE: connector._process_case_record,
-                 TASK: connector._process_task_record, PRODUCT: connector._process_product_record}[external_id]
+        build = {DEAL[:3]: connector._process_deal_record, CASE[:3]: connector._process_case_record,
+                 TASK[:3]: connector._process_task_record, PRODUCT[:3]: connector._process_product_record}[external_id[:3]]
         return (await build(record)).decode()
 
     async def said_of(self, external_id: str) -> str:
@@ -255,6 +278,7 @@ class _World(_Salesforce):
         """The same connector as another process holds it: with what that one remembers, and nothing of this one's."""
         other = copy.copy(self.connector)
         other._field_security, other._describes = None, {}
+        other._discussions = type(other._discussions)(other._read_discussions)
         return other
 
     def read_again(self, external_id: str) -> bool:
@@ -289,7 +313,7 @@ HELD = {
     "Opportunity.Probability": (DEAL, "conversionProbability", None),
     "Opportunity.Description": (DEAL, None, "discount"),
     "Case.Subject": (CASE, None, "Leaking"),
-    "Case.Description": (CASE, None, "4711"),
+    "Case.Description": (CASE, None, "Serial number"),
     "Case.Priority": (CASE, "priority", None),
     "Task.Subject": (TASK, None, "lawsuit"),
     "Task.Description": (TASK, None, "settle"),
@@ -448,11 +472,11 @@ class TestWhoseRightsCount:
         """A deal says the names of cases, so the rights on these are asked for it."""
         world.org.no_object = {"Case"}
 
-        with pytest.raises(IncompleteSyncError, match="Case"):
-            await world.connector.run_sync()
+        await world.connector.run_sync()
 
         assert world.stored(DEAL)["amount"] == 50000.0
         assert "discount" in await world.text(DEAL)
+        assert "Read on Case" in world.notices()
 
     async def test_a_deal_does_not_name_a_case_by_a_hidden_subject(self, world: _World) -> None:
         """The cases of its account, whose names the text of the deal says."""
@@ -605,7 +629,7 @@ class TestATextServedByAnotherProcess:
         return indexed
 
     @pytest.mark.parametrize(("field", "record", "said"), [
-        ("Opportunity.Description", DEAL, "discount"), ("Case.Description", CASE, "4711"), ("Task.Description", TASK, "settle"),
+        ("Opportunity.Description", DEAL, "discount"), ("Case.Description", CASE, "Serial number"), ("Task.Description", TASK, "settle"),
         ("Product2.Description", PRODUCT, "to make"), ("Task.Subject", DEAL, "lawsuit"),
     ], ids=["deal", "case", "task", "product", "a task named by its deal"])
     async def test_what_is_hidden_since_is_in_no_text_indexed_after(self, world: _World, field: str, record: str, said: str) -> None:
@@ -621,7 +645,7 @@ class TestATextServedByAnotherProcess:
         assert said not in indexed[record]
 
     @pytest.mark.parametrize(("field", "record", "said"), [
-        ("Opportunity.Description", DEAL, "discount"), ("Task.Subject", DEAL, "lawsuit"), ("Case.Description", CASE, "4711"),
+        ("Opportunity.Description", DEAL, "discount"), ("Task.Subject", DEAL, "lawsuit"), ("Case.Description", CASE, "Serial number"),
     ], ids=["deal", "a task named by its deal", "case"])
     async def test_what_is_shown_again_is_in_the_text_indexed_then(self, world: _World, field: str, record: str, said: str) -> None:
         world.org.hide(field)
@@ -805,11 +829,23 @@ def _changed(*names: str, comment: str | None = None) -> dict[str, Any]:
     }
 
 
-def _logged_call() -> dict[str, Any]:
+def _reply(text: str, on: str) -> dict[str, Any]:
+    return {"id": f"0D7{len(text):012}", "user": {"name": "Bo"}, "body": {"text": text}, "parent": {"id": on}}
+
+
+def _logged_call(*replies: str) -> dict[str, Any]:
     return {
         "id": "0D5000000000009", "type": "CallLogPost", "actor": {"name": "Ana"}, "createdDate": "2024-05-02T10:00:00.000Z",
         "body": {"text": "Call Bo. He is cross"}, "header": {"messageSegments": [{"type": "EntityLink", "text": "Call Bo"}]},
-        "capabilities": {"enhancedLink": {"title": "Call Bo", "description": "He is cross"}},
+        "capabilities": {"enhancedLink": {"title": "Call Bo", "description": "He is cross"},
+                         "comments": {"page": {"items": [_reply(text, TASK) for text in replies]}}},
+    }
+
+
+def _post(text: str, *replies: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": "0D5000000000011", "type": "TextPost", "actor": {"name": "Ana"}, "createdDate": "2024-05-02T10:00:00.000Z",
+        "body": {"text": text}, "capabilities": {"comments": {"page": {"items": list(replies)}}},
     }
 
 
@@ -887,6 +923,31 @@ class TestWhatADiscussionSays:
         assert "cross" not in text
 
     @pytest.mark.parametrize("record", [DEAL, CASE])
+    @pytest.mark.parametrize("hidden", [("Task.Subject",), ("Task.Description",), ("Task.Subject", "Task.Description")])
+    async def test_what_people_answer_to_a_task_goes_with_what_is_hidden_of_it(
+        self, world: _World, record: str, hidden: tuple[str, ...],
+    ) -> None:
+        """An answer says again what the call says. So does one that hangs on a task under another post."""
+        world.org.feed[record] = [
+            _logged_call("Cross, and rightly so"),
+            _post("Prices are out", _reply("As I told Bo on the phone", TASK), _reply("Thank you", record)),
+        ]
+        await world.sync()
+        text = await world.text(record)
+        for words in ("Cross, and rightly so", "Prices are out", "As I told Bo on the phone", "Thank you"):
+            assert words in text
+
+        for field in hidden:
+            world.org.hide(field)
+        await world.sync()
+
+        text = await world.text(record)
+        assert "rightly so" not in text
+        assert "on the phone" not in text
+        assert "Prices are out" in text
+        assert "Thank you" in text
+
+    @pytest.mark.parametrize("record", [DEAL, CASE])
     async def test_calls_and_tasks_stay_out_where_a_reader_has_no_access_to_activities(self, world: _World, record: str) -> None:
         """They open the deal or case and no task, so they are not among the readers of tasks."""
         world.org.feed[record] = [_logged_call()]
@@ -938,6 +999,260 @@ class TestWhatADiscussionSays:
         assert "lawsuit" not in await world.text(DEAL)
 
 
+class TestTheListPriceOfAProduct:
+    """It stands in the standard price book, an object with rights and a sharing default of its own."""
+
+    @pytest.fixture
+    def priced(self, world: _World) -> _World:
+        world.connector._fetch_standard_pricebook_prices = AsyncMock(return_value={PRODUCT: 99.5})
+        return world
+
+    @staticmethod
+    async def _says_it(world: _World) -> bool:
+        everything = json.dumps(world.stored(PRODUCT)) + await world.text(PRODUCT) + await world.said_of(PRODUCT) + await world.text(DEAL)
+        return "99.5" in everything
+
+    async def test_is_held_where_everybody_who_reads_products_may_see_it(self, priced: _World) -> None:
+        await priced.sync()
+
+        assert priced.stored(PRODUCT)["listPrice"] == 99.5
+        assert "List Price: 99.5" in await priced.said_of(PRODUCT)
+        assert priced.notices() == ""
+
+    @pytest.mark.parametrize("closed", ["the right", "the standard price book"])
+    async def test_goes_with_the_next_sync_where_one_of_them_may_not_and_comes_back(self, priced: _World, closed: str) -> None:
+        await priced.sync()
+        assert await self._says_it(priced)
+        fetch = priced.connector._fetch_standard_pricebook_prices
+
+        if closed == "the right":
+            priced.org.sets["support"].reads.discard("Pricebook2")
+        else:
+            priced.org.sharing["Pricebook2"] = "Private"
+        fetch.reset_mock()
+        await priced.sync()
+        assert not await self._says_it(priced)
+        assert priced.stored(PRODUCT)["sku"] == "SKU-9"
+        fetch.assert_not_awaited()
+        assert "price book" in priced.notices()
+
+        priced.org.sets["support"].reads.add("Pricebook2")
+        priced.org.sharing["Pricebook2"] = "ReadSelect"
+        await priced.sync()
+        assert priced.stored(PRODUCT)["listPrice"] == 99.5
+
+    async def test_is_hidden_from_nobody_by_one_who_reads_no_products(self, priced: _World) -> None:
+        priced.org.sets["service"] = _Set(reads=("Case", "Contact"))
+        priced.org.held[GUS] = ["service"]
+        await priced.sync()
+
+        assert priced.stored(PRODUCT)["listPrice"] == 99.5
+
+    async def test_who_sees_all_data_sees_it_too(self, priced: _World) -> None:
+        priced.org.sets["support"].reads.discard("Pricebook2")
+        priced.org.sets["support"].everything = True
+        await priced.sync()
+
+        assert priced.stored(PRODUCT)["listPrice"] == 99.5
+
+    @pytest.mark.parametrize("unread", ["EntityDefinition", "ObjectPermissions"])
+    async def test_stays_out_while_salesforce_does_not_say_who_may_see_it(self, priced: _World, unread: str) -> None:
+        priced.org.refused = {unread: (400, "INVALID_TYPE")}
+        await priced.sync()
+
+        assert not await self._says_it(priced)
+
+    @pytest.fixture
+    def asking(self, world: _World) -> _World:
+        """The price comes from the org."""
+        vars(world.connector).pop("_fetch_standard_pricebook_prices")
+        world.org.add("PricebookEntry", PRICE, Product2Id=PRODUCT, UnitPrice=99.5)
+        return world
+
+    @staticmethod
+    def _add_valve(world: _World) -> None:
+        world.org.add("Product2", VALVE, Name="Valve", LastModifiedDate=_now(), SystemModstamp=_now())
+        world.org.add("PricebookEntry", "01u000000000002AAA", Product2Id=VALVE, UnitPrice=7.5)
+
+    @staticmethod
+    def _names_and_prices(world: _World) -> list[tuple[str, float | None]]:
+        return [(row["recordName"], row.get("listPrice")) for row in map(world.stored, (PRODUCT, VALVE))]
+
+    @pytest.mark.parametrize("answer", [(500, "UNKNOWN_EXCEPTION"), DOWN, (400, "QUERY_TIMEOUT")])
+    async def test_is_not_lost_to_an_answer_that_failed(self, asking: _World, answer: tuple[int, str]) -> None:
+        """And nothing else waits for it."""
+        await asking.sync()
+        asking.org.rows["PricebookEntry"][PRICE]["UnitPrice"] = 120.0
+        asking.org.rows["Product2"][PRODUCT].update(Name="Pump II", LastModifiedDate=_now(), SystemModstamp=_now())
+        asking.org.rows["Task"][TASK].update(Subject="Call back", LastModifiedDate=_now(), SystemModstamp=_now())
+        self._add_valve(asking)
+        asking.org.refused = {"PricebookEntry": answer}
+        await asking.sync()
+        assert self._names_and_prices(asking) == [("Pump II", 99.5), ("Valve", None)]
+        assert asking.trash.row(TASK)["recordName"] == "Call back"
+        assert "Salesforce list prices could not be read" in asking.notices()
+
+        asking.trash.settle()
+        await asking.sync()
+        assert asking.trash.written == [], "once is enough while it goes on"
+        asking.notices()
+
+        asking.org.refused = {}
+        await asking.sync()
+        assert self._names_and_prices(asking) == [("Pump II", 120.0), ("Valve", 7.5)]
+        assert asking.notices() == ""
+
+    async def test_nor_to_a_full_sync_that_gets_none(self, asking: _World) -> None:
+        """It writes every product it reads."""
+        await asking.sync()
+        asking.org.rows["PricebookEntry"][PRICE]["UnitPrice"] = 120.0
+        asking.org.refused = {"PricebookEntry": DOWN}
+        await asking.full_sync()
+        assert (asking.trash.where(PRODUCT), asking.stored(PRODUCT)["listPrice"]) == (LIVE, 99.5)
+
+        asking.org.refused = {}
+        await asking.sync()
+        assert asking.stored(PRODUCT)["listPrice"] == 120.0
+
+    async def test_that_gets_no_answer_keeps_no_field_that_is_hidden_since(self, asking: _World) -> None:
+        await asking.sync()
+        asking.trash.settle()
+        asking.org.hide("Product2.StockKeepingUnit")
+        asking.org.refused = {"PricebookEntry": DOWN}
+        await asking.sync()
+        assert (asking.stored(PRODUCT).get("sku"), asking.stored(PRODUCT)["listPrice"]) == (None, 99.5)
+        assert asking.read_again(PRODUCT)
+
+        asking.trash.settle()
+        await asking.sync()
+        assert asking.trash.written == []
+
+    async def test_that_all_may_see_again_comes_with_the_next_answer(self, asking: _World) -> None:
+        """Nothing changes about the product itself."""
+        asking.org.sharing["Pricebook2"] = "Private"
+        await asking.sync()
+        asking.org.sharing["Pricebook2"] = "ReadSelect"
+        asking.org.refused = {"PricebookEntry": DOWN}
+        for _ in range(2):
+            await asking.sync()
+            assert asking.stored(PRODUCT).get("listPrice") is None
+
+        asking.org.refused = {}
+        await asking.sync()
+        assert asking.stored(PRODUCT)["listPrice"] == 99.5
+
+    @pytest.mark.parametrize("price", [99.5, 120.0], ids=["is the same", "changed"])
+    @pytest.mark.parametrize("full", [False, True], ids=["normal", "full"])
+    async def test_that_gets_no_answer_for_a_while_has_no_text_read_twice(self, asking: _World, price: float, *, full: bool) -> None:
+        """No text of a product says what it costs."""
+        await asking.sync()
+        asking.org.rows["Product2"][PRODUCT].update(Name="Pump II", LastModifiedDate=_now(), SystemModstamp=_now())
+        asking.org.refused = {"PricebookEntry": DOWN}
+        asking.trash.settle()
+        await (asking.full_sync if full else asking.sync)()
+        assert asking.read_again(PRODUCT)
+        asking.trash.settle()
+
+        asking.org.refused = {}
+        asking.org.rows["PricebookEntry"][PRICE]["UnitPrice"] = price
+        await asking.sync()
+        assert asking.stored(PRODUCT)["listPrice"] == price
+        assert (asking.trash.written, asking.trash.events) == ([PRODUCT] if price != 99.5 else [], [])
+
+    async def test_is_asked_for_only_once_by_a_sync_that_gets_no_answer(self, asking: _World) -> None:
+        """Here each product comes on a page of its own."""
+        self._add_valve(asking)
+        read = asking.connector._get_updated_product
+
+        async def one_by_one(*asked: object) -> AsyncIterator[list[object]]:
+            async for page in read(*asked):
+                for product in page:
+                    yield [product]
+        asking.connector._get_updated_product = one_by_one
+        await asking.sync()
+        asking.org.refused = {"PricebookEntry": DOWN}
+        asking.org.asked.clear()
+        await asking.full_sync()
+
+        assert len([q for q in asking.org.asked if " FROM PricebookEntry " in q]) == 1
+        assert self._names_and_prices(asking) == [("Pump", 99.5), ("Valve", 7.5)]
+
+    @pytest.mark.parametrize("answer", [(400, "INVALID_TYPE"), (403, "INSUFFICIENT_ACCESS")])
+    async def test_keeps_no_product_out_where_the_connected_user_may_not_read_it(
+        self, asking: _World, answer: tuple[int, str],
+    ) -> None:
+        asking.org.refused = {"PricebookEntry": answer}
+        await asking.sync()
+
+        assert (asking.stored(PRODUCT)["sku"], asking.stored(PRODUCT).get("listPrice")) == ("SKU-9", None)
+        assert "The connected Salesforce user may not read price books" in asking.notices()
+
+    @pytest.mark.parametrize("shared", ["ReadSelect", "Private"])
+    async def test_stays_as_it_is_while_salesforce_cannot_say_whether_price_books_are_open_to_all(
+        self, asking: _World, shared: str,
+    ) -> None:
+        """Nothing else waits for that: a field hidden since goes."""
+        asking.org.sharing["Pricebook2"] = shared
+        await asking.sync()
+        asking.notices()
+        asking.org.hide("Product2.StockKeepingUnit")
+        asking.org.refused = {"EntityDefinition": DOWN}
+        for _ in range(2):
+            await asking.sync()
+            product = asking.stored(PRODUCT)
+            assert (product.get("sku"), product.get("listPrice")) == (None, 99.5 if shared == "ReadSelect" else None)
+            assert "sharing defaults" in asking.notices()
+
+    @pytest.mark.parametrize(("since", "after"), [("Private", None), ("ReadSelect", 150.0)])
+    async def test_that_changes_meanwhile_is_told_to_nobody(self, asking: _World, since: str, after: float | None) -> None:
+        """Price books can be closed since."""
+        await asking.sync()
+        asking.org.sharing["Pricebook2"], asking.org.refused = since, {"EntityDefinition": DOWN}
+        asking.org.rows["PricebookEntry"][PRICE]["UnitPrice"] = 150.0
+        asking.org.rows["Product2"][PRODUCT].update(Name="Pump II", LastModifiedDate=_now(), SystemModstamp=_now())
+        for _ in range(2):
+            await asking.sync()
+            product = asking.stored(PRODUCT)
+            assert (product["recordName"], product["listPrice"]) == ("Pump II", 99.5)
+
+        asking.org.refused = {}
+        await asking.sync()
+        assert asking.stored(PRODUCT).get("listPrice") == after
+
+    async def test_comes_to_a_new_connector_once_salesforce_says_so(self, asking: _World) -> None:
+        asking.org.refused = {"EntityDefinition": DOWN}
+        await asking.sync()
+        assert (asking.stored(PRODUCT)["sku"], asking.stored(PRODUCT).get("listPrice")) == ("SKU-9", None)
+
+        asking.org.refused = {}
+        await asking.sync()
+        assert asking.stored(PRODUCT)["listPrice"] == 99.5
+
+    async def test_that_was_stored_before_anybody_looked_goes_until_salesforce_says_so(self, asking: _World) -> None:
+        await asking.sync()
+        points = asking.trash.graph.sync_points
+        del points[next(key for key in points if key.endswith(f"/{HIDDEN_FIELDS_SYNC_POINT_KEY}"))]
+        asking.org.refused = {"EntityDefinition": DOWN}
+        await asking.sync()
+        assert asking.stored(PRODUCT).get("listPrice") is None
+
+        asking.org.refused = {}
+        await asking.sync()
+        assert asking.stored(PRODUCT)["listPrice"] == 99.5
+
+    @pytest.mark.parametrize("unanswered", ["PricebookEntry", "EntityDefinition"])
+    @pytest.mark.parametrize("answer", [(403, "REQUEST_LIMIT_EXCEEDED"), (401, "INVALID_SESSION_ID")])
+    async def test_stops_the_sync_where_salesforce_answers_nothing_any_more(
+        self, asking: _World, unanswered: str, answer: tuple[int, str],
+    ) -> None:
+        asking.org.refused = {unanswered: answer}
+        with pytest.raises(Exception) as stopped:
+            await asking.connector.run_sync()
+
+        assert not isinstance(stopped.value, IncompleteSyncError)
+        assert asking.trash.row(PRODUCT) is None
+
+
 async def test_the_rights_are_read_once_a_sync(world: _World) -> None:
     await world.sync()
 
@@ -962,7 +1277,8 @@ def test_a_value_read_through_a_lookup_says_whose_field_it_is() -> None:
     looked at. These are not told to anybody, or have no right of their own: they place a record or are its name."""
     no_right = {
         "account.name", "what.name", "what.type", "product2.id", "product2.name", "linkedentity.type",
-        "contentdocument.sharingprivacy", "contentdocument.ownerid",
+        "contentdocument.sharingprivacy", "contentdocument.ownerid", "contentdocument.title",
+        "contentdocument.fileextension", "contentdocument.filetype", "contentdocument.latestpublishedversionid",
     }
     read = {item.lower() for sobject, soql in STEPS for item in selected_fields(soql) if "." in item and not item.startswith("(")}
     assert read | {item for fields in DROPPABLE.values() for item in fields if "." in item} == set(LENT) | no_right

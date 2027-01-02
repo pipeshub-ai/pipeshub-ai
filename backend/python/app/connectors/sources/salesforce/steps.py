@@ -6,6 +6,10 @@ once those parents are stored. So when a step fails, every step that hangs under
 run at all in that sync: its checkpoint stays put and nothing of it is written under a parent
 the sync could not read. The next sync reads it again.
 
+A parent the connected account may not read at all is another matter: the next sync cannot read it either. Then the
+steps under it wait for that right, but for those that file a record by the parent as it is stored
+(``FILED_BY_STORED_PARENT``).
+
 The parents are not listed by hand. They are read from the lookups each step's query selects
 (``parents_of``), so a query that starts reading a new lookup either names a known parent or
 fails the step-graph test until the lookup is classified here.
@@ -19,6 +23,9 @@ from app.connectors.sources.salesforce.soql_fields import selected_fields
 TASK_PARENTS: tuple[str, ...] = ("Account", "Opportunity", "Case", "Product2")
 FILE_PARENTS: tuple[str, ...] = ("Account", "Opportunity", "Case", "Task")
 
+USER_SOQL = (
+    "SELECT Id, FirstName, LastName, Email, Title, IsActive, UserType, CreatedDate, LastModifiedDate FROM User"
+)
 ACCOUNT_SOQL = (
     "SELECT Name, Website, Industry, Ownership, Phone, DunsNumber, Owner.Name, Type, Rating, "
     "Id, CreatedDate, LastModifiedDate, SystemModstamp, "
@@ -41,7 +48,7 @@ PRODUCT_SOQL = (
 OPPORTUNITY_SOQL = (
     "SELECT Id, Name, AccountId, Account.Name, StageName, Amount, ExpectedRevenue, CloseDate, "
     "Probability, Type, Description, OwnerId, Owner.Name, IsWon, IsClosed, "
-    "CreatedDate, LastModifiedDate FROM Opportunity"
+    "CreatedDate, LastModifiedDate, SystemModstamp FROM Opportunity"
 )
 LINE_ITEM_SOQL = (
     "SELECT Id, OpportunityId, Product2.Id, Product2.Name, UnitPrice, Quantity, "
@@ -57,11 +64,18 @@ TASK_SOQL = (
     "What.Type, OwnerId, TaskSubtype, Owner.Name, Owner.Email, CreatedBy.Name, CreatedBy.Email, "
     "CreatedDate, LastModifiedDate, SystemModstamp FROM Task"
 )
+FILE_SOQL = (
+    "SELECT Id, ContentDocumentId, Title, PathOnClient, ContentSize, "
+    "FileExtension, FileType, LastModifiedDate, CreatedDate, Checksum "
+    "FROM ContentVersion WHERE IsLatest = true"
+)
 # The file step reads each file's links with this select and a WHERE of its own: the records it is on, the people it was
-# shared with, its owner, and whether it is private on those records.
+# shared with, its owner, whether it is private on those records or for internal users only, and what it is now (its name,
+# its kind and its latest version).
 FILE_LINKS_SELECT = (
-    "SELECT ContentDocumentId, LinkedEntityId, LinkedEntity.Type, ContentDocument.SharingPrivacy, "
-    "ContentDocument.OwnerId FROM ContentDocumentLink"
+    "SELECT ContentDocumentId, LinkedEntityId, LinkedEntity.Type, Visibility, ContentDocument.SharingPrivacy, "
+    "ContentDocument.OwnerId, ContentDocument.Title, ContentDocument.FileExtension, ContentDocument.FileType, "
+    "ContentDocument.LatestPublishedVersionId FROM ContentDocumentLink"
 )
 
 # Every record step, in the order a sync runs them, with the query its parents are read from.
@@ -76,6 +90,16 @@ STEPS: tuple[tuple[str, str], ...] = (
     ("Task", TASK_SOQL),
     ("ContentVersion", FILE_LINKS_SELECT),
 )
+
+# A task or a file whose parent the connected account does not see goes where that parent is stored.
+FILED_BY_STORED_PARENT = frozenset({"Task", "ContentVersion"})
+
+
+def accounts_without_deals(soql: str) -> str:
+    """The account query for a connected user who may not read deals: with the subquery Salesforce refuses all of it."""
+    deals = next((item for item in selected_fields(soql) if " FROM OPPORTUNITIES" in item.upper()), None)
+    return soql.replace(f", {deals}", "") if deals else soql
+
 
 # A lookup (an id field, or a path through a relationship) whose record the sync stores, by
 # the step that stores it. Keys are lower case: the field, or the relationship before the dot.
