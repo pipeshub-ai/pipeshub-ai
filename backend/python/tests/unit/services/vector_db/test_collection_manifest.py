@@ -960,3 +960,96 @@ class TestAKeptEntryIsWarnedAboutOnce:
             kv.data[MANIFEST_ENTRY_PREFIX + "a"] = {"name": "a", "embedding_model": "BAAI/bge-large-en-v1.5"}
             await store.list(fresh=True)  # another value is warned about again
         assert sum(r.getMessage() == "vector.manifest.entry_kept" for r in caplog.records) == 2
+
+
+class TestKnownNames:
+    """``list(fresh=True, known_names=True)``: a frequent poll that must not list the store's keys each time."""
+
+    @staticmethod
+    def _stores(kv: FakeKV) -> tuple[CollectionManifestStore, CollectionManifestStore]:
+        log = logging.getLogger("t")
+        return CollectionManifestStore(kv.as_config_service(), log), CollectionManifestStore(kv.as_config_service(), log)
+
+    @staticmethod
+    def _managed(name: str) -> ManagedCollection:
+        return ManagedCollection(name, "records", 3, "single", "m")
+
+    @staticmethod
+    async def _poll(store: CollectionManifestStore) -> dict[str, str | None]:
+        return {e.name: e.embedding_model for e in await store.list(fresh=True, raise_if_unreadable=True, known_names=True)}
+
+    @pytest.mark.asyncio
+    async def test_polls_list_the_keys_once_and_see_a_change_and_an_erase_at_once(self) -> None:
+        kv = FakeKV()
+        mine, other = self._stores(kv)
+        await other.record(self._managed("a"))
+        await other.record(self._managed("b"))
+        listing = mine.config_service.list_keys_in_directory
+        listing.reset_mock()
+        assert await self._poll(mine) == {"a": "m", "b": "m"}
+        await other.record(ManagedCollection("a", "records", 3, "single", "m2"))
+        await other.forget("b")
+        assert await self._poll(mine) == {"a": "m2"}
+        assert listing.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_another_process_collection_is_found_by_the_next_listing(self, monkeypatch) -> None:
+        from app.services.vector_db import collection_manifest
+
+        now = [1000.0]
+        monkeypatch.setattr(collection_manifest.time, "monotonic", lambda: now[0])
+        kv = FakeKV()
+        mine, other = self._stores(kv)
+        await other.record(self._managed("a"))
+        assert await self._poll(mine) == {"a": "m"}
+        await other.record(self._managed("late"))
+        now[0] += collection_manifest._NAMES_TTL_SECONDS - 1
+        assert await self._poll(mine) == {"a": "m"}
+        # A poll does not make the cached view look newer than the names in it.
+        assert {e.name for e in await mine.list()} == {"a", "late"}
+        assert await self._poll(mine) == {"a": "m", "late": "m"}
+
+    @pytest.mark.asyncio
+    async def test_a_fresh_read_and_this_process_own_record_are_known_at_once(self) -> None:
+        kv = FakeKV()
+        mine, other = self._stores(kv)
+        assert await self._poll(mine) == {}
+        await mine.record(self._managed("own"))
+        assert await self._poll(mine) == {"own": "m"}
+        await other.record(self._managed("late"))
+        assert {e.name for e in await mine.list(fresh=True, strict=True)} == {"own", "late"}
+        assert await self._poll(mine) == {"own": "m", "late": "m"}
+
+    @pytest.mark.asyncio
+    async def test_a_poll_overtaken_by_a_listing_does_not_replace_the_newer_view(self) -> None:
+        kv = FakeKV()
+        mine, other = self._stores(kv)
+        await other.record(self._managed("a"))
+        await self._poll(mine)
+        await other.record(self._managed("late"))
+        config = mine.config_service
+        read, reached, go = config.get_config.side_effect, asyncio.Event(), asyncio.Event()
+
+        async def slow(key, *args, **kwargs):
+            if key == MANIFEST_ENTRY_PREFIX + "a" and not reached.is_set():
+                reached.set()
+                await go.wait()
+            return await read(key, *args, **kwargs)
+
+        config.get_config.side_effect = slow
+        poll = asyncio.create_task(self._poll(mine))
+        await reached.wait()
+        await mine.list(fresh=True)
+        go.set()
+        assert await poll == {"a": "m"}
+        assert {e.name for e in await mine.list()} == {"a", "late"}
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_store_still_raises(self) -> None:
+        kv = FakeKV()
+        mine, other = self._stores(kv)
+        await other.record(self._managed("a"))
+        await self._poll(mine)
+        kv.down = True
+        with pytest.raises(RuntimeError):
+            await self._poll(mine)

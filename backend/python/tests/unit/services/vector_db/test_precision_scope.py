@@ -182,3 +182,24 @@ async def test_an_unreadable_store_keeps_the_mismatch_instead_of_reading_as_no_c
     verdict._fetch_states = AsyncMock(return_value={"m": ServerState(INT8, INT8, False)})
     await verdict.refresh()
     assert not verdict.mismatch  # the store answers again, and the indexes agree
+
+
+@pytest.mark.asyncio
+async def test_the_poll_lists_no_keys_for_an_index_without_tagged_points() -> None:
+    """An index that holds no tagged point never gets a pin, so it is derived on every poll of every process: that must not
+    list the epoch keys, which walks the whole database on Redis. The verdict is the one it was."""
+    db = _FakeDb()
+    config = ConfigurationService(log, InMemoryKeyValueStore(log))
+    registry = MagicMock()
+    registry.list_managed_collections = AsyncMock(return_value=[SimpleNamespace(name="c", embedding_model="m")])
+    verdict = build_precision_verdict(config, registry, db, _graph(["o1"]), log)
+    verdict._fetch_states = AsyncMock(return_value={"m": ServerState(INT8, INT8, False)})
+    listing = AsyncMock(wraps=config.list_keys_in_directory)
+    config.list_keys_in_directory = listing
+    for _ in range(3):
+        await verdict.refresh()
+    assert not verdict.mismatch
+    listing.assert_not_awaited()
+    assert registry.list_managed_collections.await_args.kwargs == {
+        "fresh": True, "raise_if_unreadable": True, "known_names": True,
+    }

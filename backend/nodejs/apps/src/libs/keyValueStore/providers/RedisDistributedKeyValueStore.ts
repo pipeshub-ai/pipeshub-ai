@@ -7,6 +7,13 @@ import { redisConnectionConfigFromHostPort } from '../../services/redis/connecti
 import type { IRedisConnectionProvider, RedisClient } from '../../services/redis/connectionProvider.interface';
 import { redisKvNames, type RedisKvNames } from './redisKvNames';
 
+/**
+ * Keys SCAN examines per round trip. It walks the whole database whatever the
+ * pattern is, so a small step makes one listing thousands of round trips; one
+ * call of 5,000 holds Redis for 1 to 3 ms.
+ */
+const SCAN_COUNT = 5000;
+
 export interface RedisStoreConfig extends RedisConfig {
   keyPrefix?: string;
 }
@@ -215,7 +222,7 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
    */
   private async scanPrefixed(pattern: string): Promise<string[]> {
     const keys: string[] = [];
-    for await (const key of this.provider.scanKeys(pattern)) {
+    for await (const key of this.provider.scanKeys(pattern, SCAN_COUNT)) {
       keys.push(this.stripPrefix(key));
     }
     return keys;
