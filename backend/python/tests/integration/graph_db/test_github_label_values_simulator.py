@@ -240,8 +240,9 @@ class World:
             out[number] = set((decode_map(record, SOURCE_ATTRIBUTES) or {}).get(key) or [])
         return out
 
-    async def ask(self, **args: Any) -> str:  # noqa: ANN401
-        """``find_records`` as the sync account's user, with the stored catalog and coverage."""
+    async def ask(self, *, refused: bool = False, **args: Any) -> str:  # noqa: ANN401
+        """``find_records`` as the sync account's user, with the stored catalog and coverage; ``refused``: the tool
+        must refuse the ask."""
         user_id = f"user-{self.org.user_key[self.email.lower()]}"
         context = await self.org.context(self.email)
         mp = self.monkeypatch
@@ -255,7 +256,7 @@ class World:
                      current_time="2027-01-01T10:00:00+00:00", timezone="UTC")
         with bind(OrgContext(self.org.org, user_id, "user", "jwt", "it")):
             ok, text = await op.execute_find_records(state, **args)
-        assert ok, text
+        assert ok is not refused, text
         return text
 
     async def check_exact(self, connector_id: str, what: str) -> None:
@@ -312,8 +313,8 @@ async def test_github_teams_writes_every_label_value_under_a_restricted_key(
     assert (d.connector_name, d.visibility) == (Connectors.GITHUB_TEAMS.value, Visibility.RESTRICTED)
     assert (await CoverageStore(org.config).load(org.org, connector.connector_id)).get(key) == INDEXED
     assert await w.stored_values(connector.connector_id, key) == w.truth
-    hidden = await w.ask(where=[{"field": key, "in": ["bug"]}], limit=0)
-    missing = await w.ask(where=[{"field": f"{connector.connector_id}/labels:0", "in": ["bug"]}], limit=0)
+    hidden = await w.ask(refused=True, where=[{"field": key, "in": ["bug"]}], limit=0)
+    missing = await w.ask(refused=True, where=[{"field": f"{connector.connector_id}/labels:0", "in": ["bug"]}], limit=0)
     assert hidden.replace(key, "K") == missing.replace(f"{connector.connector_id}/labels:0", "K")
 
 
