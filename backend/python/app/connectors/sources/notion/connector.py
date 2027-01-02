@@ -1115,19 +1115,20 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return
         await self._register_authenticated_identity(datasource)
 
-        await self._load_property_definitions()
-
-        # Step 2: Sync all data sources (Search API returns all, regardless of hierarchy)
-        await self._sync_objects_by_type("data_source")
-
-        # Step 3: Sync all pages (Search API returns all, regardless of hierarchy)
-        # along with all page attachments and comments
-        await self._sync_objects_by_type("page")
-        await self._reread_owed_data_sources()
-        await self._record_property_coverage()
+        await self._walk_records()
 
         await self._finish_sync()
         log_sync_finished(self.logger, "✅ Notion", items_to_retry=len(self._failed_pages))
+
+    async def _walk_records(self) -> None:
+        """The data source and page walks (Search returns every object, whatever its place in the hierarchy), with the
+        property steps around them: definitions before the walks, so each row saved stores its values; the owed re-reads
+        and coverage after them. One sequence for every connector built on this one, so none walks rows without values."""
+        await self._load_property_definitions()
+        await self._sync_objects_by_type("data_source")
+        await self._sync_objects_by_type("page")
+        await self._reread_owed_data_sources()
+        await self._record_property_coverage()
 
     async def _finish_sync(self) -> None:
         """The passes after the record walks. Deliberately outside the raising path: a failure
@@ -2224,7 +2225,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         short, a data source that could not be confirmed, a malformed answer or a failed save leaves the catalog as
         stored and the run without values, never failed."""
         self._property_read = _PropertyRead()
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(self.connector_name):
             return
         try:
             data_sources = await self._all_data_sources()
@@ -2384,7 +2385,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         connector-wide definitions read here could save an older schema over a newer one a sync saved meanwhile. A
         store failure, an unreadable scope or a scope no sync saved yet leaves the definitions unread, so rows store
         only their version and their values read as unknown. Returned, not kept: a sync on this instance keeps its own."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(self.connector_name):
             return _PropertyRead()
         gen_only = await self._type_gen_only()
         if not gen_only.gen_read:
@@ -2409,7 +2410,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         as unknown, never as cleared; otherwise it leaves what is stored. A page that is not a row holds no values: a
         row moved out of its data source must not keep the values it had there as current. ``props``: a reindex's
         own; a sync reads with the instance's."""
-        if self._per_user or not entities.SOURCE_ATTRIBUTES_WRITE:
+        if self._per_user or not entities.writes_values(self.connector_name):
             return
         props = props or self._property_read
         record.source_version = _row_read_version(record.source_updated_at, get_epoch_timestamp_in_ms())

@@ -31,6 +31,11 @@ if TYPE_CHECKING:
 MAX_PENDING_THREADS_PER_CHANNEL = 20
 
 
+
+class AppSkipBoundNotStoredError(RuntimeError):
+    """The lowered ``appMessagesSkippedFrom`` was not written. Raised where the skip is noted, so no later save or sync
+    point moves past the messages left out; every handler on the way re-raises it (a guard test checks)."""
+
 class SlackFullSyncKeepMixin:
     """Keep what Slack refuses to show through a full sync, and read it again later.
 
@@ -45,6 +50,8 @@ class SlackFullSyncKeepMixin:
     _replies_page_size: int = 200
     # An emptied pending list deletes its KV key instead of storing an empty list.
     _delete_empty_pending_threads: bool = False
+    # Set by the run when a thread stays pending after it: its replies were not read, though nothing failed.
+    _threads_left_pending: bool = False
 
     async def _finish_channel_messages(
         self,
@@ -172,6 +179,8 @@ class SlackFullSyncKeepMixin:
                     pending_threads.remove(ts)
         if pending_threads != pending_before:
             await self._write_pending_threads(channel_id, pending_threads)
+        if pending_threads:
+            self._threads_left_pending = True
 
         if history_error or incomplete_threads:
             self._full_sync_read_failed = True
@@ -394,6 +403,7 @@ class SlackFullSyncKeepMixin:
 
     async def _add_pending_thread(self, channel_id: str, ts: str) -> None:
         pending = await self._read_pending_threads(channel_id)
+        self._threads_left_pending = True
         if ts not in pending:
             await self._write_pending_threads(channel_id, [*pending, ts])
 
@@ -420,12 +430,14 @@ class SlackFullSyncKeepMixin:
                     f"Thread ts={ts} in {channel_id} has no replies left to read; no longer retried"
                 )
                 return True
-            if self._pending_parent_skipped(channel_id, ts, parent):
+            if await self._pending_parent_skipped(channel_id, ts, parent):
                 return True
             result = await self._handle_new_thread(parent, channel_id, ts)
             if result is False:
                 self._full_sync_read_failed = True
             return result is True
+        except AppSkipBoundNotStoredError:
+            raise
         except Exception as exc:
             self._full_sync_read_failed = True
             log_skipped_part(
@@ -446,7 +458,7 @@ class SlackFullSyncKeepMixin:
         out a deleted parent, so its stored records no longer hold the parent's text."""
         return {"last_reply_ts": latest_reply}
 
-    def _pending_parent_skipped(self, channel_id: str, ts: str, parent: dict[str, Any]) -> bool:
+    async def _pending_parent_skipped(self, channel_id: str, ts: str, parent: dict[str, Any]) -> bool:
         """Whether a pending thread whose parent is still there needs no more retries
         for a reason of the connector's own."""
         return False

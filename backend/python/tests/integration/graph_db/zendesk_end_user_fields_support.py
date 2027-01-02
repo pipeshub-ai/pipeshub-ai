@@ -33,6 +33,7 @@ from app.events.processor import convert_record_dict_to_record
 from app.models.entities import (
     AppUser,
     AppUserGroup,
+    Priority,
     RecordGroup,
     RecordGroupType,
     TicketRecord,
@@ -175,9 +176,9 @@ async def _write_folders(world: World, folders: list[tuple[RecordGroup, list[Per
     await world.connector.data_entities_processor.on_new_record_groups(folders)
 
 
-async def store_as_the_older_connector(world: World, agent_email: str) -> str:
-    """The ticket and its folder as the connector stored them before model 3, the ticket indexed and projected.
-    Returns the record id."""
+async def store_as_the_older_connector(world: World, agent_email: str, *, priority: Priority | None = None) -> str:
+    """The ticket and its folder as the connector stored them before model 3, the ticket indexed and projected;
+    ``priority`` is what it stored for the ticket's priority, when given. Returns the record id."""
     processor = world.connector.data_entities_processor
     customers = AppUserGroup(
         app_name=Connectors.ZENDESK, connector_id=world.connector_id, source_user_group_id=f"customers_group_{GROUP_ID}",
@@ -197,6 +198,8 @@ async def store_as_the_older_connector(world: World, agent_email: str) -> str:
     record.source_status = AGENT_LABEL
     record.assignee, record.assignee_email, record.assignee_source_id = AGENT_NAME, agent_email, ["1"]
     record.creator_name, record.creator_email = AGENT_NAME, agent_email
+    if priority is not None:
+        record.priority = priority
     await processor.on_new_records([(record, permissions)])
     stored = await world.connector.data_entities_processor.get_record_by_external_id(
         connector_id=world.connector_id, external_record_id=str(TICKET_ID)
@@ -289,6 +292,18 @@ async def check_refresh_clears_what_zendesk_hides(world: World) -> None:
 async def check_refresh_clears_an_outside_agents_person_edges(world: World) -> None:
     """The agent is not a PipesHub member, so the older edges reach a person node kept by their email."""
     await _check_refresh_clears(world, f"outside.agent.{world.connector_id}@example.com")
+
+
+async def check_refresh_stores_no_priority_where_zendesk_has_none(world: World) -> None:
+    """The ticket has no priority at Zendesk. The older connector stored UNKNOWN for it; the re-read stores none."""
+    record_id = await store_as_the_older_connector(world, world.users["agent"]["email"], priority=Priority.UNKNOWN)
+    ticket = await world.graph.get_document(record_id, CollectionNames.TICKETS.value, raise_on_error=True)
+    assert ticket["priority"] == Priority.UNKNOWN.value, "the older form was not stored, so this test proves nothing"
+
+    await refresh(world)
+
+    ticket = await world.graph.get_document(record_id, CollectionNames.TICKETS.value, raise_on_error=True)
+    assert ticket.get("priority") is None
 
 
 async def _check_refresh_clears(world: World, agent_email: str) -> None:
