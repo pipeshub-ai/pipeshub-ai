@@ -93,10 +93,14 @@ class BranchDiffStore:
         try:
             swapped = await self._swap(h, expected_document_id, {"documentId": document_id, "status": STATUS_READY})
         except BaseException:
-            # The swap may have committed before its answer was lost: purge whichever document the pointer does not name;
-            # when the pointer cannot be read, keep both (garbage at worst, never a pointer to nothing).
+            # The swap's answer was lost, so it may have committed or may still commit. Purge only the document the
+            # pointer can no longer name: the old one once the pointer names ours, ours once another build won. While the
+            # pointer still names the old one, or cannot be read, keep both (garbage at worst, never a pointer to nothing).
             named = await self._named_document(h)
-            unnamed = None if named is _UNREADABLE else expected_document_id if named == document_id else document_id
+            if named is _UNREADABLE or named == expected_document_id:
+                unnamed = None
+            else:
+                unnamed = expected_document_id if named == document_id else document_id
             if unnamed:
                 await self._purge_quietly(h.org_id, unnamed)
             raise
@@ -141,13 +145,23 @@ class BranchDiffStore:
     async def load(self, org_id: str, record_group_id: str, branch: str) -> BranchDiff | None:
         """The branch's current diff; None when none was published. Unreadable storage or a document of another
         format raises: a branch answer is never the base's by accident."""
+        return await self._load(org_id, record_group_id, branch, retry=True)
+
+    async def _load(self, org_id: str, record_group_id: str, branch: str, *, retry: bool) -> BranchDiff | None:
         pointer = await self.read_pointer(org_id, record_group_id, branch)
         if pointer is not None and pointer.get("status") == STATUS_TOO_DIVERGENT and not pointer.get("removing"):
             raise TooDivergent("the branch is past the diff caps")
         document_id = pointer.get("documentId") if pointer else None
         if not document_id:
             return None
-        data = await self._blob.read_binary_from_storage(org_id, document_id, max_bytes=MAX_ARTIFACT_BYTES)
+        try:
+            data = await self._blob.read_binary_from_storage(org_id, document_id, max_bytes=MAX_ARTIFACT_BYTES)
+        except Exception:
+            # A rebuild may have swapped the pointer and purged this document since it was read: follow the pointer
+            # once. An unchanged pointer means the read itself failed, which raises.
+            if retry and ((await self.read_pointer(org_id, record_group_id, branch)) or {}).get("documentId") != document_id:
+                return await self._load(org_id, record_group_id, branch, retry=False)
+            raise
         diff = decode(data)
         h = diff.header
         if (h.org_id, h.record_group_id, h.branch) != (org_id, record_group_id, branch):
@@ -155,7 +169,10 @@ class BranchDiffStore:
         return diff
 
     async def remove(self, org_id: str, record_group_id: str, branch: str) -> None:
-        """Stop serving the branch, then purge its document (a branch deleted upstream may have held a secret)."""
+        """Stop serving the branch, then purge its document (a branch deleted upstream may have held a secret).
+
+        Callers run one remove of a branch at a time: the row delete is by key, so an older remove finishing after a newer
+        one and a fresh publish would delete the fresh pointer (its document then unnamed garbage)."""
         pointer = await self.read_pointer(org_id, record_group_id, branch)
         if pointer is None:
             return

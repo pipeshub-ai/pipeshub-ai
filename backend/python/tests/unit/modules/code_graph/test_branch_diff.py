@@ -121,6 +121,8 @@ def test_the_format_round_trips_every_part() -> None:
         org_id="o", connector_id="c", record_group_id="g", branch="b", branch_head="h", merge_base="m", base_commit="x",
         base_generation=3))))), "formatVersion": 999}).encode()),
     gzip.compress(json.dumps({"formatVersion": bd.FORMAT_VERSION, "header": {}}).encode()),
+    # a gzip header followed by an invalid DEFLATE block (zlib.error)
+    bytes.fromhex("1f8b080000000000000307" + "00" * 8),
 ])
 def test_an_unreadable_document_raises_a_format_error(data: bytes) -> None:
     with pytest.raises(BranchDiffFormatError):
@@ -194,6 +196,9 @@ def test_the_edge_delta_keeps_a_kept_edge_whose_meaning_changed() -> None:
     assert changed.edge_tombstones == [("blocks/u", "blocks/v", "CALLS")] and changed.edge_adds == after
     rebuilt = bd.diff_from_rows(_header(), [], {}, before_blocks=blocks, after_blocks=blocks, before_edges=before, after_edges=same)
     assert rebuilt.edge_tombstones == [] and rebuilt.edge_adds == [], "a new build generation alone is no change"
+    once = bd.diff_from_rows(_header(), [], {}, before_blocks=blocks, after_blocks=blocks, before_edges=before,
+                             after_edges=iter(after))
+    assert once.edge_adds == after and once.edge_tombstones == changed.edge_tombstones, "a one-pass input is read once"
 
 
 class FakeBlobs:
@@ -293,6 +298,27 @@ async def test_remove_stops_serving_first_and_a_failed_purge_is_finished_later(s
     assert doc not in blobs.docs and graph.points == {}
 
 
+async def test_a_read_that_lost_its_document_to_a_rebuild_follows_the_pointer_once(store) -> None:
+    diffs, graph, blobs = store
+    first = await diffs.publish(_diff(), expected_document_id=None)
+    read = blobs.read_binary_from_storage
+    calls: list[str] = []
+
+    async def rebuilt_meanwhile(org_id, document_id, **kw) -> bytes:
+        calls.append(document_id)
+        if len(calls) == 1:     # the pointer was read; a rebuild swaps it and purges the document before this read
+            await diffs.publish(_diff(edges=[{"_from": "a", "_to": "b", "relationshipType": "CALLS"}]),
+                                expected_document_id=first)
+        return await read(org_id, document_id, **kw)
+
+    blobs.read_binary_from_storage = rebuilt_meanwhile
+    assert (await diffs.load("o", "g", "b")).edges[0]["_to"] == "b" and calls[0] == first != calls[1]
+    blobs.docs.pop(graph.points[pointer_key("o", "g", "b")]["documentId"])
+    with pytest.raises(KeyError):       # the pointer did not move: the failed read raises, with no second try
+        await diffs.load("o", "g", "b")
+    assert len(calls) == 3
+
+
 class _CommitThenRaise(FakeSyncPoints):
     """A compare-and-set whose answer is lost: it commits (or not), then raises; reads may fail too."""
 
@@ -317,7 +343,7 @@ class _CommitThenRaise(FakeSyncPoints):
 
 @pytest.mark.parametrize(("mode", "fail_read", "kept"), [
     ("commit", False, "new"),         # the swap landed: the pointer names the new document, which must stay
-    ("no-commit", False, "old"),      # it did not: the new document is nobody's, purge it
+    ("no-commit", False, "both"),     # not yet: it may still commit, so the new document stays too
     ("no-commit", True, "both"),      # unknown: keep it (garbage at worst, never a pointer to nothing)
 ])
 async def test_a_publish_whose_swap_raised_never_leaves_a_pointer_to_a_purged_document(mode, fail_read, kept) -> None:
@@ -354,10 +380,10 @@ async def test_a_first_publish_racing_a_remove_is_refused_and_leaves_nothing(sto
 async def test_a_branch_past_the_caps_is_recorded_and_never_served_from_its_older_diff(store, monkeypatch) -> None:
     diffs, graph, blobs = store
     first = await diffs.publish(_diff(), expected_document_id=None)
-    monkeypatch.setattr(bd, "MAX_ARTIFACT_BYTES", 10)
-    with pytest.raises(TooDivergent):
-        await diffs.publish(_diff(), expected_document_id=first)
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(bd, "MAX_ARTIFACT_BYTES", 10)
+        with pytest.raises(TooDivergent):
+            await diffs.publish(_diff(), expected_document_id=first)
     point = graph.points[pointer_key("o", "g", "b")]
     assert (point["documentId"], point["status"]) == (None, "too_divergent") and blobs.docs == {}
     with pytest.raises(TooDivergent):
