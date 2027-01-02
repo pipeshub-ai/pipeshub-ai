@@ -97,6 +97,12 @@ class Exporter:
     def entries(self, *entries: Entry) -> list[dict[str, Any]]:
         return self._kept(self.client.push("/items", "items", [self.item(e, self.content(e)) for e in entries]))
 
+    def shared_with(self, entry: Entry, grants: list[dict[str, str]]) -> list[dict[str, Any]]:
+        """The entry, with these grants in place of its people. Who that lets read is written in the CRM by the caller."""
+        item = self.item(entry, self.content(entry))
+        item["access"]["grants"] = grants
+        return self._kept(self.client.push("/items", "items", [item]))
+
     def sharing(self, *things: Thing) -> list[dict[str, Any]]:
         """Permissions alone. A folder has no such call of its own: it is sent again whole."""
         results = []

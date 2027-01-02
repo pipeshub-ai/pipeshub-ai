@@ -1227,9 +1227,11 @@ def test_an_error_may_say_what_works_instead() -> None:
 def test_every_code_has_its_words_and_no_other_does() -> None:
     assert set(entrance.REQUEST_MESSAGES) == set(contract.REQUEST_CODES)
     assert set(router.ENTRY_MESSAGES) == set(contract.ENTRY_CODES)
-    assert set(router.problems.PROBLEM_MESSAGES) == set(contract.PROBLEM_CODES) | {
+    assert set(router.problems.PROBLEM_MESSAGES) == {
+        "indexing_failed", "hash_mismatch", "unresolved", "resend_needed",
         "parent_not_defined", "group_not_defined", "repeated_large_list",
     }
+    assert set(contract.PROBLEM_CODES) <= set(router.problems.PROBLEM_MESSAGES) | set(router.ENTRY_MESSAGES)
 
 
 # ---------------------------------------------------------------- the writer of the process

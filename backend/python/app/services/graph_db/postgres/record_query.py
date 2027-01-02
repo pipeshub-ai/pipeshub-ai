@@ -425,7 +425,8 @@ _TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (Collec
               "subject", "fromAddress", "fromDomain", "toAddresses", "ccAddresses", "recipientDomains", "hasAttachments",
               "isDraft", "mailboxId", "threadId", "recipientsPartial")}),
           "message": (CollectionNames.MESSAGES.value, {"inThread": "inThread", "hasAttachments": "hasAttachments", "hasLinks": "hasLinks",
-                                                       "hasEdits": "hasEdits"}),
+                                                       "hasEdits": "hasEdits", "writerKind": "writerKind",
+                                                       "appIds": "appIds", "appNames": "appNames"}),
           "webpage": (CollectionNames.WEBPAGES.value, {"labels": "labels", "labelsReadAt": "labelsReadAt"})}
 _TYPED_COLLECTIONS = "(" + ", ".join(f"'{collection}'" for collection, _ in _TYPED.values()) + ")"
 _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "recordType": "recordType", "connectorName": "connectorName", "connectorId": "connectorId",

@@ -1,5 +1,5 @@
 /**
- * Verifier mappings for documents, projects, dashboards, notifications, the outbox, the mail log, connector settings, OAuth apps and tokens,
+ * Verifier mappings for documents, projects, dashboards, pins, notifications, the outbox, the mail log, connector settings, OAuth apps and tokens,
  * delegations and Slack links. Written from the Mongoose schemas and the tables; nothing here imports a repository.
  */
 import {
@@ -898,12 +898,31 @@ const dashboards: CollectionMapping = {
   derived: [],
 };
 
+const itemPins: CollectionMapping = {
+  collection: 'item_pins',
+  repository: 'item-pin',
+  table: 'dashboards.item_pins',
+  idCol: 'id',
+  orgPath: 'orgId',
+  orgCol: 'org_id',
+  fields: [
+    ORG,
+    { col: 'user_id', path: 'userId', type: 'oid' },
+    { col: 'kind', path: 'kind', type: 'text' },
+    { col: 'item_id', path: 'itemId', type: 'text' },
+    { col: 'pinned_at', path: 'pinnedAt', type: 'date' },
+    { col: 'place', path: 'place', type: 'int' },
+  ],
+  derived: [],
+};
+
 /** Parents before children: apps before their tokens and codes; Slack links after the chat sessions they continue and the users they name (copied earlier). */
 const LISTED: CollectionMapping[] = [
   documents,
   projects,
   prompts,
   dashboards,
+  itemPins,
   notifications,
   outbox,
   mailInfo,

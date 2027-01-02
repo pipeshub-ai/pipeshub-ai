@@ -1425,6 +1425,9 @@ To erase the data, set `JANITOR_ORG_PURGE_DRY_RUN=false` in `.env` and run `dock
 hour and erases every organization that was deleted longer ago than the waiting period, including ones deleted before you
 set this. What it erased cannot be restored.
 
+To be sure that nothing is erased, set it to `true`. Left blank, the task follows the switch stored in the app (`orgPurge`
+in `dataRetention`, see below).
+
 The waiting period is 30 days and also applies to other deleted items. To change it (1 to 3650 days), read the settings
 with `GET /api/v1/configurationManager/platform/settings`, change `softDeleteGraceDays` in `dataRetention`, and send the
 whole `dataRetention` back with `POST` to the same path: a value you leave out of it goes back to its default.

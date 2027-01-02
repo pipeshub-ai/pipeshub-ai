@@ -8,6 +8,7 @@ from pathlib import Path
 
 import jsonschema
 
+from app.config.constants.arangodb import Connectors
 from app.models import entities
 from app.models.entities import (
     DealRecord,
@@ -31,14 +32,14 @@ def _base_doc(**over: object) -> dict:
 def test_this_release_accepts_source_attributes_and_writes_none() -> None:
     """Expand, then contract: the release whose schema first takes the field writes none, so a process of the
     previous release never reads back a record it would refuse to write."""
-    assert entities.SOURCE_ATTRIBUTES_WRITE is False
+    assert entities.SOURCE_ATTRIBUTE_WRITERS == frozenset()
     record = Record.from_arango_base_record(_base_doc(sourceAttributes=parse_json(VALUES)))
     assert record.source_attributes == VALUES
     assert "sourceAttributes" not in record.to_arango_base_record()
 
 
 def test_once_written_none_leaves_the_stored_value_and_empty_clears_it(monkeypatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
     record = Record.from_arango_base_record(_base_doc())
     assert "sourceAttributes" not in record.to_arango_base_record()
     record.source_attributes = {}
@@ -46,7 +47,7 @@ def test_once_written_none_leaves_the_stored_value_and_empty_clears_it(monkeypat
 
 
 def test_any_record_stores_its_source_attributes_as_text_on_the_record(monkeypatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
     record = Record.from_arango_base_record(_base_doc())
     record.source_attributes = VALUES
     stored = record.to_arango_base_record()["sourceAttributes"]
@@ -60,7 +61,7 @@ def test_the_record_writes_its_source_attributes_in_the_claim_writers_encoding(m
     for the reader (which compares in NFC) but not for the prune, so the record was dropped before it was evaluated."""
     from app.modules.attributes.claims import encode_map
 
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
     record = Record.from_arango_base_record(_base_doc())
     record.source_attributes = {"conn-1/customfield_9": "\u212a", "conn-1/customfield_4": ["Caf\u00e9"]}
     stored = record.to_arango_base_record()["sourceAttributes"]
@@ -108,7 +109,7 @@ def test_a_custom_source_writes_them_already_and_no_other_connector_does() -> No
     field (its schema does not know the connector), so writing it adds no way for a rollback to fail."""
     record = Record.from_arango_base_record(_base_doc(connectorName="CUSTOM SOURCE"))
     record.source_attributes = VALUES
-    assert entities.SOURCE_ATTRIBUTES_WRITE is False
+    assert entities.SOURCE_ATTRIBUTE_WRITERS == frozenset()
     assert parse_source_attributes(record.to_arango_base_record()["sourceAttributes"]) == VALUES
     record.source_attributes = {}
     assert record.to_arango_base_record()["sourceAttributes"] is None

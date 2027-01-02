@@ -45,8 +45,8 @@ MomentField = Literal["created", "updated", "resolved", "completed"]
 MOMENT_FIELDS: Final[tuple[MomentField, ...]] = ("created", "updated", "resolved", "completed")
 
 # Conditions and fields the record query has and a definition does not: refused by name.
-NotOffered = Literal["organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state", "extension", "size_bytes", "mime_type", "subject", "sender_address", "sender_domain", "recipient_address", "recipient_domain", "has_attachment", "thread", "channel_type", "shared_channel", "in_thread", "has_file", "has_link", "edited"]
-NOT_OFFERED: Final[tuple[NotOffered, ...]] = ("organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state", "extension", "size_bytes", "mime_type", "subject", "sender_address", "sender_domain", "recipient_address", "recipient_domain", "has_attachment", "thread", "channel_type", "shared_channel", "in_thread", "has_file", "has_link", "edited")
+NotOffered = Literal["organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state", "extension", "size_bytes", "mime_type", "subject", "sender_address", "sender_domain", "recipient_address", "recipient_domain", "has_attachment", "thread", "channel_type", "shared_channel", "in_thread", "has_file", "has_link", "edited", "writer_kind", "posting_app"]
+NOT_OFFERED: Final[tuple[NotOffered, ...]] = ("organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state", "extension", "size_bytes", "mime_type", "subject", "sender_address", "sender_domain", "recipient_address", "recipient_domain", "has_attachment", "thread", "channel_type", "shared_channel", "in_thread", "has_file", "has_link", "edited", "writer_kind", "posting_app")
 
 # Fields that hold a number. A deal's amount is refused by name: beside another currency it filters, sorts and adds up wrongly.
 NumberField = Literal["points", "progress", "resolution_days"]

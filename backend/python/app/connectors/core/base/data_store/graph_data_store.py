@@ -2369,6 +2369,19 @@ class GraphDataStore(DataStoreProvider):
             record_ids, expected, new_status
         )
 
+    async def compare_and_set_record_revisions(
+        self, rows: Sequence[tuple[str, str | None, str | None]],
+    ) -> list[str]:
+        """For each ``(record key, revision as read, new revision)``: write the record's ``externalRevisionId`` only
+        while it still holds the revision read, checked in the statement that writes. Returns the keys written; a record
+        a sync moved to another revision meanwhile keeps that one. Raises on a store failure.
+
+        No transaction, as ``compare_and_set_indexing_status``: one statement that checks and writes."""
+        return await self.graph_provider.compare_and_set_nodes(
+            CollectionNames.RECORDS.value, "externalRevisionId",
+            [(key, {"externalRevisionId": new}, expected) for key, expected, new in rows],
+        )
+
     async def get_existing_record_keys(self, record_ids: list[str]) -> set[str]:
         return await self.graph_provider.get_existing_record_keys(record_ids)
 

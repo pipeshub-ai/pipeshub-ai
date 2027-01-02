@@ -11,6 +11,7 @@ import { getDocumentRepository } from './document';
 import { getGroupRepository } from './group';
 import { getIdentityPort } from './identity';
 import { getIdentityLookup } from './identity-lookup';
+import { getItemPinRepository } from './item-pin';
 import { getMailLogRepository } from './mail-log';
 import { getNotificationRepository } from './notification';
 import { getOAuthAppRepository } from './oauth-app';
@@ -43,6 +44,7 @@ export const REPOSITORIES: Record<string, () => unknown> = {
   document: getDocumentRepository,
   group: getGroupRepository,
   identity: getIdentityPort,
+  'item-pin': getItemPinRepository,
   'identity-lookup': getIdentityLookup,
   'mail-log': getMailLogRepository,
   notification: getNotificationRepository,

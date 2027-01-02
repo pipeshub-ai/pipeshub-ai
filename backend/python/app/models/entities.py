@@ -466,7 +466,8 @@ class Priority(str, Enum):
     BLOCKER = "BLOCKER"
     # The source holds a priority that maps to none of the above. An item whose source sets no priority stores no value,
     # so the record query counts it as missing; but the shared mapper still maps a "none" / "no priority" / "0" / "p0"
-    # value to UNKNOWN (GitHub's "No priority" option, Zendesk's ticket without one).
+    # value to UNKNOWN (GitHub's "No priority" option). Zendesk stored it for a ticket without a priority before it stored
+    # no value; the record query reads that older form as not known (``record_fields.OLDER_NO_VALUE_FORMS``).
     UNKNOWN = "UNKNOWN"
 
 
@@ -601,22 +602,45 @@ class Commenter(SourcePerson):
     last_commented_at: int | None = None
 
 
-#: Whether records are written with ``sourceAttributes``. Off in the release whose record schema first accepts the field:
-#: a schema change is expand-then-contract, so a process of the previous release, which validates what it writes against a
-#: schema without the field, never meets one it would reject. The next release turns it on.
-SOURCE_ATTRIBUTES_WRITE = False
+#: The connectors whose records are written with ``sourceAttributes`` values, and whose values answer a query: one
+#: connector joins at a time, in a reviewed one-line change. Empty in the release whose record schema first accepts the
+#: field: a schema change is expand-then-contract, so a process of the previous release, which validates what it writes
+#: against a schema without the field, never meets one it would reject. A connector joins in a later release. Taking one
+#: off stops its writes and its answers together (``writes_values`` is read by both sides), so a stored value that is no
+#: longer refreshed reads as unknown, never as a current one. Read only through ``writes_values``.
+SOURCE_ATTRIBUTE_WRITERS: frozenset[Connectors] = frozenset()
+
+
+def writes_values(connector: object) -> bool:
+    """Whether ``connector`` (a ``Connectors`` member or its value) writes its records' source attribute values, and
+    whether a query may read them as answered. A name that is no connector writes none."""
+    if not isinstance(connector, Connectors):
+        try:
+            connector = Connectors(getattr(connector, "value", connector))
+        except ValueError:
+            return False
+    return connector in SOURCE_ATTRIBUTE_WRITERS
+
+
+def stores_values(connector: object) -> bool:
+    """Whether ``connector``'s records store source attribute values that are kept current: a listed connector
+    (``writes_values``), or a custom source, which writes its own whatever the list holds. The writer and every reader
+    that decides whether a value answers ask this one question, so they never disagree."""
+    return writes_values(connector) or getattr(connector, "value", connector) == Connectors.CUSTOM_SOURCE.value
 
 #: The connectors whose values reach ``sourceAttributes`` through the claim writer once ``attr_rev.ATTR_REV_WRITE`` is on: their
 #: upsert records only the source version, and the claim writer merges the values after it commits. Any other connector's upsert
 #: keeps writing the map itself, so turning the switch on loses none of its values.
 CLAIM_WRITING_CONNECTORS = frozenset({
-    Connectors.JIRA, Connectors.LINEAR, Connectors.NOTION, Connectors.ZENDESK, Connectors.GITHUB,
+    Connectors.JIRA, Connectors.LINEAR, Connectors.NOTION, Connectors.NOTION_PERSONAL, Connectors.ZENDESK,
+    Connectors.GITHUB,
 })
 
 
 def writes_claims(connector: object) -> bool:
-    """Whether ``connector``'s values go through the claim writer (both switches on and the connector listed)."""
-    return SOURCE_ATTRIBUTES_WRITE and attr_rev.ATTR_REV_WRITE and connector in CLAIM_WRITING_CONNECTORS
+    """Whether ``connector``'s values go through the claim writer (it writes values, the store-wide change marker is
+    on, and the connector is listed)."""
+    return writes_values(connector) and attr_rev.ATTR_REV_WRITE and connector in CLAIM_WRITING_CONNECTORS
 
 
 def parse_source_attributes(raw: object) -> dict[str, Any] | None:
@@ -1069,7 +1093,7 @@ class Record(StampedOnce):
         # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
         # A custom source writes them already: its records name a connector the previous release's schema refuses
         # anyway, so the field adds no new way for a rolled-back release to fail on them.
-        if (SOURCE_ATTRIBUTES_WRITE or self.connector_name == Connectors.CUSTOM_SOURCE) and self.source_attributes is not None:
+        if stores_values(self.connector_name) and self.source_attributes is not None:
             if writes_claims(self.connector_name):
                 # The claim writer owns the map: it merges the values after this upsert commits, so a write here would
                 # replace the keys of every other chunk. The upsert records the version its fields were read at.
@@ -1450,6 +1474,14 @@ class MessageRecord(Record):
     has_attachments: bool | None = None
     has_links: bool | None = None
     has_edits: bool | None = None
+    # Who posted the messages (HUMAN, APP or MIXED), and the posting apps' keys with their names at the same index;
+    # [] for a record people wrote. Once read (``writers_read``, or a kind is set) all three are written, a None as
+    # null: a burst re-saved with an app that names no key must not keep the apps an earlier save stored. Not read:
+    # none is written and the stored ones stay.
+    writer_kind: str | None = None
+    app_ids: list[str] | None = None
+    app_names: list[str] | None = None
+    writers_read: bool = False
 
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         """Returns formatted message-specific metadata for LLM context"""
@@ -1497,6 +1529,9 @@ class MessageRecord(Record):
             **({"hasAttachments": self.has_attachments} if self.has_attachments is not None else {}),
             **({"hasLinks": self.has_links} if self.has_links is not None else {}),
             **({"hasEdits": self.has_edits} if self.has_edits is not None else {}),
+            **({"writerKind": self.writer_kind, "appIds": self.app_ids if self.app_names is not None else None,
+                "appNames": self.app_names if self.app_ids is not None else None}
+               if self.writers_read or self.writer_kind is not None else {}),
         }
 
     @staticmethod
@@ -1549,6 +1584,9 @@ class MessageRecord(Record):
             has_attachments=message_doc.get("hasAttachments"),
             has_links=message_doc.get("hasLinks"),
             has_edits=message_doc.get("hasEdits"),
+            writer_kind=message_doc.get("writerKind"),
+            app_ids=message_doc.get("appIds"),
+            app_names=message_doc.get("appNames"),
             in_thread=message_doc.get("inThread"),
             is_edited=message_doc.get("isEdited", False),
             author_id=message_doc.get("authorId"),
