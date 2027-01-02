@@ -462,6 +462,19 @@ class TestBoxGetPermissions:
         perms = await box_connector._get_permissions("d1", "folder", ds=box_connector.data_source)
         assert [p.external_id for p in perms] == ["u2", "u3"]
 
+    async def test_a_viewer_uploader_may_edit_and_a_previewer_uploader_may_not(self, box_connector) -> None:
+        collab_data = {"entries": [
+            {"accessible_by": {"id": "u2", "type": "user", "login": "pu@test.com"}, "role": "previewer uploader"},
+            {"accessible_by": {"id": "u3", "type": "user", "login": "vu@test.com"}, "role": "viewer uploader"},
+            {"accessible_by": {"id": "u4", "type": "user", "login": "v@test.com"}, "role": "viewer"},
+        ]}
+        box_connector.data_source.collaborations_get_folder_collaborations = AsyncMock(
+            return_value=MagicMock(success=True, data=collab_data)
+        )
+        perms = await box_connector._get_permissions("d1", "folder", ds=box_connector.data_source)
+        assert {p.external_id: p.type for p in perms} == {
+            "u2": PermissionType.READ, "u3": PermissionType.WRITE, "u4": PermissionType.READ}
+
     async def test_folder_permissions(self, box_connector):
         collab_data = {
             "entries": [
