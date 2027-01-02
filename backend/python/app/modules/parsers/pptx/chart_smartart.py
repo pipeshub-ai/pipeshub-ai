@@ -41,6 +41,11 @@ logger = logging.getLogger(__name__)
 MAX_CHART_ROWS = 2_000
 # Rows past MAX_CHART_CELLS // columns are not built (one counts-only line says so); series are never dropped.
 MAX_CHART_CELLS = 200_000
+# Plots and axes of one chart that are looked at. Office draws at most two groups of axes with a few kinds of plot on each.
+MAX_CHART_PLOTS = 32
+MAX_CHART_AXES = 32
+# Levels of a chart's categories that are read, from the labels beside the values outwards.
+MAX_CATEGORY_LEVELS = 16
 # shortcut: a character budget, not tokens. Number-heavy table text runs about 1.5 characters per cl100k token, so a
 # block stays near 400 tokens: inside a 512-token embedding window with room for a context line. A deployment with a
 # smaller window cuts a block into windows again; count tokens here if one ever does.
@@ -53,6 +58,14 @@ MIN_HEADER_CELL_CHARS = 24
 MAX_DIAGRAM_NODES = 2_000
 MAX_DIAGRAM_CHARS = 20_000
 MAX_DIAGRAM_NODE_CHARS = 1_000
+# One file's charts together (and, counted apart, its diagrams). Any number of frames may name one part, and each is read
+# and adds its text again, so the caps above do not bound a file. Checked before a part is read: the one that passes a
+# limit is kept whole.
+MAX_DOCUMENT_DRAWINGS = 2_000
+MAX_DOCUMENT_DRAWING_ELEMENTS = 2_000_000
+MAX_DOCUMENT_DRAWING_CHARS = 10_000_000
+# What a part that could not be read counts for, as its size is not known.
+UNREADABLE_DRAWING_ELEMENTS = 20_000
 
 _DGM = "{http://schemas.openxmlformats.org/drawingml/2006/diagram}"
 _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -71,16 +84,78 @@ def pptx_format_option() -> PowerpointFormatOption:
     return PowerpointFormatOption(backend=ChartAndDiagramTextBackend)
 
 
+class DrawingBudget:
+    """What one document's charts, or its diagrams, may still cost. A backend, made for one document, holds its own. A
+    chart past it stays as a picture without text or image, and so does the first diagram past it, which stands for
+    all that are left out. One warning says so for each."""
+
+    def __init__(self) -> None:
+        self._drawings = self._elements = self._chars = 0
+        self._logged = False
+
+    def take(self) -> bool:
+        """Count one more drawing, or answer False when the document's budget is spent and it is not to be read."""
+        if (
+            self._drawings < MAX_DOCUMENT_DRAWINGS
+            and self._elements < MAX_DOCUMENT_DRAWING_ELEMENTS
+            and self._chars < MAX_DOCUMENT_DRAWING_CHARS
+        ):
+            self._drawings += 1
+            return True
+        if not self._logged:
+            self._logged = True
+            logger.warning(
+                "drawing_text.budget_spent",
+                extra={"drawing_count": self._drawings, "element_count": self._elements, "char_count": self._chars},
+            )
+        return False
+
+    def add_part(self, root: Any) -> None:  # noqa: ANN401 - an lxml element
+        self._elements += int(etree._Element.xpath(root, "count(.//*)"))
+
+    def add_unreadable_part(self) -> None:
+        self._elements += UNREADABLE_DRAWING_ELEMENTS
+
+    def add_text(self, texts: list[str]) -> None:
+        self._chars += sum(map(len, texts))
+
+
 class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401 - Docling's
+        self._chart_budget = DrawingBudget()
+        self._diagram_budget = DrawingBudget()
+        super().__init__(*args, **kwargs)
+
+    def _chart_to_table_data(self, chart: Any, plots: Any) -> None:  # noqa: ANN401 - Docling's
+        """No table of a chart's values beside its picture: ``chart_text`` makes the text, and nothing reads the table."""
+
+    def _add_picture_without_image(self, shape, parent_slide, slide_ind, doc, slide_size) -> None:  # noqa: ANN001
+        try:
+            prov = self._generate_prov(shape, slide_ind, "", slide_size)
+        except MemoryError:
+            raise
+        except Exception:  # a malformed frame: kept without its position, and never fails the deck
+            prov = None
+        doc.add_picture(parent=parent_slide, prov=prov)
+
     def _handle_chart(self, shape, parent_slide, slide_ind, doc, slide_size):  # noqa: ANN001, ANN202 - Docling's
+        if not self._chart_budget.take():
+            self._add_picture_without_image(shape, parent_slide, slide_ind, doc, slide_size)
+            return
+        texts_before, pictures_before = len(doc.texts), len(doc.pictures)
         try:
             super()._handle_chart(shape, parent_slide, slide_ind, doc, slide_size)
         except MemoryError:
             raise
         except Exception as exc:  # Docling cannot classify or tabulate every chart; that never fails the deck
             logger.warning("pptx.chart_picture_skipped", extra={"slide_number": slide_ind + 1, "error_type": type(exc).__name__})
+        # Docling adds the chart's whole title as the picture's caption, which ``chart_text`` cuts short.
+        self._chart_budget.add_text([item.text for item in doc.texts[texts_before:]])
         try:
-            texts = chart_text(shape.chart, slide_ind + 1)
+            chart = shape.chart
+            self._chart_budget.add_part(chart.element)
+            texts = chart_text(chart, slide_ind + 1)
+            self._chart_budget.add_text(texts)
         except MemoryError:
             raise
         except Exception as exc:  # one unreadable chart never fails the deck
@@ -91,7 +166,9 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
             provs = [self._generate_prov(shape, slide_ind, text, slide_size) for text in texts]
             for text, prov in zip(texts, provs):
                 # Added inside the walk, so a hidden chart's text is moved to the invisible layer with its picture.
-                doc.add_text(label=DocItemLabel.TEXT, text=text, parent=parent_slide, prov=prov)
+                item = doc.add_text(label=DocItemLabel.TEXT, text=text, parent=parent_slide, prov=prov)
+                if len(doc.pictures) > pictures_before and not doc.pictures[pictures_before].references:
+                    doc.pictures[pictures_before].references.append(item.get_ref())  # this picture's values are indexed
         except MemoryError:
             raise
         except Exception as exc:  # a malformed frame (position, or an item Docling refuses) skips this chart only
@@ -107,12 +184,18 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
         slide_groups = {group.name: group for group in doc.groups if group.name.startswith("slide-")}
         size = Size(width=self.pptx_obj.slide_width, height=self.pptx_obj.slide_height)
         start, end = self.page_range
+        left_out = False
         for slide_ind, slide in list(enumerate(self.pptx_obj.slides))[start - 1:end]:
             group = slide_groups.get(f"slide-{slide_ind}")
             if group is None:
                 continue
             hidden_slide = slide._element.get("show") in ("0", "false")
             for frame, hidden in self._diagram_frames(slide.shapes, hidden=False):
+                if not self._diagram_budget.take():
+                    if not left_out and not hidden and not hidden_slide:
+                        left_out = True
+                        self._add_picture_without_image(frame, group, slide_ind, doc, size)
+                    continue
                 text = self._diagram_text(slide, frame, slide_ind + 1)
                 if not text:
                     continue
@@ -137,15 +220,18 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
             elif shape._element.xpath("./a:graphic/a:graphicData/@uri") == [_DIAGRAM_URI]:
                 yield shape, shape_hidden
 
-    @staticmethod
-    def _diagram_text(slide: Any, frame: Any, slide_number: int) -> str | None:  # noqa: ANN401
+    def _diagram_text(self, slide: Any, frame: Any, slide_number: int) -> str | None:  # noqa: ANN401
         try:
             rel_id = frame._element.xpath("./a:graphic/a:graphicData/*")[0].get(f"{_R}dm")
             root = etree.fromstring(slide.part.related_part(rel_id).blob, _XML_PARSER)
+            self._diagram_budget.add_part(root)
             lines, total, cut = diagram_lines(root)
+            text = "\n".join(lines)
+            self._diagram_budget.add_text([text])
         except MemoryError:
             raise
         except Exception as exc:  # a missing or malformed data part skips this diagram only
+            self._diagram_budget.add_unreadable_part()
             logger.warning("pptx.diagram_text_skipped", extra={"slide_number": slide_number, "error_type": type(exc).__name__})
             return None
         if len(lines) < total or cut:
@@ -153,7 +239,7 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
                 "pptx.diagram_text_capped",
                 extra={"slide_number": slide_number, "node_count": total, "kept_count": len(lines), "cut_count": cut},
             )
-        return "\n".join(lines) or None
+        return text or None
 
 
 # -- charts ------------------------------------------------------------------------------------------------------------
@@ -166,7 +252,7 @@ def chart_text(chart: Any, slide_number: int) -> list[str]:  # noqa: ANN401 - a 
 
     Read from the chart XML, not python-pptx's plot classes: python-pptx has no class for 3-D, bar-of-pie, stock or
     surface plots, and its readers walk every declared point. At most ``MAX_CHART_ROWS`` rows are built."""
-    plots = MsPowerpointDocumentBackend._chart_plots(chart)
+    plots = MsPowerpointDocumentBackend._chart_plots(chart)[:MAX_CHART_PLOTS]
     if not plots:
         return []
     date1904 = bool(chart.element.date_1904)
@@ -215,7 +301,7 @@ def _kind(x_chart: Any, plot: Any) -> str:  # noqa: ANN401
 
 def _axes(chart: Any, x_chart: Any, tags: str) -> list[Any]:  # noqa: ANN401
     ids = set(_xp(x_chart, "./c:axId/@val"))
-    found = _xp(chart.element.chart.plotArea, " | ".join(f"./{tag}" for tag in tags.split()))
+    found = _xp(chart.element.chart.plotArea, " | ".join(f"./{tag}" for tag in tags.split()))[:MAX_CHART_AXES]
     return [axis for axis in found if ids & set(_xp(axis, "./c:axId/@val"))]
 
 
@@ -258,9 +344,9 @@ def _category_table(
     names, columns, formats = [], [], {}
     for x, ser, index in series:
         if x not in formats:
-            formats[x] = next((f for f in map(_axis_format, _axes(chart, x, "c:valAx")) if f), None)
+            formats[x] = (next((f for f in map(_axis_format, _axes(chart, x, "c:valAx")) if f), None), _label_format(x))
         names.append(_series_name(ser, index))
-        values, declared = _values(ser, "c:val", x, formats[x], date1904=date1904, limit=limit)
+        values, declared = _values(ser, "c:val", *formats[x], date1904=date1904, limit=limit)
         columns.append(values)
         total = max(total, declared)
     header = [_axis_title(axis) or ("Category" if labels else "Point"), *names]
@@ -280,7 +366,7 @@ def _categories(axis: Any, x_chart: Any, *, date1904: bool, limit: int) -> tuple
         return [], 0
     cat = found[0]
     declared = _count(cat)
-    levels = _xp(cat, ".//c:multiLvlStrCache/c:lvl")
+    levels = _xp(cat, ".//c:multiLvlStrCache/c:lvl")[:MAX_CATEGORY_LEVELS]
     if levels:
         # A level's point idx is the first leaf it spans; the first level is the leaves'. One label per idx, so
         # duplicate indexes in a crafted part cost nothing per leaf.
@@ -343,19 +429,22 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "\u2026"
 
 
+def _label_format(element: Any) -> str | None:  # noqa: ANN401
+    """The format an author set for the data labels of a series or a plot."""
+    return _unlinked_format(_xp(element, "./c:dLbls/c:numFmt"))
+
+
 def _values(
-    ser: Any, tag: str, x_chart: Any, axis_format: str | None, *, date1904: bool, limit: int,  # noqa: ANN401
+    ser: Any, tag: str, axis_format: str | None, plot_label_format: str | None, *, date1904: bool, limit: int,  # noqa: ANN401
 ) -> tuple[dict[int, str], int]:
-    """A series' cached points under *tag* below *limit*, by index, as the slide shows them, and how many it declares."""
+    """A series' cached points under *tag* below *limit*, by index, as the slide shows them, and how many it declares.
+    *plot_label_format*: read once for a plot, not for each of its series."""
     found = _xp(ser, f"./{tag}")
     if not found:
         return {}, 0
     source = found[0]
     # A data label's format is the plotted value's: X values and bubble sizes keep their axis or cache format.
-    label_format = (
-        _unlinked_format(_xp(ser, "./c:dLbls/c:numFmt")) or _unlinked_format(_xp(x_chart, "./c:dLbls/c:numFmt"))
-        if tag in _LABELLED_VALUES else None
-    )
+    label_format = (_label_format(ser) or plot_label_format) if tag in _LABELLED_VALUES else None
     cache_format = "".join(_xp(source, ".//c:formatCode/text()")) or None
     declared = _count(source)
     points: dict[int, str] = {}
@@ -384,13 +473,14 @@ def _xy_table(
     rows: list[list[str]] = []
     total = index = 0
     for x in plots:
+        labels = _label_format(x)
         for ser in _xp(x, "./c:ser"):
             name = _series_name(ser, index)
             index += 1
             room = max(limit - len(rows), 0)
-            xs, _ = _values(ser, "c:xVal", x, x_format, date1904=date1904, limit=room)
-            ys, count = _values(ser, "c:yVal", x, y_format, date1904=date1904, limit=room)
-            sizes, _ = _values(ser, "c:bubbleSize", x, None, date1904=date1904, limit=room) if sized else ({}, 0)
+            xs, _ = _values(ser, "c:xVal", x_format, None, date1904=date1904, limit=room)
+            ys, count = _values(ser, "c:yVal", y_format, labels, date1904=date1904, limit=room)
+            sizes, _ = _values(ser, "c:bubbleSize", None, None, date1904=date1904, limit=room) if sized else ({}, 0)
             total += count
             rows.extend(
                 [name, xs.get(i, ""), ys.get(i, ""), *([sizes.get(i, "")] if sized else [])] for i in range(min(count, room))

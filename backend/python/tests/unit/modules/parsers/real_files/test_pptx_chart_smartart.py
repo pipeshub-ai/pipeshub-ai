@@ -417,6 +417,153 @@ def test_a_diagram_past_the_cap_is_cut_and_says_so_in_the_log_without_its_text(
     assert_not_logged(caplog.records, "N00000", "N09999")
 
 
+def test_diagrams_past_the_document_budget_are_left_out_with_one_log_line(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    from pptx import Presentation
+
+    from app.modules.parsers.pptx import chart_smartart
+    from tests.support.log_capture import logged_line
+
+    deck = Presentation()
+    slide = _slide(deck, "Many")
+    for n in range(5):
+        _diagram(deck, slide.shapes, slide, _point("a", f"NODE-{n}"), left=n)
+    monkeypatch.setattr(chart_smartart, "MAX_DOCUMENT_DRAWINGS", 2)
+    with caplog.at_level(logging.WARNING, logger="app.modules.parsers.pptx.chart_smartart"):
+        container = _blocks(_save(deck))
+    assert _texts_on(container, 1, "- ") == ["- NODE-0", "- NODE-1"]
+    assert logged_line(caplog.records, logging.WARNING, "drawing_text.budget_spent").drawing_count == 2
+    # One picture without an image stands for those left out, so that the file can be said to be read in part.
+    assert [b.citation_metadata.slide_number for b in container.blocks if b.type == BlockType.IMAGE] == [1]
+
+
+@pytest.mark.parametrize(("limit", "value", "kept"), [
+    ("MAX_DOCUMENT_DRAWINGS", 2, 2), ("MAX_DOCUMENT_DRAWING_ELEMENTS", 1, 1), ("MAX_DOCUMENT_DRAWING_CHARS", 1, 1),
+])
+def test_charts_past_the_document_budget_keep_their_picture_without_text_and_diagrams_are_counted_apart(
+    limit: str, value: int, kept: int, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+
+    from app.modules.parsers.pptx import chart_smartart
+    from tests.support.log_capture import logged_line
+
+    deck = Presentation()
+    for n in range(4):
+        slide = _slide(deck, f"Slide {n}")
+        data = CategoryChartData()
+        data.categories = ["KCAT"]
+        data.add_series("KSER", (n,))
+        _chart(slide.shapes, "COLUMN_CLUSTERED", data)
+    _diagram(deck, slide.shapes, slide, _point("a", "NODE-APART"))
+    monkeypatch.setattr(chart_smartart, limit, value)
+    with caplog.at_level(logging.WARNING, logger="app.modules.parsers.pptx.chart_smartart"):
+        container = _blocks(_save(deck))
+    assert [len(_texts_on(container, n, "Chart")) for n in range(1, 5)] == [1] * kept + [0] * (4 - kept)
+    pictures = [b.citation_metadata.slide_number for b in container.blocks if b.type == BlockType.IMAGE]
+    assert pictures == [1, 2, 3, 4]
+    assert _texts_on(container, 4, "- ") == ["- NODE-APART"]
+    assert logged_line(caplog.records, logging.WARNING, "drawing_text.budget_spent").drawing_count == kept
+
+
+def test_a_chart_is_read_without_doclings_table_of_its_values(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    from docling_core.types.doc.document import DoclingDocument
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.chart.series import _BaseCategorySeries
+
+    from app.modules.parsers.pdf.docling_processor import _parse_document_in_worker
+
+    def walked(_self: object) -> tuple[float, ...]:
+        raise AssertionError("Docling read the values for its table")
+
+    monkeypatch.setattr(_BaseCategorySeries, "values", property(walked))
+    deck = Presentation()
+    data = CategoryChartData()
+    data.categories = ["KCAT-1", "KCAT-2"]
+    data.add_series("KSER", (1.5, 2.5))
+    _chart(_slide(deck, "One chart").shapes, "COLUMN_CLUSTERED", data)
+    with caplog.at_level(logging.WARNING, logger="app.modules.parsers.pptx.chart_smartart"):
+        document = DoclingDocument.model_validate_json(_parse_document_in_worker("deck.pptx", _save(deck)))
+    [picture] = document.pictures
+    assert picture.meta.classification.predictions and picture.meta.tabular_chart is None
+    assert any("| KCAT-2 | 2.5 |" in text.text for text in document.texts)
+    assert not caplog.records
+
+
+def _crafted(series: int, plots: int = 1, levels: int = 0) -> object:
+    """A chart whose XML is written here, as python-pptx reads it."""
+    from pptx.chart.chart import Chart
+    from pptx.oxml import parse_xml
+
+    points = '<c:ptCount val="1"/><c:pt idx="0"><c:v>7</c:v></c:pt>'
+    labels = "".join(f'<c:lvl><c:pt idx="0"><c:v>L{n}</c:v></c:pt></c:lvl>' for n in range(levels))
+    cat = f"<c:cat><c:multiLvlStrRef><c:f>S</c:f><c:multiLvlStrCache>{labels}</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>"
+    one = f"{cat if levels else ''}<c:val><c:numRef><c:f>S</c:f><c:numCache>{points}</c:numCache></c:numRef></c:val>"
+    drawn = "".join(f'<c:ser><c:idx val="{n}"/><c:order val="{n}"/>{one}</c:ser>' for n in range(series))
+    area = "".join(f'<c:barChart><c:barDir val="col"/>{drawn}<c:axId val="{n}"/></c:barChart>' for n in range(plots))
+    area += "".join(f'<c:catAx><c:axId val="{n}"/></c:catAx>' for n in range(plots))
+    ns = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+    return Chart(parse_xml(f'<c:chartSpace xmlns:c="{ns}"><c:chart><c:plotArea>{area}</c:plotArea></c:chart></c:chartSpace>'), None)
+
+
+def test_a_plot_is_looked_at_once_for_all_its_series(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.parsers.pptx import chart_smartart
+
+    looked_at: list[str] = []
+    plain = chart_smartart._xp
+
+    def counted(element: object, expression: str) -> list[object]:
+        looked_at.append(element.tag.rpartition("}")[2])  # type: ignore[attr-defined]
+        return plain(element, expression)
+
+    monkeypatch.setattr(chart_smartart, "_xp", counted)
+
+    def looks(**shape: int) -> tuple[int, int]:
+        """(at a plot or the plot area, which is as long as the chart is large; in all)."""
+        looked_at.clear()
+        assert chart_smartart.chart_text(_crafted(**shape), 1)
+        return sum(tag in ("barChart", "plotArea") for tag in looked_at), len(looked_at)
+
+    assert looks(series=200)[0] == looks(series=10)[0]
+    assert looks(series=1, plots=400)[1] == looks(series=1, plots=chart_smartart.MAX_CHART_PLOTS)[1]
+
+
+def test_the_levels_of_a_category_are_read_from_the_values_outwards_up_to_a_limit() -> None:
+    from app.modules.parsers.pptx.chart_smartart import MAX_CATEGORY_LEVELS, chart_text
+
+    [text] = chart_text(_crafted(series=1, levels=3), 1)
+    assert "| L2 / L1 / L0 | 7 |" in text
+    [text] = chart_text(_crafted(series=1, levels=500), 1)
+    assert f"| L{MAX_CATEGORY_LEVELS - 1} / " in text and " / L0 | 7 |" in text
+
+
+def test_the_whole_title_docling_adds_as_a_caption_spends_the_document_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+
+    from app.modules.parsers.pptx import chart_smartart
+
+    title = "LONGTITLE " + "x" * 4_000
+    deck = Presentation()
+    for n in range(3):
+        data = CategoryChartData()
+        data.categories = ["KCAT"]
+        data.add_series("KSER", (n,))
+        chart = _chart(_slide(deck, f"Slide {n}").shapes, "COLUMN_CLUSTERED", data)
+        chart.has_title = True
+        chart.chart_title.text_frame.text = title
+    # More than the text this reader adds for the three charts, less than one whole title.
+    monkeypatch.setattr(chart_smartart, "MAX_DOCUMENT_DRAWING_CHARS", 3_000)
+    container = _blocks(_save(deck))
+    assert [sum("x" * 4_000 in str(b.data) for b in container.blocks if b.citation_metadata.slide_number == n)
+            for n in (1, 2, 3)] == [1, 0, 0]
+
+
 def test_a_broken_diagram_frame_is_skipped_and_the_rest_is_kept(
     smartart_blocks: BlocksContainer, caplog: pytest.LogCaptureFixture
 ) -> None:
