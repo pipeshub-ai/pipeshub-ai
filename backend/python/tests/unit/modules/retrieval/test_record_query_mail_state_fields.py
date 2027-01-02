@@ -10,13 +10,13 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+
+from app.config.constants.arangodb import Connectors
 from app.models.mail_state import (
     MAIL_FLAG_STATUSES,
     MAIL_IMPORTANCES,
     MAIL_STATE_PROPERTIES,
 )
-
-from app.config.constants.arangodb import Connectors
 from app.modules.retrieval import record_fields
 from app.modules.retrieval.record_fields import (
     FIELDS,
