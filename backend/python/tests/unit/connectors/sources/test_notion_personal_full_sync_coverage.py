@@ -238,6 +238,16 @@ class FakeStore(DataSourceEntitiesProcessor):
         self.indexed.append(record.external_record_id)
         self._write(record)
 
+    async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool:
+        """A revision written alone, as the re-check writes one: no save, no indexing."""
+        by_id = self.by_id()
+        for node in nodes:
+            record = by_id.get(node["_key"])
+            if record is None:
+                return False
+            record.external_revision_id = node["externalRevisionId"]
+        return True
+
     async def on_record_deleted(self, record_id: str) -> None:
         for ext, record in list(self.records.items()):
             if record.id == record_id:
