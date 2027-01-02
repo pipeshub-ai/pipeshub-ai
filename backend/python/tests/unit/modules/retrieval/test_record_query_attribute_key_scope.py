@@ -22,7 +22,13 @@ from app.modules.retrieval.attribute_key_scope import (
     in_key_scope,
 )
 from app.modules.retrieval.record_query import attributes as attr
-from app.modules.retrieval.record_query.evaluate import tally
+from app.modules.retrieval.record_query.evaluate import (
+    NO_VALUE,
+    NOT_KEPT,
+    aggregate_value,
+    tally,
+    unassigned,
+)
 from app.modules.retrieval.record_query.model import RecordQuery
 from tests.unit.connectors.attributes import notion_world as world
 
@@ -93,6 +99,22 @@ def test_a_negated_any_of_over_two_data_sources_keys_matches_the_rows_neither_br
     assert _ask(where, list(_notion_rows().values()), DEFS) == ({"retired", "empty", "deal"}, {})
     plain = [{"any_of": [{"field": TASKS_STAGE, "in": ["o-build"]}, {"field": DEALS_STAGE, "missing": False}]}]
     assert _ask(plain, list(_notion_rows().values()), DEFS) == ({"shipped", "deal"}, {})
+
+
+TASKS_ESTIMATE = f"{APP}/{world.ref(world.DS_TASKS, 'es')}"
+
+
+def test_grouped_or_summed_by_a_tasks_key_the_deals_row_and_the_page_are_not_counted_as_empty() -> None:
+    binding = attr.AttributeBinding(DEFS, frozenset(DEFS))
+    rows = {k: attr.resolve_row(dict(r), binding) for k, r in _notion_rows().items()}
+    outside = [rows["deal"], rows["page"]]
+    tasks = [r for k, r in rows.items() if k not in ("deal", "page")]
+    summed = RecordQuery.model_validate({"aggregate": {"op": "sum", "field": TASKS_ESTIMATE}})
+    assert aggregate_value(summed, list(rows.values())) == aggregate_value(summed, tasks)
+    assert aggregate_value(summed, outside) == (None, 0, 0)
+    grouped = RecordQuery.model_validate({"group_by": {"field": TASKS_STAGE}})
+    apart = {g.key: (g.label, g.count) for g in unassigned(grouped, list(rows.values()))}
+    assert apart == {NO_VALUE: (f"(no {TASKS_STAGE})", 1), NOT_KEPT: (f"({TASKS_STAGE} does not apply)", 2)}
 
 
 def test_a_row_of_another_data_source_is_not_unknown_while_the_key_is_read() -> None:
