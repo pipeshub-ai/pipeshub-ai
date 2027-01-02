@@ -107,3 +107,11 @@ async def test_a_folder_has_no_editor_dropbox_tells(team: DropboxConnector) -> N
     folder = FolderMetadata(name="Team", id="id:f", path_lower="/team", path_display="/Team")
     record = await _record(team, folder)
     assert record.last_modified_by is None and record.people_unknown == [LAST]
+
+
+async def test_dropboxs_block_hash_is_not_stored_as_the_files_sha256(team: DropboxConnector) -> None:
+    # content_hash is SHA-256 over the SHA-256 of each 4 MB block, not the SHA-256 of the file's bytes.
+    entry = _file(ANN)
+    entry.content_hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    record = await _record(team, entry)
+    assert record.sha256_hash is None
