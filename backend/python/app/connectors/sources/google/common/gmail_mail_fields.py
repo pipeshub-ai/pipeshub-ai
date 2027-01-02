@@ -9,7 +9,7 @@ from app.connectors.sources.google.common.gmail_attachment_rule import (
     gmail_has_attachment,
 )
 from app.models.mail_fields import address_fields, mailbox_id_or_none
-from app.utils.mail_address import split_address_header
+from app.utils.mail_address import mail_addresses, split_address_header
 
 _ADDRESS_HEADERS = ("from", "to", "cc")
 
@@ -40,8 +40,11 @@ def _address_headers(message: dict[str, Any]) -> dict[str, list[str]] | None:
 
 
 def _sender(values: list[str]) -> str | None:
-    # RFC 5322 allows one From field; a message with two that differ names no one sender.
-    return values[0] if len(set(values)) == 1 else None
+    # RFC 5322 allows one From field, and it is a mailbox-list (section 3.6.2): a message with two fields that differ,
+    # or one field naming more than one author, names no one sender.
+    if len(set(values)) != 1:
+        return None
+    return values[0] if len(set(mail_addresses(values[0], limit=None))) <= 1 else None
 
 
 def _entries(values: list[str]) -> list[str]:
