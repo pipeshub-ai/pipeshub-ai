@@ -156,14 +156,30 @@ async def files_by_pattern(
     """
     # Anchor the DB-side filter on the pattern's literal prefix so the index does
     # the work; the glob itself is applied in Python.
-    prefix = pattern.split("*", 1)[0]
-    scan_limit = scan_limit or _SELECT_SCAN_LIMIT
+    files, capped = await _code_files_under(
+        graph_provider, org_id, pattern.split("*", 1)[0], scan_limit or _SELECT_SCAN_LIMIT, connector_id, repo,
+    )
+    paths: dict[str, str] = {}
+    commits: dict[str, str | None] = {}
+    for row in files:
+        key = row.get("_key") or row.get("id")
+        path = row.get("filePath")
+        if not key or not path or not path_matches(path, pattern):
+            continue
+        paths[key] = path
+        commits[key] = row.get("commitSha")
+    return paths, capped, commits
 
+
+async def _code_files_under(
+    graph_provider: IGraphDBProvider, org_id: str, prefix: str, scan_limit: int, connector_id: str | None, repo: str | None,
+) -> tuple[list[dict], bool]:
+    """``(codeFiles rows under prefix, scan_capped)``: of the org, or, once the scope is filled, of the connector (and ``repo``'s groups)."""
     async def scan(filters: dict[str, Any], limit: int) -> list[dict]:
         # One field list for every scan (the leftover window needs connectorId): the list is written into the Cypher text.
         return [_unwrap(row) for row in await graph_provider.get_nodes_by_field_prefix(
             collection=_CODE_FILES, field_name="filePath", prefix=prefix, filters=filters, limit=limit,
-            raise_on_error=True, return_fields=["_key", "filePath", "commitSha", "connectorId"],
+            raise_on_error=True, return_fields=["_key", "filePath", "commitSha", "connectorId", "language", "fileRole"],
         ) or []]
 
     if not (connector_id and await _path_scope_ready(graph_provider, org_id)):
@@ -189,16 +205,7 @@ async def files_by_pattern(
             unscoped = [row for row in window if not row.get("connectorId")]
             capped = bool(unscoped) and len(window) >= left
             files += unscoped
-    paths: dict[str, str] = {}
-    commits: dict[str, str | None] = {}
-    for row in files:
-        key = row.get("_key") or row.get("id")
-        path = row.get("filePath")
-        if not key or not path or not path_matches(path, pattern):
-            continue
-        paths[key] = path
-        commits[key] = row.get("commitSha")
-    return paths, capped, commits
+    return files, capped
 
 
 async def _select_by_path(
@@ -306,23 +313,13 @@ async def _list_children(
     `_group_rows` is built from edge rows, so a file nothing imports would be
     invisible there. An inventory has to come from the file list itself.
 
-    The prefix scan is only org-scoped, so a path two repos share would
-    otherwise list files from a connector the caller did not ask for and may not
-    be allowed to read. Both the subdirectory rollup and the file list are built
-    from the gated rows only.
+    The scan is scoped to the connector (and ``repo``) once the scope is filled, so other repositories'
+    files do not use up its limit; before that it is org-wide. Either way a path two repos share could
+    list files from a connector the caller did not ask for and may not be allowed to read, so both the
+    subdirectory rollup and the file list are built from the gated rows only.
     """
     prefix = prefix.rstrip("/") + "/" if prefix.strip("/") else ""
-    rows = [
-        _unwrap(raw)
-        for raw in await graph_provider.get_nodes_by_field_prefix(
-            collection=_CODE_FILES,
-            field_name="filePath",
-            prefix=prefix,
-            filters={"orgId": org_id},
-            limit=_LIST_SCAN_LIMIT,
-            raise_on_error=True,
-        ) or []
-    ]
+    rows, scan_capped = await _code_files_under(graph_provider, org_id, prefix, _LIST_SCAN_LIMIT, connector_id, repo)
     visible = await _visible_record_ids(
         graph_provider, org_id, user_id, connector_id,
         {key for row in rows if (key := (row.get("_key") or row.get("id")))}, repo,
@@ -353,14 +350,13 @@ async def _list_children(
     for row, record_id, commit in shown:
         saw_commit(row["path"], record_id, commit)
     await name_repos_of_shared_paths(graph_provider, org_id, ((rid, row) for row, rid, _ in shown), "path")
-    scanned = len(rows)
     return {
         "directories": [
             {"path": f"{prefix}{name}", "files": n, "select": f"{prefix}{name}/"}
             for name, n in sorted(dirs.items(), key=lambda kv: (-kv[1], kv[0]))
         ][:limit],
         "files": [row for row, _, _ in shown],
-        "truncated": scanned >= _LIST_SCAN_LIMIT or len(files) > limit or len(dirs) > limit,
+        "truncated": scan_capped or len(files) > limit or len(dirs) > limit,
     }
 
 
@@ -424,8 +420,8 @@ async def query_code_graph_impl(
         )
         # An empty listing means this was never a directory. `conversations/
         # stream` is a URL fragment; answering it with "no such directory" is a
-        # dead end for something free text finds.
-        if listing["directories"] or listing["files"]:
+        # dead end for something free text finds. An empty listing that was cut short is not proof of that.
+        if listing["directories"] or listing["files"] or listing["truncated"]:
             return {
                 "select": select,
                 "resolved_as": "directory",
