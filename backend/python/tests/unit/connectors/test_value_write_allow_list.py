@@ -73,10 +73,12 @@ def _stored_row(connector: Connectors) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- the list and its guard
 
-def test_the_list_ships_with_no_connector() -> None:
-    """Each connector joins in its own reviewed change; this release writes no connector's values."""
-    assert entities.SOURCE_ATTRIBUTE_WRITERS == frozenset()
-    assert not any(entities.writes_values(c) for c in Connectors)
+def test_the_list_holds_the_connectors_that_joined_it() -> None:
+    """Each connector joins in its own reviewed change. The personal GitHub connector (issue labels) is the first;
+    GitHub Teams, a separate connector, is not on it."""
+    assert entities.SOURCE_ATTRIBUTE_WRITERS == frozenset({Connectors.GITHUB})
+    assert [c for c in Connectors if entities.writes_values(c)] == [Connectors.GITHUB]
+    assert not entities.writes_values(Connectors.GITHUB_TEAMS)
 
 
 def test_the_list_is_read_only_through_writes_values_and_the_old_global_switch_is_gone() -> None:
@@ -115,7 +117,8 @@ def test_a_name_that_is_no_connector_writes_nothing(monkeypatch: pytest.MonkeyPa
 # ---------------------------------------------------------------- the write side
 
 @pytest.mark.parametrize("connector", FAMILIES)
-def test_with_the_list_empty_no_family_stores_a_value(connector: Connectors) -> None:
+def test_with_the_list_empty_no_family_stores_a_value(monkeypatch: pytest.MonkeyPatch, connector: Connectors) -> None:
+    _only(monkeypatch)
     assert "sourceAttributes" not in _ticket(connector).to_arango_base_record()
     assert not entities.writes_claims(connector)
 
@@ -140,13 +143,15 @@ def test_one_connector_on_the_list_writes_its_values_and_no_other_does(
 def test_claims_need_the_connector_on_the_list_as_well_as_the_change_marker(
         monkeypatch: pytest.MonkeyPatch, connector: Connectors) -> None:
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+    _only(monkeypatch)
     assert not entities.writes_claims(connector)
     _only(monkeypatch, connector)
     assert entities.writes_claims(connector)
     assert not any(entities.writes_claims(o) for o in entities.CLAIM_WRITING_CONNECTORS if o is not connector)
 
 
-def test_a_custom_source_keeps_writing_its_attributes_with_the_list_empty() -> None:
+def test_a_custom_source_keeps_writing_its_attributes_with_the_list_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    _only(monkeypatch)
     assert _ticket(Connectors.CUSTOM_SOURCE).to_arango_base_record()["sourceAttributes"] is not None
 
 
@@ -183,8 +188,9 @@ def _catalog(definitions: list[AttributeDefinition], reads: list[str]) -> ra.Cat
     return ra.Catalog({d.key: d for d in definitions}, definitions, load_coverage)
 
 
-async def test_with_the_list_empty_no_key_answers_though_its_coverage_says_indexed() -> None:
+async def test_with_the_list_empty_no_key_answers_though_its_coverage_says_indexed(monkeypatch: pytest.MonkeyPatch) -> None:
     """A stored value that no connector refreshes is unknown: never a value, never absent."""
+    _only(monkeypatch)
     definitions = [_definition(c) for c in FAMILIES]
     reads: list[str] = []
     binding = await _catalog(definitions, reads).covered(attr.AttributeBinding({d.key: d for d in definitions}))

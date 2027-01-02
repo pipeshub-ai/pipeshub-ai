@@ -24,6 +24,12 @@ lists every issue; one in a run without labels leaves both, so a waiting pass ne
 A sweep from the first issue in such a run stores issues without values, so it marks the repository owed itself. A
 place saved with no watermark is therefore always one a run with labels left, and a sweep that reads on from it still
 lists every issue.
+
+A repository swept from a watermark since before its values were written (an install that synced before the connector
+wrote them) was never listed whole, so its key would never read ``indexed`` without a full sync. A run that read the
+labels meets that owe itself, paced: it starts listing such repositories from their first issue until about
+``PACED_REREAD_PAGES`` issue pages are started (at least one repository a run), counted from each one's last known
+issue total. The rest keep their watermark until a later run.
 """
 
 from __future__ import annotations
@@ -36,12 +42,17 @@ from app.connectors.core.attributes.kit import DefinitionsPass, DefinitionsUnrea
 from app.connectors.core.attributes.type_gen_floor import type_gen_floor
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.sources.github import issue_labels
-from app.connectors.sources.github_teams.common.utils import resume_fields_to_clear
+from app.connectors.sources.github_teams.common.utils import (
+    resume_fields_to_clear,
+    sync_window_start,
+)
+from app.connectors.sources.github_teams.constants import ISSUE_PAGE_SIZE
 from app.connectors.sources.github_teams.issues import IssuesSync
 from app.connectors.sources.github_teams.models import GitHubLiterals
 from app.models import entities
 from app.models.entities import TicketRecord
 from app.modules.attributes import keys as attribute_keys
+from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageStore
 from app.modules.attributes.values_pass import ChunkRead
 from app.utils import error_class
 from app.utils.logging_fields import log_event
@@ -59,6 +70,9 @@ REREAD_OWED = "labels_reread_owed"
 #: In a repository's issues checkpoint: a sweep listed every issue with its values since the mark above was last met.
 LISTED_WHOLE = "labels_listed_whole"
 _WORK_ITEMS = "-work-items"
+#: Issue pages (of ``ISSUE_PAGE_SIZE``) a run starts re-reading for repositories never listed whole; a small share of the
+#: 5,000 calls an hour GitHub gives a token, so the re-reads never crowd out a sync's own calls.
+PACED_REREAD_PAGES = 50
 
 
 class _BudgetSpent(Exception):
@@ -88,9 +102,11 @@ class LabelAttributes:
         self.covered: set[str] = set()
         # Issues groups whose owe this run met by dropping the watermark: their sweep lists from the first issue.
         self.owe_met: set[str] = set()
+        self._paced_pages = 0  # issue pages this run's paced re-reads were counted at
         self.claims_unwritten = False
         self.claim_write_failures = 0  # counted, so a sweep can tell a failure of its own from another repository's
         self._unvalued: set[str] = set()  # issues stored this run without their values (claim writer only)
+        self.unvalued_stored = 0  # counted, so a sweep can tell whether it stored an issue without its values
 
     def kit(self) -> AttributeKit:
         name = self.c.connector_name
@@ -124,7 +140,8 @@ class LabelAttributes:
         try:
             found = await self.kit().register(self.c.config_service, self.c.data_entities_processor.org_id, definitions,
                                               floor=type_gen_floor(self.c.data_entities_processor.data_store_provider, self.c.connector_id, self.c.data_entities_processor.org_id),
-                                              before_retype=self._owe_retyped_values if self.claims_on() else None)
+                                              before_retype=self._owe_retyped_values if self.claims_on() else None,
+                                              options_lost=self._owe_retyped_values if self.claims_on() else None)
         except Exception as e:
             error_class.log_failure(self.c.logger, "github.labels.register_failed", e, include_error_text=False,
                                     connector_id=self.c.connector_id, repos=len(definitions))
@@ -136,7 +153,8 @@ class LabelAttributes:
         self.found = found
 
     async def _owe_retyped_values(self, keys: frozenset[str]) -> None:
-        """Before the save that retypes ``keys``: each one's repository is listed from its first issue at its next
+        """Before the save that retypes ``keys``, or drops a label they listed (GitHub removes a deleted label from every
+        issue, and its docs do not say the issues' ``updated_at`` moves): each one's repository is listed from its first issue at its next
         sweep. Stored in its issues checkpoint, so a run cut off after this still owes it; a write that fails fails the
         save, and the next pass sees the change again."""
         repo_ids = sorted({attribute_keys.parse_key(k).parts[-1] for k in keys})
@@ -150,11 +168,16 @@ class LabelAttributes:
         module docstring). A write that fails raises, so the sweep does not run on a mark it could not keep."""
         if not group_id.endswith(_WORK_ITEMS) or not entities.writes_values(self.c.connector_name) or not self.claims_on():
             return checkpoint
+        if checkpoint.get(LISTED_WHOLE) and sync_window_start(self.c.sync_filters) is not None:
+            # Before the sweep, so one that fails cannot leave the mark: the listing starts at the window (or from a
+            # watermark behind one) and never reaches the issues last changed before it, so once the window is lifted
+            # the repository is listed whole again before it counts.
+            checkpoint = await self.drop_listed_whole(group_id, checkpoint)
         if self.found is None:
             if checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is not None or checkpoint.get(REREAD_OWED):
                 return checkpoint
             change: dict[str, Any] = {REREAD_OWED: True, LISTED_WHOLE: None}
-        elif not checkpoint.get(REREAD_OWED):
+        elif not checkpoint.get(REREAD_OWED) and not self._paced(group_id, checkpoint):
             return checkpoint
         elif group_id.removesuffix(_WORK_ITEMS) in self.found.fetched:
             change = {REREAD_OWED: None, LISTED_WHOLE: None, GitHubLiterals.LAST_SYNC_TIME.value: None,
@@ -168,6 +191,34 @@ class LabelAttributes:
                       repo_id=group_id.removesuffix(_WORK_ITEMS))
         return {**checkpoint, **change}
 
+    async def drop_listed_whole(self, group_id: str, checkpoint: dict[str, Any]) -> dict[str, Any]:
+        """``checkpoint`` without ``LISTED_WHOLE``, stored: the repository has issues whose values no sweep since the mark
+        read, so it counts again only once a sweep lists it from its first issue."""
+        if not checkpoint.get(LISTED_WHOLE):
+            return checkpoint
+        await self.c.record_sync_point.update_sync_point(IssuesSync._checkpoint_key(group_id), {LISTED_WHOLE: None})
+        return {**checkpoint, LISTED_WHOLE: None}
+
+    def _paced(self, group_id: str, checkpoint: dict[str, Any]) -> bool:
+        """Whether this run starts listing from its first issue a fetched repository swept from a watermark that was
+        never listed whole (see the module docstring), within this run's ``PACED_REREAD_PAGES``. Not under a sync
+        window: its listing starts at the window, never lists the repository whole, and would be re-read every run."""
+        if (self.found is None or checkpoint.get(LISTED_WHOLE) or sync_window_start(self.c.sync_filters) is not None
+                or checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is None
+                or group_id.removesuffix(_WORK_ITEMS) not in self.found.fetched):
+            return False
+        # The listing pages through pull requests too, while the total counts issues only; the highest number, which
+        # issues and pull requests share, bounds both.
+        counts = [n for n in (checkpoint.get(GitHubLiterals.ISSUE_TOTAL.value), checkpoint.get(GitHubLiterals.ISSUE_TOP.value))
+                  if isinstance(n, int) and n > 0]
+        pages = max(1, -(-max(counts) // ISSUE_PAGE_SIZE)) if counts else 1
+        if self._paced_pages and self._paced_pages + pages > PACED_REREAD_PAGES:
+            return False
+        self._paced_pages += pages
+        log_event(self.c.logger, "github.labels.reread_paced", connector_id=self.c.connector_id,
+                  repo_id=group_id.removesuffix(_WORK_ITEMS), pages=pages)
+        return True
+
     async def sweep_done(self, repo: GhObject, checkpoint: dict[str, Any], *, from_first: bool,
                          claims_written: bool) -> None:
         """A sweep of ``repo`` that started from ``checkpoint`` completed: listed from the first issue with this run's
@@ -176,6 +227,10 @@ class LabelAttributes:
         if self.found is None or not self.claims_on():
             return
         repo_id = str(repo.id)
+        if sync_window_start(self.c.sync_filters) is not None:
+            # An issue the windowed listing never reaches may hold a value read before the window was set or narrowed
+            # (``sweep_checkpoint`` already dropped the mark).
+            return
         if not from_first:
             if checkpoint.get(LISTED_WHOLE):
                 self.covered.add(repo_id)
@@ -215,7 +270,7 @@ class LabelAttributes:
                 if self._spare_pages <= 0:
                     raise _BudgetSpent
                 self._spare_pages -= 1
-            return await c.runtime.ds_call(c.data_source.list_labels, repo.id,
+            return await c.runtime.ds_call(c.data_source.list_labels, repo.owner.login, repo.name,
                                            per_page=issue_labels.LABELS_PAGE_SIZE, page=number)
 
         try:
@@ -264,6 +319,7 @@ class LabelAttributes:
             # The upsert then records this read's version and no claim follows: the values read as unknown.
             values = {}
             self._unvalued.add(ticket.external_record_id)
+            self.unvalued_stored += 1
         elif values is not None and claims and found is not None:
             self._read_under[ticket.external_record_id] = found
         ticket.source_attributes = values
@@ -304,14 +360,33 @@ class LabelAttributes:
         found = (self._reindexed.pop(r.external_record_id, None) for r in records)
         return [t for t in found if t is not None]
 
+    async def _demote_indexed(self) -> None:
+        """Every ``indexed`` key back to ``building``, for a run under a sync window with no definitions to record
+        coverage against (the pass waited, failed, or saw an incomplete scope)."""
+        try:
+            await CoverageStore(self.c.config_service).update(
+                self.c.data_entities_processor.org_id, self.c.connector_id,
+                lambda current: {k: BUILDING if v == INDEXED else v for k, v in current.items()})
+        except Exception as e:
+            error_class.log_failure(self.c.logger, "github.labels.coverage_failed", e, include_error_text=False,
+                                    connector_id=self.c.connector_id)
+
     async def record_coverage(self) -> None:
         """Chunk 1's keys are ``indexed`` once every fetched repository was listed whole, in this run or an earlier
         one since its last retype, and this run wrote every claim; otherwise a key not read stays out of ``indexed``.
         Nothing is recorded without this run's definitions."""
-        if self.found is None or not self.claims_on():
+        if not self.claims_on():
             return
-        complete = not self.claims_unwritten and set(self.found.fetched) <= self.listed_whole | self.covered
+        if self.found is None:
+            if sync_window_start(self.c.sync_filters) is not None:
+                await self._demote_indexed()
+            return
+        # A window set after the keys were indexed, or a relative one that moved since, leaves issues no run reads
+        # again: their keys must not keep ``indexed`` through this run, as they would through a merely unfinished one.
+        windowed = sync_window_start(self.c.sync_filters) is not None
+        complete = (not windowed and not self.claims_unwritten
+                    and set(self.found.fetched) <= self.listed_whole | self.covered)
         await self.kit().record_coverage(
             self.c.config_service, self.c.data_entities_processor.org_id, self.found.definitions,
-            self.found.fetched.values(), complete=complete, log=self.c.logger,
+            self.found.fetched.values(), complete=complete, log=self.c.logger, stale=windowed,
         )

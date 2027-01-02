@@ -41,9 +41,11 @@ SITE = [_field(n) for n in range(1_000, 1_000 + 500)]
 LAST = f"{CONNECTOR}/1499"
 
 
-async def _pass(kit: AttributeKit, config: _Config, fields: list[dict[str, Any]], *, complete: bool) -> dict[str, str]:
+async def _pass(kit: AttributeKit, config: _Config, fields: list[dict[str, Any]], *, complete: bool,
+                stale: bool = False) -> dict[str, str]:
     found = kit.definitions(fields)
-    await kit.record_coverage(config, ORG, found.definitions, found.fetched.values(), complete=complete, log=LOG)
+    await kit.record_coverage(config, ORG, found.definitions, found.fetched.values(), complete=complete, log=LOG,
+                              stale=stale)
     return await cov.CoverageStore(config).load(ORG, CONNECTOR)
 
 
@@ -67,3 +69,13 @@ async def test_a_key_read_by_every_pass_keeps_indexed_through_an_incomplete_one(
     kit, config = AttributeKit(FakeTicketsSource(), CONNECTOR, "FAKE"), _Config()
     await _pass(kit, config, SITE, complete=True)
     assert (await _pass(kit, config, SITE, complete=False))[LAST] == cov.INDEXED
+
+
+@pytest.mark.asyncio
+async def test_a_stale_pass_takes_indexed_away_from_the_keys_it_read() -> None:
+    """A pass whose reads cannot show the values current (a sync window) is not merely unfinished: no later pass under
+    the same window would read the records it skipped, so keeping ``indexed`` would answer stale values as exact."""
+    kit, config = AttributeKit(FakeTicketsSource(), CONNECTOR, "FAKE"), _Config()
+    await _pass(kit, config, SITE, complete=True)
+    assert (await _pass(kit, config, SITE, complete=False, stale=True))[LAST] == cov.BUILDING
+    assert (await _pass(kit, config, SITE, complete=True))[LAST] == cov.INDEXED

@@ -21,15 +21,17 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
-from app.config.constants.arangodb import Connectors
+from app.config.constants.arangodb import Connectors, ProgressStatus
 from app.connectors.core.attributes.kit import (
     AttributeKit,
     DefinitionsUnreadable,
     source_field_id,
 )
+from app.connectors.core.attributes.visibility import hidden_from
 from app.connectors.core.base.content_cache.source_choice import AccountWindow
 from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
-from app.connectors.sources.github import issue_labels
+from app.connectors.sources.github import connector as github_connector
+from app.connectors.sources.github import issue_labels, label_attributes
 from app.connectors.sources.github.connector import (
     GithubConnector,
     GitHubPersonalIssuesSync,
@@ -60,6 +62,10 @@ from app.sources.client.github.github import GitHubClient, GitHubClientViaToken
 from app.sources.external.github.github_async import GitHubAsyncDataSource
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.log_capture import logged_line
+from tests.unit.connectors.core.test_data_processor import (
+    _make_processor,
+    _make_tx_store,
+)
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -117,6 +123,20 @@ def test_a_repository_not_said_to_be_shown_to_every_reader_fails_closed(shown: o
            "shown_to_every_reader": shown}
     (d,) = _kit().definitions([raw]).definitions
     assert d.visibility is Visibility.RESTRICTED and d.fails_closed
+
+
+@pytest.mark.parametrize("shown", [True, False, None])
+def test_a_label_field_has_no_audience_of_its_own(shown: object) -> None:
+    """GitHub has no per-label visibility: whoever can read an issue sees its labels (Managing labels,
+    docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels, checked 2027-01-01). So a label
+    field is shown to exactly the record's readers or, when the repository is not said to be shown to every reader, to no
+    one; never to a subset the store would have to keep per field."""
+    raw = {**repository_definition(901, "acme/api", [_label(11, "bug")], shown_to_every_reader=True),
+           "shown_to_every_reader": shown}
+    source = issue_labels.GitHubLabelsSource()
+    spec = source.field_spec(raw)
+    assert spec is not None and spec.audiences in (source.record_audiences, None)
+    assert hidden_from(spec, source.record_audiences) in (frozenset(), source.record_audiences)
 
 
 def test_a_removed_label_leaves_the_options_and_the_issue_keeps_its_id() -> None:
@@ -229,13 +249,9 @@ def _connector() -> MagicMock:
     return c
 
 
-#: The repositories the label pages below are given for, by the numeric id the pass reads them with.
-_REPO_NAMES = {901: "api", 902: "web"}
-
-
 def _labels_by_repo(by_repo: dict[str, Any]) -> AsyncMock:
-    async def ds_call(method: object, repo_id: int, **kwargs: Any) -> MagicMock:  # noqa: ANN401
-        return by_repo[_REPO_NAMES[repo_id]] if kwargs["page"] == 1 else ok_response([])
+    async def ds_call(method: object, _owner: str, repo: str, **kwargs: Any) -> MagicMock:  # noqa: ANN401
+        return by_repo[repo] if kwargs["page"] == 1 else ok_response([])
 
     return AsyncMock(side_effect=ds_call)
 
@@ -355,6 +371,43 @@ async def test_every_record_of_the_personal_connector_is_readable_by_every_user_
     repo_group = next(g for g in groups if g.external_group_id == "901")
     assert repo_group.parent_external_group_id is None and repo_group.inherit_permissions is True
     assert all(g.inherit_permissions for g in groups)
+
+
+def _sets_hides_by_grants_false(tree: ast.AST) -> list[str]:
+    """The classes whose code sets ``<...>.hides_by_grants = False``."""
+    def sets(node: ast.AST) -> bool:
+        return isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and node.value.value is False \
+            and any(isinstance(t, ast.Attribute) and t.attr == "hides_by_grants" for t in node.targets)
+
+    return [cls.name for cls in ast.walk(tree) if isinstance(cls, ast.ClassDef) for node in ast.walk(cls) if sets(node)]
+
+
+async def test_an_open_label_key_has_no_holder_hidden_from_a_reader_of_the_connector() -> None:
+    """A label key is open (``shown_to_every_reader``) only where ``repo_scope.hides_by_grants`` is False. That must mean
+    every reader of the connector opens every one of its issues, so an open key has no holder any reader cannot open, and
+    a probe of whether a record holds it tells nobody of a record hidden from them. Only the personal connector sets it:
+    app-level permissions, personal scope only, no grant on a repository of any visibility, and issues that inherit.
+    A connector that mirrors grants (the team one) keeps it True, and its keys stay restricted."""
+    app = Path(inspect.getfile(GithubConnector)).parents[2]
+    setters = {str(f.relative_to(app)): names for f in app.rglob("*.py")
+               if "hides_by_grants" in (text := f.read_text()) and (names := _sets_hides_by_grants_false(ast.parse(text)))}
+    assert setters == {"sources/github/connector.py": ["GithubConnector"]}
+
+    declared = GithubConnector._connector_metadata
+    assert (declared["config"]["permissionModel"], declared["connectorScopes"]) == ("APP_LEVEL", ["personal"])
+
+    c = make_mock_connector()
+    c.scope = "personal"
+    sync = GitHubPersonalProjectsSync(c)
+    for owner_type, private, visibility in (("User", True, "private"), ("Organization", True, "internal"),
+                                            ("Organization", False, "public")):
+        repo = make_repo(repo_id=901, name="r", owner_type=owner_type)
+        repo.private, repo.visibility = private, visibility
+        assert await sync._repo_permissions("acme", "r", repo) == [], (owner_type, visibility)
+        assert sync._visibility_permissions(repo) == []
+
+    teams = GitHubTeamsConnector(MagicMock(), MagicMock(), MagicMock(), MagicMock(), "t-1", "team", "user-1")
+    assert teams.repo_scope.hides_by_grants is True
 
 
 # ---------------------------------------------------------------- the personal connector's wiring
@@ -590,9 +643,9 @@ def _github_client() -> GitHubClient:
 
 
 @pytest.mark.parametrize(("link", "more"), [
-    ('<https://api.github.com/repositories/9/labels?per_page=100&page=2>; rel="next", '
-     '<https://api.github.com/repositories/9/labels?per_page=100&page=4>; rel="last"', True),
-    ('<https://api.github.com/repositories/9/labels?per_page=100&page=1>; rel="prev"', False),
+    ('<https://api.github.com/repos/acme/api/labels?per_page=100&page=2>; rel="next", '
+     '<https://api.github.com/repos/acme/api/labels?per_page=100&page=4>; rel="last"', True),
+    ('<https://api.github.com/repos/acme/api/labels?per_page=100&page=1>; rel="prev"', False),
     (None, False),
 ])
 async def test_a_labels_page_has_a_next_page_only_when_github_links_one(link: str | None, more: bool) -> None:
@@ -604,10 +657,10 @@ async def test_a_labels_page_has_a_next_page_only_when_github_links_one(link: st
         return httpx.Response(200, json=[_label(11, "bug")], headers={"link": link} if link else {})
 
     ds = GitHubAsyncDataSource(_github_client(), transport=httpx.MockTransport(handler))
-    res = await ds.list_labels(9, per_page=LABELS_PAGE_SIZE, page=2)
+    res = await ds.list_labels("acme", "api", per_page=LABELS_PAGE_SIZE, page=2)
 
     assert res.success is True and res.has_next_page is more
-    assert (seen["path"], seen["per_page"], seen["page"]) == ("/repositories/9/labels", "100", "2")
+    assert (seen["path"], seen["per_page"], seen["page"]) == ("/repos/acme/api/labels", "100", "2")
     assert res.data[0]._rawData == _label(11, "bug")
 
 
@@ -616,11 +669,11 @@ async def test_a_labels_page_that_is_not_a_list_is_a_failed_read_not_an_empty_on
         return httpx.Response(200, json={"message": "not a list"})
 
     ds = GitHubAsyncDataSource(_github_client(), transport=httpx.MockTransport(handler))
-    res = await ds.list_labels(9, per_page=LABELS_PAGE_SIZE, page=1)
+    res = await ds.list_labels("acme", "api", per_page=LABELS_PAGE_SIZE, page=1)
 
     assert res.success is False
     with pytest.raises(LabelsUnread):
-        await read_repository_labels(lambda _page: ds.list_labels(9, per_page=LABELS_PAGE_SIZE, page=1))
+        await read_repository_labels(lambda _page: ds.list_labels("acme", "api", per_page=LABELS_PAGE_SIZE, page=1))
 
 
 async def test_an_empty_page_with_a_next_link_reads_on() -> None:
@@ -892,20 +945,33 @@ async def test_a_claim_write_that_fails_reads_the_batch_again(claims_on: None) -
     assert c.label_attributes.claims_unwritten
 
 
-@pytest.mark.parametrize(("checkpoint", "state"), [
-    ({}, cov.INDEXED),
+@pytest.mark.parametrize(("checkpoint", "paced", "state"), [
+    ({}, True, cov.INDEXED),
     # A sweep from a watermark reads only the issues changed since: the older ones' values were never read.
-    ({"last_sync_time": 1}, cov.BUILDING),
-    ({"last_sync_time": 1, "listing_resume_page": 3}, cov.BUILDING),
+    ({"last_sync_time": 1}, False, cov.BUILDING),
+    ({"last_sync_time": 1, "listing_resume_page": 3}, False, cov.BUILDING),
+    # Unless the run's paced re-reads reach it: it is then listed from the first issue.
+    ({"last_sync_time": 1}, True, cov.INDEXED),
+    ({"last_sync_time": 1, "listing_resume_page": 3}, True, cov.INDEXED),
     # Reading on from a place a sweep with no watermark saved still lists every issue.
-    ({"listing_resume_page": 3}, cov.INDEXED),
+    ({"listing_resume_page": 3}, True, cov.INDEXED),
+    # Under a sync window no listing reaches the issues updated before it: never ``indexed``, however it starts.
+    ({"window": True}, True, cov.BUILDING),
+    ({"window": True, "last_sync_time": 1}, True, cov.BUILDING),
 ])
 async def test_the_keys_are_indexed_only_after_every_fetched_repository_was_listed_whole(
-    claims_on: None, monkeypatch: pytest.MonkeyPatch, checkpoint: dict, state: str,
+    claims_on: None, monkeypatch: pytest.MonkeyPatch, checkpoint: dict, paced: bool, state: str,
 ) -> None:
+    if not paced:  # a run whose paced re-reads are spent
+        monkeypatch.setattr(LabelAttributes, "_paced", lambda *_a: False)
     c = _connector()
     c.scope = "personal"
     c.sync_filters = None
+    checkpoint = dict(checkpoint)
+    if checkpoint.pop("window", False):
+        c.sync_filters = MagicMock()
+        monkeypatch.setattr(github_connector, "sync_window_start", lambda filters: filters)
+        monkeypatch.setattr(label_attributes, "sync_window_start", lambda filters: filters)
     c.run_state.raise_if_rejected = MagicMock()
     repo = make_repo(repo_id=901, name="api", owner_type="User")
     sync = _sweep(c, repo, [_listed_issue(5, [_label(12, "P1")])], ok_response([_label(12, "P1")]),
@@ -944,8 +1010,9 @@ async def test_no_coverage_is_recorded_without_this_run_s_definitions(claims_on:
     ([{"last_sync_time": 1}, RuntimeError("store")], False),
 ])
 async def test_a_sweep_counts_as_whole_by_the_checkpoint_it_started_from(
-    claims_on: None, reads: list[Any], whole: bool,
+    claims_on: None, monkeypatch: pytest.MonkeyPatch, reads: list[Any], whole: bool,
 ) -> None:
+    monkeypatch.setattr(LabelAttributes, "_paced", lambda *_a: False)  # a run whose paced re-reads are spent
     c = _connector()
     repo = make_repo(repo_id=901, name="api")
     sync = _sweep(c, repo, [_listed_issue(5, [_label(12, "P1")])], ok_response([_label(12, "P1")]))
@@ -1136,10 +1203,11 @@ async def test_a_further_label_page_never_spends_a_call_sync_owes(
     first, second = ok_response([_label(11, "bug")]), ok_response([_label(12, "P1")])
     first.has_next_page = True
     asked: list[tuple[int, int]] = []
+    ids = {"api": 901, "web": 902}
 
-    async def ds_call(_method: object, repo_id: int, *, per_page: int, page: int) -> Any:  # noqa: ANN401
-        asked.append((repo_id, page))
-        return {(901, 1): first, (901, 2): second}.get((repo_id, page), ok_response([]))
+    async def ds_call(_method: object, _owner: str, name: str, *, per_page: int, page: int) -> Any:  # noqa: ANN401
+        asked.append((ids[name], page))
+        return {(901, 1): first, (901, 2): second}.get((ids[name], page), ok_response([]))
 
     c.runtime.ds_call = AsyncMock(side_effect=ds_call)
     labels = LabelAttributes(c)
@@ -1164,7 +1232,7 @@ async def test_the_account_window_is_the_one_github_last_reported() -> None:
     window = GitSync._account_window(SimpleNamespace(c=SimpleNamespace(data_source=ds)))
     assert (window.limit, window.remaining, window.reserve_percent) == (5000, 5000, ds._rest._reserve_percent)
 
-    await ds.list_labels(9, per_page=1, page=1)
+    await ds.list_labels("acme", "api", per_page=1, page=1)
 
     window = GitSync._account_window(SimpleNamespace(c=SimpleNamespace(data_source=ds)))
     assert (window.limit, window.remaining) == (5000, 40)
@@ -1181,3 +1249,33 @@ async def test_a_repository_listing_that_is_not_a_list_is_a_failed_read(bad_page
     ds = GitHubAsyncDataSource(_github_client(), transport=httpx.MockTransport(handler))
     res = await ds.list_user_repos(None, "all")
     assert res.success is False and not res.data
+
+
+async def test_listing_an_unchanged_issue_again_starts_no_indexing(claims_on: None) -> None:
+    """An issue listed again with the same ``updated_at`` (a sweep from the first issue, as a re-read owed after a retype
+    or a deleted label lists every issue) is saved with its values and a claim write, and no indexing event: the
+    revision it is saved with is its ``updated_at``, and its claims are no part of what indexing reads."""
+    c = _connector()
+    repo = make_repo(repo_id=901, name="api")
+    sync = _sweep(c, repo, [_listed_issue(5, [_label(12, "P1")])], ok_response([_label(12, "P1")]))
+    c.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock()
+    await sync.fetch_issues_batched(repo)
+    (listed, _), = [x for call in c.data_entities_processor.on_new_records.await_args_list for x in call.args[0]]
+    assert listed.source_attributes == {f"{CONNECTOR}/{KIND}:901": ["12"]}
+
+    stored = listed.model_copy(update={"id": "stored-id", "version": 1, "source_attributes": None,
+                                       "indexing_status": ProgressStatus.COMPLETED.value})
+    proc, tx = _make_processor(), _make_tx_store()
+    tx.get_record_by_external_id.return_value = stored
+    ctx = AsyncMock()
+    ctx.__aenter__, ctx.__aexit__ = AsyncMock(return_value=tx), AsyncMock(return_value=False)
+    proc.data_store_provider.transaction.return_value = ctx
+
+    await proc.on_new_records([(listed, [])])
+
+    proc.messaging_producer.send_messages.assert_not_awaited()
+    assert listed.indexing_status == ProgressStatus.COMPLETED.value
+
+    moved = listed.model_copy(update={"external_revision_id": str(int(listed.external_revision_id) + 1)})
+    await proc.on_new_records([(moved, [])])
+    proc.messaging_producer.send_messages.assert_awaited_once()
