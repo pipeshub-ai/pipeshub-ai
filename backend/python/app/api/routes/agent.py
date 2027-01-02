@@ -2534,6 +2534,13 @@ async def require_agent_execute_for_named_agents(request: Request, agent_id: str
         )
 
 
+# Node's run admission and first-send check (HarnessAgentAccessPolicy, ACCESS_CHECK_TIMEOUT_MS 10 s, one budget for both
+# attempts) waits on this before any stream opens: a hung store answers 503 + Retry-After here first on Neo4j/ArangoDB;
+# PostgreSQL adds ABORT_TIMEOUT_S (5 s) for the rollback. Covers the MCP listing too (its own 5 s bound sits inside).
+# shortcut: a copy of code_graph's deadline guard with no env knob; fold into a shared deadline helper once one exists.
+_RUN_DEFINITION_S = 8.0
+
+
 @router.get(
     "/{agent_id}/run-definition",
     # The stream's own rule (main #4220): the universal agent with conversation:chat, a named one with agent:execute.
@@ -2574,6 +2581,26 @@ async def get_agent_run_definition(
     chat route's: an identified, live person whom ``check_agent_permission``
     admits; no access is a 404.
     """
+    guard = asyncio.timeout(_RUN_DEFINITION_S)
+    try:
+        # The store's own limit ends a second after the guard, so the guard (a 503) answers, not a store-side error.
+        with store_deadline(time.monotonic() + _RUN_DEFINITION_S + 1.0):
+            async with guard:
+                return await _get_agent_run_definition(
+                    request, agent_id, version, first_use=first_use, actions_off=actions_off, mcp_names=mcp_names,
+                )
+    except TimeoutError as exc:
+        if not guard.expired():
+            raise  # a step's own timeout, not this bound
+        error_class.log_failure(request.app.container.logger(), "agent.run_definition_deadline_exceeded", exc,
+                                include_error_text=False, level=logging.WARNING, deadline_s=_RUN_DEFINITION_S)
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=DATABASE_UNREACHABLE,
+                            headers={"Retry-After": "5"}) from None
+
+
+async def _get_agent_run_definition(
+    request: Request, agent_id: str, version: int | None, *, first_use: bool, actions_off: bool, mcp_names: str,
+) -> JSONResponse:
     from app.agents.agent_loop.skills.bundle_source import GraphSkillSource
     from app.agents.mcp.service import is_mcp_enabled
     from app.agents.run_definition import (
