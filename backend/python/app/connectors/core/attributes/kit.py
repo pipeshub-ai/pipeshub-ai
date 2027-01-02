@@ -309,6 +309,7 @@ class AttributeKit:
                        | None = None, *, floor: TypeGenFloor | None = None,
                        before_retype: Callable[[frozenset[str]], Awaitable[None]] | None = None,
                        options_lost: Callable[[frozenset[str]], Awaitable[None]] | None = None,
+                       before_join: Callable[[frozenset[str]], Awaitable[None]] | None = None,
                        **bounds: int) -> DefinitionsPass:
         """The definitions pass, saved as the connector's catalog scope; each key keeps the chunk the stored scope gave
         it, and a key this pass places in a later chunk loses any ``indexed`` before the placement is saved; when that
@@ -327,7 +328,10 @@ class AttributeKit:
         the save and with their demotion; when it raises nothing is saved, so the next pass sees the change again.
         ``options_lost``: for a source that drops a removed option from its records without marking them changed, so a
         listing from a watermark never reaches them: called, as ``before_retype`` is, with the enum keys that lost an
-        option the stored scope listed, which are demoted with the rest until the caller has read their records again."""
+        option the stored scope listed, which are demoted with the rest until the caller has read their records again.
+        ``before_join``: the same for the keys new to a stored scope (not retyped), for a source whose sync reads only
+        records that changed: a field added to the source leaves every record it did not touch unknown for the new key
+        until something reads that record again."""
         store = GenerationalCatalogStore(config)
         stored: tuple[AttributeDefinition, ...] = ()
         if self.source.deprecates_removed:
@@ -375,6 +379,8 @@ class AttributeKit:
             await before_retype(retyped)
         if lost and options_lost is not None:
             await options_lost(lost)
+        if (new := joined - retyped) and before_join is not None:
+            await before_join(new)
         if demoted:
             # Before the scope is saved: once saved, the next pass reads a placed key as carried and would keep an
             # ``indexed`` it earned in another chunk, and a removed key keeps an ``indexed`` the records read while it

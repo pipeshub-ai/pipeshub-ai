@@ -69,7 +69,7 @@ def test_a_seed_that_breaks_stops_no_other_spec(tmp_path: Path, breaks: bool) ->
 def test_the_file_the_lane_names_is_there_and_the_lane_runs_it_with_dashboards_on() -> None:
     named = re.search(r"^DASHBOARD_SPECS=\((.*)\)$", RUN_SH, re.MULTILINE)
     assert named is not None
-    assert named.group(1).split() == [SPEC, "harness/dashboards-from-chat.spec.ts"]
+    assert named.group(1).split() == [SPEC, "harness/dashboards-from-chat.spec.ts", "harness/dashboards-shared.spec.ts"]
     assert all((ROOT / "frontend/tests/e2e" / name).is_file() for name in named.group(1).split())
     # Every lane that runs the harness project, whose specs they are.
     for name in ("all|harness", "browser", "pg|airgap", "up|harness-up"):

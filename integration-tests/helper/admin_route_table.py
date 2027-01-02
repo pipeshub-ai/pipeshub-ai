@@ -202,6 +202,10 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     # Publishing is an admin's; a member is refused before the prompt is looked up.
     AdminRoute("POST", "/api/v1/prompt-library/:promptId/publish"),
     AdminRoute("POST", "/api/v1/prompt-library/:promptId/unpublish"),
+    # dashboards/routes/dashboards.routes.ts. An administrator's list names whose dashboards it is about: without that the
+    # validator after the check refuses it.
+    AdminRoute("GET", "/api/v1/dashboards/admin/shared"),
+    AdminRoute("POST", "/api/v1/dashboards/:dashboardId/admin-unshare", admin="invalid"),
     # data_explorer/routes/data-explorer.routes.ts (router-level access check, userAdminCheck in this build); mounted
     # only when the install sets DATA_EXPLORER_ENABLED. Node validates no body and relays every request to the query
     # service, so only the read is called as the admin.
@@ -687,6 +691,9 @@ SWITCHED_OFF: tuple[SwitchedOff, ...] = (
     # prompt_library/utils/prompt-library-feature.ts: off until an admin turns on its Labs flag.
     SwitchedOff("/api/v1/prompt-library", 403, "The prompt library is turned off",
                 "the prompt library is off for the test org"),
+    # dashboards/feature.ts: where the build or the org has none, their paths are unknown.
+    SwitchedOff("/api/v1/dashboards", 404, "Cannot",
+                "dashboards are off on this stack"),
     # ee/modules/auth/routes/saml.routes.ts (SAML_NOT_AVAILABLE): after the admin check, while the
     # licence key does not cover SSO. A member is still refused by the admin check first.
     SwitchedOff(f"{_CM}/authConfig/sso", 403, "SAML single sign-on is not available",

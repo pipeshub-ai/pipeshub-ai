@@ -108,6 +108,10 @@ async def _new_world(graph: IGraphDBProvider, run: str, org_id: str, connector_i
           "appGroup": "Atlassian", "scope": "team", "isActive": True, "isConfigured": True, "isAuthenticated": True,
           "authType": "API_TOKEN", "createdBy": "it-admin", "createdAtTimestamp": now, "updatedAtTimestamp": now}],
         collection=CollectionNames.APPS.value)
+    assert await graph.batch_create_edges(
+        [{"from_id": org_id, "from_collection": CollectionNames.ORGS.value, "to_id": connector_id,
+          "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": now}],
+        collection=CollectionNames.ORG_APP_RELATION.value)
     user_ids: dict[str, str] = {}
     for name, key in zip(PEOPLE, user_keys, strict=True):
         user_ids[name] = f"user-{key}"

@@ -32,6 +32,8 @@ export interface LeavingFixture {
   /** A live account; its id. */
   account(orgId: string, role: 'admin' | 'member'): Promise<string>;
   setRole(orgId: string, userId: string, role: 'admin' | 'member'): Promise<void>;
+  /** Changes the account in the store alone. */
+  become(orgId: string, userId: string, state: 'disabled' | 'a service account'): Promise<void>;
   /** Runs `fn` as a request of the organisation. */
   as<T>(orgId: string, fn: () => Promise<T>): Promise<T>;
   /** Every stored dashboard of the organisation, read past the repository. */
@@ -101,7 +103,8 @@ export function describeDashboardLeaving(fx: () => LeavingFixture): void {
       const removed = await removeAccount(ada);
       expect(await handOver(removed)).to.equal(2);
       expect([await titles(ada), await titles(admin)]).to.deep.equal([[], ['Private', 'Shared']]);
-      const now = await as(() => getDashboardRepository().findOpenable({ orgId, userId: admin }, shared._id));
+      const found = await as(() => getDashboardRepository().findOpenable({ orgId, userId: admin }, shared._id));
+      const now = found?.relation === 'owner' ? found.dashboard : undefined;
       expect(now?.shares.map((s) => s.principal.id)).to.deep.equal([bob]);
       const before = await fx().stored(orgId);
       expect(await handOver(removed)).to.equal(0);

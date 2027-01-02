@@ -519,6 +519,11 @@ export interface UserRepository {
    */
   holdLiveAdmin(orgId: string, id: string, tx?: Tx): Promise<boolean>;
   /**
+   * The same for people of any role, all in one order: the ids of those who are active, held until `tx` ends. What the
+   * caller writes about them is then there before their account is removed, or is not written.
+   */
+  holdLivePeople(orgId: string, ids: string[], tx?: Tx): Promise<string[]>;
+  /**
    * Inside `tx`, holds an account that is still removed at `deletedAt` (null: with no time stored, as people removed
    * before it was kept) until `tx` ends, so a restore of it, or another
    * writer of its purge state, and the caller's write cannot both commit. Returns that state as it is stored now (empty

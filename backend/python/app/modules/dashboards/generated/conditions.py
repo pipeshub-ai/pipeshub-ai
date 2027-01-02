@@ -88,6 +88,28 @@ class ContainerIds(BaseModel):
     container: Container
 
 
+class Container1(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    ids: Annotated[list[Key] | None, Field(max_length=20, min_length=1)] = None
+    removed: Annotated[
+        Literal[True],
+        Field(
+            description='One or more keys were taken out here, for somebody who may not see what they name; how many is not said. A tile whose query holds this counts nothing until it is repaired.'
+        ),
+    ]
+
+
+class ContainerRemoved(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    container: Container1
+
+
 class Parent(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
@@ -109,6 +131,28 @@ class Parent1(BaseModel):
         extra='forbid',
         populate_by_name=True,
     )
+    ids: Annotated[list[Key] | None, Field(max_length=20, min_length=1)] = None
+    removed: Annotated[
+        Literal[True],
+        Field(
+            description='One or more keys were taken out here, for somebody who may not see what they name; how many is not said. A tile whose query holds this counts nothing until it is repaired.'
+        ),
+    ]
+
+
+class ParentRemoved(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    parent: Parent1
+
+
+class Parent2(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
     missing: StrictBool
 
 
@@ -117,7 +161,7 @@ class ParentMissing(BaseModel):
         extra='forbid',
         populate_by_name=True,
     )
-    parent: Parent1
+    parent: Parent2
 
 
 class Condition1(BaseModel):
@@ -430,6 +474,39 @@ class Person2(BaseModel):
         Literal['assignee', 'reporter', 'creator', 'author', 'owner', 'editor', 'shared_with', 'reviewer', 'recipient', 'lead', 'mentioned', 'involved', 'commenter'],
         Field(description='What a person is on a record.'),
     ]
+    ids: Annotated[
+        list[Key] | None,
+        Field(
+            description='Keys. The word `me` is not one, in small letters or in capitals: the reader refuses it, and `is` says it.',
+            max_length=20,
+            min_length=1,
+        ),
+    ] = None
+    removed: Annotated[
+        Literal[True],
+        Field(
+            description='One or more keys were taken out here, for somebody who may not see what they name; how many is not said. A tile whose query holds this counts nothing until it is repaired.'
+        ),
+    ]
+
+
+class PersonRemoved(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    person: Person2
+
+
+class Person3(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    role: Annotated[
+        Literal['assignee', 'reporter', 'creator', 'author', 'owner', 'editor', 'shared_with', 'reviewer', 'recipient', 'lead', 'mentioned', 'involved', 'commenter'],
+        Field(description='What a person is on a record.'),
+    ]
     missing: StrictBool
 
 
@@ -438,4 +515,4 @@ class PersonMissing(BaseModel):
         extra='forbid',
         populate_by_name=True,
     )
-    person: Person2
+    person: Person3
