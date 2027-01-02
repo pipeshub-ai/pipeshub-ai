@@ -300,18 +300,19 @@ def _page(nodes, has_next=False, end_cursor=None) -> dict:
 
 
 class TestProjectHome:
-    """A project is filed under its lead team, else its first synced team by id."""
+    """A project stays under the team it is stored under, else its first synced team by id."""
 
-    def test_the_lead_team_is_the_home(self) -> None:
+    def test_a_stored_project_keeps_its_home_team(self) -> None:
         connector = _make_connector()
-        project = {"leadTeamId": "team-b", "teams": _teams(("team-a", False), ("team-b", True))}
-        assert connector._project_home(project, {"team-a", "team-b"}) == "team-b"
+        project = {"teams": _teams(("team-a", False), ("team-b", True))}
+        assert connector._project_home(project, {"team-a", "team-b"}, stored_home="team-b") == "team-b"
 
-    @pytest.mark.parametrize("lead_team_id", [None, "team-0"])
-    def test_without_a_synced_lead_team_the_first_by_id_is_the_home(self, lead_team_id) -> None:
+    @pytest.mark.parametrize("stored_home", [None, "team-c", "team-0"])
+    def test_a_stored_home_no_longer_among_its_synced_teams_is_replaced_by_the_first_by_id(self, stored_home) -> None:
+        """team-c was taken off the project; team-0 is still on it but out of the sync."""
         connector = _make_connector()
-        project = {"leadTeamId": lead_team_id, "teams": _teams(("team-b", False), ("team-a", True))}
-        assert connector._project_home(project, {"team-a", "team-b"}) == "team-a"
+        project = {"teams": _teams(("team-b", False), ("team-0", True), ("team-a", True))}
+        assert connector._project_home(project, {"team-a", "team-b", "team-c"}, stored_home) == "team-a"
 
     def test_first_synced_team_by_id_whatever_its_visibility(self) -> None:
         connector = _make_connector()
@@ -576,24 +577,37 @@ class TestProjectToRecords:
         assert ("proj-1" in connector._refreshed_project_ids) is refreshed
 
     @pytest.mark.asyncio
-    async def test_every_record_is_filed_under_the_lead_team_only(self) -> None:
+    @pytest.mark.parametrize(("stored_home", "home"), [(None, "team-1"), ("team-2", "team-2")])
+    async def test_every_record_is_filed_under_the_home_team_only(self, stored_home, home) -> None:
         """Shared into the other teams too, the documents, links and files were listed at
         the top of each of those teams as well as under the project. The complete, empty
-        list drops the groups a record was shared into before."""
+        list drops the groups a record was shared into before. A new project goes under its
+        first team by id; one already stored stays where it is."""
         project = _make_project_data(
             content=f"[spec.pdf]({self.UPLOAD})",
             external_links=_page([{"id": "link-1", "url": "https://example.com/spec", "label": "Spec"}]),
         )
         project["teams"] = _teams(("team-1", True), ("team-2", True))
-        project["leadTeamId"] = "team-2"
         connector = self._connector(project)
+        if stored_home:
+            existing = ProjectRecord(
+                id="node-proj", org_id="org-1", record_name="Project", record_type=RecordType.PROJECT,
+                external_record_id="proj-1", version=1, origin=OriginTypes.CONNECTOR,
+                connector_name=Connectors.LINEAR, connector_id=connector.connector_id,
+                external_record_group_id=stored_home, record_group_type=RecordGroupType.PROJECT,
+                external_revision_id="old",
+            )
+            processor = connector.data_entities_processor
+            processor.get_record_by_external_id = AsyncMock(
+                side_effect=lambda connector_id, external_record_id: existing if external_record_id == "proj-1" else None)
+            processor.get_records_by_parent = AsyncMock(return_value=[])
 
         records = await connector._project_to_records("proj-1", {"team-1", "team-2"})
 
         assert len(records) == 3
         assert isinstance(records[0][0], ProjectRecord)
         for record, permissions in records:
-            assert record.external_record_group_id == "team-2"
+            assert record.external_record_group_id == home
             assert permissions == []
             assert record.shared_with_me_record_group_ids == []
             assert record.shared_groups_complete is True
@@ -609,7 +623,6 @@ class TestProjectToRecords:
         """Union: the home team's readers through its group, the other teams' on the project."""
         project = _make_project_data()
         project["teams"] = _teams(("team-1", True), ("team-2", False))
-        project["leadTeamId"] = "team-1"
         connector = self._connector(project)
         self._grants(connector, **{"team-1": "private", "team-2": "public"})
 
@@ -626,8 +639,7 @@ class TestProjectToRecords:
         async def readers(**fields) -> set:
             project = _make_project_data(**fields)
             project["teams"] = _teams(("team-1", True), ("team-2", False))
-            project["leadTeamId"] = "team-1"
-            connector = self._connector(project)
+                connector = self._connector(project)
             self._grants(connector, **{"team-1": "private", "team-2": "public"})
             records = await connector._project_to_records("proj-1", {"team-1", "team-2"})
             return {(r.external_record_id, r.external_record_group_id, r.inherit_permissions,
@@ -641,7 +653,6 @@ class TestProjectToRecords:
     async def test_a_team_outside_the_sync_adds_no_reader(self) -> None:
         project = _make_project_data()
         project["teams"] = _teams(("team-1", True), ("team-2", False))
-        project["leadTeamId"] = "team-1"
         connector = self._connector(project)
         self._grants(connector, **{"team-1": "private"})
 
@@ -666,7 +677,6 @@ class TestProjectToRecords:
         project = _make_project_data(
             external_links=_page([{"id": "link-1", "url": "https://example.com/spec", "label": "Spec"}]))
         project["teams"] = _teams(("team-1", True), ("team-2", False))
-        project["leadTeamId"] = "team-1"
         connector = self._connector(project)
         self._grants(connector, **{"team-1": "private", "team-2": "public"})
 
@@ -686,7 +696,6 @@ class TestProjectToRecords:
     async def test_a_team_taken_off_the_project_is_gone_from_the_next_grant(self) -> None:
         project = _make_project_data()
         project["teams"] = _teams(("team-1", True), ("team-2", False))
-        project["leadTeamId"] = "team-1"
         connector = self._connector(project)
         self._grants(connector, **{"team-1": "private", "team-2": "public"})
         scope = {"team-1", "team-2"}
@@ -701,7 +710,6 @@ class TestProjectToRecords:
     async def test_without_this_runs_team_permissions_the_stored_grants_are_kept(self) -> None:
         project = _make_project_data()
         project["teams"] = _teams(("team-1", True), ("team-2", False))
-        project["leadTeamId"] = "team-1"
         connector = self._connector(project)
         connector._team_permissions = {}
 
@@ -717,7 +725,6 @@ class TestProjectToRecords:
         """A team change does not bump updatedAt; the stamp in the listing is what shows it."""
         project = _make_project_data()
         project["teams"] = _teams(("team-1", True), ("team-2", False))
-        project["leadTeamId"] = "team-1"
         connector = self._connector(project)
         self._grants(connector, **{"team-1": "private", "team-2": "public"})
         stored_stamp = connector._project_children_stamp(project)
@@ -752,7 +759,6 @@ class TestProjectToRecords:
         next sync that has read the teams refreshes the project and drops what is stale."""
         project = _make_project_data()
         project["teams"] = _teams(("team-1", True), ("team-2", False))
-        project["leadTeamId"] = "team-1"
         connector = self._connector(project)
         connector._team_permissions = {}
         scope = {"team-1", "team-2"}
@@ -779,7 +785,6 @@ class TestProjectToRecords:
         """Neither moves the project's updatedAt nor its teams; the grants it was written with do."""
         project = _make_project_data()
         project["teams"] = _teams(("team-1", True), ("team-2", False))
-        project["leadTeamId"] = "team-1"
         connector = self._connector(project)
         self._grants(connector, **{"team-1": "private", "team-2": "public"})
         scope = {"team-1", "team-2"}
@@ -3121,7 +3126,7 @@ class TestSyncProjectsForTeams:
     @pytest.mark.asyncio
     async def test_a_checkpoint_under_the_old_key_reads_every_project_again(self) -> None:
         """An unchanged project would otherwise keep the team edges from when it was
-        shared into its non-lead teams."""
+        shared into its other teams."""
         connector = _make_connector()
         connector.sync_filters = None
         connector._now = MagicMock(return_value=1705400000000)
