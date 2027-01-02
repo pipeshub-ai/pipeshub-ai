@@ -129,10 +129,17 @@ def test_a_record_with_a_message_posted_after_the_read_is_not_known_unless_a_pin
     None, {}, {"startTs": EARLIER[0], "endTs": EARLIER[1]},
     {"startTs": None, "endTs": EARLIER[1], "inThread": False},
     {"startTs": "x", "endTs": EARLIER[1], "inThread": False},
-    {"startTs": EARLIER[0], "endTs": EARLIER[1], "inThread": True},
 ])
 def test_a_record_saved_without_its_range_or_thread_facts_is_not_known(message: dict | None) -> None:
     assert pinned_value(message, _pins("1767200050.0")) is None
+
+
+def test_a_channel_burst_of_only_broadcast_replies_matches_as_a_channel_record() -> None:
+    # Its messages are all replies, so it is saved inThread with no threadId; a broadcast pin is also stored plain.
+    burst = {"startTs": EARLIER[0], "endTs": EARLIER[1], "inThread": True}
+    assert pinned_value(burst, _pins("1767200050.0", "1767100000.0:1767200050.0")) == "TRUE"
+    assert pinned_value(burst, _pins("1767100000.0:1767200050.0")) == "FALSE"
+    assert pinned_value(burst, _pins()) == "FALSE"
 
 
 def test_entries_that_are_not_entries_are_skipped() -> None:
