@@ -345,7 +345,7 @@ MAX_TRACKED_BRANCHES_PER_CONNECTOR = 100
 
 
 def tracked_branches_filter_field() -> FilterField:
-    """The "Tracked Branches" sync filter of the code connectors (CG34; registered once branch diffs are built)."""
+    """The "Tracked Branches" sync filter of the code connectors (registered once branch diffs are built)."""
     return FilterField(
         name=SyncFilterKey.TRACKED_BRANCHES.value,
         display_name="Tracked Branches",

@@ -1,4 +1,4 @@
-"""CG34 equivalence oracle: a branch's graph (base graph + stored diff) equals a full build of the branch as its own repo.
+"""Equivalence oracle: a branch's graph (base graph + stored diff) equals a full build of the branch as its own repo.
 
 Each seed grows a Python repo M0 (the merge-base), then a base B = M0 + 0-3 edits and a branch X = M0 + 1-4 edits. The
 three-dot target is B with the files X changed since M0 applied (added, modified, deleted). Truth is a fresh full
@@ -8,7 +8,7 @@ two (``diff_from_rows``) goes through the stored format (``encode``/``decode``) 
 Edges are compared by path and qualified name, so record ids may differ; blocks by path, name, content and refs.
 
 What this does not cover yet (later slices): the dry-run sink that will replace the incremental build on a copy,
-paging, access checks, real stores, languages other than Python. CG34_ORACLE_SEEDS widens the search.
+paging, access checks, real stores, languages other than Python. BRANCH_DIFF_ORACLE_SEEDS widens the search.
 """
 import copy
 import hashlib
@@ -40,7 +40,7 @@ from app.modules.parsers.code_parser import CodeFileParser
 from .conftest import GROUP_ID, ORG_ID, FakeGraphProvider
 from .test_incremental_equivalence import Repo
 
-SEEDS = range(int(os.environ.get("CG34_ORACLE_SEEDS", "30")))
+SEEDS = range(int(os.environ.get("BRANCH_DIFF_ORACLE_SEEDS", "30")))
 BRANCH = "feat/x"
 
 

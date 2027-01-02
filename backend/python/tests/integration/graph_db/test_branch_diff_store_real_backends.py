@@ -1,8 +1,8 @@
-"""CG34: a branch diff's pointer on a real store: publish, read back, swap by compare-and-set, lose a race, remove.
+"""A branch diff's pointer on a real store: publish, read back, swap by compare-and-set, lose a race, remove.
 
 The document goes to an in-memory blob store (the storage service is not what this checks); the pointer is a sync
 point on Neo4j or ArangoDB, written and compared by the store's own statements. PostgreSQL runs the same sync-point
-API (``postgres/test_records.py`` pins it); this file's PostgreSQL case is owed with slice 2 (inferred to pass).
+API (``postgres/test_records.py`` pins it); this file's PostgreSQL case is still owed (inferred to pass).
 Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 """
 from __future__ import annotations

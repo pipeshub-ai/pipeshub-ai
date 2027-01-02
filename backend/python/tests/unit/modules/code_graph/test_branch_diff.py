@@ -1,4 +1,4 @@
-"""CG34 slice 1: classifying a branch's changed paths, the stored diff format, and the branch diff store."""
+"""Classifying a branch's changed paths, the stored diff format, and the branch diff store."""
 import gzip
 import json
 

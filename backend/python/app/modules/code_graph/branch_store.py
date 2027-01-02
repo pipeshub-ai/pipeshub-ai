@@ -1,4 +1,4 @@
-"""Where a tracked branch's diff is kept (CG34): one blob document, named by a pointer sync point.
+"""Where a tracked branch's diff is kept: one blob document, named by a pointer sync point.
 
 The document is immutable; a rebuild stores a new one, swaps the pointer by compare-and-set on the document it
 replaces, and only then purges the old one. So a reader sees the old diff or the new one, never a pointer to nothing:

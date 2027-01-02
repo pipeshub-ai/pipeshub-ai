@@ -1,4 +1,4 @@
-"""A tracked branch's code graph, kept as a diff over the repo's base graph (CG34).
+"""A tracked branch's code graph, kept as a diff over the repo's base graph.
 
 The base graph stays in the graph store as it is. For a tracked branch, the files changed in ``merge-base..branch``
 (three-dot, as a pull request shows them) are applied on top of the current base graph, and what that changes is

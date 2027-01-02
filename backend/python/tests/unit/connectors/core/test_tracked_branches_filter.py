@@ -1,4 +1,4 @@
-"""CG34: the Tracked Branches sync filter is read, capped, and never makes a save a full sync."""
+"""The Tracked Branches sync filter is read, capped, and never makes a save a full sync."""
 from app.connectors.core.registry.code_indexing_flags import (
     MAX_TRACKED_BRANCHES_PER_REPO,
     code_filters_need_full_sync,
