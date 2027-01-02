@@ -330,6 +330,7 @@ async def test_blocks_calling_into_a_library_are_found_by_ref_prefix_in_the_org_
     assert await found(["requests:", "requests."]) == ["b2"]       # not `requestsx`, another connector or a scalar
     assert await found(["requests:", "yaml:"]) == ["b1", "b2"]
     assert await found(["requests:", "yaml:"], limit=1) == ["b1"]
+    assert await found(["requests:", "yaml:"], after_key="b1") == ["b2"] and await found(["yaml:"], after_key="b1") == []
     assert await found(["yaml:"], record_group_ids=["g1"]) == [] and await found(["yaml:"], record_group_ids=["g2"]) == ["b1"]
     assert await found(["requests:"], connector="c2") == ["b3"] and await found([]) == []
     assert await p.find_blocks_by_external_ref_prefix(_other(org), "c1", ["requests:"], 10) == []

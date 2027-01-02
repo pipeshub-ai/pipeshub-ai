@@ -119,6 +119,7 @@ async def test_the_repo_filters_in_the_query_so_another_repos_callers_cannot_use
     g = graph()
     g.record_groups["repo-2"] = {"_key": "repo-2", "orgId": ORG, "connectorId": CONN, "groupName": "acme/admin"}
     g.blocks["k_client"].update(recordGroupId="repo-2", externalRefs=["react:useEffect"])  # sorts first
+    g.records["rec-d"]["recordGroupId"] = "repo-2"     # a repo is readable through its files
     out = await _external(g, "react", repo="acme/shop")
     assert set(_hits(out)) == {"function:renderPanel"} and out["truncated"] is False
     assert g.external_groups == [["repo-1"]]
