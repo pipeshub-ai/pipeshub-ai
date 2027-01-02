@@ -81,6 +81,7 @@ NOT_LIMITED: dict[Key, str] = {
     ("chatbot", "POST", "/chat/attachments/upload"): "stores the caller's own upload; reads no connected record",
     ("chatbot", "DELETE", "/chat/attachments/{record_id}"): "deletes the caller's own upload",
     ("chatbot", "POST", "/chat/cancel"): "cancels the caller's own running turn",
+    ("chatbot", "POST", "/chat/steer"): "adds to the caller's own running turn; reads no connected record",
     ("speech", "POST", "/chat/transcribe"): "audio in, text out; reads no record",
     ("speech", "POST", "/chat/speak"): "text in, audio out; reads no record",
     ("speech", "GET", "/chat/speech/capabilities"): "reports what the deployment supports",

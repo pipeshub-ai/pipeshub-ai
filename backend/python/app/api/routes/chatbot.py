@@ -3469,7 +3469,7 @@ async def steer_chat_stream(request: Request) -> dict[str, str]:
     steer_request = await _parse_body(request, SteerRunRequest, "Invalid request parameters")
     user = getattr(request.state, "user", {}) or {}
     requester = RunOwner(
-        user_id=user.get("userId", ""), org_id=user.get("orgId", ""), conversation_id=steer_request.conversationId,
+        user_id=user.get("userId", ""), org_id=bound_org_id() or "", conversation_id=steer_request.conversationId,
     )
     outcome = STEER_REGISTRY.steer(
         steer_request.runId, requester, SteeredInput(id=steer_request.clientMessageId, text=steer_request.text),

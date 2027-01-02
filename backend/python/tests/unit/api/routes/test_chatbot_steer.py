@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from app.agents.agent_loop.cancellation.registry import RunOwner
 from app.agents.agent_loop.steering import STEER_REGISTRY, SteerInbox
+from app.core.org_context import OrgContext, bind
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -26,6 +27,12 @@ def _request(body: dict, user: dict | None = None) -> MagicMock:
 
 def _body(run_id: str, **extra: object) -> dict:
     return {"runId": run_id, "conversationId": "conv-1", "clientMessageId": "m1", "text": "also 2025", **extra}
+
+
+@pytest.fixture(autouse=True)
+def _caller_in_org1() -> Iterator[None]:
+    with bind(OrgContext(org_id="org-1", user_id="user-1", kind="user", source="jwt", request_id="-")):
+        yield
 
 
 @pytest.fixture
