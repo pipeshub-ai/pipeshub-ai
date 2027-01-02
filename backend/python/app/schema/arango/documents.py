@@ -98,6 +98,8 @@ user_schema = {
             "fullName": {"type": "string"},
             "email": {"type": "string"},
             "designation": {"type": "string"},
+            # How the person wants the assistant to answer them; written by the user update event, read by the chat prompt.
+            "personalInstructions": {"type": "string", "maxLength": 1000},
             "profileId": {"type": ["string", "null"]},
             "businessPhones": {
                 "type": "array",
@@ -152,7 +154,7 @@ user_schema = {
 # Raised by one with every change to ``user_schema``'s rule; applied as ``APP_SCHEMA_GENERATION`` is. The rule is strict, so
 # one an older start put back refuses every write of a person that carries a newer field, closing its door included.
 # tests/unit/schema/test_record_schema_generation.py pins its hash.
-USER_SCHEMA_GENERATION = 1
+USER_SCHEMA_GENERATION = 2
 user_schema["rule"]["$comment"] = f"pipeshub-user-schema gen={USER_SCHEMA_GENERATION}"
 
 user_group_schema = {

@@ -244,6 +244,7 @@ def test_the_record_groups_rule_hash_is_pinned_to_its_generation() -> None:
 # Change user_schema's rule -> bump USER_SCHEMA_GENERATION, then pin the new hash here.
 USERS_PINNED = {
     1: "8a54a12c050205082f6aaa89db09710350a807319fdaa173a768f023577c4131",
+    2: "4b9c8642b077fee7cd75f87783d3bf3e9c0a828e80fb6151fb9e269d6ad22cfb",
 }
 
 

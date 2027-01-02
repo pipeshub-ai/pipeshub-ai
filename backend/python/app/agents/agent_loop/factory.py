@@ -1198,6 +1198,8 @@ class PipesHubAgentFactory:
         if chat_profile.compact:
             prompt_builder = CompactPromptBuilder(
                 context.custom_instructions, context.project_instructions, context.response_language,
+                # The asker's own, only while the org sends user context to the model (as the standard prompt).
+                (context.user_info or {}).get("personalInstructions") if context.send_user_info else None,
             )
 
         spec = AgentSpec(

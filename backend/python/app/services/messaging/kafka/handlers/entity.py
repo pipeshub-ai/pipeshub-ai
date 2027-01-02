@@ -961,6 +961,10 @@ class EntityEventService(BaseEventService):
             # field — cannot switch an account back on.
             if payload.get("isDisabled") is not None:
                 user_data["isDisabled"] = bool(payload["isDisabled"])
+            # The person's own instructions for the assistant, sent only by the route that saves them (empty: removed).
+            # Left alone when absent, so an update about anything else keeps them.
+            if isinstance(payload.get("personalInstructions"), str):
+                user_data["personalInstructions"] = payload["personalInstructions"]
 
             # Add only non-null optional fields
             optional_fields = [

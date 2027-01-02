@@ -275,7 +275,7 @@ def enrich_chat_identity(
     if isinstance(user_doc, BaseException):
         log.debug("Failed to load user doc for prompt enrichment", exc_info=user_doc)
     elif user_doc and isinstance(user_doc, dict):
-        for field in ("fullName", "firstName", "lastName", "displayName"):
+        for field in ("fullName", "firstName", "lastName", "displayName", "personalInstructions"):
             if user_doc.get(field):
                 user_info[field] = user_doc[field]
         # Reused by `fetch_available_connectors` so the same user lookup is
@@ -299,6 +299,8 @@ def enrich_chat_identity(
             exc_info=user_context_flag,
         )
         user_context_enabled = True
+        # The person's own free text is sent only on a setting read as on: an admin's opt-out must hold for it.
+        user_info.pop("personalInstructions", None)
     else:
         user_context_enabled = bool(user_context_flag)
     if not user_context_enabled:

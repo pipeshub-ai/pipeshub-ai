@@ -79,6 +79,7 @@ import {
   answerAddresses,
 } from '../services/push-addresses.service';
 import { confirmHold, listHolds } from '../services/push-holds.service';
+import { SCREEN_LANGUAGES } from '../constants/constants';
 
 const UserIdUrlParams = z.object({
   id: z.string().regex(/^[a-fA-F0-9]{24}$/, 'Invalid UserId'),
@@ -281,6 +282,23 @@ const updateDesignationBody = z.object({
 
 const updateUserDesignationValidationSchema = z.object({
   body: updateDesignationBody,
+  query: z.object({}),
+  params: UserIdUrlParams,
+  headers: z.object({}),
+});
+
+const updateUserLanguageValidationSchema = z.object({
+  body: z.object({ language: z.enum(SCREEN_LANGUAGES) }).strict(),
+  query: z.object({}),
+  params: UserIdUrlParams,
+  headers: z.object({}),
+});
+
+const updateUserPersonalInstructionsValidationSchema = z.object({
+  // An empty text removes them.
+  body: z
+    .object({ personalInstructions: z.string().trim().max(1000) })
+    .strict(),
   query: z.object({}),
   params: UserIdUrlParams,
   headers: z.object({}),
@@ -1015,6 +1033,48 @@ export function createUserRouter(container: Container) {
       try {
         const userController = container.get<UserController>('UserController');
         await userController.updateDesignation(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // A person's own screen language; nobody else's, admins included.
+  router.patch(
+    '/:id/language',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.USER_WRITE),
+    ValidationMiddleware.validate(updateUserLanguageValidationSchema),
+    async (
+      req: AuthenticatedUserRequest,
+      res: Response,
+      next: NextFunction,
+    ) => {
+      try {
+        const userController = container.get<UserController>('UserController');
+        await userController.updateLanguage(req, res, next);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // A person's own instructions for the assistant; nobody else's, admins included.
+  router.patch(
+    '/:id/personal-instructions',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.USER_WRITE),
+    ValidationMiddleware.validate(
+      updateUserPersonalInstructionsValidationSchema,
+    ),
+    async (
+      req: AuthenticatedUserRequest,
+      res: Response,
+      next: NextFunction,
+    ) => {
+      try {
+        const userController = container.get<UserController>('UserController');
+        await userController.updatePersonalInstructions(req, res, next);
       } catch (error) {
         next(error);
       }

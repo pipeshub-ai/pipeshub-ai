@@ -250,3 +250,26 @@ class TestThisTurnsNotes:
         assert builder.build_blocks(None, None, SimpleNamespace(constraints=[]), [], {}) == (  # type: ignore[arg-type]
             compact_system_prompt("Be brief."), "",
         )
+
+
+class TestCompactPersonalInstructions:
+    """The asker's own instructions reach the compact prompt too, in the volatile block after the project's."""
+
+    def test_they_follow_the_project_instructions_and_leave_the_shared_prefix_alone(self) -> None:
+        from types import SimpleNamespace
+
+        builder = CompactPromptBuilder("Be brief.", "Cite the runbook.", None, "  Answer in bullet points.  ")
+        stable, volatile = builder.build_blocks(None, None, SimpleNamespace(constraints=[]), [], {})  # type: ignore[arg-type]
+        assert stable == compact_system_prompt("Be brief.")
+        assert volatile.index("## Project Instructions") < volatile.index("## The User's Personal Instructions")
+        assert volatile.endswith("Answer in bullet points.")
+
+    def test_none_or_blank_leaves_the_prompt_as_before(self) -> None:
+        from types import SimpleNamespace
+
+        before = CompactPromptBuilder("Be brief.", None).build_blocks(None, None, SimpleNamespace(constraints=[]), [], {})  # type: ignore[arg-type]
+        for value in (None, "", "   "):
+            after = CompactPromptBuilder("Be brief.", None, None, value).build_blocks(
+                None, None, SimpleNamespace(constraints=[]), [], {},  # type: ignore[arg-type]
+            )
+            assert after == before

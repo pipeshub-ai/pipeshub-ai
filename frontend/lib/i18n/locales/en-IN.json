@@ -6541,6 +6541,15 @@
         "label": "Show the Context panel by default",
         "loadFailed": "Couldn't load this setting.",
         "title": "Chat"
+      },
+      "personalInstructions": {
+        "description": "Tell the assistant how you want answers, for example \"keep answers short\" or \"I work in finance\". It reads them in every chat you start, unless your organization keeps user details from the assistant.",
+        "failed": "Couldn't save your instructions. Try again.",
+        "label": "Your instructions for the assistant",
+        "loadFailed": "Couldn't load your instructions.",
+        "placeholder": "Keep answers short and use bullet points.",
+        "saved": "Saved.",
+        "title": "Personal instructions"
       }
     },
     "services": {

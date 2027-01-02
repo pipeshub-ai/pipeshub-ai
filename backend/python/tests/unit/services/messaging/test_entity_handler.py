@@ -667,6 +667,29 @@ class TestUserUpdated:
         assert user_data["isDisabled"] is disabled
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("sent", "written"), [
+        ({"personalInstructions": "Answer briefly."}, "Answer briefly."),
+        ({"personalInstructions": ""}, ""),  # removed: the node loses them too
+        ({}, None),  # an update about anything else keeps them
+    ])
+    async def test_personal_instructions_are_written_only_when_the_event_carries_them(self, sent, written) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_user_id = AsyncMock(
+            return_value={"id": "user-key-1", "_key": "user-key-1", "email": "alice@test.com", "isActive": True},
+        )
+        graph_provider.batch_upsert_nodes = AsyncMock()
+        svc = _make_entity_service(graph_provider=graph_provider)
+
+        payload = {"userId": "u-1", "orgId": "org-1", "email": "alice@test.com", "fullName": "Alice", **sent}
+        assert await svc.process_event("userUpdated", payload) is True
+
+        (user_data,) = graph_provider.batch_upsert_nodes.call_args[0][0]
+        if written is None:
+            assert "personalInstructions" not in user_data
+        else:
+            assert user_data["personalInstructions"] == written
+
+    @pytest.mark.asyncio
     async def test_a_deleted_user_is_not_put_back(self) -> None:
         """Soft delete is `isActive: False`, and these upserts merge. An update
         event still in flight, or one from a request that raced the delete,

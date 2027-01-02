@@ -165,6 +165,8 @@ export interface UserUpdatedEvent {
   lastName?: string;
   fullName?: string;
   designation?: string;
+  /** Sent only by the route that saves them; empty when removed. Absent leaves the graph user's as they are. */
+  personalInstructions?: string;
   email: string;
   /**
    * Whether an administrator has switched this account off. Carried because

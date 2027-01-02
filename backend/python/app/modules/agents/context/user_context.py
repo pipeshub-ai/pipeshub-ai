@@ -38,5 +38,18 @@ def _format_user_context(state: ChatState, *, with_email: bool = True) -> str:
     if org_info.get("name"):
         parts.append(f"- **Organization**: {org_info['name']}")
 
+    instructions = str(user_info.get("personalInstructions") or "").strip()
+    if instructions:
+        # The person's own words: a preference, below the system, agent and project instructions.
+        parts += [
+            "",
+            "## The User's Personal Instructions",
+            "",
+            "The user wrote these about how they want answers. Follow them unless they conflict with the "
+            "instructions above or the agent's or project's instructions, which win.",
+            "",
+            instructions,
+        ]
+
     return "\n".join(parts)
 

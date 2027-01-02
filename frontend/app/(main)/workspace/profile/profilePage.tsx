@@ -13,6 +13,7 @@ import {
   PasswordSecuritySection,
   DemoDataSection,
   ChatPanelSection,
+  PersonalInstructionsSection,
 } from "./components";
 import { ProfileExtraSections } from "@/config";
 import { useProfilePage } from "./hooks/use-profile-page";
@@ -121,6 +122,9 @@ export default function ProfilePage() {
 
         {/* ── Chat section: how the context panel starts ── */}
         <ChatPanelSection />
+
+        {/* ── How the person wants the assistant to answer them ── */}
+        <PersonalInstructionsSection userId={userId} />
 
         {/* ── Demo data section (only while the Acme Corp demo exists) ── */}
         <DemoDataSection isAdmin={role === USER_ROLES.ADMIN} />

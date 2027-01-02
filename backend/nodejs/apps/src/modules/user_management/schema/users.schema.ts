@@ -36,6 +36,10 @@ export interface User extends Document, Address {
   mobile?: string;
   hasLoggedIn?: boolean;
   designation?: string;
+  /** The screen language the person chose for their account (an app language code). */
+  language?: string;
+  /** How the person wants the assistant to answer them (free text, at most 1,000 characters). */
+  personalInstructions?: string;
   kind?: UserKind;
   /** Free text explaining what a service account is for. Unused for humans. */
   description?: string;
@@ -96,6 +100,8 @@ export const userSchema = new Schema<User>(
     mobile: { type: String },
     hasLoggedIn: { type: Boolean, default: false },
     designation: { type: String, trim: true },
+    language: { type: String },
+    personalInstructions: { type: String, maxlength: 1000 },
     ...serviceAccountFields,
     role: {
       type: String,

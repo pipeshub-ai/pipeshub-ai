@@ -209,7 +209,10 @@ import {
   closeBeforeReturn,
   RETURN_NOT_READY,
 } from '../services/account-return.service';
-import { withoutHiddenEmail } from '../utils/hide-email';
+import {
+  withoutHiddenEmail,
+  withoutOthersInstructions,
+} from '../utils/hide-email';
 import { minuteBucket } from '../../notification/registry/audiences';
 import { notify } from '../../notification/registry/notifier';
 import { eventIsLive } from '../../notification/registry/notification-emitter';
@@ -617,7 +620,9 @@ export class UserController {
     });
 
     res.status(200).json({
-      users: enrichedUsers.map(withoutHiddenEmail),
+      users: enrichedUsers.map((u) =>
+        withoutOthersInstructions(withoutHiddenEmail(u), req.user?.userId),
+      ),
       pagination: buildPaginationMetadata(totalCount, page, limit),
     });
   }
@@ -682,7 +687,9 @@ export class UserController {
         throw new NotFoundError('User not found');
       }
 
-      res.json(withoutHiddenEmail(user));
+      res.json(
+        withoutOthersInstructions(withoutHiddenEmail(user), req.user?.userId),
+      );
     } catch (error) {
       next(error);
     }
@@ -1034,7 +1041,10 @@ export class UserController {
       }
 
       const enrichedUsers = users.map((u) =>
-        withoutHiddenEmail({ ...u, profilePicture: dpMap.get(u._id) }),
+        withoutOthersInstructions(
+          withoutHiddenEmail({ ...u, profilePicture: dpMap.get(u._id) }),
+          req.user?.userId,
+        ),
       );
 
       res.status(200).json(enrichedUsers);
@@ -1792,7 +1802,7 @@ export class UserController {
       await this.eventService.stop();
       // Save the updated user
       res.json({
-        ...updatedUser,
+        ...withoutOthersInstructions(updatedUser, req.user.userId),
         meta: {
           emailChangeMailStatus: emailChangeRequested,
         },
@@ -1847,7 +1857,7 @@ export class UserController {
 
       await this.eventService.publishEvent(event);
       await this.eventService.stop();
-      res.json(user);
+      res.json(withoutOthersInstructions(user, req.user.userId));
     } catch (error) {
       next(error);
     }
@@ -1892,7 +1902,7 @@ export class UserController {
 
       await this.eventService.publishEvent(event);
       await this.eventService.stop();
-      res.json(user);
+      res.json(withoutOthersInstructions(user, req.user.userId));
     } catch (error) {
       next(error);
     }
@@ -1937,7 +1947,7 @@ export class UserController {
 
       await this.eventService.publishEvent(event);
       await this.eventService.stop();
-      res.json(user);
+      res.json(withoutOthersInstructions(user, req.user.userId));
     } catch (error) {
       next(error);
     }
@@ -1982,7 +1992,91 @@ export class UserController {
 
       await this.eventService.publishEvent(event);
       await this.eventService.stop();
-      res.json(user);
+      res.json(withoutOthersInstructions(user, req.user.userId));
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /** The caller's own screen language; another person's id is refused, whoever asks. */
+  async updateLanguage(
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      if (!req.user) {
+        throw new UnauthorizedError('Unauthorized to update the user');
+      }
+      const { id } = req.params;
+      if (String(req.user.userId).toLowerCase() !== String(id).toLowerCase()) {
+        throw new ForbiddenError('You can change only your own language');
+      }
+      const { language } = req.body as { language: string };
+      const user = await getUserRepository().updateProfile(
+        req.user.orgId as string,
+        id as string,
+        { language },
+      );
+      if (!user) {
+        throw new NotFoundError('User not found');
+      }
+      auditUserChange('user.update', id as string, 'profile');
+      res.json({ language: user.language });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * The caller's own instructions for the assistant; another person's id is refused, whoever asks. The user event
+   * carries them to the graph user, where the chat prompt reads them.
+   */
+  async updatePersonalInstructions(
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      if (!req.user) {
+        throw new UnauthorizedError('Unauthorized to update the user');
+      }
+      const { id } = req.params;
+      if (String(req.user.userId).toLowerCase() !== String(id).toLowerCase()) {
+        throw new ForbiddenError('You can change only your own instructions');
+      }
+      const { personalInstructions } = req.body as {
+        personalInstructions: string;
+      };
+      const user = await getUserRepository().updateProfile(
+        req.user.orgId as string,
+        id as string,
+        { personalInstructions },
+      );
+      if (!user) {
+        throw new NotFoundError('User not found');
+      }
+      auditUserChange('user.update', id as string, 'profile');
+
+      await this.eventService.start();
+      await this.eventService.publishEvent({
+        eventType: EventType.UpdateUserEvent,
+        timestamp: Date.now(),
+        payload: {
+          orgId: user.orgId,
+          userId: user._id,
+          fullName: user.fullName,
+          ...(user.firstName && { firstName: user.firstName }),
+          ...(user.lastName && { lastName: user.lastName }),
+          ...(user.middleName && { middleName: user.middleName }),
+          ...(user.designation && { designation: user.designation }),
+          // Always sent, empty when removed, so the graph user loses them too.
+          personalInstructions: user.personalInstructions ?? '',
+          email: user.email,
+        },
+      });
+      await this.eventService.stop();
+      res.json({ personalInstructions: user.personalInstructions ?? '' });
     } catch (error) {
       next(error);
     }
@@ -3955,13 +4049,19 @@ export class UserController {
       }
 
       // The same rule as the other directory reads: with HIDE_EMAIL on, no row carries an email.
-      res
-        .status(HTTP_STATUS.OK)
-        .json(
-          Array.isArray(data?.users)
-            ? { ...data, users: data.users.map(withoutHiddenEmail) }
-            : data,
-        );
+      res.status(HTTP_STATUS.OK).json(
+        Array.isArray(data?.users)
+          ? {
+              ...data,
+              users: data.users.map((u: object) =>
+                withoutOthersInstructions(
+                  withoutHiddenEmail(u),
+                  req.user?.userId,
+                ),
+              ),
+            }
+          : data,
+      );
     } catch (error: any) {
       next(error);
     }

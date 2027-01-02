@@ -67,6 +67,10 @@ export interface UserDto {
   mobile?: string;
   hasLoggedIn?: boolean;
   designation?: string;
+  /** The screen language the person chose for their account (an app language code). */
+  language?: string;
+  /** How the person wants the assistant to answer them (free text, at most 1,000 characters). */
+  personalInstructions?: string;
   kind?: 'human' | 'service';
   description?: string;
   isDisabled?: boolean;
@@ -94,6 +98,8 @@ export type UserFields = Partial<
     | 'mobile'
     | 'hasLoggedIn'
     | 'designation'
+    | 'language'
+    | 'personalInstructions'
     | 'role'
     | 'address'
     | 'kind'

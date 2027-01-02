@@ -555,6 +555,14 @@ class TestEnrichUserInfo:
         from app.api.routes.agent import _enrich_user_info
         result = await _enrich_user_info({"userId": "u1"}, {"email": "a@b.com", "_key": "k1"})
         assert result["userEmail"] == "a@b.com"
+        assert "personalInstructions" not in result
+
+    @pytest.mark.asyncio
+    async def test_carries_the_askers_personal_instructions(self) -> None:
+        from app.api.routes.agent import _enrich_user_info
+        doc = {"email": "a@b.com", "_key": "k1", "personalInstructions": "Answer briefly."}
+        result = await _enrich_user_info({"userId": "u1"}, doc)
+        assert result["personalInstructions"] == "Answer briefly."
 
 
 # ---------------------------------------------------------------------------
