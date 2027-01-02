@@ -27,6 +27,7 @@ from app.modules.retrieval.record_query.pushdown import pushdown
 from app.services.graph_db.common.record_query_rows import page_label_prune
 from app.services.graph_db.postgres import record_query as pg
 from app.services.graph_db.postgres.kg.listing import Params
+from app.utils.time_conversion import utc_day
 
 CONFLUENCE = Connectors.CONFLUENCE.value
 NOW = 1_800_000_000_000
@@ -179,7 +180,7 @@ class TestAStoredListOlderThanThirtyDaysIsNotKnown:
         assert NOW - PAGE_LABELS_FRESH_MS in params.values
 
     def test_the_answer_says_how_old_the_labels_it_read_are(self) -> None:
-        query = RecordQuery.model_validate(QUERIES[0])
+        query = RecordQuery.model_validate({"group_by": {"field": "labels"}})
         assert engine.page_labels_read_note(query, STALE_ROWS) == "page labels as read on or after 2026-12-16"
 
     def test_the_answer_says_how_many_pages_have_no_list_it_could_take(self) -> None:
@@ -210,7 +211,22 @@ class TestAStoredListOlderThanThirtyDaysIsNotKnown:
         assert engine.page_labels_not_known_note(query, STALE_ROWS) == (
             "3 pages: label list older than 30 days or never read")
 
+    def test_a_labels_condition_the_store_may_prune_on_says_the_freshness_bound_not_the_admitted_pages_oldest(self) -> None:
+        """A page the store dropped on an older read shaped the answer too, and its read time may be one of a record the
+        asker cannot open: the note then says the bound, 30 days back, even when every page was dropped."""
+        query = RecordQuery.model_validate(QUERIES[0])
+        bound = utc_day(NOW - PAGE_LABELS_FRESH_MS)
+        assert engine.page_labels_read_note(query, [STALE_ROWS[0]]) == f"page labels as read on or after {bound}"
+        assert engine.page_labels_read_note(query, []) == f"page labels as read on or after {bound}"
+
+    def test_a_grouping_the_store_cannot_prune_says_the_oldest_read_it_took(self) -> None:
+        grouped = RecordQuery.model_validate({"group_by": {"field": "labels"}})
+        assert engine.page_labels_read_note(grouped, [STALE_ROWS[0], STALE_ROWS[4]]) == (
+            f"page labels as read on or after {utc_day(NOW - PAGE_LABELS_FRESH_MS)}")
+        assert engine.page_labels_read_note(grouped, [STALE_ROWS[0]]) == f"page labels as read on or after {utc_day(FRESH)}"
+
     def test_no_note_when_no_fresh_page_list_was_read_or_labels_are_not_asked(self) -> None:
-        assert engine.page_labels_read_note(RecordQuery.model_validate(QUERIES[0]), STALE_ROWS[1:4]) is None
+        grouped = RecordQuery.model_validate({"group_by": {"field": "labels"}})
+        assert engine.page_labels_read_note(grouped, STALE_ROWS[1:4]) is None
         other = RecordQuery.model_validate({"where": [{"field": "record_type", "in": ["CONFLUENCE_PAGE"]}]})
         assert engine.page_labels_read_note(other, STALE_ROWS) is None
