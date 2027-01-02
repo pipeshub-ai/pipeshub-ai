@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+pytestmark = [pytest.mark.integration, pytest.mark.neo4j_only, pytest.mark.timeout(300)]
 
 logger = logging.getLogger("it.confluence_cloud.recreated_account")
 PEOPLE = {"alice": "acc-alice", "bob": "acc-bob", "dave": "acc-dave"}
