@@ -416,6 +416,29 @@ class TestProcessPullRequest:
         assert ru is not None
         assert ru.record.milestone == "Airflow 3.5.0"
 
+    @pytest.mark.parametrize(("raw", "draft", "teams"), [
+        ({"draft": True, "requested_teams": [{"id": 1, "name": "Web Platform", "slug": "web-platform"},
+                                             {"id": 2, "slug": "sec"}]}, True, ["Web Platform", "sec"]),
+        ({"draft": False, "requested_teams": []}, False, []),
+        # A payload without them (an older shape, a stand-in) leaves both unknown, never FALSE or no team.
+        ({}, None, None),
+        ({"draft": "yes", "requested_teams": "web"}, None, None),
+    ])
+    async def test_draft_and_requested_teams_are_read_off_the_listing_payload(
+            self, raw: dict, draft: bool | None, teams: list[str] | None) -> None:
+        """Both are on the /pulls listing (``draft``, ``requested_teams``), so no extra call."""
+        c = make_mock_connector()
+        pr = _pr(number=5)
+        pr._rawData.update(raw)
+
+        ru = await PullRequestsSync(c).process_pull_request(make_repo(repo_id=10), pr)
+
+        assert ru is not None
+        assert (ru.record.is_draft, ru.record.requested_teams) == (draft, teams)
+        stored = ru.record.to_arango_record()
+        assert (stored["isDraft"], stored["requestedTeams"]) == (draft, teams)
+        c.runtime.ds_call.assert_not_awaited()
+
     async def test_maps_fields_for_open_pr(self) -> None:
         c = make_mock_connector()
         repo = make_repo(repo_id=10)

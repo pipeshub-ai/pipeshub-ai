@@ -1630,7 +1630,8 @@ async def test_pull_requests_carry_labels_a_milestone_and_a_resolved_date_on_eve
     rows = {r["_key"]: r for r in await g.graph.get_record_query_rows(
         g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())}
     assert rows[f"{g.org}-pr-bug"]["pullRequest"] == {"status": "DONE", "stateCategory": "done", "labels": ["Bug"],
-                                                      "milestone": "v2.0", "closedAt": 3 * day, "mergedAt": 3 * day}
+                                                      "milestone": "v2.0", "closedAt": 3 * day, "mergedAt": 3 * day,
+                                                      "isDraft": None, "requestedTeams": None}
     assert rows[f"{g.org}-pr-open"]["pullRequest"]["labels"] == []
     assert rows[f"{g.org}-mr-merged"]["pullRequest"]["mergedAt"] == 2 * day
     assert rows[f"{g.org}-mr-merged"]["pullRequest"]["closedAt"] is None
@@ -1655,6 +1656,49 @@ async def test_pull_requests_carry_labels_a_milestone_and_a_resolved_date_on_eve
         g.org, connector_ids=[app], pushdown=pushdown(RecordQuery.model_validate({"where": [{"field": "labels", "in": ["BUG"]}]})),
     )
     assert sorted(k.id for k in kept.keys) == sorted([f"{g.org}-pr-bug", f"{g.org}-mr-merged"])
+
+
+@every_start
+async def test_pull_requests_carry_draft_and_requested_teams_on_every_backend(seeded: Graph) -> None:
+    """``draft`` and ``requested_team`` read the pull request node on every store. A GitHub pull request written with
+    them is judged; one stored before they were written, and a GitLab merge request (which writes neither), are
+    unknown, never FALSE or "no team". The scan keeps every pull request: neither field is pushed."""
+    g = seeded
+    app = f"{g.org}-app-drafts"
+    base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_id": app, "version": 1, "source_created_at": 1,
+            "source_updated_at": 1, "indexing_status": ProgressStatus.COMPLETED.value, "record_type": RecordType.PULL_REQUEST,
+            "status": "OPEN"}
+    github, gitlab = {**base, "connector_name": Connectors.GITHUB_TEAMS}, {**base, "connector_name": Connectors.GITLAB}
+    pulls = [
+        PullRequestRecord(**github, id=f"{g.org}-pr-draft", external_record_id="gh-1", record_name="Draft",
+                          is_draft=True, requested_teams=["Web Platform", "security"]),
+        PullRequestRecord(**github, id=f"{g.org}-pr-ready", external_record_id="gh-2", record_name="Ready",
+                          is_draft=False, requested_teams=[]),
+        PullRequestRecord(**github, id=f"{g.org}-pr-older", external_record_id="gh-3", record_name="Older"),
+        PullRequestRecord(**gitlab, id=f"{g.org}-mr", external_record_id="gl-1", record_name="Merge"),
+    ]
+    await g.graph.batch_upsert_records(pulls)
+    ids = [p.id for p in pulls]
+    rows = {r["_key"]: r for r in await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())}
+    part = {k.removeprefix(f"{g.org}-"): (r["pullRequest"]["isDraft"], r["pullRequest"]["requestedTeams"])
+            for k, r in rows.items()}
+    assert part == {"pr-draft": (True, ["Web Platform", "security"]), "pr-ready": (False, []), "pr-older": (None, None),
+                    "mr": (None, None)}
+
+    def found(*where: dict[str, Any]) -> tuple[list[str], dict[str, int]]:
+        t = tally(RecordQuery.model_validate({"where": list(where)}), [rows[i] for i in ids])
+        return sorted(r["_key"].removeprefix(f"{g.org}-") for r in t.matched), dict(t.unknown)
+
+    assert found({"field": "draft", "in": ["TRUE"]}) == (["pr-draft"], {"draft": 2})
+    assert found({"field": "draft", "in": ["FALSE"]}) == (["pr-ready"], {"draft": 2})
+    assert found({"field": "requested_team", "in": ["web platform"]}) == (["pr-draft"], {"requested_team": 2})
+    assert found({"field": "requested_team", "missing": True}) == (["pr-ready"], {"requested_team": 2})
+
+    query = RecordQuery.model_validate({"where": [{"field": "draft", "in": ["TRUE"]},
+                                                  {"field": "requested_team", "in": ["web platform"]}]})
+    kept = await g.graph.get_record_query_candidates(g.org, connector_ids=[app], pushdown=pushdown(query))
+    assert sorted(k.id for k in kept.keys) == sorted(ids)
 
 
 @every_start
