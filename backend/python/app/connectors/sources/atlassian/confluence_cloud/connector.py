@@ -3398,18 +3398,22 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             asked += 1
             datasource = datasource or await self._get_fresh_datasource()
             is_page = unit.record_type == RecordType.CONFLUENCE_PAGE.value
+            response = None
             try:
                 # The pass lists archived pages too, so they are counted as it lists them.
                 response = await datasource.count_content_v1(
                     unit.space_key, "page" if is_page else "blogpost",
                     content_statuses=["current", "archived"] if is_page else None)
+                # Charged before the body is read: an answer that cannot be read still took its points.
+                pacer.charge(response.status if response else None, response.headers if response else None, [])
+                data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
             except Exception as e:
-                # Charged as asked: the request may have been answered and counted against the quota.
-                pacer.charge(None, None, [])
+                if response is None:
+                    # Charged as asked: the request may have been answered and counted against the quota.
+                    pacer.charge(None, None, [])
+                # A count that cannot be read is no count: the unit stays unsized and the pass reads on.
                 log_skipped_part(self.logger, e, f"Could not count the pages of space {unit.space_key}")
                 continue
-            data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
-            pacer.charge(response.status if response else None, response.headers if response else None, [])
             total = data.get("totalSize") if isinstance(data, dict) else None
             if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
                 await self.pages_sync_point.update_sync_point(unit.key, {
