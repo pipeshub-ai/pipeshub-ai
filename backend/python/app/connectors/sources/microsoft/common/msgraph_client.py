@@ -1,8 +1,10 @@
 import asyncio
 import json
+import logging
 import re
+from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from logging import Logger
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional
@@ -33,6 +35,7 @@ from msgraph.generated.users.users_request_builder import UsersRequestBuilder
 from app.models.entities import AppUser, FileRecord
 from app.models.permission import Permission, PermissionType
 from app.utils.error_class import log_skipped_part
+from app.utils.logging_fields import log_event
 
 GUEST_USER_TYPE = "Guest"
 # Not hierarchicalsharing: that reports only the root of a sharing change, and every item stores its own
@@ -40,28 +43,80 @@ GUEST_USER_TYPE = "Guest"
 SHAREPOINT_DELTA_PREFER = "deltashowsharingchanges"
 
 
-# Map Microsoft Graph roles to permission type
-def map_msgraph_role_to_permission_type(role: str) -> PermissionType:
-    """Map Microsoft Graph permission roles to application permission types"""
-    role_lower = role.lower()
-    if role_lower in ["owner", "fullcontrol"]:
-        return PermissionType.OWNER
-    elif role_lower in ["write", "edit", "editor", "contributor", "writeaccess"]:
-        return PermissionType.WRITE
-    elif role_lower in ["read", "reader", "readaccess"]:
-        return PermissionType.READ
-    else:
-        # Default to read for unknown roles
-        return PermissionType.READ
-
-
+# The roles Graph documents for a driveItem permission, v1.0 and beta
+# (https://learn.microsoft.com/graph/api/resources/permission, "Roles property values"). Any other value grants nothing.
+_GRAPH_ROLES = {"read": PermissionType.READ, "write": PermissionType.WRITE, "owner": PermissionType.OWNER}
+# A sharing link's type and the role it carries (https://learn.microsoft.com/graph/api/resources/sharinglink, "Type
+# options"); read only for a link that lists no roles.
+_LINK_TYPE_ROLES = {"view": PermissionType.READ, "embed": PermissionType.READ, "edit": PermissionType.WRITE}
+# "Only people who have already been granted access to the item through other means": the link grants nothing itself.
+_EXISTING_ACCESS_SCOPE = "existingaccess"
 _ROLE_RANK = {PermissionType.READ: 0, PermissionType.WRITE: 1, PermissionType.OWNER: 2}
 
 
-def map_msgraph_roles_to_permission_type(roles: list[str] | None) -> PermissionType:
-    """The strongest of a grant's roles: Graph can list several, in no set order."""
-    return max((map_msgraph_role_to_permission_type(role) for role in roles or ["read"]), key=_ROLE_RANK.__getitem__)
+def map_msgraph_role_to_permission_type(role: str) -> PermissionType | None:
+    """A documented Graph permission role, or None for any other value."""
+    return _GRAPH_ROLES.get(role.lower()) if isinstance(role, str) else None
 
+
+def map_msgraph_roles_to_permission_type(roles: list[str] | None) -> PermissionType | None:
+    """The strongest documented role of a grant (Graph can list several, in no set order); None when it has none."""
+    known = [r for r in (map_msgraph_role_to_permission_type(role) for role in roles or []) if r is not None]
+    return max(known, key=_ROLE_RANK.__getitem__) if known else None
+
+
+class UnmappedGraphRoles:
+    """The undocumented role values one run met, counted, each logged once. An empty value stands for a permission that
+    listed no role and is not a link."""
+
+    def __init__(self, logger: Logger) -> None:
+        self.logger = logger
+        self.counts: Counter[str] = Counter()
+
+    def note(self, roles: list[str] | None) -> None:
+        for role in [r for r in roles or [] if map_msgraph_role_to_permission_type(r) is None] or [""]:
+            value = role.lower() if isinstance(role, str) else ""
+            if value not in self.counts:
+                log_event(self.logger, "msgraph.permission_role_unmapped", level=logging.WARNING, role=value)
+            self.counts[value] += 1
+
+    def report(self, event: str) -> None:
+        """One run-end line: how many permissions granted nobody for want of a documented role, and which values."""
+        if self.counts:
+            log_event(self.logger, event, level=logging.WARNING, permissions=sum(self.counts.values()),
+                      roles=",".join(sorted(self.counts)))
+
+
+def _text(value: object) -> str | None:
+    return value.lower() if isinstance(value, str) else None
+
+
+def _expired(expires: object, now: datetime) -> bool:
+    """Whether a permission's expirationDateTime has passed; DateTime.MinValue (year 1) means it has none."""
+    if not isinstance(expires, datetime) or expires.year <= 1:
+        return False
+    return (expires if expires.tzinfo else expires.replace(tzinfo=timezone.utc)) <= now
+
+
+def graph_permission_role(
+    permission: object, *, unmapped: UnmappedGraphRoles | None = None, now: datetime | None = None,
+) -> PermissionType | None:
+    """What one Graph driveItem permission grants the identities it names, or None when it grants nobody: an
+    existingAccess link, an expired permission, or one with no documented role. A link that lists no roles takes its
+    type's role; one whose roles are all undocumented does not."""
+    link = getattr(permission, "link", None)
+    if link is not None and _text(getattr(link, "scope", None)) == _EXISTING_ACCESS_SCOPE:
+        return None
+    if _expired(getattr(permission, "expiration_date_time", None), now or datetime.now(timezone.utc)):
+        return None
+    roles = getattr(permission, "roles", None)
+    if roles:
+        role = map_msgraph_roles_to_permission_type(roles)
+    else:
+        role = _LINK_TYPE_ROLES.get(_text(getattr(link, "type", None)) or "") if link is not None else None
+    if role is None and unmapped is not None:
+        unmapped.note(roles)
+    return role
 
 
 @dataclass
