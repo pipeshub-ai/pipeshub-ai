@@ -129,7 +129,8 @@ if rpm > 0 then
 end
 if tpm > 0 then s.rtok, s.rtok_at = tpm / 60000, now end
 if verdict == 'ok' then
-  s.lat = s.lat and (s.lat * 0.8 + latency * 0.2) or latency
+  -- A caller that falls behind times its own delay, and a longer call would let stated rates run more of them at once.
+  if behind == 0 or latency < (s.lat or math.huge) then s.lat = s.lat and (s.lat * 0.8 + latency * 0.2) or latency end
   if tokens > 0 then s.tok = s.tok and (s.tok * 0.8 + tokens * 0.2) or tokens end
 end
 local stated = s.rreq ~= nil or s.rtok ~= nil
@@ -178,9 +179,13 @@ elseif (s.slow or 0) >= 2 then
 elseif behind > 0 then
   -- Held a little longer than a step, so another process that keeps up does not grow what this one gives up.
   s.hold_until = math.max(s.hold_until or 0, now + 2 * grow)
-  if behind > 1 and limit > start and now - s.grew_at >= grow then
-    limit = limit - 1
+  -- Stated rates may allow fewer calls than the stored limit: what really runs is what has to shrink.
+  local running = math.min(limit, needed())
+  if behind > 1 and running > start and now - s.grew_at >= grow then
+    limit = running - 1
     s.grew_at, changed = now, 'behind'
+    -- A round begun at the larger size says nothing of this one, and at the start none is judged to clear a slow one.
+    s.rn, s.rs, s.slow = 0, 0, 0
   end
 else
   local every = stated and grow_stated or grow
