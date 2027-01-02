@@ -12,22 +12,23 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from app.modules.retrieval.attribute_key_scope import (
+    GROUP_ROW_KEY,
+    KEY_RECORD_TYPES,
+    KEYS_CONNECTOR_WIDE,
+    KEYS_FOR_EVERY_RECORD,
+    KEYS_SCOPED_BY_GROUP,
+    KEYS_SCOPED_BY_OBJECT,
+    KEYS_SCOPED_BY_PARENT,
+    KEYS_SCOPED_BY_REPOSITORY,
+    in_key_scope,
+)
 
 from app.config.constants.arangodb import Connectors
 from app.connectors.sources.notion.property_attributes import attribute_kit_for
 from app.models.entities import RecordType
 from app.modules.attributes.claims import encode_map
 from app.modules.attributes.definition import AttributeDefinition, AttributeType
-from app.modules.retrieval.attribute_key_scope import (
-    GROUP_ROW_KEY,
-    KEY_RECORD_TYPES,
-    KEYS_CONNECTOR_WIDE,
-    KEYS_FOR_EVERY_RECORD,
-    KEYS_SCOPED_BY_OBJECT,
-    KEYS_SCOPED_BY_PARENT,
-    KEYS_SCOPED_BY_REPOSITORY,
-    in_key_scope,
-)
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.evaluate import (
     NO_VALUE,
@@ -300,13 +301,71 @@ def test_a_github_label_key_applies_only_to_the_issues_of_its_repository() -> No
 
 
 def test_the_repository_groups_are_the_ones_github_files_records_in() -> None:
+    from app.connectors.sources.github.issue_labels import KIND
     from app.connectors.sources.github_teams.repo_scope import REPO_CHILD_GROUP_SUFFIXES
     from app.modules.retrieval import attribute_key_scope
 
-    from app.connectors.sources.github.issue_labels import KIND
-
     assert attribute_key_scope._REPOSITORY_GROUP_SUFFIXES == REPO_CHILD_GROUP_SUFFIXES
     assert attribute_key_scope._REPOSITORY_KEY_KIND == KIND
+
+
+# -- SharePoint: one library's column
+
+
+def test_a_sharepoint_column_key_applies_only_to_the_files_of_its_library() -> None:
+    from app.connectors.sources.microsoft.common.column_attributes import (
+        attribute_kit_for as sharepoint_kit,
+    )
+
+    from tests.unit.connectors.attributes import sharepoint_world as sp
+
+    kit = sharepoint_kit("sp-app", Connectors.SHAREPOINT_ONLINE.value)
+    found = kit.definitions(sp.DEFINITIONS)
+    defs = {d.key: d for d in found.definitions}
+    status = f"sp-app/{sp.ref(sp.LIB_CONTRACTS, 'Status')}"
+    invoice_status = f"sp-app/{sp.ref(sp.LIB_INVOICES, 'Status')}"
+    assert {status, invoice_status} <= set(defs), "one column name in two libraries is two keys"
+
+    def row(name: str, drive: str | None, payload: dict[str, Any] | None, record_type: str = "FILE") -> dict[str, Any]:
+        values = kit.values(payload, found.fetched) if payload else None
+        return {"_key": name, "recordName": name, "recordType": record_type,
+                "connectorName": Connectors.SHAREPOINT_ONLINE.value, "connectorId": "sp-app", GROUP_ROW_KEY: drive,
+                "sourceAttributes": encode_map(values) if values else None, "people": [], "organizations": [],
+                "links": []}
+
+    rows = [row("signed", sp.LIB_CONTRACTS, sp.RECORDS[0]), row("archived", sp.LIB_CONTRACTS, sp.RECORDS[1]),
+            row("bare", sp.LIB_CONTRACTS, {"drive_id": sp.LIB_CONTRACTS, "fields": {}}),
+            row("invoice", sp.LIB_INVOICES, sp.RECORDS[2]), row("page", sp.LIB_CONTRACTS, None, "SHAREPOINT_PAGE"),
+            row("nowhere", None, None)]
+    assert _ask([{"field": status, "missing": True}], rows, defs) == ({"bare"}, {})
+    assert _ask([{"field": status, "in": ["Signed"]}], rows, defs) == ({"signed"}, {})
+    assert _ask([{"field": invoice_status, "missing": False}], rows, defs) == ({"invoice"}, {})
+    # While the key is read, only its library's files are unknown.
+    assert _ask([{"field": status, "missing": True}], rows, defs, answered=False) == (set(), {status: 3})
+    assert in_key_scope(Connectors.SHAREPOINT_ONLINE.value, status, {"recordType": "FILE", GROUP_ROW_KEY: sp.LIB_CONTRACTS})
+    assert not in_key_scope(Connectors.SHAREPOINT_ONLINE.value, status,
+                            {"recordType": "FILE", GROUP_ROW_KEY: sp.LIB_INVOICES})
+    assert not in_key_scope(Connectors.SHAREPOINT_ONLINE.value, status,
+                            {"recordType": "SHAREPOINT_LIST_ITEM", GROUP_ROW_KEY: sp.LIB_CONTRACTS})
+
+
+def test_a_sharepoint_file_whose_fields_were_not_read_is_unknown_never_missing() -> None:
+    from app.connectors.sources.microsoft.common.column_attributes import (
+        attribute_kit_for as sharepoint_kit,
+    )
+
+    from tests.unit.connectors.attributes import sharepoint_world as sp
+
+    kit = sharepoint_kit("sp-app", Connectors.SHAREPOINT_ONLINE.value)
+    found = kit.definitions(sp.DEFINITIONS)
+    defs = {d.key: d for d in found.definitions}
+    paid = f"sp-app/{sp.ref(sp.LIB_INVOICES, 'Paid')}"
+    unread = {"_key": "unread", "recordName": "unread", "recordType": "FILE",
+              "connectorName": Connectors.SHAREPOINT_ONLINE.value, "connectorId": "sp-app",
+              GROUP_ROW_KEY: sp.LIB_INVOICES, "sourceAttributes": encode_map(kit.values(sp.RECORDS[3], found.fetched)),
+              "people": [], "organizations": [], "links": []}
+    assert _ask([{"field": paid, "missing": True}], [unread], defs) == (set(), {paid: 1})
+    assert _ask([{"field": paid, "in": ["FALSE"]}], [unread], defs)[0] == set()
 
 
 # -- Salesforce: one object's field
@@ -335,12 +394,15 @@ def test_every_source_whose_field_ids_are_unique_only_per_kind_names_how_a_recor
     """A source whose field id needs its kind (``field_ids_per_kind``) has keys narrower than its connector: the table
     must say which records are in the kind, or a record of another kind reads as missing the key."""
     per_kind = [p for p in SOURCES.rglob("*.py") if re.search(r"^\s*field_ids_per_kind = True", p.read_text(encoding="utf-8"), re.M)]
-    assert [str(p.relative_to(SOURCES)) for p in per_kind] == ["notion/property_attributes.py"]
+    assert sorted(str(p.relative_to(SOURCES)) for p in per_kind) == [
+        "microsoft/common/column_attributes.py", "notion/property_attributes.py"]
     assert {Connectors.NOTION.value, Connectors.NOTION_PERSONAL.value} <= KEYS_SCOPED_BY_PARENT
+    assert Connectors.SHAREPOINT_ONLINE.value in KEYS_SCOPED_BY_GROUP
 
 
 @pytest.mark.parametrize("name", sorted({*KEYS_SCOPED_BY_PARENT, *KEYS_SCOPED_BY_OBJECT, *KEY_RECORD_TYPES,
-                                         *KEYS_FOR_EVERY_RECORD, *KEYS_SCOPED_BY_REPOSITORY, *KEYS_CONNECTOR_WIDE}))
+                                         *KEYS_FOR_EVERY_RECORD, *KEYS_SCOPED_BY_REPOSITORY, *KEYS_CONNECTOR_WIDE,
+                                         *KEYS_SCOPED_BY_GROUP}))
 def test_every_scoped_connector_is_a_connector(name: str) -> None:
     assert name in {c.value for c in Connectors}
 
@@ -352,6 +414,7 @@ SOURCE_ATTRIBUTE_WRITERS: dict[str, set[str]] = {
     "custom_source": {Connectors.CUSTOM_SOURCE.value},
     "github": {Connectors.GITHUB.value},
     "linear": {Connectors.LINEAR.value},
+    "microsoft": {Connectors.SHAREPOINT_ONLINE.value},
     "notion": {Connectors.NOTION.value, Connectors.NOTION_PERSONAL.value},
     "salesforce": {Connectors.SALESFORCE.value},
     "zendesk": {Connectors.ZENDESK.value},
@@ -378,7 +441,7 @@ def test_every_writer_says_whether_its_keys_name_a_scope_narrower_than_the_conne
     repository, or they are connector-wide for a stated reason. A new writer whose keys encode a scope cannot be left
     reading every other scope's records as missing."""
     grammar = [set(KEYS_SCOPED_BY_PARENT), set(KEYS_SCOPED_BY_OBJECT), set(KEYS_SCOPED_BY_REPOSITORY),
-               set(KEYS_CONNECTOR_WIDE)]
+               set(KEYS_SCOPED_BY_GROUP), set(KEYS_CONNECTOR_WIDE)]
     for folder, names in SOURCE_ATTRIBUTE_WRITERS.items():
         for name in names:
             assert sum(name in table for table in grammar) == 1, f"{folder}: {name} is in {sum(name in t for t in grammar)} key-grammar tables"

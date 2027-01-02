@@ -63,6 +63,8 @@ from app.modules.record_index.document import BuildNotes, build_document
 from app.modules.record_index.projection import project_record
 from app.modules.retrieval.attribute_key_scope import (
     GROUP_ROW_KEY,
+    KEY_RECORD_TYPES,
+    KEYS_SCOPED_BY_GROUP,
     KEYS_SCOPED_BY_OBJECT,
     KEYS_SCOPED_BY_PARENT,
     KEYS_SCOPED_BY_REPOSITORY,
@@ -496,8 +498,10 @@ class _Retyped:
 def holder_row(definition: AttributeDefinition, connector_id: str) -> dict[str, Any]:
     """A record query row of a record that can hold ``definition``'s key: of its connector and inside the scope the key
     names (``attribute_key_scope``: a Notion key's data source as the row's parent, a Salesforce key's object as its type,
-    a GitHub key's repository as its group)."""
-    row: dict[str, Any] = {"_key": "r1", "connectorId": connector_id, "recordType": "TICKET"}
+    a GitHub key's repository as its group, a SharePoint key's library as its group)."""
+    types = KEY_RECORD_TYPES.get(definition.connector_name)
+    record_type = next(iter(types)).value if types else "TICKET"
+    row: dict[str, Any] = {"_key": "r1", "connectorId": connector_id, "recordType": record_type}
     first = keys.parse_key(definition.key).parts[0]
     if definition.connector_name in KEYS_SCOPED_BY_PARENT:
         row[PARENT_ROW_KEY] = first
@@ -505,6 +509,8 @@ def holder_row(definition: AttributeDefinition, connector_id: str) -> dict[str, 
         row["recordType"] = objects[first.partition(".")[0]]
     if definition.connector_name in KEYS_SCOPED_BY_REPOSITORY:
         row[GROUP_ROW_KEY] = f"{keys.parse_key(definition.key).parts[-1]}-work-items"
+    if definition.connector_name in KEYS_SCOPED_BY_GROUP:
+        row[GROUP_ROW_KEY] = first
     assert in_key_scope(definition.connector_name, definition.key, row)
     return row
 

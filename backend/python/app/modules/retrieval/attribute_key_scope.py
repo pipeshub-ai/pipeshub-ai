@@ -13,7 +13,10 @@ key and the record query row alone:
   case, never by a task or an opportunity;
 - the record's repository, named by the field id: a GitHub label key is one repository's labels
   (``<connector id>/labels:<repository id>``), held only by an issue filed in that repository. The row carries the record's
-  group at the source as ``externalGroupId`` (``<repository id>-work-items`` for an issue).
+  group at the source as ``externalGroupId`` (``<repository id>-work-items`` for an issue);
+- the record's group at the source itself, named by the key's first field-id part: a SharePoint library column is one
+  library's (``<connector id>/<drive id>:<column name>``), held only by a file of that library, whose ``externalGroupId``
+  is the drive id.
 
 A connector whose field ids name no narrower scope is pinned in ``KEYS_CONNECTOR_WIDE`` with the reason.
 
@@ -54,6 +57,8 @@ GROUP_ROW_KEY = "externalGroupId"
 #: Connectors whose keys' first field-id part is the id of the repository every record holding the key is filed in: a
 #: record's group at the source is ``<repository id><suffix>`` for one of the repository's groups.
 KEYS_SCOPED_BY_REPOSITORY: frozenset[str] = frozenset({Connectors.GITHUB.value})
+#: Connectors whose keys' first field-id part is the record's group at the source (``externalGroupId``) itself.
+KEYS_SCOPED_BY_GROUP: frozenset[str] = frozenset({Connectors.SHAREPOINT_ONLINE.value})
 _REPOSITORY_GROUP_SUFFIXES = ("-work-items", "-pull-requests", "-code-repository")
 # The key's kind part before the repository id: ``<connector id>/labels:<repository id>``.
 _REPOSITORY_KEY_KIND = "labels"
@@ -79,6 +84,8 @@ KEY_RECORD_TYPES: Mapping[str, frozenset[RecordType]] = MappingProxyType({
     Connectors.LINEAR.value: frozenset({RecordType.TICKET}),
     # Issues only: a pull request's labels are its own field, never an attribute value.
     Connectors.GITHUB.value: frozenset({RecordType.TICKET}),
+    # A library's columns are its files' and folders'; pages, lists and list items are other records.
+    Connectors.SHAREPOINT_ONLINE.value: frozenset({RecordType.FILE}),
 })
 #: Connectors whose keys apply to every one of their records: a custom source item holds the fields its sender gave it,
 #: whatever its type.
@@ -97,7 +104,7 @@ def in_key_scope(connector_name: str, key: str, row: Mapping[str, Any]) -> bool:
         return False
     by_object = KEYS_SCOPED_BY_OBJECT.get(connector_name)
     if connector_name not in KEYS_SCOPED_BY_PARENT and connector_name not in KEYS_SCOPED_BY_REPOSITORY \
-            and by_object is None:
+            and connector_name not in KEYS_SCOPED_BY_GROUP and by_object is None:
         return True
     try:
         parts = parse_key(key).parts
@@ -108,6 +115,8 @@ def in_key_scope(connector_name: str, key: str, row: Mapping[str, Any]) -> bool:
         repository = parts[1] if len(parts) == 2 and first == _REPOSITORY_KEY_KIND else ""
         group = str(row.get(GROUP_ROW_KEY) or "")
         return bool(repository) and any(group == repository + suffix for suffix in _REPOSITORY_GROUP_SUFFIXES)
+    if connector_name in KEYS_SCOPED_BY_GROUP:
+        return len(parts) == 2 and bool(first) and row.get(GROUP_ROW_KEY) == first
     if by_object is not None:
         sobject, sep, _ = first.partition(_OBJECT_SEPARATOR)
         return bool(sep) and by_object.get(sobject) == row.get("recordType")
@@ -130,6 +139,7 @@ __all__ = [
     "GROUP_ROW_KEY",
     "KEYS_CONNECTOR_WIDE",
     "KEYS_FOR_EVERY_RECORD",
+    "KEYS_SCOPED_BY_GROUP",
     "KEYS_SCOPED_BY_OBJECT",
     "KEYS_SCOPED_BY_PARENT",
     "KEYS_SCOPED_BY_REPOSITORY",
