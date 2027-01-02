@@ -8619,7 +8619,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 record_data = self._neo4j_to_arango_node(dict(results[0]["record"]), CollectionNames.RECORDS.value)
                 return Record.from_arango_base_record(record_data)
             else:
-                self.logger.warning(
+                self.logger.info(
                     f"No record found for issue key {connector_id} {issue_key}"
                 )
                 return None

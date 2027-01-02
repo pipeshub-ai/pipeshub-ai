@@ -11013,7 +11013,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 # Use the typed record factory to get a TicketRecord with the type field
                 return self._create_typed_record_from_arango(record_dict, ticket_doc)
             else:
-                self.logger.warning(
+                self.logger.info(
                     "No record found for Jira issue key %s %s", connector_id, issue_key
                 )
                 return None
