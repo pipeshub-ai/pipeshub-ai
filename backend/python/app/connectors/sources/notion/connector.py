@@ -2402,7 +2402,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self.config_service, self.data_entities_processor.org_id,
                 property_attributes.property_definitions(data_sources),
                 floor=type_gen_floor(self.data_entities_processor.data_store_provider, self.connector_id, self.data_entities_processor.org_id),
-                before_retype=self._owe_retyped_values if entities.writes_claims(self.connector_name) else None,
+                before_retype=self._owe_rereads if entities.writes_claims(self.connector_name) else None,
+                before_join=self._owe_rereads if entities.writes_claims(self.connector_name) else None,
             )
         except Exception as e:
             if self._is_unauthorized(e):
@@ -2436,12 +2437,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         await self.pages_sync_point.update_sync_point(
             self._reread_sync_point_key(), {"dataSources": json.dumps(sorted(ids)), "keepOnFullSync": True})
 
-    async def _owe_retyped_values(self, keys: frozenset[str]) -> None:
-        """Before a save retypes properties: every row of each data source that holds one is read again. A row's values
-        read under the old type then read as unknown, and the watermark walk reads only rows whose last_edited_time
-        moved; Notion's documentation does not say that a property type change moves it
-        (https://developers.notion.com/reference/update-a-data-source). Stored before the save, so a run cut off after
-        it still owes the read; a write that fails fails the save."""
+    async def _owe_rereads(self, keys: frozenset[str]) -> None:
+        """Before a save retypes properties, or adds ones the stored catalog did not hold: every row of each data source
+        that holds one is read again. A row's values read under the old type, or before the key existed, then read as
+        unknown, and the watermark walk reads only rows whose last_edited_time moved; Notion's documentation does not
+        say that a property type change or a new property moves it (https://developers.notion.com/reference/update-a-data-source).
+        Stored before the save, so a run cut off after it still owes the read; a write that fails fails the save."""
         owed = set(await self._owed_rereads()) | {attribute_keys.parse_key(k).parts[0] for k in keys}
         await self._write_owed_rereads(sorted(owed))
         log_event(self.logger, "notion.properties.reread_owed", connector_id=self.connector_id,
