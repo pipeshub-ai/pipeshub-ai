@@ -233,3 +233,41 @@ async def test_the_listed_owed_pages_past_the_budget_stay_linked_through_a_full_
     assert sorted(kept) == ["f-a", "f-b", "r-a", "r-b"]
     assert processor.get_records_by_record_type.await_count == 1
     assert connector.full_sync_coverage().complete is True
+
+
+@pytest.mark.asyncio
+async def test_a_page_this_run_read_in_full_is_not_counted_owed_from_the_listings_snapshot() -> None:
+    """The reconcile's snapshot still shows the mark a read this run cleared."""
+    from tests.unit.connectors.sources.test_notion_comment_cost import (
+        _PAGE,
+        _known,
+        _Notion,
+        _page,
+        _workspace,
+    )
+
+    connector = _workspace(_Notion(blocks=3))
+    snapshot = _known("2025-12-01T00:00:00.000Z|bc:owed")  # comments unknown: an edit reads them all
+    connector.data_entities_processor.get_record_by_external_id.return_value = snapshot
+    rows = await connector._records_for_search_object(_page(), "page")
+    assert "bc:owed" not in rows[0][0].external_revision_id
+    connector._owed_budget = 0
+    await connector._read_owed_block_comments({_PAGE: _page()}, {_PAGE: snapshot})
+    connector._report_incomplete_reasons()
+    assert "blockCommentsPending" not in (connector.last_sync_summary or {})
+
+
+@pytest.mark.asyncio
+async def test_a_page_whose_owed_read_was_refused_waits_behind_the_pages_never_tried() -> None:
+    """A refused read stores its comments as unknown. Newest first alone, a page refused every run spends every run's
+    budget, and older owed pages never get a turn."""
+    connector = _bare()
+    reads = _reads(connector, cost=100)
+    connector._owed_budget = 100
+    stored = {
+        "refused": SimpleNamespace(id="r-refused", external_record_id="refused",
+                                   external_revision_id="2026-03-01T00:00:00.000Z|bc:owed"),
+        "older": _stored("older", "2026-01-01T00:00:00.000Z"),
+    }
+    await connector._read_owed_block_comments({i: {"id": i} for i in stored}, stored)
+    assert reads == ["older"]
