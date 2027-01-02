@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from app.config.constants.arangodb import ProgressStatus
+from app.models.page_labels import labels_fresh_after
 from app.modules.retrieval import carried_fields
 from app.modules.retrieval.record_fields import (
     MAIL_RECIPIENT_LISTS,
@@ -28,11 +29,15 @@ PUSHED_LIST_PROPERTIES: frozenset[str] = frozenset({"labels", "components", "fix
 
 
 
-def page_label_prune() -> tuple[list[str], list[str]] | None:
-    """The connectors and record types whose pages a pushed ``labels`` entry may drop by their Webpage node's labels, read
-    at call time; None while no connector stores them, so the query is the one it was before pages had labels."""
+def page_label_prune() -> tuple[list[str], list[str], int] | None:
+    """The connectors and record types whose pages a pushed ``labels`` entry may drop by their Webpage node's labels, and
+    the oldest ``labelsReadAt`` a list must have to be read (``page_labels.labels_fresh_after``): a stale list is not
+    known, so it never prunes. Read at call time; None while no connector stores them, so the query is the one it was
+    before pages had labels."""
     connectors = carried_fields.PAGE_LABEL_CONNECTORS
-    return (sorted(connectors), sorted(carried_fields.PAGE_LABEL_TYPES)) if connectors else None
+    if not connectors:
+        return None
+    return sorted(connectors), sorted(carried_fields.PAGE_LABEL_TYPES), labels_fresh_after()
 
 
 # The Mail node properties a pushed ``mail`` entry may name, each with whether it holds a list. Spelled out, as the

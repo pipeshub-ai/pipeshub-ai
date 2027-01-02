@@ -28481,7 +28481,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "file": fl == null ? null : {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}},
                         "message": mg == null ? null : {{inThread: mg.inThread, hasAttachments: mg.hasAttachments,
                                                          hasLinks: mg.hasLinks, hasEdits: mg.hasEdits}},
-                        "webpage": wp == null ? null : {{labels: wp.labels}},
+                        "webpage": wp == null ? null : {{labels: wp.labels, labelsReadAt: wp.labelsReadAt}},
                         // A ternary, not AND: AQL runs a subquery under AND for every row, and the false branch is lazy from 3.12.1.
                         "attachedFile": (r.recordType IN @attached_file_types) ? LENGTH(FOR af, ae IN 1..1 OUTBOUND r {CollectionNames.NODE_RELATIONS.value}
                             FILTER ae.relationshipType IN @attached_relations AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", af)
@@ -28688,10 +28688,11 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         page = ""
         if any(entry.get("property") == "labels" for entry in lists) and (pages := page_label_prune()) is not None:
             # A page's labels, where its connector stores them and it has no ticket or pull request node (whose labels win).
-            bind_vars["page_label_connectors"], bind_vars["page_label_types"] = pages
+            bind_vars["page_label_connectors"], bind_vars["page_label_types"], bind_vars["page_labels_fresh_after"] = pages
             page = f"""
                                 OR (IS_SAME_COLLECTION("{CollectionNames.WEBPAGES.value}", t)
                                     AND rec.connectorName IN @page_label_connectors AND rec.recordType IN @page_label_types
+                                    AND IS_NUMBER(t.labelsReadAt) AND t.labelsReadAt >= @page_labels_fresh_after
                                     AND LENGTH(FOR k IN 1..1 OUTBOUND rec {is_of_type}
                                         FILTER IS_SAME_COLLECTION("{tickets}", k) OR IS_SAME_COLLECTION("{pulls}", k)
                                         LIMIT 1 RETURN 1) == 0)"""

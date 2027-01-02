@@ -31933,7 +31933,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   }}),
                   webpage: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(wp:Webpage)
-                    RETURN {{labels: wp.labels}} LIMIT 1
+                    RETURN {{labels: wp.labels, labelsReadAt: wp.labelsReadAt}} LIMIT 1
                   }}),
                   attachedFile: CASE WHEN rec.recordType IN $attached_file_types THEN EXISTS {{
                     MATCH (rec)-[af:NODE_RELATION]->(f:Record)
@@ -32096,8 +32096,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         page = ""
         if any(entry.get("property") == "labels" for entry in lists) and (pages := page_label_prune()) is not None:
             # A page's labels, where its connector stores them and it has no ticket or pull request node (whose labels win).
-            params["page_label_connectors"], params["page_label_types"] = pages
+            params["page_label_connectors"], params["page_label_types"], params["page_labels_fresh_after"] = pages
             page = (" OR (t:Webpage AND rec.connectorName IN $page_label_connectors AND rec.recordType IN $page_label_types"
+                    " AND t.labelsReadAt >= $page_labels_fresh_after"
                     " AND NOT EXISTS { MATCH (rec)-[:IS_OF_TYPE]->(:Ticket|Prs) })")
         for i, entry in enumerate(lists):
             prop = pushed_list_property(entry)
