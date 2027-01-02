@@ -17,6 +17,8 @@ The window of a key (model, endpoint and credential) lives in Redis and is share
   that queues instead of refusing: back to the starting size.
 * **People using the same provider key** (``chat_presence``) keep a window without stated limits at its starting size, and no
   call starts while the provider refuses theirs.
+* **This process falling behind** (``process_late_share``) means its own loops are the limit, and more calls only make each other
+  late: no growth past ``LATE_HOLD_SHARE``, and past ``LATE_SHRINK_SHARE`` one call fewer a minute, down to the starting size.
 * **Two lanes.** What makes a file searchable goes before what comes after it (``later``: classification, named entities).
 
 It never grows past ``INDEXING_LLM_AUTO_MAX`` (16). When Redis cannot answer, a call takes the fixed cap instead. A call that
@@ -49,6 +51,7 @@ from app.services.llm_gateway.fleet_redis import get_fleet_redis
 from app.services.llm_gateway.limiter import CrossLoopSemaphore
 from app.utils.env_utils import env_int
 from app.utils.error_class import log_failure
+from app.utils.loop_lag_monitor import process_late_share
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -77,6 +80,10 @@ EMPTY_SHARE = 0.05
 SLOWER = 1.5
 #: Calls differ in length, so a round is judged by this many answers.
 ROUND_CALLS = 24
+#: The share of the last minute this process's event loops ran late from which the window stops growing, and shrinks. Between
+#: the two, more calls at once still get more work done, only each more slowly.
+LATE_HOLD_SHARE = 0.2
+LATE_SHRINK_SHARE = 0.4
 #: How long an answer about people using the key is good for.
 CHAT_FRESH_S = 3.0
 #: Token limits count the answer too, and only the input is known before a call.
@@ -189,8 +196,10 @@ class LLMWindow:
         fleet: Callable[[], FleetRedis | None] = get_fleet_redis,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
+        late_share: Callable[[], float] = process_late_share,
     ) -> None:
         super().__init__()
+        self._late_share = late_share
         self.mode: Mode = mode
         self.cap = max(1, cap)
         self.start = min(max(1, start), self.cap)
@@ -357,7 +366,8 @@ class LLMWindow:
                 hints.left if hints and hints.left is not None else -1,
                 int(hints.left_reset_s * 1000) if hints and hints.left_reset_s is not None else -1,
                 int(GROW_EVERY_S * 1000), int(GROW_EVERY_STATED_S * 1000), int(HOLD_S * 1000), int(CEILING_S * 1000),
-                LOW_SHARE, EMPTY_SHARE, "1" if ticket.later else "0", SLOWER, ROUND_CALLS, "chat" if self._chatting(pk) else "",
+                LOW_SHARE, EMPTY_SHARE, "1" if ticket.later else "0", SLOWER, ROUND_CALLS, self._behind(),
+                "chat" if self._chatting(pk) else "",
             )
         except Exception as exc:
             self._log_unavailable(exc)
@@ -376,6 +386,11 @@ class LLMWindow:
                 },
             )
         await self._publish(fleet, pk, int(limit))
+
+    def _behind(self) -> int:
+        """How far this process falls behind: 0 keeps up, 1 the window must not grow, 2 it must shrink."""
+        late = self._late_share()
+        return 2 if late >= LATE_SHRINK_SHARE else 1 if late >= LATE_HOLD_SHARE else 0
 
     def _release_later(self, fleet: FleetRedis, pk: str, token: str, *, at_once: bool = False) -> None:
         """Give a lease back in the background until Redis confirms it: a lease left behind blocks the key until it expires."""

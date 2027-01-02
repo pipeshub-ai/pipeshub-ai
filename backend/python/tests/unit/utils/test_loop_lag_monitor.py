@@ -17,6 +17,7 @@ from app.utils.loop_lag_monitor import (
     LoopLagMonitor,
     loop_held_seconds,
     loop_lag_monitor_from_env,
+    process_late_share,
 )
 from tests.support.blocked_on_lock import POLL_S, STILL_POLLS
 from tests.support.eventually import until
@@ -874,6 +875,66 @@ async def test_a_monitor_left_by_a_closed_loop_is_not_read(logger, monkeypatch) 
     clock.now += 60.0
     assert stale.held_since(0.0) == 60.0
     assert loop_held_seconds(0.0) == 0.0
+
+
+@pytest.mark.asyncio
+async def test_the_process_reads_how_much_of_the_last_minute_its_latest_loop_ran_late(logger, monkeypatch) -> None:
+    hold = holdable_loop_time(monkeypatch)
+    loop = asyncio.get_running_loop()
+    monitor = LoopLagMonitor(logger, "worker", warn_after=100, stack_after=None, clock=loop.time)
+    assert process_late_share() == 0.0
+    monitor.start()
+    try:
+        await _yield_to_the_monitor()
+        for _ in range(2):  # each tick is due 0.5 s into its hold
+            hold(9.5)
+            await _yield_to_the_monitor()
+        assert process_late_share() == pytest.approx(18 / 60)
+        # Another loop's thread asks too. Joined without an await: this loop's clock runs on while it waits.
+        asked: list[float] = []
+        other = threading.Thread(target=lambda: asked.append(process_late_share()))
+        other.start()
+        other.join()
+        assert asked == [pytest.approx(18 / 60)]
+        hold(90.0)  # longer than the minute it is a share of
+        await _yield_to_the_monitor()
+        assert process_late_share() == pytest.approx(1.0)
+        hold(60.4)
+        await _yield_to_the_monitor()
+        await asyncio.sleep(0.6)
+        assert process_late_share() < 1.0
+    finally:
+        monitor.stop()
+    assert process_late_share() == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_hold_still_going_on_is_part_of_the_late_share(logger, monkeypatch) -> None:
+    hold = holdable_loop_time(monkeypatch)
+    monitor = LoopLagMonitor(logger, "worker", warn_after=100, stack_after=None, clock=asyncio.get_running_loop().time)
+    monitor.start()
+    try:
+        await _yield_to_the_monitor()
+        hold(12.5)
+        assert process_late_share() == pytest.approx(12 / 60)
+        hold(12)
+        assert process_late_share() == pytest.approx(24 / 60)
+        await _yield_to_the_monitor()
+        assert process_late_share() == pytest.approx(24 / 60)  # closed by the tick, and counted once
+    finally:
+        monitor.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_closed_loop_leaves_no_late_share_behind(logger, monkeypatch) -> None:
+    stale = LoopLagMonitor(logger, "worker", stack_after=None)
+    closed = asyncio.new_event_loop()
+    closed.close()
+    monkeypatch.setattr(stale, "_loop", closed)
+    monkeypatch.setattr(stale, "_late", (stale._clock() - 50, ()))
+    assert stale.late_share() > 0.8
+    monkeypatch.setitem(loop_lag_monitor._monitors, threading.get_ident(), stale)
+    assert process_late_share() == 0.0
 
 
 def test_interval_must_be_positive(logger) -> None:

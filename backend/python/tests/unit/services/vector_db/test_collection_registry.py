@@ -1556,3 +1556,75 @@ class TestTheAdoptionProbeFailureLine:
             caplog.records, "vector.manifest.adoption_probe_failed", "unavailable", logging.WARNING, "SENTINEL-9", "10.0.0.9"
         )
         assert vdb.get_collection_info.await_count == 2
+
+
+_ENTRY = {"name": "records", "collection_type": "records", "embedding_dimension": 1024, "strategy_name": "single", "embedding_model": "m"}
+_STORED_SHAPES = {
+    "absent": None,
+    "entry": _ENTRY,
+    "newer-release": {**_ENTRY, "added_later": 1},
+    "no-model": {**_ENTRY, "embedding_model": None},
+    "no-dimension": {"name": "records", "embedding_model": "m"},
+    "neither": {"name": "records"},
+    "another-name": {**_ENTRY, "name": "memory"},
+    "model-not-a-name": {**_ENTRY, "embedding_model": 3},
+    "not-a-mapping": ["records"],
+    "forgotten": {"forgotten": True},
+}
+
+
+class TestTheReadBeforeEachBatch:
+    """``check_writer_model`` runs before every batch. It listed the whole key-value store, so on a busy install the check
+    outlasted its time limit and the batch was never written."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("own", _STORED_SHAPES)
+    @pytest.mark.parametrize("whole", [*_STORED_SHAPES, "damaged-map"])
+    async def test_it_finds_what_a_full_read_finds(self, own, whole) -> None:
+        config = _make_config_service()
+        if whole == "damaged-map":
+            await config.set_config(MANIFEST_CONFIG_KEY, ["not a mapping"])
+        elif _STORED_SHAPES[whole] is not None:
+            await config.set_config(MANIFEST_CONFIG_KEY, {"records": _STORED_SHAPES[whole]})
+        if _STORED_SHAPES[own] is not None:
+            await config.set_config(MANIFEST_ENTRY_PREFIX + "records", _STORED_SHAPES[own])
+        store = CollectionManifestStore(config, MagicMock())
+
+        full = await store.get("records", fresh=True, raise_if_unreadable=True) or store.kept().get("records")
+
+        assert await store.read_known("records") == full
+
+    @pytest.mark.asyncio
+    async def test_it_lists_nothing_and_sees_a_relabel_at_once(self) -> None:
+        registry = _make_registry(vector_db_service=_make_vdb())
+        store = registry._manifest_store
+        await store.record(ManagedCollection("records", "records", 1024, "single", "m"))
+        config = store.config_service
+        config.list_keys_in_directory.reset_mock()
+
+        await registry.check_writer_model("records", "m")
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", {**_ENTRY, "embedding_model": "other"})  # another process
+        with pytest.raises(EmbedderMismatchError):
+            await registry.check_writer_model("records", "m")
+
+        config.list_keys_in_directory.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_cannot_be_read_refuses_the_batch(self) -> None:
+        registry = _make_registry(vector_db_service=_make_vdb(), config_service=_make_config_service(down=True))
+        with pytest.raises(RuntimeError, match="unreachable"):
+            await registry.check_writer_model("records", "m")
+
+    @pytest.mark.asyncio
+    async def test_it_leaves_what_the_last_full_read_found(self) -> None:
+        config = _make_config_service()
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", {"name": "records", "embedding_model": "m"})
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "memory", ["damaged"])
+        store = CollectionManifestStore(config, MagicMock())
+        await store.list(fresh=True)
+        before = store._seen()
+
+        await store.read_known("entities")
+
+        assert store._seen() == before
+        assert store.unusable_besides_kept()

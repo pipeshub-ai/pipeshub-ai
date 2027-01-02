@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from types import FrameType
 
-__all__ = ["LoopLagMonitor", "loop_held_seconds", "loop_lag_monitor_from_env"]
+__all__ = ["LoopLagMonitor", "loop_held_seconds", "loop_lag_monitor_from_env", "process_late_share"]
 
 _DEFAULT_INTERVAL_SECONDS = 0.5
 _DEFAULT_WARN_AFTER_SECONDS = 1.0
@@ -295,6 +295,8 @@ class LoopLagMonitor:
         # wake-ups as (due, woke) pairs, oldest first.
         self._due: float | None = None
         self._holds: deque[tuple[float, float]] = deque()
+        # The same two for any thread: replaced as one, so a hold is never read both open and closed.
+        self._late: tuple[float | None, tuple[tuple[float, float], ...]] = (None, ())
         self._freeze_seconds = max(4 * interval, _FREEZE_MIN_SECONDS)
         # Bumped by start(): a task cancelled by an earlier stop() must not unregister a restarted monitor.
         self._generation = 0
@@ -310,6 +312,7 @@ class LoopLagMonitor:
         self._mark_tick(self._clock())
         self._due = None
         self._holds.clear()
+        self._late = (None, ())
         self._generation += 1
         with _monitors_lock:
             _monitors[self._loop_thread_id] = self
@@ -366,6 +369,7 @@ class LoopLagMonitor:
         try:
             while not self._stop.is_set():
                 self._due = self._clock() + self.interval
+                self._late = (self._due, tuple(self._holds))
                 await asyncio.sleep(self.interval)
                 now = self._clock()
                 stalled_after = self._last_tick
@@ -380,10 +384,21 @@ class LoopLagMonitor:
                 while self._holds and self._holds[0][1] < now - _HOLDS_HORIZON_SECONDS:
                     self._holds.popleft()
                 self._due = None
+                self._late = (None, tuple(self._holds))
                 self.observe(lag, now)
         finally:
             if generation == self._generation:
                 self._unregister()
+
+    def late_share(self) -> float:
+        """The share of the last minute this loop ran late, with the hold still going on. Safe from any thread."""
+        due, holds = self._late
+        now = self._clock()
+        since = now - _HOLDS_HORIZON_SECONDS
+        late = sum(woke - max(start, since) for start, woke in holds if woke > since)
+        if due is not None and now - due >= _LATE_SECONDS:
+            late += now - max(due, since)
+        return min(1.0, late / _HOLDS_HORIZON_SECONDS)
 
     def held_since(self, start: float, now: float | None = None) -> float:
         """How long the loop held up, after *start*, a call that resumes at *now*.
@@ -600,6 +615,15 @@ def loop_held_seconds(since: float) -> float:
     if monitor._loop is not loop:
         return 0.0
     return monitor.held_since(since)
+
+
+def process_late_share() -> float:
+    """The share of the last minute the latest of this process's monitored loops ran late; ``0.0`` when none is monitored.
+    Safe from any thread. A process short of CPU shows here first: its loops wake late whatever they wait for."""
+    with _monitors_lock:
+        monitors = list(_monitors.values())
+    # A loop that ended without stopping its monitor would look like one that is held for good.
+    return max((m.late_share() for m in monitors if m._loop is not None and m._loop.is_running()), default=0.0)
 
 
 def loop_lag_monitor_from_env(logger: logging.Logger, name: str) -> LoopLagMonitor | None:
