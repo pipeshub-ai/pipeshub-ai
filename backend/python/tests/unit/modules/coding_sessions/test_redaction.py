@@ -148,6 +148,8 @@ def test_a_curl_password_may_start_as_code_or_hold_a_line_break(password: str) -
     r'curl -H "don\"t" -u app:{} https://x.test', r"curl -H 'don'\''t' -u app:{} https://x.test", r"curl -H $'a\'b' -u app:{} x", r'curl -H a\"b -u app:{} x',
     r'curl -H "x: \`" -u app:{} x', r'curl -H "don\"t" https://x.test; docker run -u 1000:1000 img; curl -u app:{} x',
     r'curl -H "x: \$(" https://x.test; docker run -u 1000:1000 img; curl -u app:{} x',
+    r'curl -H "x: \$(" -u app:{} https://x.test; echo $(date)', r'curl -H "x: \$(" https://x.test; docker run -u 1000:1000 img; curl -u app:{} x; echo $(date)',
+    'X="$(curl -u app:{} https://x.test)"',
     "curl -u user:$(curl -u app:{} https://x.test) https://y.test", "curl -u user:`curl -u app:{} https://x.test` https://y.test",
     'curl -u "$(curl -u app:{} https://x.test)" https://y.test',
     'curl -H "x: $(" -u app:{} https://x.test', r'curl -H "x: \$(" -u app:{} https://x.test', "curl -H $'x: $(' -u app:{} https://x.test", 'curl -H "x: `" -u app:{} x',
@@ -167,7 +169,7 @@ def test_a_sentence_under_the_name_of_a_secret_is_removed(value: str) -> None:
     assert redact_text(f'{{"password": "{value}"}}') == '{"password": "«REDACTED:named-secret»"}'
 
 
-@pytest.mark.parametrize("user", ['"app user":', "'app user':", r"app\ user:", "'a;b':", "$(echo $(whoami)):", "$(echo $(id -un)):", "`echo `whoami``:", "$(id -un):", "`whoami`:", '"$(whoami)":', "${USER}:"])
+@pytest.mark.parametrize("user", ['"app user":', "'app user':", r"app\ user:", "'a;b':", "$(echo $(whoami)):", "$(echo $(id -un)):", "`echo `whoami``:", r"`echo \`whoami\``:", "$(id -un):", "`whoami`:", '"$(whoami)":', "${USER}:"])
 @pytest.mark.parametrize("option", ["-u", "'-u'", '"--user"', "-ksU"])
 def test_a_curl_password_is_removed_behind_any_user(option: str, user: str) -> None:
     command = "curl " + option + " " + user + "%s https://x.test"
@@ -200,7 +202,7 @@ def test_what_is_no_curl_password_is_kept(code: str) -> None:
     "X-Api-Key: ", "token:", "curl ", "curl -u ", "curl -u a:", "curl \\\n", 'CURL -u "a:\\"', 'curl -u \\"a:\\\\\\"', 'curl -u a:"', 'curl -u "a":',
     "curl,-u", 'curl,-u"a:$b"', "curl $(`\"'", 'token:"', 'token:\\"', 'token:"a\\\\\\" ', "token:\"x token:'", 'token:\\"\\\\',
     "curl -u a:\'\'", 'curl "-u", "a:" + ', 'curl -u "a:\n', "curl -u a:\\\\", "curl $(-u $(", "curl -u `a:$(",
-    'curl -u "$(', "curl -u $(curl ", "curl -u `curl -u ",
+    'curl -u "$(', "curl -u $(curl ", "curl -u `curl -u ", "curl $( -u a:b\n", "curl \"$( -u `a:b\n",
 ])
 def test_hostile_curl_text_is_read_in_linear_time(hostile: str) -> None:
     with thread_cpu() as cpu:
@@ -222,4 +224,9 @@ def test_header_place_and_strings_around_do_not_matter_together(place: str, head
             plain, clean = command.replace("{}", password), command.replace("{}", "«REDACTED:curl-password»")
             for _ in range(3):
                 assert redact_text(plain) == clean
+                assert redact_text(f"$(a)\n{plain}\necho \"$(b)\" `c` 'd'") == f"$(a)\n{clean}\necho \"$(b)\" `c` 'd'"
                 plain, clean = (json.dumps({"c": text}, ensure_ascii=False) for text in (plain, clean))
+
+
+def test_a_long_command_in_a_curl_password_goes_with_it() -> None:
+    assert redact_text(f"curl -u app:prefix$(printf {'a' * 500})tail99 https://x.test") == "curl -u app:«REDACTED:curl-password» https://x.test"

@@ -111,11 +111,12 @@ class _Reader:
 
     def __init__(self, text: str, places: Sequence[int], found: list[tuple[int, int, int, int]], depth: int = 0) -> None:
         self.text, self.places, self.found, self.depth = text, places, found, depth
-        self.last_bracket, self.last_quote = text.rfind(")"), text.rfind('"')
+        self.last_bracket = self.last_quote = -1  # of the lines being read
 
     def read(self, at: int, end: int) -> int:
         """Read the commands from ``at`` to ``end``, or as far as a quoted password goes past it; returns where it stopped."""
         text, commands = self.text, [_Command()]
+        self.last_bracket, self.last_quote = text.rfind(")", at, end), text.rfind('"', at, end)
         self.items(at, end)
         while at < end:
             command, char = commands[-1], text[at]
@@ -148,7 +149,10 @@ class _Reader:
                     word.add(char)
                     at += 1
                 else:
-                    at, end = self.quote(command, at, end)
+                    at, longer = self.quote(command, at, end)
+                    if longer > end:
+                        self.last_bracket, self.last_quote = text.rfind(")", at, longer), text.rfind('"', at, longer)
+                        end = longer
             elif char == ":":
                 word.add(char)
                 word.found_colon(at, '"' if command.quoted else "")
@@ -186,7 +190,7 @@ class _Reader:
     def opens_command(self, at: int, end: int) -> bool:
         if self.text[at] == "`":
             return 0 <= self.text.find("`", at + 1, end)
-        return self.text.startswith("$(", at) and at < self.last_bracket < end
+        return self.text.startswith("$(", at) and at < self.last_bracket
 
     def quote(self, command: _Command, at: int, end: int) -> tuple[int, int]:
         """Read on from an opening quote. Returns the place after the quoted text, and the new end of what is read."""
