@@ -895,6 +895,7 @@ async def crm_comes_back(ctx: Ctx, w: World) -> None:
         SalesforceAccount,
         SalesforceConnector,
     )
+    from app.connectors.sources.salesforce.sight import Sight
     from app.services.janitor.tasks import crm_orphans as crm
 
     org, doc = w.orgs["A"], w.k("A", "crm-doc")
@@ -924,6 +925,7 @@ async def crm_comes_back(ctx: Ctx, w: World) -> None:
         salesforce.logger, salesforce.connector_name, salesforce.connector_id = log, "SALESFORCE", app
         salesforce.data_entities_processor = SimpleNamespace(org_id=org, on_new_record_groups=on_new_record_groups)
         salesforce.data_store_provider, salesforce._owe_children = GraphDataStore(log, g), AsyncMock()
+        salesforce._sight = Sight()
         await salesforce._sync_accounts(pages([
             SalesforceAccount(Id=name, Name=name, Phone="+1 555 0100", **dates) for name in (company, other)]))
         await salesforce._sync_contacts(pages([

@@ -39,7 +39,7 @@ A request carries the definition. It says what to count and nothing about who co
 
 | When | Status, reason | Value |
 | --- | --- | --- |
-| switched off, people not allowed, the store cannot answer, a limit to folders, a whole source and a container in one condition, an unknown part | unsupported | none |
+| switched off, a key was taken out of the query (`needs_repair`), people not allowed, the store cannot answer, a limit to folders, a whole source and a container in one condition, an unknown part | unsupported | none |
 | what the person may open could not be read | failed, `unavailable` | none |
 | the query names another person, or no container or parent it names is shown to the viewer, and nothing was found, whatever the run did | partial, `nothing_visible`; `unfinished` where the list of what they may open was itself cut | none |
 | the run gave no result | failed, `too_slow`, `unavailable`, `too_broad` | none |
@@ -60,11 +60,15 @@ A request carries the definition. It says what to count and nothing about who co
 
 **A key that is hidden and one that does not exist take one path.** A container or parent the viewer is not shown is taken out of the question before the record query is asked (`plan.without_places`), alone or beside others, so naming it finds nothing more. What the tile then says is about the rest and says it plainly: slow is slow, none is 0. Only without any rest is there nothing to run, and nothing the person can open. `describe.py` makes the same reads for both and gives no name for both. Do not add a branch that knows which it was, not in a log line either. Whether a container is shown is for the access check to say (`admitted_node_ids`): `EntityAccessContext.record_group_ids` leaves out the containers of an app that opens as a whole.
 
+**A query that lost a key never runs.** A copy, and an owner who takes out what they cannot open, leave `removed: true` where the keys were (`contract.lost_a_key`). Without them the query would count something else, and under `not` more than before, so each tile of it is `needs_repair` for whoever asks. `describe` still says its sentence, with "something that was taken out" in it.
+
 **A place in the limits is kept until the answer was sent.** `Answer.sent` gives it back, as the response's background task, so that a request beside it is treated alike whatever the run did. Taking it is a part of the answer's time (`evaluator._taken`), and a claim that fails or is given up gives back all it took, also what the store took without answering (`Limits._hold` notes a claim before it asks).
 
 **A collection is an app, not a container.** So is any other source as a whole. An id of one that the viewer can open (`EntityAccessContext.app_ids`, `app_names`) counts what lies in it: `source.py` hands it to the record query as its limit to apps (`plan.named_apps`). An app they cannot open goes the way of every id that names nothing. A condition that names an app and a container, both shown to this viewer, is two questions: the tile says `collection_and_folder`, and a draft is refused (`misplaced`). Both depend on who looks, so the contract cannot say it.
 
 **An outage is not a zero, and not "nothing you can open" for the viewer's own access.** `Viewer.context` is None, `RunOutcome("failed")` or `NamesUnread`: none of them reads as absence. With `NamesUnread` nothing is run, since which places take part is not known. Where another person is named, an outage of that one run does read as nothing, on purpose.
+
+**A search for people that failed is said, but only by what fails for everybody.** `describe` is what a copy goes by, and "no name" would take somebody out whom the person can see. So it raises `NamesUnread` when the accounts of a key could not be read, or when the same look for the viewer's own account, made beside it, fails. The records a person stands on are read only for somebody who exists: a failure of that look alone is tried once more and then reads as not shown, or an outage would tell a hidden person from none. A late answer still reads as not shown.
 
 **A `Viewer` is made by `of_request` or `of_run`, once for each answer, and never kept.** Neither takes anything from a body. A setting that cannot be read (sample data, a limit) stops the answer, it is not skipped: a number shows nobody what is in it.
 
@@ -74,7 +78,9 @@ A request carries the definition. It says what to count and nothing about who co
 
 **One clock reading an answer.** `Viewer.now_ms` is the only one; every relative date and every tile reads it.
 
-**One odd record costs its own value.** `source._Rows` leaves out numbers and dates that no source should have sent (not a number, infinite, beyond any calendar) before the record query sees them.
+**One odd record costs its own value.** `source._Rows` leaves out numbers and dates that no source should have sent (not a number, infinite, beyond any calendar) before the record query sees them, in a row and in a combination of rows. A new read of record values raises there until it has the same bounds.
+
+**The page counts records by what they have in common.** Its route alone asks for that (`RecordsSource(folded=True)`): the store then hands over each combination of the deciding values once, and the result names no record (`matched_ids` is None). A source that a tool wraps leaves it off, since the label of an answer needs the ids. What is read is in `record_query/folded.py`; a field added to a condition or a grouping is covered by its test, which walks the field registry. A value that the judging reads and the count does not ask for makes the tile slow and not wrong: its records are read one by one, and `_tell` writes `record_query.counted_one_by_one` with the lines of the answer.
 
 **The engine is called as it is.** No limit of the record query is repaired here, and no record is counted from rows. A count made from rows would have to go through `split_archived`.
 

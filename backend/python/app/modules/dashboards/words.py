@@ -185,6 +185,13 @@ def _listed(kind: Literal["plain", "value"] | KeyCondition, texts: list[str]) ->
     return (*several, *_joined(((Word(text, kind),) for text in texts), ", "))
 
 
+def _keyed(kind: KeyCondition, named: Mapping[str, Any]) -> Words:
+    """The keys of a condition, and that one was taken out; how many is not known."""
+    if not named.get("removed", False):
+        return _listed(kind, named["ids"])
+    return _joined((*((Word(key, kind),) for key in named.get("ids", ())), (Word("something that was taken out"),)), ", ")
+
+
 def _about(before: str, asker: Word, after: str = "") -> Words:
     if asker.kind == "plain":
         return (Word(f"{before}{asker.text}{after}"),)
@@ -197,12 +204,12 @@ def _condition(condition: Mapping[str, Any], week: str, asker: Word) -> Words:
     if "person" in condition:
         return _person(condition["person"], asker)
     if "container" in condition:
-        return (Word("it is inside "), *_listed("container", condition["container"]["ids"]))
+        return (Word("it is inside "), *_keyed("container", condition["container"]))
     if "parent" in condition:
         parent = condition["parent"]
         if "missing" in parent:
             return _about("it has no parent " if parent["missing"] else "it has a parent ", asker, " can open")
-        return (Word("it is directly under "), *_listed("parent", parent["ids"]))
+        return (Word("it is directly under "), *_keyed("parent", parent))
     if "not" in condition:
         return (Word("not ("), *_condition(condition["not"], week, asker), Word(")"))
     ((kind, group),) = condition.items()
@@ -218,7 +225,7 @@ def _person(person: Mapping[str, Any], asker: Word) -> Words:
         return (Word(f"{'nobody' if person['missing'] else 'somebody'} is {role}"),)
     if "is" in person:
         return _about(f"{role} is ", asker)
-    return (Word(f"{role} is "), *_listed("person", person["ids"]))
+    return (Word(f"{role} is "), *_keyed("person", person))
 
 
 def _field_condition(condition: Mapping[str, Any], week: str) -> Words:

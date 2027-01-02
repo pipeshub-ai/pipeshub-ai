@@ -144,6 +144,20 @@ async def test_a_collection_and_a_folder_in_one_condition_are_said_not_to_be_cou
     assert store.counters.scans == 0
 
 
+async def test_where_a_key_was_taken_out_as_well_the_words_say_that(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It has to be repaired first, and the sentence shows where."""
+    broken = {"container": {"ids": [COLLECTION, "c-team"], "removed": True}}
+    store = served.Store(RECORDS)
+    with web(monkeypatch):
+        service = Service(store)
+        (tile,) = await _tiles(service, broken)
+        (said,) = (await service.post("describe", _body(broken))).json()["tiles"]
+    assert (tile["status"], tile["reason"], tile["value"]) == ("unsupported", "needs_repair", None)
+    assert (said["status"], said["reason"]) == ("unsupported", "needs_repair")
+    assert "something that was taken out" in "".join(part["text"] for part in said["sentence"])
+    assert store.counters.scans == 0
+
+
 @pytest.mark.parametrize("draft", [False, True])
 @pytest.mark.parametrize("path", ["evaluate", "describe"])
 async def test_the_two_are_said_whatever_record_is_named_beside_them(monkeypatch: pytest.MonkeyPatch, path: str, draft: bool) -> None:

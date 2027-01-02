@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import spawn_in_request
@@ -38,7 +38,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from app.modules.dashboards.viewer import Viewer
-    from app.modules.retrieval.entity_permissions import EntityAccessContext
+    from app.modules.retrieval.entity_permissions import (
+        EntityAccessContext,
+        ReadableProbe,
+    )
     from app.modules.retrieval.person_identity import Person
 
 logger = logging.getLogger(__name__)
@@ -68,10 +71,10 @@ class Names:
 
 
 async def describe(viewer: Viewer, keys: Iterable[QueryKey], deadline: float) -> Names:
-    """The names of ``keys``, by ``deadline`` (``clock.monotonic``). Raises NamesUnread when a container, a record or the
-    viewer's own accounts could not be read."""
+    """The names of ``keys``, by ``deadline`` (``clock.monotonic``). Raises NamesUnread when a container, a record, the
+    viewer's own accounts or the people could not be read."""
     asked = list(dict.fromkeys(keys))
-    return await with_people(viewer, await places(viewer, asked, deadline), deadline)
+    return await with_people(viewer, await places(viewer, asked, deadline), deadline, or_say_so=True)
 
 
 async def places(viewer: Viewer, keys: Iterable[QueryKey], deadline: float) -> Names:
@@ -98,11 +101,12 @@ async def places(viewer: Viewer, keys: Iterable[QueryKey], deadline: float) -> N
     return Names({k: found[k.kind].get(k.id) for k in asked}, mine)
 
 
-async def with_people(viewer: Viewer, seen: Names, deadline: float) -> Names:
-    """``seen`` with the people among its keys named. Never fails: somebody who cannot be named in time is not shown."""
+async def with_people(viewer: Viewer, seen: Names, deadline: float, *, or_say_so: bool = False) -> Names:
+    """``seen`` with the people among its keys named; somebody who cannot be named in time is not shown. ``or_say_so``: raises
+    NamesUnread when the search for them failed; without it nothing fails, for a tile has its number without a name."""
     may_name = viewer.policy is not None and viewer.policy.people_and_companies and viewer.context is not None
     ids = [k.id for k in seen.of if k.kind == "person"] if may_name else []
-    people = await _people(viewer, viewer.context, ids, seen.mine, deadline - _MARGIN_SECONDS) if ids else {}
+    people = await _people(viewer, viewer.context, ids, seen.mine, deadline - _MARGIN_SECONDS, or_say_so=or_say_so) if ids else {}
     return Names({k: people.get(k.id) if k.kind == "person" else name for k, name in seen.of.items()}, seen.mine)
 
 
@@ -137,30 +141,62 @@ async def _own_accounts(viewer: Viewer, context: EntityAccessContext, asked: boo
 
 
 async def _people(
-    viewer: Viewer, context: EntityAccessContext, ids: list[str], mine: frozenset[str], until: float,
+    viewer: Viewer, context: EntityAccessContext, ids: list[str], mine: frozenset[str], until: float, *, or_say_so: bool,
 ) -> dict[str, str | None]:
     """Named by the rule of the people lookup: a person is shown when one of their accounts holds a role on a record the
-    viewer can open. Not known in time, or not known at all, reads as not shown."""
-    looking = spawn_in_request(_readable_people(viewer, context, ids, mine, until))
+    viewer can open. Not known in time reads as not shown.
+
+    A failure is told only where it says nothing of whom the key names. Looking for the accounts of a key is the same read
+    whoever they are of. The records those stand on are read for somebody who exists, and for nobody else: so the viewer's
+    own account is looked for beside them, and an outage shows there. A failure of the other look alone reads as not shown."""
+    same_for_all: list[asyncio.Task[Any]] = []
+    if or_say_so and context.user_key:  # who may open nothing has none, and nobody is looked for then
+        own = _person_ref([(CollectionNames.USERS.value, context.user_key)], PERSON_EDGES)
+        same_for_all.append(spawn_in_request(_probe(viewer, context, [own], until)))
+    nodes = spawn_in_request(_nodes(viewer, context, ids))
+    same_for_all.append(nodes)
+    looking = spawn_in_request(_readable_people(viewer, context, nodes, mine, until))
     try:
+        done, _ = await asyncio.wait(same_for_all, timeout=max(0.0, until - clock.monotonic()))
+        failed = [exc for task in done if (exc := task.exception()) is not None]
+        for exc in failed:
+            log_failure(logger, "dashboards.people_unread", exc, include_error_text=False)
+        if failed:
+            if or_say_so:
+                raise NamesUnread from failed[0]
+            return {}
         done, _ = await asyncio.wait({looking}, timeout=max(0.0, until - clock.monotonic()))
+        return looking.result() if done else {}
     finally:
-        looking.cancel()  # changes nothing for one that is ready
-    return looking.result() if done else {}
+        for task in (looking, *same_for_all):
+            task.cancel()  # changes nothing for one that is ready
+
+
+async def _nodes(viewer: Viewer, context: EntityAccessContext, ids: list[str]) -> list[dict[str, Any]]:
+    return [n for n in await viewer.graph.get_person_nodes(context.org_id, ids, limit=MAX_PERSON_NODES) if n.get("id")]
+
+
+async def _probe(viewer: Viewer, context: EntityAccessContext, refs: list[dict[str, Any]], until: float) -> ReadableProbe:
+    return await probe_any_readable(viewer.graph, context, refs, deadline_seconds=max(0.0, until - clock.monotonic()))
 
 
 async def _readable_people(
-    viewer: Viewer, context: EntityAccessContext, ids: list[str], mine: frozenset[str], until: float,
+    viewer: Viewer, context: EntityAccessContext, found: asyncio.Task[list[dict[str, Any]]], mine: frozenset[str], until: float,
 ) -> dict[str, str | None]:
     try:
-        nodes = [n for n in await viewer.graph.get_person_nodes(context.org_id, ids, limit=MAX_PERSON_NODES) if n.get("id")]
-        refs = [_person_ref([(str(n.get("collection") or ""), str(n["id"]))], PERSON_EDGES) for n in nodes]
-        probe = await probe_any_readable(
-            viewer.graph, context, [ref for n, ref in zip(nodes, refs, strict=True) if str(n["id"]) not in mine],
-            deadline_seconds=max(0.0, until - clock.monotonic()))
-    except Exception as exc:
-        log_failure(logger, "dashboards.people_unread", exc, include_error_text=False)
+        nodes = await found
+    except Exception:  # told by whoever began the read
         return {}
+    refs = [_person_ref([(str(n.get("collection") or ""), str(n["id"]))], PERSON_EDGES) for n in nodes]
+    asked = [ref for n, ref in zip(nodes, refs, strict=True) if str(n["id"]) not in mine]
+    for last in (False, True):
+        try:
+            probe = await _probe(viewer, context, asked, until)
+            break
+        except Exception as exc:
+            if last:
+                log_failure(logger, "dashboards.person_unread", exc, include_error_text=False)
+                return {}
     seen = [n for n, ref in zip(nodes, refs, strict=True)
             if str(n["id"]) in mine or (PERSON_ENTITY_TYPE, ref["id"]) in probe.found]
     named_as = {person.key: _name(person) for person in group_people(seen)}

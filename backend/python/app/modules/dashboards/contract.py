@@ -186,6 +186,13 @@ def query_keys(query: Mapping[str, Any]) -> tuple[QueryKey, ...]:
     )
 
 
+def lost_a_key(query: Mapping[str, Any]) -> bool:
+    """Whether a key was taken out of a query, for somebody who may not see what it names. It counts nothing for anybody then:
+    without the key it would count something else."""
+    return any(condition[kind].get("removed", False) for condition in query_conditions(query)
+               for kind in enums.KEY_CONDITIONS if kind in condition)
+
+
 def _refuse(code: RefusalCode, path: str, use: str | None = None) -> DefinitionRefused:
     return DefinitionRefused(Refusal(code, path, use))
 
@@ -528,14 +535,22 @@ class _Parts:
     def _keys(self, value: Raw, path: str) -> list[str]:
         return self._list(value, path, self._text(200, key=True), 20)
 
+    def _keyed(self, value: Raw, path: str, choices: dict[str, _Check], fixed: dict[str, _Check] | None = None) -> Json:
+        """Exactly one of ``choices``; or, where a key was taken out, the mark of that and whichever keys stayed."""
+        if not isinstance(value, dict) or "removed" not in value:
+            return self._one_of(value, path, choices, fixed)
+        if any(name in value for name in choices if name != "ids"):
+            raise _refuse("misplaced", f"{path}.removed")
+        return self._object(value, path, {**(fixed or {}), "removed": _taken_out}, {"ids": choices["ids"]})
+
     def _container(self, value: Raw, path: str) -> Json:
-        return self._object(value, path, {"ids": self._keys}, {})
+        return self._keyed(value, path, {"ids": self._keys})
 
     def _parent(self, value: Raw, path: str) -> Json:
-        return self._one_of(value, path, {"ids": self._keys, "missing": _flag})
+        return self._keyed(value, path, {"ids": self._keys, "missing": _flag})
 
     def _person(self, value: Raw, path: str) -> Json:
-        return self._one_of(
+        return self._keyed(
             value, path, {"is": _me, "ids": self._people, "missing": _flag}, {"role": _word("role", enums.PERSON_ROLES)})
 
     def _people(self, value: Raw, path: str) -> list[str]:
@@ -663,6 +678,12 @@ def _flag(value: Raw, path: str) -> bool:
     return value
 
 
+def _taken_out(value: Raw, path: str) -> bool:
+    if value is not True:
+        raise _refuse("wrong_value", path)
+    return True
+
+
 def _me(value: Raw, path: str) -> str:
     if value != "me":
         raise _refuse("wrong_value", path)
@@ -723,6 +744,7 @@ __all__ = [
     "TileRef",
     "check_draft",
     "check_stored",
+    "lost_a_key",
     "query_conditions",
     "query_keys",
     "read_stored",

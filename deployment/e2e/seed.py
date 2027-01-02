@@ -349,6 +349,11 @@ def seed_dashboards() -> None:
     state = load_state()
     token = sign_in()
     set_flags(token, dict.fromkeys(DASHBOARD_FLAGS, True))
+    # Dashboards are shared with a license only. A stack made before there was one has none: its sharing journeys then fail.
+    license_file = os.environ.get("E2E_LICENSE_FILE", "")
+    if license_file and os.path.exists(license_file):
+        with open(license_file, encoding="utf-8") as file:
+            call("POST", "/api/v1/license", {"license": json.load(file)}, token)
     state["adminId"] = user_id_of(token)
     create_member(token, state, "Morgan Member", MEMBER_EMAIL, os.environ["E2E_MEMBER_FILE"])
     save_state(state)

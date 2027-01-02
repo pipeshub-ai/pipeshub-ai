@@ -316,6 +316,22 @@ describe('Connector routes over HTTP', () => {
       expect(r.body).to.deep.equal({ content: 'hello' })
     })
 
+    it('refuses a token with only kb:read before it reaches the connector service', async () => {
+      const r = await call(h, 'GET', `/record/${CONNECTOR_ID}/content`, oauthToken(h, member, 'kb:read'))
+
+      expect(r.status).to.equal(403)
+      expect(errorMessage(r)).to.equal('Insufficient scope. Required: connector:read')
+      expect(h.backend.calls).to.have.length(0)
+    })
+
+    it('lets a token with both scopes through', async () => {
+      h.backend.on('GET', `/api/v1/records/${CONNECTOR_ID}/content`, { status: 200, body: { content: 'hello' } })
+
+      const r = await call(h, 'GET', `/record/${CONNECTOR_ID}/content`, oauthToken(h, member, 'kb:read connector:read'))
+
+      expect(r.status).to.equal(200)
+    })
+
     it('refuses a record id containing a slash, which no record key can hold', async () => {
       const r = await call(h, 'GET', '/record/a%2Fb/content', sessionToken(h, member))
 

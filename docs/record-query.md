@@ -1013,6 +1013,57 @@ level, never a variable-length path (a diamond costs one read per level);
 ArangoDB runs one breadth-first traversal with PRUNE. Neither decides
 access: the engine prunes the walk.
 
+`count_record_query_rows(org_id, *, admitted, pushdown, fields, timeout_seconds)`
+says of the admitted ids what their rows say of `fields`, each different
+combination once with how many records hold it. `run_record_query(folded=True)`
+uses it instead of the rows for a caller that shows numbers and never which
+records they were counted from: many thousand records of a few kinds come back
+as a few rows. The access check is asked as before, for each record.
+
+- `folded.folds` lists what may be counted so: conditions on a field or a
+  person, a grouping by a field, a month or a person, the built-in aggregates,
+  and no rows. Every other question is read record by record, and so is any
+  kind added later until it is listed there, and a field whose place on a node
+  `record_fields.ROW_NODES` does not say.
+- `folded.row_fields` says which values the evaluator reads for a query. A
+  combination is an `AskedRow`: reading a value that was not asked for raises,
+  through `get`, `[]` and `in`, in a section too, and it cannot be copied into
+  a dict. So a field forgotten there is never read as "no value": the question
+  is then read record by record once, in the time that is left, and a WARNING
+  line `record_query.counted_one_by_one` names the field. Add it to
+  `row_fields`. A caller that lets no line be written (`closing_line=False`)
+  finds the name in `not_asked` and logs it when its answer is made.
+- `record_fields.ROW_NODES` says which property of a type node each name in a
+  row is read from. The row reads of Neo4j and PostgreSQL and their counts are
+  built from it. ArangoDB's row read names its properties itself.
+- The result names no record: `matched_ids` and `matched_virtual_ids` are
+  None, so a caller that needs them fails instead of finding none.
+- The scan cap is kept to the window: a stopped count can be up to a window
+  above it, and says "at least" all the same.
+- What a value rests on is read with it: the source of a mail or of a pull
+  request's milestone (a value that source never sends is not known, instead of
+  none), whether a file is a folder, both halves of a mail's thread key, for a
+  recipient every recipient list of the mail (one of them may be cut), for a
+  person in a role the source (several people write some records), for
+  `content_state` a mail's own draft flag, for `labels` the source and, once a
+  source stores its pages' labels, a page's own list with the time it was read,
+  for a chat record's channel kind and
+  sharing its root record group, for whether it has a file also whether one is
+  stored with it (`attachedFile`, for records saved before the flag was), for
+  the commenter role how many commenters the source counted and how many of
+  them are linked, and grouped by assignee or by person whether the record's
+  own node names an assignee (`assigneeStated`), so that one nothing links is
+  told apart from nobody, and grouped by author or by person a chat record's
+  own `authorsPartial`.
+- What rests on a source and not on a record is no part of a combination: that
+  the authors of its older chats, or its commenters, are not all read yet is
+  asked once for the question, folded or not, and said in the same words.
+- Neo4j and PostgreSQL each answer with one statement of their own. The
+  default, for a provider without one (ArangoDB), reads the rows and folds them
+  in Python. Two values are one combination only where they are the same number
+  (1 and 1.0). The names of the properties are parameters, so that a store
+  plans few texts.
+
 ## Attributes: a source's own fields
 
 A field name with a `/` is an attribute key from the attribute catalog

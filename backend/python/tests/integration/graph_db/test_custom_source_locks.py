@@ -21,6 +21,7 @@ from app.connectors.sources.custom_source.doors import Doors
 from app.connectors.sources.custom_source.push_addresses import AddressAnswer
 from app.modules.indexing.derived_data import hold_text
 from app.modules.pipeline.leases import RevisionSuperseded
+from app.services.graph_db.attr_rev import STORE_SET_FIELDS
 from app.services.graph_db.push_rows import pen_id
 from tests.integration.graph_db.test_custom_source_derived_data import (
     CATEGORY,
@@ -310,5 +311,6 @@ async def test_a_lock_leaves_the_node_as_it_is(p: Pushed, collection: str) -> No
         await tx.lock_nodes(collection, [key, "missing", key])
         await tx.lock_nodes(collection, [])
     after = await p.provider.get_document(key, collection)
-    assert {k: v for k, v in after.items() if k != "_rev"} == {k: v for k, v in before.items() if k != "_rev"}
+    moved = {"_rev", *STORE_SET_FIELDS}
+    assert {k: v for k, v in after.items() if k not in moved} == {k: v for k, v in before.items() if k not in moved}
     assert not await p.provider.get_document("missing", collection)

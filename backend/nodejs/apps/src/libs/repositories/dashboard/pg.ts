@@ -17,7 +17,14 @@ import {
   type KernelTx,
 } from '../pg-util';
 import type { Tx } from '../uow';
-import { numbered, readable, titleOf } from './definition';
+import {
+  numbered,
+  openDashboard,
+  readable,
+  storedPrincipals,
+  titleOf,
+  unconfirmed,
+} from './definition';
 import { importDashboardDocs } from './pg-import';
 import {
   KEPT_HAND_OVERS,
@@ -31,11 +38,15 @@ import {
   type DashboardPerson,
   type DashboardRepository,
   type DashboardSummary,
+  type DashboardViewer,
   type ExpectedState,
   type HandedOver,
   type MadeDashboard,
   type NewDashboard,
+  type OpenDashboard,
   type ShareChange,
+  type SharingSummary,
+  type Unconfirmed,
   type VersionSummary,
 } from './types';
 
@@ -52,6 +63,9 @@ interface Row {
   repeat_digest: string | null;
   created_at: Date;
   shares: { type: 'user'; id: string; by: string | null; at: string }[];
+  sharing_stopped_by: string | null;
+  sharing_stopped_at: Date | null;
+  owned_since: Date | null;
 }
 
 /** The largest number a version can be here. */
@@ -59,25 +73,32 @@ const MAX_INT = 2_147_483_647;
 
 /** The columns of `Row` from `dashboards.dashboards d`: the readers come in the same statement as the revision they belong to. */
 const ROW = `d.*, COALESCE((SELECT jsonb_agg(jsonb_build_object('type', s.principal_type, 'id', s.principal_id, 'by', s.shared_by, 'at', s.shared_at) ORDER BY s.pos)
-    FROM dashboards.dashboard_shares s WHERE s.org_id = d.org_id AND s.dashboard_id = d.id), '[]') AS shares`;
+    FROM dashboards.dashboard_shares s WHERE s.org_id = d.org_id AND s.dashboard_id = d.id), '[]') AS shares,
+    (SELECT h.at FROM dashboards.dashboard_hand_overs h WHERE h.org_id = d.org_id AND h.dashboard_id = d.id ORDER BY h.pos DESC LIMIT 1) AS owned_since`;
 
-type SummaryRow = Pick<Row, 'id' | 'version' | 'saved_at' | 'created_at'> & {
+type SummaryRow = Pick<
+  Row,
+  'id' | 'owner_user_id' | 'version' | 'saved_at' | 'created_at'
+> & {
   title: unknown;
   readers: number;
 };
 
 /** The columns of `SummaryRow` from `dashboards.dashboards d`: no definition, only its title. */
-const SUMMARY = `d.id, d.definition ->> 'title' AS title, d.version, d.saved_at, d.created_at,
+const SUMMARY = `d.id, d.owner_user_id, d.definition ->> 'title' AS title, d.version, d.saved_at, d.created_at,
   (SELECT count(*)::int FROM dashboards.dashboard_shares s WHERE s.org_id = d.org_id AND s.dashboard_id = d.id AND s.principal_id <> d.owner_user_id) AS readers`;
 
 const summary = (r: SummaryRow): DashboardSummary => ({
   _id: r.id,
+  ownerUserId: r.owner_user_id,
   title: titleOf(r.title),
   version: r.version,
   readers: r.readers,
   savedAt: r.saved_at,
   createdAt: r.created_at,
 });
+
+const NEVER_PENDING = 'this store writes no pending dashboard';
 
 export class PgDashboardRepository implements DashboardRepository, Importable {
   /** The migration copy: see ./pg-import. */
@@ -91,15 +112,17 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
 
   async create(
     input: NewDashboard,
+    tx?: Tx,
   ): Promise<MadeDashboard | 'key-reused' | 'too-many'> {
     const owner = oidOf(input.owner.userId);
     if (!owner)
       throw new Error('the owner of a dashboard must be a valid user id');
+    if (input.pending) throw new Error(NEVER_PENDING);
     const { data, nextTile } = numbered(input.definition, 1);
     const key = input.repeatKey ?? null;
     const digest = key === null ? null : canonicalSha256(data);
     const now = new Date();
-    return inUnit(undefined, { write: true }, async (k) => {
+    return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, input.owner.orgId);
       for (let left = CREATE_TRIES; left > 0; left -= 1) {
         // Everybody who makes the last one a person can have looks at the same place, and an index lets one of them have it.
@@ -110,7 +133,7 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
                     (SELECT min(p.n) FROM generate_series(1, $9::int) AS p (n)
                      WHERE NOT EXISTS (SELECT 1 FROM dashboards.dashboards o WHERE o.org_id = $1 AND o.owner_user_id = $3::text AND o.place = p.n))
              WHERE (SELECT count(*) FROM dashboards.dashboards o WHERE o.org_id = $1 AND o.owner_user_id = $3::text) < $9::int
-             ON CONFLICT DO NOTHING RETURNING *, '[]'::jsonb AS shares`,
+             ON CONFLICT DO NOTHING RETURNING *, '[]'::jsonb AS shares, NULL::timestamptz AS owned_since`,
           [
             k.orgId,
             newObjectId(),
@@ -141,8 +164,13 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
     });
   }
 
+  /** A unit of work here holds what a new dashboard rests on, so none is ever pending. */
+  settle(): Promise<never> {
+    return Promise.reject(new Error(NEVER_PENDING));
+  }
+
   async list(
-    viewer: DashboardPerson,
+    viewer: DashboardViewer,
     query: { skip: number; limit: number; search?: string },
   ): Promise<{ rows: DashboardSummary[]; total: number }> {
     const me = oidOf(viewer.userId);
@@ -150,26 +178,30 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
     const like = query.search ? `%${likeEscape(query.search)}%` : null;
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, viewer.orgId);
+      const theirs = principalLists(viewer);
       const total = await k.query<{ n: number }>(
-        `/* pipeshub:dashboards.count */ SELECT count(*)::int AS n FROM dashboards.dashboards
-           WHERE org_id = $1 AND owner_user_id = $2 AND ($3::text IS NULL OR definition ->> 'title' ILIKE $3)`,
-        [k.orgId, me, like],
+        fill(
+          `/* pipeshub:dashboards.count */ SELECT count(*)::int AS n FROM dashboards.dashboards d
+             WHERE d.org_id = $1 AND d.id IN (@{OPEN}) AND ($5::text IS NULL OR d.definition ->> 'title' ILIKE $5)`,
+          { OPEN: OPEN_TO_VIEWER },
+        ),
+        [k.orgId, me, ...theirs, like],
       );
       const { rows } = await k.query<SummaryRow>(
         fill(
           `/* pipeshub:dashboards.list */ SELECT @{SUMMARY} FROM dashboards.dashboards d
-           WHERE d.org_id = $1 AND d.owner_user_id = $2 AND ($5::text IS NULL OR d.definition ->> 'title' ILIKE $5)
-           ORDER BY d.saved_at DESC, d.id DESC LIMIT $3 OFFSET $4`,
-          { SUMMARY },
+           WHERE d.org_id = $1 AND d.id IN (@{OPEN}) AND ($5::text IS NULL OR d.definition ->> 'title' ILIKE $5)
+           ORDER BY d.saved_at DESC, d.id DESC LIMIT $6 OFFSET $7`,
+          { SUMMARY, OPEN: OPEN_TO_VIEWER },
         ),
-        [k.orgId, me, query.limit, query.skip, like],
+        [k.orgId, me, ...theirs, like, query.limit, query.skip],
       );
       return { rows: rows.map(summary), total: total.rows[0]?.n ?? 0 };
     });
   }
 
   async findOpenableSummaries(
-    viewer: DashboardPerson,
+    viewer: DashboardViewer,
     ids: readonly string[],
   ): Promise<DashboardSummary[]> {
     const me = oidOf(viewer.userId);
@@ -178,29 +210,65 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
       assertOrg(k, viewer.orgId);
       const { rows } = await k.query<SummaryRow>(
         fill(
-          '/* pipeshub:dashboards.find_summaries */ SELECT @{SUMMARY} FROM dashboards.dashboards d WHERE d.org_id = $1 AND d.id = ANY($3::text[]) AND d.owner_user_id = $2',
-          { SUMMARY },
+          '/* pipeshub:dashboards.find_summaries */ SELECT @{SUMMARY} FROM dashboards.dashboards d WHERE d.org_id = $1 AND d.id = ANY($5::text[]) AND d.id IN (@{OPEN})',
+          { SUMMARY, OPEN: OPEN_TO_VIEWER },
         ),
-        [k.orgId, me, ids.flatMap((id) => oidOf(id) ?? [])],
+        [
+          k.orgId,
+          me,
+          ...principalLists(viewer),
+          ids.flatMap((id) => oidOf(id) ?? []),
+        ],
       );
       return rows.map(summary);
     });
   }
 
   async findOpenable(
-    viewer: DashboardPerson,
+    viewer: DashboardViewer,
     id: string,
-  ): Promise<DashboardDto | null> {
+  ): Promise<OpenDashboard | null> {
     return forOwn(viewer, id, false, null, async (k, me, oid) => {
       const { rows } = await k.query<Row>(
         fill(
-          '/* pipeshub:dashboards.find */ SELECT @{ROW} FROM dashboards.dashboards d WHERE d.org_id = $1 AND d.id = $2 AND d.owner_user_id = $3',
-          { ROW },
+          `/* pipeshub:dashboards.find */ SELECT @{ROW} FROM dashboards.dashboards d
+             WHERE d.org_id = $1 AND d.id = $5 AND (d.owner_user_id = $2 OR d.id IN (@{SHARED}))`,
+          { ROW, SHARED: SHARED_WITH_VIEWER },
         ),
-        [k.orgId, oid, me],
+        [k.orgId, me, ...principalLists(viewer), oid],
       );
-      return rows[0] ? dto(rows[0]) : null;
+      return rows[0] ? openDashboard(dto(rows[0]), me) : null;
     });
+  }
+
+  async holdOpenable(
+    viewer: DashboardViewer,
+    id: string,
+    tx?: Tx,
+  ): Promise<number | null> {
+    return forOwn(
+      viewer,
+      id,
+      true,
+      null,
+      async (k, me, oid) => {
+        // FOR SHARE: several copies do not wait for each other. By its id alone, and decided in the next statement: see `lock`.
+        await k.query(
+          '/* pipeshub:dashboards.hold_to_read */ SELECT id FROM dashboards.dashboards WHERE org_id = $1 AND id = $2 FOR SHARE',
+          [k.orgId, oid],
+        );
+        const { rows } = await k.query<{ version: number }>(
+          fill(
+            `/* pipeshub:dashboards.open_version */ SELECT d.version FROM dashboards.dashboards d
+             WHERE d.org_id = $1 AND d.id = $5 AND d.id IN (@{OPEN})`,
+            { OPEN: OPEN_TO_VIEWER },
+          ),
+          [k.orgId, me, ...principalLists(viewer), oid],
+        );
+        return rows[0]?.version ?? null;
+      },
+      tx,
+    );
   }
 
   async saveVersion(
@@ -208,11 +276,20 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
     id: string,
     expected: ExpectedState,
     definition: unknown,
-  ): Promise<DashboardDto | 'conflict' | null> {
+    confirmed = false,
+  ): Promise<DashboardDto | Unconfirmed | 'conflict' | null> {
     return forOwn(owner, id, true, null, async (k, me, oid) => {
       const held = await hold(k, me, oid, expected);
       if (typeof held !== 'object' || held === null) return held;
       const { data, nextTile } = numbered(definition, held.next_tile);
+      if (!confirmed) {
+        const ask = unconfirmed(
+          held.definition,
+          data,
+          await readersOfOne(k, oid, me),
+        );
+        if (ask) return ask;
+      }
       await k.query(
         `/* pipeshub:dashboards.keep_version */ INSERT INTO dashboards.dashboard_versions (org_id, dashboard_id, version, definition, saved_by, saved_at)
            SELECT org_id, id, version, definition, saved_by, saved_at FROM dashboards.dashboards WHERE org_id = $1 AND id = $2`,
@@ -240,52 +317,132 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
     id: string,
     expected: ExpectedState,
     change: ShareChange,
+    tx?: Tx,
   ): Promise<DashboardDto | 'conflict' | 'too-many' | null> {
-    return forOwn(owner, id, true, null, async (k, me, oid) => {
-      const held = await hold(k, me, oid, expected);
-      if (typeof held !== 'object' || held === null) return held;
-      const { rows } = await k.query<{ id: string }>(
-        '/* pipeshub:dashboards.readers */ SELECT principal_id AS id FROM dashboards.dashboard_shares WHERE org_id = $1 AND dashboard_id = $2',
-        [k.orgId, oid],
-      );
-      const there = rows.map((r) => r.id);
-      const gone = principals(change.remove);
-      const kept = there.filter((p) => !gone.includes(p));
-      const added = principals(change.add).filter(
-        (p) => !kept.includes(p) && p !== me,
-      );
-      if (kept.length + added.length > MAX_SHARES) return 'too-many';
-      await k.query(
-        `/* pipeshub:dashboards.unshare */ DELETE FROM dashboards.dashboard_shares
+    return forOwn(
+      owner,
+      id,
+      true,
+      null,
+      async (k, me, oid) => {
+        const held = await hold(k, me, oid, expected);
+        if (typeof held !== 'object' || held === null) return held;
+        const { rows } = await k.query<{ id: string }>(
+          '/* pipeshub:dashboards.readers */ SELECT principal_id AS id FROM dashboards.dashboard_shares WHERE org_id = $1 AND dashboard_id = $2',
+          [k.orgId, oid],
+        );
+        const there = rows.map((r) => r.id);
+        const gone = principals(change.remove);
+        const kept = there.filter((p) => !gone.includes(p));
+        const added = principals(change.add).filter(
+          (p) => !kept.includes(p) && p !== me,
+        );
+        // An owner who read it before keeps their row and is no reader now. Taking somebody off is never too many.
+        if (
+          added.length > 0 &&
+          kept.filter((p) => p !== me).length + added.length > MAX_SHARES
+        )
+          return 'too-many';
+        await k.query(
+          `/* pipeshub:dashboards.unshare */ DELETE FROM dashboards.dashboard_shares
            WHERE org_id = $1 AND dashboard_id = $2 AND principal_type = 'user' AND principal_id = ANY($3::text[])`,
-        [k.orgId, oid, gone],
-      );
-      await k.query(
-        `/* pipeshub:dashboards.share */ INSERT INTO dashboards.dashboard_shares (org_id, dashboard_id, principal_type, principal_id, shared_by, shared_at, pos)
-           SELECT $1, $2::text, 'user', p.id, $4, $5, p.n + COALESCE((SELECT max(s.pos) FROM dashboards.dashboard_shares s WHERE s.org_id = $1 AND s.dashboard_id = $2::text), 0)
+          [k.orgId, oid, gone],
+        );
+        await k.query(
+          `/* pipeshub:dashboards.share */ INSERT INTO dashboards.dashboard_shares (org_id, dashboard_id, principal_type, principal_id, shared_by, shared_at, share_id, pos)
+           SELECT $1, $2::text, 'user', p.id, $4, $5, $6, p.n + COALESCE((SELECT max(s.pos) FROM dashboards.dashboard_shares s WHERE s.org_id = $1 AND s.dashboard_id = $2::text), 0)
            FROM unnest($3::text[]) WITH ORDINALITY AS p (id, n)`,
-        [k.orgId, oid, added, me, new Date()],
-      );
-      return dto(await raiseShareRevision(k, oid));
-    });
+          [k.orgId, oid, added, me, new Date(), change.shareId ?? null],
+        );
+        return dto(
+          await raiseShareRevision(k, oid, added.length > 0 ? null : undefined),
+        );
+      },
+      tx,
+    );
   }
 
   async unshareAll(
     orgId: string,
     id: string,
-  ): Promise<{ ownerUserId: string } | null> {
-    const oid = oidOf(id);
-    if (!oid || !oidOf(orgId)) return null;
+    by: string,
+  ): Promise<{ ownerUserId: string; readers: number } | null> {
+    const [oid, admin] = [oidOf(id), oidOf(by)];
+    if (!oid || !admin || !oidOf(orgId)) return null;
     return inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       // The dashboard first, as every other change does, so that a change of readers under way is before or after this.
       await lock(k, [oid]);
-      const { rowCount } = await k.query(
+      const { rows } = await k.query<{ owner_user_id: string }>(
+        '/* pipeshub:dashboards.owner */ SELECT owner_user_id FROM dashboards.dashboards WHERE org_id = $1 AND id = $2',
+        [k.orgId, oid],
+      );
+      const ownerUserId = rows[0]?.owner_user_id;
+      const readers = ownerUserId ? await readersOfOne(k, oid, ownerUserId) : 0;
+      if (!ownerUserId || readers === 0) return null;
+      await k.query(
         '/* pipeshub:dashboards.unshare_all */ DELETE FROM dashboards.dashboard_shares WHERE org_id = $1 AND dashboard_id = $2',
         [k.orgId, oid],
       );
-      if (!rowCount) return null;
-      return { ownerUserId: (await raiseShareRevision(k, oid)).owner_user_id };
+      await raiseShareRevision(k, oid, admin);
+      return { ownerUserId, readers };
+    });
+  }
+
+  async takeBackShare(
+    orgId: string,
+    id: string,
+    what: { shareId: string; gone: readonly string[] },
+  ): Promise<void> {
+    const oid = oidOf(id);
+    if (!oid || !oidOf(orgId)) return;
+    await inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      await lock(k, [oid]);
+      const { rowCount } = await k.query(
+        `/* pipeshub:dashboards.take_back_share */ DELETE FROM dashboards.dashboard_shares s
+         WHERE s.org_id = $1 AND s.dashboard_id = $2 AND s.principal_type = 'user' AND (s.principal_id = ANY($3::text[]) OR s.share_id = $4)`,
+        [k.orgId, oid, what.gone.map((p) => p.toLowerCase()), what.shareId],
+      );
+      if (rowCount) await raiseShareRevision(k, oid);
+    });
+  }
+
+  async listShared(
+    orgId: string,
+    userId: string,
+    query: { skip: number; limit: number },
+  ): Promise<{ rows: SharingSummary[]; total: number }> {
+    const owner = oidOf(userId);
+    if (!owner || !oidOf(orgId)) return { rows: [], total: 0 };
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const total = await k.query<{ n: number }>(
+        `/* pipeshub:dashboards.count_shared */ SELECT count(DISTINCT d.id)::int AS n
+           FROM dashboards.dashboards d JOIN dashboards.dashboard_shares s ON s.org_id = d.org_id AND s.dashboard_id = d.id
+           WHERE d.org_id = $1 AND d.owner_user_id = $2 AND s.principal_id <> $2`,
+        [k.orgId, owner],
+      );
+      const { rows } = await k.query<{
+        id: string;
+        readers: number;
+        changed_at: Date;
+      }>(
+        `/* pipeshub:dashboards.list_shared */ SELECT d.id, count(*)::int AS readers, d.shares_changed_at AS changed_at
+           FROM dashboards.dashboards d JOIN dashboards.dashboard_shares s ON s.org_id = d.org_id AND s.dashboard_id = d.id
+           WHERE d.org_id = $1 AND d.owner_user_id = $2 AND s.principal_id <> $2
+           GROUP BY d.org_id, d.id ORDER BY changed_at DESC, d.id DESC LIMIT $3 OFFSET $4`,
+        [k.orgId, owner, query.limit, query.skip],
+      );
+      return {
+        rows: rows.map((r) => ({
+          _id: r.id,
+          ownerUserId: owner,
+          readers: r.readers,
+          changedAt: r.changed_at,
+        })),
+        total: total.rows[0]?.n ?? 0,
+      };
     });
   }
 
@@ -469,16 +626,39 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
       signal?.throwIfAborted();
       const ids = named.slice(at, at + STEP_SIZE);
       done += await unitOf(orgId, true, async (k) => {
-        // All of them, whatever they say now: a save under way moves the person's id from the dashboard to an earlier version.
-        const held = await lock(k, ids);
-        for (const statement of FORGET_PERSON)
-          await k.query(statement, [k.orgId, person, ids]);
-        return held;
+        // Looked at again once they are held, all of them: a save under way moves the person's id to an earlier version, and an
+        // unshare takes it off, so that nothing is left to change and the owner's page is not out of date for it.
+        await lock(k, ids);
+        const still = await idsOf(
+          k,
+          `d.id = ANY($3::text[]) AND ${NAMES}`,
+          [person, ids],
+          null,
+        );
+        if (still.length > 0)
+          for (const statement of FORGET_PERSON)
+            await k.query(statement, [k.orgId, person, still]);
+        return still.length;
       });
     }
     return done;
   }
 }
+
+/** What stands for the viewer, as the parameters `$3` (types) and `$4` (ids). */
+const principalLists = ({
+  principals = [],
+}: DashboardViewer): [string[], string[]] => {
+  const stored = storedPrincipals(principals);
+  return [stored.map((p) => p.type), stored.map((p) => p.id)];
+};
+
+/** The ids of the dashboards shared with one of the principals `$3` (types) and `$4` (ids). */
+const SHARED_WITH_VIEWER = `SELECT s.dashboard_id::text FROM dashboards.dashboard_shares s
+  JOIN unnest($3::text[], $4::text[]) AS p (type, id) ON s.principal_type = p.type AND s.principal_id = p.id WHERE s.org_id = $1`;
+
+/** And of those the person `$2` owns. */
+const OPEN_TO_VIEWER = `SELECT o.id::text FROM dashboards.dashboards o WHERE o.org_id = $1 AND o.owner_user_id = $2 UNION ${SHARED_WITH_VIEWER}`;
 
 /** One step in a unit of its own, for this organisation. */
 const unitOf = <T>(
@@ -501,18 +681,22 @@ const HANDED_OVER = `d.owner_user_id = $2
          WHERE s.org_id = $1 AND s.dashboard_id = d.id AND s.principal_id = ANY($3::text[]) AND s.principal_id <> $2))`;
 
 /** The dashboard `d` names the person `$2` anywhere but as its owner. */
-const NAMES = `(d.saved_by = $2 OR ${REMEMBERS}
+const NAMES = `(d.saved_by = $2 OR d.sharing_stopped_by = $2 OR ${REMEMBERS}
   OR EXISTS (SELECT 1 FROM dashboards.dashboard_versions v WHERE v.org_id = $1 AND v.dashboard_id = d.id AND v.saved_by = $2)
   OR EXISTS (SELECT 1 FROM dashboards.dashboard_shares s WHERE s.org_id = $1 AND s.dashboard_id = d.id AND $2 IN (s.principal_id, s.shared_by)))`;
 
 /** Takes the person `$2` out of the dashboards `$3`; one statement for each place that can name them besides the owner. */
 const FORGET_PERSON = [
-  `/* pipeshub:dashboards.erase_author */ UPDATE dashboards.dashboards SET share_revision = share_revision + 1, saved_by = NULLIF(saved_by::text, $2)
+  `/* pipeshub:dashboards.erase_author */ UPDATE dashboards.dashboards SET share_revision = share_revision + 1, saved_by = NULLIF(saved_by::text, $2),
+       sharing_stopped_by = NULLIF(sharing_stopped_by::text, $2),
+       shares_changed_at = CASE WHEN EXISTS (SELECT 1 FROM dashboards.dashboard_shares s
+         WHERE s.org_id = $1 AND s.dashboard_id = dashboards.id AND s.principal_id = $2) THEN now() ELSE shares_changed_at END
      WHERE org_id = $1 AND id = ANY($3::text[])`,
   '/* pipeshub:dashboards.erase_version_author */ UPDATE dashboards.dashboard_versions SET saved_by = NULL WHERE org_id = $1 AND dashboard_id = ANY($3::text[]) AND saved_by = $2',
   '/* pipeshub:dashboards.erase_reader */ DELETE FROM dashboards.dashboard_shares WHERE org_id = $1 AND dashboard_id = ANY($3::text[]) AND principal_id = $2',
   '/* pipeshub:dashboards.erase_sharer */ UPDATE dashboards.dashboard_shares SET shared_by = NULL WHERE org_id = $1 AND dashboard_id = ANY($3::text[]) AND shared_by = $2',
-  '/* pipeshub:dashboards.erase_hand_over */ DELETE FROM dashboards.dashboard_hand_overs WHERE org_id = $1 AND dashboard_id = ANY($3::text[]) AND user_id = $2',
+  // The time stays: since then its owner has it, which readers are told.
+  '/* pipeshub:dashboards.erase_hand_over */ UPDATE dashboards.dashboard_hand_overs SET user_id = NULL WHERE org_id = $1 AND dashboard_id = ANY($3::text[]) AND user_id = $2',
 ];
 
 /** The dashboards `d` that meet `where` (its first own parameter is `$2`), the first `limit` of them; it waits for nobody. */
@@ -535,15 +719,14 @@ async function idsOf(
 /**
  * Locks dashboards by their ids alone, in one order. A statement that waits for a lock checks its condition again on the new row
  * but reads every other table as it was before: with a condition here, a dashboard could drop out of the list because of a row it
- * cannot see. So whoever changes many chooses them first, locks them all, and decides in the next statement. The number it holds:
- * one that was deleted since it was chosen is not among them.
+ * cannot see. So whoever changes many chooses them first, locks them all, and decides in the next statement, which does not find
+ * one that was deleted since it was chosen.
  */
-async function lock(k: KernelTx, ids: string[]): Promise<number> {
-  const { rowCount } = await k.query(
+async function lock(k: KernelTx, ids: string[]): Promise<void> {
+  await k.query(
     '/* pipeshub:dashboards.lock */ SELECT d.id FROM dashboards.dashboards d WHERE d.org_id = $1 AND d.id = ANY($2::text[]) ORDER BY d.id FOR UPDATE',
     [k.orgId, ids],
   );
-  return rowCount ?? 0;
 }
 
 /**
@@ -580,11 +763,12 @@ async function forOwn<T>(
   write: boolean,
   none: T,
   fn: (k: KernelTx, me: string, oid: string) => Promise<T>,
+  tx?: Tx,
 ): Promise<T> {
   const me = oidOf(person.userId);
   const oid = oidOf(id);
   if (!me || !oid || !oidOf(person.orgId)) return none;
-  return inUnit(undefined, { write }, (k) => {
+  return inUnit(tx, { write }, (k) => {
     assertOrg(k, person.orgId);
     return fn(k, me, oid);
   });
@@ -596,11 +780,11 @@ async function hold(
   me: string,
   id: string,
   expected: ExpectedState,
-): Promise<Pick<Row, 'next_tile'> | 'conflict' | null> {
+): Promise<Pick<Row, 'next_tile' | 'definition'> | 'conflict' | null> {
   const { rows } = await k.query<
-    Pick<Row, 'version' | 'share_revision' | 'next_tile'>
+    Pick<Row, 'version' | 'share_revision' | 'next_tile' | 'definition'>
   >(
-    `/* pipeshub:dashboards.hold */ SELECT version, share_revision, next_tile FROM dashboards.dashboards
+    `/* pipeshub:dashboards.hold */ SELECT version, share_revision, next_tile, definition FROM dashboards.dashboards
        WHERE org_id = $1 AND id = $2 AND owner_user_id = $3 FOR UPDATE`,
     [k.orgId, id, me],
   );
@@ -612,15 +796,40 @@ async function hold(
     : 'conflict';
 }
 
-async function raiseShareRevision(k: KernelTx, id: string): Promise<Row> {
+/**
+ * After a change of who reads it. `stopped`: who took every reader off; null when it is shared again, so that nobody has; left
+ * out, that stays as it is.
+ */
+async function raiseShareRevision(
+  k: KernelTx,
+  id: string,
+  stopped?: string | null,
+): Promise<Row> {
   const { rows } = await k.query<Row>(
     fill(
-      '/* pipeshub:dashboards.raise_share_revision */ UPDATE dashboards.dashboards d SET share_revision = share_revision + 1 WHERE d.org_id = $1 AND d.id = $2 RETURNING @{ROW}',
+      `/* pipeshub:dashboards.raise_share_revision */ UPDATE dashboards.dashboards d
+         SET share_revision = share_revision + 1, shares_changed_at = $3,
+             sharing_stopped_by = CASE WHEN $4 THEN sharing_stopped_by ELSE $5::text END,
+             sharing_stopped_at = CASE WHEN $4 THEN sharing_stopped_at WHEN $5::text IS NOT NULL THEN $3::timestamptz END
+         WHERE d.org_id = $1 AND d.id = $2 RETURNING @{ROW}`,
       { ROW },
     ),
-    [k.orgId, id],
+    [k.orgId, id, new Date(), stopped === undefined, stopped ?? null],
   );
   return rows[0] as Row;
+}
+
+/** How many people besides the owner read one dashboard. The caller holds its lock, taken by an earlier statement. */
+async function readersOfOne(
+  k: KernelTx,
+  id: string,
+  owner: string,
+): Promise<number> {
+  const { rows } = await k.query<{ n: number }>(
+    '/* pipeshub:dashboards.count_readers */ SELECT count(*)::int AS n FROM dashboards.dashboard_shares WHERE org_id = $1 AND dashboard_id = $2 AND principal_id <> $3',
+    [k.orgId, id, owner],
+  );
+  return rows[0]?.n ?? 0;
 }
 
 /** A person who takes a dashboard over gets the current version only. */
@@ -643,6 +852,10 @@ const dto = (r: Row): DashboardDto => ({
     sharedBy: s.by,
     sharedAt: new Date(s.at),
   })),
+  sharingStopped: r.sharing_stopped_at
+    ? { by: r.sharing_stopped_by, at: r.sharing_stopped_at }
+    : null,
+  ownedSince: r.owned_since,
   savedBy: r.saved_by,
   savedAt: r.saved_at,
   createdAt: r.created_at,

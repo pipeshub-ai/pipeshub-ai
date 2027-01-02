@@ -1,4 +1,5 @@
 /** What both stores do with a definition before it is written and after it is read. */
+import { readableChanges } from '../../../modules/dashboards/consent';
 import {
   checkStored,
   DefinitionRefused,
@@ -6,6 +7,13 @@ import {
   type DashboardDefinition,
   type DefinitionData,
 } from '../../../modules/dashboards/contract/reader';
+
+import type {
+  DashboardDto,
+  OpenDashboard,
+  SharePrincipal,
+  Unconfirmed,
+} from './types';
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -40,6 +48,17 @@ export function numbered(
   return { data: checkStored(whole).data, nextTile: next };
 }
 
+/** Why a save has to wait for its owner's word; null when nobody reads the dashboard, or they read the same after it. */
+export function unconfirmed(
+  stored: unknown,
+  data: DefinitionData,
+  readers: number,
+): Unconfirmed | null {
+  if (readers === 0) return null;
+  const changes = readableChanges(readable(stored)?.data ?? null, data);
+  return changes.length > 0 ? { unconfirmed: changes, readers } : null;
+}
+
 /** Null when this version of the application refuses the stored definition as a whole; any other failure is thrown. */
 export function readable(stored: unknown): DashboardDefinition | null {
   try {
@@ -49,6 +68,39 @@ export function readable(stored: unknown): DashboardDefinition | null {
     throw error;
   }
 }
+
+/** What a viewer is given: the whole to its owner; to a reader neither who else reads it nor who saved it. */
+export const openDashboard = (
+  d: DashboardDto,
+  viewerId: string,
+): OpenDashboard => {
+  if (d.ownerUserId === viewerId.toLowerCase())
+    return { relation: 'owner', dashboard: d };
+  const { _id, orgId, ownerUserId, version, definition, savedAt, ownedSince } =
+    d;
+  return {
+    relation: 'reader',
+    dashboard: {
+      _id,
+      orgId,
+      ownerUserId,
+      version,
+      definition,
+      savedAt,
+      ownedSince,
+    },
+  };
+};
+
+const HEX24 = /^[0-9a-f]{24}$/;
+
+/** Principals in the form shares are stored in; an account's id that is no id stands for nobody. */
+export const storedPrincipals = (
+  principals: readonly SharePrincipal[],
+): SharePrincipal[] =>
+  principals
+    .map(({ type, id }) => ({ type, id: id.toLowerCase() }))
+    .filter(({ id }) => HEX24.test(id));
 
 export const titleOf = (stored: unknown): string =>
   typeof stored === 'string' ? stored : '';

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.modules.retrieval.entity_permissions import EntityAccessContext
+from app.modules.retrieval.record_query.folded import fold_rows
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
     RecordCandidates,
@@ -32,6 +33,7 @@ class Counters:
     scans: int = 0
     row_reads: int = 0
     facts_read: list[str] = field(default_factory=list)
+    combinations: list[int] = field(default_factory=list)
 
 
 class GrantsProvider:
@@ -138,6 +140,13 @@ class GrantsProvider:
         self.counters.facts_read.extend(admitted.ids)
         parents = bool(((pushdown or {}).get("facts") or {}).get("parents"))
         return [row(self.records[i], parents=parents) for i in admitted.ids if i in self.records]
+
+    async def count_record_query_rows(
+        self, org_id: str, *, admitted: Any, pushdown: Any = None, fields: Any, **_: Any,  # noqa: ANN401
+    ) -> list[tuple[dict[str, Any], int]]:
+        found = fold_rows(await self.get_record_query_rows(org_id, admitted=admitted, pushdown=pushdown), fields)
+        self.counters.combinations.append(len(found))
+        return found
 
 
 def _top_down(containers: dict[str, w.Container]) -> list[str]:
