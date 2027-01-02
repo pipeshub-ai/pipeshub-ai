@@ -4601,6 +4601,7 @@ class TestPageLabels:
                   "lastPassPages": 10},
             blog={"cursor": "b1", "passStartedAt": now - 10 * day, "passPages": 10})
         asked = self._counts(api, status=500)
+        caplog.clear()
         with clock.use_clock(now), caplog.at_level(logging.INFO):
             await connector._rotate_page_labels(["ENG"])
 
