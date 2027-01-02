@@ -425,3 +425,7 @@ async def test_the_page_fill_probes_by_id_before_the_partition_is_analysed(pg_pr
     # The statement's own reads only: planning's catalog reads (``Planning: Buffers``) grow with every index and trigger the schema gains.
     hit = [int(x) for x in re.findall(r"shared hit=(\d+)", plan.split("\nPlanning:")[0])]
     assert hit and max(hit) < 2000, (hit, plan)
+
+
+async def test_a_listing_pinned_to_one_repo_names_nothing_of_another(pg_provider) -> None:
+    await world_of.a_pinned_listing_keeps_to_its_repo(pg_provider, LOG, ctx, new_org)

@@ -7,6 +7,7 @@ can be compared whole, the ambiguity report included.
 """
 from __future__ import annotations
 
+import json
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -67,7 +68,62 @@ async def write_world(g: IGraphDBProvider, org_id: str, connector_id: str, repos
     await g.batch_create_edges([edge(r.id, CollectionNames.RECORDS.value, role="OWNER", type="USER") for r in records], collection=CollectionNames.PERMISSION.value)
     await g.batch_create_edges([edge(connector_id, CollectionNames.APPS.value, syncState="COMPLETED", lastSyncUpdate=now)],
                                collection=CollectionNames.USER_APP_RELATION.value)
-    return {"groups": [(t.id, c.id) for t, c in zip(tops, codes, strict=True)], "records": [r.id for r in records], "record_objects": records, "user_id": user_id}
+    return {"groups": [(t.id, c.id) for t, c in zip(tops, codes, strict=True)], "records": [r.id for r in records], "record_objects": records,
+            "user_id": user_id, "user_key": user_key}
+
+
+async def _add_file(g: IGraphDBProvider, org_id: str, connector_id: str, world: dict[str, Any], repo: int, path: str, commit: str) -> None:
+    """One more code file in repo ``repo`` of ``world``, owned by its user (in the caller's org context)."""
+    rec = world["record_objects"][repo].model_copy(update={
+        "id": str(uuid.uuid4()), "external_record_id": f"x-{uuid.uuid4().hex[:8]}", "file_path": path,
+        "record_name": path.rsplit("/", 1)[-1], "file_hash": uuid.uuid4().hex, "commit_sha": commit})
+    await g.batch_upsert_records([rec])
+    container = CodeFileParser().parse_to_blocks(b"def job():\n    return 2\n", rec.record_name, path, "python")
+    await write_code_file_blocks_to_graph(graph_provider=g, context=BlockProjectionContext(
+        org_id=org_id, record_id=rec.id, record_group_id=world["groups"][repo][1], connector_id=connector_id, language="python",
+        file_path=path), block_containers=container)
+    now = get_epoch_timestamp_in_ms()
+    await g.batch_create_edges([{"from_id": world["user_key"], "from_collection": CollectionNames.USERS.value, "to_id": rec.id,
+                                 "to_collection": CollectionNames.RECORDS.value, "role": "OWNER", "type": "USER",
+                                 "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.PERMISSION.value)
+
+
+async def a_pinned_listing_keeps_to_its_repo(g: IGraphDBProvider, logger: Any, ctx: Any, new_org: Any = None) -> None:  # noqa: ANN401
+    """A directory listing pinned to repo 0 of a connector that holds two answers exactly as it does where repo 1 does not exist,
+    before and after the scope backfill: none of repo 1's paths, directories, commit or name (``src/main.py`` is in both), and
+    the listed file keeps its language. ``ctx(org)`` binds the org as the store's tests do; ``new_org()`` names one where the store
+    checks the id's form."""
+    from app.agents.actions.code_graph.query import query_code_graph_impl
+    other_commit = "feedface"
+    worlds = []
+    for repos in (2, 1):
+        org, connector = new_org() if new_org else f"org-cpl-{uuid.uuid4().hex[:10]}", f"conn-cpl-{uuid.uuid4().hex[:8]}"
+        with ctx(org):
+            world = await write_world(g, org, connector, repos)
+            if repos == 2:      # files and a directory only the other repo holds
+                await _add_file(g, org, connector, world, 1, "ops/run.py", other_commit)
+                await _add_file(g, org, connector, world, 1, "src/internal/rates.py", other_commit)
+        worlds.append((org, connector, world))
+
+    async def listing(org: str, connector: str, world: dict[str, Any], select: str) -> dict[str, Any]:
+        with ctx(org):
+            out = await query_code_graph_impl(graph_provider=g, org_id=org, user_id=world["user_id"], connector_id=connector,
+                                              select=select, repo=world["groups"][0][1])
+        out = json.loads(json.dumps(out, default=str))
+        out.pop("connector_id", None)
+        return out
+
+    for phase in ("before-backfill", "after-backfill"):
+        if phase == "after-backfill":
+            await backfill(g, logger)
+        ops._SCOPED_ORGS.clear()
+        for select in ("src/", "ops/", "ops", "src/internal/"):
+            got, want = await listing(*worlds[0], select), await listing(*worlds[1], select)
+            text = json.dumps(got)
+            assert got == want, (phase, select, got, want)
+            assert not [t for t in (other_commit, "rates", "ops/run", "internal", "acme/repo1") if t in text and t not in select], (phase, select, got)
+        src = await listing(*worlds[0], "src/")
+        assert [(f["path"], f["language"]) for f in src["files"]] == [(PATH, "python")], (phase, src)
 
 
 def repo_names(world: dict[str, Any]) -> list[str | None]:

@@ -487,3 +487,8 @@ async def test_the_backfill_bumps_the_record_of_each_code_file_it_fills(store, m
     with ctx(org):
         after = {d["_key"]: d.get("attrRev") for d in await g.get_nodes_by_field_in("records", "_key", world["records"], raise_on_error=True)}
     assert {k: after[k] - revs[k] for k in revs} == dict.fromkeys(revs, 1)
+
+
+async def test_a_listing_pinned_to_one_repo_names_nothing_of_another(store) -> None:
+    g, _strip = store
+    await world_of.a_pinned_listing_keeps_to_its_repo(g, LOG, ctx)

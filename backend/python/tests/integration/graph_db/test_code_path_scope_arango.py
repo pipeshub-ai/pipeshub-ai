@@ -348,3 +348,7 @@ async def test_the_backfill_bumps_the_record_of_each_code_file_it_fills(arango, 
         assert await arango.backfill_code_path_scope(org_id=org, cursor=None) > 0
     after = {d["_key"]: d.get("attrRev") for d in await arango.get_nodes_by_field_in("records", "_key", world["records"], raise_on_error=True)}
     assert {k: after[k] - revs[k] for k in revs} == dict.fromkeys(revs, 1)
+
+
+async def test_a_listing_pinned_to_one_repo_names_nothing_of_another(arango) -> None:
+    await world_of.a_pinned_listing_keeps_to_its_repo(arango, LOG, lambda org: for_org(org, job="code-path-scope-test"))
