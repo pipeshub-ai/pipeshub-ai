@@ -354,7 +354,8 @@ class TestRequests:
         connector._sync_comments.clear()
         notion.requests.clear()
         await _stream(connector, revision)
-        assert notion.requests == {"page": 1, "blocks": 1, "comments": 1}  # the page's comments, as before
+        # The sync read the page's comments and found none: its revision says so, and the stream reads none.
+        assert notion.requests == {"page": 1, "blocks": 1}
 
     async def test_an_ordinary_page_costs_nothing_extra(self) -> None:
         notion = _Notion(_page(parent="page_id"))
@@ -451,7 +452,7 @@ class TestAChangeIsIndexedAgain:
         del other["Account"]
         first, second = _Notion(), _Notion(_page(other))
         revisions = [await _saved_revision(_connector(n), n.page) for n in (first, second)]
-        assert revisions[0] == revisions[1] == f"{_EDITED}|view:{ROW_FORMAT}"
+        assert revisions[0] == revisions[1] == f"{_EDITED}|view:{ROW_FORMAT}|comments:none"
         second.page["last_edited_time"] = "2026-02-01T00:00:00.000Z"
         assert await _saved_revision(_connector(second), second.page) != revisions[0]
 
@@ -526,7 +527,7 @@ class TestTheMark:
         reconcile = TestRecordsAlreadyIndexed()._reconcile
 
         saved = dict(await reconcile(notion, stored, listed))
-        assert saved == {_PAGE_ID: f"{_EDITED}|view:next", _DS_ID: f"{_EDITED}|view:next"}
+        assert saved == {_PAGE_ID: f"{_EDITED}|view:next|comments:none", _DS_ID: f"{_EDITED}|view:next"}
 
         current = [_stored(saved[_PAGE_ID]), _stored(saved[_DS_ID], RecordType.DATASOURCE, _DS_ID, "r-3")]
         assert await reconcile(notion, current, listed) == []
