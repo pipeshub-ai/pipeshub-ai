@@ -271,7 +271,7 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
     spec = INTERNAL_FIELDS.get(name) or FIELDS.get(name)
     if spec is None:
         raise KeyError(name)
-    if spec.store in (Store.RECORD, Store.CHANNEL, Store.MESSAGE) and not _of_types(spec, row):
+    if spec.store in (Store.RECORD, Store.CHANNEL, Store.MESSAGE, Store.PULL_REQUEST) and not _of_types(spec, row):
         # The record node holds the property for other types too (a mail's mimeType), a Slack attachment's root
         # group is its channel, so its row carries the channel part, and a mail with an attached file would take
         # has_file's fallback below: the field applies to none of them.

@@ -3522,6 +3522,10 @@ class PullRequestRecord(Record):
     # The source's own category (merged: done, closed unmerged: cancelled);
     # None lets the normalised status decide when the record is stored.
     state_category: StateCategory | None = None
+    # Whether the source marks the PR a draft, and the names of the teams still asked to review it. None: the source
+    # did not say (a connector that does not read them), which a query reads as not known.
+    is_draft: bool | None = None
+    requested_teams: list[str] | None = None
     # The PR's people by the source's own account id, email where known. A source that exposes no emails (GitHub)
     # would otherwise link nobody. None: the connector names them by the email lists above only. Read by
     # record_people; not stored on the pull request node.
@@ -3638,6 +3642,8 @@ class PullRequestRecord(Record):
             "mergedAtTimestamp": self.merged_at,
             "closedAtTimestamp": self.closed_at,
             "stateCategory": self._state_category_value(),
+            "isDraft": self.is_draft,
+            "requestedTeams": self.requested_teams,
         }
 
     @staticmethod
@@ -3692,6 +3698,8 @@ class PullRequestRecord(Record):
             merged_at=pr_doc.get("mergedAtTimestamp"),
             closed_at=pr_doc.get("closedAtTimestamp"),
             state_category=pr_doc.get("stateCategory"),
+            is_draft=pr_doc.get("isDraft"),
+            requested_teams=pr_doc.get("requestedTeams"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
             **Record.stored_content_from_arango(record_doc),

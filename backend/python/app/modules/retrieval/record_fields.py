@@ -70,6 +70,8 @@ class Store(str, Enum):
     # The record's root record group (a chat record's channel), found by the record's rootRecordGroupId.
     CHANNEL = "channel"
     MESSAGE = "message"  # the Message node the record IS_OF_TYPE
+    # The pull request node the record IS_OF_TYPE, for a field no ticket holds.
+    PULL_REQUEST = "pull_request"
 
 
 @dataclass(frozen=True)
@@ -311,6 +313,16 @@ FIELDS: dict[str, RecordField] = by_name((
                 description="an app that posted in a chat record, by the name it posts under or the group value a "
                             "breakdown gives (app:<key>); a name matches records stored under that name, a group value "
                             "follows that one app across a rename; none for records people alone wrote"),
+    # Both read off the pull request listing by the GitHub connectors; a pull request stored before they were written,
+    # or by a connector that writes neither (GitLab), holds none, and that is not known, never FALSE or "no team".
+    RecordField("draft", FieldKind.VALUE, Store.PULL_REQUEST, "isDraft", PULL_REQUEST_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True, lazy=True,
+                description="TRUE for a pull request still marked draft (not ready for review), FALSE for one that is "
+                            "not; not known for pull requests stored before it was read"),
+    RecordField("requested_team", FieldKind.VALUE, Store.PULL_REQUEST, "requestedTeams", PULL_REQUEST_TYPES,
+                multi=True, missing_is_unknown=True, lazy=True,
+                description="a team still asked to review a pull request, by the team's name; GitHub drops a team "
+                            "from the list once it has reviewed; \"in\" matches any"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
@@ -373,7 +385,7 @@ THREAD_KEY_SEPARATOR = ":"
 
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
 ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.FILE: "file", Store.MAIL: "mail",
-                                  Store.CHANNEL: "channel", Store.MESSAGE: "message"}
+                                  Store.CHANNEL: "channel", Store.MESSAGE: "message", Store.PULL_REQUEST: "pullRequest"}
 # A chat record's own fields: a question on one is about chat messages, so it scans MESSAGE records only (``pushdown``).
 CHAT_FIELDS: frozenset[str] = frozenset(f.name for f in FIELDS.values() if f.store in (Store.CHANNEL, Store.MESSAGE))
 
@@ -403,7 +415,7 @@ VALUE_ALIASES: dict[str, dict[str, str]] = {"priority": {"URGENT": Priority.HIGH
 # mail's recipient lists and a chat record's posting apps are multi too, but their own node says whether they are
 # stored (absent is unknown).
 LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values()
-                                     if f.multi and f.store not in (Store.MAIL, Store.MESSAGE))
+                                     if f.multi and f.store not in (Store.MAIL, Store.MESSAGE, Store.PULL_REQUEST))
 
 # A role a question names, and the one edge type that holds it. The one list
 # of person roles, in the order find_records_by_person offers them: the record

@@ -1285,6 +1285,9 @@ pull_request_record_schema = {
             "closedAtTimestamp": {"type": ["number", "null"]},
             # app.models.work_state.StateCategory values; null when nothing maps.
             "stateCategory": {"type": ["string", "null"]},
+            # null: the connector did not read them (not known, never "not a draft" or "no team").
+            "isDraft": {"type": ["boolean", "null"]},
+            "requestedTeams": {"type": ["array", "null"], "items": {"type": "string"}},
         },
     },
 }

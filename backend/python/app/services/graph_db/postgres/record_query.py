@@ -416,7 +416,7 @@ _TICKET = {"status": "status", "sourceStatus": "sourceStatus", "priority": "prio
 _PROJECT = {"status": "status", "priority": "priority", "leadName": "leadName", "health": "health", "progress": "progress", "startAt": "startDateTimestamp",
             "targetAt": "targetDateTimestamp", "completedAt": "completedAtTimestamp", "stateCategory": "stateCategory"}
 _PULL_REQUEST = {"status": "status", "stateCategory": "stateCategory", "labels": "labels", "milestone": "milestone", "closedAt": "closedAtTimestamp",
-                 "mergedAt": "mergedAtTimestamp"}
+                 "mergedAt": "mergedAtTimestamp", "isDraft": "isDraft", "requestedTeams": "requestedTeams"}
 # The part of a row each type node fills: (collection, row key -> stored property).
 _TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (CollectionNames.PROJECTS.value, _PROJECT), "pullRequest": (CollectionNames.PULLREQUESTS.value, _PULL_REQUEST),
           "deal": (CollectionNames.DEALS.value, {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"}),

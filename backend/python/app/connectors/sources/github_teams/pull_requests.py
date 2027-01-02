@@ -87,6 +87,15 @@ def _status_from_pr(pr: Any) -> str:
     return Status.OPEN.value
 
 
+def _team_names(teams: Any) -> list[str] | None:  # noqa: ANN401 - the payload's value, as GitHub sent it
+    """The names of the teams a pull request still asks to review; None when the payload holds no list of teams. A
+    team without a name is named by its slug, which GitHub always sends."""
+    if not isinstance(teams, list):
+        return None
+    names = [str(t.get("name") or t.get("slug") or "").strip() for t in teams if isinstance(t, dict)]
+    return [n for n in names if n]
+
+
 # The normalised status already says merged, dropped or open (a draft is open).
 _CATEGORY_BY_PR_STATUS = {
     Status.DONE.value: StateCategory.DONE,
@@ -448,6 +457,9 @@ class PullRequestsSync:
                 # Both are on the listing payload, unlike `merged_by`.
                 merged_at=datetime_to_epoch_ms(getattr(pr, "merged_at", None)),
                 closed_at=datetime_to_epoch_ms(getattr(pr, "closed_at", None)),
+                # Both on the listing payload too; a payload without them (or of another shape) leaves them unknown.
+                is_draft=raw.get("draft") if isinstance(raw.get("draft"), bool) else None,
+                requested_teams=_team_names(raw.get("requested_teams")),
                 inherit_permissions=True,
                 # Jira keys and addresses in the title and description join the PR
                 # to those records, in whichever connector holds them.

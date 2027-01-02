@@ -426,6 +426,10 @@ def _push(
     elif isinstance(cond, FieldCondition) and field(cond.field).store is Store.MAIL:
         # Decided in the evaluator (``subject``): a store cannot read it as the evaluator does.
         return
+    elif isinstance(cond, FieldCondition) and field(cond.field).store is Store.PULL_REQUEST:
+        # Decided in the evaluator (``draft``, ``requested_team``): no store's prune reads the pull request node's own
+        # fields, and a node written before them holds none, which a prune would read as a miss.
+        return
     elif isinstance(cond, FieldCondition) and field(cond.field).store is Store.MESSAGE and field(cond.field).multi:
         # Decided in the evaluator (``posting_app``): a group value matches a key, any other value a name, and the
         # ticket-list pushdown below reads neither (every store refuses a property outside its ticket lists).

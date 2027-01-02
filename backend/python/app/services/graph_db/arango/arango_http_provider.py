@@ -28523,7 +28523,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "pullRequest": pull == null ? null : {{
                             status: pull.status, stateCategory: pull.stateCategory, labels: pull.labels,
                             milestone: pull.milestone, closedAt: pull.closedAtTimestamp,
-                            mergedAt: pull.mergedAtTimestamp,
+                            mergedAt: pull.mergedAtTimestamp, isDraft: pull.isDraft,
+                            requestedTeams: pull.requestedTeams,
                         }},
                         "deal": d == null ? null : {{
                             amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed,
