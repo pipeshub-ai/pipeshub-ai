@@ -4586,7 +4586,9 @@ class TestPageLabels:
         monkeypatch.setattr(labels_pass, "PAGE_LABELS_SIZINGS_PER_SYNC", 1)
         await connector._rotate_page_labels(["ENG"])
         assert len(asked) == 1
-        assert "sizedPages" not in self._point(checkpoints, "CONFLUENCE_BLOGPOST")
+        # Both go first (no whole pass), blog posts before pages by type: the pages wait for the next sync.
+        assert self._point(checkpoints, "CONFLUENCE_BLOGPOST")["sizedPages"] == 30
+        assert "sizedPages" not in self._point(checkpoints, "CONFLUENCE_PAGE")
 
     @pytest.mark.usefixtures("writing")
     async def test_a_count_that_fails_leaves_the_unit_uncounted_and_the_projection_a_floor(
