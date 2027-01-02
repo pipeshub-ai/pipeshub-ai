@@ -14,6 +14,7 @@ import ast
 from pathlib import Path
 
 from app.connectors.sources.custom_source import attributes as custom_source_attributes
+
 from app.modules.attributes.claims import MAX_STORED_VALUES
 
 APP = Path(__file__).resolve().parents[4] / "app"
@@ -34,6 +35,7 @@ WRITERS: dict[tuple[str, str], str] = {
     ("connectors/sources/linear/connector.py", "LinearConnector._put_label_groups"): "kit",
     ("connectors/sources/linear/connector.py", "LinearConnector._store_issue_records"): "stored",
     ("connectors/sources/linear/connector.py", "LinearConnector._check_and_fetch_updated_issue"): "empty",
+    ("connectors/sources/microsoft/sharepoint_online/connector.py", "SharePointConnector._create_file_record"): "kit",
     ("connectors/sources/notion/connector.py", "NotionConnector._set_row_values"): "kit",
     ("connectors/sources/notion/connector.py", "NotionConnector._write_row_values"): "stored",
     ("connectors/sources/notion/connector.py", "NotionConnector._write_unchanged_row_values"): "kit",
@@ -49,6 +51,7 @@ WRITERS: dict[tuple[str, str], str] = {
 KIT_HELPERS: dict[tuple[str, str], str] = {
     ("connectors/sources/atlassian/jira/custom_attributes.py", "issue_attributes"): "record_values",
     ("connectors/sources/github/label_attributes.py", "LabelAttributes.values"): "values",
+    ("connectors/sources/microsoft/common/column_sync.py", "LibraryColumnSync.values"): "values",
     ("connectors/sources/salesforce/connector.py", "SalesforceConnector._custom_attributes"): "values",
 }
 

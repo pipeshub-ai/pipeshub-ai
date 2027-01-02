@@ -131,6 +131,7 @@ from app.connectors.sources.microsoft.common.account_check import (
     withdraw_unconfirmed_accounts,
 )
 from app.connectors.sources.microsoft.common.apps import SharePointOnlineApp
+from app.connectors.sources.microsoft.common.column_sync import LibraryColumnSync
 from app.connectors.sources.microsoft.common.graph_people import source_person
 from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
@@ -1939,6 +1940,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         """
         drives = await self._list_site_drives(site_id)
         if drives is None:
+            self._library_columns().unread()
             self._health.skipped(f"libraries of site {site_id}", "listing failed", source=True, part=site_id)
             return
 
@@ -1987,6 +1989,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             self._counted_left_out.clear()
             await self._note_changed_rights(drive_id)
             await self._note_rights_above(site_id, drive_id, inherits=drive_record_group.inherit_permissions)
+            await self._library_columns().read_library(drive_id, lambda link, d=drive_id: self._graph_read(
+                self.client.drives.by_drive_id(d).list_.columns.with_url(link).get if link
+                else self.client.drives.by_drive_id(d).list_.columns.get))
             async for item_tuple in self._process_drive_delta(site_id, drive_id, modified_after=modified_after, modified_before=modified_before, created_after=created_after, created_before=created_before):
                 yield item_tuple
             async for item_tuple in self._read_owed_rights(site_id, drive_id):
@@ -2025,7 +2030,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             site_id,
             drive_id
         )
-        root_url = f"https://graph.microsoft.com/v1.0/sites/{self._construct_site_url(site_id)}/drives/{drive_id}/root/delta"
+        root_url = f"https://graph.microsoft.com/v1.0/sites/{self._construct_site_url(site_id)}/drives/{drive_id}/root/delta{self._library_columns().delta_query()}"
         sync_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
         filters = uuid.uuid5(uuid.NAMESPACE_OID, self._created_by.key() + self._folder_scope.key()).hex
         delta_url = None if everything or (self._created_by_relist or self._folder_scope_new) and (sync_point or {}).get('filters') != filters else (
@@ -2334,6 +2339,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 # them still names who it did: what comes back in this library waits for the next listing.
                 await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"readWith": self._read_with(site_id, read_with)[0], "owed": [tries + 1, get_epoch_timestamp_in_ms(), int(bool(below.unread_folders))], "owedDrafts": self._drafts_listed_under(drafts_key)})
             if not item_failed and not relist and not restores:
+                if not (went_on and not listing_everything and not again):
+                    self._library_columns().listed(drive_id, whole=listing_everything)
                 # Asked again: a group read meanwhile (_store_new_group) may hold a claim, too.
                 await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": None, "deltaLink": result.get('delta_link'), "filters": applied, "readWith": None if again else self._read_with(site_id, read_with)[0], **({"owed": [tries + 1, get_epoch_timestamp_in_ms(), 0] if unanswered else None, "owedDrafts": self._drafts_listed_under(drafts_key) if unanswered else None} if listing_everything else {})})
                 if went_on and not listing_everything and not again:  # what changed since it was cut, on the pages before that, too
@@ -3646,6 +3653,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 sha256_hash=hashes.get('sha256_hash'),
                 authored_by=source_person(getattr(item, 'created_by', None)),
                 last_modified_by=source_person(getattr(item, 'last_modified_by', None)),
+                source_attributes=self._library_columns().values(item, drive_id),
             )
 
         except Exception as e:
@@ -4898,6 +4906,19 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if credential is not None:
                 await credential.close()
 
+    def _library_columns(self) -> LibraryColumnSync:
+        """This connector's library columns for the run at hand; one that reads no values outside a run."""
+        columns = self.__dict__.get("_columns")
+        if columns is None:
+            # Read through getattr: a reindex or a check may run on an instance set up without a sync's services.
+            processor = getattr(self, "data_entities_processor", None)
+            name = getattr(self, "connector_name", "")
+            columns = LibraryColumnSync(getattr(self, "config_service", None), getattr(processor, "org_id", ""),
+                                        getattr(self, "connector_id", ""), getattr(name, "value", str(name)),
+                                        getattr(self, "logger", logging.getLogger(__name__)))
+            self._columns = columns
+        return columns
+
     def _metadata_reader(self) -> ItemMetadata:
         """The source metadata reads of this connector's files, through its current Graph client."""
         reader = getattr(self, "_item_metadata", None)
@@ -4940,6 +4961,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._synced_drive_keys = set()
         self._reset_created_by()
         places: contextvars.Token[FolderPlaces | None] | None = None
+        columns = self._library_columns()
 
         try:
             self.logger.info("🚀 Starting SharePoint connector sync")
@@ -4952,6 +4974,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             )
             self._folder_scope = self.folder_scope(self.sync_filters)
             self._created_by = await self._load_created_by_scope(self.sync_filters)
+            await columns.start()
             places = _FOLDER_PLACES.set(self._new_folder_places())
             self._folder_scope_held = await self._folder_filter_held(self._folder_scope)
             if self._folder_scope_held:
@@ -5058,8 +5081,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 try:
                     await self._sync_site_content(site_record_group)
                 except Exception as site_error:
+                    columns.unread()
                     self._health.skipped(f"site {site_record_group.name}", site_error, part=site_record_group.external_group_id)
                 self.progress.advance_units("site")
+            if self._unread_site_ids:
+                columns.unread()
+            await columns.finish(complete=self._health.complete)
 
             # After the listing, so stored records are where this run found them; only after a run that read every
             # part, as a record in a part it could not read may have moved since it was stored.

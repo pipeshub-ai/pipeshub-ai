@@ -16,6 +16,9 @@ from app.connectors.sources.linear.label_groups import (
     group_definitions,
 )
 from app.connectors.sources.linear.label_groups import SOURCE as LINEAR_SOURCE
+from app.connectors.sources.microsoft.common.column_attributes import (
+    SOURCE as SHAREPOINT_SOURCE,
+)
 from app.connectors.sources.notion.property_attributes import (
     SOURCE as NOTION_SOURCE,
 )
@@ -25,6 +28,7 @@ from tests.unit.connectors.attributes import (
     github_world,
     notion_world,
     salesforce_world,
+    sharepoint_world,
     zendesk_world,
 )
 from tests.unit.connectors.attributes.conformance import ConformanceCase, World
@@ -156,6 +160,13 @@ NOTION = ConformanceCase(
     hidden=notion_world.HIDDEN, connector_id="notion-workspace-1", connector_name="NOTION", every_field_restricted=True,
 )
 
+SHAREPOINT = ConformanceCase(
+    name="sharepoint", source=SHAREPOINT_SOURCE, definitions=sharepoint_world.DEFINITIONS,
+    records=sharepoint_world.RECORDS, attribute_ids=sharepoint_world.ATTRIBUTE_IDS, renamed=sharepoint_world.renamed,
+    twin=sharepoint_world.twin, hidden=sharepoint_world.HIDDEN, connector_id="sharepoint-tenant-1",
+    connector_name="SHAREPOINT ONLINE", every_field_restricted=True,
+)
+
 ZENDESK = ConformanceCase(
     name="zendesk", source=ZENDESK_SOURCE, definitions=zendesk_world.TICKET_FIELDS, records=zendesk_world.TICKETS,
     attribute_ids=zendesk_world.ATTRIBUTE_IDS, renamed=zendesk_world.renamed, twin=zendesk_world.twin,
@@ -170,5 +181,6 @@ CASES: dict[str, ConformanceCase] = {
     "SalesforceAttributeSource": SALESFORCE,
     "NotionAttributeSource": NOTION,
     "ZendeskAttributeSource": ZENDESK,
+    "LibraryColumnSource": SHAREPOINT,
     "FakeTicketsSource": fake_case(),
 }
