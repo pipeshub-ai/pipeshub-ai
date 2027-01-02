@@ -13,6 +13,8 @@ The SDK client is pointed at the simulator; every Slack call of the run goes the
                       none
   TC-SLSIM-FIELD-004  channel kind: PUBLIC and PRIVATE
   TC-SLSIM-FIELD-005  app messages not indexed marks the connector; a full sync with them indexed clears the mark
+  TC-SLSIM-FIELD-009  pinned: a pinned channel message and a pinned reply's thread TRUE, the rest of the channel FALSE,
+                      read from pins.list into the channel group
 
 Environment: SLACK_SIM_URL (unset skips), NEO4J_IT_URI / NEO4J_IT_PASSWORD, PG_CORE_URL.
 """
@@ -350,3 +352,27 @@ async def test_tc_slsim_field_005_app_messages_mark(world: World) -> None:
     assert await world.app_messages_skipped() is True, "an incremental sync must not clear the mark"
     await world.sync(full=True)
     assert await world.app_messages_skipped() is None
+
+
+def _bot_call(method: str, **params: str) -> dict[str, Any]:
+    bot = _sim("GET", "/_sim/slack/tokens")["bot"]
+    body = httpx.post(f"{SIM}/api/{method}", data=params, headers={"Authorization": f"Bearer {bot}"}, timeout=120).json()
+    assert body.get("ok") or body.get("error") in ("already_in_channel", "already_pinned"), (method, body)
+    return body
+
+
+async def test_tc_slsim_field_009_pinned(world: World) -> None:
+    pinned, plain, thread = _quiet_slots(GENERAL, 3, 4 * BURST_WINDOW_SECONDS)
+    posted = {"pinned": _post(GENERAL, pinned, text="Office hours moved to Thursday"),
+              "plain": _post(GENERAL, plain, text="Lunch is here")}
+    root = _post(GENERAL, thread, text="Incident review")
+    reply = _post(GENERAL, thread + 60, text="Timeline is in the doc", thread_ts=root)
+    _bot_call("conversations.join", channel=GENERAL)
+    for ts in (posted["pinned"], reply):
+        _bot_call("pins.add", channel=GENERAL, timestamp=ts)
+    await world.sync(full=True)
+    rows = await world.messages()
+    got = {k: field_value(_channel_record(rows, GENERAL, ts), "pinned") for k, ts in posted.items()}
+    got["root"] = field_value(_channel_record(rows, GENERAL, root), "pinned")
+    got["thread"] = {field_value(r, "pinned") for r in _thread_records(rows, GENERAL, root)}
+    assert got == {"pinned": "TRUE", "plain": "FALSE", "root": "FALSE", "thread": {"TRUE"}}
