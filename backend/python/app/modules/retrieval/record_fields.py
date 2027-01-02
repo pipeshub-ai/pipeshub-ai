@@ -303,6 +303,13 @@ FIELDS: dict[str, RecordField] = by_name((
                 missing_is_unknown=True,
                 description="TRUE for a chat record any of whose messages was edited after it was posted; not known "
                             "for records saved before it was read"),
+    # Read from the channel's pins (app.models.chat_pins), never from a property of the message: the property named is
+    # only the field's row key, which no store writes.
+    RecordField("pinned", FieldKind.VALUE, Store.MESSAGE, "pinned", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
+                description="TRUE for a chat record holding a message pinned in its conversation, FALSE for one "
+                            "holding none as of the last read of the conversation's pins; not known where the pins "
+                            "were not read recently, or for messages posted since"),
     RecordField("writer_kind", FieldKind.VALUE, Store.MESSAGE, "writerKind", CHAT_TYPES, WRITER_KINDS,
                 missing_is_unknown=True,
                 description="who posted a chat record's messages: HUMAN (people only), APP (apps only) or MIXED (both); "

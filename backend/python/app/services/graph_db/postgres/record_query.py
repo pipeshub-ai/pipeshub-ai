@@ -426,7 +426,8 @@ _TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (Collec
               "isDraft", "mailboxId", "threadId", "recipientsPartial")}),
           "message": (CollectionNames.MESSAGES.value, {"inThread": "inThread", "hasAttachments": "hasAttachments", "hasLinks": "hasLinks",
                                                        "hasEdits": "hasEdits", "writerKind": "writerKind",
-                                                       "appIds": "appIds", "appNames": "appNames"}),
+                                                       "appIds": "appIds", "appNames": "appNames",
+                                                       "startTs": "startTs", "endTs": "endTs", "threadId": "threadId"}),
           "webpage": (CollectionNames.WEBPAGES.value, {"labels": "labels", "labelsReadAt": "labelsReadAt"})}
 _TYPED_COLLECTIONS = "(" + ", ".join(f"'{collection}'" for collection, _ in _TYPED.values()) + ")"
 _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "recordType": "recordType", "connectorName": "connectorName", "connectorId": "connectorId",
@@ -493,7 +494,7 @@ def _commenter_edges_of_row(p: Params) -> str:
 # security keeps a condition on ``->>`` (not leakproof) out of the index, and every record group of the org would be read for each record.
 _GROUPS = f"(SELECT '{CollectionNames.RECORD_GROUPS.value}'::text)"
 _FROM_ITS_CHANNEL = f"FROM (SELECT r.doc->>'rootRecordGroupId' AS id OFFSET 0) k CROSS JOIN {sql_node('g', _GROUPS, 'k.id')}"
-_CHANNEL_OF_ROW = f"(SELECT jsonb_build_object('channelType', g.doc->'channelType', 'channelSharing', g.doc->'channelSharing') {_FROM_ITS_CHANNEL})"
+_CHANNEL_OF_ROW = f"(SELECT jsonb_build_object('channelType', g.doc->'channelType', 'channelSharing', g.doc->'channelSharing', 'pinnedMessages', g.doc->'pinnedMessages', 'pinsReadAt', g.doc->'pinsReadAt') {_FROM_ITS_CHANNEL})"
 
 
 # Whether a chat record has a live file record stored as its attachment; false for any other type (a mail's attached

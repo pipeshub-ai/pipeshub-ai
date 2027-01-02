@@ -31,6 +31,7 @@ from app.connectors.core.base.data_processor.commenters import (
 from app.connectors.core.base.data_processor.partial_marks import AUTHORS_PARTIAL_FIELD
 from app.connectors.core.base.data_processor.record_people import PARTIAL_ROLE_WRITERS
 from app.connectors.core.base.data_processor.stated_assignees import states_assignees
+from app.models.chat_pins import pinned_value
 from app.models.content_state import ContentState
 from app.models.entities import pull_request_state_category
 from app.models.page_labels import (
@@ -276,6 +277,8 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
         # group is its channel, so its row carries the channel part, and a mail with an attached file would take
         # has_file's fallback below: the field applies to none of them.
         return None
+    if name == PINNED:
+        return pinned_value(row.get(ROW_SECTIONS[Store.MESSAGE]), row.get(ROW_SECTIONS[Store.CHANNEL]))
     if name == SIZE_BYTES:
         return _file_size(row, spec)
     if name == IS_FOLDER:
@@ -358,6 +361,7 @@ def _mail_in(cond: FieldCondition, value: Any) -> bool:  # noqa: ANN401 - a valu
 
 
 SIZE_BYTES = "size_bytes"
+PINNED = "pinned"
 IS_FOLDER = "is_folder"
 _LOWER_CASED = frozenset({"extension", "mime_type"})
 

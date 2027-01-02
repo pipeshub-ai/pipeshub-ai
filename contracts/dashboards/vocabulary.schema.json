@@ -249,7 +249,8 @@
         "edited",
         "writer_kind",
         "posting_app",
-        "is_folder"
+        "is_folder",
+        "pinned"
       ]
     },
     "Alias": {

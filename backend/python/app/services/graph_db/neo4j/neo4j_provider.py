@@ -31971,7 +31971,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                     MATCH (rec)-[:IS_OF_TYPE]->(mg:Message)
                     RETURN {{inThread: mg.inThread, hasAttachments: mg.hasAttachments, hasLinks: mg.hasLinks,
                             hasEdits: mg.hasEdits, writerKind: mg.writerKind, appIds: mg.appIds,
-                            appNames: mg.appNames}} LIMIT 1
+                            appNames: mg.appNames, startTs: mg.startTs, endTs: mg.endTs, threadId: mg.threadId}} LIMIT 1
                   }}),
                   webpage: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(wp:Webpage)
@@ -31984,7 +31984,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   }} ELSE false END,
                   channel: head(COLLECT {{
                     MATCH (cg:RecordGroup {{id: rec.rootRecordGroupId}}) WHERE cg.orgId = $org_id
-                    RETURN {{channelType: cg.channelType, channelSharing: cg.channelSharing}} LIMIT 1
+                    RETURN {{channelType: cg.channelType, channelSharing: cg.channelSharing,
+                            pinnedMessages: cg.pinnedMessages, pinsReadAt: cg.pinsReadAt}} LIMIT 1
                   }}),
                   people: {people},
                   organizations: {organizations},
