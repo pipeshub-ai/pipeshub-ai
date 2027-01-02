@@ -282,7 +282,8 @@ def test_hostile_text_is_read_in_linear_time(hostile: str) -> None:
     log = Log().user(big).say(big).tool("Bash", {"command": "gh pr create"}, big).tool("Artifact", {"content": big}, "https://claude.ai/artifact/a1")
     with thread_cpu() as cpu:
         documents(log)
-    assert cpu.seconds < 10
+    # A quadratic pattern takes far longer than this on 1 MB. The curl shapes are linear and still near 10 s on a CI runner.
+    assert cpu.seconds < 30
 
 
 @pytest.mark.parametrize("header", [
