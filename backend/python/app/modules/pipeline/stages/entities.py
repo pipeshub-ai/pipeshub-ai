@@ -35,13 +35,14 @@ from app.modules.pipeline.models import (
 )
 from app.modules.pipeline.policy import PipelinePolicy
 from app.modules.pipeline.stage import StageIO
+from app.modules.pipeline.stage_reasons import (
+    ENTITIES_PROVIDER_DOWN,
+    ENTITIES_TOO_LARGE,
+)
 from app.services.llm_gateway.gateway import current_pause_fields
 
 # Bump when the extraction prompt, its strategies or the stored section's shape change.
 ENTITIES_PROMPT_VERSION = 1
-
-
-_PROVIDER_DOWN = "Named-entity model provider unavailable"
 
 
 def _provider_down(extraction: NamedEntityExtraction) -> bool:
@@ -158,11 +159,11 @@ class EntitiesStage:
             return StageResult(outcome=StageOutcome.STALE)
         if extraction.termination_reason == "too_large":
             # The record keeps its last good entities; a retry would be refused the same way.
-            return StageResult(outcome=StageOutcome.FAILED, reason="The document is too large for named-entity extraction")
+            return StageResult(outcome=StageOutcome.FAILED, reason=ENTITIES_TOO_LARGE)
         if extraction.status == "FAILED":
             # The model failed; the record keeps its last good entities meanwhile.
             if _provider_down(extraction):
-                return StageResult.paused_for(extraction.pause_cause, _PROVIDER_DOWN, traced=current_pause_fields())
+                return StageResult.paused_for(extraction.pause_cause, ENTITIES_PROVIDER_DOWN, traced=current_pause_fields())
             return StageResult(
                 outcome=StageOutcome.RETRY,
                 reason=f"Named-entity extraction failed ({extraction.termination_reason})",
@@ -184,7 +185,7 @@ class EntitiesStage:
             # the fingerprint, and the record would never get the names the model missed.
             if _provider_down(extraction):
                 return StageResult.paused_for(
-                    extraction.pause_cause, f"{_PROVIDER_DOWN}; saved what was found", traced=current_pause_fields()
+                    extraction.pause_cause, f"{ENTITIES_PROVIDER_DOWN}; saved what was found", traced=current_pause_fields()
                 )
             return StageResult(
                 outcome=StageOutcome.RETRY,

@@ -23,6 +23,7 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 
 from app.config.constants.arangodb import ProgressStatus
+from app.modules.pipeline.stage_reasons import MODEL_BUDGET_SPENT, reason_for_users
 from app.services.resource_governor.models import ParseTier
 
 _WIRE = ConfigDict(frozen=True, alias_generator=to_camel, populate_by_name=True, extra="ignore")
@@ -311,7 +312,7 @@ class StageResult(BaseModel):
         paid work, so it is not a send."""
         return cls(
             outcome=StageOutcome.PAUSED,
-            reason=reason or f"Waiting for {MODEL_BUDGET}: the model gateway refused the call for budget",
+            reason=reason or f"{MODEL_BUDGET_SPENT}: the model gateway refused the call for budget",
             sent=False,
             waited_for=MODEL_BUDGET,
             output=output,
@@ -531,7 +532,8 @@ class StageStateSummary(BaseModel):
         if isinstance(state.status, ForeignStatus):
             status, reason = state.status.value, FOREIGN_REASON
         else:
-            status, reason = state.status, state.reason
+            # The kept reason can quote an exception; the caller gets the one written for people.
+            status, reason = state.status, reason_for_users(state.stage, state.status, state.reason)
         return cls(
             stage=state.stage,
             status=status,

@@ -55,6 +55,7 @@ from app.utils.streaming import (
     invoke_with_structured_output_and_reflection,
 )
 from app.utils.user_errors import (
+    ENRICHMENT_CONTENT_FILTERED,
     ENRICHMENT_TOO_LARGE,
     provider_error_code,
     refused_as_too_large,
@@ -387,7 +388,7 @@ class ExtractionContentFilteredError(ExtractionLLMError):
     code = "LLM_CONTENT_FILTERED"
 
     def __init__(self) -> None:
-        super().__init__("The AI provider's content filter refused this document, so it was not classified")
+        super().__init__(ENRICHMENT_CONTENT_FILTERED)
 
 
 class ExtractionTooLargeError(ExtractionLLMError):
