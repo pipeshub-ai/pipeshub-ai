@@ -135,6 +135,7 @@ export function builtinReasonText(
           ? t('slashCommands.builtin.compact.reason.legacy')
           : t('slashCommands.builtin.permissions.reason.legacy');
     default:
+      if (command.name === 'effort') return t('slashCommands.builtin.effort.reason.off');
       return command.name === 'mcp'
         ? t('slashCommands.builtin.mcp.reason.off')
         : command.name === 'memory'

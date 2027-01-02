@@ -18,6 +18,7 @@ import { setOrgRepository } from '../../../src/libs/repositories/org'
 import { authJwtGenerator } from '../../../src/libs/utils/createJwt'
 import { createOpenAICompatRouter } from '../../../src/modules/openai_compat/routes/openai_compat.routes'
 import { createOpenAIModelsRouter } from '../../../src/modules/configuration_manager/routes/openai_models.routes'
+import { setLabsFlagSettingsSource } from '../../../src/modules/configuration_manager/utils/labs-flag'
 import {
   createAgentConversationalRouter,
   createConversationalRouter,
@@ -39,6 +40,10 @@ const query = (value: unknown) => {
 }
 
 describe('a deleted organisation\'s token on the routers that read models or run chats', () => {
+  // Nothing saved: the Labs switches read their defaults (on). Without a source they would take their safe value, off.
+  before(() => setLabsFlagSettingsSource(() => ({ store: async () => ({ get: async () => null }) })))
+  after(() => setLabsFlagSettingsSource())
+
   let orgActive: boolean
   let upstreamHits: string[]
   let modelReads: number

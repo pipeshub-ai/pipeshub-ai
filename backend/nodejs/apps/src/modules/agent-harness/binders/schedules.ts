@@ -9,7 +9,7 @@ import type { ExecutionService } from '../application/execution-service';
 import { RunAdmissionService } from '../application/run-admission-service';
 import type { RunTimelineService } from '../application/run-timeline-service';
 import { ScheduleFirer } from '../application/schedule-firer';
-import { HarnessScheduleRunner } from '../application/harness-schedule-runner';
+import { HarnessScheduleRunner, dropStoredEffortWhileOff } from '../application/harness-schedule-runner';
 import {
   ClassicScheduleRunner,
   type ClassicTurns,
@@ -22,6 +22,7 @@ import { getConversationRepository } from '../../../libs/repositories/conversati
 import { InboxAwareScheduleNotifier } from '../application/inbox-notice-policy';
 import type { InboxPreferenceStore } from '../ports/inbox';
 import { ScheduleService } from '../application/schedule-service';
+import { isLabsFlagOn } from '../../configuration_manager/utils/labs-flag';
 import {
   ChatScheduleService,
   JournalScheduleMarks,
@@ -75,10 +76,13 @@ export const bindSchedules: HarnessBinder = ({
       const firer: ScheduleFirer = new ScheduleFirer({
         store,
         harness: new HarnessScheduleRunner(
-          new RunAdmissionScheduledRuns(
-            context.container.get<RunAdmissionService>(
-              AGENT_HARNESS_RUN_ADMISSION_SERVICE,
+          dropStoredEffortWhileOff(
+            new RunAdmissionScheduledRuns(
+              context.container.get<RunAdmissionService>(
+                AGENT_HARNESS_RUN_ADMISSION_SERVICE,
+              ),
             ),
+            () => isLabsFlagOn('ENABLE_REASONING_EFFORT_CHOICE'),
           ),
           createRunStatusReader(),
           context.container.isBound(AGENT_HARNESS_RUN_TIMELINES)

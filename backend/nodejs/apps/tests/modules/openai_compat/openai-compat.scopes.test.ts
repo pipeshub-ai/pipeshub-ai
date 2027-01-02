@@ -6,9 +6,15 @@ import { AddressInfo } from 'net';
 import { Server } from 'http';
 
 import { createOpenAICompatRouter } from '../../../src/modules/openai_compat/routes/openai_compat.routes';
+import { setLabsFlagSettingsSource } from '../../../src/modules/configuration_manager/utils/labs-flag';
 
 // Upload and copy routes ask a token up front for every KB scope their downstream KB calls need.
+
 describe('openai_compat upload routes refuse a token missing a scope the handler needs', () => {
+  // Nothing saved: the Labs switches read their defaults (on). Without a source they would take their safe value, off.
+  before(() => setLabsFlagSettingsSource(() => ({ store: async () => ({ get: async () => null }) })));
+  after(() => setLabsFlagSettingsSource());
+
   let api: Server;
   let base = '';
 

@@ -123,6 +123,7 @@ import {
   revokeChatSessionGrantSchema,
 } from './schemas';
 import { BackgroundAgentController } from './background-agent-controller';
+import { reasoningEffortChoice } from '../../configuration_manager/utils/labs-flag';
 
 type HarnessSessionKind = 'agent' | 'chat';
 
@@ -327,7 +328,7 @@ function createHarnessSessionRouter(
     ? '/:agentKey/conversations/:sessionId'
     : '/:sessionId';
 
-  const chatModel = chatModelGate(container);
+  const chatModel = [reasoningEffortChoice, chatModelGate(container)];
 
   router.post(
     createPath,

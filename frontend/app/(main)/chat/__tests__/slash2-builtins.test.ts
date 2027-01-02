@@ -42,6 +42,7 @@ vi.mock('../utils/export-conversation', () => ({
 }));
 
 import { findModel, runBuiltin, type BuiltinDeps } from '../builtin-actions';
+import { builtinReasonText } from '../components/chat-panel/slash-command-menu';
 
 const REGISTRY = JSON.parse(
   readFileSync(
@@ -175,6 +176,17 @@ describe('the menu', () => {
       status: null,
     });
     expect(builtinReason(get('rename'), { ...ALL, conversation: false })).toBe('noConversation');
+  });
+
+  it('/effort is greyed out while an admin has turned off choosing the reasoning effort', () => {
+    expect(builtinReason(get('effort'), { ...ALL, reasoningModel: true, reasoningChoice: false })).toBe('off');
+    expect(builtinReason(get('effort'), { ...ALL, reasoningModel: true, reasoningChoice: true })).toBeNull();
+    expect(builtinReason(get('effort'), { ...ALL, reasoningModel: true })).toBeNull();
+    expect(builtinReason(get('effort'), { ...ALL, reasoningModel: false, reasoningChoice: true })).toBe('noEffort');
+    expect(enUS.slashCommands.builtin.effort.reason.off).toBeTruthy();
+    // The menu says why, not the skills switch's words.
+    const t = ((key: string) => key) as unknown as Parameters<typeof builtinReasonText>[0];
+    expect(builtinReasonText(t, get('effort'), 'off')).toBe('slashCommands.builtin.effort.reason.off');
   });
 });
 

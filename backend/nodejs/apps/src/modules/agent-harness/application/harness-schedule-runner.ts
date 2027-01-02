@@ -90,3 +90,22 @@ export class HarnessScheduleRunner implements ScheduleRunner {
     return this.digests.digest(orgId, runRef, status);
   }
 }
+
+/**
+ * A firing of a schedule saved while the reasoning-effort choice was on stops carrying its stored effort once an admin
+ * turns the choice off (the classic firings drop it at their own route).
+ */
+export function dropStoredEffortWhileOff(
+  admission: ScheduledRunAdmission,
+  choiceOn: () => Promise<boolean>,
+): ScheduledRunAdmission {
+  return {
+    async admit(request) {
+      if (request.input.model?.reasoningEffort === undefined || (await choiceOn())) {
+        return admission.admit(request);
+      }
+      const { reasoningEffort: _dropped, ...model } = request.input.model;
+      return admission.admit({ ...request, input: { ...request.input, model } });
+    },
+  };
+}
