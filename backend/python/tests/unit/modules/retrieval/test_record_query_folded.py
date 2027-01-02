@@ -56,7 +56,11 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres import record_query as postgres
 from app.utils import clock
 from app.utils.logger import log_record_fields
-from tests.support.log_capture import assert_event_absent, assert_not_logged, logged_line
+from tests.support.log_capture import (
+    assert_event_absent,
+    assert_not_logged,
+    logged_line,
+)
 from tests.unit.modules.retrieval.record_query_reference import world as w
 from tests.unit.modules.retrieval.record_query_reference.memory_store import (
     GrantsProvider,
