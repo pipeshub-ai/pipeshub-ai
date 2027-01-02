@@ -791,7 +791,7 @@ async def test_a_cycle_is_an_iteration_its_team_reads_and_its_issues_name(env: _
 
 async def test_a_project_is_readable_through_every_team_it_belongs_to(env: _Env) -> None:
     """A project in several teams, with its documents, links and files, is readable by the
-    readers of each of them, whatever order the teams are listed in and whichever leads."""
+    readers of each of them, whatever order the teams are listed in."""
     p = await _people(env, "alice", "bob", "carol", "gail", guests=("gail",))
     ws = env.ws
     eng = ws.team("ENG", members=[p["sync"], p["carol"], p["gail"]])
@@ -800,9 +800,9 @@ async def test_a_project_is_readable_through_every_team_it_belongs_to(env: _Env)
     plan = ws.upload("plan.pdf", b"%PDF plan")
     # Audit and Review are in two private teams, which Linear's docs do not spell out: the
     # union of both teams' readers is expected, by our reading of linear.app/docs/private-teams.
-    for name, teams, lead in (("Launch", [sec, eng], None), ("Launch again", [eng, sec], None),
-                              ("Audit", [legal, sec], None), ("Review", [sec, legal], legal)):
-        ws.project(name, teams, lead=lead, content=f"[plan.pdf]({plan})",
+    for name, teams in (("Launch", [sec, eng]), ("Launch again", [eng, sec]),
+                        ("Audit", [legal, sec]), ("Review", [sec, legal])):
+        ws.project(name, teams, content=f"[plan.pdf]({plan})",
                    documents=[Document(f"{name} doc", "text")], links=[Link(f"{name} deck", "https://deck.example/x")])
 
     await env.sync()
@@ -836,7 +836,7 @@ async def test_a_team_taken_off_a_project_loses_it_even_when_the_project_is_not_
     ws = env.ws
     sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"]])
     legal = ws.team("LEGAL", visibility="private", members=[p["sync"], p["bob"]])
-    audit = ws.project("Audit", [sec, legal], lead=sec, documents=[Document("Audit doc", "text")],
+    audit = ws.project("Audit", [sec, legal], documents=[Document("Audit doc", "text")],
                        links=[Link("Audit deck", "https://deck.example/a")])
     await env.sync()
     await env.assert_matches_linear()
@@ -854,7 +854,7 @@ async def test_a_project_follows_what_its_other_team_grants_without_being_edited
     ws = env.ws
     sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"]])
     eng = ws.team("ENG", members=[p["sync"], p["bob"]])
-    ws.project("Audit", [sec, eng], lead=sec, documents=[Document("Audit doc", "text")],
+    ws.project("Audit", [sec, eng], documents=[Document("Audit doc", "text")],
                links=[Link("Audit deck", "https://deck.example/a")])
     await env.sync()
     await env.assert_matches_linear()
@@ -875,10 +875,10 @@ async def test_an_archived_project_keeps_its_readers_until_it_is_trashed(env: _E
     ws = env.ws
     sec = ws.team("SEC", visibility="private", members=[p["sync"], p["alice"]])
     eng = ws.team("ENG", members=[p["sync"], p["bob"]])
-    launch = ws.project("Launch", [sec, eng], lead=sec, documents=[Document("Launch doc", "text")],
+    launch = ws.project("Launch", [sec, eng], documents=[Document("Launch doc", "text")],
                         links=[Link("Launch deck", "https://deck.example/l")])
     # Archived before the first sync: only a listing with includeArchived finds it.
-    old = ws.project("Old", [sec, eng], lead=sec, documents=[Document("Old doc", "text")],
+    old = ws.project("Old", [sec, eng], documents=[Document("Old doc", "text")],
                      links=[Link("Old deck", "https://deck.example/o")])
     old.archived_at = old.updated_at = ws.tick()
     await env.sync()
@@ -1077,9 +1077,9 @@ async def test_a_team_taken_off_a_project_loses_it(env: _Env, ends: bool) -> Non
     eng = ws.team("ENG", members=[p["sync"], p["alice"], p["bob"]])
     sec = ws.team("SEC", visibility="private", parent=eng, members=[p["sync"], p["alice"]])
     budget = ws.upload("budget.pdf", b"%PDF budget")
-    project = ws.project("Pay review", [eng, sec], lead=sec, content=f"[budget.pdf]({budget})",
+    project = ws.project("Pay review", [eng, sec], content=f"[budget.pdf]({budget})",
                          documents=[Document("Plan", "p")], links=[Link("Board", "https://b.example")])
-    ws.project("Kept", [eng, sec], lead=sec)
+    ws.project("Kept", [eng, sec])
     if ends:
         env.until(ws.now + 60_000)
     else:
@@ -1356,7 +1356,7 @@ async def test_a_shared_project_outlives_its_home_team(env: _Env, how: str) -> N
     home = ws.team("HOME", visibility="private", members=[p["sync"], p["alice"]])
     ops = ws.team("OPS", visibility="private", members=[p["sync"], p["bob"]])
     budget = ws.upload("budget.pdf", b"%PDF budget")
-    project = ws.project("Launch", [home, ops], lead=home, content=f"[budget.pdf]({budget})",
+    project = ws.project("Launch", [home, ops], content=f"[budget.pdf]({budget})",
                          documents=[Document("Plan", "p")], links=[Link("Board", "https://b.example")])
     ws.tick(10 * 60_000)
     await env.sync()
@@ -1366,7 +1366,7 @@ async def test_a_shared_project_outlives_its_home_team(env: _Env, how: str) -> N
 
     if how == "deleted":
         ws.teams.remove(home)
-        project.teams, project.lead = [ops], None
+        project.teams = [ops]
     else:
         home.members.remove(p["sync"])
     ws.tick(10 * 60_000)

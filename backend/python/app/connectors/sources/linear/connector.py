@@ -3148,18 +3148,23 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         return sorted(t["id"] for t in ((project_data.get("teams") or {}).get("nodes") or [])
                       if t and t.get("id") in scope)
 
-    def _project_home(self, project_data: dict[str, Any], scope: set[str]) -> str | None:
-        """The one synced team a project is filed under: its lead team, else the first by
-        id, so the choice never depends on the order teams are read.
+    def _project_home(
+        self, project_data: dict[str, Any], scope: set[str], stored_home: str | None = None
+    ) -> str | None:
+        """The one synced team a project is filed under.
+
+        A project already stored keeps the team it is filed under while that team is still
+        one of its synced teams, so a re-sync never moves a project, and every document,
+        link and file under it, to another team. Otherwise the first synced team by id, so
+        the choice never depends on the order teams are read. Linear's schema names no
+        lead team for a project (``Project.teams`` only).
 
         Filing it under every team listed its documents, links and files at the top of
         each of them as well as under the project, so the other teams' readers are
-        granted on the project record instead (``_project_extra_permissions``).
-        ``leadTeamId`` is marked internal in Linear's schema, hence the fallback."""
-        lead_team_id = project_data.get("leadTeamId")
-        if lead_team_id in scope:
-            return lead_team_id
+        granted on the project record instead (``_project_extra_permissions``)."""
         teams = self._project_teams(project_data, scope)
+        if stored_home in teams:
+            return stored_home
         return teams[0] if teams else None
 
     def _project_extra_permissions(
@@ -3224,16 +3229,16 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         if full_project_data is None or full_project_data.get("trashed"):
             return []
 
-        team_id = self._project_home(full_project_data, scope)
-        if not team_id:
+        if not self._project_teams(full_project_data, scope):
             return []
-
-        # Look up existing record to handle versioning
         existing_record = await self.data_entities_processor.get_record_by_external_id(
             connector_id=self.connector_id,
             external_record_id=project_id
         )
-
+        stored_home = existing_record.external_record_group_id if existing_record is not None else None
+        team_id = self._project_home(full_project_data, scope, stored_home)
+        if not team_id:
+            return []
 
         # Transform project to ProjectRecord FIRST (without BlocksContainer - created only during streaming)
         project_record = self._transform_to_project_record(

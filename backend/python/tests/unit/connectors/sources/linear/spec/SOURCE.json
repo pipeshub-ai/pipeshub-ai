@@ -1,0 +1,10 @@
+{
+  "schema.graphql.gz": {
+    "url": "https://raw.githubusercontent.com/linear/linear/aacef3137086c3c57fd854227919e997e58f62dc/packages/sdk/src/schema.graphql",
+    "commit": "aacef3137086c3c57fd854227919e997e58f62dc",
+    "commit_date": "2026-12-17T16:48:57Z",
+    "sha256_uncompressed": "c9392e267aef8f743afbbcf6113001612f877e436b7917149c9381c61cba481c",
+    "fetched": "2027-01-02",
+    "note": "Linear's published GraphQL SDL (the schema of the @linear/sdk package), unchanged, compressed with gzip -n -9. To update: download the file at a newer commit, gzip it the same way, and update commit, commit_date, sha256_uncompressed and fetched."
+  }
+}
