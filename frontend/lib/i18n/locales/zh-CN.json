@@ -2571,6 +2571,26 @@
         "description": "需要处理的条目",
         "none": "没有问题。"
       },
+      "fullSync": {
+        "failedTitle": "上次完整同步失败",
+        "failedText": "PipesHub 未能完成移除未发送的内容，已停止。请从您的程序发起新的完整同步。",
+        "title": "有一次完整同步等待您处理",
+        "source_empty": "至少有一类内容完全没有发送，因此 PipesHub 未删除任何内容。",
+        "counts_mismatch": "收到的数量与您的程序给出的数量不一致，部分条目可能发送失败。PipesHub 未删除任何内容。",
+        "too_many_deletes": "此次完整同步缺少该来源中异常大的一部分。PipesHub 未删除任何内容。",
+        "notSent": "未发送：项目 {{items}}，文件夹 {{containers}}，群组 {{groups}}。",
+        "badIds": "以下 ID 无法保存：{{ids}}",
+        "keep": "不移除",
+        "remove": "批准移除",
+        "confirmTitle": "移除未发送的内容？",
+        "confirmMessage": "未发送的项目和空文件夹将被删除。群组以及仍包含内容的文件夹会保留，但在重新发送之前不向任何人授予访问权限。删除无法撤销。",
+        "approvedToast": "已批准移除",
+        "rejectedToast": "不会移除任何内容",
+        "stopped": "未删除任何内容。请从你的程序发起一次新的完全同步。",
+        "changed": "等待决定的内容已变化。请查看后重新决定。",
+        "failed": "无法保存您的决定",
+        "decideLater": "在 Labs 中开启自定义来源后即可决定。"
+      },
       "held": {
         "title": "暂挂的人员",
         "description": "访问权限尚待生效的地址。如果某个地址以前使用过，或者有人移除或停用过其账户（即使未完成），则需要确认。",

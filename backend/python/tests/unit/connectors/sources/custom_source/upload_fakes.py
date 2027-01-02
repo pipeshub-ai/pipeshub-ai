@@ -91,6 +91,9 @@ class Rows:
     async def page_due(self, org_id, what, now_ms, after, limit, connector_id=None) -> SimpleNamespace:
         return SimpleNamespace(rows=[r for r in self.due if r.org_id == org_id], next=None)
 
+    async def page_expired_sessions(self, org_id, now_ms, after, limit) -> SimpleNamespace:
+        return SimpleNamespace(rows=(), next=None)
+
     async def page_expired(self, org_id, now_ms, after, limit) -> SimpleNamespace:
         found = sorted(
             (r for (org, _), r in self.ledger.items()

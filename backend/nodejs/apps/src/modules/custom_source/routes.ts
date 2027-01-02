@@ -22,6 +22,7 @@ import {
 import type { AuthMiddleware } from '../../libs/middlewares/auth.middleware';
 import { ErrorMiddleware } from '../../libs/middlewares/error.middleware';
 import { acceptsIngestToken } from '../../libs/middlewares/ingest-token';
+import { isSafePathSegment } from '../../libs/middlewares/safe-path-params.middleware';
 import { AuthenticatedUserRequest } from '../../libs/middlewares/types';
 import { CONNECTOR_INGEST_SCOPE } from '../../libs/utils/ingest-scope';
 import { abortOnClientClose } from '../../libs/utils/release-on-close';
@@ -65,6 +66,10 @@ export const INGEST_ROUTES: ReadonlyArray<
   ['post', '/items/access', 'urgent'],
   ['post', '/access/changes', 'urgent'],
   ['post', '/delete', 'urgent'],
+  ['post', '/sessions', 'normal'],
+  ['get', '/sessions/:sessionId', 'read'],
+  ['post', '/sessions/:sessionId/complete', 'normal'],
+  ['post', '/sessions/:sessionId/abort', 'normal'],
   ['post', '/uploads', 'upload'],
   ['post', '/uploads/complete', 'upload'],
   ['post', '/uploads/abort', 'normal'],
@@ -80,6 +85,9 @@ const SMALL_BODIES = new Set([
   '/schema',
   '/uploads/complete',
   '/uploads/abort',
+  '/sessions',
+  '/sessions/:sessionId/complete',
+  '/sessions/:sessionId/abort',
 ]);
 
 /**
@@ -229,6 +237,13 @@ export function createIngestDoor(options: IngestDoorOptions): Router {
             reasonCode: 'not_found',
           });
         }
+        // `.` and `..` survive encoding and would name another route of the service.
+        const sessionId = req.params.sessionId;
+        if (sessionId !== undefined && !isSafePathSegment(sessionId)) {
+          throw new NotFoundError('No such full sync.', {
+            reasonCode: 'not_found',
+          });
+        }
         const kind: PlaceKind = routeClass === 'read' ? 'normal' : routeClass;
         const pool = routeClass === 'read' ? stateReads : working;
         // A state read's body is at most a hundred ids, and it holds no working place.
@@ -252,6 +267,7 @@ export function createIngestDoor(options: IngestDoorOptions): Router {
             timeoutMs:
               routeClass === 'urgent' ? timings.urgentBodyMs : timings.bodyMs,
             signal: clientGone,
+            bodyOptional: sub === '/sessions/:sessionId/abort',
           }));
         }
 
@@ -260,8 +276,10 @@ export function createIngestDoor(options: IngestDoorOptions): Router {
           await relay(req, res, {
             method: method.toUpperCase(),
             url:
-              `${options.connectorUrl()}/api/v1/connectors/${connectorId}/ingest${sub}` +
-              (query < 0 ? '' : req.originalUrl.slice(query)),
+              `${options.connectorUrl()}/api/v1/connectors/${connectorId}/ingest${sub.replace(
+                ':sessionId',
+                encodeURIComponent(sessionId ?? '').replace(/%3A/g, ':'),
+              )}` + (query < 0 ? '' : req.originalUrl.slice(query)),
             body,
             clientGone,
             timeoutMs: timings.gatewayMs,

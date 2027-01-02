@@ -117,6 +117,7 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
     ),
     "app/api/routes/health.py": Site(SiteClass.NOT_CHAT, 2, "health probes"),
     "app/api/routes/search.py": Site(SiteClass.NOT_CHAT, 2, "the knowledge search page"),
+    "app/connectors/sources/custom_source/router.py": Site(SiteClass.NOT_MODEL, 1, "sweep.complete ends a full sync"),
     "app/connectors/sources/demo/harness/answer_judge.py": Site(SiteClass.NOT_CHAT, 1, "demo data harness"),
     "app/modules/entity_resolution/resolver.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),
     "app/modules/named_entities/resolution.py": Site(SiteClass.NOT_CHAT, 1, "indexing"),

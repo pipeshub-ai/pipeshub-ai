@@ -2688,6 +2688,26 @@
         "description": "Položky, které vyžadují pozornost",
         "none": "Žádné problémy."
       },
+      "fullSync": {
+        "failedTitle": "Poslední úplná synchronizace selhala",
+        "failedText": "PipesHub nedokázal dokončit odstranění neodeslaných položek a skončil. Spusťte ze svého programu novou úplnou synchronizaci.",
+        "title": "Úplná synchronizace čeká na vás",
+        "source_empty": "Z alespoň jednoho typu nebylo odesláno nic, proto PipesHub nic neodstranil.",
+        "counts_mismatch": "Přijatá data neodpovídají počtu od vašeho programu, některé záznamy tedy mohly selhat. PipesHub nic neodstranil.",
+        "too_many_deletes": "Úplná synchronizace vynechala neobvykle velkou část zdroje. PipesHub nic neodstranil.",
+        "notSent": "Neodesláno: položky {{items}}, složky {{containers}}, skupiny {{groups}}.",
+        "badIds": "Tato ID nelze uložit: {{ids}}",
+        "keep": "Neodstraňovat",
+        "remove": "Schválit odstranění",
+        "confirmTitle": "Odstranit, co nebylo odesláno?",
+        "confirmMessage": "Neodeslané položky a prázdné složky budou smazány. Skupiny a složky, ve kterých něco zůstává, se zachovají, ale nikomu nedávají přístup, dokud nebudou znovu odeslány. Smazání nelze vrátit.",
+        "approvedToast": "Odstranění schváleno",
+        "rejectedToast": "Nic nebude odstraněno",
+        "stopped": "Nic nebylo odebráno. Spusťte ze svého programu novou úplnou synchronizaci.",
+        "changed": "To, co čeká na rozhodnutí, se změnilo. Zkontrolujte to a rozhodněte znovu.",
+        "failed": "Rozhodnutí se nepodařilo uložit",
+        "decideLater": "Rozhodnout můžete po zapnutí vlastních zdrojů v Labs."
+      },
       "held": {
         "title": "Pozastavené osoby",
         "description": "Adresy, jejichž přístup čeká. Adresu je třeba potvrdit, pokud už byla použita dříve nebo pokud někdo odebral či pozastavil její účet, i když se to nedokončilo.",

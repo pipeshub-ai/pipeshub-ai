@@ -165,6 +165,29 @@ for (const theme of ['light', 'dark'] as const) {
         );
       });
 
+      test('a full sync waits for a decision, and one that failed is said', async ({ page }) => {
+        const server = await stub(page, { fullSync: 'held' });
+        await page.goto(`${SOURCE_PAGE}&sourceId=src-1`);
+        const held = page.getByTestId('custom-source-held-sync');
+        await expect(held).toContainText('A full sync is waiting for you');
+        await held.scrollIntoViewIfNeeded();
+        await shot(page, '8-held-sync');
+        await held.getByRole('button', { name: 'Approve removal' }).click();
+        const question = page.getByRole('alertdialog');
+        await expect(question).toBeVisible();
+        await shot(page, '8b-approve-removal');
+        await question.getByRole('button', { name: 'Approve removal' }).click();
+        await expect(held).toHaveCount(0);
+        expect(server.writes).toContain('POST /api/v1/connectors/src-1/ingest-admin/full-sync/h-1/decision');
+
+        server.fullSync = 'failed';
+        await page.reload();
+        const failed = page.getByTestId('custom-source-failed-sync');
+        await expect(failed).toBeVisible();
+        await failed.scrollIntoViewIfNeeded();
+        await shot(page, '8c-failed-sync');
+      });
+
       test('the keyboard goes through one source from top to bottom, and into a question', async ({ page }) => {
         await stub(page, { closed: 'restore', credentials: [{ clientId: 'cl_7Qd2', createdAt: '2026-12-23T09:00:00Z', lastUsedAt: null }] });
         await page.goto(`${SOURCE_PAGE}&sourceId=src-1`);
@@ -345,6 +368,29 @@ for (const theme of ['light', 'dark'] as const) {
         expect(seen.slice(-3), seen.join(' | ')).toEqual(names);
         await first.getByRole('button', { name: 'Manage CRM notes' }).press('Enter');
         await expect(page).toHaveURL(/sourceId=src-1/);
+      });
+
+      test('a rename by keyboard leaves the focus on the name, where it shows', async ({ page }) => {
+        const server = await stub(page);
+        await page.route('**/api/v1/connectors/src-1/name', (route) => {
+          server.sources = [source({ name: (route.request().postDataJSON() as { instanceName: string }).instanceName })];
+          return route.fulfill({ json: {} });
+        });
+        await page.goto(SOURCE_PAGE);
+        const named = (name: string) => page.getByTestId('custom-source-card-src-1').getByRole('button', { name, exact: true });
+        const field = page.getByRole('textbox', { name: 'Instance name' });
+
+        // Enter saves the new name; Escape, from the saved one, throws away what was typed.
+        for (const [key, from, typed] of [['Enter', 'CRM notes', 'Sales notes'], ['Escape', 'Sales notes', 'Thrown away']]) {
+          await named(from).press('Enter');
+          await expect(field).toBeFocused();
+          await field.fill(typed);
+          await field.press(key);
+          await expect(named('Sales notes')).toBeFocused();
+          await expect(named('Sales notes')).toHaveAccessibleDescription('Rename');
+          expect(await focusShows(page), `focus after ${key}`).toBe(true);
+          expect(await outlineCutBy(page), `the focus outline after ${key} is cut`).toEqual([]);
+        }
       });
 
       test('a figure opens All records, which says why it lists fewer', async ({ page }) => {

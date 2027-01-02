@@ -9,7 +9,7 @@ import jwt
 import pytest
 from starlette.requests import Request
 
-from app import connectors_main
+from app import connectors_main, edition_services
 from app.api.middlewares import auth as auth_module
 from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.api.middlewares.ingest_scope import INGEST_SCOPE
@@ -181,7 +181,10 @@ async def test_the_bound_client_gets_past_it(bound: World, method: str, path: st
     status, reason, _ = await call(bound, method, path, token())
 
     if path.startswith("/sessions"):
-        assert (status, reason) == (404, "not_offered")
+        # Full sync is a capability an installation may or may not offer.
+        offered = "fullSync" in await edition_services.custom_source_edition().capabilities("org-1")
+        assert status not in (401, 403)
+        assert ((status, reason) == (404, "not_offered")) is not offered
     else:
         assert status not in (401, 403, 404)
 

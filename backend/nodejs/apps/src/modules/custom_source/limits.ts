@@ -66,6 +66,9 @@ export const INGEST_REQUEST_CODES = {
   body_timeout: { status: 408, retryable: true },
   source_paused: { status: 409, retryable: false },
   source_deleting: { status: 409, retryable: false },
+  session_open: { status: 409, retryable: true },
+  session_closed: { status: 409, retryable: false },
+  hold_changed: { status: 409, retryable: false },
   not_supported_yet: { status: 409, retryable: false },
   settings_changed: { status: 412, retryable: false },
   body_too_large: { status: 413, retryable: false },
@@ -139,6 +142,7 @@ export const INGEST_WARNING_CODES = [
   'parent_not_defined',
   'group_not_defined',
   'email_pending',
+  'not_in_sync',
 ] as const;
 
 export type IngestRequestCode = keyof typeof INGEST_REQUEST_CODES;

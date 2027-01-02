@@ -87,6 +87,12 @@ describe('custom source push contract', () => {
       [
         `GET ${base}`,
         ...['groups', 'containers', 'items', 'items/access', 'access/changes', 'delete', 'uploads', 'uploads/complete', 'uploads/abort', 'status'].map((p) => `POST ${base}/${p}`),
+        `POST ${base}/sessions`,
+        `GET ${base}/sessions/{sessionId}`,
+        `POST ${base}/sessions/{sessionId}/complete`,
+        `POST ${base}/sessions/{sessionId}/abort`,
+        `GET ${admin}/full-sync`,
+        `POST ${admin}/full-sync/{holdId}/decision`,
         `GET ${base}/problems`,
         `GET ${base}/schema`,
         `PUT ${base}/schema`,
@@ -225,7 +231,8 @@ describe('custom source push contract', () => {
       if (!node || seen.has(node)) return;
       seen.add(node);
       if (node.additionalProperties === false) closed.push(`${at} additionalProperties`);
-      if (node.enum) closed.push(`${at} enum`);
+      // `enum: [null]` is how OAS 3.0 says "or null": it lists no value a client could come to miss.
+      if (node.enum && !(node.enum.length === 1 && node.enum[0] === null)) closed.push(`${at} enum`);
       for (const [name, property] of Object.entries<Node>(node.properties ?? {})) walk(property, `${at}.${name}`);
       for (const key of ['allOf', 'oneOf', 'anyOf']) for (const branch of node[key] ?? []) walk(branch, at);
       if (node.items) walk(node.items, `${at}[]`);

@@ -2592,6 +2592,26 @@
         "description": "Records that need attention",
         "none": "No problems."
       },
+      "fullSync": {
+        "failedTitle": "The last full sync failed",
+        "failedText": "PipesHub couldn't finish removing what wasn't sent, and stopped. Start a new full sync from your program.",
+        "title": "A full sync is waiting for you",
+        "source_empty": "Nothing of at least one kind was sent, so PipesHub hasn't removed anything.",
+        "counts_mismatch": "What arrived doesn't match the count your program gave, so some entries may have failed. PipesHub hasn't removed anything.",
+        "too_many_deletes": "The full sync left out an unusually large part of this source. PipesHub hasn't removed anything.",
+        "notSent": "Not sent: items {{items}}, folders {{containers}}, groups {{groups}}.",
+        "badIds": "These ids can't be saved: {{ids}}",
+        "keep": "Don't remove",
+        "remove": "Approve removal",
+        "confirmTitle": "Remove what wasn't sent?",
+        "confirmMessage": "Items and empty folders that weren't sent are deleted. Groups, and folders that still hold something, stay but give nobody access until they are sent again. You can't undo deletions.",
+        "approvedToast": "Removal approved",
+        "rejectedToast": "Nothing will be removed",
+        "stopped": "Nothing was removed. Start a new full sync from your program.",
+        "changed": "What waits for a decision has changed. Check it and decide again.",
+        "failed": "Couldn't save your decision",
+        "decideLater": "You can decide after custom sources are turned on in Labs."
+      },
       "held": {
         "title": "People on hold",
         "description": "Addresses whose access is waiting. An address needs confirmation if it was used before, or if someone removed or suspended its account, even if that didn't finish.",

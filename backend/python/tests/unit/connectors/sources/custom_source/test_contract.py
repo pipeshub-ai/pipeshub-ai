@@ -26,6 +26,9 @@ REQUESTS = {
     "IngestUploadsRequest": contract.UploadsRequest,
     "IngestUploadIdsRequest": contract.UploadIdsRequest,
     "IngestStatusRequest": contract.StatusRequest,
+    "IngestSessionRequest": contract.SessionRequest,
+    "IngestSessionCompleteRequest": contract.SessionCompleteRequest,
+    "IngestFullSyncDecisionRequest": contract.FullSyncDecisionRequest,
     "IngestSchemaRequest": contract.SchemaRequest,
     "IngestSettingsRequest": contract.SettingsRequest,
     "IngestRevokeAndCloseRequest": contract.RevokeAndCloseRequest,
@@ -170,7 +173,8 @@ def test_the_spec_promises_the_success_answers_the_routes_give() -> None:
         for method in route.methods:
             key = (method.lower(), re.sub(r"{\w+}", "{}", route.path.removeprefix("/api/v1")))
             always_refuses = "_not_yet(" in inspect.getsource(route.endpoint)
-            given[key] = set() if always_refuses else {str(route.status_code or 200)}
+            also = {str(status) for status in route.responses if 200 <= status < 300}
+            given[key] = set() if always_refuses else {str(route.status_code or 200), *also}
             if always_refuses:
                 refusing.add(key)
 
@@ -331,7 +335,9 @@ ACCEPTED = [
 ]
 REFUSED = [
     *(_items(**{name: "x"}) for name in contract.RESERVED_FIELDS),
-    *((component, {**body, "session": "s"}) for component, body in (_items(), ("IngestDeleteRequest", {"deletes": []}))),
+    # A delete belongs to no full sync, and only the push of entries names one.
+    ("IngestDeleteRequest", {"deletes": [], "session": "s"}),
+    ("IngestItemsRequest", {"items": [], "session": ""}),
     _items(id=" a"), _items(id="a\n"), _items(id="a‮"), _items(id="x" * 1201),
     _items(version=-1), _items(version=2**53), _items(version="1"), _items(version=1.5),
     _items(title=""), _items(title="a\u0000"), _items(kind="A"), _items(kind=None),

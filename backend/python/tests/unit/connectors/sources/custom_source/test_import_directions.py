@@ -52,7 +52,7 @@ MAY_USE: dict[str, set[str]] = {
     "background": {"model"},
     "writer": (WRITER_PARTS - {"content"}) | {"attributes"} | {"watch", "busy", "old_text"},
     "contract": {"model"},
-    "problems": {"model", "contract", "ingest_rows", "graph_writes", "push_rows"},
+    "problems": {"model", "rules", "contract", "ingest_rows", "graph_writes", "push_rows"},
     "entries": {"model", "contract"},
     "access_job": WRITER_PARTS | {"writer"},
     "sweep": {"model", "rules", "ingest_rows", "graph_writes", "writer", "background"},
@@ -70,7 +70,7 @@ MAY_USE: dict[str, set[str]] = {
     # What is left after a source's delete, and the repair after a graph was restored.
     "removal": {"model", "ingest_rows", "content", "upload_storage", "attributes", "watch"},
     "restore": {"model", "ingest_rows", "old_text"},
-    "cleanup": {"model", "rules", "contract", "ingest_rows", "graph_writes", "content", "upload_storage", "background", "writer"} | {"watch"},
+    "cleanup": {"sweep", "model", "rules", "contract", "ingest_rows", "graph_writes", "content", "upload_storage", "background", "writer"} | {"watch"},
     "connector": {"model", "content", "stream", "pull.run", "credentials", "watch", "old_text"},
     "pull.__init__": set(),
     "pull.entries": {"model", "contract", "entries"},

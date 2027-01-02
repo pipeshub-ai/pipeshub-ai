@@ -9,10 +9,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import re
 import threading
 import time
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -50,12 +51,15 @@ from app.connectors.sources.custom_source.upload_storage import (
     StorageBusy,
     StorageRejected,
 )
+from app.connectors.sources.custom_source.writer import RequestRefused
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
 from app.services.graph_db.ingest_rows import DetailsRow, Page
 from tests.support.eventually import until
+from tests.support.log_capture import failure_line
 from tests.support.openapi_spec import openapi_spec
 from tests.support.schema_config import SchemaConfig
+from tests.unit.connectors.sources.custom_source.test_sweep import Store, own_app
 
 REAL_BIND = credentials.bind
 
@@ -78,7 +82,8 @@ def matches_spec(component: str, value: object) -> None:
         if not isinstance(node, dict):
             return node
         out = {k: json_schema(v) for k, v in node.items() if k != "nullable"}
-        return {"anyOf": [out, {"type": "null"}]} if node.get("nullable") is True else out
+        # OpenAPI 3.0 honours `nullable` only beside a `type`.
+        return {"anyOf": [out, {"type": "null"}]} if node.get("nullable") is True and "type" in node else out
 
     root = {"components": {"schemas": json_schema(openapi_spec()["components"]["schemas"])},
             "$ref": f"#/components/schemas/{component}"}
@@ -175,6 +180,12 @@ class Writer:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
         self.answer = None
+        # No full sync is kept: what ``GET /`` reads where there can be one.
+        self.rows = SimpleNamespace(list_sessions=AsyncMock(return_value=[]))
+
+    @asynccontextmanager
+    async def writing(self):  # noqa: ANN201
+        yield SimpleNamespace(txn="tx")
 
     async def _write(self, method, ctx, changes, deadline) -> list:
         self.calls.append((method, ctx, list(changes), deadline))
@@ -1109,6 +1120,7 @@ def test_the_description_names_the_routes_with_the_smaller_body() -> None:
               if tag["name"] == "Custom Source Push"]
     assert set(re.findall(r"`(/[^`]*)`", said[1])) == {
         "/access/changes", "/items/access", "/delete", "/status", "/schema", "/uploads/complete", "/uploads/abort",
+        "/sessions", "/sessions/{sessionId}/complete", "/sessions/{sessionId}/abort",
     }
 
 
@@ -1123,6 +1135,7 @@ async def test_the_example_of_a_source_has_the_capabilities_of_a_new_one(world: 
     assert said.pop("uploads") is True and answered.pop("uploads") is False
     # Whether there are groups is the one thing that depends on what runs: the example shows a source without them.
     assert said.pop("groups") is False and answered.pop("groups") is ("groups" in granted)
+    assert said.pop("fullSync") is False and answered.pop("fullSync") is ("fullSync" in granted)
     assert said == answered
 
 
@@ -1229,7 +1242,7 @@ def test_every_code_has_its_words_and_no_other_does() -> None:
     assert set(router.ENTRY_MESSAGES) == set(contract.ENTRY_CODES)
     assert set(router.problems.PROBLEM_MESSAGES) == {
         "indexing_failed", "hash_mismatch", "unresolved", "resend_needed",
-        "parent_not_defined", "group_not_defined", "repeated_large_list",
+        "parent_not_defined", "group_not_defined", "repeated_large_list", "not_in_sync", "not_removed",
     }
     assert set(contract.PROBLEM_CODES) <= set(router.problems.PROBLEM_MESSAGES) | set(router.ENTRY_MESSAGES)
 
@@ -1365,7 +1378,117 @@ SIGNED_MS = 1_782_793_800_000
 
 @pytest.mark.parametrize("path", ["/sessions", "/sessions/s-1/complete", "/sessions/s-1/abort"])
 async def test_a_full_sync_is_said_not_to_be_offered(world: World, path: str) -> None:
-    assert reason(await world.post(path, {"syncId": "nightly"})) == (404, "not_offered")
+    body = {"counts": {"items": 0, "containers": 0, "groups": 0}} if path.endswith("complete") else {"syncId": "nightly"}
+    assert reason(await world.post(path, body)) == (404, "not_offered")
+
+
+async def test_a_push_cannot_name_a_full_sync_where_none_is_offered(world: World) -> None:
+    answer = await world.post("/items", {"session": "s-1", "items": [{"id": "a", "version": 1, "title": "t"}]})
+    assert reason(answer) == (404, "not_offered")
+    assert world.writer.calls == []
+
+
+async def test_what_was_sent_and_not_saved_is_noted_for_the_full_sync(world: World) -> None:
+    noted: list[tuple] = []
+
+    async def seen_in_session(ctx: IngestContext, session: str, keys: list, bad: list) -> None:
+        noted.append((ctx.connector_id, session, list(keys), list(bad)))
+
+    world.writer.seen_in_session = seen_in_session
+    world.context = replace(world.context, capabilities=frozenset({"fullSync"}))
+    answer = await world.post("/items", {"session": "s-1", "items": [
+        {"id": "good", "version": 1, "title": "t"}, {"id": "bad", "version": "x"}, {"id": "a ", "version": 1, "title": "t"},
+    ]})
+
+    assert answer.status_code == 200, answer.text
+    [(_, _, changes, _)] = world.writer.calls
+    assert [(c.external_id, c.session) for c in changes] == [("good", "s-1")]
+    assert noted == [(SOURCE, "s-1", [("item", "bad")], ["'a '"])]
+
+
+@pytest.mark.parametrize("failures", [1, 9], ids=["once", "every-time"])
+async def test_a_batch_that_cannot_be_noted_for_the_full_sync_is_asked_for_again(
+    world: World, caplog: pytest.LogCaptureFixture, failures: int,
+) -> None:
+    tried: list = []
+
+    async def seen_in_session(*_args: object) -> None:
+        tried.append(1)
+        if len(tried) <= failures:
+            raise ConnectionError("words of the store")
+
+    world.writer.seen_in_session = seen_in_session
+    world.context = replace(world.context, capabilities=frozenset({"fullSync"}))
+    batch = {"session": "s-1", "items": [{"id": "good", "version": 1, "title": "t"}, {"id": "bad", "version": "x"}]}
+    answer = await world.post("/items", batch)
+
+    if failures == 1:
+        assert (answer.status_code, len(tried)) == (200, 2), answer.text
+    else:
+        # Also with an entry saved: sending it again is safe, and the session must hear of every entry.
+        assert reason(answer) == (503, "server_busy")
+        assert answer.headers["retry-after"]
+        assert len(tried) == 3
+        failure_line(
+            caplog.records, "custom_source.full_sync_not_noted", "unavailable", logging.WARNING, "words of the store"
+        )
+    assert "words of the store" not in answer.text
+
+
+async def test_a_session_that_closed_meanwhile_does_not_hide_what_was_saved(world: World) -> None:
+    async def seen_in_session(*_args: object) -> None:
+        raise RequestRefused("session_closed")
+
+    world.writer.seen_in_session = seen_in_session
+    world.context = replace(world.context, capabilities=frozenset({"fullSync"}))
+    bad = {"id": "bad", "version": "x"}
+    answer = await world.post("/items", {"session": "s-1", "items": [{"id": "good", "version": 1, "title": "t"}, bad]})
+
+    assert answer.status_code == 200, answer.text
+    assert [(r["id"], "error" in r) for r in answer.json()["results"]] == [("good", False), ("bad", True)]
+    # Where nothing of the request was saved, the refusal says the session is over.
+    assert reason(await world.post("/items", {"session": "s-1", "items": [bad]})) == (409, "session_closed")
+
+    async def behind(_method: str, changes: list) -> list:
+        return [
+            Outcome(0, c.entity, c.external_id, content="stale", access="conflict", error=Problem("stale_version", False))
+            for c in changes
+        ]
+
+    world.writer.answer = behind
+    item = {"id": "good", "version": 1, "title": "t"}
+    assert reason(await world.post("/items", {"session": "s-1", "items": [item]})) == (409, "session_closed")
+
+
+async def test_the_routes_of_a_full_sync(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = Store()
+    store.source()
+    connectors_main.app.state.custom_source_writer = store  # the fixture takes it away again
+    monkeypatch.setattr(router.sweep, "_own_app", own_app)
+    world.context = replace(world.context, capabilities=frozenset({"fullSync"}))
+
+    opened = await world.post("/sessions", {"syncId": "nightly"})
+    assert opened.status_code == 201, opened.text
+    matches_spec("IngestSession", opened.json())
+    session = opened.json()["sessionId"]
+    assert opened.headers["location"].endswith(f"/sessions/{session}")
+    again = await world.post("/sessions", {"syncId": "nightly"})
+    assert (again.status_code, again.json()["sessionId"]) == (200, session)
+    second = await world.post("/sessions", {"syncId": "other"})
+    assert reason(second) == (409, "session_open") and second.headers["retry-after"] == "30"
+    assert (await world.send("GET", f"/sessions/{session}")).json()["state"] == "open"
+    # What the source's state says of it, and what an admin is told when none waits.
+    said = (await world.send("GET")).json()
+    assert said["openSession"]["sessionId"] == session
+    matches_spec("IngestSource", said)
+    matches_spec("IngestHeldFullSync", openapi_spec()["components"]["schemas"]["IngestHeldFullSync"]["example"])
+    assert reason(await world.post("/sessions", {"syncId": "a\u0000b"})) == (400, "invalid_request")
+    assert reason(await world.post("/items/access", {"session": session, "items": []})) == (400, "invalid_request")
+    assert reason(await world.send("GET", "/sessions/unknown")) == (404, "not_found")
+    gone = await world.post(f"/sessions/{session}/abort", {})
+    assert gone.json()["state"] == "aborted"
+    late = await world.post(f"/sessions/{session}/complete", {"counts": {"items": 0, "containers": 0, "groups": 0}})
+    assert reason(late) == (409, "session_closed")
 
 
 async def test_more_entries_than_a_request_holds_names_the_limit(world: World) -> None:

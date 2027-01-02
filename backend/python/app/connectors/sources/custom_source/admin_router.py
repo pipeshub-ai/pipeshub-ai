@@ -12,11 +12,13 @@ import re
 from contextlib import AsyncExitStack, asynccontextmanager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Protocol, TypeVar
+from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
+from app import edition_services
 from app.api.middlewares.auth import (
     is_request_admin,
     require_interactive_session,
@@ -32,8 +34,11 @@ from app.connectors.sources.custom_source import (
     entrance,
     problems,
     rules,
+    sweep,
 )
 from app.connectors.sources.custom_source.entries import Invalid
+from app.connectors.sources.custom_source.model import IngestContext
+from app.connectors.sources.custom_source.writer import RequestRefused
 from app.core.org_context import bound_org_id
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.services.featureflag.platform_settings import is_custom_sources_enabled
@@ -69,6 +74,9 @@ MESSAGES = {
     "wrong_credential": "Sign in to manage this source.",
     "body_timeout": "The body did not arrive in time. Send the request again.",
     "not_supported_yet": "This is not supported yet.",
+    "not_offered": "Full sync is not offered here.",
+    "hold_changed": "What waits for a decision has changed. Read it again, then decide.",
+    "source_deleting": "The source is being deleted.",
     "settings_changed": "The settings changed. Read them again, then save.",
     "body_too_large": "The request is too large.",
     "unsupported_media_type": "Send an uncompressed application/json body.",
@@ -367,6 +375,46 @@ async def list_problems(connector_id: str, request: Request) -> dict:
         raise _refuse("invalid_request", bad.message) from None
     except problems.ShownUnreadable:
         raise _refuse("server_busy") from None
+
+
+# ---------------------------------------------------------------- full sync
+
+
+@router.get("/full-sync", dependencies=_READ)
+async def read_full_sync(connector_id: str, request: Request) -> dict:
+    """The full sync that waits for a decision, and the last one if it failed."""
+    org_id, _ = await _source(request, connector_id)
+    writer = getattr(request.app.state, "custom_source_writer", None)
+    sessions = [] if writer is None else await sweep.sessions_of(writer, org_id, connector_id)
+    held = sweep.in_step(sessions, "held")
+    last = max(sessions, key=lambda s: s.round, default=None)
+    failed = None if last is None or sweep.view(last)["state"] != "failed" else sweep.view(last)
+    return {"held": None if held is None else sweep.view(held), "failed": failed}
+
+
+@router.post("/full-sync/{hold_id}/decision", dependencies=_WRITE)
+async def decide_full_sync(connector_id: str, hold_id: str, request: Request) -> dict:
+    org_id, _ = await _source(request, connector_id, changes=True)
+    asked = await _body(request, contract.FullSyncDecisionRequest)
+    capabilities = await edition_services.custom_source_edition().capabilities(org_id)
+    if sweep.CAPABILITY not in capabilities:
+        raise _refuse("not_offered")
+    writer = getattr(request.app.state, "custom_source_writer", None)
+    if writer is None:
+        raise _refuse("server_busy")
+    user_id = str(request.state.user.get("userId"))
+    ctx = IngestContext(org_id, connector_id, user_id, "", str(uuid4()), capabilities)
+    try:
+        session = await sweep.decide(writer, ctx, hold_id, asked.decision)
+    except RequestRefused as refused:
+        raise _refuse(refused.code) from None
+    logger.info(
+        "custom_source.full_sync_decision connector_id=%s org_id=%s user_id=%s hold_id=%s decision=%s",
+        connector_id, org_id, user_id, session.hold_id, asked.decision,
+    )
+    if sweep.view(session)["state"] == "sweeping":
+        sweep.start(entrance.process(request).writes, writer, ctx, session.session_id)
+    return sweep.view(session)
 
 
 # ---------------------------------------------------------------- what needs background jobs

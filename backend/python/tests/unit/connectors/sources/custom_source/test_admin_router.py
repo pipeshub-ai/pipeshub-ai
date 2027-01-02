@@ -5,7 +5,10 @@ The app has the real routes; the stores are fakes held to one organization and o
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import logging
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -14,6 +17,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
+from app import edition_services
 from app.config.configuration_service import ConfigStoreUnavailable
 from app.config.constants.arangodb import UNSEARCHABLE_STATUSES
 from app.connectors.sources.custom_source import admin_router, rules
@@ -22,6 +26,13 @@ from app.core.org_context import for_org
 from app.services.featureflag.platform_settings import is_custom_sources_enabled
 from app.services.janitor.node_call import NodeCallError
 from tests.support.log_capture import assert_not_logged, logged_line
+from tests.unit.connectors.sources.custom_source.test_sweep import (
+    Store,
+    ctx,
+    old_source,
+    own_app,
+    synced,
+)
 
 ORG, SOURCE = "org-1", "src-1"
 OTHER_ORG = "org-2"
@@ -46,6 +57,8 @@ ROUTES = [
     ("GET", "/settings", None),
     ("GET", "/problems", None),
     ("GET", "/held-emails", None),
+    ("GET", "/full-sync", None),
+    ("POST", "/full-sync/h-1/decision", {"decision": "approve"}),
     ("PUT", "/settings", {"itemsPerSource": 5}),
     ("POST", "/readers", {"entity": "item", "id": "a"}),
     ("POST", "/explain", {"email": "dana@acme.com", "entity": "item", "id": "a"}),
@@ -251,7 +264,8 @@ def test_another_type_another_organization_or_no_source_all_answer_the_same(worl
     assert world.graph.writes == []
 
 
-CHANGES = {("PUT", "/settings"), ("POST", "/reopen"), ("POST", "/held-emails/confirm")}
+CHANGES = {("PUT", "/settings"), ("POST", "/reopen"), ("POST", "/held-emails/confirm"),
+           ("POST", "/full-sync/h-1/decision")}
 
 
 @pytest.mark.parametrize(("method", "path", "body"), ROUTES, ids=[f"{m} {p}" for m, p, _ in ROUTES])
@@ -302,7 +316,7 @@ def test_every_route_takes_a_session_only(method, path, body) -> None:
     from app.api.middlewares.auth import require_interactive_session
 
     del body
-    template = "/api/v1/connectors/{connector_id}/ingest-admin" + path.replace("ingest-1", "{client_id}")
+    template = "/api/v1/connectors/{connector_id}/ingest-admin" + path.replace("ingest-1", "{client_id}").replace("h-1", "{hold_id}")
     route = next(r for r in admin_router.router.routes if r.path == template and method in r.methods)
     calls = [d.call for d in route.dependant.dependencies]
     assert require_interactive_session in calls
@@ -619,7 +633,9 @@ def test_a_user_service_that_does_not_answer_is_a_busy_server_and_nothing_is_rec
 
 def test_no_address_takes_an_id_of_the_sender(world) -> None:
     paths = [r.path for r in admin_router.router.routes]
-    assert not [p for p in paths if "{" in p.replace("{connector_id}", "").replace("{client_id}", "")]
+    # ``hold_id`` is made by the server.
+    ours = ("{connector_id}", "{client_id}", "{hold_id}")
+    assert not [p for p in paths if "{" in functools.reduce(lambda left, name: left.replace(name, ""), ours, p)]
 
 
 def test_the_service_has_the_routes() -> None:
@@ -659,3 +675,39 @@ def test_saving_the_settings_of_a_source_that_is_being_pushed_to(world, monkeypa
     else:
         assert answer.status_code == 200
         assert len(asked) == 3
+
+
+# ---------------------------------------------------------------- a full sync that waits
+
+
+async def _waiting(world, monkeypatch: pytest.MonkeyPatch) -> tuple[Store, str]:
+    """A source whose full sync sent nothing of the one item it has, so it waits."""
+
+    async def capabilities(_org: str) -> frozenset[str]:
+        return frozenset({"fullSync"})
+
+    edition = replace(edition_services.custom_source_edition(), capabilities=capabilities)
+    monkeypatch.setattr(edition_services, "custom_source_edition", lambda: edition)
+    monkeypatch.setattr(admin_router.sweep, "_own_app", own_app)
+    store = Store()
+    store.source()
+    old_source(store, 1)
+    session = await synced(store, range(0), declared=0)
+    await admin_router.sweep.run(store, ctx(), session)
+    world.app.state.custom_source_writer = store
+    return store, session
+
+
+def test_an_admin_sees_a_held_full_sync_and_decides_it(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, _ = asyncio.run(_waiting(world, monkeypatch))
+    held = world.call("GET", "/full-sync").json()["held"]
+    assert held["state"] == "held" and held["hold"]["reason"] == "source_empty"
+
+    wrong = world.call("POST", "/full-sync/another/decision", {"decision": "approve"})
+    assert (wrong.status_code, code(wrong)) == (409, "hold_changed")
+    kept = world.call("POST", f"/full-sync/{held['hold']['holdId']}/decision", {"decision": "reject"})
+
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["state"] == "rejected"
+    assert world.call("GET", "/full-sync").json() == {"held": None, "failed": None}
+    assert all(r.state == "live" for r in store.data["rows"].values())

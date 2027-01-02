@@ -77,6 +77,8 @@ class Refused:
     external_id: str | None
     code: str
     field_errors: tuple[dict[str, str], ...] = ()
+    #: An id sent as a text that cannot be stored, made fit to show.
+    bad_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,8 @@ class Decoded:
     changes: tuple[tuple[int, Entry], ...] = ()
     refused: tuple[Refused, ...] = ()
     request_error: RequestError | None = None
+    #: The full sync the request names.
+    session: str | None = None
 
 
 async def decode_push(body: bytes, route: str, *, now_ms: int) -> Decoded:
@@ -364,7 +368,7 @@ def _decode(body: bytes, route: str, now_ms: int) -> Decoded:
     if unknown := [name for name in request if name not in envelope.model_fields]:
         return Decoded(request_error=_unknown(unknown))
     try:
-        envelope.model_validate(request)
+        session = getattr(envelope.model_validate(request), "session", None)
     except ValidationError as e:
         return _fail("The request is not as described.", field_errors=field_errors(e)[1])
     most = contract.LIMITS["grantsPerRequest"]
@@ -386,11 +390,12 @@ def _decode(body: bytes, route: str, now_ms: int) -> Decoded:
         else:
             result = _entry(route, model, entry, now_ms, marked=marked)
         if isinstance(result, tuple):
-            refused.append(Refused(index, _entity(route, entry), _known_id(entry), *result))
+            refused.append(Refused(index, _entity(route, entry), _known_id(entry), *result, _bad_id(entry)))
         else:
             changes.append((index, result))
     return Decoded(
         tuple(sorted(changes, key=lambda one: one[0])), tuple(sorted(refused, key=lambda one: one.index)),
+        session=session,
     )
 
 
@@ -440,6 +445,11 @@ def _known_id(entry: object) -> str | None:
         return _ID.validate_python(entry["id"], strict=True)
     except (ValidationError, KeyError, TypeError):
         return None
+
+
+def _bad_id(entry: object) -> str | None:
+    sent = entry.get("id") if isinstance(entry, dict) and _known_id(entry) is None else None
+    return ascii(sent[:200]) if isinstance(sent, str) else None
 
 
 def _path(parts: tuple) -> str:

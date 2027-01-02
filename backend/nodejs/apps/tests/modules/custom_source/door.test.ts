@@ -172,7 +172,9 @@ const send = (
   { method = 'POST', token: bearer, headers = {}, body }: Sent = {},
 ): Promise<Answer> =>
   new Promise((resolve, reject) => {
-    const req = http.request(`${origin}${target}`, {
+    // `path` as written: a URL would resolve `.` and `..` before they are sent.
+    const req = http.request(origin, {
+      path: target,
       method,
       agent: false,
       headers: {
@@ -546,10 +548,12 @@ describe('custom source push door', function () {
       );
       expect(unknown.status).to.equal(404);
       expect(unknown.json.error.reasonCode).to.equal('not_found');
-      for (const sub of ['', '/s_1', '/s_1/complete']) {
+      // What is not a route of a full sync; the routes themselves are passed on and answered there.
+      for (const sub of ['', '/s_1/complete', '/s_1/other']) {
         const fullSync = await send(
           origin,
           `/api/v1/connectors/s/ingest/sessions${sub}`,
+          { method: 'GET' },
         );
         expect(fullSync.status).to.equal(404);
         expect(fullSync.json.error.reasonCode).to.equal('not_offered');
@@ -563,6 +567,19 @@ describe('custom source push door', function () {
       const items = await send(origin, ITEMS, { body: 'not json' });
       expect(items.status, 'Python judges the text').to.equal(200);
       expect(standIn.seen[0]!.body.toString()).to.equal('not json');
+    });
+
+    it('passes on no session id that would name another route', async () => {
+      const { origin } = await application();
+      for (const id of ['%2E%2E', '%2E', 'a%2F..']) {
+        const out = await send(
+          origin,
+          `/api/v1/connectors/source-1/ingest/sessions/${id}/abort`,
+          { body: '{}' },
+        );
+        expect(out.status, id).to.equal(404);
+      }
+      expect(standIn.seen).to.have.length(0);
     });
 
     it('logs the access line under the route, without the query', async () => {
@@ -690,6 +707,80 @@ describe('custom source push door', function () {
         }
       }
       expect(standIn.seen).to.have.length(0);
+    });
+  });
+
+  describe('a route the API description gives no body', () => {
+    let origin: string;
+    beforeEach(async () => {
+      ({ origin } = await application());
+    });
+
+    const bare = (
+      method: string,
+      target: string,
+      headers: Record<string, string> = {},
+    ): Promise<number> =>
+      new Promise((resolve, reject) => {
+        const req = http.request(`${origin}${target}`, {
+          method,
+          agent: false,
+          headers: { authorization: `Bearer ${token()}`, ...headers },
+        });
+        req.on('response', (res) => {
+          res.resume();
+          resolve(res.statusCode!);
+        });
+        req.on('error', reject);
+        req.end();
+      });
+
+    const ABORT = '/api/v1/connectors/source-1/ingest/sessions/s-1/abort';
+
+    it('takes every such push operation with no body', async () => {
+      const spec = yaml.load(
+        fs.readFileSync(
+          path.join(__dirname, '../../../src/modules/api-docs/pipeshub-openapi.yaml'),
+          'utf8',
+        ),
+      ) as { paths: Record<string, Record<string, { requestBody?: unknown }>> };
+      const operations = Object.entries(spec.paths)
+        .filter(([route]) => /\/ingest(\/|$)/.test(route))
+        .flatMap(([route, methods]) =>
+          Object.entries(methods)
+            .filter(
+              ([method, operation]) =>
+                ['post', 'put', 'patch', 'delete'].includes(method) &&
+                operation.requestBody === undefined,
+            )
+            .map(([method]) => [method.toUpperCase(), route] as const),
+        );
+      expect(operations).to.not.be.empty;
+      for (const [method, route] of operations) {
+        const target = `/api/v1${route.replace('{connectorId}', 'source-1').replace(/\{[^}]+\}/g, 'x-1')}`;
+        expect(await bare(method, target), `${method} ${route}`).to.equal(200);
+      }
+      expect(standIn.seen).to.have.length(operations.length);
+    });
+
+    it('still takes an empty object there, and nothing that is not JSON', async () => {
+      expect((await send(origin, ABORT, { body: '{}' })).status).to.equal(200);
+      const text = await send(origin, ABORT, {
+        headers: { 'content-type': 'text/plain' },
+        body: 'stop',
+      });
+      expect(text.status).to.equal(415);
+      expect(
+        await bare('POST', ABORT, { 'transfer-encoding': 'chunked' }),
+      ).to.equal(415);
+    });
+
+    it('lets no other push route go without its body', async () => {
+      expect(await bare('POST', ITEMS)).to.equal(415);
+      expect(
+        await bare('POST', '/api/v1/connectors/source-1/ingest/sessions/s-1/complete'),
+      ).to.equal(415);
+      expect(standIn.seen).to.be.empty;
     });
   });
 
@@ -1345,7 +1436,7 @@ describe('custom source push door', function () {
       if (!sub) return [];
       return ['get', 'post', 'put', 'delete', 'patch']
         .filter((method) => method in methods)
-        .map((method) => `${method} ${sub[1] ?? ''}`);
+        .map((method) => `${method} ${(sub[1] ?? '').replace(/\{(\w+)\}/g, ':$1')}`);
     });
     expect(
       INGEST_ROUTES.map(([method, sub]) => `${method} ${sub}`),

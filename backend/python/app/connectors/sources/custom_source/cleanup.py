@@ -9,14 +9,16 @@ Rows: the ledger's rows that have passed their date.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections import Counter
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from app import edition_services
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
-from app.connectors.sources.custom_source import graph_writes, rules, watch
+from app.connectors.sources.custom_source import graph_writes, rules, sweep, watch
 from app.connectors.sources.custom_source.content import (
     GRACE_MS,
     Content,
@@ -24,6 +26,7 @@ from app.connectors.sources.custom_source.content import (
 )
 from app.connectors.sources.custom_source.contract import LIMITS
 from app.connectors.sources.custom_source.doors import doors_for
+from app.connectors.sources.custom_source.model import IngestContext
 from app.connectors.sources.custom_source.push_addresses import asker
 from app.connectors.sources.custom_source.upload_storage import (
     StorageElsewhere,
@@ -36,6 +39,7 @@ from app.services.cache.invalidation_hooks import notify_connector_permissions_c
 from app.services.graph_db.ingest_rows import RowKey, UploadRow, ingest_rows_for
 from app.services.janitor.task import BatchResult
 from app.services.janitor.tasks.orgs import advance, org_ids, position
+from app.utils import error_class
 
 if TYPE_CHECKING:
     from app.connectors.sources.custom_source.model import LedgerRow
@@ -45,13 +49,15 @@ if TYPE_CHECKING:
 _UPLOADS_PAGE = 200
 _ROWS_PAGE = 1_000
 # The events go before the rows: an expired row is forgotten with what it still owes.
-_PHASES = ("uploads", "events", "rows", "doors")
+_PHASES = ("uploads", "events", "rows", "doors", "sessions")
 _EVENTS_PAGE = 100
 #: One batch's time for events, and the most one source may take of it.
 _EVENTS_SECONDS = 60.0
 _SOURCE_SECONDS = 20.0
+#: Passes of full syncs taken up again that run beside the batches at once.
+_PASSES = 4
 #: Orgs and kinds looked at in one batch while there is nothing to do in them.
-_STEPS = 100
+_STEPS = 125
 _DAY_MS = LIMITS["uploadSeconds"] * 1000
 #: How long a row whose file could not be deleted waits, so that the rows behind it are reached.
 RETRY_MS = 60 * 60 * 1000
@@ -76,6 +82,7 @@ class CustomSourceCleanupTask:
     ) -> None:
         self._parts = None if content is None else (content, rows, store)
         self._writer = writer
+        self._sweeps: dict[str, asyncio.Task] = {}  # the passes taken up again that are still running, by session
 
     def _built(self, ctx: JanitorContext) -> tuple[Content, IngestRows, Any]:
         if self._parts is None:
@@ -114,6 +121,8 @@ class CustomSourceCleanupTask:
                     counts, next_key = await self._uploads(ctx, org)
                 elif phase == "events":
                     counts, next_key = await self._events(ctx, org, after)
+                elif phase == "sessions":
+                    counts, next_key = await self._sessions(ctx, org, after)
                 elif phase == "doors":
                     counts, next_key = await self._settle_doors(ctx, org, after)
                 else:
@@ -123,6 +132,36 @@ class CustomSourceCleanupTask:
             if cursor is None or counts["processed"]:
                 break
         return BatchResult(**totals, more=cursor is not None, cursor=cursor or {})
+
+    async def _sessions(self, ctx: JanitorContext, org: str, after: str | None) -> tuple[dict[str, int], str | None]:
+        """Idle full syncs end, completed ones are carried on, and old ones are forgotten."""
+        _, rows, store = self._built(ctx)
+        page = await rows.page_expired_sessions(org, ctx.now_ms, after, _EVENTS_PAGE)
+        counts = {"processed": len(page.rows), "failed": 0}
+        if ctx.dry_run or not page.rows:
+            return counts, page.next
+        capabilities = await edition_services.custom_source_edition().capabilities(org)
+        for session in page.rows:
+            source = IngestContext(org, session.connector_id, "cleanup", "", self.name, capabilities)
+            try:
+                if session.state == "open":
+                    await sweep.expire(await self._sender(ctx), source, session.session_id)
+                elif session.counts.get("step") == "sweeping":
+                    # Beside the batch, which has a deadline and other work: a pass takes as long as the source needs.
+                    sender = await self._sender(ctx)
+                    self._sweeps = {key: task for key, task in self._sweeps.items() if not task.done()}
+                    if session.session_id not in self._sweeps and len(self._sweeps) < _PASSES:  # or the next run
+                        self._sweeps[session.session_id] = sweep.start(set(), sender, source, session.session_id)
+                else:
+                    async with store.transaction(explicit=True) as tx:
+                        await rows.delete_sessions(tx.txn, org, [session.session_id], ctx.now_ms)
+            except Exception as e:
+                counts["failed"] += 1
+                error_class.log_failure(
+                    ctx.logger, "custom_source.full_sync_left", e, level=logging.WARNING, include_error_text=False,
+                    connector_id=session.connector_id, session_id=session.session_id,
+                )
+        return counts, page.next
 
     async def _settle_doors(self, ctx: JanitorContext, org: str, after: str | None) -> tuple[dict[str, int], str | None]:
         """Accounts that joined or were confirmed get what is listed for them; see ``doors``."""
@@ -286,6 +325,7 @@ class CustomSourceCleanupTask:
             keys = [RowKey(r.id, r.entity, r.external_id) for r in found]
             held = await rows.lock_rows(tx.txn, org, connector, keys)
             gone: list[str] = []
+            uncounted = 0
             kept: list[LedgerRow] = []
             for row in held.values():
                 # A row the lock has just inserted was deleted meanwhile.
@@ -298,11 +338,12 @@ class CustomSourceCleanupTask:
                 if not inserted:
                     await graph_writes.remove_nodes(tx, [graph_writes.Node(org, connector, row.entity, row.id)])
                 gone.append(row.id)
+                uncounted += not inserted and row.state == "undefined"
             if kept:
                 await rows.save_rows(tx.txn, org, kept)
             deleted = await rows.delete_rows(tx.txn, org, connector, gone) if gone else 0
             # Take turns with whatever else is writing this source; it may be gone itself.
-            await rows.touch_source(tx.txn, org, connector, {})
+            await rows.touch_source(tx.txn, org, connector, {"undefined": -uncounted} if uncounted else {})
         return deleted
 
     @staticmethod

@@ -235,7 +235,13 @@ class Neo4jIngestRows:
         saved = await self._run(
             fill("""UNWIND $rows AS r
             MATCH (n:<<label>> {id: r.id}) WHERE <<of_org>> AND coalesce(n.connectorId, '') = r.connectorId
-            SET n = r RETURN count(n) AS c""", label=known_label(label), of_org=_OF_ORG),
+            // The first write takes the node's lock, so that the round read next is the committed one. A round never
+            // goes back, whatever the row saved was read from: a full sync takes a lower one as not sent.
+            SET n.id = n.id
+            WITH n, r, n.round AS had
+            SET n = r
+            FOREACH (_ IN CASE WHEN had > r.round THEN [1] ELSE [] END | SET n.round = had)
+            RETURN count(n) AS c""", label=known_label(label), of_org=_OF_ORG),
             tx, rows=[by_id[i] for i in sorted(by_id)], org=org_id,
         )
         if (saved[0]["c"] if saved else 0) != len(by_id):
@@ -491,6 +497,15 @@ class Neo4jIngestRows:
         return bool(moved and moved[0]["c"])
 
     # --- sessions ------------------------------------------------------------------------------------------------
+
+    async def list_sessions(self, tx: str, org_id: str, connector_id: str) -> list[SessionRow]:
+        self._in_tx(tx, org_id, connector_id)
+        found = await self._run(
+            fill("""MATCH (n:<<sessions>>) WHERE n.orgId = $org AND n.connectorId = $connector
+            RETURN properties(n) AS p ORDER BY n.round, n.id""", sessions=known_label(SESSIONS)),
+            tx, org=org_id, connector=connector_id,
+        )
+        return [_row(SessionRow, r["p"]) for r in found]
 
     async def lock_session(self, tx: str, org_id: str, connector_id: str) -> SessionRow | None:
         self._in_tx(tx, org_id, connector_id)

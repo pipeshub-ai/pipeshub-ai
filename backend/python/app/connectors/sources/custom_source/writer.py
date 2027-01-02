@@ -24,7 +24,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Protocol
@@ -119,6 +119,7 @@ MAX_OPEN_DELETES = 100
 _PG_CONNECTIONS = 4
 _CHAIN = 64
 _PAGE = 500
+_BAD_IDS = 20  # ids that cannot be stored, named on a held full sync
 MAX_CASCADE = 500  # the most entries under one that a delete takes with it; more is a job
 _BROKER_SECONDS = 2.0  # the longest a push waits for the broker to take what is owed
 _BROKER_PAUSE = 30.0  # after a failure, before the next try
@@ -139,6 +140,8 @@ Guard = Callable[[GraphTransactionStore, SourceState], Awaitable[None]]
 
 class RequestRefused(RuntimeError):
     """Nothing of the request may be written. ``code`` is a code of a whole request; ``message`` replaces its text."""
+
+    log_error_class = "conflict"  # an answer to the client, not a fault of ours
 
     def __init__(self, code: str, message: str | None = None) -> None:
         super().__init__(code)
@@ -510,6 +513,8 @@ class _GuardRefused(Exception):
     def __init__(self, error: Exception) -> None:
         super().__init__()
         self.error = error
+        # A guard's own expected stop keeps its class in the rollback's log line.
+        self.log_error_class = getattr(error, "log_error_class", None)
 
 
 def _cascades(work: _Work) -> bool:
@@ -549,13 +554,7 @@ def _counted(row: LedgerRow) -> str | None:
 
 def _fresh(row: LedgerRow) -> bool:
     """Just inserted by the claim: every saved row has one of these."""
-    return row.state == "undefined" and row.version is None and row.expires_at is None
-
-
-def _wants_write(writes: Writes | None) -> bool:
-    return writes is not None and bool(
-        writes.content or writes.body or writes.access or writes.remove or writes.cut_children or writes.needs_job
-    )
+    return row.state == "undefined" and row.version is None and row.expires_at is None and row.session is None
 
 
 async def _own_app(tx: GraphTransactionStore, ctx: IngestContext) -> dict | None:
@@ -730,6 +729,88 @@ class Writer:
             "custom source %s: %d entries were not written (%s)", ctx.connector_id, len(faults),
             ", ".join(f"{name}: {n}" for name, n in sorted(Counter(name for name, _ in faults).items())),
         )
+
+    # -- full sync -----------------------------------------------------------------------------------------------
+
+    @property
+    def rows(self) -> IngestRows:
+        return self._rows
+
+    def writing(self) -> AbstractAsyncContextManager:
+        return self._processor.write_transaction()
+
+    async def _named_session(self, tx: object, ctx: IngestContext, named: set[str]) -> SessionRow:
+        """The open session every named push belongs to, renewed. Unknown, another source's and closed are one answer."""
+        session = await self._rows.lock_session(tx.txn, ctx.org_id, ctx.connector_id)
+        now = self._now()
+        if session is None or named != {session.session_id} or (session.expires_at or 0) <= now:
+            raise RequestRefused("session_closed")
+        session = replace(session, expires_at=now + rules.SESSION_IDLE_MS)
+        await self._rows.save_session(tx.txn, ctx.org_id, session)
+        return session
+
+    async def seen_in_session(
+        self, ctx: IngestContext, session_id: str, keys: Sequence[tuple[str, str]], bad_ids: Sequence[str] = (),
+    ) -> None:
+        """Entries the client sent and that were not saved are still marked as sent, so a full sync does not take them.
+        ``bad_ids`` are ids that cannot be stored, kept so a held full sync can name them."""
+        with retried_work():
+            async with self.writing() as tx:
+                found = await self._claim_keys(tx, ctx, keys)
+                new = sum(map(_fresh, found))
+                session = await self._named_session(tx, ctx, {session_id})
+                source = check_source(ctx, await tx.touch_ingest_source(ctx.org_id, ctx.connector_id, {}))
+                if found:
+                    # A new row has the life of any undefined one, so the clean-up takes it and its count again.
+                    until = self._now() + rules.UNDEFINED_MS
+                    await tx.save_ingest_rows(ctx.org_id, [
+                        replace(
+                            row, round=source.round, session=session_id,
+                            expires_at=until if _fresh(row) else row.expires_at,
+                        )
+                        for row in found
+                    ])
+                if new:
+                    await tx.touch_ingest_source(ctx.org_id, ctx.connector_id, {"undefined": new})
+                if bad_ids:
+                    kept = list(dict.fromkeys([*session.counts.get("badIds", ()), *bad_ids]))[:_BAD_IDS]
+                    await self._rows.save_session(
+                        tx.txn, ctx.org_id, replace(session, counts={**session.counts, "badIds": kept})
+                    )
+
+    async def with_access(self, ctx: IngestContext, rows: Sequence[LedgerRow]) -> set[str]:
+        """Which of these groups and containers have something stored that gives access."""
+        found: set[str] = set()
+        async with self.writing() as tx:
+            waiting = await tx.push_rows().read_waiting(tx.txn, ctx.org_id, ctx.connector_id, [r.id for r in rows])
+            found |= {w.entry_id for w in waiting}
+            for row in rows:
+                node = graph_writes.Node(ctx.org_id, ctx.connector_id, row.entity, row.id)
+                if await graph_writes.stored_grants(tx, node) or (
+                    row.entity == "container" and await tx.get_edges_from_node(
+                        f"{node.collection}/{row.id}", CollectionNames.INHERIT_PERMISSIONS.value, raise_on_error=True
+                    )
+                ):
+                    found.add(row.id)
+        return found
+
+    async def not_removed(self, ctx: IngestContext, keys: Sequence[tuple[str, str]], round_: int) -> None:
+        """What a full sync left in place is shown among the problems."""
+        with retried_work():
+            async with self.writing() as tx:
+                found = await self._claim_keys(tx, ctx, keys)
+                await tx.touch_ingest_source(ctx.org_id, ctx.connector_id, {})
+                if left := [replace(r, problem=rules.NOT_REMOVED) for r in found if r.state == "live" and r.round < round_]:
+                    await tx.save_ingest_rows(ctx.org_id, left)
+
+    async def _claim_keys(self, tx: object, ctx: IngestContext, keys: Sequence[tuple[str, str]]) -> list[LedgerRow]:
+        wanted = [
+            RowKey(rules.internal_id(ctx.org_id, ctx.connector_id, entity, external), entity, external)
+            for entity, external in dict.fromkeys(keys)
+        ]
+        if not wanted:
+            return []
+        return list((await tx.lock_ingest_rows(ctx.org_id, ctx.connector_id, wanted)).values())
 
     # -- one group -----------------------------------------------------------------------------------------------
 
@@ -1089,8 +1170,8 @@ class Writer:
                 widened=any(w.request.widened for w in group),
             )
             # Locked before the source, like every row.
-            if any(w.change is not None and w.change.session is not None for w in group):
-                state.session = await self._rows.lock_session(tx.txn, ctx.org_id, ctx.connector_id)
+            if named := {w.change.session for w in group if w.change is not None and w.change.session is not None}:
+                state.session = await self._named_session(tx, ctx, named)
             # A row the claim inserted is counted, so it writes the source too.
             writes = bool(state.fresh)
             for work in group:
@@ -1098,7 +1179,13 @@ class Writer:
                     break
                 row = rows.get(state.id(work.entity, work.external_id))
                 if row is not None:
-                    writes = _wants_write((await self._decide(state, work, row))[0].writes)
+                    # Also a row alone: it carries the source's round, and everything is decided again below.
+                    writes = (await self._decide(state, work, row))[0].writes is not None
+            if not writes:
+                # A full sync that opened since the read above would take this as not sent. This narrows that window and
+                # does not close it: only what is sent after the full sync opened is promised to count.
+                again = await _own_app(tx, ctx)
+                writes = again is not None and _source_state(again).round > state.source.round
             if writes:
                 state.source = check_source(
                     ctx, await tx.touch_ingest_source(ctx.org_id, ctx.connector_id, {})
@@ -1408,7 +1495,7 @@ class Writer:
             if writes.cut_children:
                 await self._cut_children(state, new)
             if writes.remove:
-                await self._remove(state, new, has_children=facts.has_children)
+                await self._remove(state, new, has_children=facts.has_children, close=writes.remove == "close")
             opens = row.id not in state.fresh and (
                 writes.access is not None or (row.container, row.parent) != (new.container, new.parent)
             )
@@ -1792,13 +1879,14 @@ class Writer:
             state.narrowed = True
             await self._mark_unresolved(state, cut, "parent_in_other_container")
 
-    async def _remove(self, state: _Group, row: LedgerRow, *, has_children: bool) -> None:
+    async def _remove(self, state: _Group, row: LedgerRow, *, has_children: bool, close: bool = False) -> None:
         state.narrowed = True
         node = state.node(row.entity, row.id)
         await self._stop_waiting(state, row, keep=set())
-        if row.entity == "group":
-            # The empty node stays, so grants that name it mean it again when it returns.
-            if await self._stored(state, _GROUPS, row.id) is not None:
+        if row.entity == "group" or close:
+            # The empty node stays, so grants that name it mean it again when it returns. A closed container is the
+            # same: it holds what is still there, and gives nobody access.
+            if close or await self._stored(state, _GROUPS, row.id) is not None:
                 await graph_writes.replace_access(
                     state.tx, node, AccessWrite("none", "any"), holders=[], above_id=None
                 )

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -32,6 +33,7 @@ from app.connectors.sources.custom_source import (
     credentials,
     problems,
     rules,
+    sweep,
     watch,
 )
 from app.connectors.sources.custom_source.entrance import Process as _Process
@@ -42,7 +44,7 @@ from app.connectors.sources.custom_source.entrance import (
 from app.connectors.sources.custom_source.entrance import place as _place
 from app.connectors.sources.custom_source.entrance import process as _process
 from app.connectors.sources.custom_source.entrance import refuse as _refuse
-from app.connectors.sources.custom_source.entries import Invalid
+from app.connectors.sources.custom_source.entries import Decoded, Invalid
 from app.connectors.sources.custom_source.model import UNSET
 from app.connectors.sources.custom_source.problems import ENTRY_MESSAGES
 from app.connectors.sources.custom_source.upload_routes import Steps, add_upload_routes
@@ -51,6 +53,7 @@ from app.connectors.sources.custom_source.upload_storage import (
     StorageRejected,
     UploadStorage,
 )
+from app.connectors.sources.custom_source.writer import RequestRefused
 from app.core.org_context import spawn_in_request
 from app.modules.record_metadata.schemas import SchemaRuleError
 from app.services.featureflag.platform_settings import (
@@ -59,10 +62,11 @@ from app.services.featureflag.platform_settings import (
 )
 from app.services.graph_db.ingest_rows import INGEST_COLLECTIONS, ingest_rows_for
 from app.services.storage_documents import StorageUploadError, parse_upload_limit
+from app.utils.error_class import log_failure
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 
     from fastapi import FastAPI
     from starlette.types import ASGIApp, Receive, Scope, Send
@@ -268,6 +272,10 @@ async def _push(request: Request, route: str, write: str, *, urgent: bool = Fals
             for r in decoded.refused
         }
         changes = decoded.changes
+        if session := decoded.session:
+            if sweep.CAPABILITY not in ctx.capabilities:
+                raise _refuse("not_offered")
+            changes = tuple((index, replace(change, session=session)) for index, change in changes)
         paused = doc.get("isActive") is False
         if route == "/items" and changes:
             changes, unfit = await _typed(request, ctx, changes, paused=paused)
@@ -288,6 +296,8 @@ async def _push(request: Request, route: str, write: str, *, urgent: bool = Fals
                     logger.warning(
                         "custom_source.standard_undeclared connector_id=%s error_type=%s", ctx.connector_id, type(e).__name__
                     )
+        if session:
+            await _mark_seen(request, ctx, session, decoded, results.values())
     watch.log_write(ctx.connector_id, ctx.client_id, watch.route_of("/ingest" + route), results.values(),
                     request.headers.get("content-length"), time.monotonic() - received)
     answer = _answer([results[i] for i in sorted(results)], doc)
@@ -358,15 +368,69 @@ async def push_access_changes(request: Request) -> dict:
     return await _push(request, "/access/changes", "change_access", urgent=True)
 
 
-@ingest_router.post("/sessions", include_in_schema=False)
-@ingest_router.get("/sessions/{sessionId}", include_in_schema=False)
-@ingest_router.post("/sessions/{sessionId}/complete", include_in_schema=False)
-@ingest_router.post("/sessions/{sessionId}/abort", include_in_schema=False)
+async def _full_sync(request: Request) -> IngestContext:
+    """Where full sync is not offered it is said so to the source's own client, so it can tell this from a wrong
+    address."""
+    ctx = await _bind(request)
+    if sweep.CAPABILITY not in ctx.capabilities:
+        raise _refuse("not_offered")
+    return ctx
+
+
+@ingest_router.post("/sessions", responses={201: {"description": "Opened by this request."}})
 @accepts_ingest_token
-async def push_sessions(request: Request) -> dict:
-    """Full sync is not offered: said so to the source's own client, so it can tell this from a wrong address."""
-    await _bind(request)
-    raise _refuse("not_offered")
+async def open_full_sync(request: Request) -> JSONResponse:
+    ctx = await _full_sync(request)
+    async with AsyncExitStack() as stack:
+        entered = await enter(
+            request, ctx, stack, _process(request).places, contract.SessionRequest, small=True,
+            check=partial(_served, request, ctx),
+        )
+        if isinstance(entered.parsed, Invalid):
+            raise _refuse("invalid_request", fieldErrors=list(entered.parsed.fields))
+        session, created = await _session_call(sweep.open_session(_writer(request), ctx, entered.parsed.syncId))
+    headers = {"Location": f"{request.url.path}/{session.session_id}"} if created else None
+    return JSONResponse(sweep.view(session), status_code=201 if created else 200, headers=headers)
+
+
+@ingest_router.get("/sessions/{sessionId}")
+@accepts_ingest_token
+async def read_full_sync(request: Request) -> dict:
+    ctx = await _full_sync(request)
+    async with _place(_process(request).reading, ctx):
+        return sweep.view(await _session_call(
+            sweep.read_session(_writer(request), ctx, request.path_params["sessionId"])
+        ))
+
+
+@ingest_router.post("/sessions/{sessionId}/complete")
+@accepts_ingest_token
+async def complete_full_sync(request: Request) -> dict:
+    ctx = await _full_sync(request)
+    async with AsyncExitStack() as stack:
+        entered = await enter(
+            request, ctx, stack, _process(request).places, contract.SessionCompleteRequest, small=True,
+            check=partial(_served, request, ctx, paused_too=True),
+        )
+        if isinstance(entered.parsed, Invalid):
+            raise _refuse("invalid_request", fieldErrors=list(entered.parsed.fields))
+        session = await _session_call(sweep.complete(
+            _writer(request), ctx, request.path_params["sessionId"], entered.parsed.counts.model_dump(),
+        ))
+    answer = sweep.view(session)
+    if answer["state"] == "sweeping":
+        sweep.start(_process(request).writes, _writer(request), ctx, session.session_id)
+    return answer
+
+
+@ingest_router.post("/sessions/{sessionId}/abort")
+@accepts_ingest_token
+async def abort_full_sync(request: Request) -> dict:
+    ctx = await _full_sync(request)
+    async with _place(_process(request).places, ctx):
+        return sweep.view(await _session_call(
+            sweep.abort(_writer(request), ctx, request.path_params["sessionId"])
+        ))
 
 
 add_upload_routes(ingest_router, Steps(
@@ -427,6 +491,55 @@ async def _typed(
                 content = schemas.with_values(content, values, sent)
             good.append((index, replace(change, content=content)))
     return good, refused
+
+
+async def _mark_seen(
+    request: Request, ctx: IngestContext, session: str, decoded: Decoded, results: Iterable[dict],
+) -> None:
+    """A full sync must not take what was sent and not saved. If the session is closed, a request that saved entries
+    still answers for them, and one that saved nothing fails. If the store fails, see ``_noted``."""
+    results = list(results)
+    keys = [
+        (r["entity"], r["id"]) for r in results
+        if "entity" in r and "id" in r and r.get("error", {}).get("code") not in (None, "not_processed", "source_paused")
+    ]
+    bad = [refused.bad_id for refused in decoded.refused if refused.bad_id]
+    if keys or bad or not decoded.changes:
+        try:
+            await _noted(_writer(request), ctx, session, keys, bad)
+        except RequestRefused as refused:
+            saved = {"applied", "applying", "unchanged"}
+            if not any(saved & {r.get("content"), r.get("access"), r.get("result")} for r in results):
+                raise _refuse(refused.code) from None
+            logger.warning(
+                "custom_source.full_sync_not_noted connector_id=%s reason=%s", ctx.connector_id, refused.code
+            )
+
+
+async def _noted(writer: object, ctx: IngestContext, session: str, keys: list, bad: list) -> None:
+    """``seen_in_session``, tried again when the store fails. If it cannot be done, the whole request is to be sent
+    again, whatever it saved: the full sync would otherwise not hear of these entries."""
+    for attempt in range(3):
+        try:
+            await writer.seen_in_session(ctx, session, keys, bad)
+            return
+        except RequestRefused:
+            raise
+        except Exception as e:
+            if attempt == 2:
+                log_failure(
+                    logger, "custom_source.full_sync_not_noted", e, level=logging.WARNING,
+                    include_error_text=False, connector_id=ctx.connector_id,
+                )
+                raise _refuse("server_busy", retry_after=10) from None
+            await asyncio.sleep(0.1 * 2 ** attempt)
+
+
+async def _session_call(call: Awaitable) -> object:
+    try:
+        return await call
+    except RequestRefused as refused:
+        raise _refuse(refused.code, retry_after=30 if refused.code == "session_open" else None) from None
 
 
 @ingest_router.put("/schema")
@@ -513,7 +626,7 @@ async def read_source(request: Request) -> dict:
             "groups": "groups" in ctx.capabilities,
             "orgGrants": "orgGrants" in ctx.capabilities and bool(doc.get("orgGrantsAllowed")),
             "combineAll": "combineAll" in ctx.capabilities,
-            "fullSync": False,
+            "fullSync": sweep.CAPABILITY in ctx.capabilities,
             # Upload routes alone do not make it true: the fields that name a list are still refused.
             "listFiles": not {"grantsRef", "membersRef"} & set(contract.RESERVED_FIELDS),
             "attributes": True,
@@ -521,9 +634,15 @@ async def read_source(request: Request) -> dict:
             "attributeFilters": False,
             "uploads": await _signs_links(request, state, ctx),
         }
+        opened = None
+        writer = getattr(request.app.state, "custom_source_writer", None)
+        if sweep.CAPABILITY in ctx.capabilities and writer is not None and (
+            found := sweep.in_step(await sweep.sessions_of(writer, ctx.org_id, ctx.connector_id), "open")
+        ):
+            opened = sweep.view(found)
         return {
             "state": "paused" if doc.get("isActive") is False else "active",
-            "openSession": None,
+            "openSession": opened,
             "resendNeeded": await problems.resend_needed(request.app.state.graph_provider, ctx.org_id, ctx.connector_id),
             "counts": {
                 "live": int(totals.get("items", 0)),

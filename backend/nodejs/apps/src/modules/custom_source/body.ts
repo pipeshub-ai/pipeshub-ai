@@ -39,7 +39,19 @@ const isJson = (contentType: string): boolean => {
 };
 
 /** What the headers alone refuse, before a place is taken or a byte is read. */
-export function checkBodyHeaders(req: Request, limitBytes: number): void {
+export function checkBodyHeaders(
+  req: Request,
+  limitBytes: number,
+  bodyOptional = false,
+): void {
+  // A generated client sends nothing to a route whose contract takes no body.
+  if (
+    bodyOptional &&
+    req.headers['transfer-encoding'] === undefined &&
+    Number(req.headers['content-length'] ?? 0) === 0
+  ) {
+    return;
+  }
   const encoding = req.headers['content-encoding'];
   if (
     (encoding !== undefined && encoding.toLowerCase() !== 'identity') ||
@@ -125,6 +137,8 @@ export interface Entry {
   limitBytes: number;
   timeoutMs: number;
   signal?: AbortSignal;
+  /** The route takes no body: a request without one is let in. */
+  bodyOptional?: boolean;
 }
 
 /**
@@ -137,7 +151,7 @@ export async function enterBody(
   entry: Entry,
 ): Promise<{ body: Buffer; release: () => void }> {
   const { reading, working, orgId, client, kind, signal } = entry;
-  checkBodyHeaders(req, entry.limitBytes);
+  checkBodyHeaders(req, entry.limitBytes, entry.bodyOptional);
   const doneReading = await reading.take(
     orgId,
     client,

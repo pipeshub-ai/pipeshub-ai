@@ -193,7 +193,8 @@ async def every_field_of_a_row_comes_back_as_it_was_saved(h: Harness) -> None:
     assert (await read(h, source, k))[k.id] == saved
     # and every value can be taken back out again
     [cleared] = await put(h, source, k, **{f: LedgerRow.__dataclass_fields__[f].default for f in full})
-    assert (await read(h, source, k))[k.id] == cleared
+    # except the round, which never goes back: a full sync takes a lower one as not sent
+    assert (await read(h, source, k))[k.id] == dataclasses.replace(cleared, round=full["round"])
 
 
 async def a_rolled_back_transaction_leaves_nothing(h: Harness) -> None:

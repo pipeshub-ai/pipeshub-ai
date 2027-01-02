@@ -512,11 +512,13 @@ tags:
 
       **New source.** A source is `active` as soon as it is created; there is no connection test.
 
-      **Sizes.** A body is at most 8 MB (1 MB for `/access/changes`, `/items/access`, `/delete`, `/status`, `/schema`, `/uploads/complete` and `/uploads/abort`), with at most 100 entries, 10,000 grants and 200,000 JSON arrays and objects (brackets inside text are not counted), and no object with more than 256 names. Fill a request by bytes as well as by count. Wait 60 seconds for an answer. Bodies are not compressed.
+      **Sizes.** A body is at most 8 MB (1 MB for `/access/changes`, `/items/access`, `/delete`, `/status`, `/schema`, `/uploads/complete`, `/uploads/abort`, `/sessions`, `/sessions/{sessionId}/complete` and `/sessions/{sessionId}/abort`), with at most 100 entries, 10,000 grants and 200,000 JSON arrays and objects (brackets inside text are not counted), and no object with more than 256 names. Fill a request by bytes as well as by count. Wait 60 seconds for an answer. Bodies are not compressed.
 
-      **Changes to this API.** New optional fields, codes, results, warnings and states may appear at any time: ignore fields you do not know and treat an unknown value as other. Unknown fields in a request are refused; these names are reserved for later: `count`, `deleteHold`, `deny`, `grantsRef`, `holdId`, `membersRef`, `orgGrants`, `session`, `syncId`, as are `inheritFrom: source`, the grant types `team`, `domain`, `anyone` and `role`, and nested groups.
+      **Changes to this API.** New optional fields, codes, results, warnings and states may appear at any time: ignore fields you do not know and treat an unknown value as other. Unknown fields in a request are refused; these names are reserved for later: `count`, `deleteHold`, `deny`, `grantsRef`, `holdId`, `membersRef`, `orgGrants`, as are `inheritFrom: source`, the grant types `team`, `domain`, `anyone` and `role`, and nested groups.
 
       Answers carry `Cache-Control: no-store`. `X-Request-ID` is accepted and answered.
+
+      **Full sync.** Only where `capabilities.fullSync` of `GET /ingest` is true. Open one with `POST /sessions` and a new `syncId`, start to read your source only after it has answered, push everything the source has with `session` (the `sessionId` of the answer, not your `syncId`) on `/groups`, `/containers` and `/items`, then `complete` with the number of distinct ids of each kind you **meant to send** with `session`, failed requests included. Only after that, what was not sent is removed, in the background: watch `GET /sessions/{sessionId}`. An entry is also kept when a push or an access change about it was sent without `session` after `POST /sessions` had answered, and was accepted; leave it out of the numbers unless you also sent it with `session`. One that was already under way then may not keep it. An item or an empty container is deleted. A group, and a container that still holds something, stay and give nobody access until sent again. The sync is `held` for an admin when nothing was sent with `session` of a kind the source still has here, the counts differ, or more than 20 percent of a kind would go (for items also more than 10). A session expires 24 hours after it was opened or last named by a push. Nothing is removed after `abort`, expiry, or once the source was paused, resumed, deleted or restored.
 
       **Codes of a whole request**
 
@@ -530,6 +532,9 @@ tags:
       | `body_timeout` | Send the request again; on a slow line, send less at once. |
       | `source_paused` | Uploads and `PUT /schema`: wait until an admin resumes the source, then send again. |
       | `source_deleting` | Stop: the source is being removed. |
+      | `session_open` | Another full sync is open or still removing. Use its `syncId`, finish or abort it, or wait for `Retry-After`. |
+      | `session_closed` | Stop this full sync and open a new one with a new `syncId`. |
+      | `hold_changed` | Read what waits again, then decide. |
       | `not_supported_yet` | Do not repeat it: this is not supported yet. Nothing changed. |
       | `settings_changed` | Read the settings again, then save. |
       | `body_too_large` | Send less at once; `details` names the limit. |
@@ -588,6 +593,7 @@ tags:
       | `parent_not_defined` | Send the parent item; the link to it forms then. |
       | `group_not_defined` | Send the group. A deleted group needs a new id, and the access that named it has to be sent again. |
       | `email_pending` | Nothing to do now: the person has no access yet. If you need to send the entry again, it will appear as `resend_needed`. |
+      | `not_in_sync` | A full sync left it out: saved, but nobody reads through it. Send it again with its whole `access`. |
   - name: Custom Source Admin
     description: 'Credentials, settings and checks of a custom source, for organization admins who are signed in.
       A source itself is created and removed with the connector routes, and is active at once. Pause it with `POST
@@ -35966,6 +35972,11 @@ components:
       required:
       - groups
       properties:
+        session:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: The `sessionId` of the open full sync this belongs to, where `capabilities.fullSync` is true.
         groups:
           type: array
           items:
@@ -35978,6 +35989,11 @@ components:
       required:
       - containers
       properties:
+        session:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: The `sessionId` of the open full sync this belongs to, where `capabilities.fullSync` is true.
         containers:
           type: array
           items:
@@ -35990,6 +36006,11 @@ components:
       required:
       - items
       properties:
+        session:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: The `sessionId` of the open full sync this belongs to, where `capabilities.fullSync` is true.
         items:
           type: array
           items:
@@ -36058,6 +36079,170 @@ components:
             maxLength: 256
           maxItems: 100
           description: '`uploadId` values from `/uploads`.'
+    IngestSessionRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - syncId
+      properties:
+        syncId:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: ^[^\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]+$
+          description: A name you choose, new for each full sync. The same name gives the same session.
+    IngestSessionCounts:
+      type: object
+      additionalProperties: false
+      required:
+      - groups
+      - containers
+      - items
+      properties:
+        groups:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        containers:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        items:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    IngestSessionTally:
+      type: object
+      required:
+      - groups
+      - containers
+      - items
+      properties:
+        groups:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        containers:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        items:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    IngestSessionCompleteRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - counts
+      properties:
+        counts:
+          $ref: '#/components/schemas/IngestSessionCounts'
+    IngestFullSyncDecisionRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - decision
+      properties:
+        decision:
+          type: string
+          enum:
+          - approve
+          - reject
+    IngestSession:
+      type: object
+      required:
+      - sessionId
+      - syncId
+      - state
+      properties:
+        sessionId:
+          type: string
+        syncId:
+          type: string
+        state:
+          type: string
+          description: '`open`: taking pushes. `sweeping`: removing what was not sent. `held`: waits for an admin. `done`.
+            The others removed nothing more: `rejected`, `cancelled`, `aborted`, `expired`, `stopped`, and `failed` (the
+            removal failed 5 times over at least an hour).'
+          x-extensible-enum:
+          - open
+          - sweeping
+          - held
+          - done
+          - rejected
+          - cancelled
+          - aborted
+          - expired
+          - stopped
+          - failed
+        reason:
+          type: string
+          description: 'Only when `failed`: `error`, or `busy` when the entries could not be locked.'
+          x-extensible-enum:
+          - error
+          - busy
+        expiresAt:
+          type: string
+          format: date-time
+        counts:
+          $ref: '#/components/schemas/IngestSessionTally'
+        hold:
+          type: object
+          properties:
+            holdId:
+              type: string
+            reason:
+              type: string
+              x-extensible-enum:
+              - source_empty
+              - counts_mismatch
+              - too_many_deletes
+            kinds:
+              type: array
+              items:
+                type: string
+            notSeen:
+              $ref: '#/components/schemas/IngestSessionTally'
+            received:
+              $ref: '#/components/schemas/IngestSessionTally'
+            badIds:
+              type: array
+              items:
+                type: string
+              description: Up to 20 ids that were sent and cannot be stored, which is why counts can differ.
+        removed:
+          type: integer
+          description: Items and containers deleted.
+        emptied:
+          type: integer
+          description: Groups and containers that now give nobody access.
+        left:
+          type: integer
+          description: Too large to remove at once and still there; `/problems` lists them as `not_removed`.
+    IngestHeldFullSync:
+      type: object
+      required:
+      - held
+      properties:
+        held:
+          type: object
+          nullable: true
+          oneOf:
+          - $ref: '#/components/schemas/IngestSession'
+          # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+          - { type: object, nullable: true, enum: [null] }
+        failed:
+          type: object
+          nullable: true
+          description: The last full sync of the source, if it failed.
+          oneOf:
+          - $ref: '#/components/schemas/IngestSession'
+          # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+          - { type: object, nullable: true, enum: [null] }
+      example:
+        held: null
+        failed: null
     IngestStatusRequest:
       type: object
       additionalProperties: false
@@ -36180,6 +36365,7 @@ components:
           - parent_not_defined
           - group_not_defined
           - email_pending
+          - not_in_sync
         ref:
           type: string
           description: Your own id or address that the warning is about.
@@ -36825,7 +37011,11 @@ components:
         openSession:
           type: object
           nullable: true
-          description: Reserved; always `null`.
+          description: The full sync that is open, or `null`.
+          oneOf:
+          - $ref: '#/components/schemas/IngestSession'
+          # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+          - { type: object, nullable: true, enum: [null] }
         resyncRequired:
           type: boolean
         resendNeeded:
@@ -36863,11 +37053,15 @@ components:
           description: '`indexing_failed`: it cannot be found in search, and `message` says why, as `indexingReason` of `/status`
             does. `unresolved`: its access could not be applied in full. `parent_in_other_container`: its parent
             is in another container. `resend_needed`: send the entry again with its whole `access`, at the version
-            it has.'
+            it has. `not_in_sync`: the last full sync did not include
+            it, so nobody reads through it until it is sent again. `not_removed`: it should have gone and is too large to remove
+            at once.'
           x-extensible-enum:
           - indexing_failed
           - unresolved
           - resend_needed
+          - not_removed
+          - not_in_sync
           - parent_in_other_container
         message:
           type: string
@@ -37452,6 +37646,19 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     IngestSourceUnavailable:
       description: '`source_deleting`, or for uploads and the schema `source_paused`: the source does not take this now.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    IngestPushConflict:
+      description: '`source_deleting`: the source is being removed. `session_closed`: the `session` named is not the open
+        full sync of this source; nothing was saved.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    IngestSessionConflict:
+      description: '`session_open`, `session_closed`, `source_paused` or `source_deleting`: see the codes of a whole request.'
       content:
         application/json:
           schema:
@@ -38073,6 +38280,18 @@ x-ingest-codes:
       status: 409
       retryable: false
       action: 'Stop: the source is being removed.'
+    session_open:
+      status: 409
+      retryable: true
+      action: Another full sync is open or still removing. Use its `syncId`, finish or abort it, or wait for `Retry-After`.
+    session_closed:
+      status: 409
+      retryable: false
+      action: Stop this full sync and open a new one with a new `syncId`.
+    hold_changed:
+      status: 409
+      retryable: false
+      action: Read what waits again, then decide.
     not_supported_yet:
       status: 409
       retryable: false
@@ -38225,6 +38444,8 @@ x-ingest-codes:
       action: Send the group. A deleted group needs a new id, and the access that named it has to be sent again.
     email_pending:
       action: 'Nothing to do now: the person has no access yet. If you need to send the entry again, it will appear as `resend_needed`.'
+    not_in_sync:
+      action: 'A full sync left it out: saved, but nobody reads through it. Send it again with its whole `access`.'
 x-ingest-reserved-fields:
 - count
 - deleteHold
@@ -38233,8 +38454,6 @@ x-ingest-reserved-fields:
 - holdId
 - membersRef
 - orgGrants
-- session
-- syncId
 x-ingest-file-types:
 - pdf
 - docx
@@ -76335,7 +76554,7 @@ paths:
         '408':
           $ref: '#/components/responses/IngestBodyTimeout'
         '409':
-          $ref: '#/components/responses/IngestSourceUnavailable'
+          $ref: '#/components/responses/IngestPushConflict'
         '413':
           $ref: '#/components/responses/IngestBodyTooLarge'
         '415':
@@ -76430,7 +76649,7 @@ paths:
         '408':
           $ref: '#/components/responses/IngestBodyTimeout'
         '409':
-          $ref: '#/components/responses/IngestSourceUnavailable'
+          $ref: '#/components/responses/IngestPushConflict'
         '413':
           $ref: '#/components/responses/IngestBodyTooLarge'
         '415':
@@ -76738,7 +76957,7 @@ paths:
         '408':
           $ref: '#/components/responses/IngestBodyTimeout'
         '409':
-          $ref: '#/components/responses/IngestSourceUnavailable'
+          $ref: '#/components/responses/IngestPushConflict'
         '413':
           $ref: '#/components/responses/IngestBodyTooLarge'
         '415':
@@ -76979,6 +77198,251 @@ paths:
           $ref: '#/components/responses/IngestBodyTooLarge'
         '415':
           $ref: '#/components/responses/IngestUnsupportedMedia'
+        '429':
+          $ref: '#/components/responses/IngestTooManyRequests'
+        '503':
+          $ref: '#/components/responses/IngestServerBusy'
+  /connectors/{connectorId}/ingest/sessions:
+    post:
+      tags:
+      - Custom Source Push
+      summary: Open a full sync
+      description: Only where `capabilities.fullSync` is true, else `404 not_offered`. One full sync of a source at a time. Opening a new one cancels one that is `held`.
+      operationId: openIngestSession
+      x-pipeshub-sdk: true
+      security:
+      - ingestCredential:
+        - connector:ingest
+      parameters:
+      - $ref: '#/components/parameters/IngestConnectorId'
+      requestBody:
+        required: true
+        description: See the schema.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IngestSessionRequest'
+            examples:
+              one:
+                summary: Example
+                value:
+                  syncId: nightly-2026-10-14
+      responses:
+        '200':
+          description: The session of this syncId, opened before.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestSession'
+              examples:
+                same:
+                  summary: The session of this syncId, opened before.
+                  value:
+                    sessionId: 7c9e6679f4254b6da6ad1f0f6f7a1c2e
+                    syncId: nightly-2026-10-14
+                    state: open
+                    expiresAt: '2026-10-15T02:00:00+00:00'
+        '201':
+          description: Opened by this request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestSession'
+              examples:
+                opened:
+                  summary: Opened by this request.
+                  value:
+                    sessionId: 7c9e6679f4254b6da6ad1f0f6f7a1c2e
+                    syncId: nightly-2026-10-14
+                    state: open
+                    expiresAt: '2026-10-15T02:00:00+00:00'
+        '400':
+          $ref: '#/components/responses/IngestInvalidRequest'
+        '401':
+          $ref: '#/components/responses/IngestNotAuthenticated'
+        '403':
+          $ref: '#/components/responses/IngestWrongCredential'
+        '404':
+          $ref: '#/components/responses/IngestNotFound'
+        '408':
+          $ref: '#/components/responses/IngestBodyTimeout'
+        '409':
+          $ref: '#/components/responses/IngestSessionConflict'
+        '413':
+          $ref: '#/components/responses/IngestBodyTooLarge'
+        '415':
+          $ref: '#/components/responses/IngestUnsupportedMedia'
+        '429':
+          $ref: '#/components/responses/IngestTooManyRequests'
+        '503':
+          $ref: '#/components/responses/IngestServerBusy'
+  /connectors/{connectorId}/ingest/sessions/{sessionId}:
+    get:
+      tags:
+      - Custom Source Push
+      summary: Get a full sync
+      description: The state of the session, and of the removal after `complete`.
+      operationId: getIngestSession
+      x-pipeshub-sdk: true
+      security:
+      - ingestCredential:
+        - connector:ingest
+      parameters:
+      - $ref: '#/components/parameters/IngestConnectorId'
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+      responses:
+        '200':
+          description: The session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestSession'
+              examples:
+                sweeping:
+                  summary: The session.
+                  value:
+                    sessionId: 7c9e6679f4254b6da6ad1f0f6f7a1c2e
+                    syncId: nightly-2026-10-14
+                    state: sweeping
+                    counts:
+                      groups: 12
+                      containers: 40
+                      items: 3100
+        '400':
+          $ref: '#/components/responses/IngestInvalidRequest'
+        '401':
+          $ref: '#/components/responses/IngestNotAuthenticated'
+        '403':
+          $ref: '#/components/responses/IngestWrongCredential'
+        '404':
+          $ref: '#/components/responses/IngestNotFound'
+        '429':
+          $ref: '#/components/responses/IngestTooManyRequests'
+        '503':
+          $ref: '#/components/responses/IngestServerBusy'
+  /connectors/{connectorId}/ingest/sessions/{sessionId}/complete:
+    post:
+      tags:
+      - Custom Source Push
+      summary: Finish a full sync
+      description: States how many distinct ids of each kind the client meant to send. Removal of what was not sent starts after this answer. The same counts again answer the present state.
+      operationId: completeIngestSession
+      x-pipeshub-sdk: true
+      security:
+      - ingestCredential:
+        - connector:ingest
+      parameters:
+      - $ref: '#/components/parameters/IngestConnectorId'
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+      requestBody:
+        required: true
+        description: See the schema.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IngestSessionCompleteRequest'
+            examples:
+              all:
+                summary: Example
+                value:
+                  counts:
+                    groups: 12
+                    containers: 40
+                    items: 3100
+      responses:
+        '200':
+          description: The session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestSession'
+              examples:
+                sweeping:
+                  summary: The session.
+                  value:
+                    sessionId: 7c9e6679f4254b6da6ad1f0f6f7a1c2e
+                    syncId: nightly-2026-10-14
+                    state: sweeping
+                    counts:
+                      groups: 12
+                      containers: 40
+                      items: 3100
+        '400':
+          $ref: '#/components/responses/IngestInvalidRequest'
+        '401':
+          $ref: '#/components/responses/IngestNotAuthenticated'
+        '403':
+          $ref: '#/components/responses/IngestWrongCredential'
+        '404':
+          $ref: '#/components/responses/IngestNotFound'
+        '408':
+          $ref: '#/components/responses/IngestBodyTimeout'
+        '409':
+          $ref: '#/components/responses/IngestSessionConflict'
+        '413':
+          $ref: '#/components/responses/IngestBodyTooLarge'
+        '415':
+          $ref: '#/components/responses/IngestUnsupportedMedia'
+        '429':
+          $ref: '#/components/responses/IngestTooManyRequests'
+        '503':
+          $ref: '#/components/responses/IngestServerBusy'
+  /connectors/{connectorId}/ingest/sessions/{sessionId}/abort:
+    post:
+      tags:
+      - Custom Source Push
+      summary: Give up a full sync
+      description: Nothing is removed after this, also when removal had started.
+      operationId: abortIngestSession
+      x-pipeshub-sdk: true
+      security:
+      - ingestCredential:
+        - connector:ingest
+      parameters:
+      - $ref: '#/components/parameters/IngestConnectorId'
+      - name: sessionId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+      responses:
+        '200':
+          description: The session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestSession'
+              examples:
+                aborted:
+                  summary: The session.
+                  value:
+                    sessionId: 7c9e6679f4254b6da6ad1f0f6f7a1c2e
+                    syncId: nightly-2026-10-14
+                    state: aborted
+        '400':
+          $ref: '#/components/responses/IngestInvalidRequest'
+        '401':
+          $ref: '#/components/responses/IngestNotAuthenticated'
+        '403':
+          $ref: '#/components/responses/IngestWrongCredential'
+        '404':
+          $ref: '#/components/responses/IngestNotFound'
+        '409':
+          $ref: '#/components/responses/IngestSessionConflict'
         '429':
           $ref: '#/components/responses/IngestTooManyRequests'
         '503':
@@ -77933,6 +78397,124 @@ paths:
         '409':
           description: '`not_supported_yet`: every request that passes the other checks. Nothing changed. Sending it
             again gives the same answer.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          $ref: '#/components/responses/IngestBodyTooLarge'
+        '415':
+          $ref: '#/components/responses/IngestUnsupportedMedia'
+        '429':
+          $ref: '#/components/responses/IngestTooManyRequests'
+        '503':
+          $ref: '#/components/responses/IngestServerBusy'
+  /connectors/{connectorId}/ingest-admin/full-sync:
+    get:
+      tags:
+      - Custom Source Admin
+      summary: Get the full sync that waits for a decision
+      description: For an organization admin who is signed in. `held` is null when none waits.
+      operationId: getIngestHeldFullSync
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IngestConnectorId'
+      responses:
+        '200':
+          description: The held full sync, if any.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestHeldFullSync'
+              examples:
+                one:
+                  summary: One waits
+                  value:
+                    held:
+                      sessionId: 7c9e6679f4254b6da6ad1f0f6f7a1c2e
+                      syncId: nightly-2026-10-14
+                      state: held
+                      hold:
+                        holdId: 0f8fad5bd9cb469fa16570867728950e
+                        reason: too_many_deletes
+                        kinds:
+                        - items
+                        notSeen:
+                          groups: 0
+                          containers: 0
+                          items: 900
+                        received:
+                          groups: 12
+                          containers: 40
+                          items: 2200
+        '401':
+          $ref: '#/components/responses/IngestAdminNotAuthenticated'
+        '403':
+          $ref: '#/components/responses/IngestAdminRefused'
+        '404':
+          $ref: '#/components/responses/IngestAdminNotFound'
+        '429':
+          $ref: '#/components/responses/IngestTooManyRequests'
+        '503':
+          $ref: '#/components/responses/IngestServerBusy'
+  /connectors/{connectorId}/ingest-admin/full-sync/{holdId}/decision:
+    post:
+      tags:
+      - Custom Source Admin
+      summary: Approve or reject a held full sync
+      description: For an organization admin who is signed in. `approve` removes what is still not sent; `reject` removes
+        nothing. The same decision again changes nothing.
+      operationId: decideIngestFullSync
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/IngestConnectorId'
+      - name: holdId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+      requestBody:
+        required: true
+        description: The decision.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IngestFullSyncDecisionRequest'
+            examples:
+              approve:
+                summary: Approve
+                value:
+                  decision: approve
+      responses:
+        '200':
+          description: The session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestSession'
+              examples:
+                rejected:
+                  summary: The session.
+                  value:
+                    sessionId: 7c9e6679f4254b6da6ad1f0f6f7a1c2e
+                    syncId: nightly-2026-10-14
+                    state: rejected
+        '400':
+          $ref: '#/components/responses/IngestInvalidRequest'
+        '401':
+          $ref: '#/components/responses/IngestAdminNotAuthenticated'
+        '403':
+          $ref: '#/components/responses/IngestAdminRefused'
+        '404':
+          $ref: '#/components/responses/IngestAdminNotFound'
+        '408':
+          $ref: '#/components/responses/IngestBodyTimeout'
+        '409':
+          description: '`hold_changed`, `not_supported_yet` or `source_deleting`.'
           content:
             application/json:
               schema:

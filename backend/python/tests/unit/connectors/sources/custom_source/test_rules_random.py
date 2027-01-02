@@ -887,14 +887,16 @@ class Run:
         self.finish_jobs()
         stored = self.stored()
         gone = self.product.sweep(f"s{session}")
-        expected = self.model.sweep(session)
+        expected = self.model.sweep(session, self.product.left)
         assert gone == expected, f"swept {sorted(gone)}, expected {sorted(expected)}"
         for key in gone:
             if self.product.rows[key].state == "deleting":
                 self.model.nodes[key].state = "deleting"
         for key, (grants, _) in stored.items():
             left = self.product.links[key].grants
-            many = key[0] != "item" and len(grants - left) > self.limits["MAX_INLINE_GRANTS"]
+            # A closed list is emptied by its job, which this model runs at once.
+            closed = self.product.rows[key].last_error == rules.NOT_IN_SYNC
+            many = not closed and key[0] != "item" and len(grants - left) > self.limits["MAX_INLINE_GRANTS"]
             assert not many, f"the sweep emptied {key} at once"
         self.check(f"sweep {sorted(gone)}")
 

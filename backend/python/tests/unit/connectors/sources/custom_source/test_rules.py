@@ -1710,7 +1710,7 @@ def test_a_list_file_does_not_repair_a_lost_parent_before_the_removals(w: Memory
     saved(w.push(box("top", 1, access(1, "none", ANN), session="with")))
     saved(w.push(Change("container", "c2", access=long_list(w, 2, BOB))))
     saved(w.push(Change("container", "low", access=long_list(w, 2, BOB, CAT, inherit="parent"))))
-    assert w.links[("container", "low")].follows is None
+    assert w.readers("container", "low") <= {"ann", "bob", "cat"}
     w.finish_jobs()
     assert w.readers("container", "low") == {"ann", "bob", "cat"}
 
@@ -1894,22 +1894,46 @@ def test_a_full_sync_takes_a_long_list_away_with_a_job(long: MemoryWriter, key: 
         if (change.entity, change.external_id) != key:
             saved(w.push(replace(change, session="s1")))
     assert w.sweep("s1") == {key}
+    if key[0] == "group":
+        # Emptied in place, which takes a job: the writer, which has none, refuses and the full sync counts it as left.
+        assert w.rows[key].state == "live" and w.links[key].grants == frozenset()
+        return
     assert w.rows[key].list_job == "removing"
     w.finish_jobs()
     assert w.links[key].grants == frozenset()
     assert w.state(*key) == "swept"
     again = Change(*key, version=1, content=Content(title="n"), access=access(1, "none", ANN))
-    refused(w.push(again), "group_id_retired" if key[0] == "group" else "item_deleted")
+    refused(w.push(again), "item_deleted")
 
 
-def test_a_full_sync_keeps_a_container_that_still_has_items(w: MemoryWriter) -> None:
-    put(w, acc=access(10, "container"))
+def test_a_full_sync_closes_a_container_that_still_has_items(w: MemoryWriter) -> None:
+    saved(w.push(box("c1", 2, access(2, "none", BOB))))
+    put(w, acc=access(10, "container", ANN))
+    assert w.readers("item", "i") == {"ann", "bob"}
     w.open_sync("s1")
     for change in (item("i", 10), box("c2", 1)):
         saved(w.push(change))
-    assert w.sweep("s1") == set()
+    assert w.sweep("s1") == {("container", "c1")}
     assert w.state("container", "c1") == "live"
-    assert w.readers("item", "i") == {"ann"}
+    # What is named on the item stays; what came from the container goes.
+    assert (w.readers("container", "c1"), w.readers("item", "i")) == (set(), {"ann"})
+    assert w.sweep("s1") == set()  # closed once
+    # An older list stays refused; the same one opens it again.
+    assert w.push(box("c1", 2, access(1, "none", BOB, ANN))).error is not None
+    saved(w.push(box("c1", 2, access(2, "none", BOB))))
+    assert w.readers("item", "i") == {"ann", "bob"}
+
+
+def test_a_full_sync_empties_a_group_and_the_next_push_fills_it(w: MemoryWriter) -> None:
+    saved(w.push(team("g", 1, BOB)))
+    w.open_sync("s1")
+    assert ("group", "g") in w.sweep("s1")
+    assert (w.state("group", "g"), w.links[("group", "g")].grants) == ("live", frozenset())
+    assert ("group", "g") not in w.sweep("s1")
+    w.open_sync("s2")
+    assert ("group", "g") not in w.sweep("s2")  # emptied is no candidate again
+    saved(w.push(team("g", 1, BOB)))
+    assert {g.email for g in w.links[("group", "g")].grants} == {BOB.email}
 
 
 def test_a_full_sync_takes_a_container_that_holds_only_containers(w: MemoryWriter) -> None:
@@ -2564,3 +2588,72 @@ def test_after_a_restore_a_left_out_place_counts_only_where_none_is_stored(
     assert decision.error is None
     assert (w.rows[(stored.entity, stored.external_id)].restore_id == "r1") is confirmed
 
+
+# ---------------------------------------------------------------- what a full sync closed
+
+
+_NOTHING = Facts(removing_lists=0, removals_left=0, has_children=False, has_items=False, below=0, parent_cycle=False,
+                 source_uses_all=False, paused=False, deleting_below=False, deleting_above=False, stored_grants=frozenset())
+
+
+def _closed_group() -> MemoryWriter:
+    w = MemoryWriter()
+    w.accounts = {f"{n}@x.io": n for n in ("ann", "bob", "cat")}
+    saved(w.push(team("g", 1, BOB)))
+    w.open_sync("s1")
+    assert ("group", "g") in w.sweep("s1")
+    return w
+
+
+def _add_ann(w: MemoryWriter) -> Decision:
+    v = w.rows[("group", "g")].access_version
+    return w.change(AccessChange("group", "g", version=v + 1, base_version=v, add=(ANN,), remove=()))
+
+
+def test_nobody_is_added_to_a_closed_group_by_a_change() -> None:
+    w = _closed_group()
+    refused(_add_ann(w), "base_version_mismatch")
+    assert w.links[("group", "g")].grants == frozenset()
+
+
+@pytest.mark.parametrize("members", [(BOB,), (BOB, ANN)], ids=["the same list", "another list"])
+def test_the_whole_list_opens_a_closed_group_also_at_the_same_version(members: tuple[Grant, ...]) -> None:
+    w = _closed_group()
+    v = w.rows[("group", "g")].access_version
+    saved(w.push(team("g", v, *members)))
+    assert w.links[("group", "g")].grants == frozenset(members)
+    assert w.rows[("group", "g")].last_error is None
+
+
+def test_an_older_list_does_not_open_a_closed_group() -> None:
+    w = MemoryWriter()
+    w.accounts = {f"{n}@x.io": n for n in ("ann", "bob")}
+    saved(w.push(team("g", 2, BOB)))
+    w.open_sync("s1")
+    w.sweep("s1")
+    refused(w.push(team("g", 1, BOB)), "stale_access_version")
+    assert w.links[("group", "g")].grants == frozenset()
+
+
+def test_a_rename_of_a_closed_folder_links_nothing_and_says_so() -> None:
+    w = MemoryWriter()
+    w.accounts = {f"{n}@x.io": n for n in ("ann", "bob")}
+    saved(w.push(box("p", 1, access(1, "none", ANN))))
+    saved(w.push(box("c", 1, access(1, "parent", BOB), parent="p")))
+    saved(w.push(item("i", 1, container="c", access=access(1, "container"))))
+    w.open_sync("s1")
+    saved(w.push(box("p", 1, access(1, "none", ANN))))
+    saved(w.push(item("i", 1, container="c", access=access(1, "container"))))
+    w.sweep("s1")
+    assert w.readers("container", "c") == set()
+    decision = w.push(box("c", 2, name="new"))
+    assert decision.error is None and [x.code for x in decision.warnings] == ["not_in_sync"]
+    assert w.readers("container", "c") == set()
+
+
+def test_a_closed_entry_with_something_stored_again_is_closed_again() -> None:
+    w = _closed_group()
+    row = w.rows[("group", "g")]
+    facts = replace(_NOTHING, stored_grants=frozenset({ANN}))
+    assert rules.decide_delete(row, DeleteTarget("group", "g", sweep_round=row.round + 1), NOW, facts).writes
+    assert not rules.decide_delete(row, DeleteTarget("group", "g", sweep_round=row.round + 1), NOW, _NOTHING).writes

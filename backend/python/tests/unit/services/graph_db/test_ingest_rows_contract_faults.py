@@ -197,7 +197,7 @@ class _Store:
             there = self.db.get(LEDGER, row.id, tx)
             if there is None or (there.org_id, there.connector_id) != (org, row.connector_id):
                 raise LookupError("not there")
-            self._write(tx, LEDGER, row.id, row)
+            self._write(tx, LEDGER, row.id, dataclasses.replace(row, round=max(there.round, row.round)))
 
     async def mark_unresolved(self, tx: str, org: str, connector: str, ids: list, reason: str) -> int:
         self._in_tx(org, connector)
