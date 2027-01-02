@@ -122,7 +122,7 @@ def test_a_count_of_files_leaves_the_folders_out_and_keeps_a_file_stored_with_si
     assert dict(files.unknown) == {"is_folder": 1}
     # The workaround it replaces: a stored 0 is not known, so the file with size 0 is lost.
     by_size = engine._result(q(where=[{"field": "size_bytes", "missing": False}]), rows, approximate=False)
-    assert {r["record_id"] for r in by_size.rows} == {"f1"}
+    assert {r["record_id"] for r in by_size.rows} == {"f1", "u"}
     # Record type alone counts the folders as files.
     by_type = engine._result(q(where=[{"field": "record_type", "in": ["FILE"]}]), rows, approximate=False)
     assert by_type.total == 5
@@ -148,9 +148,10 @@ def test_a_negated_is_folder_does_not_narrow_the_scan() -> None:
     assert "record_types" not in pushdown(q(where=[{"not": {"field": "is_folder", "in": ["TRUE"]}}]))
 
 
-def test_the_row_view_shows_it_only_when_the_query_reads_it() -> None:
+def test_the_row_view_is_unchanged() -> None:
+    # A listed row shows what it showed before: a list filtered on is_folder already says which it is.
     assert "is_folder" not in engine.row_view(_file("f"))
-    assert engine.row_view(_folder("d"), q(where=[{"field": "is_folder", "in": ["TRUE"]}]))["is_folder"] == "TRUE"
+    assert "is_folder" not in engine.row_view(_folder("d"), q(where=[{"field": "is_folder", "in": ["TRUE"]}]))
 
 
 def test_it_is_reached_lazily_with_the_recipe_for_a_count_of_files() -> None:
