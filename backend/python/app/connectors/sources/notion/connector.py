@@ -354,8 +354,12 @@ _COMMENT_DIGEST_PREFIX = "comments:"
 # What a read of every comment of a page that found none writes in place of a digest (which is hex).
 _COMMENTS_NONE = f"{_COMMENT_DIGEST_PREFIX}none"
 # Notion answered 403 on some of the page's comments (the integration lacks Read comments, or the reader cannot see
-# them): unknown, not none, and the run says how many. A 404 (a block gone meanwhile) leaves no part at all.
+# them): unknown, not none, and the run says how many. ``comments:refused:<digest>`` when the read found comments on
+# the blocks Notion did answer: those are indexed, and a later read that finds them gone must save the page.
 _COMMENTS_REFUSED = f"{_COMMENT_DIGEST_PREFIX}refused"
+# A 404 on some comments (a block gone meanwhile) that found comments elsewhere: ``comments:partial:<digest>``. One
+# that found none leaves no part at all.
+_COMMENTS_PARTIAL = f"{_COMMENT_DIGEST_PREFIX}partial"
 # The reason a run shows when a parent page that was not synced yet could not be checked with Notion.
 _PLACEHOLDER_UNCHECKED = "Some pages whose parent page was not synced yet could not be checked with Notion."
 # A run whose database row values were not stored: they read as unknown until the rows are read again.
@@ -415,13 +419,40 @@ def _with_block_comments_owed(revision: str | None) -> str | None:
 
 
 def _comment_part(revision: str | None) -> str | None:
-    """The revision's comment part: a digest, ``comments:none``, ``comments:refused``, or None when it has none."""
+    """The revision's comment part (see ``_comment_state``), or None when it has none."""
     return next((p for p in _revision_parts(revision)[1] if p.startswith(_COMMENT_DIGEST_PREFIX)), None)
 
 
+def _part_state(part: str | None) -> tuple[str | None, str | None]:
+    """A comment part read apart: whether the read that wrote it saw every comment, and the digest of the comments it
+    indexed. ("read", digest) or ("read", None) for ``comments:none``; ("refused" | "partial", digest or None) for a
+    read Notion refused some of; (None, None) for no part."""
+    if part is None:
+        return None, None
+    body = part.removeprefix(_COMMENT_DIGEST_PREFIX)
+    for state, form in (("refused", _COMMENTS_REFUSED), ("partial", _COMMENTS_PARTIAL)):
+        mark = form.removeprefix(_COMMENT_DIGEST_PREFIX)
+        if body == mark or body.startswith(f"{mark}:"):
+            return state, body.removeprefix(mark).removeprefix(":") or None
+    return "read", None if part == _COMMENTS_NONE else body
+
+
+def _comment_state(revision: str | None) -> tuple[str | None, str | None]:
+    return _part_state(_comment_part(revision))
+
+
+def _comments_part_for(state: str, digest: str | None) -> str | None:
+    """The comment part a read writes: ``state`` as ``_part_state`` names it, ``digest`` of the comments it found."""
+    if state == "read":
+        return f"{_COMMENT_DIGEST_PREFIX}{digest}" if digest else _COMMENTS_NONE
+    if state == "refused":
+        return f"{_COMMENTS_REFUSED}:{digest}" if digest else _COMMENTS_REFUSED
+    return f"{_COMMENTS_PARTIAL}:{digest}" if digest else None
+
+
 def _is_comments_read_part(part: str) -> bool:
-    """A digest or ``comments:none``; ``comments:refused`` says they are unknown."""
-    return part.startswith(_COMMENT_DIGEST_PREFIX) and part != _COMMENTS_REFUSED
+    """A digest or ``comments:none``; a refused or partial read says some are unknown."""
+    return part.startswith(_COMMENT_DIGEST_PREFIX) and _part_state(part)[0] == "read"
 
 
 def _comments_read(revision: str | None) -> bool:
@@ -435,18 +466,16 @@ def _is_comment_attachment_id(external_id: str | None) -> bool:
     return (external_id or "").startswith(("ca_", "comment_attachment_"))
 
 
-# Parts that say what is still to read, not what was indexed. A read that found no comments and one refused them index
-# the same text, and so does a revision with no comment part (stored before this part was written, or by a refused
-# read before the refusal had a part of its own). A digest is indexed text: comments added, edited or removed.
-_NOT_INDEXED_PARTS = frozenset({_BLOCK_COMMENTS_OWED, _COMMENTS_NONE, _COMMENTS_REFUSED})
-
-
 def _as_indexed(revision: str | None) -> str | None:
-    """``revision`` without the parts that say what is still to read, not what was indexed."""
+    """``revision`` as what was indexed: without the owed mark and whether the comments read was complete, keeping the
+    digest of the comments it indexed. A read that found none, a refused read that found none and a revision with no
+    comment part (stored before that part was written) index the same text; a digest, refused or not, is indexed text."""
     if not revision:
         return revision
     head, parts = _revision_parts(revision)
-    return "|".join([head, *(p for p in parts if p not in _NOT_INDEXED_PARTS)])
+    digest = _comment_state(revision)[1]
+    kept = [p for p in parts if p != _BLOCK_COMMENTS_OWED and not p.startswith(_COMMENT_DIGEST_PREFIX)]
+    return "|".join([head, *kept, *([f"{_COMMENT_DIGEST_PREFIX}{digest}"] if digest else [])])
 
 
 def _read_in_full(records: list[tuple[Record, list[Permission]]] | None) -> bool:
@@ -458,16 +487,16 @@ def _with_comment_digest(
     revision: str | None, comments_by_block: dict[str, list[tuple[dict[str, Any], str]]]
 ) -> str | None:
     """``revision`` with a digest of the page's comments (ids and edit times) appended, or the mark that it has none."""
+    return f"{revision}|{_comments_part_for('read', _comment_digest(comments_by_block))}" if revision else revision
+
+
+def _comment_digest(comments_by_block: dict[str, list[tuple[dict[str, Any], str]]]) -> str | None:
+    """A digest of the comments read (ids and edit times), None when there are none."""
     stamps = sorted(
         f"{comment.get('id')}@{comment.get('last_edited_time')}"
         for items in comments_by_block.values() for comment, _ in items
     )
-    if not revision:
-        return revision
-    if not stamps:
-        return f"{revision}|{_COMMENTS_NONE}"
-    digest = hashlib.sha256("\n".join(stamps).encode()).hexdigest()[:16]
-    return f"{revision}|{_COMMENT_DIGEST_PREFIX}{digest}"
+    return hashlib.sha256("\n".join(stamps).encode()).hexdigest()[:16] if stamps else None
 
 
 def _user_email(user: object) -> str:
@@ -4900,11 +4929,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             self._comments_forbidden.discard(obj_id)
         # A read with a refusal did not read every block's comments: a page that owed them still does.
         owed = owed or (partly_read and existing is not None and _owes_block_comments(existing.external_revision_id))
-        revision = (
-            (f"{_edit_part(record.external_revision_id)}|{_COMMENTS_REFUSED}" if forbidden
-             else _edit_part(record.external_revision_id)) if partly_read
-            else _with_comment_digest(_edit_part(record.external_revision_id), comments_by_block)
+        revision = _edit_part(record.external_revision_id)
+        part = _comments_part_for(
+            "refused" if forbidden else "partial" if partly_read else "read", _comment_digest(comments_by_block),
         )
+        if revision and part:
+            revision = f"{revision}|{part}"
         record.external_revision_id = with_row_mark(_with_block_comments_owed(revision) if owed else revision, mark)
         if owed:
             self._block_comments_deferred.add(obj_id)
@@ -4917,12 +4947,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # What was indexed is the whole page, and only the revision's comment state moves: a page stored before a
         # read wrote that it found none, or one whose owed block comments turned out to be none. Not on one in our
         # trash: that write would skip the save's own rules for it.
-        # A refused read keeps none of the comments it did read in the revision. It skips the save only over a page
-        # stored from a refused read too (no comments read), where saving adds nothing: a page stored from a complete
-        # read is saved, so its stream reads the comments this read could see.
+        # Whether a read was complete is not indexed text; the digest of the comments it found is, refused or not.
         revision_only = (
             recheck_comments and same_edit and is_live_record(existing)
-            and (not partly_read or not _comments_read(existing.external_revision_id))
             and existing.external_revision_id != record.external_revision_id
             and _as_indexed(existing.external_revision_id) == _as_indexed(record.external_revision_id)
         )
