@@ -211,6 +211,140 @@ async def test_jira_status_and_label_filter_with_text(org: Org, monkeypatch: pyt
                          label="label and status")
 
 
+_CF = "com.atlassian.jira.plugin.system.customfieldtypes:"
+
+
+def _kind(field: dict[str, Any]) -> str:
+    return str((field.get("schema") or {}).get("custom") or "").removeprefix(_CF)
+
+
+async def test_jira_custom_field_values_filter_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A site's own select, version picker and user picker, as values a record query filters on. Needs the simulator's
+    custom-field catalogue (``--sim-env CONNSIM_JIRA_FIELDS=small``). The select and the version answer exactly what
+    the simulator serves; the user picker finds exactly the issues naming the person, and a value naming anyone else
+    is unknown, not a miss, since Jira keeps no list of the accounts it could not name."""
+    from app.agents.actions.knowledge_graph.ops import record_attributes as ra
+    from app.connectors.sources.atlassian.jira_cloud.connector import JiraConnector
+    from app.models import entities
+    from app.modules.retrieval.record_query import attributes as attr
+    from app.modules.retrieval.record_query.engine import run_record_query
+    from app.modules.retrieval.record_query.model import RecordQuery
+    from app.modules.retrieval.record_query.text_step import Match, run_text_step
+    from app.services.graph_db.common.record_query_rows import has_searchable_text
+
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
+    Router(monkeypatch, _atlassian).install()
+    basic = "Basic " + base64.b64encode(f"{JIRA_SA}:sim-token".encode()).decode()
+    sim = Sim({"Authorization": basic})
+    await sim.call("DELETE", "/_sim/faults")
+    await sim.call("POST", "/_sim/reset")
+    site = await sim.call("GET", "/rest/api/3/field")
+    catalogue = [f for f in site if f.get("custom") and int(f["id"].rpartition("_")[2]) >= 11_000]
+    if not catalogue:
+        pytest.skip("the simulator serves no custom-field catalogue (--sim-env CONNSIM_JIRA_FIELDS=small)")
+    people = [p for p in await sim.call("GET", "/_sim/users?detail=true") if p["email"] and p["account_type"] != "app"]
+    await sim.call("POST", "/_sim/jira/mutate", [{"op": "user_email", "user": p["email"], "visible": True} for p in people])
+    await org.setup([(p["email"], p["display_name"]) for p in people] + [(JIRA_SA, "Sync")])
+    email_of = {p["account_id"]: p["email"].lower() for p in people if p.get("account_id")}
+
+    by_kind: dict[str, list[dict[str, Any]]] = {}
+    for f in catalogue:
+        by_kind.setdefault(_kind(f), []).append(f)
+    wanted = [k for k in ("select", "version", "userpicker") if k in by_kind]
+    assert wanted == ["select", "version", "userpicker"], sorted(by_kind)
+
+    async def issues(jql: str, fields: list[str]) -> list[dict[str, Any]]:
+        out, token = [], None
+        while True:
+            page = await sim.call("POST", "/rest/api/3/search/jql", {
+                "jql": jql, "fields": ["project", *fields], "maxResults": 100, **({"nextPageToken": token} if token else {})})
+            out += page["issues"]
+            token = page.get("nextPageToken")
+            if not token:
+                return out
+
+    def value_of(kind: str, raw: Any) -> str | None:  # noqa: ANN401
+        if not isinstance(raw, dict):
+            return None
+        return raw.get("accountId") if kind == "userpicker" else raw.get("value") if kind == "select" else raw.get("name")
+
+    keys = [p["key"] for p in await sim.call("GET", "/rest/api/3/project")]
+    candidates = [f for k in wanted for f in by_kind[k]]
+    every = await issues(f"project in ({', '.join(keys)}) order by id", [f["id"] for f in candidates])
+    # For each kind, the field and project with the most issues holding a value, and that value's holders there.
+    chosen: dict[str, tuple[dict[str, Any], str, str]] = {}
+    for kind in wanted:
+        best: tuple[int, dict[str, Any], str, str] | None = None
+        for f in by_kind[kind]:
+            counts: dict[tuple[str, str], int] = {}
+            for i in every:
+                v = value_of(kind, i["fields"].get(f["id"]))
+                if v and (kind != "userpicker" or v in email_of):
+                    pk = (i["fields"]["project"]["key"], v)
+                    counts[pk] = counts.get(pk, 0) + 1
+            for (pk, v), n in counts.items():
+                if best is None or n > best[0]:
+                    best = (n, f, pk, v)
+        assert best is not None and best[0] >= 2, (kind, best and best[0])
+        chosen[kind] = (best[1], best[2], best[3])
+    project = chosen["select"][1]
+    fields = [c[0]["id"] for c in chosen.values()]
+    served = await issues(f"project = {project} order by id", fields)
+    select_field, _, select_value = chosen["select"]
+    holders = [i for i in served if value_of("select", i["fields"].get(select_field["id"])) == select_value]
+    assert len(holders) >= 2, len(holders)
+    marked = holders[:2]
+    for issue in marked:
+        await sim.call("PUT", f"/rest/api/3/issue/{issue['key']}",
+                       {"fields": {"description": _adf(f"Seen near the dock: {PHRASE}.")}})
+
+    connector = await org.add_connector(
+        JiraConnector, Connectors.JIRA.value, "Atlassian",
+        auth={"authType": "API_TOKEN", "baseUrl": ATLASSIAN_SITE, "email": JIRA_SA, "apiToken": "sim-token"},
+        sync={"project_keys": {"operator": "in", "type": "list", "value": [project]}})
+    await org.full_sync(connector)
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "TICKET"]
+    ids = _by_external(docs)
+    assert set(ids) == {str(i["id"]) for i in served}, (len(ids), len(served))
+    await org.index(connector, kinds={"TICKET"})
+    apps = [connector.connector_id]
+    context = await org.context(JIRA_SA)
+    catalog = await ra.load_catalog({"config_service": org.config}, context)
+
+    async def ask(where: list[dict[str, Any]], text: bool = False) -> Any:  # noqa: ANN401
+        query = RecordQuery.model_validate({"limit": 50, "where": where,
+                                            **({"text": {"about": PHRASE, "phrases": [PHRASE]}} if text else {})})
+        binding = await catalog.covered(attr.bind(query, catalog.definitions))
+        return await run_record_query(org.p, context, query, deadline_seconds=120, apps=apps, attributes=binding,
+                                      people_and_companies=True)
+
+    def key(field_id: str) -> str:
+        return f"{connector.connector_id}/{field_id}"
+
+    for kind in ("select", "version"):
+        f, _, v = chosen[kind]
+        want = {ids[str(i["id"])] for i in served if value_of(kind, i["fields"].get(f["id"])) == v}
+        result = await ask([{"field": key(f["id"]), "in": [v]}])
+        assert (result.total, exact(result)) == (len(want), True), (kind, result.total, result.unknown, result.not_exact)
+        assert set(result.matched_ids) == want, kind
+    with_text = await ask([{"field": key(select_field["id"]), "in": [select_value]}], text=True)
+    assert set(with_text.matched_ids) == {ids[str(i["id"])] for i in holders}
+    matches = [Match(str(r["_key"]), str(r["virtualRecordId"]) if r.get("virtualRecordId") else None,
+                     has_searchable_text(r)) for r in with_text.matched_rows]
+    outcome = await run_text_step(RecordQuery.model_validate({"text": {"about": PHRASE, "phrases": [PHRASE]}}).text,
+                                  matches, org.text, approximate=with_text.approximate, limit=50, deadline_seconds=30)
+    assert phrase_count(outcome, PHRASE) == (len(marked), True), outcome
+    assert set(outcome.ranked[:len(marked)]) == {ids[str(i["id"])] for i in marked}
+
+    person_field, _, account = chosen["userpicker"]
+    named = [i for i in served if value_of("userpicker", i["fields"].get(person_field["id"])) == account]
+    others = [i for i in served if (v := value_of("userpicker", i["fields"].get(person_field["id"]))) and v != account]
+    result = await ask([{"field": key(person_field["id"]), "in": [email_of[account]]}])
+    assert set(result.matched_ids) == {ids[str(i["id"])] for i in named}, (len(result.matched_ids), len(named))
+    assert result.total == len(named)
+    assert result.unknown.get(key(person_field["id"]), 0) == len(others), (result.unknown, len(others))
+
+
 # ---- Linear ----------------------------------------------------------------------------------------------------
 
 # The generated workspace's viewer key (the simulator's tests/linear_world.py).
