@@ -103,9 +103,10 @@ def test_a_row_outside_the_key_is_in_no_negation_of_a_condition_on_it(where: lis
 def test_a_negated_any_of_over_two_data_sources_keys_matches_the_rows_neither_branch_holds_for() -> None:
     """Neither Build in Tasks nor without a Stage in Deals: a Tasks row is judged by the Tasks branch and a Deals row by
     the Deals branch, the branch whose key does not apply to it being no match. The page, outside both keys, stays out."""
-    where = [{"not": {"any_of": [{"field": TASKS_STAGE, "in": ["Build"]}, {"field": DEALS_STAGE, "missing": True}]}}]
+    # The evaluator reads stored option ids; binding the query maps a label to its ids first (``attributes.options_of``).
+    where = [{"not": {"any_of": [{"field": TASKS_STAGE, "in": ["o-build"]}, {"field": DEALS_STAGE, "missing": True}]}}]
     assert _ask(where, list(_notion_rows().values()), DEFS) == ({"retired", "empty", "deal"}, {})
-    plain = [{"any_of": [{"field": TASKS_STAGE, "in": ["Build"]}, {"field": DEALS_STAGE, "missing": False}]}]
+    plain = [{"any_of": [{"field": TASKS_STAGE, "in": ["o-build"]}, {"field": DEALS_STAGE, "missing": False}]}]
     assert _ask(plain, list(_notion_rows().values()), DEFS) == ({"shipped", "deal"}, {})
 
 
