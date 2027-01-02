@@ -60,14 +60,16 @@ async def test_a_step_registered_twice_runs_once_and_other_services_are_not_affe
 
 @pytest.mark.asyncio
 async def test_the_call_returns_only_once_a_waiting_step_is_done() -> None:
+    entered = asyncio.Event()
     ready = asyncio.Event()
 
     async def waits(_container: object) -> None:
+        entered.set()
         await ready.wait()
 
     register_before_consumers("indexing", waits)
     run = asyncio.create_task(run_before_consumers("indexing", object()))
-    await asyncio.sleep(0.01)
+    await asyncio.wait_for(entered.wait(), timeout=1)
     assert not run.done()
 
     ready.set()
