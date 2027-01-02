@@ -10,6 +10,7 @@ import asyncio
 import builtins
 import logging
 import pickle
+import posixpath
 import re
 import tempfile
 import threading
@@ -32,12 +33,13 @@ from app.modules.code_graph.guards import (
 )
 from app.modules.code_graph.import_resolution import ImportResolution
 from app.modules.code_graph.module_refs import (
+    HERITAGE_CHANGED_PREFIX,
     INCLUDES_CHANGED_PREFIX,
     MODULE_PREFIX,
     module_ref,
     module_refs_of_path,
 )
-from app.modules.code_graph.repo_globals import take_repo_globals
+from app.modules.code_graph.repo_globals import RepoGlobals, take_repo_globals
 from app.modules.code_graph.symbol_index import (
     BlockRow,
     Cand,
@@ -246,6 +248,9 @@ class EdgeBuildResult:
     skipped_files: list[str] = field(default_factory=list)
     # Scratch store counters of a bounded build (store calls, faults, rows-table writes after the scan); empty in process.
     store: dict[str, int] = field(default_factory=dict)
+    # The Go module vote this build's Go edges stand under (go.mod folder -> module path; {} without Go), which the next
+    # incremental build compares with its own; None: nothing to store (keep the stored one).
+    go_modules: dict[str, str] | None = None
 
     def as_log_fields(self) -> dict[str, Any]:
         return {
@@ -3677,6 +3682,7 @@ async def build_code_graph_edges(
     costs: BuildCosts | None = None,
     guard: Callable[[str], None] | None = None,
     generation: int = 0,
+    prior_go_modules: dict[str, str] | None = None,
 ) -> EdgeBuildResult:
     """Resolve and write the repo's cross-file edges.
 
@@ -3732,6 +3738,9 @@ async def build_code_graph_edges(
         _select_reresolve_set, index, touched_record_ids, changed_names,
     )
     reresolve |= _go_package_importers(index, builder.imports, touched_record_ids)
+    builder.result.go_modules = _vote_kept(repo_globals, prior_go_modules)
+    if touched_record_ids is not None:
+        reresolve |= _go_vote_importers(index, repo_paths, prior_go_modules, builder.result.go_modules)
     if touched_record_ids:
         reresolve |= await _records_pointing_into(
             graph_provider, index, org_id, record_group_id, touched_record_ids
@@ -4342,12 +4351,49 @@ def _select_reresolve_set(index: SymbolIndex, touched: set[str] | None,
 
     # B added or removed a name -> re-resolve anything that references that name.
     if changed_names:
-        changed_names = _through_macros(index, changed_names)
+        changed_names = _through_macros(index, changed_names) | _heritage_member_names(index, changed_names)
         for record_id, names in index.referenced_names_by_record.items():
             if record_id not in selected and not changed_names.isdisjoint(names):
                 selected.add(record_id)
         selected |= _transitive_includers(index, changed_names)
     return selected
+
+
+def _heritage_member_names(index: SymbolIndex, changed_names: set[str]) -> set[str]:
+    """The member names of each base or mixin a type gained or lost (`HERITAGE_CHANGED_PREFIX`) and of everything it
+    inherits in turn, by name: a call resolved through the type's old chain, or due to resolve through its new one,
+    names one of them. Matched by name, so more files than needed may be selected, never fewer."""
+    queue = [n[len(HERITAGE_CHANGED_PREFIX):] for n in changed_names if n.startswith(HERITAGE_CHANGED_PREFIX)]
+    if not queue:
+        return set()
+    seen: set[str] = set()
+    types: set[str] = set()
+    while queue:
+        name = queue.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        # Any block so named, not only `type_blocks`: a Ruby module is a mixin but no type.
+        for block_id in index.candidates(name):
+            if (row := index.rows[block_id]) is not None:
+                types.add(block_id)
+                queue.extend(f.get("toName") for f in row.pending_edges if f.get("toName") and f.get("relation")
+                             in (RecordRelations.INHERITS.value, RecordRelations.IMPLEMENTS.value))
+    # A member is a child block of the type, or a method declared outside it (Go `func (a A) Ping`, `method:A.Ping`)
+    # in its package: read from the files of the types' folders.
+    # shortcut: C++ `Foo::bar` in a file of another folder is not read; widen to the repo if that shows up.
+    owners = {f"{(index.rows[t].qualified_name or '').partition(':')[2]}." for t in types}
+    folders = {posixpath.dirname(index.rows[t].file_path or "") for t in types}
+    out: set[str] = set()
+    for record_id, file_path in index.file_by_record.items():
+        if not file_path or posixpath.dirname(file_path) not in folders:
+            continue
+        for block_id in index.blocks_by_record[record_id] or ():
+            row = index.rows[block_id]
+            if row is not None and row.name and (row.parent_block_id in types or any(
+                    (row.qualified_name or "").partition(":")[2].startswith(o) for o in owners)):
+                out.add(row.name)
+    return out
 
 
 def _go_package_importers(index: SymbolIndex, imports: ImportResolution, touched: set[str] | None) -> set[str]:
@@ -4362,6 +4408,36 @@ def _go_package_importers(index: SymbolIndex, imports: ImportResolution, touched
         return set()
     return {record_id for record_id, names in index.referenced_names_by_record.items()
             if not wanted.isdisjoint(names)}
+
+
+def _vote_kept(repo_globals: RepoGlobals, prior: dict[str, str] | None) -> dict[str, str] | None:
+    """The vote this build's Go edges stand under: the stored one when every Go file is held (an unreadable Go file, so
+    no Go edge is written under the vote just taken), else that vote. Relies on the vote holding every Go file."""
+    return prior if repo_globals.held else (repo_globals.go_modules or {})
+
+
+def _go_vote_importers(index: SymbolIndex, repo_paths: set[str], before: dict[str, str] | None,
+                       now: dict[str, str] | None) -> set[str]:
+    """The records naming a package under a go.mod folder whose module path the repo-wide vote changed (a go.mod added
+    or removed, or an import edit elsewhere tipping the vote): under the old path they may hold edges that are now
+    wrong, under the new one they owe edges. None *before*: no vote kept yet, nothing to compare."""
+    if before is None or now is None or before == now:
+        return set()
+    roots = {root for root in before.keys() | now.keys() if before.get(root) != now.get(root)}
+    folders = {posixpath.dirname(p) for p in repo_paths if p.endswith(".go") and not p.endswith("_test.go")}
+    wanted: set[str] = set()
+    for root in roots:
+        for module in {before.get(root), now.get(root)} - {None}:
+            for folder in folders:
+                if folder == root:
+                    path = module
+                elif not root or folder.startswith(root + "/"):
+                    path = f"{module}/{folder[len(root) + 1 if root else 0:]}"
+                else:
+                    continue
+                if ref := module_ref(path):
+                    wanted.add(ref)
+    return {record_id for record_id, names in index.referenced_names_by_record.items() if not wanted.isdisjoint(names)}
 
 
 def _transitive_includers(index: SymbolIndex, changed_names: set[str]) -> set[str]:

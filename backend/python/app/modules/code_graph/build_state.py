@@ -156,6 +156,8 @@ class BuildState(NamedTuple):
     failed_files: int = 0
     stuck_files: int = 0
     gap_sample: tuple[dict[str, str], ...] = ()
+    # The Go module vote the last completed build resolved under (go.mod folder -> module path); None: not kept yet.
+    go_modules: dict[str, str] | None = None
 
 
 class PendingBuild(NamedTuple):
@@ -313,6 +315,7 @@ _STATE_FIELDS = (
     "edgeBuildIncRecords", "edgeBuildGeneration", "edgeBuildOwedAttempts",
     "edgeBuildWaitedAttempts", "lastEdgeCheckAt", "graphCommit", "edgeBuildUnfinished", "edgeBuildUnfinishedSince",
     "edgeBuildFailedFiles", "edgeBuildStuckFiles", "edgeBuildGapSample",
+    "edgeBuildGoModules",
 )
 
 
@@ -353,6 +356,7 @@ def _state_from_row(row: dict[str, Any]) -> BuildState:
         _ms_or_none(row.get("edgeBuildFailedFiles")) or 0,
         _ms_or_none(row.get("edgeBuildStuckFiles")) or 0,
         _gap_sample(row.get("edgeBuildGapSample")),
+        _go_modules_or_none(row.get("edgeBuildGoModules")),
     )
 
 
@@ -366,6 +370,14 @@ def _gap_sample(value: object) -> tuple[dict[str, str], ...]:
         if isinstance(entry, dict):
             out.append(entry)
     return tuple(out)
+
+
+def _go_modules_or_none(value: object) -> dict[str, str] | None:
+    try:
+        out = json.loads(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return out if isinstance(out, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in out.items()) else None
 
 
 def _str_tuple(value: object) -> tuple[str, ...]:
@@ -643,6 +655,8 @@ class BuildStateStore:
                 out["edgeBuildLastEdgesWritten"] = result.edges_written
                 out["edgeBuildLastEdgesRemoved"] = result.edges_removed
                 out["edgeBuildLastFilesReresolved"] = result.files_reresolved
+                if result.go_modules is not None:    # a JSON string: Neo4j holds no map, ArangoDB would merge one with the old vote
+                    out["edgeBuildGoModules"] = json.dumps(result.go_modules, sort_keys=True)
             return out
         try:
             return await self._settle(org_id, record_group_id, lease_token, data)

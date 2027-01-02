@@ -15,12 +15,15 @@ from __future__ import annotations
 
 import posixpath
 
-__all__ = ["INCLUDES_CHANGED_PREFIX", "MODULE_PREFIX", "includes_changed_ref", "module_ref", "module_refs_of_path"]
+__all__ = ["HERITAGE_CHANGED_PREFIX", "INCLUDES_CHANGED_PREFIX", "MODULE_PREFIX", "includes_changed_ref", "module_ref", "module_refs_of_path"]
 
 MODULE_PREFIX = "module:"
 # A changed name saying a file's own include list changed: every file including it, transitively, sees other
 # files through it now (C/C++).
 INCLUDES_CHANGED_PREFIX = "includes-changed:"
+# A changed name saying a type gained or lost this base or mixin: a call in another file may resolve through it, or no
+# longer does.
+HERITAGE_CHANGED_PREFIX = "heritage-changed:"
 
 _C_FAMILY_EXTENSIONS = frozenset({"c", "h", "cc", "hh", "cpp", "hpp", "cxx", "hxx"})
 _CODE_EXTENSIONS = frozenset({"py", "pyi", "pyx", "pxd", "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "cs", "php"}) | _C_FAMILY_EXTENSIONS

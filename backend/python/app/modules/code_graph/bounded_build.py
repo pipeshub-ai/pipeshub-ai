@@ -184,6 +184,7 @@ async def _build_repo_edges(
     prior = None if selection is None else set(selection) - {"*"}
     costs = BuildCosts(state.full_duration_ms, state.incremental_duration_ms, state.incremental_records) if state else None
     touched = None if full_retry else touched_record_ids
+    prior_go_modules = state.go_modules if state is not None else None
     generation = ((state.generation or 0) if state is not None else 0) if generation is None else generation
     skipped = set(state.skipped) if state else set()
     resident_base: int | None = None
@@ -223,7 +224,7 @@ async def _build_repo_edges(
             return await eb.build_code_graph_edges(
                 graph_provider=graph_provider, org_id=org_id, record_group_id=record_group_id, facts_source=facts_source,
                 touched_record_ids=touched, deleted_names=deleted_names, dry_run=dry_run, log=log, fence=fence,
-                prior_selection=prior, prior_skipped=skipped, persist_selection=persist_selection, costs=costs, guard=guard, generation=generation)
+                prior_selection=prior, prior_skipped=skipped, persist_selection=persist_selection, costs=costs, guard=guard, generation=generation, prior_go_modules=prior_go_modules)
         except WorkingSetExceeded as exc:
             tripped = str(exc)
         finally:
@@ -264,7 +265,7 @@ async def _build_repo_edges(
             batch_files=64, partition_files=64, budget=budget, scratch=store, log=log, fence=fence,
             touched_record_ids=touched, deleted_names=deleted_names, prior_selection=prior, prior_skipped=skipped,
             persist_selection=persist_selection, costs=costs, dry_run=dry_run, generation=generation,
-            base_rss=resident_base)
+            base_rss=resident_base, prior_go_modules=prior_go_modules)
     except (sqlite3.OperationalError, OSError) as exc:
         if _disk_is_full(exc):      # the volume filled while the build wrote its tables: nothing was deleted, try again later
             raise ScratchDiskUnavailable(f"the scratch volume {folder} filled up during the build: {exc}") from exc

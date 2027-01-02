@@ -21,6 +21,7 @@ from uuid import uuid4
 from app.config.constants.arangodb import CollectionNames
 from app.modules.code_graph.block_projection import (
     changed_folder_scope,
+    changed_heritage,
     changed_includes,
     changed_macros,
 )
@@ -66,7 +67,7 @@ async def defined_names(graph_provider: IGraphDBProvider, org_id: str, record_id
     names = {
         row["name"] for row in rows
         if isinstance(row.get("name"), str) and row["name"] and row.get("kind") != "file_summary"
-    } | changed_macros(rows, ())
+    } | changed_macros(rows, ()) | changed_heritage(rows, ())
     info = await graph_provider.get_file_paths_for_records(
         org_id=org_id, record_ids=[record_id], raise_on_error=True,
     )

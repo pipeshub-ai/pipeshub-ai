@@ -23,7 +23,11 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.modules.code_graph.family_rules import rules_for
 from app.modules.code_graph.guards import lang_family
-from app.modules.code_graph.module_refs import includes_changed_ref, module_ref
+from app.modules.code_graph.module_refs import (
+    HERITAGE_CHANGED_PREFIX,
+    includes_changed_ref,
+    module_ref,
+)
 from app.modules.code_graph.version import parse_version, parser_version_for
 from app.modules.parsers.code_parser.languages.csharp import GLOBAL_USING
 from app.modules.parsers.code_parser.models import (
@@ -46,6 +50,7 @@ __all__ = [
     "RESIDENT_RELATIONS",
     "block_key_for",
     "changed_folder_scope",
+    "changed_heritage",
     "changed_includes",
     "changed_macros",
     "drop_code_file_blocks",
@@ -331,6 +336,53 @@ def changed_includes(file_path: str | None, before: Iterable[dict[str, Any]],
     return {includes_changed_ref(file_path)} if includes(before) != includes(after) else set()
 
 
+def changed_heritage(before: Iterable[dict[str, Any]], after: Iterable[dict[str, Any]]) -> set[str]:
+    """A mark per base or mixin a block gained, lost or moved (`class C(A)` now `C(B)`, `C(A, B)` now `C(B, A)`, a reopened
+    Ruby class's `include M`, `include` turned `extend`, `Base` now `Base<int>`, or only the import binding its name changed),
+    and per base of a block added to or removed from a file already
+    projected (a rename is both): a call elsewhere that resolved through the old chain, maybe from a subclass, or now
+    resolves through the new one, names a method of it."""
+    def bases(rows: Iterable[dict[str, Any]]) -> dict[Any, set[tuple]]:
+        out: dict[Any, set[tuple]] = {}
+        for row in rows:
+            heritage = [f for f in _decoded(row.get("pendingEdges")) or () if isinstance(f, dict)
+                        and f.get("relation") in (RecordRelations.INHERITS.value, RecordRelations.IMPLEMENTS.value)]
+            # The position is part of the fact: the base order is the method resolution order.
+            out.setdefault(row.get("_key") or row.get("id"), set()).update(
+                (f.get("relation"), f.get("toName"), f.get("qualifiedPrefix"), f.get("context"), f.get("typeArgs"), i,
+                 tuple(f.get("boundTo") or ()))
+                for i, f in enumerate(heritage))
+        return out
+    was, now = bases(before), bases(after)
+    # shortcut: a file's first projection marks nothing (else every base of the repo stays marked for the changedNames
+    # TTL, and a body edit reselects much of it), so a new file defining a base that was dangling does not rebind a
+    # caller two hops away (`Sub(Service)` with `Service` new) until a full build; upgrade with the TTL's (clear marks
+    # once a build has used them).
+    if not was:
+        return set()
+    moved = [base for key in was.keys() | now.keys() for base in was.get(key, set()) ^ now.get(key, set())]
+    return {HERITAGE_CHANGED_PREFIX + name for base in moved
+            for name in (base[1], base[6][1] if base[6] and not base[2] else None) if name}
+
+
+def _bind_heritage(docs: list[dict[str, Any]], facts: Iterable[dict[str, Any]]) -> None:
+    """Stamp each base or mixin fact with the import binding its name (`boundTo`: module, declared name), from the
+    file's import facts, which its nodes do not keep: `changed_heritage` then sees an import-only swap
+    (`from m1 import Base` now `m2`) and an aliased base's declared name (`Base1 as Left`)."""
+    binds = {f.get("localName") or f.get("toName"): [f.get("qualifiedPrefix"), f.get("toName")]
+             for f in facts if isinstance(f, dict) and f.get("toName") and (f.get("relation") == RecordRelations.IMPORTS.value
+             or (f.get("relation") == RecordRelations.IMPORTS_FROM.value and f.get("localName")))}
+    if not binds:
+        return
+    def bound(f: dict[str, Any]) -> list | None:
+        if f.get("relation") in (RecordRelations.INHERITS.value, RecordRelations.IMPLEMENTS.value):
+            return binds.get((f.get("qualifiedPrefix") or f.get("toName") or "").split(".")[0])
+        return None
+    for doc in docs:
+        if doc.get("pendingEdges"):     # copies: the facts are the parsed container's, which the blob keeps as parsed
+            doc["pendingEdges"] = [{**f, "boundTo": b} if (b := bound(f)) else f for f in doc["pendingEdges"]]
+
+
 def _decoded(value: Any) -> Any:  # noqa: ANN401 -- a stored map or list, or its JSON
     """A stored map or list; Neo4j keeps one as JSON."""
     if isinstance(value, str):
@@ -512,6 +564,8 @@ async def write_code_file_blocks_to_graph(
         edges.append(_structural_edge(parent_key, bid, relation, context))
 
     _keep_producer_stamp(docs, block_containers.code_facts_version)
+    _bind_heritage(docs, (f for item in (*block_containers.block_groups, *block_containers.blocks) if item.code_metadata
+                          for f in item.code_metadata.pending_edges or ()))
     fresh_ids = {doc["id"] for doc in docs}
 
     # The two reads are independent: one round trip of latency, not two.
@@ -542,7 +596,8 @@ async def write_code_file_blocks_to_graph(
         name for key, name in (*before.items(), *after.items())
         if name and key[1] != "file_summary" and (key not in before or key not in after)
     } | changed_macros(existing, docs) | _changed_linkage(existing, docs) | _changed_member_types(existing, docs) \
-        | changed_includes(context.file_path, existing, docs) | changed_folder_scope(context.file_path, existing, docs)
+        | changed_includes(context.file_path, existing, docs) | changed_folder_scope(context.file_path, existing, docs) \
+        | changed_heritage(existing, docs)
 
     # referencedNames is written to the codeFiles node, not a block. The edge
     # builder queries it alongside filePath, avoiding a block-scan join.
@@ -627,7 +682,7 @@ async def drop_code_file_blocks(
     removed = {
         row.get("name") for row in existing
         if row.get("name") and row.get("kind") != "file_summary"
-    } | changed_macros(existing, ())
+    } | changed_macros(existing, ()) | changed_heritage(existing, ())
     if removed or any(row.get("pendingEdges") for row in existing):
         code_file = await _with_retry(
             lambda: graph_provider.get_document(

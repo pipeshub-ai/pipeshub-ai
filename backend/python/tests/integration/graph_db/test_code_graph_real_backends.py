@@ -41,6 +41,7 @@ from app.modules.code_graph.block_projection import (
 from app.modules.code_graph.build_state import BuildStateStore
 from app.modules.code_graph.edge_builder import (
     CODE_GRAPH_SOURCE,
+    EdgeBuildResult,
     build_code_graph_edges,
 )
 from app.modules.code_graph.facts_source import facts_from_blob_record
@@ -653,6 +654,22 @@ async def test_settle_is_a_compare_and_set(repo: _Repo) -> None:
     assert state.lease_token is None
     with contextlib.suppress(Exception):
         await repo.graph.remove_sync_point(key, collection)
+
+
+async def test_the_stored_go_vote_round_trips_and_a_removed_root_goes(repo: _Repo) -> None:
+    """Kept as a JSON string: Neo4j holds no map property, and ArangoDB would merge a map with the old vote."""
+    store = BuildStateStore(repo.graph)
+    two, one = {"": "example.com/app", "tools": "example.com/tools"}, {"": "example.com/app"}
+    for lease, vote in (("lease-1", two), ("lease-2", one)):
+        await store.mark_requested(repo.org_id, repo.connector_id, repo.group_id, 100)
+        start = await store.begin(repo.org_id, repo.connector_id, repo.group_id, lease)
+        assert await store.settle_built(repo.org_id, repo.group_id, lease_token=lease, start=start, started_at_ms=500,
+                                        advance_watermark=True, full=True, result=EdgeBuildResult(go_modules=vote))
+        state = await store.read(repo.org_id, repo.group_id)
+        assert state is not None
+        assert state.go_modules == vote
+    with contextlib.suppress(Exception):
+        await repo.graph.remove_sync_point(f"{repo.group_id}/code-edge-build", CollectionNames.SYNC_POINTS.value)
 
 
 async def test_the_name_folded_backfill(repo: _Repo) -> None:

@@ -34,6 +34,7 @@ from tests.integration.graph_db.test_code_graph_real_backends import (  # noqa: 
     test_the_builder_writes_the_cross_file_call,
     test_the_edge_rollup_by_file_prefix,
     test_the_name_folded_backfill,
+    test_the_stored_go_vote_round_trips_and_a_removed_root_goes,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
