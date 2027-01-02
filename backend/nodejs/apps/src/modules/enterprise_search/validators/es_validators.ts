@@ -333,12 +333,26 @@ const checkTurnBody = (
   }
 };
 
+/**
+ * The person's own dashboard this turn is about to change, by its id alone: the server reads what it says as that person
+ * (`attachDashboard`). An id that is none is answered as one that is not theirs.
+ */
+const attachedDashboardSchema = z.string().min(1).max(64).optional();
+
+const noDashboardSchema = z
+  .never({
+    error: "A dashboard can be changed only in the assistant's streamed chat",
+  })
+  .optional();
+
 const enterpriseSearchCreateBodyFields = z.object({
   query: chatQuerySchema,
   recordIds: recordIdsSchema,
   filters: filtersSchema,
   ...turnDateFieldsSchema,
   appliedFilters: appliedFiltersSchema,
+  // Only the assistant's stream routes take it (`attachedDashboardSchema`); refused elsewhere, not left unread.
+  dashboardId: noDashboardSchema,
   attachments: z.array(attachmentRefSchema).optional(),
   chatMode: z.enum(PIPESHUB_CHAT_MODE).optional(),
   // Only honored when creating a *new* conversation — see resolveProjectLink
@@ -458,6 +472,7 @@ export const enterpriseSearchStreamCreateSchema = z.object({
     .extend({
       chatMode: streamChatModeSchema,
       compareTurn: compareTurnSchema,
+      dashboardId: attachedDashboardSchema,
       harness: assistantHarnessSchema,
       gates: turnGatesSchema,
       codingEngine: newChatCodingEngineSchema,
@@ -707,6 +722,8 @@ const addMessageBodyFields = z.object({
   filters: filtersSchema,
   ...turnDateFieldsSchema,
   appliedFilters: appliedFiltersSchema,
+  // Only the assistant's stream routes take it (`attachedDashboardSchema`); refused elsewhere, not left unread.
+  dashboardId: noDashboardSchema,
   attachments: z.array(attachmentRefSchema).optional(),
   chatMode: z.enum(PIPESHUB_CHAT_MODE).optional(),
   // Inside a project: the caller turned every one of the project's sources off. Empty `filters` then search only
@@ -736,6 +753,7 @@ export const addMessageStreamParamsSchema = z.object({
     .extend({
       chatMode: streamChatModeSchema,
       compareTurn: compareTurnSchema,
+      dashboardId: attachedDashboardSchema,
       harness: assistantHarnessSchema,
       gates: turnGatesSchema,
     })
@@ -1345,6 +1363,7 @@ const regenerateBodySchema = z.object({
     })
     .optional(),
   filters: filtersSchema,
+  dashboardId: noDashboardSchema,
   // The question was asked with every project source turned off: only the project's own files are searched again.
   noSources: z.boolean().optional(),
   ...turnDateFieldsSchema,
@@ -1367,7 +1386,9 @@ export const regenerateAnswersParamsSchema = z.object({
     ...conversationIdParam,
     ...messageIdParam,
   }),
-  body: regenerateBodySchema.superRefine(checkTurnDates),
+  body: regenerateBodySchema
+    .extend({ dashboardId: attachedDashboardSchema })
+    .superRefine(checkTurnDates),
 });
 
 /** Schema for POST /:conversationId/message/:messageId/fork */

@@ -4,6 +4,8 @@ import { expect, request as playwrightRequest, type APIRequestContext, type Page
 import { apiBaseURL } from '../../fixtures/api-context.fixture';
 import { test } from '../../fixtures/base.fixture';
 import { loginViaUI, SIGN_IN_RETRIES } from '../../helpers/login.helper';
+import { deleteUserByEmail, knownInGraph } from '../../helpers/members.helper';
+import { closeTourWhenShown } from '../../helpers/tour.helper';
 
 export interface Expected {
   all: number;
@@ -41,28 +43,41 @@ export interface Person {
 // Read when asked, not as a file loads: on a stack without dashboards their tests fail, and no other file with them.
 export const lanesSeed = (): Seed => fromLane('E2E_DASHBOARDS_SEED');
 export const lanesMember = (): Person => fromLane('E2E_DASHBOARDS_MEMBER');
+/**
+ * A person of this journey's own, for the seed's two have used up part of their minute by the time a later journey begins (see
+ * COUNTED), and a report says so instead of waiting for it. `admin` makes them, and takes them away with `removePerson`.
+ */
+export async function newPerson(admin: APIRequestContext, fullName: string, role: 'admin' | 'member' = 'member'): Promise<Person> {
+  // The one domain whose accounts take a starting password, as the seed's member has one.
+  const email = `report-${randomBytes(4).toString('hex')}@${lanesMember().email.split('@')[1]}`;
+  const password = `E2e-${randomBytes(6).toString('hex')}!Aa1`;
+  const made = await admin.post('/api/v1/users', { data: { fullName, email, role, password } });
+  expect(made.ok(), `the account: ${made.status()} ${await made.text()}`).toBe(true);
+  return { id: await knownInGraph(admin, email), email, password };
+}
+
+export async function removePerson(admin: APIRequestContext, { id, email }: Person): Promise<void> {
+  // An administrator is not deleted before they are none.
+  const demoted = await admin.put(`/api/v1/users/${id}`, { data: { role: 'member' } });
+  expect(demoted.ok(), `no administrator any more: ${demoted.status()} ${await demoted.text()}`).toBe(true);
+  await deleteUserByEmail(admin, email);
+}
+
 export const ADMIN: Person = { email: process.env.TEST_USER_EMAIL ?? '', password: process.env.TEST_USER_PASSWORD ?? '' };
 export const ROUTES = '/api/v1/dashboards';
-/** A dashboard that names something hidden opens after three seconds by design, and its tiles are counted after that. */
-export const COUNTED = { timeout: 30_000 };
-
-/** What the browser was given, address by address. */
-export function answersOf(page: Page): { url: string; body: string }[] {
-  const got: { url: string; body: string }[] = [];
-  page.on('response', (response) => {
-    if (!response.url().includes('/api/')) return;
-    void response.text().then((body) => got.push({ url: response.url(), body }), () => undefined);
-  });
-  return got;
-}
+/**
+ * A dashboard that names something hidden opens after three seconds by design, and its tiles are counted after that. The server
+ * counts a person sixty queries a minute: the journeys follow each other faster than people do, and past that the page waits for
+ * the minute to end and then counts by itself.
+ */
+export const COUNTED = { timeout: 90_000 };
 
 /** The longest a sign-in lasts: all its tries, and a minute for the pages around them on a slow machine. */
 const SIGN_IN = SIGN_IN_RETRIES + 60_000;
 
 /** The person's own session, for what the page has no button for yet. */
 export async function signedIn(page: Page, who: Person): Promise<APIRequestContext> {
-  // A new workspace shows its administrator a tour over the page: closed as a person would close it.
-  await page.addLocatorHandler(page.getByRole('button', { name: 'Look around first' }), (button) => button.click());
+  await closeTourWhenShown(page);
   // A journey keeps its own time for what it does once signed in. 0 is no limit, as under the debugger.
   const { timeout } = test.info();
   if (timeout) test.info().setTimeout(timeout + SIGN_IN);
@@ -96,3 +111,40 @@ export async function takeAway(api: APIRequestContext, title: string): Promise<v
 }
 
 export const tile = (page: Page, title: string) => page.getByRole('region', { name: title, exact: true });
+
+const MONTH = new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+const PRIORITY: Record<string, string> = { HIGHEST: 'Highest', HIGH: 'High', MEDIUM: 'Medium', LOW: 'Low' };
+
+async function asTable(page: Page, title: string): Promise<string[][]> {
+  await tile(page, title).getByRole('button', { name: `Options for ${title}` }).click();
+  await page.getByRole('menuitem', { name: 'View as table' }).click();
+  const table = tile(page, title).getByRole('table');
+  await expect(table).toBeVisible();
+  const rows = table.getByRole('row');
+  return (await rows.evaluateAll((all) => all.map((row) => [...row.querySelectorAll('th,td')].map((c) => c.textContent ?? '')))).slice(1);
+}
+
+/** Every tile of the seed's dashboard shows what this person can open, and no more. */
+export async function expectNumbers(page: Page, title: string, want: Expected): Promise<void> {
+  await expect(page.getByRole('heading', { name: title })).toBeVisible(COUNTED);
+  for (const [title, value] of [['All tickets', want.all], ['My overdue tickets', want.mine], ['Points', want.points]] as const) {
+    await expect(tile(page, title).getByTestId('tile-figure')).toHaveText(String(value), COUNTED);
+  }
+  expect(Object.fromEntries(await asTable(page, 'By priority'))).toEqual(
+    Object.fromEntries(Object.entries(want.byPriority).map(([key, n]) => [PRIORITY[key], String(n)])),
+  );
+  expect(await asTable(page, 'Created')).toEqual(
+    Object.keys(want.byMonth).sort().map((month) => [MONTH.format(new Date(`${month}-15T00:00:00Z`)), String(want.byMonth[month])]),
+  );
+  const links = tile(page, 'What I have to do').getByRole('table').getByRole('link');
+  await expect(links).toHaveCount(want.myTitles.length);
+  expect((await links.allTextContents()).sort()).toEqual(want.myTitles);
+  // For whoever cannot open it, a project reads as one that never was.
+  for (const [title, count] of [['Under one ticket', want.underOneTicket], ['In one project', want.inOneProject], ['In a project that never was', null]] as const) {
+    const one = tile(page, title);
+    if (count === null) {
+      await expect(one.getByText('Nothing here that you can open.')).toBeVisible(COUNTED);
+      await expect(one.getByTestId('tile-figure')).toHaveCount(0);
+    } else await expect(one.getByTestId('tile-figure')).toHaveText(String(count), COUNTED);
+  }
+}

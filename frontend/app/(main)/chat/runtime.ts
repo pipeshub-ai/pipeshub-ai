@@ -77,6 +77,7 @@ import {
 } from './compare/compare-controller';
 import { compareModelForSlot } from './compare/compare-store';
 import type { ThreadOwner } from './hooks/use-thread-owner';
+import { attachedDashboardOf } from './attached-dashboard';
 import { chatExtension, requestExtras } from '@/config';
 import type { HistoryLoadOptions, RowCustom } from './chat-extension';
 import { parseUnavailableTools } from './unavailable-tools';
@@ -554,6 +555,8 @@ export function buildStreamChatRequestForSlot(
     ? chatExtension.send.requestFields(currentSlot, outgoingMessage, { isAgent })
     : {};
 
+  const attachedDashboard = attachedDashboardOf(currentState, slotId);
+
   const request: StreamChatRequest = {
     query,
     ...effectiveModel,
@@ -576,6 +579,7 @@ export function buildStreamChatRequestForSlot(
           ...(currentSlot.projectVisibility === 'private' ? { projectVisibility: 'private' as const } : {}),
         }
       : {}),
+    ...(attachedDashboard && !isAgent ? { dashboardId: attachedDashboard } : {}),
     ...chatHarnessField(turnHarnessChoice(currentSlot, currentState.settings.queryMode, isAgent)),
     ...newChatEngineField(currentSlot.convId, effectiveAgentId ?? null),
     ...newChatRepositoryField(currentSlot.convId, effectiveAgentId ?? null),

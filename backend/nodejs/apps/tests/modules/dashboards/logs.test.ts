@@ -4,10 +4,13 @@ import sinon from 'sinon';
 import { setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { setDashboardRepository } from '../../../src/libs/repositories/dashboard';
 import { getUserRepository } from '../../../src/libs/repositories/user';
+import { readStored } from '../../../src/modules/dashboards/contract/reader';
 import { DashboardsFeature } from '../../../src/modules/dashboards/feature';
+import { DASHBOARD_EVENTS } from '../../../src/modules/notification/registry/dashboard-events';
+import { resetNotifier, setNotifier } from '../../../src/modules/notification/registry/notifier';
 import { captureLogRecords, newRequestId, recordsOf, type LogRecord } from '../../helpers/log-capture';
 import { DashboardsHttp, RawBody, type Answer } from './support/dashboards-http';
-import { ADA, as, DASHBOARD, dashboard, ORG, oneDashboard, twoTiles, WORDS } from './support/fake-dashboards';
+import { ADA, as, DASHBOARD, dashboard, ORG, oneDashboard, twoTiles, WORDS, stubPeople } from './support/fake-dashboards';
 
 const GONE = '64f0c0ffee0000000000000e';
 
@@ -19,9 +22,9 @@ describe('dashboards API: what its log lines say', () => {
   beforeEach(() => {
     records = captureLogRecords();
     sinon.stub(DashboardsFeature, 'isOn').resolves(true);
-    sinon.stub(getUserRepository(), 'getAuthSnapshot').resolves({ role: 'member' } as never);
+    stubPeople();
     setDashboardRepository(oneDashboard());
-    api.answer = () => ({ body: { tiles: [{ tile: 't1', status: 'ok', value: 4242, sentence: [{ text: WORDS.value }] }] } });
+    api.answer = () => ({ body: { tiles: [{ tile: 't1', status: 'ok', value: 4242, sentence: [{ text: WORDS.value }] }], names: [{ kind: 'container', id: WORDS.container, name: WORDS.title }] } });
   });
   afterEach(() => {
     sinon.restore();
@@ -63,11 +66,16 @@ describe('dashboards API: what its log lines say', () => {
       ['GET', `?search=${encodeURIComponent(WORDS.search)}&limit=0`],
       ['GET', `/${DASHBOARD}?timezone=UTC`],
       ['POST', `/${DASHBOARD}/results`, { version: 3, timezone: 'UTC', tiles: ['t1', 't2'] }],
+      ['POST', `/${DASHBOARD}/snapshots`, { version: 3, timezone: 'UTC' }],
       ['POST', '/preview', { definition: twoTiles(), timezone: 'UTC' }],
       ['POST', '/preview', { definition: twoTiles(), timezone: WORDS.value.repeat(20) }],
       ['POST', '', { definition: twoTiles() }],
       ['PUT', `/${DASHBOARD}`, { version: 3, shareRevision: 0, definition: twoTiles() }],
+      ['POST', `/${DASHBOARD}/copy`, { version: 3 }],
+      ['POST', `/${DASHBOARD}/take-out-unseen`, { version: 3, shareRevision: 0 }],
       ['PUT', `/${DASHBOARD}`, { version: 3, shareRevision: 0, definition: twoTiles(), extra: 1 }],
+      ['GET', `/${DASHBOARD}/versions`],
+      ['POST', `/${DASHBOARD}/restore`, { version: 3, shareRevision: 0, restore: 1 }],
       ['PUT', `/${encodeURIComponent(WORDS.title)}`, { version: 3, shareRevision: 0, definition: twoTiles() }],
     ];
     const said: string[] = [];
@@ -88,7 +96,7 @@ describe('dashboards API: what its log lines say', () => {
     said.push(text(tooLong.lines));
     // the store fails, and its error repeats what it was given
     const failure = async (): Promise<never> => Promise.reject(Object.assign(new Error('duplicate key value'), { code: '23505', detail: `Key (title)=(${WORDS.title})` }));
-    setDashboardRepository({ list: failure, findOpenable: failure, create: failure, saveVersion: failure, remove: failure } as never);
+    setDashboardRepository({ list: failure, findOpenable: failure, create: failure, saveVersion: failure, history: failure, findVersion: failure, remove: failure } as never);
     for (const call of calls) said.push(text((await linesOf(...call)).lines));
     // a body that is no JSON
     said.push(text((await linesOf('POST', '', new RawBody(`{"definition":{"title":"${WORDS.title}"`))).lines));
@@ -114,6 +122,10 @@ describe('dashboards API: what its log lines say', () => {
     expect(await timed(...results('t2')), 'inside a container').to.deep.equal([false, false]);
     expect(await timed(...results('t1', 't2'))).to.deep.equal([false, false]);
     expect(await timed('GET', `/${DASHBOARD}?timezone=UTC`)).to.deep.equal([false, false]);
+    expect(await timed('POST', `/${DASHBOARD}/take-out-unseen`, { version: 3, shareRevision: 0 }), 'what somebody can see').to.deep.equal([false, false]);
+    const [first, second] = twoTiles().tiles as Array<Record<string, unknown>>;
+    setDashboardRepository(oneDashboard(dashboard({ definition: readStored({ ...twoTiles(), tiles: [first, { ...second, type: 'map' }] }) })));
+    expect(await timed('GET', `/${DASHBOARD}?timezone=UTC`), 'a key that only a tile of a newer version uses').to.deep.equal([false, false]);
     expect(await timed('POST', '/preview', { definition: {}, timezone: 'UTC' }), 'read by nobody yet').to.deep.equal([false, false]);
     expect(await timed('GET', '/capabilities')).to.deep.equal([true, true]);
   });
@@ -128,12 +140,20 @@ describe('dashboards API: what its log lines say', () => {
     const target = DASHBOARD;
     expect(await said('POST', '', { definition })).to.deep.equal([{ event: 'dashboard.create', target, outcome: 'success', version: 3, origin: 'page' }]);
     expect(await said('PUT', `/${DASHBOARD}`, { version: 3, shareRevision: 0, definition })).to.deep.equal([{ event: 'dashboard.save', target, outcome: 'success', version: 4, origin: 'page' }]);
+    expect(await said('POST', `/${DASHBOARD}/restore`, { version: 3, shareRevision: 0, restore: 1 })).to.deep.equal([{ event: 'dashboard.restore', target, outcome: 'success', version: 4 }]);
+    expect(await said('GET', `/${DASHBOARD}/versions`), 'nor is reading its history').to.deep.equal([]);
+    expect(await said('POST', `/${DASHBOARD}/snapshots`, { version: 3, timezone: 'UTC' }), 'no report was made').to.deep.equal([]);
+    api.answer = () => ({ status: 201, body: { id: 'report-1', onlyForMaker: [] } });
+    expect(await said('POST', `/${DASHBOARD}/snapshots`, { version: 3, timezone: 'UTC' })).to.deep.equal([{ event: 'dashboard.snapshot', target, outcome: 'success', version: 3 }]);
     expect(await said('DELETE', `/${DASHBOARD}`)).to.deep.equal([{ event: 'dashboard.delete', target, outcome: 'success' }]);
     expect(await said('GET', `/${DASHBOARD}?timezone=UTC`), 'reading one’s own is no event').to.deep.equal([]);
     const refused = (event: string): unknown[] => [{ event, target: GONE, outcome: 'failure', reason: 'not_found' }];
     expect(await said('GET', `/${GONE}?timezone=UTC`)).to.deep.equal(refused('dashboard.open'));
     expect(await said('POST', `/${GONE}/results`, { version: 3, timezone: 'UTC', tiles: ['t1'] })).to.deep.equal(refused('dashboard.open'));
+    expect(await said('POST', `/${GONE}/snapshots`, { version: 3, timezone: 'UTC' })).to.deep.equal(refused('dashboard.snapshot'));
     expect(await said('PUT', `/${GONE}`, { version: 3, shareRevision: 0, definition })).to.deep.equal(refused('dashboard.save'));
+    expect(await said('GET', `/${GONE}/versions`)).to.deep.equal(refused('dashboard.open'));
+    expect(await said('POST', `/${GONE}/restore`, { version: 3, shareRevision: 0, restore: 1 })).to.deep.equal(refused('dashboard.restore'));
     expect(await said('DELETE', `/${GONE}`)).to.deep.equal(refused('dashboard.delete'));
     expect(await said('GET', `/${ADA}x?timezone=UTC`), 'what is no id is not repeated').to.deep.equal([{ event: 'dashboard.open', target: null, outcome: 'failure', reason: 'invalid_id' }]);
     expect(await said('PUT', `/${DASHBOARD}`, { version: 1, shareRevision: 0, definition }), 'a conflict decides nothing about access').to.deep.equal([]);
@@ -149,6 +169,77 @@ describe('dashboards API: what its log lines say', () => {
     setDashboardRepository(oneDashboard() as never);
     const first = await linesOf('POST', '', { definition: twoTiles() });
     expect(first.got.body, 'said of a repeat alone').to.not.have.property('repeated');
+  });
+
+  it('say of a copy that was written and then not given that it was, with its id, and once of the one that was given', async () => {
+    const written = '64f0c0ffee00000000000013';
+    const d = dashboard();
+    let looks: number;
+    /** On a server that holds nothing: a copy is written, access is looked at again, and it is opened or taken back. */
+    const store = (stillTheirs: boolean, settle: () => Promise<unknown>): void => {
+      looks = 0;
+      setDashboardRepository({
+        ...oneDashboard(),
+        findOpenable: async () => (++looks === 1 || stillTheirs ? { relation: 'owner', dashboard: d } : null),
+        holdOpenable: async () => d.version,
+        create: async () => ({ ...d, _id: written, version: 1, pending: true }),
+        settle,
+      } as never);
+    };
+    const said = async (): Promise<unknown[]> => {
+      const { got, lines } = await linesOf('POST', `/${DASHBOARD}/copy`, { version: 3 });
+      return [got.status, ...audits(lines)];
+    };
+    const breaks = async (): Promise<never> => Promise.reject(new Error('the store does not answer'));
+    const failed = (reason: string): unknown => ({ event: 'dashboard.create', target: written, outcome: 'failure', reason });
+    const notTheirs = { event: 'dashboard.open', target: DASHBOARD, outcome: 'failure', reason: 'not_found' };
+    store(true, async () => 'opened');
+    expect(await said()).to.deep.equal([201, { event: 'dashboard.create', target: written, outcome: 'success', version: 1, origin: 'copy' }]);
+    store(true, async () => 'was-open');
+    expect(await said(), 'said by the request that opened it').to.deep.equal([201]);
+    store(false, async () => null);
+    expect(await said()).to.deep.equal([404, failed('access_ended'), notTheirs]);
+    store(false, breaks);
+    expect(await said(), 'nobody sees it, deleted or not').to.deep.equal([404, failed('access_ended'), notTheirs]);
+    store(true, breaks);
+    expect(await said(), 'it can have been opened: the answer was lost').to.deep.equal([500, failed('not_confirmed')]);
+  });
+
+  it('say who shared, unshared and stopped, with how many people, and no word; the notices say neither a title nor a name', async () => {
+    const reader = '64f0c0ffee0000000000000f';
+    const shares = [{ principal: { type: 'user' as const, id: reader }, sharedBy: ADA, sharedAt: new Date() }];
+    const of = '64f0c0ffee00000000000012';
+    setDashboardRepository({
+      ...oneDashboard(),
+      setShares: async (who: { userId: string }, id: string) => (id === DASHBOARD && who.userId === ADA ? dashboard({ shares }) : null),
+      unshareAll: async (_org: string, id: string) => (id === DASHBOARD ? { ownerUserId: of, readers: 3 } : null),
+    } as never);
+    const told: unknown[] = [];
+    resetNotifier();
+    setNotifier(() => ({ emit: async (type: string, { recipientUserIds, data }: { recipientUserIds: string[]; data: Record<string, unknown> }) => (told.push([type, recipientUserIds, Object.keys(data)]), true) }) as never);
+    const body = { version: 3, shareRevision: 0, people: [reader] };
+    const all: LogRecord[] = [];
+    const said = async (path: string, more?: object): Promise<unknown[]> => {
+      const { lines } = await linesOf('POST', path, more);
+      all.push(...lines);
+      return audits(lines);
+    };
+    try {
+      expect(await said(`/${DASHBOARD}/share`, body)).to.deep.equal([{ event: 'dashboard.share', target: DASHBOARD, outcome: 'success', version: 3 }]);
+      expect(await said(`/${DASHBOARD}/unshare`, body)).to.deep.equal([{ event: 'dashboard.unshare', target: DASHBOARD, outcome: 'success' }]);
+      expect(await said(`/${GONE}/share`, body)).to.deep.equal([{ event: 'dashboard.share', target: GONE, outcome: 'failure', reason: 'not_found' }]);
+      (getUserRepository().getRoleSnapshot as sinon.SinonStub).resolves({ role: 'admin' });
+      expect(await said(`/${DASHBOARD}/admin-unshare`)).to.deep.equal([{ event: 'dashboard.admin_unshare', target: DASHBOARD, outcome: 'success' }]);
+      expect(await said(`/${GONE}/admin-unshare`)).to.deep.equal([{ event: 'dashboard.admin_unshare', target: GONE, outcome: 'failure', reason: 'not_found' }]);
+      // Who reads it already is not told again.
+      setDashboardRepository({ ...oneDashboard(dashboard({ shares })), setShares: async () => dashboard({ shares }) } as never);
+      expect((await linesOf('POST', `/${DASHBOARD}/share`, body)).got.status).to.equal(200);
+    } finally {
+      resetNotifier();
+    }
+    expect(told).to.deep.equal([['dashboard.shared', [reader], ['dashboardId', 'bucket']], ['dashboard.sharingStopped', [of], ['dashboardId', 'bucket']]]);
+    for (const word of [...Object.values(WORDS), reader]) expect(JSON.stringify(all), word).to.not.contain(word);
+    for (const { title, message } of DASHBOARD_EVENTS) expect(`${title({} as never)} ${message({} as never)}`).to.not.contain('undefined');
   });
 
   it('say whether an answer had suggested it: by what the chat holds, never by what the request says', async () => {

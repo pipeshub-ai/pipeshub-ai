@@ -7,18 +7,21 @@ an email (case-insensitive) are one person, as ``find_users`` and
 person on its own. Every lookup is org-scoped by the provider: an id from
 another org, or no node at all, resolves to nothing, never to its owner.
 
-``label_for`` is the only place a person becomes text for the agent (docs/record-query.md, "Person labels"). A Person
-node is a merged identity that does not record which source record supplied its email, so a node-level email has no
-access rule a label could check: a member is named with their email only while the install shows emails
+``label_for``, and ``name_of`` by the same rule, are the only places a person becomes text (docs/record-query.md, "Person
+labels"). A Person node is a merged identity that does not record which source record supplied its email, so a node-level
+email has no access rule a label could check: a member is named with their email only while the install shows emails
 (``HIDE_EMAIL``), and a non-member is named, never given an email.
 """
 
 from __future__ import annotations
 
+import html
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote
 
 from app.config.constants.arangodb import CollectionNames
 from app.utils.hide_email import emails_hidden
@@ -80,26 +83,88 @@ class Viewer:
         return cls(shows_member_email=not emails_hidden())
 
 
-_ADDRESS = re.compile(r"[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+")
+# What nobody sees, beside controls, marks and spaces (``_seen``): fillers and a blank pattern that count as letters or symbols.
+_BLANK = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+_WRITTEN_AT = re.compile(r"[(\[{]\s*at\s*[)\]}]", re.IGNORECASE)
+_WRITTEN_DOT = re.compile(r"[(\[{]\s*dot\s*[)\]}]", re.IGNORECASE)
+# Before an @ these begin something new, as a handle: "Zoe (@zoe)", "Support @Acme".
+_BEGINS = frozenset(" ([{<|/,;:\"'")
+_WORDS = re.compile(r"\w+")
 
 
-def is_address(name: str) -> bool:
-    """Whether a stored name is, or carries, an e-mail address: no name to list or label a non-member by."""
-    return bool(_ADDRESS.search(name))
+def _seen(char: str) -> bool:
+    return char == " " or not (unicodedata.category(char)[0] in "CMZ" or char in _BLANK)
+
+
+def _as_read(text: str) -> str:
+    """``text`` with every spelling of an address made one: nothing unseen or combining, look-alikes of a letter, an @ or a dot
+    as the plain one, and what is written as code or as "(at)" as what it stands for. To judge by, never to show."""
+    plain = html.unescape(unquote(text))
+    plain = unicodedata.normalize("NFKC", "".join(filter(_seen, plain))).replace("\u3002", ".")
+    return _WRITTEN_DOT.sub(".", _WRITTEN_AT.sub("@", plain)).casefold()
+
+
+def _words(text: str) -> list[str]:
+    return [word for word in _WORDS.findall(text) if word not in ("at", "dot")]
+
+
+def _spells(name: str, email: str) -> bool:
+    """Whether ``name`` holds ``email``, both as read: as it stands but for spaces, or its words in their order, as in
+    "zoe at corp.example". The words of an address without a dot are those of a name: "Zoe Corp"."""
+    local, _, domain = email.strip().rpartition("@")
+    if not _words(local) or not _words(domain):
+        return False
+    if email.replace(" ", "") in name.replace(" ", ""):
+        return True
+    return "." in domain and f" {' '.join(_words(email))} " in f" {' '.join(_words(name))} "
+
+
+def is_address(name: str, email: str | None = None) -> bool:
+    """Whether a stored name is, or carries, an e-mail address: no name to list or label a non-member by. ``email``, where it is
+    known, is the person's own, which is found however it is spelled. In doubt it is one. On purpose:
+
+    - ``zoe@corp`` is one: account names of a directory read so. So is a name somebody writes with an @ inside, as "M@tt".
+    - "Dana @ Acme", "Support @Acme" and "Zoe (@zoe)" are names: a space or a bracket before the @, and no dot inside what
+      follows. With one, as in "Dana @ Acme.io", it is an address with a space in it.
+    - "Zoe at Corp" is a name, and so is "zoe at corp.example" unless that is their own ``email``: people are called so."""
+    read = _as_read(name)
+    if email and _spells(read, _as_read(email)):
+        return True
+    parts = read.split("@")
+    for before, after in zip(parts, parts[1:], strict=False):
+        if not (any(map(str.isalnum, before)) and any(map(str.isalnum, after))):
+            continue
+        if before[-1] not in _BEGINS or any(map(str.isalnum, after.partition(".")[2])):
+            return True
+    return False
 
 
 def _cut(name: str) -> str:
     return name if len(name) <= NAME_MAX_CHARS else name[: NAME_MAX_CHARS - 1] + "…"
 
 
+def _named(person: Person, viewer: Viewer) -> tuple[str, str]:
+    """Their name and their email as ``viewer`` may see them, each empty when there is none to show. Whoever's email is not
+    shown, a non-member or a member while the install hides emails, has no name either when the one that is stored is an address."""
+    shown = person.member and viewer.shows_member_email
+    name = person.name.strip()
+    if not shown and is_address(name, person.email):
+        name = ""
+    return name, person.email if shown else ""
+
+
+def name_of(person: Person, viewer: Viewer) -> str:
+    """What to call the person where a label with its notes is too much: their name, else a member's email. Empty for somebody
+    who has neither to show: the caller says in words of its own that there is a person."""
+    name, email = _named(person, viewer)
+    return name or email
+
+
 def label_for(person: Person, viewer: Viewer, *, notes: Sequence[str] = ()) -> str:
     """The person as text. A member: their name, with their email while ``viewer`` may see it (the email alone when
     they have no name). A non-member: their name and "not a member", never an email, whatever the node holds.
     ``notes`` tell people with the same label apart (``labels_for``)."""
-    name = person.name.strip()
-    if not person.member and is_address(name):
-        name = ""
-    email = person.email if person.member and viewer.shows_member_email else ""
+    name, email = _named(person, viewer)
     shown = [] if person.member else [NOT_A_MEMBER]
     if email and name:
         shown.insert(0, email)
@@ -216,6 +281,7 @@ __all__ = [
     "is_address",
     "label_for",
     "labels_for",
+    "name_of",
     "non_members",
     "people_of",
     "person_from_nodes",

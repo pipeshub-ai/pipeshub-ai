@@ -66,6 +66,7 @@ export const PYTHON_JANITOR_TASKS: readonly string[] = [
   'toolsetCredentialOrphans',
   'artifactOrphans',
   'conversationRecordRedaction',
+  'dashboardReports',
   'tempDirs',
   'connectorCacheOrphans',
   'kbAbandonedUploads',

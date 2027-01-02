@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { Container } from 'inversify';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
+import { requireAppSession } from '../../../libs/middlewares/require-app-session.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
@@ -19,6 +20,7 @@ import {
   listArtifactVersions,
   listArtifacts,
   shareArtifact,
+  showReport,
   unshareArtifact,
 } from '../controllers/artifacts.controller';
 
@@ -71,6 +73,15 @@ export function createArtifactsRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.KB_WRITE, OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(artifactShareSchema),
     unshareArtifact(appConfig),
+  );
+
+  // Here and not beside the dashboards: a report stays readable where those are switched off.
+  router.get(
+    '/:artifactId/report',
+    authenticate,
+    requireAppSession,
+    ValidationMiddleware.validate(artifactIdParamsSchema),
+    showReport(appConfig),
   );
 
   router.get(

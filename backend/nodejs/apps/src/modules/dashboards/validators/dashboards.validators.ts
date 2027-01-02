@@ -57,7 +57,58 @@ export const saveDashboardSchema = z.object({
       version: counter,
       shareRevision: counter,
       definition,
+      /** The share revision whose readers the owner was told of when they said yes to the change. */
+      confirmAudience: counter.optional(),
       suggestedIn,
+    })
+    .strict(),
+});
+
+/** The version whose words the asker was shown. */
+export const copyDashboardSchema = z.object({
+  body: z.object({ version: counter }).strict(),
+});
+
+export const takeOutUnseenSchema = z.object({
+  body: z
+    .object({
+      version: counter,
+      shareRevision: counter,
+      confirmAudience: counter.optional(),
+    })
+    .strict(),
+});
+
+export const restoreDashboardSchema = z.object({
+  body: z
+    .object({
+      version: counter,
+      shareRevision: counter,
+      /** The version to bring back. */
+      restore: counter,
+      confirmAudience: counter.optional(),
+    })
+    .strict(),
+});
+
+/** Who is a member is asked of the store, not of the form of an id. */
+const people = z.array(z.string().min(1).max(64)).min(1).max(100);
+
+export const peopleSchema = z.object({
+  body: z.object({ version: counter, shareRevision: counter, people }).strict(),
+});
+
+/** All there is to say is in the address. */
+export const adminUnshareSchema = z.object({
+  body: z.object({}).strict().optional(),
+});
+
+export const listSharedSchema = z.object({
+  query: z
+    .object({
+      owner: z.string().min(1).max(64),
+      page: z.coerce.number().int().min(1).max(10_000).default(1),
+      limit: z.coerce.number().int().min(1).max(100).default(20),
     })
     .strict(),
 });
@@ -75,6 +126,10 @@ export const resultsSchema = z.object({
       ...how,
     })
     .strict(),
+});
+
+export const snapshotSchema = z.object({
+  body: z.object({ version: counter, timezone }).strict(),
 });
 
 export const previewSchema = z.object({
@@ -95,5 +150,11 @@ export const previewSchema = z.object({
 export type ListQuery = z.infer<typeof listDashboardsSchema>['query'];
 export type CreateBody = z.infer<typeof createDashboardSchema>['body'];
 export type SaveBody = z.infer<typeof saveDashboardSchema>['body'];
+export type CopyBody = z.infer<typeof copyDashboardSchema>['body'];
+export type TakeOutBody = z.infer<typeof takeOutUnseenSchema>['body'];
+export type RestoreBody = z.infer<typeof restoreDashboardSchema>['body'];
+export type PeopleBody = z.infer<typeof peopleSchema>['body'];
+export type SharedQuery = z.infer<typeof listSharedSchema>['query'];
 export type ResultsBody = z.infer<typeof resultsSchema>['body'];
+export type SnapshotBody = z.infer<typeof snapshotSchema>['body'];
 export type PreviewBody = z.infer<typeof previewSchema>['body'];

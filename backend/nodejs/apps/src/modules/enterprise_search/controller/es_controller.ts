@@ -1,3 +1,4 @@
+import { attachedDashboardPayload } from '../../dashboards/middlewares/attach-dashboard.middleware';
 import { shownTitle } from '../../../libs/utils/quoted-selection';
 import { randomUUID } from 'node:crypto';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
@@ -3691,6 +3692,7 @@ async function regenerateAnswersInternal(
       runId:
         gate.lease?.runId ?? (req.body as { runId?: string }).runId ?? null,
       ...regenContext.aiPayload,
+      ...attachedDashboardPayload(res),
       ...(isAGUI(protocol) ? { protocol: AGUI_PROTOCOL } : {}),
     };
     assignTurnDatesToPayload(aiPayload, req.body as Record<string, unknown>);

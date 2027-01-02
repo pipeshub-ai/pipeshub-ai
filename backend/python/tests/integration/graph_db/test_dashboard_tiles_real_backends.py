@@ -48,6 +48,7 @@ from app.modules.dashboards.contract import Definition, read_stored
 from app.modules.dashboards.describe import NamesUnread
 from app.modules.dashboards.evaluator import Asked, answer, answer_description
 from app.modules.dashboards.limits import Limits
+from app.modules.dashboards.source import RecordsSource
 from app.modules.dashboards.viewer import Viewer
 from app.modules.demo_data import access as demo
 from app.modules.demo_data.chat import EXCLUDED_APP_IDS_STATE_KEY
@@ -96,7 +97,8 @@ AT_ONCE = 5
 PATIENCE = 600.0
 logger = logging.getLogger("dashboard-tiles-it")
 
-CONNECTOR = {w.RECORD_LEVEL_APP: Connectors.JIRA, w.APP_LEVEL_APP: Connectors.ZENDESK, w.DEMO_APP: Connectors.DEMO}
+# No app that is known to store a due date on every ticket, as the reference has it: one without is not known to have none.
+CONNECTOR = {w.RECORD_LEVEL_APP: Connectors.ZAMMAD, w.APP_LEVEL_APP: Connectors.ZENDESK, w.DEMO_APP: Connectors.DEMO}
 GROUPS = ("g-child", "g-parent", "g-admins")
 
 
@@ -208,9 +210,13 @@ async def _write(world: Written, records: list[w.Record]) -> None:
         {"id": world.id(i), "userId": world.id(i), "orgId": org, "email": world.id(email),
          "fullName": w.person_on(w.ASSIGNEE, i)["name"], "isActive": True} for i, email in w.EMAILS.items()
     ], C.USERS.value)
+    if outside := {p["id"]: p for r in records for p in r.people if _kind(p) is C.PEOPLE}:
+        await graph.batch_upsert_nodes([
+            {"id": world.id(i), "orgId": org, "fullName": p["name"], **({"email": p["email"]} if p["email"] else {}),
+             "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for i, p in outside.items()], C.PEOPLE.value)
     await graph.batch_upsert_nodes([
         {"id": world.id(g), "orgId": org, "name": g, "groupName": g, "externalGroupId": world.id(g),
-         "connectorName": Connectors.JIRA.value, "connectorId": world.id(w.RECORD_LEVEL_APP),
+         "connectorName": CONNECTOR[w.RECORD_LEVEL_APP].value, "connectorId": world.id(w.RECORD_LEVEL_APP),
          "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for g in GROUPS
     ], C.GROUPS.value)
     in_app = {c: w.CONTAINER_APPS.get(c, w.RECORD_LEVEL_APP) for c in w.CONTAINERS}
@@ -245,11 +251,15 @@ async def _write(world: Written, records: list[w.Record]) -> None:
            for p, target, kind in granted], C.PERMISSION.value)
     if held := [(r.id, p) for r in records for p in r.people]:
         await graph.batch_create_entity_relations([
-            {"_from": f"{R.value}/{world.id(r)}", "_to": f"{C.USERS.value}/{world.id(p['id'])}", "edgeType": p["role"],
+            {"_from": f"{R.value}/{world.id(r)}", "_to": f"{_kind(p).value}/{world.id(p['id'])}", "edgeType": p["role"],
              "createdAtTimestamp": 1} for r, p in held])
     for a in CONNECTOR:
         while not await graph.backfill_role_carriers(org, world.id(a), limit=PAGE_SIZE):
             pass
+
+
+def _kind(person: dict[str, Any]) -> C:
+    return C(person.get("collection", C.USERS.value))
 
 
 def _record(world: Written, r: w.Record) -> Record:
@@ -447,6 +457,85 @@ async def test_names_are_those_the_person_may_see(store: IGraphDBProvider) -> No
     nothing = {"person": None, "container": None, "parent": None}
     assert names == {"open": {"person": "Colleague", "container": "Container c-team-sub", "parent": "An open one"},
                      "hidden": nothing, "nothing": nothing}
+
+
+@pytest.fixture
+def names_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tile is sent without its sentence when its number is there before the names are, which depends on the store and on how
+    busy it is. Here a run begins once the names of its request are read."""
+    with_people, run, begun = evaluator.with_people, RecordsSource.run, list[asyncio.Event]()
+
+    def naming(*asked: Any, **how: Any) -> Any:  # noqa: ANN401
+        begun.append(read := asyncio.Event())
+
+        async def named() -> Any:  # noqa: ANN401
+            try:
+                return await with_people(*asked, **how)
+            finally:
+                read.set()
+        return named()
+
+    async def later(*asked: Any) -> Any:  # noqa: ANN401
+        for read in begun:
+            await read.wait()
+        return await run(*asked)
+
+    monkeypatch.setattr(evaluator, "with_people", naming)
+    monkeypatch.setattr(RecordsSource, "run", later)
+
+
+@pytest.mark.usefixtures("names_first")
+@pytest.mark.parametrize(("spelled", "known"), [
+    ("{}@customer.example", ("p-one",)), ("{} @\u200acustomer. example", ("p-one",)), ("{}\uff20customer\u3002example", ("p-one",)),
+    ("{}@customer", ("p-one",)), ("{} at customer.example", ("p-one", "p-other")),
+], ids=["as it is", "with spaces", "in other signs", "without a dot", "in words"])
+async def test_an_address_sent_as_a_name_is_shown_nowhere(store: IGraphDBProvider, spelled: str, known: tuple[str, ...]) -> None:
+    """Of two people outside the organisation, one with the address in both fields and one with it as the name alone. In words it is
+    one only for whoever's own it is."""
+    one, other = ({"role": w.ASSIGNEE, "collection": C.PEOPLE.value, "id": i, "name": spelled.format(i),
+                   "email": f"{i}@customer.example" if i in known else None} for i in ("p-one", "p-other"))
+    records = [*tickets("one", 2, people=[one]), *tickets("other", 1, people=[other])]
+    bar = {"type": "bar", "title": "b", "width": "half", "query": "all", "group_by": {"person_role": "assignee"}}
+    async with written(store, records) as world:
+        definition = world.asked(served.definition(
+            [{"type": "number", "title": "a", "width": "half", "query": "q"}, bar],
+            {"q": ({"person": {"role": "assignee", "ids": ["p-one", "p-other"]}},), "all": ({"field": "record_type", "in": ["TICKET"]},)}))
+        more = {"org_id": world.org, "user_id": world.id(w.RESTRICTED)}
+        bodies = [world.said((await asked).body) for asked in (
+            answer_description(definition, lambda: world.viewer(t.Request(w.RESTRICTED)), Limits(served.Leases()), started=clock.monotonic(), **more),
+            *(answer(Asked(definition, (ref,)), lambda: world.viewer(t.Request(w.RESTRICTED)), Limits(served.Leases()),
+                     started=clock.monotonic(), **more) for ref in ("t1", "t2")))]
+    told = json.dumps(bodies, ensure_ascii=False)
+    assert "customer" not in told and "@" not in told
+    described, number, bars = bodies
+    assert {n["id"]: n["name"] for n in described["names"]} == {"p-one": "", "p-other": ""}
+    for tile in (described["tiles"][0], number["tiles"][0]):
+        assert "".join(word["text"] for word in tile["sentence"]).endswith("assignee is one of a person, a person")
+    assert number["tiles"][0]["value"] == 3
+    shown = [(g["label"], g["count"]) for g in bars["tiles"][0]["groups"]]
+    assert [count for _, count in shown] == [2, 1] and len({label for label, _ in shown}) == 2
+    assert all(label.startswith("unnamed (not a member") for label, _ in shown)
+
+
+@pytest.mark.usefixtures("names_first")
+async def test_a_members_address_is_no_name_where_emails_are_hidden(store: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A member whose stored name is their address, as an account made by an invitation has it."""
+    monkeypatch.setenv("HIDE_EMAIL", "true")
+    person_on = w.person_on
+    monkeypatch.setattr(w, "person_on", lambda role, who: {**person_on(role, who), "name": w.EMAILS[who]})
+    bar = {"type": "bar", "title": "b", "width": "half", "query": "q", "group_by": {"person_role": "assignee"}}
+    async with written(store, tickets("one", 2, people=[w.person_on(w.ASSIGNEE, w.COLLEAGUE)])) as world:
+        definition = world.asked(served.definition(
+            [{"type": "number", "title": "a", "width": "half", "query": "q"}, bar], {"q": ({"person": {"role": "assignee", "ids": [w.COLLEAGUE]}},)}))
+        more = {"org_id": world.org, "user_id": world.id(w.RESTRICTED)}
+        bodies = [(await answer(Asked(definition, (ref,)), lambda: world.viewer(t.Request(w.RESTRICTED)), Limits(served.Leases()),
+                                started=clock.monotonic(), **more)).body for ref in ("t1", "t2")]
+    told = json.dumps(bodies, ensure_ascii=False)
+    assert "@" not in told
+    number, bars = bodies
+    assert number["tiles"][0]["value"] == 2
+    assert "".join(word["text"] for word in number["tiles"][0]["sentence"]).endswith("assignee is a person")
+    assert [(g["label"], g["count"]) for g in bars["tiles"][0]["groups"]] == [("unnamed", 2)]
 
 
 async def test_a_chat_is_offered_the_tools_and_counts_with_them(store: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch) -> None:

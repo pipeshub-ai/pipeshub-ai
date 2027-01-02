@@ -6,6 +6,7 @@ import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testi
 import { Dialog, Theme } from '@radix-ui/themes';
 
 import '@/lib/__tests__/test-i18n';
+import { attachedDashboardOf } from '../attached-dashboard';
 import type { ConversationMessage } from '../types';
 
 // ── Module-boundary mocks ──────────────────────────────────────────
@@ -3037,5 +3038,49 @@ describe('Chat page — search mode', () => {
     });
 
     expect(screen.getByText('Search results')).toBeTruthy();
+  });
+});
+
+describe('Chat page — "Edit in chat"', () => {
+  const attached = () => {
+    const state = useChatStore.getState();
+    return attachedDashboardOf(state, state.activeSlotId);
+  };
+  const flags = (on: boolean | null) =>
+    useFeatureFlagsStore.setState({ flags: on === null ? null : { ENABLE_DASHBOARDS: on } } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
+
+  it('opens a new chat about the dashboard of the address, once it is known that there are dashboards', () => {
+    flags(null);
+    const { unmount } = renderPage('dashboardId=d-1');
+    expect(attached()).toBeNull();
+    act(() => flags(true));
+    expect(attached()).toBe('d-1');
+    unmount();
+    expect(attached()).toBeNull();
+  });
+
+  it.each([
+    ['dashboards are off', 'dashboardId=d-1', false],
+    ['the chat is an agent’s', 'dashboardId=d-1&agentId=agent-a', true],
+    ['the chat exists', 'dashboardId=d-1&conversationId=conv-1', true],
+    ['the address names none', 'dashboardId=%20', true],
+  ])('is about none when %s', (_when, params, on) => {
+    flags(on);
+    fetchConversation.mockReturnValue(new Promise(() => {}));
+    renderPage(params);
+    expect(attached()).toBeNull();
+  });
+
+  // `null`: the person took it away here, and comes back from its page.
+  it.each([null, 'd-0'])('a draft that is about %s goes by the address again', (before) => {
+    flags(true);
+    const slotId = useChatStore.getState().createSlot(null);
+    act(() => {
+      useChatStore.getState().updateSlot(slotId, { dashboardId: before });
+      useChatStore.setState({ activeSlotId: slotId });
+    });
+    renderPage('dashboardId=d-1');
+    expect(useChatStore.getState().activeSlotId).toBe(slotId);
+    expect(attached()).toBe('d-1');
   });
 });

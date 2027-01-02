@@ -70,6 +70,8 @@ MAX_BODY_BYTES: Final = 4 * MAX_BYTES + 32_768
 _PARTS: Final = {
     "evaluate": {"definition", "draft", "timezone", "dashboardId", "tiles", "pageMarks", "followUp", "askedByPerson"},
     "describe": {"definition", "draft", "timezone"},
+    # dashboard_reports.py: a stored definition alone
+    "report": {"definition", "timezone"},
 }
 _SAID: Final = {
     "bad_request": "This is not a request for dashboard tiles.",
@@ -81,6 +83,11 @@ _SAID: Final = {
     "too_large": "This dashboard is too large.",
     "too_many_requests": "Too many dashboard requests at once. Try again in a moment.",
     "unavailable": "The dashboard could not be read right now. Try again.",
+    "not_found": "Report not found.",
+    "too_many_records": "This dashboard counts more records than a report can hold.",
+    "records_changed": "A record in it changed while the report was made. Try again.",
+    "report_closed": "You can't open this report now.",
+    "newer_version": "This report was made by a newer version of PipesHub.",
 }
 _LIMITS: Final = "dashboard_limits"
 
@@ -136,10 +143,16 @@ async def describe(request: Request, graph_provider: IGraphDBProvider = Depends(
 class _Who:
     """The person of a request, from its token alone."""
 
-    def __init__(self, request: Request, graph: IGraphDBProvider, limits: Limits) -> None:
+    def __init__(self, request: Request, graph: IGraphDBProvider, limits: Limits | None) -> None:
         self.org_id, self.user_id = _user(request)
-        self.limits = limits
+        self._limits = limits
         self._request, self._graph = request, graph
+
+    @property
+    def limits(self) -> Limits:
+        if self._limits is None:
+            raise LimitsUnavailable
+        return self._limits
 
     def viewer(self, zone: str) -> Callable[[], Awaitable[Viewer]]:
         return lambda: Viewer.of_request(
@@ -153,24 +166,34 @@ async def _answered(
     started = clock.monotonic()
     try:
         got = await made(started, _Who(request, graph, await _limits(request.app)))
-    except _Refused as exc:
-        return exc.response()
-    except DefinitionRefused as exc:
-        return _Refused(400, "definition_refused", refusal={
-            "code": exc.refusal.code, "path": exc.refusal.path, "use": exc.refusal.use}).response()
-    except AskedWrongly as exc:
-        return _Refused(400, exc.code).response()
-    except OverLimit as exc:
-        return _Refused(429, "too_many_requests", {"Retry-After": str(exc.retry_after)}).response()
-    except (LimitsUnavailable, NamesUnread, EntityAccessError) as exc:
-        mark_request_failure(request, exc, include_error_text=False)
-        return _Refused(503, "unavailable").response()
+    except Exception as exc:
+        if (refusal := refusal_of(request, exc)) is None:
+            raise
+        return refusal
     try:
         return JSONResponse(got.body, background=BackgroundTask(got.sent))
     except ValueError as exc:  # something a store holds that JSON cannot say
         await got.sent()
         mark_request_failure(request, exc, include_error_text=False)
         return _Refused(503, "unavailable").response()
+
+
+def refusal_of(request: Request, exc: Exception) -> JSONResponse | None:
+    """The answer to a request that could not be counted; None for an error that is no refusal."""
+    match exc:
+        case _Refused():
+            return exc.response()
+        case DefinitionRefused():
+            return _Refused(400, "definition_refused", refusal={
+                "code": exc.refusal.code, "path": exc.refusal.path, "use": exc.refusal.use}).response()
+        case AskedWrongly():
+            return _Refused(400, exc.code).response()
+        case OverLimit():
+            return _Refused(429, "too_many_requests", {"Retry-After": str(exc.retry_after)}).response()
+        case LimitsUnavailable() | NamesUnread() | EntityAccessError():
+            mark_request_failure(request, exc, include_error_text=False)
+            return _Refused(503, "unavailable").response()
+    return None
 
 
 async def _body(request: Request, route: str) -> dict[str, Any]:
@@ -262,4 +285,4 @@ async def close_dashboard_limits(app: FastAPI) -> None:
         await held[0].cleanup()
 
 
-__all__ = ["MAX_BODY_BYTES", "close_dashboard_limits", "router"]
+__all__ = ["MAX_BODY_BYTES", "close_dashboard_limits", "refusal_of", "router", "served"]

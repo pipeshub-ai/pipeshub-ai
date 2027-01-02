@@ -182,6 +182,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect(await count('dashboards.dashboard_versions')).to.equal(2);
       expect(await count('dashboards.dashboard_shares')).to.equal(2);
       expect(await count('dashboards.dashboard_hand_overs')).to.equal(2);
+      expect(await count('dashboards.item_pins')).to.equal(3);
       expect(await count('platform.notifications')).to.equal(4);
       expect(await count('platform.mail_log')).to.equal(2);
       expect(await count('oauth.access_tokens')).to.equal(3);

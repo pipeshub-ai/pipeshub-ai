@@ -55,7 +55,7 @@ export const ORG_TABLES: Readonly<Record<string, 'erase' | { keep: string }>> =
     ),
     ...erased(
       'dashboards',
-      'dashboard_hand_overs dashboard_shares dashboard_versions dashboards',
+      'dashboard_hand_overs dashboard_shares dashboard_versions dashboards item_pins',
     ),
     ...erased(
       'harness',

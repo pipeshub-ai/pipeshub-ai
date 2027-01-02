@@ -17,6 +17,9 @@ const items = (v: unknown): NeutralDoc[] =>
 const isDefinition = (v: unknown): boolean =>
   v !== null && typeof v === 'object' && !Array.isArray(v);
 
+/** Such a dashboard was shown to nobody, and MongoDB deletes it within the hour. */
+export const PENDING = 'dashboard whose making was not finished';
+
 export async function importDashboardDocs(
   k: KernelTx,
   collection: string,
@@ -30,6 +33,10 @@ export async function importDashboardDocs(
   const shares: Row[] = [];
   const handOvers: Row[] = [];
   for (const d of docs) {
+    if (d.pendingUntil) {
+      stats.skipped.push({ id: String(d._id), reason: PENDING });
+      continue;
+    }
     const id = idText(d._id);
     const org = idText(d.orgId);
     const owner = idText(d.ownerUserId);
@@ -56,6 +63,9 @@ export async function importDashboardDocs(
       repeat_digest: d.repeatDigest ?? null,
       place: d.place ?? null,
       created_at: d.createdAt,
+      shares_changed_at: d.sharesChangedAt ?? null,
+      sharing_stopped_by: idText(d.sharingStoppedBy),
+      sharing_stopped_at: d.sharingStoppedAt ?? null,
     });
     for (const v of items(d.versions))
       versions.push({

@@ -6,7 +6,8 @@ export interface DashboardDefinition {
   timezone: string;
   /** Null: only when asked. */
   refreshSeconds: number | null;
-  queries: Record<string, { where?: unknown[] }>;
+  /** Absent in a dashboard that is shared with the person, or `withheld`: what it asks for is told in words only. */
+  queries?: Record<string, { where?: unknown[] }>;
   tiles: TileDefinition[];
 }
 
@@ -31,6 +32,11 @@ export interface DashboardSummary {
   id: string;
   title: string;
   savedAt: string;
+  /** `reader`: somebody else's, shared with the person. */
+  relation: 'owner' | 'reader';
+  /** How many people read it besides the owner; only on the person's own. */
+  readers?: number;
+  owner?: { name: string | null };
 }
 
 export interface DashboardList {
@@ -38,17 +44,40 @@ export interface DashboardList {
   pagination: { page: number; limit: number; totalCount: number; totalPages: number };
 }
 
-export interface Dashboard {
+interface OpenedDashboard {
   id: string;
   version: number;
-  /** Goes up with every change of who it is shared with; a save names it beside the version. */
-  shareRevision: number;
   /** Null when the server cannot read what is stored: a newer version wrote it. */
   definition: DashboardDefinition | null;
   description: DashboardDescription | null;
   /** Why there is no description now, though there will be one later. */
   descriptionReason?: 'unavailable' | 'too_many_requests';
 }
+
+/** Who reads the person's own dashboard, as the server gives it after each change. */
+export interface SharingState {
+  /** Goes up with every change of who it is shared with; a save names it beside the version. */
+  shareRevision: number;
+  /** `name` is null for somebody who is no member any more. */
+  readers?: { id: string; name: string | null; since: string }[];
+  /** An administrator took every reader off, until it is shared again. */
+  sharingStopped?: { by: string | null; at: string } | null;
+}
+
+export interface OwnDashboard extends OpenedDashboard, SharingState {
+  relation: 'owner';
+  /** Why the definition came without its queries. `not_visible`: it names something the person cannot open. */
+  withheld?: 'not_visible' | 'unknown' | null;
+}
+
+/** Somebody else's, shared with the person: to read, with numbers of their own. */
+export interface SharedDashboard extends OpenedDashboard {
+  relation: 'reader';
+  /** `since`: when they took it over from somebody who left. */
+  owner: { name: string | null; since: string | null };
+}
+
+export type Dashboard = OwnDashboard | SharedDashboard;
 
 /** A piece of a sentence. `plain` is the product's own word; anything else was written by somebody else. */
 export interface SentencePart {
@@ -102,6 +131,7 @@ export type TileReason =
   | 'store_cannot_answer'
   | 'limited_to_folders'
   | 'collection_and_folder'
+  | 'needs_repair'
   | 'newer_version';
 
 /** What a tile shows now. A part that is absent is none, 0 or not so; on a bar, `otherGroups` absent is "not known". */
@@ -163,6 +193,31 @@ export interface DashboardCapabilities {
   reasons: string[];
 }
 
+/** A change that others would read: a tile of what is saved, or `tile: null` for the dashboard itself. */
+export interface ReaderChange {
+  tile: string | number | null;
+  /** Names of the contract's parts; `added` or `removed` for a whole tile. */
+  parts: string[];
+  title?: string;
+  text?: string;
+  /** Absent for a text, for a tile that cannot be counted here, and while it cannot be read. */
+  sentence?: SentencePart[];
+}
+
+export interface ReadersAsked {
+  readers: number;
+  /** Sent back as `confirmAudience`: the yes is for these readers. */
+  shareRevision: number;
+  changes: ReaderChange[];
+}
+
+/** People to add or take off, and the state the person saw. */
+export interface ReadersChange {
+  version: number;
+  shareRevision: number;
+  people: string[];
+}
+
 /** A tile of a draft: its id or, for a new one, its place in the list. */
 export type DraftTile = string | number;
 
@@ -183,6 +238,32 @@ export interface SaveRequest {
   definition: unknown;
   /** The answer that suggested it, for the audit log. */
   suggestedIn?: { conversationId: string; messageId: string; proposalId: string };
+}
+
+/** What a change was made from; the server refuses it when that is no longer how things are. */
+export interface SeenState {
+  version: number;
+  shareRevision: number;
+  /** The `shareRevision` of the readers whose new words the person said yes to. */
+  confirmAudience?: number;
+}
+
+export interface DashboardVersion {
+  version: number;
+  title: string;
+  savedAt: string;
+}
+
+/** A report that was made of a dashboard: the values of one moment, kept as a file. */
+export interface MadeReport {
+  id: string;
+  /** Why only its maker may open it; empty when it can be shared. `tile` is null where the whole report is the cause. */
+  onlyForMaker: OnlyForMaker[];
+}
+
+export interface OnlyForMaker {
+  reason: string;
+  tile?: string | null;
 }
 
 export interface SavedDashboard {

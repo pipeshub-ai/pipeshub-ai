@@ -28,6 +28,7 @@ from app.utils.error_class import error_text
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.services.messaging.interface.producer import IMessagingProducer
 
 RECORD_EVENTS_TOPIC = "record-events"
@@ -37,6 +38,48 @@ LOGGED_IDS = 20
 # A document created up to this long before the last checked-through time is looked at again: a row's createdAt is
 # stamped before its insert commits, so a page read at the boundary can miss one that commits just after.
 RECHECK_OVERLAP_MS = HOUR_MS
+
+
+async def unlinked_documents(graph: IGraphDBProvider, org_id: str, ids: list[str]) -> list[str]:
+    """Those of ``ids`` that no record or file of the org names, live or trashed. A failed read raises."""
+    linked: set[str] = set()
+    for start in range(0, len(ids), LINK_CHECK_BATCH):
+        linked |= await graph.get_linked_document_ids(ids[start:start + LINK_CHECK_BATCH], org_id=org_id)
+    return [d for d in ids if d not in linked]
+
+
+async def remove_unlinked(
+    ctx: JanitorContext, producer: IMessagingProducer | None, org_id: str, document_ids: list[str], *, task: str,
+) -> bool:
+    """Hand files that no record names to the consumer that removes them; False when it could not be told, or not of all."""
+    if producer is None:
+        ctx.logger.warning("janitor %s: the message producer is not ready; nothing removed", task)
+        return False
+    events = build_stored_document_cleanup_events(
+        org_id=org_id,
+        document_ids=document_ids,
+        connector_id=None,
+        reason=STORED_DOCUMENTS_REASON_ABANDONED_UPLOAD,
+        recheck=STORED_DOCUMENTS_RECHECK_ANY_LINK,
+    )
+    try:
+        await save_owed_files(ctx.raw_config_service, events)
+        results = await producer.send_messages(RECORD_EVENTS_TOPIC, [(org_id, e) for e in events])
+    except Exception as exc:
+        ctx.logger.warning(
+            "janitor %s: could not publish the removal of %d upload(s) of org %s: %s",
+            task, len(document_ids), org_id, error_text(exc),
+        )
+        await withdraw_owed_files(ctx.raw_config_service, events, ctx.logger)
+        return False
+    if not all(results):
+        ctx.logger.warning(
+            "janitor %s: the broker refused %d of %d removal event(s) for org %s; the page is read again",
+            task, sum(1 for ok in results if not ok), len(events), org_id,
+        )
+        await withdraw_owed_files(ctx.raw_config_service, events, ctx.logger)
+        return False
+    return True
 
 
 class KbAbandonedUploads:
@@ -99,19 +142,14 @@ class KbAbandonedUploads:
                 return self._moved_on(BatchResult(failed=1), checked, next_org)
             ctx.attempts.ok(item)
             ids = list(dict.fromkeys(i["_id"] for i in items))
-            unlinked: list[str] = []
-            if ids:
-                try:
-                    linked: set[str] = set()
-                    for start in range(0, len(ids), LINK_CHECK_BATCH):
-                        linked |= await graph.get_linked_document_ids(ids[start:start + LINK_CHECK_BATCH], org_id=org_id)
-                except Exception as exc:
-                    ctx.logger.warning(
-                        "janitor %s: could not read which of %d upload(s) of org %s are linked; nothing removed: %s",
-                        self.name, len(ids), org_id, error_text(exc),
-                    )
-                    return BatchResult(processed=len(ids), failed=len(ids))
-                unlinked = [d for d in ids if d not in linked]
+            try:
+                unlinked = await unlinked_documents(graph, org_id, ids)
+            except Exception as exc:
+                ctx.logger.warning(
+                    "janitor %s: could not read which of %d upload(s) of org %s are linked; nothing removed: %s",
+                    self.name, len(ids), org_id, error_text(exc),
+                )
+                return BatchResult(processed=len(ids), failed=len(ids))
 
         result = BatchResult(processed=len(ids), skipped=len(ids) - len(unlinked))
         if unlinked:
@@ -120,7 +158,7 @@ class KbAbandonedUploads:
                     "janitor %s dry-run: org %s has %d upload(s) no record names, e.g. %s",
                     self.name, org_id, len(unlinked), unlinked[:LOGGED_IDS],
                 )
-            elif not await self._publish(ctx, org_id, unlinked):
+            elif not await remove_unlinked(ctx, self._producer(ctx), org_id, unlinked, task=self.name):
                 result.failed = len(unlinked)
                 return result
             result.deleted = len(unlinked)
@@ -137,37 +175,6 @@ class KbAbandonedUploads:
         result.more = next_org is not None
         result.cursor = {**({"org": next_org} if next_org else {}), "checkedThrough": checked}
         return result
-
-    async def _publish(self, ctx: JanitorContext, org_id: str, document_ids: list[str]) -> bool:
-        producer = self._producer(ctx)
-        if producer is None:
-            ctx.logger.warning("janitor %s: the message producer is not ready; nothing removed", self.name)
-            return False
-        events = build_stored_document_cleanup_events(
-            org_id=org_id,
-            document_ids=document_ids,
-            connector_id=None,
-            reason=STORED_DOCUMENTS_REASON_ABANDONED_UPLOAD,
-            recheck=STORED_DOCUMENTS_RECHECK_ANY_LINK,
-        )
-        try:
-            await save_owed_files(ctx.raw_config_service, events)
-            results = await producer.send_messages(RECORD_EVENTS_TOPIC, [(org_id, e) for e in events])
-        except Exception as exc:
-            ctx.logger.warning(
-                "janitor %s: could not publish the removal of %d upload(s) of org %s: %s",
-                self.name, len(document_ids), org_id, error_text(exc),
-            )
-            await withdraw_owed_files(ctx.raw_config_service, events, ctx.logger)
-            return False
-        if not all(results):
-            ctx.logger.warning(
-                "janitor %s: the broker refused %d of %d removal event(s) for org %s; the page is read again",
-                self.name, sum(1 for ok in results if not ok), len(events), org_id,
-            )
-            await withdraw_owed_files(ctx.raw_config_service, events, ctx.logger)
-            return False
-        return True
 
     @staticmethod
     async def _org_ids(graph: Any) -> list[str]:  # noqa: ANN401

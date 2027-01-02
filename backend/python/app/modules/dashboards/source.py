@@ -41,7 +41,7 @@ from app.utils.time_conversion import utc_day
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from app.modules.dashboards.contract import Definition
+    from app.modules.dashboards.contract import Definition, TileRef
     from app.modules.dashboards.viewer import Viewer
     from app.modules.retrieval.entity_permissions import EntityAccessContext
     from app.modules.retrieval.record_query.evaluate import Row
@@ -184,6 +184,13 @@ class RecordsRead:
     ids: set[str] = field(default_factory=set[str])
     # One of the records that each query counted, the same one each time.
     one_of: dict[str, str] = field(default_factory=dict[str, str])
+    # The tiles whose run named every record it counted, and those whose run did not. Both are kept, as runs end in any order.
+    told: set[TileRef] = field(default_factory=set["TileRef"])
+    untold: set[TileRef] = field(default_factory=set["TileRef"])
+
+    def says_of(self, tile: TileRef) -> bool:
+        """Whether ``ids`` holds the records this tile was counted from. Ask once every run has ended."""
+        return tile in self.told and tile not in self.untold
 
     def source(self, definition: Definition, anchor: TimeAnchor) -> TileSource:
         return _Noting(RecordsSource(definition, anchor), self)
@@ -196,9 +203,12 @@ class _Noting:
 
     async def run(self, viewer: Viewer, run: QueryRun, deadline: float) -> RunOutcome:
         outcome = await self.inner.run(viewer, run, deadline)
-        if outcome.result is not None and (counted := outcome.result.matched_ids):
-            self.read.ids |= counted
-            self.read.one_of[run.query] = min(counted)
+        if outcome.result is not None:
+            counted = outcome.result.matched_ids
+            (self.read.told if counted and len(counted) >= outcome.result.total else self.read.untold).update(run.tiles)
+            if counted:
+                self.read.ids |= counted
+                self.read.one_of[run.query] = min(counted)
         return outcome
 
     async def holds_role(self, viewer: Viewer, deadline: float) -> HoldsRole:

@@ -4,7 +4,8 @@
 in it. Who may read it later is not decided here: the artifact registry gives a version only to people who can open all it
 was made from (``artifact_registry/source_access``). What this module owes that rule is the list. So a part of an answer that
 speaks of a record which is not on the list is left out (``_KEPT``), and a report that says something no record on the list
-stands for (nothing was found, or not everything was counted) is stored as one whose sources are not known: its maker's alone.
+stands for (nothing was found, not everything was counted, or a number came without all the records it was counted from) is stored
+as one whose sources are not known: its maker's alone.
 
 A report holds no name and no email of a person that this module wrote: it holds their ids, and whoever opens it is shown the
 names they may see then. So it never has to be written again when somebody leaves, or is called something else.
@@ -131,7 +132,7 @@ async def make_report(
         tiles.append(_tile(definition, ref, shown[ref], _Told(names, known, kept_as, sources.ids, people)))
     if len(sources.ids) > MOST_SOURCES:
         raise TooManySources
-    why = _only_for_maker(definition, tiles, sources.ids)
+    why = _only_for_maker(definition, tiles, sources)
     first = bodies[0]
     made_at = int(first.get("now") or clock.now_ms())
     zone = str(first.get("timezone") or "UTC")
@@ -303,21 +304,24 @@ def _speaks_of_parents(definition: Definition, ref: TileRef) -> bool:
 
 
 def _only_for_maker(
-    definition: Definition, tiles: Sequence[Mapping[str, Any]], sources: set[str],
+    definition: Definition, tiles: Sequence[Mapping[str, Any]], sources: RecordsRead,
 ) -> list[dict[str, Any]]:
-    """Why nobody but the maker may read these tiles. "Nothing" is true for the maker alone, and no record stands for it."""
+    """Why nobody but the maker may read these tiles. "Nothing" is true for the maker alone, and no record stands for it.
+    Nor does one for a number that does not say what it was counted from: the sources of the other tiles are not its own."""
     why: list[dict[str, Any]] = []
     for tile in tiles:
         if tile["status"] != "ok":
             why.append({"tile": tile["tile"], "reason": tile["reason"]})
         elif tile["type"] != "text" and not tile.get("total"):
             why.append({"tile": tile["tile"], "reason": "zero"})
+        elif tile["type"] != "text" and not sources.says_of(tile["tile"]):
+            why.append({"tile": tile["tile"], "reason": "sources_unknown"})
         elif tile["type"] != "text" and _speaks_of_parents(definition, tile["tile"]):
             why.append({"tile": tile["tile"], "reason": "parents_not_named"})
-    if not sources and not why:
+    if not sources.ids and not why:
         # Kept as known, no source at all would open it to everybody it is given to.
         why.append({"tile": None, "reason": "no_records"})
-    if len(sources) > MAX_PROVENANCE_SOURCES:
+    if len(sources.ids) > MAX_PROVENANCE_SOURCES:
         why.append({"tile": None, "reason": "too_many_records"})
     return why
 
@@ -356,7 +360,7 @@ async def _unwanted(writing: asyncio.Task[str], eraser: ArtifactEraser, org_id: 
 async def _erased(eraser: ArtifactEraser, org_id: str, artifact_id: str) -> None:
     """Never raises: a report that stays is found by an erase, through its sources and its owner."""
     try:
-        await eraser.erase_one(org_id, artifact_id)
+        _ = await eraser.erase_one(org_id, artifact_id)
     except Exception as exc:
         log_failure(logger, "dashboards.report_not_taken_back", exc, include_error_text=False, artifact_id=artifact_id)
 

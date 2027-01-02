@@ -4,7 +4,7 @@
  */
 import { expect as base, test, type Page } from '@playwright/test';
 import { shoot } from '../author-filters/support/shots';
-import { expectAccessible } from './support/accessible';
+import { expectAccessible, slowDown } from './support/accessible';
 import { EVERYDAY, STATES, TITLE, serveDashboards } from './support/dashboards-world';
 
 // The first look at a page waits for all of its scripts, which takes a busy machine longer than the usual five seconds.
@@ -52,6 +52,23 @@ for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const
       await expectAccessible(page);
       await shoot(page, 'dashboard-states');
     });
+
+    for (const reader of [false, true]) {
+      test(`the title has room beside the buttons${reader ? ' of somebody who only reads it' : ''}`, async ({ page }) => {
+        await serveDashboards(page, EVERYDAY, { reader });
+        await page.goto(PAGE);
+        if (reader) await expect(page.getByRole('button', { name: `Pin ${TITLE}` })).toBeVisible();
+        const heading = page.getByRole('heading', { name: TITLE, exact: true });
+        await expect(heading).toBeVisible();
+        const title = await heading.boundingBox();
+        const first = await page.getByRole('button', { name: 'Refresh', exact: true }).boundingBox();
+        expect(title!.width).toBeGreaterThan(name === 'phone' ? 60 : 120);
+        expect(title!.x + title!.width).toBeLessThanOrEqual(first!.x);
+        expect(await sideways(page)).toBeLessThanOrEqual(0);
+        await expectAccessible(page);
+        await shoot(page, `dashboard-head-${reader ? 'reader' : 'owner'}`);
+      });
+    }
 
     test('the list: found by search, no violation, no sideways scroll', async ({ page }) => {
       await serveDashboards(page, EVERYDAY);
@@ -230,9 +247,14 @@ test.describe('by keyboard alone', () => {
     await page.keyboard.press('Enter');
     await expect(ofTheRow).toBeFocused();
     await page.goto(PAGE);
+    await expect(tile(page, 'Past due').getByText('7', { exact: true })).toBeVisible();
     await tabTo(page, 'Options for this dashboard', 'button');
     await page.keyboard.press('Enter');
+    await expect(page.getByRole('menuitem', { name: 'Edit', exact: true })).toBeFocused();
+    await page.keyboard.press('End');
     await expect(page.getByRole('menuitem', { name: 'Delete' })).toBeFocused();
+    // So that it is still coming in when it is measured, on a fast machine too.
+    await slowDown(page, 10);
     await page.keyboard.press('Enter');
     const dialog = page.getByRole('alertdialog', { name: 'Delete dashboard?' });
     await expect(dialog).toBeVisible();
@@ -245,6 +267,8 @@ test.describe('by keyboard alone', () => {
     // The keyboard is back where it was.
     await expect(page.getByRole('button', { name: 'Options for this dashboard' })).toBeFocused();
     await page.keyboard.press('Enter');
+    await page.keyboard.press('End');
+    await expect(page.getByRole('menuitem', { name: 'Delete' })).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(dialog).toBeVisible();
     await page.keyboard.press('Tab');

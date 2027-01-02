@@ -54,6 +54,7 @@ def _provider(
 
     provider._kh_v3_accessible_rows = rows
     provider.get_edges_to_node = edges_to
+    provider.get_record_grants = AsyncMock(side_effect=lambda ids, *_a: {i: edges[i] for i in ids if i in edges})
     provider.get_nodes_by_field_in = by_field
     provider.get_user_team_roles = AsyncMock(return_value=[{"teamId": t, "role": "READER"} for t in teams])
     provider.get_user_by_user_id = AsyncMock(return_value={"_key": CAROL, "userId": "u-carol"})
@@ -107,6 +108,53 @@ async def test_the_question_names_the_reader_their_teams_the_owner_and_where_a_f
 async def test_a_file_the_person_has_another_way_needs_no_chat(chats: SharedChats, edges: list[dict]) -> None:
     assert await _opens(_provider({FILE: edges}))
     assert chats.asked == []
+
+
+DIRECT = reader_edge(CAROL, FILE, direct=True, chat=False, now=1)
+
+
+@pytest.mark.parametrize("ask_about_all", [False, True])
+@pytest.mark.parametrize(("one", "other", "closed"), [
+    pytest.param(_edge(CAROL), _edge(CAROL, "OWNER"), False, id="a chat's and their own"),
+    pytest.param(_edge(CAROL), DIRECT, False, id="a chat's and a direct share"),
+    pytest.param(_edge(CAROL), _edge(CAROL), True, id="two of chats"),
+])
+async def test_of_two_edges_of_one_person_the_one_that_is_no_chats_opens_the_file_in_either_order(
+    chats: SharedChats, one: dict, other: dict, closed: bool, ask_about_all: bool,
+) -> None:
+    for own in ([one, other], [other, one]):
+        provider = _provider({FILE: [_edge(BOB, "OWNER"), *own]})
+        found = await closed_chat_files(provider, CAROL, ORG, [FILE], ask_about_all=ask_about_all)
+        assert found == ({FILE} if closed else set(), set())
+        assert await _opens(provider) is not closed
+
+
+@pytest.mark.parametrize("node", ["opens it", "holds it for the reader", "holds it for the owner", "could not decide it", "closes it"])
+@pytest.mark.parametrize(("edges", "uploader", "owner"), [
+    pytest.param([_edge(BOB, "OWNER"), _edge(CAROL)], None, "u-bob", id="the owner is there"),
+    pytest.param([_edge(BOB), _edge(BOB, "OWNER"), _edge(CAROL)], None, "u-bob", id="an owner with two edges, a chat's first"),
+    pytest.param([_edge(BOB, "OWNER"), _edge(BOB), _edge(CAROL)], None, "u-bob", id="an owner with two edges, a chat's last"),
+    pytest.param([_edge("k-removed", "OWNER"), _edge(CAROL)], "u-removed", "u-removed", id="a removed owner whom the record names"),
+    pytest.param([_edge("k-removed", "OWNER"), _edge(CAROL)], None, None, id="a removed owner whom nothing names"),
+    pytest.param([_edge(CAROL)], None, None, id="no owner"),
+    pytest.param([_edge(CAROL), _edge(CAROL)], None, None, id="no owner, two edges of the reader"),
+    pytest.param([_edge(CAROL), _edge(CAROL, "OWNER")], None, "u-carol", id="their own, and a chat's"),
+])
+async def test_a_file_among_many_is_open_exactly_when_it_is_alone(
+    chats: SharedChats, node: str, edges: list[dict], uploader: str | None, owner: str | None,
+) -> None:
+    """Among many, Node is also asked about files that no owner can be named for, under the reader's name. A yes to that, as
+    for a message of the reader's own that names the file, opens nothing."""
+    provider = _provider({FILE: edges}, uploaders={FILE: uploader} if uploader else None)
+    if node != "closes it" and node != "could not decide it":
+        chats.opens = {(ORG, "u-carol", FILE)}
+    chats.undecided = {FILE} if node == "could not decide it" else set()
+    chats.held_for = {"holds it for the reader": {FILE: "u-carol"}, "holds it for the owner": {FILE: owner or "u-removed"}}.get(node, {})
+    alone = await closed_chat_files(provider, CAROL, ORG, [FILE])
+    among_many = await closed_chat_files(provider, CAROL, ORG, [FILE, "another"], ask_about_all=True)
+    assert among_many == alone
+    through_a_chat = owner not in (None, "u-carol") and node in ("opens it", "holds it for the owner")
+    assert (FILE not in alone.closed) is (through_a_chat or owner == "u-carol")
 
 
 async def test_an_edge_as_arangodb_returns_it_is_read_the_same(chats: SharedChats) -> None:

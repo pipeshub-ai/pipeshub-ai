@@ -14,6 +14,7 @@ import {
   streamRecordForPreview,
 } from '@/app/components/file-preview/utils';
 import { KnowledgeBaseApi } from '@/app/(main)/knowledge-base/api';
+import { PinnedGroup, usePinsStore } from '@/app/components/pins';
 import { ShareSidebar } from '@/app/components/share';
 import { LibraryViews } from '@/app/components/library-views';
 import { toast } from '@/lib/store/toast-store';
@@ -25,6 +26,7 @@ import { ArtifactsApi } from './api';
 import { createArtifactShareAdapter } from './share-adapter';
 import { useArtifactsStore, DEFAULT_PAGE_SIZE } from './store';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
+import { isReport, reportHref } from './report/report';
 import { parseArtifactsParams, serializeArtifactsParams } from './url-params';
 import type { ArtifactListItem, ArtifactsSortField } from './types';
 import { ArtifactsHeader } from './components/header';
@@ -227,6 +229,10 @@ function ArtifactsPageContent() {
   }, [revokePreviewUrl, t]);
 
   const openPreview = useCallback(async (item: ArtifactListItem) => {
+    if (isReport(item)) {
+      router.push(reportHref(item.artifactId));
+      return;
+    }
     const requestId = ++previewRequestIdRef.current;
     setPreviewItem(item);
     setPreviewType(item.mimeType || 'application/octet-stream');
@@ -243,7 +249,7 @@ function ArtifactsPageContent() {
     }
     if (requestId !== previewRequestIdRef.current) return;
     await loadPreview(item, item.version, requestId);
-  }, [loadPreview]);
+  }, [loadPreview, router]);
 
   // A shared-artifact notification links to `?tab=shared&artifactId=…`, also
   // while this page is already open: show that tab, open the preview, and drop
@@ -317,6 +323,7 @@ function ArtifactsPageContent() {
     }
     const pageBefore = useArtifactsStore.getState().page;
     removeItem(item.artifactId);
+    usePinsStore.getState().forget({ kind: 'artifact', id: item.artifactId });
     // The row and its menu button are gone; keep keyboard focus in the list.
     listRef.current?.focus();
     if (previewItem?.artifactId === item.artifactId) closePreview();
@@ -412,6 +419,7 @@ function ArtifactsPageContent() {
           </TextField.Root>
         </Flex>
       )}
+      <PinnedGroup onEmptied={() => listRef.current?.focus()} />
       <ArtifactsFilterBar />
       <ArtifactsDataTable
         items={items}

@@ -155,10 +155,14 @@ describe('storage upload clean-up routes', () => {
       expect(indexed).to.include('orgId,documentPath,_id')
     })
 
-    it('rejects prefixes outside KnowledgeBase', () => {
+    it('rejects prefixes outside KnowledgeBase and the reports of dashboards', () => {
       const window = { createdAfter: '0', createdBefore: '10' }
       expect(valid({ prefix: 'PipesHub/KnowledgeBase/private/', ...window })).to.equal(true)
       expect(valid({ prefix: 'PipesHub/records/', ...window })).to.equal(false)
+      expect(valid({ prefix: 'artifacts/dashboards/reports/', ...window })).to.equal(true)
+      for (const other of ['artifacts/', 'artifacts/unscoped/', 'artifacts/dashboards/', 'artifacts/dashboards/reports', 'artifacts/dashboards/reports/../../unscoped/', 'artifacts/dashboards/reports/files/']) {
+        expect(valid({ prefix: other, ...window }), other).to.equal(false)
+      }
       expect(valid({ prefix: 'PipesHub/KnowledgeBase/../records/', ...window })).to.equal(false)
       expect(valid({ prefix: 'PipesHub/KnowledgeBase/private', ...window })).to.equal(false)
       expect(valid({ prefix: 'PipesHub/KnowledgeBase/private/', ...window, afterPath: 'x' })).to.equal(false)

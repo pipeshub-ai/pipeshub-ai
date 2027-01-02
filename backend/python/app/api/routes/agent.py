@@ -450,6 +450,8 @@ class ChatQuery(BaseModel):
     callerDisplayName: str | None = None
     callerEmail: str | None = None
     attachments: list[dict[str, Any]] = []
+    # The person's own dashboard this turn is about to change (`{id, version, definition}`), read by Node as them.
+    dashboard: dict[str, Any] | None = None
     # AG-UI protocol negotiation (see the migration plan) — Node.js sets
     # AG-UI is the only supported SSE wire protocol. This field is
     # accepted but ignored — `resolve_protocol` always returns "agui".
@@ -4280,6 +4282,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "aclVersion": chat_query.aclVersion,
                     "scheduleFiring": scheduled_turn(request.headers),
                     "nodeFeatures": chat_features(request.headers),
+                    "dashboard": chat_query.dashboard,
                     "nodeAuthorization": request.headers.get("authorization"),
                     "canWriteSkills": not token_lacks_scope(
                         getattr(request.state, "user", None), OAuthScopes.SKILL_WRITE,

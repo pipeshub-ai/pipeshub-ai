@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -67,6 +68,15 @@ def _user_key_from_edge(edge: dict) -> str | None:
     return key if collection == CollectionNames.USERS.value and key else None
 
 
+@dataclass(frozen=True)
+class Standing:
+    """How somebody has an artifact: as its owner or, for one that was given to them, from whom and since when."""
+
+    own: bool
+    shared_by: str | None = None
+    shared_at: int | None = None
+
+
 class ArtifactSharingService:
     def __init__(
         self, graph: IGraphDBProvider, notification_service: NotificationService | None = None
@@ -81,6 +91,23 @@ class ArtifactSharingService:
         await self._authorize(actor, artifact_id)
         await self._refuse_withheld(actor, artifact_id)
         return await self._members(artifact_id)
+
+    async def standing(self, actor: Actor, artifact_id: str) -> Standing | None:
+        """For somebody who holds a grant on the artifact, whether they may open it now or not: it tells them nothing that the
+        notice of the share did not. None for everybody else."""
+        edges = await self._graph.get_edges_to_node(
+            f"{CollectionNames.RECORDS.value}/{artifact_id}", CollectionNames.PERMISSION.value, raise_on_error=True,
+        )
+        by_user = {key: edge for edge in edges or [] if (key := _user_key_from_edge(edge))}
+        user = await self._graph.get_user_by_user_id(actor.user_id, raise_on_error=True, org_id=actor.org_id) or {}
+        mine = by_user.get(str(user.get("_key") or user.get("id") or ""))
+        if mine is None:
+            return None
+        if mine.get("role") == "OWNER":
+            return Standing(own=True)
+        owner = next((key for key, edge in by_user.items() if edge.get("role") == "OWNER"), None)
+        found = await self._graph.get_document(owner, CollectionNames.USERS.value, raise_on_error=True) if owner else None
+        return Standing(own=False, shared_by=(found or {}).get("fullName") or None, shared_at=mine.get("createdAtTimestamp"))
 
     async def _members(self, artifact_id: str) -> list[dict[str, str]]:
         edges = await self._graph.get_edges_to_node(
@@ -109,7 +136,7 @@ class ArtifactSharingService:
         artifact_name, current = await self._authorize(actor, artifact_id)
         await self._refuse_withheld(actor, artifact_id)
         targets = await self._resolve_targets(actor, user_ids)
-        await self._refuse_a_report_not_all_can_open(actor, artifact_id, list(targets))
+        is_report = await self._refuse_a_report_not_all_can_open(actor, artifact_id, list(targets))
         now = get_epoch_timestamp_in_ms()
         edges: list[dict[str, Any]] = []
         refreshed: list[dict[str, Any]] = []
@@ -154,7 +181,7 @@ class ArtifactSharingService:
             await notify_principals_changed(actor.org_id, user_ids=recipients + reshared)  # a new READER grant
         if edges:
             for name, told in (await self._names_shown(actor.org_id, artifact_id, artifact_name, recipients)).items():
-                await self._notify(actor, artifact_id, name, told)
+                await self._notify(actor, artifact_id, name, told, is_report=is_report)
         return len(edges)
 
     async def unshare(self, actor: Actor, artifact_id: str, user_ids: list[str]) -> int:
@@ -284,14 +311,15 @@ class ArtifactSharingService:
         share back and deleting it stay theirs."""
         _ = await self._access.authorize_version(actor, artifact_id)
 
-    async def _refuse_a_report_not_all_can_open(self, actor: Actor, artifact_id: str, user_ids: list[str]) -> None:
+    async def _refuse_a_report_not_all_can_open(self, actor: Actor, artifact_id: str, user_ids: list[str]) -> bool:
         """A report of a dashboard is shared only with people who can open it now; otherwise with none of them, and
-        only its owner is told. One sent to somebody who can't would tell them that there are such records."""
+        only its owner is told. One sent to somebody who can't would tell them that there are such records. Returns
+        whether it is a report."""
         artifact_doc: dict[str, Any] = await self._graph.get_document(
             artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True,
         ) or {}
         if artifact_doc.get("artifactType") != ArtifactType.DASHBOARD_SNAPSHOT.value:
-            return
+            return False
         if any(entry.source_record_ids is None for entry in parse_provenance(artifact_id, artifact_doc.get("provenance"))):
             raise InvalidShareTargetError("This report is for you only: a part of it is empty, incomplete, too large or about records that are not in it")
         for user_id in user_ids:
@@ -301,6 +329,7 @@ class ArtifactSharingService:
                 raise InvalidShareTargetError(
                     "Not everyone you chose can open all records in this report, so it was shared with nobody"
                 )
+        return True
 
     async def _resolve_targets(self, actor: Actor, user_ids: list[str]) -> dict[str, str]:
         """Auth ``userId`` -> graph user key for each target other than the actor, in the actor's org (a person in
@@ -328,7 +357,7 @@ class ArtifactSharingService:
         )
 
     async def _notify(
-        self, actor: Actor, artifact_id: str, artifact_name: str, recipients: list[str]
+        self, actor: Actor, artifact_id: str, artifact_name: str, recipients: list[str], *, is_report: bool,
     ) -> None:
         """Best-effort: the share is already written, so a failure here is logged
         by the notification service and never undoes it."""
@@ -344,7 +373,8 @@ class ArtifactSharingService:
             title=f"{sharer_name} shared an artifact with you",
             message=artifact_name,
             payload={"artifactId": artifact_id},
-            redirect_link=f"/artifacts/?tab=shared&artifactId={quote(artifact_id, safe='')}",
+            # A report has a page of its own, which also says that one is closed. The list knows only those that open.
+            redirect_link=("/artifacts/report/?" if is_report else "/artifacts/?tab=shared&") + f"artifactId={quote(artifact_id, safe='')}",
             recipient_user_ids=recipients,
             # The inbox notice is long live; its email is new and has its own switch.
             email_template=_SHARE_EMAIL if event_is_live(_SHARE_EMAIL, shadow=False) else None,

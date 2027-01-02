@@ -1,3 +1,4 @@
+import type { DashboardProblem } from './attached-dashboard';
 import type { ConversationRunState } from '@/lib/contracts/harness/generated/ext/pipeshub/api/conversation-run-state';
 import type { CitationOrigin } from "./components/message-area/response-tabs/citations";
 import type { CitationMaps, StreamingCitationData } from "./components/message-area/response-tabs/citations/types";
@@ -1674,6 +1675,9 @@ export interface MessagePart {
   /** `dashboard_proposal`: a dashboard suggested to the asker, who alone is given it. Drawn as a card under the answer. */
   proposalId?: string;
   definition?: Record<string, unknown>;
+  /** With `baseVersion`: the suggestion changes this dashboard, and was made from that version of it. Both or neither. */
+  dashboardId?: string;
+  baseVersion?: number;
   /** `engine_repo`: an engine run's repository work in plain words (WP-26), made like `engine_command`. */
   repo?: RepoActivity;
   /** `engine_file`: the file and its diff, when the run saved one. */
@@ -2058,6 +2062,8 @@ export interface StreamChatRequest {
    * is ignored").
    */
   projectId?: string;
+  /** The person's own dashboard this turn is about, on every turn while it is attached. The server reads it as it is then. */
+  dashboardId?: string;
   /** With `projectId`: who can read the new chat, when its author chose; unset takes the project's setting. */
   projectVisibility?: 'private' | 'project';
   /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
@@ -2271,6 +2277,10 @@ export interface ChatSlot {
    * this field is not sent. It follows the chat when it is moved.
    */
   projectId: string | null;
+  /** The dashboard this chat changes; null once the person took it away. Absent: a new chat has the one its address names. */
+  dashboardId?: string | null;
+  /** Why the server did not take the last turn with it. */
+  dashboardProblem?: DashboardProblem | null;
   /**
    * The project the conversation is in, as its last history load, a check, a move made in this tab, or starting it
    * here says: null for none, absent until then. The chat page shows a chat in its project's view only from this, and

@@ -15,6 +15,7 @@ import { catchAsync } from '../../../libs/middlewares/catch-async.middleware';
 import { refuseIfDraining } from '../../../libs/repositories/drain';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
+import { attachedDashboardPayload } from '../../dashboards/middlewares/attach-dashboard.middleware';
 import { expandedChatCommand } from '../utils/chat-command';
 import { RunLostError } from '../services/conversation/domain/errors';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
@@ -226,6 +227,7 @@ export const followUpStream = (
           extraPayload: {
             ...turns.aiPayloadFields(turn.conversation),
             ...context.aiPayload,
+            ...attachedDashboardPayload(res),
           },
           project: context.project,
           inProject: turn.conversation.projectId != null,

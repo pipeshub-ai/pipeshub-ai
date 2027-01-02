@@ -4,58 +4,23 @@
  * page or in any answer. Then the one who sees more signs out and the other signs in, in the same browser, and nothing of the
  * first is left.
  */
-import type { Page } from '@playwright/test';
 import { expect, test } from '../fixtures/base.fixture';
 import { adminApi } from '../helpers/labs-flag.helper';
+import { answersOf, type Answer } from './support/answers';
 import {
-  ADMIN, answersOf, COUNTED, lanesMember, lanesSeed, make, ownTitle, ROUTES, signedIn, takeAway, tile, titled, type Expected, type Person,
+  ADMIN, COUNTED, expectNumbers, lanesMember, lanesSeed, make, ownTitle, ROUTES, signedIn, takeAway, tile, titled, type Person,
   type Seed,
 } from './support/dashboards';
 
 let seed: Seed;
 let MEMBER: Person;
-const MONTH = new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
-const PRIORITY: Record<string, string> = { HIGHEST: 'Highest', HIGH: 'High', MEDIUM: 'Medium', LOW: 'Low' };
 
 // Each test signs in by itself, as the person it is about.
 test.use({ storageState: { cookies: [], origins: [] }, timezoneId: 'UTC', locale: 'en-US' });
 test.describe.configure({ mode: 'serial' });
 
-async function asTable(page: Page, title: string): Promise<string[][]> {
-  await tile(page, title).getByRole('button', { name: `Options for ${title}` }).click();
-  await page.getByRole('menuitem', { name: 'View as table' }).click();
-  const table = tile(page, title).getByRole('table');
-  await expect(table).toBeVisible();
-  const rows = table.getByRole('row');
-  return (await rows.evaluateAll((all) => all.map((row) => [...row.querySelectorAll('th,td')].map((c) => c.textContent ?? '')))).slice(1);
-}
-
-async function expectNumbers(page: Page, title: string, want: Expected): Promise<void> {
-  await expect(page.getByRole('heading', { name: title })).toBeVisible(COUNTED);
-  for (const [title, value] of [['All tickets', want.all], ['My overdue tickets', want.mine], ['Points', want.points]] as const) {
-    await expect(tile(page, title).getByTestId('tile-figure')).toHaveText(String(value), COUNTED);
-  }
-  expect(Object.fromEntries(await asTable(page, 'By priority'))).toEqual(
-    Object.fromEntries(Object.entries(want.byPriority).map(([key, n]) => [PRIORITY[key], String(n)])),
-  );
-  expect(await asTable(page, 'Created')).toEqual(
-    Object.keys(want.byMonth).sort().map((month) => [MONTH.format(new Date(`${month}-15T00:00:00Z`)), String(want.byMonth[month])]),
-  );
-  const links = tile(page, 'What I have to do').getByRole('table').getByRole('link');
-  await expect(links).toHaveCount(want.myTitles.length);
-  expect((await links.allTextContents()).sort()).toEqual(want.myTitles);
-  // For whoever cannot open it, a project reads as one that never was.
-  for (const [title, count] of [['Under one ticket', want.underOneTicket], ['In one project', want.inOneProject], ['In a project that never was', null]] as const) {
-    const one = tile(page, title);
-    if (count === null) {
-      await expect(one.getByText('Nothing here that you can open.')).toBeVisible(COUNTED);
-      await expect(one.getByTestId('tile-figure')).toHaveCount(0);
-    } else await expect(one.getByTestId('tile-figure')).toHaveText(String(count), COUNTED);
-  }
-}
-
 /** What the answers say of a tile, each thing once, without its title and id. */
-function toldOf(answers: { url: string; body: string }[], title: string): string[] {
+function toldOf(answers: Answer[], title: string): string[] {
   const bodies = answers.filter((a) => a.url.includes(`${ROUTES}/${ofAdmin}`)).map((a) => JSON.parse(a.body) as Record<string, never>);
   const listed = bodies.flatMap((b: { definition?: { tiles: { id: string; title: string }[] } }) => b.definition?.tiles ?? []);
   const id = listed.find((t) => t.title === title)?.id;
@@ -92,14 +57,15 @@ test('each reads their own numbers, and the project of one is in no answer to th
   await page.goto(`/dashboards/?dashboardId=${ofAdmin}`);
   await expectNumbers(page, adminsTitle, seed.expected.admin);
 
-  expect(answers.some((a) => a.url.includes(`${ofAdmin}/results`)), 'the answers were read').toBe(true);
+  const given = await answers.all();
+  expect(given.some((a) => a.url.includes(`${ofAdmin}/results`)), 'the answers were read').toBe(true);
   // Every field the two tiles were sent, and every word they show: the project that is hidden and the one that never was.
-  const [hidden, missing] = ['In one project', 'In a project that never was'].map((title) => toldOf(answers, title));
+  const [hidden, missing] = ['In one project', 'In a project that never was'].map((title) => toldOf(given, title));
   expect(hidden!.length, 'described and counted').toBeGreaterThanOrEqual(2);
   expect(hidden).toEqual(missing);
   const [shown, never] = await Promise.all(['In one project', 'In a project that never was'].map(async (title) => (await tile(page, title).innerText()).replace(title, '')));
   expect(shown).toBe(never);
-  for (const { url, body } of answers) expect(body, url).not.toContain(seed.hidden);
+  for (const { url, text } of await answers.all()) expect(text, url).not.toContain(seed.hidden);
   await expect(page.getByText(seed.hidden)).toHaveCount(0);
   await api.dispose();
 });
@@ -135,6 +101,6 @@ test('after one signs out, the other finds nothing of the first in the same brow
   await expect(page.getByText(membersTitle)).toHaveCount(0);
   await page.goto(`/dashboards/?dashboardId=${ofMember}`);
   await expect(page.getByText("You can't open this any more.")).toBeVisible(COUNTED);
-  for (const { url, body } of answers) for (const word of [membersTitle, seed.hidden]) expect(body, url).not.toContain(word);
+  for (const { url, text } of await answers.all()) for (const word of [membersTitle, seed.hidden]) expect(text, url).not.toContain(word);
   await second.dispose();
 });

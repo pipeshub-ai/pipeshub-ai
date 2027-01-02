@@ -152,6 +152,8 @@ import {
 import { DurableAdmissionError, refusedTurnText } from './harness-errors';
 import { cancelCardSend, questionSendKey, SEND_ABORTED, sendFailureOf, type SendAttempt, type SendFailure } from './card-send';
 import { useRepositoryStore } from './repository-store';
+import { attachedDashboardOf, dashboardProblemOf } from './attached-dashboard';
+import { changedIn } from './dashboard-suggestions';
 import { useRunGatesStore } from './run-gates';
 
 /** Stable id for the in-flight assistant placeholder (works on HTTP where randomUUID is missing). */
@@ -375,7 +377,7 @@ function turnReply(messages: ThreadMessageLike[]): ThreadMessageLike | null {
   return last?.role === 'assistant' ? last : null;
 }
 
-type AnswerCustom = { messageId?: string; searchDegraded?: boolean; accessNotices?: AccessNotice[] };
+type AnswerCustom = { messageId?: string; persistedParts?: MessagePart[]; searchDegraded?: boolean; accessNotices?: AccessNotice[] };
 const answerCustom = (m: ThreadMessageLike | undefined) => m?.metadata?.custom as AnswerCustom | undefined;
 
 /** Whether `row` is the assistant answer `target` names: by row id, or by the backend message id when the row id differs from it. */
@@ -1551,6 +1553,7 @@ export async function streamMessageForSlot(
       ? { agentStreamTools: request.agentStreamTools ?? null }
       : {}),
     ...(repliedToOpenCard ? { pendingAskUserQuestion: null } : {}),
+    ...(request.dashboardId ? { dashboardId: request.dashboardId, dashboardProblem: null } : {}),
     messages: resumeMessages,
   });
 
@@ -2253,8 +2256,9 @@ export async function streamMessageForSlot(
           flushPendingForStop();
           return;
         }
+        const dashboardProblem = !resumeAskUserQuestion && !reuseRowId ? dashboardProblemOf(error, request) : null;
         // Not a failure yet. With no id for the chat, or a question that never left, there is nothing to ask the server about.
-        const unsent = error instanceof StreamDroppedError && error.unsent && !resumeAskUserQuestion && !reuseRowId;
+        const unsent = dashboardProblem !== null || (error instanceof StreamDroppedError && error.unsent && !resumeAskUserQuestion && !reuseRowId);
         if (error instanceof StreamDroppedError && !unsent && useChatStore.getState().slots[slotId]?.convId) {
           flushPendingForStop();
           lost = error;
@@ -2352,8 +2356,10 @@ export async function streamMessageForSlot(
           else {
             leaveForBox(slotId, { query, attachments: request.attachments });
             if (isNewConversation) useChatStore.getState().clearPendingConversation(slotId);
-            toast.error(error.message);
+            // Said beside the dashboard, above the box.
+            if (!dashboardProblem) toast.error(error.message);
           }
+          if (dashboardProblem) useChatStore.getState().updateSlot(slotId, { dashboardProblem });
           debugLog.flush('stream-refused-queued', { slotId });
           return;
         }
@@ -2673,6 +2679,10 @@ export async function streamRegenerateForSlot(
   // Closed while the list was on its way.
   const slotNow = useChatStore.getState().slots[slotId];
   if (!slotNow || slotNow.temporaryChatDeleted) return;
+
+  // The question is asked again about the dashboard its answer changed, also when the chat was opened anew since; not once it was taken away.
+  const answered = slot.messages.find((m) => m.role === 'assistant' && isAnswerRow(m, null, messageId));
+  const dashboardId = slotNow.dashboardId === null ? null : changedIn(answerCustom(answered)?.persistedParts) ?? attachedDashboardOf(useChatStore.getState(), slotId);
 
   const abortController = new AbortController();
   const runId = generateRunId();
@@ -3058,9 +3068,11 @@ export async function streamRegenerateForSlot(
       console.error('[streaming] Regenerate error for slot', slotId, error);
       if (cannotRun(streamErrorInfo(error))) holdQueue(slotId);
       const dropped = answerWasSaved(error) || (turnIsAskedAgain && !editWasNotTaken(error));
+      const dashboardProblem = dashboardId ? dashboardProblemOf(error, { dashboardId }) : null;
       keepRefusedEdit(error);
       useChatStore.getState().updateSlot(slotId, {
         ...(dropped ? {} : undoEditedQuestion()),
+        ...(dashboardProblem ? { dashboardId, dashboardProblem } : {}),
         isStreaming: false,
         regenerateMessageId: null,
         durableRun: null,
@@ -3075,7 +3087,8 @@ export async function streamRegenerateForSlot(
         stopping: false,
       });
       if (dropped) followRemoteRun(slotId, editConvId);
-      sayFailed(error, dropped);
+      // Said beside the dashboard, above the box, where it can be taken away.
+      if (!dashboardProblem) sayFailed(error, dropped);
       debugLog.flush('regenerate-error', { slotId });
     },
 
@@ -3160,6 +3173,7 @@ export async function streamRegenerateForSlot(
         ...(edit ? { query: edit.query } : {}),
         ...(edit?.attachments !== undefined ? { attachments: edit.attachments } : {}),
         ...(answers ? { answers } : {}),
+        ...(dashboardId ? { dashboardId } : {}),
       });
     }
     if (lost) {

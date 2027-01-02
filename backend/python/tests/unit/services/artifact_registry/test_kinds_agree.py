@@ -10,8 +10,6 @@ from app.services.artifact_registry.gallery import ALLOWED_GALLERY_ARTIFACT_TYPE
 
 REPO = Path(__file__).resolve().parents[6]
 NODE = REPO / "backend/nodejs/apps/src/modules"
-# Kinds the page offers no filter for yet.
-NOT_ON_THE_PAGE = {ArtifactType.DASHBOARD_SNAPSHOT.value}
 
 
 def _listed_in(path: Path) -> set[str]:
@@ -28,4 +26,4 @@ def test_every_place_knows_every_kind() -> None:
     assert _listed_in(NODE / "artifacts/validators/artifacts.validators.ts") == kinds
     assert len(patterns) == 2
     assert all(set(p.split("|")) == kinds for p in patterns)
-    assert _listed_in(REPO / "frontend/app/(main)/artifacts/types.ts") == kinds - NOT_ON_THE_PAGE
+    assert _listed_in(REPO / "frontend/app/(main)/artifacts/types.ts") == kinds

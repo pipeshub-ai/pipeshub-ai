@@ -116,6 +116,36 @@ describe('how the tiles are asked for', () => {
     expect(asked()).toHaveLength(1);
   });
 
+  it('says that it waits while the server takes no more questions, and that it gave up because of that', async () => {
+    const wait = { originalError: { response: { headers: { 'retry-after': '40' } } } };
+    send.mockRejectedValueOnce(failure(429, wait));
+    const made = refresher([tile({ id: 't1' })]);
+    expect(made.state.busy).toBe(false);
+    made.start();
+    await settle();
+    expect(made.state.busy).toBe(true);
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(made.state).toMatchObject({ busy: false, refreshing: false });
+
+    send.mockRejectedValue(failure(429, wait));
+    made.refresh(true);
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(made.state).toMatchObject({ busy: true, refreshing: false });
+
+    send.mockImplementation(answers());
+    made.refresh(true);
+    await settle();
+    expect(made.state.busy).toBe(false);
+  });
+
+  it('says nothing of a wait of a few seconds, which passes for counting', async () => {
+    send.mockRejectedValueOnce(failure(429, { originalError: { response: { headers: { 'retry-after': '2' } } } }));
+    const made = refresher([tile({ id: 't1' })]);
+    made.start();
+    await settle();
+    expect(made.state).toMatchObject({ busy: false, refreshing: true });
+  });
+
   it('asks again, once, when the server was busy', async () => {
     send.mockRejectedValueOnce(failure(429));
     const made = refresher([tile({ id: 't1' })]);
@@ -365,6 +395,238 @@ describe('the pages of a table', () => {
     await settle();
     expect(rows(made)).toEqual(['r0']);
     expect(made.state.tiles.get('t1')).toMatchObject({ moreFailed: true, loadingMore: false });
+  });
+});
+
+describe('the rest of the tables, for paper', () => {
+  const table = (id: string, over: Partial<TileDefinition> = {}) => tile({ id, type: 'table', columns: ['title'], rows: 1, ...over });
+  /** Tables of one row a page, each of so many rows. */
+  const tables = (lengths: Record<string, number>) => async (request: Asked) => answer(request.tiles.map((id) => {
+    const length = lengths[id];
+    if (length === undefined) return result(id);
+    const at = Number(request.pageMarks?.find((one) => one.tile === id)?.mark ?? 0);
+    return result(id, {
+      type: 'table', value: length, total: length, rows: [{ id: `${id}-${at}`, title: id, url: '', app: 'Jira', cells: {} }], ...(at + 1 < length ? { nextPageMark: String(at + 1) } : {}),
+    });
+  }));
+  const rows = (made: TileRefresher, id = 't1') => made.state.tiles.get(id)!.result?.rows?.map((r) => r.id);
+  const further = () => asked().flatMap((one) => one.pageMarks ?? []);
+  const never = new AbortController().signal;
+  /** Opened, and read for paper; `over` says when that has ended. */
+  async function reading(made: TileRefresher, stop = never) {
+    made.start();
+    await settle();
+    send.mockClear();
+    const over = vi.fn();
+    void made.readForPaper(stop)!.then(over);
+    return over;
+  }
+
+  it('is read to its end for every table, asked for in the groups of the page', async () => {
+    send.mockImplementation(tables({ t1: 3, t2: 2, t3: 2 }));
+    const made = refresher([table('t1'), table('t2'), table('t3', { query: 'keyed' }), tile({ id: 't4' })], { requests: [['t1', 't2', 't4'], ['t3']] });
+    const over = await reading(made);
+    expect(made.state.refreshing).toBe(true);
+    await settle();
+    expect(asked()).toEqual([
+      { tiles: ['t1', 't2'], pageMarks: [{ tile: 't1', mark: '1' }, { tile: 't2', mark: '1' }] },
+      { tiles: ['t3'], pageMarks: [{ tile: 't3', mark: '1' }] },
+      { tiles: ['t1'], pageMarks: [{ tile: 't1', mark: '2' }] },
+    ]);
+    expect([rows(made, 't1'), rows(made, 't2'), rows(made, 't3')]).toEqual([['t1-0', 't1-1', 't1-2'], ['t2-0', 't2-1'], ['t3-0', 't3-1']]);
+    expect(over).toHaveBeenCalledTimes(1);
+    expect(made.state.refreshing).toBe(false);
+  });
+
+  it('needs no waiting where nothing is left, nor for rows of which there are too many to count', async () => {
+    send.mockImplementation(async () => answer([result('t1', { type: 'table', status: 'partial', reason: 'at_least', value: 20_000, rows: [], nextPageMark: '1' }), result('t2')]));
+    const made = refresher([table('t1'), tile({ id: 't2' })]);
+    made.start();
+    await settle();
+    expect(made.readForPaper(never)).toBeNull();
+  });
+
+  it('asks for no more than leaves the page room in the counts of a minute, and the long table does not starve the short one', async () => {
+    send.mockImplementation(tables({ t1: 500, t2: 4 }));
+    const over = await reading(refresher([table('t1'), table('t2')]));
+    await settle();
+    expect(over).toHaveBeenCalledTimes(1);
+    // 60 runs a minute for one person (limits.py), of which a page of twelve tiles takes twelve at each refresh.
+    expect(further()).toHaveLength(40);
+    expect(rows(live[0], 't2')).toHaveLength(4);
+    expect(rows(live[0], 't1')).toHaveLength(38);
+  });
+
+  it('ends after half a minute with what has come, gives the rest up, and takes nothing that comes later', async () => {
+    send.mockImplementation(tables({ t1: 3 }));
+    const made = refresher([table('t1')], { refreshSeconds: null });
+    made.start();
+    await settle();
+    const late = deferred<ResultsAnswer>();
+    send.mockImplementationOnce(tables({ t1: 3 })).mockImplementationOnce(() => late.promise);
+    const over = vi.fn();
+    void made.readForPaper(never)!.then(over);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(over).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(over).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls.at(-1)![1].aborted).toBe(true);
+    late.resolve(await tables({ t1: 3 })({ tiles: ['t1'], pageMarks: [{ tile: 't1', mark: '2' }] }));
+    await settle();
+    expect(rows(made)).toEqual(['t1-0', 't1-1']);
+    // The page itself goes on.
+    made.refresh(true);
+    await settle();
+    expect(made.state.tiles.get('t1')).toMatchObject({ failure: null, loading: false });
+  });
+
+  it('ends at once when the person has waited enough', async () => {
+    send.mockImplementation(tables({ t1: 3 }));
+    const made = refresher([table('t1')]);
+    made.start();
+    await settle();
+    send.mockImplementation((_, signal) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('canceled')))));
+    const stop = new AbortController();
+    const over = vi.fn();
+    void made.readForPaper(stop.signal)!.then(over);
+    await settle();
+    stop.abort();
+    await settle();
+    expect(over.mock.calls).toEqual([[true]]);
+    expect(made.state).toMatchObject({ phase: 'live', refreshing: false });
+    // Nothing failed: it was given up.
+    expect(made.state.tiles.get('t1')).toMatchObject({ moreFailed: false, failure: null });
+  });
+
+  it('a table that cannot be read on keeps its rows and says so, and the others go on', async () => {
+    send.mockImplementation(async (request) => {
+      const whole = await tables({ t1: 3, t2: 3 })(request);
+      return { ...whole, tiles: whole.tiles!.map((one) => (one.tile === 't1' && request.pageMarks ? result('t1', { type: 'table', status: 'failed', reason: 'too_slow', value: null }) : one)) };
+    });
+    const over = await reading(refresher([table('t1'), table('t2')]));
+    await settle();
+    expect(over).toHaveBeenCalledTimes(1);
+    expect(rows(live[0], 't1')).toEqual(['t1-0']);
+    expect(live[0].state.tiles.get('t1')!.moreFailed).toBe(true);
+    expect(rows(live[0], 't2')).toHaveLength(3);
+    expect(further().filter((one) => one.tile === 't1')).toHaveLength(1);
+  });
+
+  it('waits for a busy server when that is short, and not for a minute', async () => {
+    const busy = (seconds: string) => failure(429, { originalError: { response: { headers: { 'retry-after': seconds } } } });
+    send.mockImplementation(tables({ t1: 3 }));
+    const made = refresher([table('t1')]);
+    made.start();
+    await settle();
+    send.mockRejectedValueOnce(busy('60'));
+    let over = vi.fn();
+    void made.readForPaper(never)!.then(over);
+    await settle();
+    expect(over).toHaveBeenCalledTimes(1);
+    expect(rows(made)).toHaveLength(1);
+
+    send.mockRejectedValueOnce(busy('3'));
+    over = vi.fn();
+    void made.readForPaper(never)!.then(over);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(over).toHaveBeenCalledTimes(1);
+    expect(rows(made)).toHaveLength(3);
+  });
+
+  it('a refresh on its way comes first, and none begins while the paper is made', async () => {
+    send.mockImplementation(tables({ t1: 2 }));
+    const made = refresher([table('t1')]);
+    const first = deferred<ResultsAnswer>();
+    send.mockImplementationOnce(() => first.promise);
+    made.start();
+    const over = vi.fn();
+    void made.readForPaper(never)!.then(over);
+    await settle();
+    expect(asked()).toEqual([{ tiles: ['t1'] }]);
+    const slow = deferred<ResultsAnswer>();
+    send.mockImplementationOnce(() => slow.promise);
+    await vi.advanceTimersByTimeAsync(1_000);
+    first.resolve(await tables({ t1: 2 })({ tiles: ['t1'] }));
+    await settle();
+    expect(further()).toEqual([{ tile: 't1', mark: '1' }]);
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(20_000);
+    slow.resolve(await tables({ t1: 2 })({ tiles: ['t1'], pageMarks: [{ tile: 't1', mark: '1' }] }));
+    await settle();
+    expect(over).toHaveBeenCalledTimes(1);
+    expect(rows(made)).toEqual(['t1-0', 't1-1']);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('the next refresh is a whole interval later, and reads as many pages as the person had asked to see', async () => {
+    send.mockImplementation(tables({ t1: 3 }));
+    const made = refresher([table('t1')], { random: () => 0.5 });
+    made.start();
+    await settle();
+    await vi.advanceTimersByTimeAsync(5 * MINUTE - 1_000);
+    send.mockClear();
+    void made.readForPaper(never);
+    await settle();
+    expect(rows(made)).toHaveLength(3);
+    // The window that asks about the printer is closed: the page has the focus again.
+    await vi.advanceTimersByTimeAsync(5 * MINUTE - 1_000);
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(rows(made)).toHaveLength(3);
+    send.mockClear();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(asked()).toEqual([{ tiles: ['t1'] }]);
+    expect(rows(made)).toHaveLength(1);
+  });
+
+  it('"Show more" goes on after the rows that came for paper', async () => {
+    send.mockImplementation(tables({ t1: 60 }));
+    const made = refresher([table('t1')]);
+    await reading(made);
+    await settle();
+    expect(rows(made)).toHaveLength(41);
+    made.showMore('t1');
+    await settle();
+    expect(rows(made)).toHaveLength(42);
+  });
+
+  it('takes the place of rows that were being added, and adds none of them twice', async () => {
+    send.mockImplementation(tables({ t1: 3 }));
+    const made = refresher([table('t1')]);
+    made.start();
+    await settle();
+    const late = deferred<ResultsAnswer>();
+    send.mockImplementationOnce(() => late.promise);
+    made.showMore('t1');
+    void made.readForPaper(never);
+    await settle();
+    late.resolve(await tables({ t1: 3 })({ tiles: ['t1'], pageMarks: [{ tile: 't1', mark: '1' }] }));
+    await settle();
+    expect(rows(made)).toEqual(['t1-0', 't1-1', 't1-2']);
+    expect(made.state.tiles.get('t1')!.loadingMore).toBe(false);
+  });
+
+  it('a refusal ends the page, and leaving it ends the waiting', async () => {
+    send.mockImplementation(tables({ t1: 3 }));
+    const refused = refresher([table('t1')]);
+    refused.start();
+    await settle();
+    send.mockRejectedValueOnce(failure(403));
+    const over = vi.fn();
+    void refused.readForPaper(never)!.then(over);
+    await settle();
+    expect(over).toHaveBeenLastCalledWith(false);
+    expect(refused.state).toMatchObject({ phase: 'denied', refreshing: false });
+
+    const left = refresher([table('t1')]);
+    left.start();
+    await settle();
+    send.mockImplementation(() => new Promise(() => {}));
+    void left.readForPaper(never)!.then(over);
+    await settle();
+    left.stop();
+    await settle();
+    expect(over.mock.calls).toEqual([[false], [false]]);
   });
 });
 

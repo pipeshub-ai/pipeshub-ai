@@ -15,13 +15,23 @@ from app.modules.dashboards import availability, evaluator
 from app.modules.dashboards import report as writer
 from app.modules.dashboards.contract import read_stored
 from app.modules.dashboards.limits import LimitsUnavailable, OverLimit
+from app.modules.dashboards.plan import QueryRun
 from app.modules.dashboards.report import RecordsChanged, ReportsOff, TooManySources
+from app.modules.dashboards.result import RunOutcome
+from app.modules.dashboards.source import RecordsRead, RecordsSource, _Noting
+from app.modules.retrieval.record_query.model import RecordQueryResult
 from app.services.artifact_registry import versioning
 from app.services.artifact_registry.erasure import ArtifactEraser
 from app.services.artifact_registry.versioning import VersionSyncError
 from tests.support.log_capture import assert_text_free
 from tests.unit.modules.dashboards import served
-from tests.unit.modules.dashboards.reports import ARTIFACTS, RECORDS, TILE, Place
+from tests.unit.modules.dashboards.reports import (
+    ARTIFACTS,
+    RECORDS,
+    TILE,
+    Place,
+    naming_no_record,
+)
 from tests.unit.modules.dashboards.worlds import TICKETS, tickets
 from tests.unit.modules.retrieval.record_query_reference import tiles as t
 from tests.unit.modules.retrieval.record_query_reference import world as w
@@ -100,6 +110,75 @@ async def test_what_no_record_stands_for_is_the_maker_s_alone(
     assert place.sources(report) == {r.id for r in tickets("a", 2)}
 
 
+@pytest.mark.parametrize("ends", ["first", "last"])
+@pytest.mark.parametrize("query", ["q", "other"], ids=["of one query", "of two"])
+async def test_a_number_that_names_no_record_is_the_maker_s_alone_whenever_it_ends(
+    monkeypatch: pytest.MonkeyPatch, query: str, ends: str,
+) -> None:
+    """The records of the tile beside it do not stand for it."""
+    place = Place(tickets("a", 2, labels=("red",)))
+    other = (TICKETS, {"field": "labels", "in": ["red"]})
+    with served.serving(monkeypatch), naming_no_record(["t2"], ends=ends) as ended:
+        report = await place.make(_of(BAR, {**BAR, "query": query, "group_by": {"field": "status"}}, other=other), ME)
+        content = await place.content(report)
+    assert [run.tiles for run, _ in ended] == ([("t2",), ("t1",)] if ends == "first" else [("t1",), ("t2",)])
+    assert [(t["status"], t["value"]) for t in content["tiles"]] == [("ok", 2), ("ok", 2)]
+    assert report.only_for_maker == ({"tile": "t2", "reason": "sources_unknown"},)
+    assert content["onlyForMaker"] == list(report.only_for_maker)
+    made_from = place.made_from(report)
+    # The ids there are stay with the report, for a deletion to find.
+    assert made_from.source_record_ids is None and place.sources(report) == {r.id for r in tickets("a", 2)}
+
+
+@pytest.mark.parametrize("named", [0, 1, 2], ids=["none", "one", "all but one"])
+async def test_a_report_of_one_number_that_does_not_name_all_its_records_says_so(monkeypatch: pytest.MonkeyPatch, named: int) -> None:
+    """Somebody who can open the records it names would read a number made of others too."""
+    place = Place(tickets("a", 3))
+    with served.serving(monkeypatch), naming_no_record(["t1"], but=named):
+        report = await place.make(_of(NUMBER), ME)
+    assert report.only_for_maker == ({"tile": "t1", "reason": "sources_unknown"},)
+    assert place.made_from(report).source_record_ids is None
+
+
+async def test_one_such_number_among_others_is_the_only_cause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A zero keeps its own reason, and a text has no number that could come from anywhere."""
+    place = Place(tickets("a", 2, labels=("red",)))
+    other = (TICKETS, {"field": "labels", "in": ["red"]})
+    with served.serving(monkeypatch), naming_no_record(["t2", "t4"]):
+        report = await place.make(_of(NUMBER, {**NUMBER, "query": "other"}, TEXT, {**NUMBER, "query": "none"}, other=other, **NONE), ME)
+    assert report.only_for_maker == ({"tile": "t2", "reason": "sources_unknown"}, {"tile": "t4", "reason": "zero"})
+
+
+@pytest.mark.parametrize(("runs", "known"), [
+    ([(2, "ab")], True), ([(2, "a")], False), ([(2, "")], False), ([(0, "")], False),
+    ([(2, "ab"), (2, "ab")], True), ([(2, "ab"), (2, "b")], False), ([(2, "b"), (2, "ab")], False), ([(2, "ab"), (2, "")], False), ([(2, "ab"), (0, "")], False),
+    ([(2, ""), (2, "ab")], False),
+])
+async def test_a_tile_is_known_only_if_every_run_of_it_named_all_it_counted(runs: list[tuple[int, str]], *, known: bool) -> None:
+    class Counts:
+        async def run(self, *_: object) -> RunOutcome:
+            total, named = left.pop(0)
+            return RunOutcome("finished", RecordQueryResult(total=total, matched_ids=frozenset(named)))
+
+    left, read = [*runs], RecordsRead()
+    for _ in runs:
+        await _Noting(Counts(), read).run(None, QueryRun("q", ("t1",)), 0.0)  # type: ignore[arg-type]
+    assert read.says_of("t1") is known
+    # What was named stays, for a deletion to find.
+    assert read.ids == set("".join(named for _, named in runs))
+
+
+async def test_a_source_that_notes_nothing_is_never_taken_as_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(RecordsRead, "source", lambda _self, definition, anchor: RecordsSource(definition, anchor))
+    place = Place(tickets("a", 2))
+    inside = tickets("a", 1)[0].container
+    with served.serving(monkeypatch):
+        # The container its sentence names is a source, so the report has one.
+        report = await place.make(_of({**NUMBER, "query": "k"}, k=(TICKETS, {"field": "container", "in": [inside]})), ME)
+    assert place.sources(report) == {inside}
+    assert report.only_for_maker == ({"tile": "t1", "reason": "sources_unknown"},)
+
+
 @pytest.mark.parametrize("missing", [False, True], ids=["has one", "has none"])
 async def test_what_is_said_of_a_parent_nobody_names_is_the_maker_s_alone(monkeypatch: pytest.MonkeyPatch, *, missing: bool) -> None:
     """A ticket below another: "it has a parent you can open" is about the other one, which is not in the report. Somebody who
@@ -154,6 +233,32 @@ async def test_a_container_that_is_named_is_a_source_and_one_that_is_not_shown_i
     assert f"Container {inside}" in said and "something that is not counted here" in said
     assert "c-nowhere" not in json.dumps(content)
     assert place.sources(report) == {inside, *(r.id for r in tickets("a", 2))}
+
+
+async def test_a_part_that_was_taken_out_is_not_counted_and_makes_the_report_the_maker_s_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    place = Place(tickets("a", 2))
+    with served.serving(monkeypatch):
+        report = await place.make(_of(NUMBER, {**NUMBER, "query": "k"}, k=(TICKETS, {"person": {"role": "assignee", "removed": True}})), ME)
+        whole, broken = (await place.content(report))["tiles"]
+        opened = (await place.open(report, ME.asker))["tiles"][1]
+    assert (whole["status"], whole["value"]) == ("ok", 2)
+    for tile in (broken, opened):
+        assert (tile["status"], tile["reason"], tile.get("value")) == ("unsupported", "needs_repair", None)
+        assert "something that was taken out" in "".join(word["text"] for word in tile["sentence"])
+    assert [(x["tile"], x["reason"]) for x in report.only_for_maker] == [("t2", "needs_repair")]
+
+
+async def test_a_report_somebody_makes_of_a_dashboard_they_were_given_holds_nothing_they_cannot_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its author named a place and a person this maker is not shown."""
+    place = Place(tickets("a", 2))
+    asked = _of(NUMBER, {**NUMBER, "query": "k"}, k=(
+        TICKETS, {"field": "container", "in": ["c-closed"]}, {"person": {"role": "assignee", "ids": ["u-hidden"]}}))
+    with served.serving(monkeypatch):
+        report = await place.make(asked, ME)
+        kept, opened = (await place.stored(report)).decode(), json.dumps(await place.open(report, ME.asker))
+    for said in (kept, opened):
+        assert "c-closed" not in said and "u-hidden" not in said
+    assert [(x["tile"], x["reason"]) for x in report.only_for_maker] == [("t2", "nothing_visible")]
 
 
 NAMELESS = ["", " ", "\u200b", "\u202e", "Above"]

@@ -541,12 +541,12 @@ function conditionOf(
     return keys;
   };
   const checks: Checks = {
-    person: oneOf(
+    person: keyed(
       { is: me, ids: people, missing: flag },
       { role: word('role', PERSON_ROLES) },
     ),
-    container: (inner, at) => objectOf(inner, at, { ids }),
-    parent: oneOf({ ids, missing: flag }),
+    container: keyed({ ids }),
+    parent: keyed({ ids, missing: flag }),
     all_of: group,
     any_of: group,
     not: nested,
@@ -657,6 +657,30 @@ function oneOf(
       [said]: checkOf(choices, said)(kept[said], join(path, said)),
     };
   };
+}
+
+/** Exactly one of `choices`; or, where a key was taken out, the mark of that and whichever keys stayed. */
+function keyed(
+  choices: Checks,
+  fixed: Checks = {},
+): (value: unknown, path: string) => Json {
+  const whole = oneOf(choices, fixed);
+  return (value, path) => {
+    if (!isObject(value) || !has(value, 'removed')) return whole(value, path);
+    if (Object.keys(choices).some((name) => name !== 'ids' && has(value, name)))
+      throw refuse('misplaced', join(path, 'removed'));
+    return objectOf(
+      value,
+      path,
+      { ...fixed, removed: takenOut },
+      { ids: checkOf(choices, 'ids') },
+    );
+  };
+}
+
+function takenOut(value: unknown, path: string): true {
+  if (value !== true) throw refuse('wrong_value', path);
+  return true;
 }
 
 function listOf(

@@ -1,0 +1,282 @@
+{
+  "id": "a-1",
+  "own": false,
+  "title": "How we stand",
+  "layout": "grid",
+  "madeAt": 1781501400000,
+  "timezone": "UTC",
+  "onlyForMaker": [],
+  "namesUnread": false,
+  "tiles": [
+    {
+      "tile": "t1",
+      "type": "number",
+      "status": "ok",
+      "reason": null,
+      "title": "Open work",
+      "width": "half",
+      "value": 3.0,
+      "total": 3,
+      "sentence": [
+        {
+          "text": "The number of ",
+          "kind": "plain"
+        },
+        {
+          "text": "records where ",
+          "kind": "plain"
+        },
+        {
+          "text": "record type is ",
+          "kind": "plain"
+        },
+        {
+          "text": "TICKET",
+          "kind": "plain"
+        },
+        {
+          "text": " and ",
+          "kind": "plain"
+        },
+        {
+          "text": "assignee is ",
+          "kind": "plain"
+        },
+        {
+          "text": "Colleague",
+          "kind": "person"
+        },
+        {
+          "text": " and ",
+          "kind": "plain"
+        },
+        {
+          "text": "it is inside ",
+          "kind": "plain"
+        },
+        {
+          "text": "Container c-team",
+          "kind": "container"
+        },
+        {
+          "text": " and ",
+          "kind": "plain"
+        },
+        {
+          "text": "not (",
+          "kind": "plain"
+        },
+        {
+          "text": "reporter is ",
+          "kind": "plain"
+        },
+        {
+          "text": "the person who made this report",
+          "kind": "plain"
+        },
+        {
+          "text": ")",
+          "kind": "plain"
+        }
+      ]
+    },
+    {
+      "tile": "t2",
+      "type": "table",
+      "status": "ok",
+      "reason": null,
+      "title": "Open work",
+      "width": "half",
+      "columns": [
+        "title",
+        "labels"
+      ],
+      "value": 3.0,
+      "total": 3,
+      "rows": [
+        {
+          "title": "a 2",
+          "url": "/record/a-002",
+          "app": "Tracker",
+          "id": "a-002",
+          "cells": {
+            "labels": [
+              "red"
+            ]
+          }
+        },
+        {
+          "title": "a 1",
+          "url": "/record/a-001",
+          "app": "Tracker",
+          "id": "a-001",
+          "cells": {
+            "labels": [
+              "red"
+            ]
+          }
+        },
+        {
+          "title": "a 0",
+          "url": "/record/a-000",
+          "app": "Tracker",
+          "id": "a-000",
+          "cells": {
+            "labels": [
+              "red"
+            ]
+          }
+        }
+      ],
+      "sentence": [
+        {
+          "text": "A list of ",
+          "kind": "plain"
+        },
+        {
+          "text": "records where ",
+          "kind": "plain"
+        },
+        {
+          "text": "record type is ",
+          "kind": "plain"
+        },
+        {
+          "text": "TICKET",
+          "kind": "plain"
+        },
+        {
+          "text": "; columns: title, labels; newest first; 5 a page",
+          "kind": "plain"
+        }
+      ]
+    },
+    {
+      "tile": "t3",
+      "type": "bar",
+      "status": "ok",
+      "reason": null,
+      "title": "Open work",
+      "width": "half",
+      "group_by": {
+        "field": "labels"
+      },
+      "value": 3.0,
+      "total": 3,
+      "groups": [
+        {
+          "key": "red",
+          "label": "red",
+          "count": 3
+        }
+      ],
+      "otherGroups": 0,
+      "sentence": [
+        {
+          "text": "The number of ",
+          "kind": "plain"
+        },
+        {
+          "text": "records where ",
+          "kind": "plain"
+        },
+        {
+          "text": "record type is ",
+          "kind": "plain"
+        },
+        {
+          "text": "TICKET",
+          "kind": "plain"
+        },
+        {
+          "text": ", for each labels; at most the 20 with the most records; a record with several is counted under each",
+          "kind": "plain"
+        }
+      ]
+    },
+    {
+      "tile": "t4",
+      "type": "bar",
+      "status": "ok",
+      "reason": null,
+      "title": "Open work",
+      "width": "half",
+      "group_by": {
+        "person_role": "assignee"
+      },
+      "value": 3.0,
+      "total": 3,
+      "groups": [
+        {
+          "key": "1",
+          "count": 3,
+          "label": "Colleague"
+        }
+      ],
+      "otherGroups": 0,
+      "sentence": [
+        {
+          "text": "The number of ",
+          "kind": "plain"
+        },
+        {
+          "text": "records where ",
+          "kind": "plain"
+        },
+        {
+          "text": "record type is ",
+          "kind": "plain"
+        },
+        {
+          "text": "TICKET",
+          "kind": "plain"
+        },
+        {
+          "text": ", for each assignee; at most the 20 with the most records; a record with several is counted under each",
+          "kind": "plain"
+        }
+      ]
+    },
+    {
+      "tile": "t5",
+      "type": "text",
+      "status": "ok",
+      "reason": null,
+      "title": "Note",
+      "width": "full",
+      "text": "Read this first"
+    },
+    {
+      "tile": "t6",
+      "type": "number",
+      "status": "ok",
+      "reason": null,
+      "title": "Open work",
+      "width": "half",
+      "measure": {
+        "op": "sum",
+        "field": "points"
+      },
+      "value": 6.0,
+      "total": 3,
+      "sentence": [
+        {
+          "text": "The sum of points of ",
+          "kind": "plain"
+        },
+        {
+          "text": "records where ",
+          "kind": "plain"
+        },
+        {
+          "text": "record type is ",
+          "kind": "plain"
+        },
+        {
+          "text": "TICKET",
+          "kind": "plain"
+        }
+      ]
+    }
+  ]
+}

@@ -42,6 +42,10 @@ on:
       - 'scripts/unit_shard_durations.json'
       - 'deployment/docker-compose/docker-compose.yml'
       - 'deployment/docker-compose/env.template'
+      # test_janitor_switch_passthrough.py reads what the guides promise and the chart that passes it.
+      - 'docs/agent-harness-v2/guides/**'
+      - 'deployment/helm/pipeshub-ai/README.md'
+      - 'deployment/helm/pipeshub-ai/templates/_helpers.tpl'
       # scopes.config.test.ts reads the shipped MCP_SCOPES list from these.
       - 'backend/env.template'
       - 'deployment/docker-compose/**/*.yml'
@@ -244,6 +248,7 @@ jobs:
         env:
           MONGO_IT_URI: mongodb://localhost:27017/coverage_gate?replicaSet=rs0&directConnection=true
           REDIS_IT_URL: redis://127.0.0.1:6379
+          DASHBOARD_SHARING_ROUNDS: ${{ github.event_name == 'schedule' && '12' || '3' }}
         run: npm run test:coverage-gate
 
       - name: Generate Node.js coverage reports
@@ -984,7 +989,7 @@ jobs:
     needs: rerun-gate
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.generate-coverage-reports && !contains(needs.rerun-gate.outputs.passed, '"dashboard-reference-worlds"')
     runs-on: ubuntu-latest
-    timeout-minutes: 95
+    timeout-minutes: 110
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1023,13 +1028,34 @@ jobs:
           DASHBOARD_OUTAGES: '200'
           DASHBOARD_SEED: ${{ github.run_id }}
         run: |
-          # Against the reference; with what a person cannot open left out or renamed; with every read failing in turn; for the
-          # first thousand, under each limit a chat can have; and the reports made of them, against the records they name.
+          # Against the reference; with what a person cannot open left out or renamed; with every read failing in turn; for
+          # the first thousand, under each limit a chat can have; the reports made of them, against the records they name
+          # as their sources; and as many histories of their daily clean-up, against rules of its own.
           pytest -p no:cacheprovider tests/unit/modules/dashboards/test_tiles_against_reference.py \
             tests/unit/modules/dashboards/test_noninterference.py tests/unit/modules/dashboards/test_outage.py \
             tests/unit/modules/dashboards/test_run_scope.py tests/unit/modules/dashboards/test_report_sources.py \
+            tests/unit/services/janitor/tasks/test_dashboard_reports_days.py \
             -n logical --dist load --timeout=60 --junitxml=junit-dashboard-tiles.xml
-          python3 ../../scripts/assert_no_skips.py junit-dashboard-tiles.xml --min-tests 185
+          python3 ../../scripts/assert_no_skips.py junit-dashboard-tiles.xml --min-tests 191
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: backend/nodejs/apps/package-lock.json
+
+      # The Node API in front of the same tile routes: what a reader of a shared dashboard is shown, and what their copy holds.
+      - name: Share the dashboards of 60 worlds
+        timeout-minutes: 15
+        working-directory: backend/nodejs/apps
+        env:
+          DASHBOARD_TILES_PYTHON: python
+          DASHBOARD_SHARED_WORLDS: '60'
+          DASHBOARD_SEED: ${{ github.run_id }}
+        run: |
+          npm ci --ignore-scripts
+          npm run test:dashboard-tiles
 
   python-unit-tests:
     needs: [rerun-gate, changes, python-unit, python-ocr-tools, python-coverage, python-agent-evals, python-integration-offline, python-spend-redis]

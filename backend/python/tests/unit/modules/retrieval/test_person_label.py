@@ -1,6 +1,8 @@
 """``person_identity.label_for`` / ``labels_for`` and ``HIDE_EMAIL`` (docs/record-query.md, "Person labels")."""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from app.modules.retrieval.people_filter import _named_users
@@ -9,8 +11,10 @@ from app.modules.retrieval.person_identity import (
     NOT_A_MEMBER,
     Viewer,
     group_people,
+    is_address,
     label_for,
     labels_for,
+    name_of,
     person_from_nodes,
 )
 from app.modules.retrieval.record_query.evaluate import groups
@@ -51,6 +55,11 @@ class TestLabelFor:
         casey = person_from_nodes([_outsider("p-1", "Casey", "casey@customer.example")])
         assert label_for(casey, SHOWN) == f"Casey ({NOT_A_MEMBER})"
         assert label_for(casey, HIDDEN) == f"Casey ({NOT_A_MEMBER})"
+
+    @pytest.mark.parametrize("cut", ["", "\n", "\t", "\x85", "\u2028", "\u202e"])
+    def test_a_non_members_address_is_no_name_also_when_something_unseen_stands_in_it(self, cut: str) -> None:
+        casey = person_from_nodes([_outsider("p-1", f"casey@{cut}customer.example")])
+        assert label_for(casey, SHOWN) == f"unnamed ({NOT_A_MEMBER})"
 
     def test_nodes_without_a_collection_get_no_email(self) -> None:
         (bare,) = group_people([{"id": "x", "name": "Bare", "email": "bare@x.io"}])
@@ -96,6 +105,65 @@ class TestNamesakes:
 def _ticket(key: str, connector: str, people: list[dict]) -> dict:
     return {"_key": key, "recordName": key, "recordType": "TICKET", "connectorId": connector, "createdAt": 1,
             "updatedAt": 1, "ticket": {"status": "OPEN"}, "people": people, "organizations": [], "links": []}
+
+
+# An address as sources, directories and people write it, and what nobody would call one.
+SPELLED = [
+    "zoe@\u200acorp-rv.example", "zoe@\u2009corp-rv.example", "zoe@\u202fcorp-rv.example", "zoe@\u00a0corp-rv.example",
+    "zoe@\u3000corp-rv.example", "zoe @ corp-rv.example", "zoe@corp-rv. example", "zoe@corprv", "zoe\uff20corp-rv.example",
+    "zoe\ufe6bcorp-rv.example", "zoe@corp-rv\u3002example", "zoe@corp-rv\uff0eexample", "zoe @ corp-rv\u3002example", "zoe@<corp-rv.example>", "zoe%40corp-rv.example",
+    "zoe&#64;corp-rv.example", "zoe (at) corp-rv [dot] example", "zoe@\u200bcorprv", "zoe\u200a@corprv", "zoe\u3164@corp-rv.example",
+    "Zoe <zoe@corprv>", "MAILTO:ZOE@CORP-RV.EXAMPLE", "Zoe @ home (zoe@corp-rv.example)",
+    # Taken for one, as there is no telling.
+    "M@tt", "Dana @ Acme.io", "Dana @ Acme Inc. Berlin", "Zoe (@zoe.b)",
+]
+NAMES = ["Zoe", "Zoe at Corp", "zoe at corp-rv.example", "Dana @ Acme", "Dana @ Acme Inc.", "Support @Acme", "Zoe (@zoe)", "@zoe", "(@zoe.b)", "AT&T",
+         "100% Ada", "L@", "J. R. Smith", "山田 太郎", "\u0627\u0644\u0641"]
+
+
+class TestAnAddressForAName:
+    @pytest.mark.parametrize("name", SPELLED, ids=ascii)
+    def test_of_a_non_member_it_is_shown_in_no_spelling(self, name: str) -> None:
+        zoe = person_from_nodes([_outsider("p-1", name)])
+        assert (label_for(zoe, SHOWN), name_of(zoe, SHOWN)) == (f"unnamed ({NOT_A_MEMBER})", "")
+
+    @pytest.mark.parametrize("name", NAMES, ids=ascii)
+    def test_a_name_stays(self, name: str) -> None:
+        zoe = person_from_nodes([_outsider("p-1", name, "someone@else.example")])
+        assert (label_for(zoe, SHOWN), name_of(zoe, SHOWN)) == (f"{name} ({NOT_A_MEMBER})", name)
+
+    @pytest.mark.parametrize(("name", "email"), [
+        ("zoe at corp-rv.example", "Zoe@corp-rv.example"), ("Zoe AT corp-rv DOT example", "zoe@corp-rv.example"),
+        ("Zoe, corp-rv.example", "zoe@corp-rv.example"), ("zoe @corprv", "zoe@corprv"), ("Zo\u200be at corp-rv.example", "zoe@corp-rv.example"),
+        ("Zo\u3164e at corp-rv.example", "zoe@corp-rv.example"), ("Zo\u0336e at corp-rv.example", "zoe@corp-rv.example"),
+    ])
+    def test_their_own_address_is_found_however_it_is_spelled(self, name: str, email: str) -> None:
+        zoe = _outsider("p-1", name, email)
+        assert name_of(person_from_nodes([zoe]), SHOWN) == ""
+        assert _entry([{**zoe, "fullName": name}], set()) is None
+
+    @pytest.mark.parametrize(("name", "email"), [
+        ("Zoe", "zoe@corp-rv.example"), ("Zoe Corp", "zoe@corp"), ("Zoe of Corp", "zoe@corp.example"), ("Ada", "ada"), ("Ada", "@ada"),
+        ("Example", "at@example.example"),
+    ])
+    def test_a_name_that_only_looks_like_their_address_stays(self, name: str, email: str) -> None:
+        assert name_of(person_from_nodes([_outsider("p-1", name, email)]), SHOWN) == name
+
+    @pytest.mark.parametrize("name", ["zoe@corp-rv.example", "Zoe <zoe@corprv>", "zoe at corp-rv.example"])
+    def test_a_member_is_called_by_it_only_while_emails_are_shown(self, name: str) -> None:
+        zoe = person_from_nodes([_member("u-1", name, "zoe@corp-rv.example")])
+        assert (label_for(zoe, SHOWN), name_of(zoe, SHOWN)) == (f"{name} (zoe@corp-rv.example)", name)
+        assert (label_for(zoe, HIDDEN), name_of(zoe, HIDDEN)) == ("unnamed", "")
+
+    def test_two_members_without_a_name_to_show_are_told_apart_by_their_id(self) -> None:
+        both = [person_from_nodes([_member(f"u-{i}", f"{i}@corp-rv.example", f"{i}@corp-rv.example")]) for i in "ab"]
+        assert labels_for(both, HIDDEN) == ["unnamed (id u-a)", "unnamed (id u-b)"]
+
+    def test_a_long_name_is_judged_at_once(self) -> None:
+        for name in ("@" * 200_000, "a@ " * 70_000, "(" * 200_000, "a " * 100_000, "%40" * 70_000, " (at" * 50_000):
+            began = time.perf_counter()
+            is_address(name, "zoe@corp-rv.example")
+            assert time.perf_counter() - began < 2
 
 
 def _assigned(node: dict) -> dict:

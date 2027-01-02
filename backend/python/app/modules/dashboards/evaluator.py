@@ -26,6 +26,7 @@ from app.modules.dashboards.contract import (
     Refusal,
     TileNotRunnable,
     TileRef,
+    lost_a_key,
     query_keys,
 )
 from app.modules.dashboards.describe import (
@@ -267,8 +268,11 @@ async def _described(
             continue
         tile = definition.tile(ref)
         keys = query_keys(queries[tile["query"]]) if "query" in tile else ()
+        broken = "query" in tile and lost_a_key(queries[tile["query"]])
+        # The words of a tile to repair say where the key was; it never counts, whoever asks.
+        said = {"status": "unsupported", "reason": "needs_repair"} if broken else {"status": "ok"}
         tiles.append({
-            "tile": ref, "type": tile["type"], "status": "ok", "sentence": _parts(names.words(tile_words(definition, ref))),
+            "tile": ref, "type": tile["type"], **said, "sentence": _parts(names.words(tile_words(definition, ref))),
             "namesNothingYouCanOpen": any(names.of[k] is None for k in keys)})
     body = {"tiles": tiles,
             "requests": [{"tiles": group, "keyed": Asked(definition, tuple(group)).keyed is not None}

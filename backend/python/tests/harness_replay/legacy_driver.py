@@ -32,6 +32,7 @@ from app.agents.actions.internal_tools.intrim_tools import InternalTools
 from app.agents.agent_loop.cancellation.in_process import (
     InProcessRunCancellationRegistry,
 )
+from app.agents.agent_loop.node_features import CHAT_FEATURES_HEADER
 from app.harness.testing_adapters import (
     RecordingTransport,
     ScriptedModelTransport,
@@ -139,6 +140,8 @@ class DriveSpec:
     knowledge_connectors: dict[str, str] = field(default_factory=dict[str, str])
     knowledge_searchable: Callable[[str], bool] | None = None
     principal: str | None = None
+    # The dashboard the turn is about to change, as Node hands it over; the classic loop only.
+    dashboard: dict[str, Any] | None = None
     decide: Callable[[dict[str, Any]], str] | None = None
     # The tenant's own connector instances as agent knowledge beside the fixture source (EV-SAF-03), durable route
     # only: reads by id are bounded by the agent's sources, and the entries' connector types are what the run knows.
@@ -458,9 +461,14 @@ async def drive(spec: DriveSpec) -> DriveResult:
                     "conversationId": CONVERSATION_ID,
                     **client_time,
                     **({"filters": spec.request_filters()} if spec.selection else {}),
+                    **({"dashboard": spec.dashboard} if spec.dashboard else {}),
                 }
+                request = _mock_request(body)
+                if spec.dashboard:
+                    # As Node says with every turn of the web app; without it the run is offered no dashboard tool.
+                    request.headers = {**request.headers, CHAT_FEATURES_HEADER: "dashboard_proposals"}
                 response = await askAIStream(
-                    request=_mock_request(body),
+                    request=request,
                     retrieval_service=retrieval,
                     graph_provider=_graph_provider(owned),
                     config_service=_config_service(),
@@ -483,6 +491,8 @@ async def drive(spec: DriveSpec) -> DriveResult:
                 if spec.selection:
                     # What the agent route does before the loop (main #4255 `_resolve_turn_filters`).
                     query_info["filters"] = await _route_turn_filters(spec, query_info, _graph_provider(owned))
+                if spec.dashboard:
+                    query_info["dashboard"] = spec.dashboard
                 if spec.previous_turns:
                     query_info["previousConversations"] = list(spec.previous_turns)
                 user_info = {

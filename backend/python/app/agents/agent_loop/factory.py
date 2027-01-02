@@ -81,7 +81,11 @@ from app.agent_loop_lib.transport.opik_tracing import (
 )
 from app.agent_loop_lib.transport.prompt_cache import CacheScope, PromptCacheSettings
 from app.agent_loop_lib.transport.registry import TransportRegistry
-from app.agents.actions.dashboards.tools import register_dashboard_tools
+from app.agents.actions.dashboards.attached import attached_text, is_attached
+from app.agents.actions.dashboards.tools import (
+    PROPOSE_TOOL,
+    register_dashboard_tools,
+)
 from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
 from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
 from app.agents.agent_loop import parked_turn
@@ -1248,6 +1252,8 @@ class PipesHubAgentFactory:
         if not clarifying_questions:
             await _attach_current_files(goal, context, runtime, message_budget)
             _mark("f:current_attachments")
+        # The final grant says whether the run can propose a change of the dashboard this turn is about.
+        dashboard = _attach_dashboard(goal, context, message_budget, changeable=PROPOSE_TOOL in tool_names)
 
         # The fixed-tool profiles replay questions and answers only; gpu_large's standard profile keeps the replay of
         # prior tool calls and results.
@@ -1267,7 +1273,7 @@ class PipesHubAgentFactory:
             await parked_turn.restore_question(context, agent.context)
             # A resumed run adds no goal message (`_skip_start`), so files sent with the reply ride on it.
             await inject_ask_user_question_resume(
-                agent, resume_answers, typed=typed_reply, files=goal.attachment_text if typed_reply else "",
+                agent, resume_answers, typed=typed_reply, files=goal.attachment_text if typed_reply else dashboard,
             )
 
         # The turn's one wiring line: counts and enums only (docs/logging.md, "Agent wiring").
@@ -1494,6 +1500,20 @@ def _message_budget_tokens(spec: AgentSpec, runtime: AgentRuntime, goal: Any) ->
         spec.model.model, context_window=spec.model.context_window, reserved_prompt_tokens=prompt_tokens,
         reserved_output_tokens=spec.model.reserved_output_tokens,
     ).effective_max_tokens
+
+
+def _attach_dashboard(goal: Any, context: "AgentContext", message_budget_tokens: int, *, changeable: bool) -> str:  # noqa: ANN401
+    """Gives the request the person's own dashboard this turn is about, within the share a turn's files have; what it was given."""
+    if not is_attached(context.tool_state):
+        return ""
+    from app.agent_loop_lib.core.tokens import count_text_tokens
+    from app.agents.agent_loop.history_window import current_attachment_chars
+
+    words = goal.user_message if goal.user_message is not None else goal.description
+    room = current_attachment_chars(message_budget_tokens, count_text_tokens(words))
+    dashboard = attached_text(context.tool_state, changeable=changeable, max_chars=room)
+    goal.attachment_text = f"{goal.attachment_text}\n\n{dashboard}" if goal.attachment_text else dashboard
+    return dashboard
 
 
 async def _attach_current_files(
@@ -1911,7 +1931,8 @@ def _resume_result(answers: str, *, typed: bool, files: str = "") -> dict[str, s
             "and say in one line which you chose. Not for who a write goes to: a skip does not confirm a person or "
             "an address, so do not write to them."
         )
-    return {"status": "answered", "answers": answers, "next": next_step}
+    # What the person has open with this turn stands beside their answers, as it does beside words they type.
+    return {"status": "answered", "answers": answers, **({"open": files.strip()} if files.strip() else {}), "next": next_step}
 
 
 async def inject_ask_user_question_resume(

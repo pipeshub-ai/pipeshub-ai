@@ -1,3 +1,5 @@
+import { attachDashboard } from '../../dashboards/middlewares/attach-dashboard.middleware';
+import { TileService } from '../../dashboards/services/tile-service';
 import { threadTurn } from '../services/conversation/http/thread-turn';
 import { requireChatCompareEnabled } from '../utils/chat-compare-feature';
 import {
@@ -447,6 +449,8 @@ export function createConversationalRouter(container: Container): Router {
     expandViaSkillsService(appConfig),
     pipeshubCommandsOf(container),
   );
+  // The person's own dashboard a turn is about to change, read before the turn is routed or stored.
+  const dashboardOfTurn = attachDashboard(new TileService(appConfig));
   const chatRegenerate = createChatTurnMiddleware(container, {
     kind: 'chat',
     surface: webSurface,
@@ -655,6 +659,7 @@ export function createConversationalRouter(container: Container): Router {
         extensions.requestFields('firstSend'),
       ),
     ),
+    dashboardOfTurn,
     defaultChatModel,
     ...firstSend,
     guards.caller(),
@@ -757,6 +762,7 @@ export function createConversationalRouter(container: Container): Router {
       ),
     ),
     harnessTurnRoleGuard,
+    dashboardOfTurn,
     keepChatScopeForMcp,
     defaultChatModel,
     chatTurn,
@@ -965,6 +971,7 @@ export function createConversationalRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONVERSATION_CHAT),
     ValidationMiddleware.validate(regenerateAnswersParamsSchema),
     harnessRegenerateRoleGuard,
+    dashboardOfTurn,
     defaultChatModel,
     regenerateCommandOf(container),
     chatRegenerate,

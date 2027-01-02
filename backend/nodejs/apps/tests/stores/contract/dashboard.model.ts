@@ -22,6 +22,7 @@ interface Kept {
   versions: { version: number; title: string; savedBy: string | null }[];
   shares: { id: string; by: string | null }[];
   handOvers: string[];
+  stoppedBy: string | null;
   key: string | null;
   /** The title the key was used for. */
   keyTitle: string | null;
@@ -52,6 +53,7 @@ const fromStore = (d: Doc): Omit<Kept, 'keyTitle'> => ({
   versions: (d.versions ?? []).map((v: Doc) => ({ version: v.version, title: v.definition.title, savedBy: text(v.savedBy) })),
   shares: (d.shares ?? []).map((s: Doc) => ({ id: String(s.principalId), by: text(s.sharedBy) })),
   handOvers: (d.handOvers ?? []).map((h: Doc) => String(h.userId)),
+  stoppedBy: text(d.sharingStoppedBy),
   key: d.repeatKey ?? null,
 });
 const byId = (a: { id: string }, b: { id: string }): number => (a.id < b.id ? -1 : 1);
@@ -86,21 +88,24 @@ export function describeDashboardModel(fx: () => DashboardFixture): void {
             if (first) expect(typeof got === 'string' ? got : got._id).to.equal(first.keyTitle === title ? first.id : 'key-reused');
             else if (typeof got === 'string') throw new Error(got);
             else
-              world.push({ id: got._id, org, owner: a, version: 1, shareRevision: 0, title, savedBy: a, versions: [], shares: [], handOvers: [], key, keyTitle: key && title });
+              world.push({ id: got._id, org, owner: a, version: 1, shareRevision: 0, title, savedBy: a, versions: [], shares: [], handOvers: [], stoppedBy: null, key, keyTitle: key && title });
             return `${title} ${String(key)}`;
           },
           save: async (org, a, d, allowed) => {
             if (!d) return '-';
             const [title, late] = [`T${String(pick(4))}`, pick(6) === 0];
             const seen = { version: d.version + (late ? 1 : 0), shareRevision: d.shareRevision };
-            const got = await repo.saveVersion({ orgId: org, userId: a }, d.id, seen, definition(title, [tile('Open', 't1')]));
+            const confirmed = pick(2) === 0;
+            const got = await repo.saveVersion({ orgId: org, userId: a }, d.id, seen, definition(title, [tile('Open', 't1')]), confirmed);
+            const readers = d.shares.filter((s) => s.id !== a).length;
             if (!allowed) expect(got).to.equal(null);
             else if (late) expect(got).to.equal('conflict');
+            else if (!confirmed && readers > 0 && title !== d.title) expect(got).to.deep.equal({ unconfirmed: [{ tile: null, parts: ['title'] }], readers });
             else {
               const versions = [...d.versions, { version: d.version, title: d.title, savedBy: d.savedBy }].slice(-KEPT_VERSIONS);
               Object.assign(d, { versions, version: d.version + 1, title, savedBy: a });
             }
-            return `${title} late=${String(late)}`;
+            return `${title} late=${String(late)} confirmed=${String(confirmed)}`;
           },
           share: async (org, a, d, allowed) => {
             if (!d) return '-';
@@ -110,7 +115,11 @@ export function describeDashboardModel(fx: () => DashboardFixture): void {
             if (!allowed) expect(got).to.equal(null);
             else {
               d.shares = d.shares.filter((s) => !remove.includes(s.id));
-              for (const id of add) if (id !== a && !d.shares.some((s) => s.id === id)) d.shares.push({ id, by: a });
+              for (const id of add)
+                if (id !== a && !d.shares.some((s) => s.id === id)) {
+                  d.shares.push({ id, by: a });
+                  d.stoppedBy = null;
+                }
               d.shareRevision += 1;
             }
             return `+${add.join()} -${remove.join()}`;
@@ -121,11 +130,11 @@ export function describeDashboardModel(fx: () => DashboardFixture): void {
             if (allowed) world = world.filter((other) => other !== d);
             return '';
           },
-          unshareAll: async (org, _a, d) => {
+          unshareAll: async (org, a, d) => {
             if (!d) return '-';
-            const was = d.org === org && d.shares.length > 0;
-            expect(await repo.unshareAll(org, d.id)).to.deep.equal(was ? { ownerUserId: d.owner } : null);
-            if (was) Object.assign(d, { shares: [], shareRevision: d.shareRevision + 1 });
+            const readers = d.org === org ? d.shares.filter((s) => s.id !== d.owner).length : 0;
+            expect(await repo.unshareAll(org, d.id, a)).to.deep.equal(readers > 0 ? { ownerUserId: d.owner, readers } : null);
+            if (readers > 0) Object.assign(d, { shares: [], shareRevision: d.shareRevision + 1, stoppedBy: a });
             return '';
           },
           handOver: async (org, a) => {
@@ -148,11 +157,12 @@ export function describeDashboardModel(fx: () => DashboardFixture): void {
             await repo.erasePerson(org, a);
             world = world.filter((d) => d.org !== org || d.owner !== a);
             for (const d of world.filter((o) => o.org === org)) {
-              const named = [d.savedBy, ...d.handOvers, ...d.versions.map((v) => v.savedBy), ...d.shares.flatMap((s) => [s.id, s.by])];
+              const named = [d.savedBy, d.stoppedBy, ...d.handOvers, ...d.versions.map((v) => v.savedBy), ...d.shares.flatMap((s) => [s.id, s.by])];
               if (!named.includes(a)) continue;
               const forget = (id: string | null): string | null => (id === a ? null : id);
               d.shareRevision += 1;
               d.savedBy = forget(d.savedBy);
+              d.stoppedBy = forget(d.stoppedBy);
               d.versions = d.versions.map((v) => ({ ...v, savedBy: forget(v.savedBy) }));
               d.shares = d.shares.filter((s) => s.id !== a).map((s) => ({ ...s, by: forget(s.by) }));
               d.handOvers = d.handOvers.filter((h) => h !== a);
@@ -180,6 +190,13 @@ export function describeDashboardModel(fx: () => DashboardFixture): void {
             });
             expect((await fx().stored(o)).map(fromStore).sort(byId), said.join('\n')).to.deep.equal(want.sort(byId));
           }
+          const viewer = { orgId: org, userId: a, principals: [reader(a)] };
+          const relation = (k: Kept): 'owner' | 'reader' | null => (k.org !== org ? null : k.owner === a ? 'owner' : k.shares.some((s) => s.id === a) ? 'reader' : null);
+          const may = world.filter((k) => relation(k) !== null).map((k) => k.id).sort();
+          const list = await repo.list(viewer, { skip: 0, limit: 200 });
+          expect([list.rows.map((r) => r._id).sort(), list.total], said.join('\n')).to.deep.equal([may, may.length]);
+          const asked = one(world);
+          if (asked) expect((await repo.findOpenable(viewer, asked.id))?.relation ?? null, said.join('\n')).to.equal(relation(asked));
         }
       }).timeout(180_000);
   });

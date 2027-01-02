@@ -55,6 +55,8 @@ export function unsupported(reason: string | null | undefined, t: TFunction): st
       return t('dashboards.tile.folders');
     case 'collection_and_folder':
       return t('dashboards.tile.collectionAndFolder');
+    case 'needs_repair':
+      return t('dashboards.tile.needsRepair');
     default:
       return t('dashboards.tile.newer');
   }
@@ -62,9 +64,10 @@ export function unsupported(reason: string | null | undefined, t: TFunction): st
 
 /**
  * What a tile says about its own answer. Total over every state, also one this page does not know: a value is shown only
- * for a state that is known to carry one, and a 0 only when the server says that it is finished.
+ * for a state that is known to carry one, and a 0 only when the server says that it is finished. `kept`: it is of a report,
+ * where trying again or waiting changes nothing.
  */
-export function tileWords(result: TileResult, tile: TileDefinition, t: TFunction): TileWords {
+export function tileWords(result: TileResult, tile: TileDefinition, t: TFunction, kept = false): TileWords {
   const said = (headline: string, over: Partial<TileWords> = {}): TileWords => ({
     headline, tone: 'quiet', shows: false, atLeast: false, retry: false, notes: [], ...over,
   });
@@ -84,7 +87,9 @@ export function tileWords(result: TileResult, tile: TileDefinition, t: TFunction
     if (value === null) return said(t('dashboards.tile.noValues'), { notes: notes.length ? notes : [t('dashboards.tile.recordsCounted', { value: formatNumber(total) })] });
     return { headline: null, tone: 'quiet', shows: true, atLeast: false, retry: false, notes };
   }
-  if (status === 'failed') return said(t('dashboards.tile.tooBroad'), { tone: 'warning' });
+  if (status === 'failed') {
+    return said(kept && reason !== 'too_broad' ? t('dashboards.report.notCounted') : t('dashboards.tile.tooBroad'), { tone: 'warning' });
+  }
   if (status !== 'partial') return said(unsupported(status === 'unsupported' ? reason : null, t));
 
   const found = result.lowerBound ? [t('dashboards.tile.foundSoFar', { value: formatNumber(result.lowerBound) })] : [];
@@ -100,7 +105,7 @@ export function tileWords(result: TileResult, tile: TileDefinition, t: TFunction
     case 'source_unsettled':
       if (value !== null && total > 0) {
         const atLeast = reason === 'at_least';
-        const why = atLeast ? t('dashboards.tile.narrow') : t('dashboards.tile.unsettled');
+        const why = kept ? t('dashboards.report.partly') : atLeast ? t('dashboards.tile.narrow') : t('dashboards.tile.unsettled');
         return { headline: null, tone: 'warning', shows: true, atLeast, retry: false, notes: [why, ...leftOut(result, tile, t)] };
       }
       break;
@@ -110,5 +115,6 @@ export function tileWords(result: TileResult, tile: TileDefinition, t: TFunction
       return said(t('dashboards.tile.newer'));
   }
   if (found.length > 0) return said(t('dashboards.tile.tooMany'), { tone: 'warning', notes: found });
+  if (kept) return said(t('dashboards.report.notCounted'), { tone: 'warning' });
   return said(t('dashboards.tile.unfinished'), { tone: 'warning', retry: true });
 }

@@ -203,7 +203,8 @@ async def test_a_share_with_one_person_who_cannot_open_all_of_it_reaches_nobody(
     world.restore("src", "reader")
     assert await sharing.share(MAKER, report, ["reader"]) == 1
     assert "Initech" not in str(sent.await_args_list)
-    assert sent.await_count == 2
+    # The page of a report also says that it is closed; the list of files would say that there is no such file.
+    assert [notice.kwargs["redirect_link"] for notice in sent.await_args_list] == [f"/artifacts/report/?artifactId={report}"] * 2
 
 
 async def test_a_report_for_its_maker_only_is_shared_with_nobody(
@@ -232,10 +233,11 @@ async def test_a_share_that_cannot_be_checked_is_not_made(
 async def test_any_other_file_is_shared_as_before(
     world: World, notices: tuple[ArtifactSharingService, AsyncMock],  # noqa: F811
 ) -> None:
-    sharing, _ = notices
+    sharing, sent = notices
     file = await world.make(["src"])
     world.lose("src", "reader")
     assert await sharing.share(MAKER, file, ["reader"]) == 1
+    assert sent.await_args.kwargs["redirect_link"] == f"/artifacts/?tab=shared&artifactId={file}"
     assert (await world.registry.copy_to_conversation(
         actor=MAKER, artifact_id=file, up_to_version=1, conversation_id="conv-2")).versions == {1: 1}
 

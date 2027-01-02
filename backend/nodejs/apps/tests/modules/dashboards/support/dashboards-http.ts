@@ -13,8 +13,13 @@ import { accessLog } from '../../../../src/libs/middlewares/access-log.middlewar
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware';
 import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context';
 import { xssSanitizationMiddleware } from '../../../../src/libs/middlewares/xss-sanitization.middleware';
+import { createArtifactsRouter } from '../../../../src/modules/artifacts/routes/artifacts.routes';
 import { noStoreForRefusedBodies, whenDashboardsAreOn } from '../../../../src/modules/dashboards/feature';
 import { createDashboardsRouter, DASHBOARDS_API_PREFIX } from '../../../../src/modules/dashboards/routes/dashboards.routes';
+import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types';
+import { markingGuards } from '../../enterprise_search/helpers/guarded-chat';
+
+export const ARTIFACTS_API_PREFIX = '/api/v1/artifacts';
 
 export type Json = Record<string, any>;
 export interface Answer {
@@ -86,6 +91,7 @@ export class DashboardsHttp {
     const container = new Container();
     container.bind('AuthMiddleware').toConstantValue(authMiddleware);
     container.bind('AppConfig').toConstantValue({ aiBackend: urlOf(tiles) });
+    container.bind(CONVERSATION_TYPES.ConversationGuards).toConstantValue(markingGuards());
     addUpstreams({ query: [urlOf(tiles)] });
     const app = express();
     app.use(requestContextMiddleware);
@@ -94,6 +100,8 @@ export class DashboardsHttp {
     app.use(DASHBOARDS_API_PREFIX, noStoreForRefusedBodies(available));
     app.use((req, res, next) => xssSanitizationMiddleware(req, res, next, available));
     app.use(DASHBOARDS_API_PREFIX, whenDashboardsAreOn(createDashboardsRouter(container), available));
+    // where a report is opened, whether dashboards are on or not
+    app.use(ARTIFACTS_API_PREFIX, createArtifactsRouter(container));
     // as the app answers an address it does not know
     app.use((req, res) => {
       res.status(404).json({ error: { code: 'NOT_FOUND', message: `Cannot ${req.method} ${req.path}` } });
@@ -117,10 +125,10 @@ export class DashboardsHttp {
   }
 
   /** `path` below the API's prefix. */
-  call(method: string, path: string, headers: Record<string, string>, body?: unknown): Promise<Answer> {
+  call(method: string, path: string, headers: Record<string, string>, body?: unknown, prefix = DASHBOARDS_API_PREFIX): Promise<Answer> {
     return new Promise((resolve, reject) => {
       const req = http.request(
-        `${this.base}${DASHBOARDS_API_PREFIX}${path}`,
+        `${this.base}${prefix}${path}`,
         { method, agent: false, headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers } },
         (res) => {
           const chunks: Buffer[] = [];
@@ -143,14 +151,39 @@ export const refusalOf = ({ status, body }: Answer): Json => {
   return { status, ...Object.fromEntries(error) };
 };
 
-/** Every operation of the API. `write`: it changes what is stored, so only a person in the app may ask. */
-export const OPERATIONS = (id: string, definition: unknown): Array<{ method: string; path: string; body?: unknown; write?: true; records?: true }> => [
-  { method: 'GET', path: '/capabilities', records: true },
-  { method: 'GET', path: '' },
-  { method: 'POST', path: '', body: { definition }, write: true },
-  { method: 'POST', path: '/preview', body: { definition, timezone: 'UTC' }, records: true },
-  { method: 'GET', path: `/${id}?timezone=UTC` },
-  { method: 'POST', path: `/${id}/results`, body: { version: 1, timezone: 'UTC', tiles: ['t1'] }, records: true },
-  { method: 'PUT', path: `/${id}`, body: { version: 1, shareRevision: 0, definition }, write: true },
-  { method: 'DELETE', path: `/${id}`, write: true },
-];
+export interface Operation {
+  method: string;
+  path: string;
+  body?: unknown;
+  /** Only a person in the app may ask. */
+  appOnly?: true;
+  /** It counts, or says what is counted. */
+  records?: true;
+  /** About who reads it: for the owner, or with `admin` for an administrator. */
+  sharing?: 'owner' | 'admin';
+}
+
+/** Every operation of the API on one dashboard; `person` is somebody it can be shared with. */
+export const OPERATIONS = (id: string, definition: unknown, person = id): Operation[] => {
+  const people = { version: 1, shareRevision: 0, people: [person] };
+  return [
+    { method: 'GET', path: '/capabilities', records: true },
+    { method: 'GET', path: '' },
+    { method: 'POST', path: '', body: { definition }, appOnly: true },
+    { method: 'POST', path: '/preview', body: { definition, timezone: 'UTC' }, records: true },
+    { method: 'GET', path: `/${id}?timezone=UTC` },
+    { method: 'POST', path: `/${id}/results`, body: { version: 1, timezone: 'UTC', tiles: ['t1'] }, records: true },
+    { method: 'POST', path: `/${id}/snapshots`, body: { version: 1, timezone: 'UTC' }, appOnly: true },
+    { method: 'POST', path: `/${id}/copy`, body: { version: 1 }, appOnly: true },
+    { method: 'POST', path: `/${id}/take-out-unseen`, body: { version: 1, shareRevision: 0 }, appOnly: true },
+    { method: 'GET', path: `/${id}/versions` },
+    { method: 'PUT', path: `/${id}`, body: { version: 1, shareRevision: 0, definition }, appOnly: true },
+    // Saved by the line before, where the asker may save.
+    { method: 'POST', path: `/${id}/restore`, body: { version: 2, shareRevision: 0, restore: 1 }, appOnly: true },
+    { method: 'POST', path: `/${id}/share`, body: people, appOnly: true, sharing: 'owner' },
+    { method: 'POST', path: `/${id}/unshare`, body: people, appOnly: true, sharing: 'owner' },
+    { method: 'POST', path: `/${id}/admin-unshare`, appOnly: true, sharing: 'admin' },
+    { method: 'GET', path: `/admin/shared?owner=${person}`, appOnly: true, sharing: 'admin' },
+    { method: 'DELETE', path: `/${id}`, appOnly: true },
+  ];
+};

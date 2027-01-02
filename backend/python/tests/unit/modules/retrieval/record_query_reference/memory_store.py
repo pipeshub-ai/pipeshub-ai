@@ -165,7 +165,7 @@ def row(r: w.Record, *, parents: bool = False) -> dict[str, Any]:
         "recordGroupId": r.container, "createdAt": r.updated, "updatedAt": r.updated,
         **({"ticket": {"status": r.status, "sourceStatus": str(r.status).title(), "priority": r.priority, "labels": list(r.labels),
                        "storyPoints": r.points, "stateCategory": r.category, "dueAt": due}} if r.kind == "TICKET" else {}),
-        "people": [{**p, "collection": "users"} if "email" in p else p for p in r.people],
+        "people": [{"collection": "users", **p} if "email" in p else p for p in r.people],
         "organizations": [], "links": [],
     }
 

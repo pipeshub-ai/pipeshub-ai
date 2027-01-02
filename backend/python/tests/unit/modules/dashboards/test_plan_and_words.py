@@ -27,6 +27,8 @@ from app.modules.dashboards.contract import (
     query_keys,
     read_stored,
 )
+from app.modules.dashboards.describe import Names as DashboardNames
+from app.modules.dashboards.describe import _names_of
 from app.modules.dashboards.plan import (
     GROUPS,
     PageMarkRefused,
@@ -36,6 +38,7 @@ from app.modules.dashboards.plan import (
     without_places,
 )
 from app.modules.dashboards.words import (
+    A_PERSON,
     date_bound,
     named,
     query_words,
@@ -389,6 +392,38 @@ def test_the_words_of_a_query_say_what_the_record_query_is_asked(query: dict[str
     said = _Reader(render(query_words(definition.data["queries"]["q"], week), _name_of(names)), week)
 
     assert said.where(said.text) == _as_shown(_wire(asked)["where"], names)
+
+
+# Of somebody outside the organisation: their address as a source sends it for a name, alone, in other words or cut in two.
+_ADDRESSES = ("ada@out.example", "Bo.B+x@Sub.Out.Example")
+_outsiders = st.builds(
+    lambda around, address, at, cut, sign, email: {
+        "name": f"{around[0]}{address[:at]}{cut}{address[at:]}{around[1]}".replace("@", sign), "email": email and address},
+    st.tuples(*[st.sampled_from(["", " ", "<", ">", "(", *HOSTILE]) | st.text(max_size=3)] * 2), st.sampled_from(_ADDRESSES), st.integers(0, 15),
+    st.sampled_from(["", " ", "\n", "\t", "\x85", *map(chr, (0xA0, 0x200A, 0x200B, 0x2028, 0x202E, 0x2069, 0x3000, 0x3164))]),
+    st.sampled_from(["@", "\uff20", "\ufe6b", "%40", " (at) "]), st.booleans())
+
+
+@MANY
+@given(query=queries, week=st.sampled_from(["monday", "sunday"]), sent=st.fixed_dictionaries(dict.fromkeys(KEYS, _outsiders)))
+def test_no_sentence_shows_the_address_of_somebody_outside_the_organisation(
+    query: dict[str, Any], week: str, sent: dict[str, dict[str, Any]],
+) -> None:
+    """Named as a dashboard names them, from what the stores give for a person. Every other word is as it was."""
+    words = query_words(_definition(query, {"type": "number"}, week).data["queries"]["q"], week)
+    nodes = [{"id": key, "collection": "person", "name": person["name"], "email": person["email"] or None} for key, person in sent.items()]
+    called = _names_of(nodes, [{"id": key} for key in sent], frozenset(KEYS), SimpleNamespace(found=()))
+    keys = {QueryKey(word.kind, word.text) for word in words if word.kind in ("person", "container", "parent")}
+    of = {key: called[key.id] if key.kind == "person" else "A place" for key in keys}
+
+    said = DashboardNames(of, frozenset()).words(words)
+
+    assert len(said) == len(words)
+    for was, word in zip(words, said, strict=True):
+        if was.kind == "person":
+            assert word == A_PERSON
+    told = "".join(word.text for was, word in zip(words, said, strict=True) if was.kind != "value").casefold()
+    assert not [address for address in _ADDRESSES if address.casefold() in told]
 
 
 def _differing() -> Iterator[dict[str, Any]]:

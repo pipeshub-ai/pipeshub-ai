@@ -203,6 +203,9 @@ services:
       # Answers citing a record deleted before deletes cleaned conversations: "false" empties them for good, "true" makes the
       # clean-up report only. Blank follows the switch stored in the app, so they are emptied if that one says so.
       - JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN=${JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN:-}
+      # Stored dashboard reports that nobody can open any more: "false" removes them for good, "true" only logs them. Blank
+      # follows the switch stored in the app, which only logs them unless someone changed it.
+      - JANITOR_DASHBOARD_REPORTS_DRY_RUN=${JANITOR_DASHBOARD_REPORTS_DRY_RUN:-}
 
       # MCP OAuth scopes
       - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}

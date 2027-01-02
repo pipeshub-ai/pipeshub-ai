@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 ID, BODY = "/api/v1/artifacts/art-1", {"userIds": ["u2"]}
 REFUSED = [
     ("GET", "/api/v1/artifacts", None), ("GET", ID, None), ("GET", f"{ID}/versions", None),
+    ("POST", "/api/v1/artifacts/open", {"artifactIds": ["art-1"]}),
     ("GET", f"{ID}/permissions", None), ("POST", f"{ID}/permissions", BODY), ("DELETE", f"{ID}/permissions", BODY),
 ]
 
