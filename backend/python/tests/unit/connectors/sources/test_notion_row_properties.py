@@ -551,7 +551,8 @@ class TestTheMark:
         connector.data_entities_processor.batch_update_nodes = AsyncMock(return_value=True)
         assert await connector._records_for_search_object(notion.page, "page", recheck_comments=True) is None
         rows = await connector._records_for_search_object(notion.page, "page")
-        assert rows[0][0].external_revision_id == marked
+        # The mark stays, beside what the re-check wrote of its comments.
+        assert rows[0][0].external_revision_id == f"{marked}|comments:none"
 
     async def test_nor_is_its_blocks_walked_again_on_every_pass(self) -> None:
         notion = _Notion(_page(parent="page_id"))
