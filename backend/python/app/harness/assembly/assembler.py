@@ -801,7 +801,7 @@ class PipesHubRuntimeAssembler:
                 await usage.end()
 
         from app.harness.not_approvable import not_approvable_asks
-        from app.harness.tool_rules import ToolRulesPolicy
+        from app.harness.tool_rules import ToolRulesPolicy, connection_destination
 
         # A runtime build() does not return is one the driver can never close: from here to the return, a failure
         # closes what the attempt acquired and ends its usage scope (once) before it propagates.
@@ -866,6 +866,7 @@ class PipesHubRuntimeAssembler:
                 tools.skills.provenance.bind(ledger)
             auto_compact = auto_compact_enabled()
             external_policy = await external_policy_gate().prepare(self._services.config_service(), run.org_id, log)
+            named_destination = connection_destination(env.context, tools.registry, pipeshub_destination)
             rules = classification_guarded(
                 flow_guarded(
                     ToolRulesPolicy(
@@ -873,13 +874,13 @@ class PipesHubRuntimeAssembler:
                             governance, context=env.context, grants=ledger.grants if ledger is not None else None, log=log
                         ),
                         env.context, tools.registry,
-                        grants=ledger.grants if ledger is not None else None, destination=pipeshub_destination,
+                        grants=ledger.grants if ledger is not None else None, destination=named_destination,
                     ),
                     rules=approval.flow_rules,
                     ledger=ledger,
                     run_id=run.run_id,
                     log=log,
-                    destination=pipeshub_destination,
+                    destination=named_destination,
                     grants=ledger.grants if ledger is not None else None,
                     addresses=run_addresses(env.context.tool_state, run, sessions),
                 ),

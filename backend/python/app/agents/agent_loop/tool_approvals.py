@@ -54,6 +54,8 @@ from app.agent_loop_lib.hooks.middleware.decisions import PendingApproval, PreDe
 from app.agent_loop_lib.tools.executor import ToolExecutor, log_tool_call_end
 from app.agents.actions.util.read_only_sql import read_only_statement
 from app.agents.agent_loop import parked_turn
+from app.agents.agent_loop.connection_guard import ConnectionGuard
+from app.agents.agent_loop.connection_guard import used as connection_used
 from app.agents.constants.mcp_server_constants import (
     get_mcp_tool_approval_claim_path,
     get_mcp_tool_approval_path,
@@ -274,6 +276,12 @@ class ApprovalTarget:
     reads: Callable[[dict[str, Any]], Awaitable[tuple[Optional[dict[str, Any]], Optional[str]]]] | None = None
     # The tool's id on the card (`pipeshub@schedules/create`), so the app picks a card by it, never by a name.
     tool_id: Optional[str] = None
+    # The app's one loaded connection, where a write may have to ask which connection it goes to.
+    connection: Optional["ConnectionGuard"] = None
+
+    def names_its_connection(self, kind: ToolKind) -> bool:
+        """Whether a call of this kind waits for the person to see which connection it goes to."""
+        return kind != "read" and self.connection is not None and self.connection.must_ask
 
     @property
     def own_rules(self) -> bool:
@@ -808,7 +816,8 @@ def _deny_too_large(ctx: "ToolCallContext", target: ApprovalTarget) -> None:
 
 
 # `Verdict.reason` -> the `deny_reason` on the call's tool_call.end.
-_DENY_CODE = {"own": "rule", "layer": "rule", "default": "default_rule", "unattended": "unattended"}
+_DENY_CODE = {"own": "rule", "layer": "rule", "default": "default_rule", "unattended": "unattended",
+              "connection_unseen": "connection_unseen"}
 
 
 def approval_gate(context: "AgentContext") -> Any:  # noqa: ANN401
@@ -818,6 +827,7 @@ def approval_gate(context: "AgentContext") -> Any:  # noqa: ANN401
     async def _gate(ctx: "ToolCallContext", next_fn: Any) -> None:  # noqa: ANN401
         await _decide_call(ctx, next_fn)
         await _tell_allowed(context, ctx)
+        await _keep_connection(context, ctx)
 
     async def _decide_call(ctx: "ToolCallContext", next_fn: Any) -> None:  # noqa: ANN401
         target = _target(context, ctx.tool_path)
@@ -855,14 +865,33 @@ def approval_gate(context: "AgentContext") -> Any:  # noqa: ANN401
             approved_call=approved_call,
             enabled_on_project=context.project_tools_selected,
         )
+        # Which connection a write goes to stands over any Allow: a person's, an instance's or the kind's default.
+        if verdict.rule == "allow" and not approved_call and target.names_its_connection(target.kind):
+            verdict = Verdict("ask") if can_ask(context) else Verdict("block", "connection_unseen")
         if verdict.rule == "block":
-            ctx.deny(_blocked_message(verdict.reason, target), code=_DENY_CODE.get(verdict.reason, verdict.reason))
+            message = (
+                f"{target.tool_name} wasn't run: it would change data through the “{target.owner}” connection, which "
+                "someone has to confirm, and no one can here. Tell the user to run it in the PipesHub app."
+                if verdict.reason == "connection_unseen" else _blocked_message(verdict.reason, target)
+            )
+            ctx.deny(message, code=_DENY_CODE.get(verdict.reason, verdict.reason))
         await next_fn()
         # A restricted card asks about this call instead, and stands over any Allow.
         if verdict.rule == "ask" and ctx.decision != PreDecision.DENY and not ctx.metadata.get(RESTRICTED_CALL):
             await _ask(context, ctx, target, shown=shown, layer_ask=verdict.reason == "layer")
 
     return _gate
+
+
+async def _keep_connection(context: "AgentContext", ctx: "ToolCallContext") -> None:
+    """Remembers the connection a call that is about to run goes to. A call still waiting for its card is not one."""
+    target = _target(context, ctx.tool_path)
+    if target is None or target.connection is None or ctx.decision == PreDecision.DENY:
+        return
+    if context.tool_state.get(_STOPPED_CALL) == getattr(getattr(ctx.scope, "call", None), "id", ""):
+        return
+    kind = call_kind(target, ctx.tool_path, ctx.tool_input)
+    await connection_used(context, target.connection, write=kind != "read")
 
 
 async def ask_restricted(
@@ -954,8 +983,9 @@ async def _ask(
             "toolName": tool_name, "toolTitle": target.title, "readOnly": target.kind == "read", "kind": target.kind,
             # "Don't ask again" sets the person's own rule; an org toolset's rules are the admin's, and the
             # person's Allow can't lift a layer's Ask. A restricted card is about this call's content, which no
-            # rule can approve ahead of time.
-            "canRemember": target.own_rules and restricted is None and not layer_ask,
+            # rule can approve ahead of time. No saved rule answers which connection a write goes to either.
+            "canRemember": target.own_rules and restricted is None and not layer_ask
+            and not target.names_its_connection(target.kind),
             "expiresAt": int(pending.expires_at * 1000), **card_arguments,
             "source": target.source, **({"toolId": target.tool_id} if target.tool_id else {}),
         },

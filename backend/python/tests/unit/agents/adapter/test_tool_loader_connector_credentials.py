@@ -25,6 +25,7 @@ from app.agents.agent_loop.context import AgentContext
 from app.agents.agent_loop.instance_creator import ToolInstanceCreator
 from app.agents.agent_loop.tool_loader import PipesHubToolLoader
 from app.agents.tools.factories.registry import ClientFactoryRegistry
+from tests.support.config_service import FakeConfigurationService
 from tests.support.log_capture import failure_line
 
 if TYPE_CHECKING:
@@ -80,7 +81,7 @@ def _context(toolsets: list[dict], logger: Any = None) -> AgentContext:  # noqa:
     return AgentContext(
         org_id="org-1", user_id="user-1", user_email="u@example.com", logger=logger or MagicMock(),
         retrieval_service=MagicMock(config_service=MagicMock()),
-        agent_toolsets=toolsets,
+        config_service=FakeConfigurationService(), agent_toolsets=toolsets,
         toolset_configs={"gd-1": _GOOGLE_CREDS, "od-1": _ONEDRIVE_CREDS},
     )
 
