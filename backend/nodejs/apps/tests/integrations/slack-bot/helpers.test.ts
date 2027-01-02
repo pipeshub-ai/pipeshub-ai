@@ -92,6 +92,9 @@ import {
   inferThreadMessageSpeaker,
   RUN_ACTIVE_MESSAGE,
   threadMessageText,
+  slackFallbackText,
+  SLACK_FALLBACK_TEXT_LIMIT,
+  SLACK_FALLBACK_CUT_MARK,
   removeContinuousDuplicateMarkdownLinks,
   addSpaceBetweenMarkdownLinks,
   isIgnoredSlackMessage,
@@ -2008,6 +2011,55 @@ describe('slack-bot/helpers', () => {
         expect(threadMessageText({ user: 'UBOT', ts: '1', text: 'As text', blocks }, 'UBOT')).to.equal('As text');
         expect(threadMessageText({ user: 'U1', ts: '1', text: '', blocks }, 'UBOT')).to.equal('');
         expect(threadMessageText({ ts: '1', blocks }, undefined)).to.equal('');
+      });
+
+      it("reads this bot's own answer as its blocks show it, not as the escaped text beside them", () => {
+        const table = [buildSlackTableBlock([['Rule'], ['a < b && b > c']])];
+        const text = slackFallbackText(table);
+        expect(text).to.contain('&lt;');
+        expect(threadMessageText({ user: 'UBOT', ts: '1', text, blocks: table }, 'UBOT')).to.equal('Rule\na < b && b > c');
+        expect(threadMessageText({ user: 'U1', ts: '1', text, blocks: table }, 'UBOT')).to.equal(text);
+      });
+
+      it("reads the whole of this bot's own answer where the text beside its blocks was cut short", () => {
+        const long = [{ type: 'section', text: { type: 'mrkdwn', text: `${'word '.repeat(1000)}the end` } }];
+        const text = slackFallbackText(long);
+        expect(text).to.not.contain('the end');
+        expect(threadMessageText({ user: 'UBOT', ts: '1', text, blocks: long }, 'UBOT')).to.equal(long[0]!.text.text);
+        expect(threadMessageText({ user: 'UBOT', ts: '1', text }, 'UBOT')).to.equal(text);
+        expect(threadMessageText({ user: 'U1', ts: '1', text, blocks: long }, 'UBOT')).to.equal(text);
+      });
+    });
+
+    describe('slackFallbackText', () => {
+      const section = (text: string) => ({ type: 'section', text: { type: 'mrkdwn', text } });
+
+      it('says what the blocks show, with mrkdwn as it is', () => {
+        expect(slackFallbackText([section('*Leave* is <https://a.example/x|25 days> &amp; more.'), section('Ask HR')])).to.equal(
+          '*Leave* is <https://a.example/x|25 days> &amp; more.\nAsk HR',
+        );
+      });
+
+      it('escapes what is literal in a block, so a table cell or a source name cannot ping anyone', () => {
+        const table = buildSlackTableBlock([['Plan'], ['<!channel> & co']]);
+        const source = {
+          type: 'rich_text',
+          elements: [{ type: 'rich_text_section', elements: [{ type: 'link', url: 'https://a.example/?a=1&b=2', text: '<@U1>' }] }],
+        };
+        expect(slackFallbackText([table, source])).to.equal(
+          'Plan\n&lt;!channel&gt; &amp; co\n&lt;@U1&gt; (https://a.example/?a=1&amp;b=2)',
+        );
+      });
+
+      it('cuts a long one to the limit and leaves no half of a link, an escaped character or an emoji', () => {
+        const room = SLACK_FALLBACK_TEXT_LIMIT - SLACK_FALLBACK_CUT_MARK.length;
+        for (const part of ['<https://a.example/x|a link>', '&amp;', '😀']) {
+          const before = 'x'.repeat(room - 1);
+          const text = slackFallbackText([section(`${before}${part}${'y'.repeat(100)}`)]);
+          expect(text, part).to.equal(`${before}${SLACK_FALLBACK_CUT_MARK}`);
+        }
+        const exact = 'x'.repeat(SLACK_FALLBACK_TEXT_LIMIT);
+        expect(slackFallbackText([section(exact)])).to.equal(exact);
       });
     });
 

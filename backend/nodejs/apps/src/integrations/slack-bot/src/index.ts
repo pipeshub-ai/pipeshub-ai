@@ -116,6 +116,7 @@ import {
   resolveThreadUserLabels,
   inferThreadMessageSpeaker,
   threadMessageText,
+  slackFallbackText,
   threadHasOtherParticipants,
   formatUntrustedThreadContextQuery,
   removeContinuousDuplicateMarkdownLinks,
@@ -440,7 +441,7 @@ async function processSlackMessage(
       await typedClient.chat.postMessage({
         channel: typedMessage.channel!,
         thread_ts: threadId,
-        text: "",
+        text: slackFallbackText(chunk),
         blocks: chunk,
         ...NO_UNFURL_OPTIONS,
       });
@@ -1381,7 +1382,7 @@ async function processSlackMessage(
           await typedClient.chat.update({
             channel: typedMessage.channel!,
             ts: streamTs,
-            text: "",
+            text: slackFallbackText(firstFinalChunk),
             blocks: firstFinalChunk,
             ...NO_UNFURL_OPTIONS,
           });
@@ -1411,7 +1412,7 @@ async function processSlackMessage(
             await typedClient.chat.postMessage({
               channel: typedMessage.channel!,
               thread_ts: threadId,
-              text: "",
+              text: slackFallbackText(firstFinalChunk),
               blocks: firstFinalChunk,
               ...NO_UNFURL_OPTIONS,
             });
@@ -1434,7 +1435,7 @@ async function processSlackMessage(
         await typedClient.chat.postMessage({
           channel: typedMessage.channel!,
           thread_ts: threadId,
-          text: "",
+          text: slackFallbackText(firstFinalChunk),
           blocks: firstFinalChunk,
           ...NO_UNFURL_OPTIONS,
         });

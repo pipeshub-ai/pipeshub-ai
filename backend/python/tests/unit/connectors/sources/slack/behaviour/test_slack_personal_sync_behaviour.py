@@ -5,6 +5,7 @@ shares every conversation with that person only.
 """
 
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -30,6 +31,10 @@ from slack_behaviour_setup import (
 )
 from test_slack_personal_full_sync_coverage_behaviour import KeepingSlackStore
 
+from app.connectors.core.base.connector.connector_service import ActionItem
+from app.connectors.sources.slack.common.channel_filter_item import (
+    NO_CHANNEL_MATCHES_ITEM,
+)
 from app.models.entities import FileRecord, MessageRecord, ProgressStatus
 
 DM_BOB, DM_DAVE, GROUP_DM, RANDOM = "D0BOB", "D0DAVE", "G0MPIM", "C0RANDOM"
@@ -142,6 +147,82 @@ class TestWhatThePersonSees:
         assert set(labels) == {GENERAL, SECRET, PARTNERS, RANDOM, DM_BOB, GROUP_DM}
         assert (labels[GENERAL], labels[DM_BOB]) == ("general", "DM: Bob")
         assert labels[GROUP_DM] == store.record_groups[GROUP_DM].name
+
+
+def _filters(**values) -> dict:
+    return personal_config(filters={"sync": {"values": values}})
+
+
+def _chosen(kind: str, *values: str, rule: str = "in") -> dict:
+    return {"operator": rule, "value": list(values), "type": kind}
+
+
+class TestFiltersThatMatchNoChannel:
+    """The sync succeeds and writes nothing, so the connector card has to say why."""
+
+    @pytest.mark.parametrize("filters", [
+        {"channel_ids": _chosen("list", GENERAL), "channel_types": _chosen("multiselect", "Direct Messages")},
+        {"channel_ids": _chosen("list", "C0GONE")},
+        {"channel_types": _chosen(
+            "multiselect", "public channel", "private channel", "Direct Messages", "Group Direct Messages", rule="not_in",
+        )},
+    ], ids=["channel of another type", "channel not listed", "every type excluded"])
+    async def test_the_card_says_that_no_channel_matches(self, workspace, store, checkpoints, filters) -> None:
+        connector, _ = await personal_connector(store, checkpoints, _filters(**filters))
+
+        await connector.run_sync()
+
+        assert store.record_groups == {}
+        (item,) = connector.last_action_items
+        assert item.code == "slack_no_channel_matches"
+        assert "Channel and the Channel Types filter" in item.message
+
+    async def test_the_notice_goes_once_a_channel_matches(self, workspace, store, checkpoints) -> None:
+        connector, _ = await personal_connector(store, checkpoints, _filters(channel_ids=_chosen("list", "C0LATER")))
+        await connector.run_sync()
+        assert connector.last_action_items
+
+        # As the runner starts the next quick sync.
+        connector.kept_action_items, connector.last_action_items = connector.last_action_items, None
+        workspace.add_channel("C0LATER", "later", members=[ALICE])
+        await connector.run_sync()
+
+        assert set(store.record_groups) == {"C0LATER"}
+        assert connector.last_action_items == []
+
+    async def test_a_channel_list_not_read_to_its_end_says_nothing(self, workspace, store, checkpoints, monkeypatch) -> None:
+        connector, _ = await personal_connector(store, checkpoints, _filters(channel_ids=_chosen("list", "C0GONE")))
+        monkeypatch.setattr(workspace, "_api_conversations_list", lambda _params: {
+            "ok": True, "channels": [], "response_metadata": {"next_cursor": "more"},
+        })
+
+        await connector.run_sync()
+
+        assert connector.last_action_items is None, "the stored items stay as they are"
+
+    async def test_a_type_the_token_may_not_list_says_nothing(self, workspace, store, checkpoints, monkeypatch) -> None:
+        connector, _ = await personal_connector(store, checkpoints, _filters(channel_ids=_chosen("list", "C0PRIVATE")))
+        monkeypatch.setattr(connector, "_listable_channel_types_param", AsyncMock(return_value="public_channel"))
+
+        await connector.run_sync()
+
+        assert connector.last_action_items is None, "the channel may be of a type that was not listed"
+
+    async def test_the_notice_goes_at_the_first_match_even_if_a_later_page_fails(
+        self, workspace, store, checkpoints, monkeypatch,
+    ) -> None:
+        connector, _ = await personal_connector(store, checkpoints, _filters(channel_ids=_chosen("list", GENERAL)))
+        connector.kept_action_items = [ActionItem(code=NO_CHANNEL_MATCHES_ITEM, title="old", message="old")]
+        first_page = workspace._api_conversations_list({"types": "public_channel"})["channels"]
+        monkeypatch.setattr(workspace, "_api_conversations_list", lambda params: (
+            {"ok": False, "error": "internal_error"} if params.get("cursor")
+            else {"ok": True, "channels": first_page, "response_metadata": {"next_cursor": "more"}}
+        ))
+
+        with pytest.raises(Exception, match="conversations"):
+            await connector.run_sync()
+
+        assert connector.last_action_items == []
 
 
 class TestPublicChannelsThePersonHasNotJoined:

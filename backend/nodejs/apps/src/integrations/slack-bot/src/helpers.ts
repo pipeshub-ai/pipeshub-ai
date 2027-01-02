@@ -207,6 +207,10 @@ export const STREAM_UPDATE_MAX_CHARS = 400;
 /** Activity message updates can be slower; they must not block answer appends. */
 export const ACTIVITY_UPDATE_THROTTLE_MS = 900;
 export const SLACK_MAX_TEXT_LENGTH = 39000;
+/** Longest `text` sent beside blocks: a notification shows its start, and the blocks hold the whole message. */
+export const SLACK_FALLBACK_TEXT_LIMIT = 3000;
+/** How a `text` that was cut to that limit ends. */
+export const SLACK_FALLBACK_CUT_MARK = '… (open the message to read all of it)';
 export const SLACK_STREAM_MARKDOWN_LIMIT = 11500;
 export const SLACK_STREAM_MESSAGE_CHAR_LIMIT = 11500;
 export const MAX_SLACK_ERROR_BODY_LENGTH = 64000;
@@ -2088,37 +2092,76 @@ export function inferThreadMessageSpeaker(
   return "User";
 }
 
-/** What a block shows, as text: its own text and that of every part of it, in order. */
-const blockText = (part: unknown): string => {
-  if (Array.isArray(part)) return part.map(blockText).join('');
+/**
+ * What a block shows, as text: its own text and that of every part of it, in order. With `asMrkdwn` it can be sent as
+ * a message's text: rich text is literal in a block but would be read as mrkdwn there, so it is escaped.
+ */
+const blockText = (part: unknown, asMrkdwn = false): string => {
+  if (Array.isArray(part))
+    return part.map((one) => blockText(one, asMrkdwn)).join('');
   if (part === null || typeof part !== 'object') return '';
   const { type, rows, url, text } = part as Record<string, unknown>;
+  const shown = (words: string): string =>
+    asMrkdwn && type !== 'mrkdwn' ? escapeSlackText(words) : words;
   if (type === 'table' && Array.isArray(rows))
     return rows
-      .map((row) => (Array.isArray(row) ? row.map(blockText).join(' | ') : ''))
+      .map((row) =>
+        Array.isArray(row)
+          ? row.map((cell) => blockText(cell, asMrkdwn)).join(' | ')
+          : '',
+      )
       .join('\n');
   if (type === 'link' && typeof url === 'string')
-    return typeof text === 'string' && text !== '' ? `${text} (${url})` : url;
+    return shown(
+      typeof text === 'string' && text !== '' ? `${text} (${url})` : url,
+    );
   return Object.entries(part)
     .map(([key, value]) =>
-      key === 'text' && typeof value === 'string' ? value : blockText(value),
+      key === 'text' && typeof value === 'string'
+        ? shown(value)
+        : blockText(value, asMrkdwn),
     )
     .join('');
 };
 
+const blocksText = (blocks: readonly unknown[], asMrkdwn = false): string =>
+  blocks
+    .map((block) => blockText(block, asMrkdwn))
+    .filter(Boolean)
+    .join('\n');
+
 /**
- * What a thread's message says. This bot posts its finished answers as blocks with no text beside them, so an answer
- * of its own without one is read from its blocks.
+ * The `text` to send beside `blocks`: what Slack uses for notifications and screen readers. A long one is cut and says
+ * so, which is also how `threadMessageText` knows to read the blocks instead.
+ */
+export function slackFallbackText(blocks: readonly unknown[]): string {
+  const text = blocksText(blocks, true).trim();
+  if (text.length <= SLACK_FALLBACK_TEXT_LIMIT) return text;
+  const kept = text
+    .slice(0, SLACK_FALLBACK_TEXT_LIMIT - SLACK_FALLBACK_CUT_MARK.length)
+    // No half of a link, an escaped character or an emoji at the end.
+    .replace(/<[^>]*$/, '')
+    .replace(/&[a-z]*$/, '')
+    .replace(/[\uD800-\uDBFF]$/, '');
+  return `${kept}${SLACK_FALLBACK_CUT_MARK}`;
+}
+
+/**
+ * What a thread's message says. An answer of this bot's own is read from its blocks: the text the bot sends beside them
+ * is escaped and may be cut short, and answers posted before it sent one have none.
  */
 export const threadMessageText = (
   message: SlackMessagePayload,
   botUserId: string | undefined,
 ): string => {
   const said = message.text ?? '';
-  if (said !== '') return said;
-  return isSet(botUserId) && message.user === botUserId
-    ? (message.blocks ?? []).map(blockText).filter(Boolean).join('\n')
-    : '';
+  const blocks = message.blocks ?? [];
+  const isOwn = isSet(botUserId) && message.user === botUserId;
+  const isFallback =
+    said === '' ||
+    said.endsWith(SLACK_FALLBACK_CUT_MARK) ||
+    said === slackFallbackText(blocks);
+  return isOwn && isFallback ? blocksText(blocks) || said : said;
 };
 
 export async function resolveThreadUserLabels(
