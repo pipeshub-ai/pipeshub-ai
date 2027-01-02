@@ -7,7 +7,7 @@ import { Avatar, Badge, Flex } from '@radix-ui/themes';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { useUserDirectoryEntry } from '@/lib/hooks/use-user-directory-entry';
 import { SWR_NS } from '@/lib/api/swr-cache';
-import { formatDateTime } from '@/lib/utils/formatters';
+import { formatDate, formatDateTime } from '@/lib/utils/formatters';
 import { ConnectorsApi } from '../../api';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
 import type { Connector } from '../../types';
@@ -54,7 +54,7 @@ function Creator({ userId }: { userId?: string }) {
 
 /** Who made the source, when, and when its program last got in. */
 export function SourceFacts({ source }: { source: Connector }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { data: credentials } = useSourceCredentials(source._key as string);
   // No time of the last accepted content is stored: this is the credential's last use, and a new one has none.
   const lastUsed = credentials?.map((c) => c.lastUsedAt).filter((at) => at !== null).sort().pop();
@@ -73,15 +73,7 @@ export function SourceFacts({ source }: { source: Connector }) {
       />
       <InfoRow
         label={t('workspace.connectors.settingsTab.createdOn')}
-        value={
-          source.createdAtTimestamp
-            ? new Date(source.createdAtTimestamp).toLocaleDateString(i18n.resolvedLanguage, {
-                day: 'numeric',
-                month: 'short',
-                year: 'numeric',
-              })
-            : '—'
-        }
+        value={source.createdAtTimestamp ? formatDate(source.createdAtTimestamp) : '—'}
       />
       <InfoRow label={t('workspace.customSources.details.lastConnected')} value={connected} />
     </>
