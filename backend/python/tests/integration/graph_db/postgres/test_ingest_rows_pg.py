@@ -191,6 +191,7 @@ def _calls(s: IngestRows, org: str) -> dict[str, Callable[[str], Awaitable[objec
         "upload_totals": lambda _tx: s.upload_totals(org, None),
         "page_unfinished_uploads": lambda _tx: s.page_unfinished_uploads(org, NOW, 1),
         "move_upload": lambda tx: s.move_upload(tx, org, "c", "u", "waiting", "ready"),
+        "list_sessions": lambda tx: s.list_sessions(tx, org, "c"),
         "lock_session": lambda tx: s.lock_session(tx, org, "c"),
         "save_session": lambda tx: s.save_session(tx, org, SessionRow(org, "c", "i", "s", "open", 1, NOW)),
         "children": lambda tx: s.children(tx, org, "c", ["i"], None, 1),

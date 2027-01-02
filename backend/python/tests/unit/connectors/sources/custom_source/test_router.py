@@ -1404,6 +1404,33 @@ async def test_what_was_sent_and_not_saved_is_noted_for_the_full_sync(world: Wor
     assert noted == [(SOURCE, "s-1", [("item", "bad")], ["'a '"])]
 
 
+@pytest.mark.parametrize("failures", [1, 9], ids=["once", "every-time"])
+async def test_a_batch_that_cannot_be_noted_for_the_full_sync_is_asked_for_again(
+    world: World, caplog: pytest.LogCaptureFixture, failures: int,
+) -> None:
+    tried: list = []
+
+    async def seen_in_session(*_args: object) -> None:
+        tried.append(1)
+        if len(tried) <= failures:
+            raise ConnectionError("words of the store")
+
+    world.writer.seen_in_session = seen_in_session
+    world.context = replace(world.context, capabilities=frozenset({"fullSync"}))
+    batch = {"session": "s-1", "items": [{"id": "good", "version": 1, "title": "t"}, {"id": "bad", "version": "x"}]}
+    answer = await world.post("/items", batch)
+
+    if failures == 1:
+        assert (answer.status_code, len(tried)) == (200, 2), answer.text
+    else:
+        # Also with an entry saved: sending it again is safe, and the session must hear of every entry.
+        assert reason(answer) == (503, "server_busy")
+        assert answer.headers["retry-after"]
+        assert len(tried) == 3
+        assert "custom_source.full_sync_not_noted" in caplog.text
+    assert "words of the store" not in caplog.text + answer.text
+
+
 async def test_a_session_that_closed_meanwhile_does_not_hide_what_was_saved(world: World) -> None:
     async def seen_in_session(*_args: object) -> None:
         raise RequestRefused("session_closed")
@@ -1417,6 +1444,16 @@ async def test_a_session_that_closed_meanwhile_does_not_hide_what_was_saved(worl
     assert [(r["id"], "error" in r) for r in answer.json()["results"]] == [("good", False), ("bad", True)]
     # Where nothing of the request was saved, the refusal says the session is over.
     assert reason(await world.post("/items", {"session": "s-1", "items": [bad]})) == (409, "session_closed")
+
+    async def behind(_method: str, changes: list) -> list:
+        return [
+            Outcome(0, c.entity, c.external_id, content="stale", access="conflict", error=Problem("stale_version", False))
+            for c in changes
+        ]
+
+    world.writer.answer = behind
+    item = {"id": "good", "version": 1, "title": "t"}
+    assert reason(await world.post("/items", {"session": "s-1", "items": [item]})) == (409, "session_closed")
 
 
 async def test_the_routes_of_a_full_sync(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

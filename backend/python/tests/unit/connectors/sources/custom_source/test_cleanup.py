@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from pathlib import Path
@@ -9,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.connectors.sources.custom_source import cleanup
 from app.connectors.sources.custom_source.cleanup import CustomSourceCleanupTask
 from app.connectors.sources.custom_source.content import GRACE_MS
 from app.connectors.sources.custom_source.model import Body, LedgerRow
@@ -63,6 +65,33 @@ async def sweep(
         if not result.more:
             return results
         cursor = result.cursor
+
+
+async def test_only_a_few_full_syncs_are_taken_up_again_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    sessions = [
+        SimpleNamespace(session_id=f"s-{n}", connector_id=f"c-{n}", state="completed", counts={"step": "sweeping"})
+        for n in range(6)
+    ]
+    running, go_on = [], asyncio.Event()
+
+    async def slow(_writer: object, _ctx: object, session_id: str) -> None:
+        running.append(session_id)
+        await go_on.wait()
+
+    monkeypatch.setattr(cleanup.sweep, "run", slow)
+    rows = SimpleNamespace(page_expired_sessions=AsyncMock(return_value=SimpleNamespace(rows=sessions, next=None)))
+    task = CustomSourceCleanupTask(SimpleNamespace(), rows, None, writer=SimpleNamespace())
+    ctx = SimpleNamespace(now_ms=1, dry_run=False, logger=logging.getLogger("test"))
+    for _ in range(2):
+        await task._sessions(ctx, "o1", None)
+        await asyncio.sleep(0)
+    assert running == ["s-0", "s-1", "s-2", "s-3"]
+    go_on.set()
+    await asyncio.gather(*task._sweeps.values())
+    rows.page_expired_sessions.return_value = SimpleNamespace(rows=sessions[4:], next=None)  # the others are done
+    await task._sessions(ctx, "o1", None)  # the next run takes the rest
+    await asyncio.gather(*task._sweeps.values())
+    assert {"s-4", "s-5"} <= set(running)
 
 
 async def test_a_file_no_item_took_goes_after_its_day_and_not_before() -> None:

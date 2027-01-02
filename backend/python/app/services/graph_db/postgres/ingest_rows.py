@@ -166,6 +166,8 @@ _MOVE_UPLOAD = f"""/* pipeshub:ingest.move_upload */ WITH m AS (UPDATE ingest.in
 _LOCK_SESSION = f"""/* pipeshub:ingest.lock_session */ SELECT {', '.join(_SESSION_COLS)}
     FROM ingest.ingest_sessions WHERE org_id = $1 AND connector_id = $2 AND state = 'open'
     ORDER BY created_at DESC, session_id LIMIT 1 FOR UPDATE"""
+_LIST_SESSIONS = f"""/* pipeshub:ingest.list_sessions */ SELECT {', '.join(_SESSION_COLS)}
+    FROM ingest.ingest_sessions WHERE org_id = $1 AND connector_id = $2 ORDER BY round, session_id"""
 
 
 # For a walk that one index gives in order. A planner that takes the source for a row or two finds "read them all by another index
@@ -519,9 +521,7 @@ class PostgresIngestRows:
 
     async def list_sessions(self, tx: str, org_id: str, connector_id: str) -> list[SessionRow]:
         org = _scope(org_id, connector_id)
-        found = await self._in(tx, lambda t: t.fetch(f"""/* pipeshub:ingest.list_sessions */ SELECT {', '.join(_SESSION_COLS)}
-            FROM ingest.ingest_sessions WHERE org_id = $1 AND connector_id = $2 ORDER BY round, session_id""",
-                                                     org, connector_id))
+        found = await self._in(tx, lambda t: t.fetch(_LIST_SESSIONS, org, connector_id))
         return [_session(r) for r in found]
 
     async def lock_session(self, tx: str, org_id: str, connector_id: str) -> SessionRow | None:

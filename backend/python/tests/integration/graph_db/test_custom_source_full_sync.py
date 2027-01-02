@@ -5,6 +5,7 @@ Environment: as ``test_custom_source_writer.py``.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import logging
 from types import SimpleNamespace
@@ -12,11 +13,19 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
+from fastapi import HTTPException
 
 from app import edition_services
-from app.connectors.sources.custom_source import sweep, writer
+from app.connectors.sources.custom_source import router, sweep, writer
 from app.connectors.sources.custom_source.cleanup import CustomSourceCleanupTask
-from app.connectors.sources.custom_source.model import AccessChange, Change, Content
+from app.connectors.sources.custom_source.model import (
+    AccessChange,
+    Body,
+    Change,
+    Content,
+)
+from app.connectors.sources.custom_source.push_addresses import AddressAnswer
 from app.connectors.sources.custom_source.writer import RequestRefused
 from app.core.org_context import for_org
 from app.services.graph_db.ingest_rows import ingest_rows_for
@@ -28,6 +37,7 @@ from tests.integration.graph_db.test_custom_source_writer import (
     CLIENT,
     Source,
     access,
+    body,
     box,
     doc,
     held,
@@ -345,9 +355,8 @@ async def test_a_folder_given_access_under_the_mark_is_counted_and_closed_again(
     assert await s.who("box", "container") == set()
 
 
-async def test_a_stamp_saved_after_a_full_sync_opened_carries_its_round(s: Source, monkeypatch: pytest.MonkeyPatch) -> None:
-    # An abandoned full sync leaves what is stored a round behind, so sending it again writes the round down.
-    await sweep.abort(s.writer, s.ctx, await opened(s, "abandoned"))
+def stopped_at_the_write_s_read(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """The next push waits right after its write read the source: the first event says so, the second lets it go on."""
     read_source, reading, go_on, reads = writer._own_app, asyncio.Event(), asyncio.Event(), []
 
     async def read_then_wait(*args: object) -> object:
@@ -359,8 +368,19 @@ async def test_a_stamp_saved_after_a_full_sync_opened_carries_its_round(s: Sourc
         return found
 
     monkeypatch.setattr(writer, "_own_app", read_then_wait)
+    return reading, go_on
+
+
+@pytest.mark.parametrize("behind", [False, True], ids=["row-has-the-round", "row-is-behind"])
+async def test_a_push_answered_after_a_full_sync_opened_counts_for_it(
+    s: Source, monkeypatch: pytest.MonkeyPatch, behind: bool,
+) -> None:
+    if behind:
+        # An abandoned full sync leaves what is stored a round behind, so sending it again writes the round down.
+        await sweep.abort(s.writer, s.ctx, await opened(s, "abandoned"))
+    reading, go_on = stopped_at_the_write_s_read(monkeypatch)
     push = asyncio.create_task(s.writer.apply(s.ctx, [doc("gone", "bob")]))
-    await reading.wait()
+    await asyncio.wait_for(reading.wait(), 20)
     session = await opened(s, "s2")
     go_on.set()
     [outcome] = await push
@@ -368,6 +388,162 @@ async def test_a_stamp_saved_after_a_full_sync_opened_carries_its_round(s: Sourc
     await s.writer.apply(s.ctx, named(session, box("box", "ann"), doc("kept", "bob")))
     done = await finished(s, session, items=1)
     assert (done["state"], done["removed"], await s.who("gone")) == ("done", 0, {"bob"})
+
+
+def to_gone(base: int, **grants: tuple) -> AccessChange:
+    return AccessChange("item", "gone", base + 1, base, **{"add": (), "remove": (), **grants})
+
+
+@pytest.mark.parametrize("what", ["adds", "removes", "repeats"])
+async def test_an_access_change_accepted_once_a_full_sync_is_open_counts_for_it(s: Source, what: str) -> None:
+    await s.writer.apply(s.ctx, [doc("gone", "bob", "ann", access_version=2)])
+    change = to_gone(2, add=to("cat")) if what == "adds" else to_gone(2, remove=to("ann"))
+    if what == "repeats":
+        await s.writer.change_access(s.ctx, [change])
+    session = await opened(s)
+    [outcome] = await s.writer.change_access(s.ctx, [change])
+    assert (outcome.access, outcome.error) == ("unchanged" if what == "repeats" else "applied", None)
+    assert (await s.row("item", "gone")).session is None
+    await s.writer.apply(s.ctx, named(session, box("box", "ann"), doc("kept", "bob")))
+    done = await finished(s, session, items=1)
+    assert (done["state"], done["removed"]) == ("done", 0)
+    assert await s.who("gone") == ({"ann", "bob", "cat"} if what == "adds" else {"bob"})
+
+
+async def test_a_refused_access_change_does_not_count_for_a_full_sync(s: Source) -> None:
+    session = await opened(s)
+    [outcome] = await s.writer.change_access(s.ctx, [to_gone(7, add=to("cat"))])
+    assert outcome.error is not None
+    await s.writer.apply(s.ctx, named(session, box("box", "ann"), doc("kept", "bob")))
+    assert (await finished(s, session, items=1))["removed"] == 1
+
+
+async def apart(org_id: str, call: object) -> object:
+    """``call()`` bound to another organization, as its own request would be."""
+    async def bound() -> object:
+        with for_org(org_id, job="custom-source-test"):
+            return await call()
+    return await asyncio.get_running_loop().create_task(bound(), context=contextvars.Context())
+
+
+@pytest.fixture
+async def namesake(s: Source) -> AsyncIterator[Source]:
+    """Another organization whose source and people carry the same ids and addresses."""
+    other = Source(s.provider)
+    other.people = {name: (node, s.people[name][1]) for name, (node, _) in other.people.items()}
+    other.accounts = dict(s.accounts)
+
+    async def set_up() -> None:
+        await other.seed()
+        await other.writer.apply(other.ctx, [box("box", "ann"), doc("kept", "bob"), doc("gone", "bob")])
+
+    try:
+        await apart(other.org, set_up)
+        yield other
+    finally:
+        await apart(other.org, other.clean)
+
+
+@pytest.mark.parametrize("change", ["another-account", "made-anew", "removed"])
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-an-unchanged-entry"])
+async def test_a_source_resumed_during_a_push_checks_whose_account_a_person_is(
+    s: Source, namesake: Source, monkeypatch: pytest.MonkeyPatch, change: str, beside: bool,
+) -> None:
+    await sweep.abort(s.writer, s.ctx, await opened(s, "abandoned"))
+    await s.set_source(isActive=False)
+    reading, go_on = stopped_at_the_write_s_read(monkeypatch)
+    sent = [*([doc("kept", "bob")] if beside else []), doc("gone", "bob", "ann", access_version=2)]
+    push = asyncio.create_task(s.writer.apply(s.ctx, sent))
+    await asyncio.wait_for(reading.wait(), 20)
+    ann, account = s.people["ann"]
+    if change == "removed":
+        await s.provider.delete_nodes_and_edges([ann], "users")
+        s.accounts["ann@x.io"] = AddressAnswer(used_before=True)
+    else:
+        owner, life = ("somebody-else", "life-9") if change == "another-account" else (account, "life-0")
+        await s.provider.batch_update_nodes(
+            [{"_key": ann, "id": ann, "pushOwnerAccount": owner, "pushOwnerLife": life}], "users",
+        )
+    await s.set_source(isActive=True)
+    go_on.set()
+    await push
+
+    async def on_gone(source: Source) -> str:
+        async with source.processor.data_store_provider.transaction() as tx:
+            node = f"records/{source.id('item', 'gone')}"
+            return str(await tx.get_edges_to_node(node, "permission", raise_on_error=True))
+
+    theirs = [node for node, _ in namesake.people.values()]
+    for _ in range(2):  # after the change, and with the same grant sent again
+        granted = await on_gone(s)
+        assert ann not in granted
+        assert not [node for node in theirs if node in granted]
+        await s.writer.apply(s.ctx, sent)
+
+    async def untouched() -> None:
+        assert await namesake.who("gone") == {"bob"}
+        assert (await namesake.row("item", "gone")).round == 0
+        assert not [node for node, _ in s.people.values() if node in await on_gone(namesake)]
+
+    await apart(namesake.org, untouched)
+
+
+async def test_a_group_a_folder_and_an_uploaded_file_sent_once_a_full_sync_is_open_stay(s: Source) -> None:
+    team = Change("group", "team", version=1, content=Content(title="team"), access=access(1, "none", "cat"))
+    shelf = box("shelf", "cat")
+    await s.writer.apply(s.ctx, [team, shelf])
+    session = await opened(s)
+    owner = s.id("item", "gone")
+    upload = await s.content.store_inline(s.ctx, owner, body("from a file"))
+    s.content.refs[(s.org, s.conn, owner, "ref-1")] = upload.upload_id
+    content = Content(title="gone", body=Body("ref", ref="ref-1"))
+    file = Change("item", "gone", version=2, content=content, container="box", access=access(1, "none", "bob"))
+    outcomes = await s.writer.apply(s.ctx, [team, shelf, file])
+    assert [o.error for o in outcomes] == [None] * 3
+    sent_within = Change("group", "other", version=1, content=Content(title="other"), access=access(1, "none", "cat"))
+    await s.writer.apply(s.ctx, named(session, sent_within, box("box", "ann"), doc("kept", "bob")))
+    await sweep.complete(s.writer, s.ctx, session, {"items": 1, "containers": 1, "groups": 1})
+    await sweep.run(s.writer, s.ctx, session)
+    done = sweep.view(await sweep.read_session(s.writer, s.ctx, session))
+    assert (done["state"], done.get("removed"), done.get("emptied")) == ("done", 0, 0), done
+    for entity, external_id in (("group", "team"), ("container", "shelf"), ("item", "gone")):
+        row = await s.row(entity, external_id)
+        assert (row.state, row.last_error) == ("live", None), external_id
+    assert await s.who("shelf", "container") == {"cat"}
+
+
+async def test_a_batch_sent_again_after_it_could_not_be_noted_makes_the_counts_match(
+    s: Source, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = await opened(s)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(custom_source_writer=s.writer)))
+    decoded = SimpleNamespace(refused=(), changes=(1,))
+    # "gone" did not fit what is asked of it, so only the note can tell the full sync that it was sent.
+    results = [{"entity": "item", "id": "gone", "error": {"code": "invalid_entry"}}]
+    batch = named(session, box("box", "ann"), doc("kept", "bob"))
+    await s.writer.apply(s.ctx, batch)
+    with monkeypatch.context() as broken:
+        broken.setattr(s.writer, "seen_in_session", AsyncMock(side_effect=ConnectionError()))
+        with pytest.raises(HTTPException) as failed:
+            await router._mark_seen(request, s.ctx, session, decoded, results)
+    assert failed.value.status_code == 503
+    assert [o.error for o in await s.writer.apply(s.ctx, batch)] == [None, None]
+    await router._mark_seen(request, s.ctx, session, decoded, results)
+    done = await finished(s, session, items=2)
+    assert (done["state"], done["removed"]) == ("done", 0), done
+
+
+@pytest.mark.parametrize("end", ["abort", "complete"])
+async def test_pushes_crossing_the_end_of_a_full_sync_keep_what_they_send(s: Source, end: str) -> None:
+    session = await opened(s)
+    ending = sweep.abort(s.writer, s.ctx, session) if end == "abort" \
+        else sweep.complete(s.writer, s.ctx, session, {"items": 1, "containers": 0, "groups": 0})
+    await asyncio.gather(
+        *(s.writer.apply(s.ctx, named(session, doc("gone", "bob"))) for _ in range(4)),
+        s.writer.apply(s.ctx, [doc("gone", "bob")]), ending, return_exceptions=True,
+    )
+    await sweep.run(s.writer, s.ctx, session)
+    assert (await s.row("item", "gone")).state == "live"
 
 
 async def test_a_row_s_round_never_goes_back(s: Source) -> None:

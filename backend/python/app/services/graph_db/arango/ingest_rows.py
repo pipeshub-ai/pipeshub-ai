@@ -245,10 +245,11 @@ class ArangoIngestRows:
         if any(r.org_id != org_id for r in rows):
             raise ValueError("a row of another org")
         docs = {r.id: _ledger_doc(r) for r in rows}
+        # A round never goes back, whatever the row saved was read from: a full sync takes a lower one as not sent.
         saved = await self._aql(
             f"""FOR r IN @rows
                 FOR d IN {LEDGER} FILTER d._key == r._key AND d.orgId == @org AND d.connectorId == r.connectorId
-                    REPLACE d WITH r IN {CollectionNames.INGEST_LEDGER.value} RETURN 1""",
+                    REPLACE d WITH MERGE(r, {{ round: MAX([d.round || 0, r.round || 0]) }}) IN {CollectionNames.INGEST_LEDGER.value} RETURN 1""",
             {"rows": list(docs.values()), "org": org_id}, tx,
         )
         if len(saved) != len(docs):

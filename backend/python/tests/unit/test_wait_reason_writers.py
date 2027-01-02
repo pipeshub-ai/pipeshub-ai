@@ -98,6 +98,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/box/connector.py', 'dict', "redact_error_for_log(response.message or response.error or '', max_len=200)"): 1,
     ('connectors/sources/box/connector.py', 'keyword', '_NOBODY_TO_FETCH_AS'): 1,  # why nobody could fetch a file: shown on a FAILED record and to whoever opens it, hidden while it is queued
     ('connectors/sources/custom_source/problems.py', 'dict', "record.get('reason')"): 1,  # a copy for the answer of /status and /problems, in memory: a stored reason shown to the sender, never written to a record
+    ('connectors/sources/custom_source/sweep.py', 'dict', 'hold.reason'): 1,  # why a full sync is held: kept on the session and answered about it, never written to a record
+    ('connectors/sources/custom_source/sweep.py', 'subscript', "session.counts.get('reason', 'error')"): 1,  # why a full sync failed: the answer about a session, never written to a record
     ('connectors/sources/github_teams/git_source.py', 'attribute', 'reason'): 1,
     ('connectors/sources/github_teams/comments.py', 'keyword', '_NOT_OF_THIS_REPOSITORY'): 1,  # why a linked file of another repository has no content: shown on the FAILED record and to whoever opens it, hidden while it is queued
     ('connectors/sources/github_teams/repos.py', 'attribute', 'too_large_reason(size)'): 1,

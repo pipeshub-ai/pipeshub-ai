@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -61,6 +62,7 @@ from app.services.featureflag.platform_settings import (
 )
 from app.services.graph_db.ingest_rows import INGEST_COLLECTIONS, ingest_rows_for
 from app.services.storage_documents import StorageUploadError, parse_upload_limit
+from app.utils.error_class import log_failure
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -504,13 +506,32 @@ async def _mark_seen(
     bad = [refused.bad_id for refused in decoded.refused if refused.bad_id]
     if keys or bad or not decoded.changes:
         try:
-            await _writer(request).seen_in_session(ctx, session, keys, bad)
+            await _noted(_writer(request), ctx, session, keys, bad)
         except RequestRefused as refused:
-            if not any(r.keys() & {"content", "access", "result"} for r in results):
+            saved = {"applied", "applying", "unchanged"}
+            if not any(saved & {r.get("content"), r.get("access"), r.get("result")} for r in results):
                 raise _refuse(refused.code) from None
             logger.warning(
                 "custom_source.full_sync_not_noted connector_id=%s reason=%s", ctx.connector_id, refused.code
             )
+
+
+async def _noted(writer: object, ctx: IngestContext, session: str, keys: list, bad: list) -> None:
+    """``seen_in_session``, tried again when the store fails. If it cannot be done, the whole request is to be sent
+    again, whatever it saved: the full sync would otherwise not hear of these entries."""
+    for attempt in range(3):
+        try:
+            return await writer.seen_in_session(ctx, session, keys, bad)
+        except RequestRefused:
+            raise
+        except Exception as e:
+            if attempt == 2:
+                log_failure(
+                    logger, "custom_source.full_sync_not_noted", e, level=logging.WARNING,
+                    include_error_text=False, connector_id=ctx.connector_id,
+                )
+                raise _refuse("server_busy", retry_after=10) from None
+            await asyncio.sleep(0.1 * 2 ** attempt)
 
 
 async def _session_call(call: Awaitable) -> object:

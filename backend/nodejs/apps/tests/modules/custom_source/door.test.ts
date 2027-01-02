@@ -172,7 +172,9 @@ const send = (
   { method = 'POST', token: bearer, headers = {}, body }: Sent = {},
 ): Promise<Answer> =>
   new Promise((resolve, reject) => {
-    const req = http.request(`${origin}${target}`, {
+    // `path` as written: a URL would resolve `.` and `..` before they are sent.
+    const req = http.request(origin, {
+      path: target,
       method,
       agent: false,
       headers: {

@@ -54,6 +54,8 @@ _EVENTS_PAGE = 100
 #: One batch's time for events, and the most one source may take of it.
 _EVENTS_SECONDS = 60.0
 _SOURCE_SECONDS = 20.0
+#: Passes of full syncs taken up again that run beside the batches at once.
+_PASSES = 4
 #: Orgs and kinds looked at in one batch while there is nothing to do in them.
 _STEPS = 125
 _DAY_MS = LIMITS["uploadSeconds"] * 1000
@@ -148,7 +150,7 @@ class CustomSourceCleanupTask:
                     # Beside the batch, which has a deadline and other work: a pass takes as long as the source needs.
                     sender = await self._sender(ctx)
                     self._sweeps = {key: task for key, task in self._sweeps.items() if not task.done()}
-                    if session.session_id not in self._sweeps:
+                    if session.session_id not in self._sweeps and len(self._sweeps) < _PASSES:  # or the next run
                         self._sweeps[session.session_id] = sweep.start(set(), sender, source, session.session_id)
                 else:
                     async with store.transaction(explicit=True) as tx:

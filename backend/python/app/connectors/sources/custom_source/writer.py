@@ -557,12 +557,6 @@ def _fresh(row: LedgerRow) -> bool:
     return row.state == "undefined" and row.version is None and row.expires_at is None and row.session is None
 
 
-def _wants_write(writes: Writes | None) -> bool:
-    return writes is not None and bool(
-        writes.content or writes.body or writes.access or writes.remove or writes.cut_children or writes.needs_job
-    )
-
-
 async def _own_app(tx: GraphTransactionStore, ctx: IngestContext) -> dict | None:
     """The source's own document, and only if it is the caller's organization's."""
     apps = await tx.get_nodes_by_field_in(
@@ -1179,20 +1173,18 @@ class Writer:
             if named := {w.change.session for w in group if w.change is not None and w.change.session is not None}:
                 state.session = await self._named_session(tx, ctx, named)
             # A row the claim inserted is counted, so it writes the source too.
-            writes, saves = bool(state.fresh), False
+            writes = bool(state.fresh)
             for work in group:
                 if writes:
                     break
                 row = rows.get(state.id(work.entity, work.external_id))
                 if row is not None:
-                    decided = (await self._decide(state, work, row))[0].writes
-                    writes, saves = _wants_write(decided), saves or decided is not None
-            if saves and not writes:
-                # Only the row is saved, and it carries the source's round: read that under the lock a full sync
-                # raises it under, or one that opened since the read above takes the entry as not sent.
-                state.source = check_source(
-                    ctx, await tx.touch_ingest_source(ctx.org_id, ctx.connector_id, {})
-                )
+                    # Also a row alone: it carries the source's round, and everything is decided again below.
+                    writes = (await self._decide(state, work, row))[0].writes is not None
+            if not writes:
+                # A full sync that opened since the read above takes what is answered from now on as not sent.
+                again = await _own_app(tx, ctx)
+                writes = again is not None and _source_state(again).round > state.source.round
             if writes:
                 state.source = check_source(
                     ctx, await tx.touch_ingest_source(ctx.org_id, ctx.connector_id, {})

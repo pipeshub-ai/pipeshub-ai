@@ -192,10 +192,14 @@ def _refuse(code: str, *, retryable: bool = False, **details: object) -> Problem
     return Problem(code, retryable, details)
 
 
+def _at_round(row: LedgerRow, facts: Facts) -> LedgerRow:
+    """The row as sent now: a full sync that is open, or opens from here on, keeps it."""
+    return row if facts.round is None else replace(row, round=facts.round)
+
+
 def _stamped(row: LedgerRow, change: Change, facts: Facts) -> LedgerRow:
     return replace(
-        row,
-        round=row.round if facts.round is None else facts.round,
+        _at_round(row, facts),
         session=change.session or row.session,
         # Sent again: no longer among what a full sync could not remove.
         problem=None if row.problem == NOT_REMOVED else row.problem,
@@ -1109,7 +1113,7 @@ def decide_access_change(
     )
     digest = change_digest(change)
     if digest == row.last_change_digest and change.version == row.access_version:
-        return Decision(access="unchanged", warnings=warnings)
+        return Decision(access="unchanged", writes=_finish(row, _at_round(row, facts), now_ms), warnings=warnings)
     if facts.paused and add:
         return refuse(_paused(row.access_version))
     if row.list_job in ("removing", "adding"):
@@ -1139,7 +1143,7 @@ def decide_access_change(
     if problem := _under_a_delete(facts, facts.stored_inherit_from, row.combine, added=add - stored, wider=False):
         return refuse(problem)
     after = replace(
-        row,
+        _at_round(row, facts),
         access_version=change.version,
         access_digest="",
         list_digest="",
