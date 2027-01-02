@@ -16,7 +16,7 @@ Claude Code asks for the PipesHub address, the token (kept in its credential sto
 - `/pipeshub-sessions:import` uploads the sessions already on this computer. Claude Code deletes them after 30 days by default.
 - `/pipeshub-sessions:status` shows what is waiting; add `pause` or `resume`.
 
-**Use an `https` address.** Plain `http` is only for a PipesHub on your own computer. Uploads to any other `http` address are refused, but the MCP connection Claude searches through does not check this: it would send your token unencrypted, where others on the network can read it. If you entered such an address, change it to `https` and replace the token.
+**Use an `https` address.** Plain `http` is only for a PipesHub on your own computer. Uploads to any other `http` address are refused, but the MCP connection Claude searches through does not check this: it would send your token unencrypted, where others on the network can read it. If you entered such an address, change it to `https` and revoke the token in PipesHub under **Developer settings → Personal access tokens**: until then, anyone who read it can use it. Then create a new token with the same scopes and enter it in the plugin.
 
 ## What is sent
 

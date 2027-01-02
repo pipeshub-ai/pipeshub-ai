@@ -25,26 +25,52 @@ _NAME = r"[A-Za-z0-9_\-]{0,40}(?:password|passwd|secret|token|api[_\-]?key|acces
 # `FOO_TOKEN=value cmd` and `--password value` anywhere in a line. `$VAR` and `$(…)` are references, not values.
 _INLINE = re.compile(rf"(?i)(?<![A-Za-z0-9_\-])({_NAME}=)([\"']?)([^\s\"'$<`«&|;,)]{{8,}})")
 _FLAG = re.compile(rf"(?i)(?<!\S)(--{_NAME}[ =])([\"']?)([^\s\"'$<`«\-][^\s\"'`]{{7,}})")
+
+
+def _escaped(quote: int) -> str:
+    r"""One step inside a text that group ``quote`` opened as `\"`: it ends at the next `\"`, and `\\\"` is part of it.
+    The alternatives never overlap, so a text without an end is read only once."""
+    return rf"(?:\\\\(?:\\[^\n]|(?!\\[^\n]))|\\(?!\\|\{quote})|(?!\{quote})[^\n\\])"
+
+
 # `X-Api-Key: value` and `"api_key": "value"` anywhere in a line. An address (`token_url: https://…`) and the tag of an
-# image (`registry/token-service:v1.20.3`) are not values.
+# image (`registry/token-service:v1.20.3`) are not values. A quoted value is read to its closing quote; what starts as a
+# reference, or is a mark and nothing else, is not one.
+_ADDRESS = r"[a-z][a-z0-9+.\-]{0,20}://"
+_NO_VALUE = rf"(?![\s$<`]|\{{\{{|{_ADDRESS}|«[^»\n]{{0,40}}»\\?[\"'])"
 _COLON = re.compile(
-    rf"(?i)(?<![A-Za-z0-9_\-/])({_NAME}\\?[\"']?[ \t]{{0,8}}:[ \t]{{0,8}}\\?[\"']?)(?![a-z][a-z0-9+.\-]{{0,20}}://)"
-    rf"([^\s\"'$<`«:(\[{{\\][^\s\"'`<«\\,;)}}]{{7,}})"
+    rf"(?i)(?<![A-Za-z0-9_\-/]){_NAME}\\?[\"']?[ \t]{{0,8}}:[ \t]{{0,8}}"
+    rf"(?:\\([\"']){_NO_VALUE}({_escaped(1)}{{8,}})(?=\\\1)"
+    rf"|([\"']){_NO_VALUE}((?:\\[^\n]|(?!\3)[^\n\\]){{8,}})(?=\3)"
+    rf"|\\?[\"']?(?!{_ADDRESS})([^\s\"'$<`«:(\[{{\\][^\s\"'`<«\\,;)}}]{{7,}}))"
 )
 # A curl command up to its line's end, lines continued with a backslash included. `-u` means other things elsewhere
 # (`docker run -u 1000:1000`), so its value is looked for only in here.
 _CURL = re.compile(r"(?i)\bcurl\b(?:[^\\\n]+|\\(?:\r\n|[\s\S]))*")
+
+
+def _shell_quoted(quote: int) -> str:
+    r"""One step inside a text that group ``quote`` opened as a plain quote: `\"` and `'\''` are part of it."""
+    return rf"(?:\{quote}\\\{quote}\{quote}|\\[^\n]?|(?!\{quote})[^\n\\])"
+
+
+# After a quote that follows `user:`. A space, or a comma, a plus or a closing bracket with a space after it, means that the
+# quote ended a string (`"curl -u app:" + password`) and opened nothing.
+_OPENS = r"(?![\s<`«]|[+,;)\]}](?!\S))"
 # `-u user:password`, also as `-sSu`, `-uuser:password`, `--user=`, for a proxy, quoted, or as items of a list. The
-# password's three forms, in order: opened by `\"` (a command inside a string), it ends at the next `\"`, and `\\\"` is
-# part of it; opened by a plain quote, it ends at the next plain one, and `\"` and `'\''` are part of it; unquoted, it
-# ends at a space or the end of the shell word, and `\"` is part of it only when a word character follows.
+# password's forms, in order: the quote before the user is still open, as `\"` (a command inside a string) or plain
+# (`$'…'` too); it has its own `\"`; or it is a shell word, where quoted and bare pieces may follow each other and a
+# backslash keeps a space. Inside that word a quote counts only when a word character follows, else it ends a string.
 _CURL_USER = re.compile(
-    r"""((?<![^\s"',\[])(?:--(?:proxy-)?user(?![\w\-])|-[#0-46afgijklnpqsvBGIJLNORSZ]{0,12}[uU])"""
-    r"""(?:\\?["'],)?[\s=\\,]{0,40}(?:(?<=\\)(["'])|(?<!\\)(["']))?[^\s"':]{0,200}:)(?!//|[\s$<`«])"""
-    r"""(?(2)(?:\\\\(?:\\[^\n])?|\\(?!\2)|(?!\2)[^\n\\])+"""
-    r"""|(?(3)(?:\3\\\3\3|\\[^\n]?|(?!\3)[^\n\\])+"""
-    r"""|(?:\\[^\s"']|\\["'](?=\w)|[^\s"'\\`;|&)])+))"""
+    r"""((?<![^\s"',\[])(?:--(?:proxy-)?user(?![\w\-])|-[#0-46afgijklnpqsvBGIJLNORSZ]{0,12}[uU])(?:\\?["'],)?[\s=\\,]{0,40}"""
+    r"""(?:\\?["'][^\s"':\\]{0,200}\\?["']|(?:(?<=\\)(["'])|(?<!\\)\$?(["']))?[^\s"':]{0,200}):)(?!//|[\s<`«])"""
+    rf"""(?(2){_escaped(2)}+|(?(3){_shell_quoted(3)}+"""
+    rf"""|(?:\\(["']){_OPENS}{_escaped(4)}+(?:\\\4)?"""
+    rf"""|(?:\$?(["'])(?:(?<=:["'])|(?<=:\$["'])|(?=\w)){_OPENS}{_shell_quoted(5)}+\5?"""
+    r"""|\\[^\r\n"']|\\["'](?=\w)|[^\s"'\\`;|&)])+)))"""
 )
+# A password that starts as `$VAR`, `"$VAR` or `$"$VAR`. The `$` of `$'…'` and `$"…"` belongs to the quote.
+_REFERENCE = re.compile(r"""\$?(?:\\?")?\$(?!["'])""")
 
 
 def _value(kind: str, group: int):  # noqa: ANN202
@@ -55,6 +81,25 @@ def _value(kind: str, group: int):  # noqa: ANN202
             return m.group(0)
         return "".join(m.groups()[: group - 1]) + _MARK.format(kind)
     return sub
+
+
+def _named(m: re.Match[str]) -> str:
+    quoted = m.group(2) or m.group(4)
+    value = quoted or m.group(5)
+    # The first word decides, so that a sentence (`"token_help": "Paste the token from step 2"`) is kept.
+    first = value.split()[0]
+    secret = len(first) >= 8 and any(c.isdigit() for c in first) and (quoted or "(" not in value)
+    before = m.group(0)[: -len(value)]
+    if secret or "«REDACTED:" in first:  # a mark with more behind it: an earlier rule took only a part
+        return before + _MARK.format("named-secret")
+    return before + _COLON.sub(_named, value) if quoted else m.group(0)
+
+
+def _curl_password(m: re.Match[str]) -> str:
+    # Between single quotes the shell reads `$` as a character, elsewhere it starts a reference.
+    if "'" not in (m.group(2), m.group(3)) and _REFERENCE.match(m.string, m.end(1)):
+        return m.group(0)
+    return m.group(1) + _MARK.format("curl-password")
 
 
 def redact_text(text: str) -> str:
@@ -71,7 +116,7 @@ def redact_text(text: str) -> str:
     if "--" in text:
         text = _FLAG.sub(_value("flag-secret", 3), text)
     if ":" in text:
-        text = _COLON.sub(_value("named-secret", 2), text)
+        text = _COLON.sub(_named, text)
         if "curl" in lowered:
-            text = _CURL.sub(lambda c: _CURL_USER.sub(lambda m: m.group(1) + _MARK.format("curl-password"), c.group(0)), text)
+            text = _CURL.sub(lambda c: _CURL_USER.sub(_curl_password, c.group(0)), text)
     return text
