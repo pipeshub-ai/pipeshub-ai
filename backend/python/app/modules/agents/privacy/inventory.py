@@ -136,7 +136,7 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
         SiteClass.NOT_CHAT, 1, "test support: nothing in the product imports it",
     ),
     # The Linear API client's paginator is called `complete`.
-    "app/connectors/sources/linear/connector.py": Site(SiteClass.NOT_MODEL, 8, "Linear API pagination"),
+    "app/connectors/sources/linear/connector.py": Site(SiteClass.NOT_MODEL, 9, "Linear API pagination"),
     "app/ee/permission_sync/linear.py": Site(SiteClass.NOT_MODEL, 2, "Linear API pagination"),
     "app/connectors/sources/linear/source_reconciler.py": Site(SiteClass.NOT_MODEL, 1, "Linear API pagination"),
     "app/config/recover_main.py": Site(SiteClass.NOT_MODEL, 4, "completes a recovery audit record"),

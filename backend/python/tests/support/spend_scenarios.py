@@ -171,12 +171,13 @@ def _optin(tier: str, *, full: bool | None = None) -> list[Case]:
                 "seed": seed, "jobs": 20, "outage_s": 4 * HOUR, "kind": kind, "job_cls": "l", "small_per_h": 300, "fail_classes": ("l",),
             }, no_failure_and_no_hold))
         # ... and the heavy case: the same class serves the key's other traffic, so the jobs are charged: a hold, redrives
-        # (it needs dense other traffic: with less, the 20 failures that settle together open the breaker (half of the
-        # last 20 outcomes) before the jobs can be charged. 5 000/h for 3 h is enough here. Integration tier only.)
+        # (it needs dense other traffic, and jobs that do not all arrive in one minute: 20 failures that settle together
+        # can be half of the key's last 20 outcomes even at 5 000/h, and then the breaker opens before the jobs can be
+        # charged. Integration tier only.)
         if heavy:
             out.append((f"heavy-small-traffic-hang-{tag}", {
                 "seed": seed, "jobs": 20, "outage_s": 4 * HOUR, "kind": "hang", "job_cls": "s", "small_per_h": 5000, "background_fails": False,
-                "background_until": 3 * HOUR,
+                "background_until": 3 * HOUR, "arrivals_over_s": HOUR / 2,
             }, hold_and_redrive))
         # 5. poison documents
         out.append((f"poison-crowded-{tag}", {
