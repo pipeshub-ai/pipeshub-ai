@@ -72,9 +72,22 @@ def test_a_box_file_with_no_editor_edge_still_has_nobody_as_its_editor() -> None
     assert _verdict(_someone("editor"), row) is False
 
 
+@pytest.mark.parametrize("role", ["editor", "owner"])
+def test_a_dropbox_file_with_no_edge_of_a_partly_told_role_is_not_known_either_way(role: str) -> None:
+    row = _file(Connectors.DROPBOX.value)
+    assert _verdict(_nobody(role), row) is None
+    assert _verdict(_someone(role), row) is None
+
+
+def test_a_dropbox_file_with_an_owner_edge_is_decided() -> None:
+    row = _file(Connectors.DROPBOX.value, EntityRelations.OWNED_BY.value)
+    assert _verdict(_someone("owner"), row) is True
+    assert _verdict(_nobody("owner"), row) is False
+
+
 def test_another_role_of_a_dropbox_file_is_unchanged() -> None:
     row = _file(Connectors.DROPBOX.value)
-    assert _verdict(_nobody("owner"), row) is True
+    assert _verdict(_nobody("shared_with"), row) is True
 
 
 # --- Google Drive and Box, read through their own writers ----------------------------------------------------------

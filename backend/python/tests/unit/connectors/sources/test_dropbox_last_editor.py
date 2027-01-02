@@ -20,6 +20,7 @@ LOGGER = logging.getLogger("dropbox-last-editor")
 ANN = "dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc"  # an account id of the documented length (40)
 OUTSIDER = "dbid:AAB00000000000000000000000000000000"
 LAST = EntityRelations.LAST_MODIFIED_BY.value
+OWNED = EntityRelations.OWNED_BY.value
 WHEN = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
@@ -94,16 +95,18 @@ async def test_a_file_in_a_shared_folder_names_its_last_editor(team: DropboxConn
     record = await _record(team, _file(ANN))
     assert record.last_modified_by == SourcePerson(source_id="dbmid:ann", email="ann@example.com", display_name="Ann Ash")
     assert LAST not in record.people_unknown
+    # Inside a shared folder Dropbox does not tell the owner.
+    assert record.owners == [] and OWNED in record.people_unknown
 
 
 @pytest.mark.parametrize("entry", [_file(shared=False), _file(None), _file(OUTSIDER)])
 async def test_a_file_dropbox_names_no_member_for_keeps_its_editor_unknown(team: DropboxConnector, entry: object) -> None:
     record = await _record(team, entry)
     assert record.last_modified_by is None
-    assert record.people_unknown == [LAST]
+    assert record.people_unknown == [LAST, OWNED]
 
 
 async def test_a_folder_has_no_editor_dropbox_tells(team: DropboxConnector) -> None:
     folder = FolderMetadata(name="Team", id="id:f", path_lower="/team", path_display="/Team")
     record = await _record(team, folder)
-    assert record.last_modified_by is None and record.people_unknown == [LAST]
+    assert record.last_modified_by is None and record.people_unknown == [LAST, OWNED]

@@ -113,6 +113,7 @@ def _dropbox(g: rq.Graph) -> DropboxConnector:
     ann = SimpleNamespace(profile=SimpleNamespace(team_member_id="dbmid:ann", account_id=ANN_ACCOUNT,
                                                   email=g.email("ann"), name=SimpleNamespace(display_name="Ann")))
     conn._people_by_account = TeamMembers(raw=[ann], complete=True).people_by_account()
+    conn._people_by_member = TeamMembers(raw=[ann], complete=True).people_by_member()
     links = MagicMock()
     links.link_for = AsyncMock(return_value="https://www.dropbox.com/home/Team/x")
     conn._links = MagicMock(return_value=links)
@@ -150,6 +151,22 @@ async def test_dropbox_file_fields_and_editor_read_back_on_every_store(world: rq
     assert await _ids(g, dropbox, {"field": "extension", "missing": True}) == (["dbx-folder"], {})
     assert await _roles_of_ann(g, "dbx-plan") == ["LAST_MODIFIED_BY"]
     assert (await _ids(g, dropbox, _role("editor")))[0] == ["dbx-plan"]
+
+
+async def test_dropbox_owner_of_a_members_own_file_reads_back_on_every_store(world: rq.Graph) -> None:
+    g = world
+    conn = _dropbox(g)
+    own = _dropbox_file(None)
+    own.sharing_info = None  # outside any shared folder: in ann's own space
+    own.id, own.path_lower = "id:own", "/own.pdf"
+    own_record = (await conn._process_dropbox_entry(own, "dbmid:ann", "ann@example.com", "dbmid:ann",
+                                                    is_person_folder=True)).record
+    await _store(g, {"dbx-own": own_record, "dbx-plan": await _dropbox_record(conn, _dropbox_file(ANN_ACCOUNT))})
+    assert await _roles_of_ann(g, "dbx-own") == ["OWNED_BY"]
+    found, unknown = await _ids(g, _of(Connectors.DROPBOX), _role("owner"))
+    # The shared folder's file tells no owner: not a miss, not known.
+    assert found == ["dbx-own"]
+    assert sum(unknown.values()) == 1
 
 
 async def _dropbox_changed_by_an_outsider(g: rq.Graph) -> None:
