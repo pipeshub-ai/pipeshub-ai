@@ -198,6 +198,17 @@ async def test_jira_status_and_label_filter_with_text(org: Org, monkeypatch: pyt
     docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "TICKET"]
     ids = _by_external(docs)
     assert set(ids) == {str(i["id"]) for i in served}, (len(ids), len(served))
+    # The fixed status is always one of PipesHub's values: a name the mapper does not know takes its statusCategory's.
+    from app.connectors.sources.atlassian.jira.work_fields import jira_status
+    from app.connectors.utils.value_mapper import map_status
+    by_id = {str(i["id"]): i for i in served}
+    stored = {e: d.get("status") for e, d in ((d.get("externalRecordId"), d) for d in docs)}
+    # The simulator's "Won't Do" (category done) is a name no mapping knows.
+    assert any(map_status(i["fields"]["status"]["name"]) == i["fields"]["status"]["name"] for i in served)
+    for e, issue in by_id.items():
+        raw = issue["fields"]["status"]
+        want_status = jira_status(raw, map_status(raw["name"]))
+        assert stored[e] == (want_status.value if want_status else None), (raw, stored[e])
     await org.index(connector, kinds={"TICKET"})
     apps = [connector.connector_id]
 

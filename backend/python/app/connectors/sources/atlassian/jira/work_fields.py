@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from app.connectors.sources.atlassian.jira.enrichment.field_discovery import (
     custom_field_ids_by_key,
 )
-from app.models.entities import Record, TicketRecord
+from app.models.entities import Record, Status, TicketRecord
 from app.models.work_state import StateCategory
 
 if TYPE_CHECKING:
@@ -36,6 +36,14 @@ _CATEGORY_BY_STATUS_KEY: dict[str, StateCategory] = {
     "new": StateCategory.NOT_STARTED,
     "indeterminate": StateCategory.IN_PROGRESS,
     "done": StateCategory.DONE,
+}
+
+# The fixed status a status takes when its name maps to none, by its statusCategory key. Atlassian documents the keys new,
+# indeterminate and done; any other key gives no status rather than a guess.
+_STATUS_BY_CATEGORY_KEY: dict[str, Status] = {
+    "new": Status.NEW,
+    "indeterminate": Status.IN_PROGRESS,
+    "done": Status.DONE,
 }
 
 # Resolutions that close an issue without the work being done, compared letters only
@@ -119,6 +127,17 @@ def jira_state_category(status: object, resolution: object) -> StateCategory | N
     if found is StateCategory.DONE and _resolution_cancels(resolution):
         return StateCategory.CANCELLED
     return found
+
+
+def jira_status(status: object, mapped: object) -> Status | None:
+    """The fixed status of a Jira status: ``mapped`` (the value mapper's answer for its name) when that is a Status,
+    else its category's. A name the mapper does not know (Declined, Waiting for customer) is never stored raw in the
+    fixed field; the connector keeps it as ``source_status``."""
+    if isinstance(mapped, Status):
+        return mapped
+    category = status.get("statusCategory") if isinstance(status, dict) else None
+    key = category.get("key") if isinstance(category, dict) else None
+    return _STATUS_BY_CATEGORY_KEY.get(key.lower()) if isinstance(key, str) else None
 
 
 def _names(values: object) -> list[str]:
@@ -299,6 +318,7 @@ __all__ = [
     "StoredTicketUnreadError",
     "WorkFieldIds",
     "jira_state_category",
+    "jira_status",
     "sprint_external_id",
     "sprint_names",
     "sprint_record_ids",

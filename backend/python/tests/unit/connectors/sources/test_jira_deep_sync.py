@@ -623,6 +623,38 @@ class TestBuildIssueRecords:
         assert "* Status: NEW (Jira: Backlog)" in rec.to_llm_context()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("name", "category", "expected"), [
+        ("Declined", "done", Status.DONE),
+        ("Waiting for customer", "indeterminate", Status.IN_PROGRESS),
+        ("Under review", "indeterminate", Status.IN_PROGRESS),
+        ("Selected for Development", "new", Status.NEW),
+        # A name Jira's own statuses share keeps its mapping whatever the category.
+        ("Backlog", "new", Status.NEW),
+        # A key Atlassian does not document, or none, gives no status rather than a guess.
+        ("Triage", "undefined", None),
+        ("Triage", None, None),
+    ])
+    async def test_a_status_no_name_maps_takes_its_jira_category(self, name, category, expected) -> None:
+        """A status outside the common names is stored by Jira's statusCategory key, never as its raw name in the
+        fixed status field; the raw name stays in source_status."""
+        connector = _make_connector()
+        connector.site_url = "https://company.atlassian.net"
+        connector.indexing_filters = None
+
+        issue = _issue_dict()
+        issue["fields"]["status"] = {"name": name, **({"statusCategory": {"key": category}} if category else {})}
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        connector._handle_attachment_deletions_from_changelog = AsyncMock(return_value=[])
+        connector._fetch_issue_attachments = AsyncMock(return_value=[])
+
+        records, _ = await connector._build_issue_records([issue], "p-1", [_app_user()])
+
+        rec = records[0][0]
+        assert rec.status == expected
+        assert rec.status is None or isinstance(rec.status, Status)
+        assert rec.source_status == name
+
+    @pytest.mark.asyncio
     async def test_done_issue_keeps_its_resolution_and_due_dates(self) -> None:
         """The search asks Jira for both dates, and the record stores them, so
         "Done on 2026-06-12" is answerable from the record alone."""
