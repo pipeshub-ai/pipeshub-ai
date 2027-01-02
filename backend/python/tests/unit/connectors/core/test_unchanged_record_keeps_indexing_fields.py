@@ -262,3 +262,18 @@ async def test_a_chat_record_saved_again_with_its_new_flags_is_not_indexed_again
     assert processed.indexing_status == ProgressStatus.COMPLETED.value
     assert not _requests_index_event(processed)
     assert processed.to_arango_record()["hasAttachments"] is True
+
+
+async def test_a_chat_record_saved_again_with_who_posted_it_is_not_indexed_again() -> None:
+    """Who posted comes from the same messages as the record's revision; a re-read that only adds it changes no text."""
+    from app.models.entities import MessageRecord
+    common = {"org_id": "org-1", "record_name": "m", "record_type": RecordType.MESSAGE, "external_record_id": "burst-1",
+              "external_revision_id": "rev-1", "origin": OriginTypes.CONNECTOR, "connector_name": Connectors.SLACK_WORKSPACE,
+              "connector_id": "c1"}
+    stored = MessageRecord(id="stored-m", version=1, indexing_status=ProgressStatus.COMPLETED.value, **common)
+    incoming = MessageRecord(version=0, writer_kind="MIXED", app_ids=["A1"], app_names=["Deploy Bot"], **common)
+    processed, _ = await _processor()._process_record(incoming, [], _store(stored))
+
+    assert processed.indexing_status == ProgressStatus.COMPLETED.value
+    assert not _requests_index_event(processed)
+    assert processed.to_arango_record()["appIds"] == ["A1"]

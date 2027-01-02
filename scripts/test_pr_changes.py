@@ -262,6 +262,18 @@ class TestNothingTheOldTriggersCoveredIsDropped(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn("node_unit", runs(path))
 
+    def test_what_the_janitor_switch_test_reads_runs_the_python_unit_tests(self) -> None:
+        for path in (
+            "deployment/docker-compose/ADVANCED_DEPLOYMENT.md",
+            "deployment/docker-compose/env.template",
+            "deployment/docker-compose/docker-compose.prod-legacy.yml",
+            "deployment/docker-compose/beta/docker-compose.build.neo4j.slim.yml",
+            "deployment/docker-compose/hot-reload/docker-compose.dev.neo4j.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertIn("python_unit", runs(path))
+                self.assertTrue(pc.matches(path, self._paths("unit-test.yml")))
+
     def test_storage_backends_triggers_on_what_its_mongo_conversation_contract_imports(self) -> None:
         itest = ROOT / "backend/nodejs/apps/tests/stores/mongo-conversation.itest.ts"
         imported = re.findall(r"from '\.\./\.\./(src/[^']+)'", itest.read_text())

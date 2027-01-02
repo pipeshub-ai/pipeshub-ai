@@ -18,6 +18,7 @@ from app.modules.indexing.connector_off_events import (
 )
 
 UPDATE = EventTypes.UPDATE_RECORD.value
+NEW_OR_REINDEX = pytest.mark.parametrize("event_type", [EventTypes.NEW_RECORD.value, EventTypes.REINDEX_RECORD.value])
 
 
 def _record(**fields: object) -> dict:
@@ -53,6 +54,36 @@ def test_an_update_runs_unless_its_revision_is_known_indexed(fields: dict) -> No
 @pytest.mark.parametrize("flag", ["forceReindex", "vectorDbOnly", "stages", "parseNow", "refreshPaidOutputs", "firstUse"])
 def test_an_update_that_asks_for_the_run_is_never_skipped(flag: str) -> None:
     assert not already_indexed(UPDATE, {flag: ["x"] if flag == "stages" else True}, _record())
+
+
+# Linear and GitHub send a changed item as a new record, and so do most connectors: the rule is not one of their names.
+@NEW_OR_REINDEX
+@pytest.mark.parametrize("connector", [Connectors.LINEAR.value, Connectors.GITHUB_TEAMS.value, Connectors.GOOGLE_DRIVE.value])
+def test_an_edit_saved_while_an_earlier_revision_was_indexed_runs(event_type: str, connector: str) -> None:
+    """That run marked the record COMPLETED with the revision it read; the record names the edit's."""
+    edited = _record(connectorName=connector, **{INDEXED_REVISION_FIELD: "rev-1"})
+    assert not already_indexed(event_type, {}, edited)
+    assert already_indexed(event_type, {}, {**edited, INDEXED_REVISION_FIELD: "rev-2"})  # once it ran, its event does nothing
+
+
+@NEW_OR_REINDEX
+@pytest.mark.parametrize("fields", [
+    {},                                                          # the indexed revision is the record's
+    {INDEXED_REVISION_FIELD: None},                              # indexed before the stamp existed
+    {"externalRevisionId": None, INDEXED_REVISION_FIELD: None},  # a source that gives no revision
+    {"externalRevisionId": None, INDEXED_REVISION_FIELD: "rev-1"},
+    {"externalRevisionId": "", INDEXED_REVISION_FIELD: "rev-1"},
+])
+def test_a_repeated_event_is_skipped_unless_the_copy_is_known_to_be_older(event_type: str, fields: dict) -> None:
+    assert already_indexed(event_type, {}, _record(connectorName=Connectors.LINEAR.value, **fields))
+
+
+@NEW_OR_REINDEX
+@pytest.mark.parametrize("flag", ["vectorDbOnly", "stages", "parseNow", "refreshPaidOutputs", "firstUse"])
+def test_an_event_that_asks_for_something_else_indexes_no_edit(event_type: str, flag: str) -> None:
+    """The edit's own event does; a search that asks for topics must not parse a file again."""
+    payload = {flag: ["x"] if flag == "stages" else True}
+    assert already_indexed(event_type, payload, _record(**{INDEXED_REVISION_FIELD: "rev-1"}))
 
 
 def test_revision_indexed_reads_the_graph_not_the_event() -> None:

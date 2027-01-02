@@ -32,6 +32,8 @@ SCOPE_SAVERS: dict[Connectors, str] = {
     Connectors.JIRA: "connectors/sources/atlassian/jira_cloud/connector.py",
     Connectors.LINEAR: "connectors/sources/linear/connector.py",
     Connectors.NOTION: "connectors/sources/notion/connector.py",
+    # Built on the team connector: it saves its scope through the same code.
+    Connectors.NOTION_PERSONAL: "connectors/sources/notion/connector.py",
     Connectors.ZENDESK: "connectors/sources/zendesk/connector.py",
     Connectors.GITHUB: "connectors/sources/github/label_attributes.py",
 }
