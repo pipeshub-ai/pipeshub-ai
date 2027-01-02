@@ -301,7 +301,7 @@ def named_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str]:
     state = state_of(holder)
     given = frozenset(s.record_id for s in named_in(state.get("history_label")) if s.record_id)
     reads: list[frozenset[str] | None] = state.get(_READS_KEY) or []
-    cited = own_record_ids(CitationJournal(_StateView(state)).delta() or {})
+    cited = own_record_ids(CitationJournal(_StateView(state)).view())
     return given.union(_answers_used(state), cited, *(read for read in reads if read))
 
 

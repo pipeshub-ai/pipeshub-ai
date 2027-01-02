@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from app.agents.agent_loop.artifact_provenance import request_provenance
+from app.agents.agent_loop.artifact_provenance import named_sources, request_provenance
 from app.agents.agent_loop.hooks.flow_guard import _KINDS, _WATCHED, request_label
 from app.harness.citations import (
     DELTA_MAX_BYTES,
@@ -137,6 +137,7 @@ def test_only_what_is_saved_is_trimmed_and_reported(caplog: pytest.LogCaptureFix
     label = request_label(SimpleNamespace(tool_state=state))
     assert (made.source_record_ids, made.named_record_ids) == (["rec-t"], ["rec-t"])
     assert label == {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-t"}]}
+    assert named_sources(state) == {"rec-t"}
     assert_not_logged(caplog.records, "citations.delta_items_bounded", "citations.delta_bounded")
 
     delta = _journal(**state).delta("call-1")
