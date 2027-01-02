@@ -113,6 +113,14 @@ class DrawingBudget:
     def add_text(self, texts: list[str]) -> None:
         self._chars += sum(map(len, texts))
 
+    def add_doclings(self, doc: DoclingDocument, texts_before: int, pictures_before: int) -> None:
+        """Count what Docling's own chart reader added to *doc*: the chart's title as a caption and the table of its
+        values, kept with the picture. Both hold every label whole, which ``chart_text`` cuts short."""
+        self.add_text([item.text for item in doc.texts[texts_before:]])
+        for picture in doc.pictures[pictures_before:]:
+            if picture.meta is not None and picture.meta.tabular_chart is not None:
+                self.add_text([cell.text for cell in picture.meta.tabular_chart.chart_data.table_cells])
+
 
 class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
     def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401 - Docling's
@@ -131,15 +139,14 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
                 prov = None
             doc.add_picture(parent=parent_slide, prov=prov)
             return
-        texts_before = len(doc.texts)
+        texts_before, pictures_before = len(doc.texts), len(doc.pictures)
         try:
             super()._handle_chart(shape, parent_slide, slide_ind, doc, slide_size)
         except MemoryError:
             raise
         except Exception as exc:  # Docling cannot classify or tabulate every chart; that never fails the deck
             logger.warning("pptx.chart_picture_skipped", extra={"slide_number": slide_ind + 1, "error_type": type(exc).__name__})
-        # Docling adds the chart's whole title as the picture's caption, which ``chart_text`` cuts short.
-        self._chart_budget.add_text([item.text for item in doc.texts[texts_before:]])
+        self._chart_budget.add_doclings(doc, texts_before, pictures_before)
         try:
             chart = shape.chart
             self._chart_budget.add_part(chart.element)
