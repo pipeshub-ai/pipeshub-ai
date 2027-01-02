@@ -17,7 +17,7 @@ assert c == 200, (c, a)
 A = a['accessToken']
 state['org'] = claims(A)['orgId']
 state['adminId'] = claims(A)['userId']
-c, j, _, _ = req(NODE, 'POST', '/api/v1/configurationManager/smtpConfig', {'host': SINK_IP, 'port': 1025, 'fromEmail': f'noreply@{DOM}', 'username': '', 'password': ''}, A)
+c, j, _, _ = req(NODE, 'POST', '/api/v1/configurationManager/smtpConfig', {'host': SINK_IP, 'port': 1025, 'fromEmail': f'noreply@{DOM}', 'username': '', 'password': '', 'allowUnencrypted': True}, A)
 log(f'smtp -> {c} {short(j)}')
 # An invitation needs an embedding model, which a member cannot add; the built-in one needs no key.
 c, j, _, _ = req(NODE, 'GET', '/api/v1/configurationManager/ai-models', None, A)

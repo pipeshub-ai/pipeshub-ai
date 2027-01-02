@@ -43,7 +43,7 @@ for _ in range(20):
     if c == 200: break
     time.sleep(3)
 A = a['accessToken']
-c, b, _ = req(NODE, 'POST', '/api/v1/configurationManager/smtpConfig', {'host': SINK, 'port': 1025, 'fromEmail': 'no@x.test', 'username': '', 'password': ''}, A)
+c, b, _ = req(NODE, 'POST', '/api/v1/configurationManager/smtpConfig', {'host': SINK, 'port': 1025, 'fromEmail': 'no@x.test', 'username': '', 'password': '', 'allowUnencrypted': True}, A)
 p(f'  smtp -> {c}')
 people = {}
 for name, role in (('b', 'admin'), ('c', 'member')):

@@ -6640,7 +6640,10 @@
         "usernameHint": "Username for SMTP authentication (if required)",
         "usernamePlaceholder": "Enter SMTP username",
         "password": "Password (optional)",
-        "passwordHint": "Password for SMTP authentication (if required)"
+        "passwordHint": "Password for SMTP authentication (if required)",
+        "allowUnencrypted": "Allow unencrypted connection",
+        "allowUnencryptedHint": "Only for a mail server without TLS on a network you trust. Others on the network could read your SMTP password and every email, including password reset links.",
+        "encryptionNotChosen": "These settings were saved before PipesHub could require encryption, so mail is still sent unencrypted if your server doesn't offer TLS. Save them again to require it."
       },
       "turnedOff": "Turned off",
       "emailSending": "Send email",

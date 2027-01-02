@@ -8,6 +8,11 @@ export interface SmtpConfig {
   fromEmail: string;
   username?: string;
   password?: string;
+  /**
+   * `true` accepts a server without STARTTLS; `false` refuses to send without TLS. Absent: saved before
+   * this setting existed, so STARTTLS is only used when the server offers it.
+   */
+  allowUnencrypted?: boolean;
   inherited?: boolean;
   /** Absent means on; `false` means an admin turned email off. */
   enabled?: boolean;
@@ -19,6 +24,7 @@ export type SmtpFormData = {
   fromEmail: string;
   username: string;
   password: string;
+  allowUnencrypted: boolean;
 };
 
 export type SmtpFormErrors = {

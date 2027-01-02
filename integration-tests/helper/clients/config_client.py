@@ -30,7 +30,8 @@ class ConfigClient(APIClient):
     def create_smtp_config(self, **kwargs: Any) -> requests.Response:
         """Create/update SMTP config (POST /smtpConfig).
 
-        Body fields: host, port, username, password, fromEmail. This is the
+        Body fields: host, port, username, password, fromEmail, allowUnencrypted
+        (needed for a server without STARTTLS, such as Mailpit). This is the
         store the bulk-invite smtpConfigCheck middleware reads, so it must be
         set before the /users/bulk/invite* routes will accept a request.
         """

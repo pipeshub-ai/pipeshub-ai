@@ -119,9 +119,10 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   'This connector was not removed. It can show as being removed for up to 35 minutes; after that, please try again.',
   // backend/nodejs/apps/src/modules/mail/types/mail-event.types.ts
   // (SMTP_PROBLEM_MESSAGES) — the 502 from the mail route when the SMTP server
-  // rejected the sign-in or could not be reached.
+  // rejected the sign-in, could not be reached or offers no encryption.
   "The email wasn't sent because the mail (SMTP) server rejected the username or password. An admin can update them in Workspace settings > Mail.",
   "The email wasn't sent because PipesHub couldn't reach the mail (SMTP) server. An admin can check the host and port in Workspace settings > Mail.",
+  "The email wasn't sent because the mail (SMTP) server doesn't offer an encrypted connection. An admin can change the port, or allow an unencrypted connection, in Workspace settings > Mail.",
 ]);
 
 /**

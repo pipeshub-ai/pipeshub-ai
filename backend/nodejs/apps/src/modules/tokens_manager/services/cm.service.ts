@@ -40,6 +40,7 @@ export interface SmtpConfig {
   username?: string;
   password?: string;
   fromEmail: string;
+  /** `true` accepts a server without STARTTLS; `false` refuses it. Absent: saved before this setting existed. */
   /** Absent means on; only an explicit `false` turns sending off. */
   enabled?: boolean;
 }

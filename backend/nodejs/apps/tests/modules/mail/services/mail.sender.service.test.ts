@@ -262,6 +262,39 @@ describe('MailSenderService', () => {
     expect(opts.auth, 'auth').to.equal(undefined);
   });
 
+  it('stops using a connection that may be unencrypted once that is no longer allowed', async () => {
+    const sender = new MailSenderService(() => ({ smtp }) as any, mockLogger);
+    await sender.send(body, { ...smtp, allowUnencrypted: true });
+    await sender.send(body, { ...smtp, allowUnencrypted: false });
+
+    const createTransport = nodemailer.createTransport as sinon.SinonStub;
+    expect(createTransport.args.map(([opts]) => opts.requireTLS)).to.deep.equal([false, true]);
+  });
+
+  it('sends with settings saved before the choice existed as it did then, and warns once per start', async () => {
+    const reminders = () =>
+      mockLogger.warn.args.filter(([message]: [string]) => /do not say whether mail must be encrypted/.test(message)).length;
+    const sender = new MailSenderService(() => ({ smtp }) as any, mockLogger);
+
+    expect((await sender.send(body, { ...smtp, port: 587 })).status).to.equal('sent');
+    expect((await sender.send(body, { ...smtp, port: 25 })).status).to.equal('sent');
+
+    const createTransport = nodemailer.createTransport as sinon.SinonStub;
+    expect(createTransport.args.map(([opts]) => opts.requireTLS)).to.deep.equal([false, false]);
+    expect(reminders()).to.equal(1);
+  });
+
+  it('does not warn when the choice was made, or on port 465', async () => {
+    for (const settings of [
+      { ...smtp, allowUnencrypted: true },
+      { ...smtp, allowUnencrypted: false },
+      { ...smtp, port: 465 },
+    ]) {
+      await new MailSenderService(() => ({ smtp }) as any, mockLogger).send(body, settings);
+    }
+    expect(mockLogger.warn.called).to.equal(false);
+  });
+
   it('never lets an attachment read a local file or fetch a URL', async () => {
     const sender = new MailSenderService(() => ({ smtp }) as any, mockLogger);
     await sender.send(

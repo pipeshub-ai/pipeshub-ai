@@ -29,6 +29,8 @@ def _smtp_env() -> Optional[dict]:
         "username": username,
         "password": os.getenv("SMTP_PASSWORD", ""),
         "fromEmail": os.getenv("SMTP_FROM_EMAIL") or username or "no-reply@example.com",
+        # Mailpit has no STARTTLS and no login; a server with a login must offer it.
+        "allowUnencrypted": not username,
     }
 
 

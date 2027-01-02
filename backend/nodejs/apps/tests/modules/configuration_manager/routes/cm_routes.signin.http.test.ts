@@ -92,7 +92,7 @@ async function startSinks() {
 
 interface Write { path: string; body: unknown }
 let sinks: Awaited<ReturnType<typeof startSinks>>;
-const smtpBody = () => ({ host: '127.0.0.1', port: sinks.smtpPort, fromEmail: 'noreply@example.invalid' });
+const smtpBody = () => ({ host: '127.0.0.1', port: sinks.smtpPort, fromEmail: 'noreply@example.invalid', allowUnencrypted: true });
 const WRITES: Write[] = [
   { path: '/configurationManager/smtpConfig', get body() { return smtpBody(); } },
   { path: '/configurationManager/authConfig/microsoft', body: { clientId: 'cid' } },

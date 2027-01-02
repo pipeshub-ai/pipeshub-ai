@@ -3,7 +3,8 @@ import net from 'net';
 /**
  * A real SMTP server on a loopback port that speaks just enough of the
  * protocol for nodemailer's verify(): greeting, EHLO, AUTH PLAIN/LOGIN, QUIT.
- * One username/password pair signs in; anything else gets 535.
+ * One username/password pair signs in; anything else gets 535. It has no TLS:
+ * EHLO does not offer STARTTLS, and the command is refused.
  */
 export interface FakeSmtpServer {
   port: number;
@@ -70,6 +71,9 @@ export async function startFakeSmtpServer(options: {
             }
             break;
           }
+          case 'STARTTLS':
+            socket.write('502 5.5.1 Command not implemented\r\n');
+            break;
           case 'QUIT':
             socket.end('221 Bye\r\n');
             break;

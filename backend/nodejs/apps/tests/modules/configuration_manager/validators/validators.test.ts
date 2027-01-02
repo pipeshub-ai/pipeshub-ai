@@ -190,6 +190,17 @@ describe('CM Validators', () => {
         expect(refusedOn({ port: 65535, fromEmail }), fromEmail).to.equal(undefined)
     })
 
+    it('always stores allowUnencrypted as a choice, off when it is left out, also for a kept host', () => {
+      const parse = (allowUnencrypted?: unknown, host = 'relay.example.com') =>
+        smtpConfigSchema.safeParse({ body: { host, port: 25, fromEmail: 'x@y.com', allowUnencrypted } })
+      for (const host of ['relay.example.com', CONFIG_SECRET_PLACEHOLDER]) {
+        expect(parse(true, host).data?.body.allowUnencrypted, host).to.equal(true)
+        expect(parse(false, host).data?.body.allowUnencrypted, host).to.equal(false)
+        expect(parse(undefined, host).data?.body.allowUnencrypted, host).to.equal(false)
+      }
+      expect(parse('true').success).to.equal(false)
+    })
+
     it('should reject missing host', () => {
       const result = smtpConfigSchema.safeParse({
         body: { port: 587, fromEmail: 'x@y.com' },
@@ -203,7 +214,7 @@ describe('CM Validators', () => {
       })
       expect(result.success).to.be.true
       expect(result.data!.body).to.deep.equal({
-        host: 'smtp.gmail.com', port: 587, fromEmail: 'x@y.com', username: 'u', password: 'p',
+        host: 'smtp.gmail.com', allowUnencrypted: false, port: 587, fromEmail: 'x@y.com', username: 'u', password: 'p',
       })
     })
 

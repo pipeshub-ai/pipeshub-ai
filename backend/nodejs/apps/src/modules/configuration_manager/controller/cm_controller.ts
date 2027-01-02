@@ -232,6 +232,7 @@ import {
 } from '../utils/secretReveal';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 import {
+  savedLoginNewlyUnencrypted,
   SMTP_SETTINGS_PROBLEM_MESSAGES,
   smtpSettingsProblem,
 } from '../../mail/utils/smtp-transport';
@@ -907,7 +908,8 @@ export const createSmtpConfig =
         replacing = true;
       }
 
-      let smtpConfig = req.body as Record<string, unknown>;
+      const submitted = req.body as Record<string, unknown>;
+      let smtpConfig = submitted;
       const hasPlaceholder = SMTP_SECRET_KEYS.some(
         (key) => smtpConfig[key] === CONFIG_SECRET_PLACEHOLDER,
       );
@@ -917,6 +919,10 @@ export const createSmtpConfig =
           return;
         }
         smtpConfig = mergeSmtpConfigPlaceholders(smtpConfig, existing);
+      }
+      if (savedLoginNewlyUnencrypted(submitted, existing)) {
+        res.status(HTTP_STATUS.BAD_REQUEST).json(CREDENTIAL_REENTRY_REQUIRED);
+        return;
       }
       // Editing the settings must not quietly turn email back on.
       if (existing?.enabled === false) {
