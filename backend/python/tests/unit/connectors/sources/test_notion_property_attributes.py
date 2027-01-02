@@ -272,6 +272,7 @@ def test_a_group_in_people_reads_as_a_group_never_as_the_users_beside_it() -> No
 
 @pytest.mark.parametrize("people", [
     [{"object": "user"}], [{"id": "u-1"}], [{"object": "user", "id": " u-1"}], ["u-1"], {"object": "user", "id": "u-1"},
+    [{"object": "user", "id": ["u-1"]}], [{"object": "user", "id": 7}],
 ])
 def test_people_in_a_shape_notion_does_not_document_are_unreadable(people: Any) -> None:  # noqa: ANN401
     values = _values(_row_with(Owner={"id": "ow", "type": "people", "people": people}))
@@ -295,8 +296,9 @@ def test_a_relation_with_more_pages_than_the_response_holds_reads_as_cut() -> No
     assert unsaid[_key(world.DS_TASKS, "rl")] == _CUT
 
 
-def test_a_relation_item_without_its_page_id_is_unreadable() -> None:
-    values = _values(_row_with(Deal={"id": "rl", "type": "relation", "relation": [{"id": "p-1"}, {}],
+@pytest.mark.parametrize("item", [{}, {"id": ["p-2"]}, {"id": 7}, "p-2"])
+def test_a_relation_item_without_its_page_id_is_unreadable(item: Any) -> None:  # noqa: ANN401
+    values = _values(_row_with(Deal={"id": "rl", "type": "relation", "relation": [{"id": "p-1"}, item],
                                      "has_more": False}))
     assert values[_key(world.DS_TASKS, "rl")] == _READ_FAILED
 
@@ -320,7 +322,8 @@ def test_a_verification_stores_its_state(verification: Any, stored: str | None) 
     assert values.get(_key(world.DS_TASKS, "vf")) == stored
 
 
-@pytest.mark.parametrize("verification", [{"state": "pending"}, {"date": None}, "verified"])
+@pytest.mark.parametrize("verification", [{"state": "pending"}, {"date": None}, "verified", {"state": ["verified"]},
+                                          {"state": {"name": "verified"}}])
 def test_a_verification_in_a_shape_notion_does_not_document_is_unreadable(verification: Any) -> None:  # noqa: ANN401
     values = _values(_row_with(Verified={"id": "vf", "type": "verification", "verification": verification}))
     assert values[_key(world.DS_TASKS, "vf")] == _READ_FAILED

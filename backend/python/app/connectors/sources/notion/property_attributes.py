@@ -157,7 +157,7 @@ def _people(value: object) -> Any:  # noqa: ANN401
     for item in value:
         if isinstance(item, dict) and item.get("object") == "group":
             return Unreadable.GROUP
-        if not isinstance(item, dict) or item.get("object") != "user":
+        if not isinstance(item, dict) or item.get("object") != "user" or not isinstance(item.get("id"), str):
             return Unreadable.READ_FAILED
         try:
             out.append(source_refs.account(item.get("id")))
@@ -175,8 +175,12 @@ def _relation(prop: Mapping[str, Any]) -> Any:  # noqa: ANN401
         return Unreadable.CUT
     out: list[str] = []
     for item in value:
+        page_id = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(page_id, str):
+            # ``record`` stringifies what it is given: a list id would be stored as a page id no row has.
+            return Unreadable.READ_FAILED
         try:
-            out.append(source_refs.record(item.get("id") if isinstance(item, dict) else None))
+            out.append(source_refs.record(page_id))
         except source_refs.InvalidRef:
             return Unreadable.READ_FAILED
     return out
@@ -186,7 +190,8 @@ def _verification(value: object) -> Any:  # noqa: ANN401
     if value is None:
         return None
     state = value.get("state") if isinstance(value, dict) else None
-    return state if state in dict(VERIFICATION_STATES) else Unreadable.READ_FAILED
+    # Checked as a string first: an unhashable state (a list, an object) would raise in the lookup and fail the walk.
+    return state if isinstance(state, str) and state in dict(VERIFICATION_STATES) else Unreadable.READ_FAILED
 
 
 _FROM_PROPERTY = {
