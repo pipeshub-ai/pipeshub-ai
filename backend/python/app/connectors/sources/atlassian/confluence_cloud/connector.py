@@ -3433,6 +3433,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             cursor, started = None, clock.now_ms()
         datasource = await self._get_fresh_datasource()
         list_content = datasource.get_pages_v1 if record_type == RecordType.CONFLUENCE_PAGE else datasource.get_blogposts_v1
+        # The sync keeps the archived pages the account can see; the search holds current content only unless told.
+        statuses = {"content_statuses": ["current", "archived"]} if record_type == RecordType.CONFLUENCE_PAGE else {}
         pass_pages = point.get("passPages") if isinstance(point.get("passPages"), int) and cursor else 0
         read = written = 0
         while await pacer.allow():
@@ -3442,7 +3444,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             read_at = clock.now_ms()
             response = await list_content(space_key=space_key, start=start, cursor=cursor_token,
                                           limit=PAGE_LABELS_ROTATION_LIMIT, order_by="created", sort_order="asc",
-                                          expand=page_labels.PAGE_LABELS_EXPAND)
+                                          expand=page_labels.PAGE_LABELS_EXPAND, **statuses)
             data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
             listed = read_page(data, listed_item_id) if data is not None else None
             pacer.charge(response.status if response else None, response.headers if response else None,
