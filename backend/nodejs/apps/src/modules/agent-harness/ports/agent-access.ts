@@ -28,6 +28,8 @@ export interface AgentUseRequest {
    * named after also name the tools they are known to offer, for the pick to be matched against. Absent: they name none.
    */
   mcpNames?: readonly string[];
+  /** A fired run's: the connections its schedule writes through, by app. The definition names those where it can. */
+  scheduleConnections?: Record<string, string>;
 }
 
 /**

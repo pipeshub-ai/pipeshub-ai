@@ -160,6 +160,8 @@ export interface ChatScheduleRequest {
    * call's digest is then the wrapper's, `{name, arguments}`, over the same arguments.
    */
   calledAs?: string;
+  /** By app, the connections the new schedule writes through; an app left out is asked at its first write. */
+  connections?: Record<string, string>;
 }
 
 export interface ChatScheduleView {
@@ -196,6 +198,8 @@ export interface ChatScheduleOptions {
     | 'get'
     | 'list'
     | 'assertRevision'
+    | 'connections'
+    | 'keepConnection'
   >;
   store: Pick<ScheduleStore, 'get'>;
   actors: Pick<ActorAuthority, 'authorize'>;
@@ -233,6 +237,11 @@ export const chatScheduleId = (
     )
     .digest('hex')
     .slice(0, 32)}`;
+
+const MAX_RUN_ANCESTORS = 8;
+
+const scheduleGone = (): HarnessScheduleRefusedError =>
+  new HarnessScheduleRefusedError('SCHEDULE_NOT_FOUND', 'Schedule not found');
 
 const view = (schedule: AgentSchedule): ChatScheduleView => ({
   id: schedule.id,
@@ -307,6 +316,9 @@ export class ChatScheduleService {
         {
           ...scheduleRequest(run, request.arguments),
           ...(engine !== null ? { codingEngine: engine } : {}),
+          ...(request.connections !== undefined
+            ? { connections: request.connections }
+            : {}),
         },
         { id, origin },
       ));
@@ -559,6 +571,69 @@ export class ChatScheduleService {
     const events = await this.options.runs.runEvents(orgId, runId);
     this.assertApprovedCall(run, events, request, request.expected);
     return run;
+  }
+
+  /**
+   * The connections of the schedule that fired this run, or the run it works for; `scheduled: false` for any
+   * other run.
+   */
+  async runConnections(
+    orgId: string,
+    runId: string,
+  ): Promise<
+    | { scheduled: false }
+    | { scheduled: true; connections: Record<string, string> }
+  > {
+    const fired = await this.firedBy(orgId, runId);
+    if (fired === null) return { scheduled: false };
+    const connections = await this.options.schedules.connections(
+      orgId,
+      fired.actorId,
+      fired.scheduleId,
+    );
+    if (connections === null) throw scheduleGone();
+    return { scheduled: true, connections };
+  }
+
+  /** Keeps the connection a scheduled run writes through on its schedule; answers the one the schedule holds. */
+  async keepRunConnection(
+    orgId: string,
+    runId: string,
+    app: string,
+    instanceId: string,
+  ): Promise<string> {
+    const fired = await this.firedBy(orgId, runId);
+    const kept =
+      fired === null
+        ? null
+        : await this.options.schedules.keepConnection(
+            orgId,
+            fired.actorId,
+            fired.scheduleId,
+            app,
+            instanceId,
+          );
+    if (kept === null) throw scheduleGone();
+    return kept;
+  }
+
+  /** The schedule behind a run: the trigger of the root run it is, or works for. */
+  private async firedBy(
+    orgId: string,
+    runId: string,
+  ): Promise<{ scheduleId: string; actorId: string } | null> {
+    let run = await this.options.runs.get(orgId, runId);
+    for (let up = 0; run?.parent != null && up < MAX_RUN_ANCESTORS; up += 1) {
+      run = await this.options.runs.get(orgId, run.parent.runId);
+    }
+    // A chain that cannot be followed to a root with its input says nothing about who fired it.
+    if (run === null || run.parent != null || run.input == null) {
+      throw new HarnessNotFoundError();
+    }
+    const scheduleId = run.input.trigger?.scheduleId;
+    return scheduleId === undefined
+      ? null
+      : { scheduleId, actorId: run.actorId };
   }
 
   /** The person the run acts for, as a schedule caller, their authority re-read now. */

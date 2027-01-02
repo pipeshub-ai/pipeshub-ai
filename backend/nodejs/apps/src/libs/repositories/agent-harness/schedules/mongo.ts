@@ -326,6 +326,24 @@ export class MongoScheduleStore implements ScheduleStore, ScheduleEraser {
     }
   }
 
+  async keepConnection(
+    orgId: string,
+    id: string,
+    app: string,
+    instanceId: string,
+  ): Promise<string | null> {
+    const live = { _id: id, orgId, status: { $ne: 'deleted' as const } };
+    await AgentScheduleModel.updateOne(
+      { ...live, [`connections.${app}`]: idOperator({ $exists: false }) },
+      { $set: { [`connections.${app}`]: instanceId } },
+      MAJORITY_WRITE,
+    );
+    const found = await AgentScheduleModel.findOne(live, {
+      connections: 1,
+    }).lean<Pick<ScheduleDocument, 'connections'>>();
+    return found?.connections?.[app] ?? null;
+  }
+
   async setAgentVersion(
     orgId: string,
     id: string,

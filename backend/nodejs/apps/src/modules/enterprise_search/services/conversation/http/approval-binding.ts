@@ -33,6 +33,8 @@ export interface BoundApproval {
   cardRowId: string;
   toolCallId?: string;
   agentKey?: string;
+  /** What the card said it would run, where it named a connection. */
+  card?: { instanceId: string; source: unknown; readOnly: boolean };
 }
 
 /** The chat an answer is sent in, and who sends it. `ownerId` authors rows that name no author. */
@@ -114,7 +116,13 @@ interface ApprovalPart {
   status?: unknown;
   approvalAnswer?: unknown;
   approved?: unknown;
-  approval?: { approvalId?: unknown; expiresAt?: unknown };
+  approval?: {
+    approvalId?: unknown;
+    expiresAt?: unknown;
+    instanceId?: unknown;
+    source?: unknown;
+    readOnly?: unknown;
+  };
   parts?: unknown;
 }
 
@@ -270,8 +278,12 @@ export async function assertApprovalAllowed(
   if (id === undefined) throw refuse('not_found');
   const agentKey = card.row.respondingAgentKey;
   const toolCallId = card.part.toolCallId;
+  const { instanceId, source, readOnly } = card.part.approval ?? {};
   return {
     cardRowId: id,
+    ...(typeof instanceId === 'string' && {
+      card: { instanceId, source, readOnly: readOnly !== false },
+    }),
     ...(typeof toolCallId === 'string' && { toolCallId }),
     ...(typeof agentKey === 'string' && { agentKey }),
   };

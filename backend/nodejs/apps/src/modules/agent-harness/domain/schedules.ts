@@ -161,6 +161,11 @@ export interface AgentSchedule {
    * a new chat's choice is, so an engine since turned off falls back to the default. Absent: the owner's default.
    */
   codingEngine?: string;
+  /**
+   * By app, the connection its runs write through: the one of the chat that made it, else the one of its first
+   * write a person allowed. A run that loads another one does not write. Absent: the next write asks.
+   */
+  connections?: Record<string, string>;
   createdAt: number;
   updatedAt: number;
 }
@@ -975,3 +980,8 @@ export interface ScheduleSessionOrigin {
 export const leavesTombstone = (
   schedule: Pick<AgentSchedule, 'origin'>,
 ): boolean => schedule.origin?.interactionId !== undefined;
+
+/** An app's name in `AgentSchedule.connections`: lower case, no spaces or underscores. */
+export const CONNECTION_APP_NAME = /^[a-z0-9-]{1,64}$/;
+/** A connection id in `AgentSchedule.connections`: it travels in a header, so only an id's own characters. */
+export const CONNECTION_ID = /^[A-Za-z0-9._:-]{1,128}$/;

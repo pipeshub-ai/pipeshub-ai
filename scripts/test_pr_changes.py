@@ -170,6 +170,14 @@ class TestDecisions(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(runs(path) & MATRIX, {"matrix_storage", "matrix_kv"})
 
+    def test_the_node_connection_check_runs_the_kv_leg(self) -> None:
+        # the kv suite asks the toolsets route through the Node check (tests/integration/kv/test_schedule_connection_cross_language.py)
+        for path in ("backend/nodejs/apps/src/modules/agent-harness/adapters/http-connection-access.ts",
+                     "backend/nodejs/apps/src/modules/agent-harness/transport/schedule-routes.ts",
+                     "backend/nodejs/apps/tests/helpers/schedule-connection-driver.ts"):
+            with self.subTest(path=path):
+                self.assertIn("matrix_kv", runs(path))
+
     def test_the_node_manifest_runs_the_kv_leg(self) -> None:
         # the kv suite installs the Node packages and runs the Node driver, so a manifest-only change runs it as the lock does
         for path in ("backend/nodejs/apps/package.json", "backend/nodejs/apps/package-lock.json"):
@@ -288,6 +296,9 @@ class TestNothingTheOldTriggersCoveredIsDropped(unittest.TestCase):
         for glob in self._paths("backend-matrix.yml"):
             with self.subTest(glob=glob):
                 checks = runs(_example(glob))
+                if glob in pc.CONNECTION_CHECK_NODE:
+                    self.assertIn("matrix_kv", checks)
+                    continue
                 self.assertIn("matrix_storage", checks)
                 if not glob.startswith("backend/nodejs/"):
                     self.assertEqual(checks & PYTHON_LEGS, PYTHON_LEGS)

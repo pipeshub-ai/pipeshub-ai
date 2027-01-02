@@ -116,7 +116,7 @@ from app.modules.transformers.transformer import (
     IMAGE_DESCRIPTION_BUDGET_S,
     TransformContext,
 )
-from app.schedules.firing import scheduled_turn
+from app.schedules.firing import schedule_connections, scheduled_turn
 from app.services.artifact_registry.access import (
     SHARED_VERSION,
     is_direct_share,
@@ -3199,6 +3199,7 @@ async def _stream_chat_via_agent_loop(
         "cache_principal_id": cache_principal(user, query_info.callerEmail),
         "resolvedFlowRules": resolved.flow if resolved is not None else None,
         "scheduleFiring": scheduled_turn(request.headers),
+        "heldConnections": schedule_connections(request.headers),
         "nodeFeatures": chat_features(request.headers),
         "nodeAuthorization": request.headers.get("authorization"),
         "canWriteSkills": not token_lacks_scope(user, OAuthScopes.SKILL_WRITE),

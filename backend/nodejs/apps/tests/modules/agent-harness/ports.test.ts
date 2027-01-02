@@ -18,6 +18,7 @@ const RUNTIME_EXPORTS: Record<string, readonly string[]> = {
   'agent-erasures': ['AGENT_DELETION_STATES'],
   'approval-rules': ['usualApprovalRules'],
   'approver-directory': ['actorOnlyApprovers'],
+  'connection-access': ['ConnectionUncheckedError'],
   'chat-path-metrics': ['CHAT_PATHS', 'CHAT_SURFACES', 'CHAT_TURN_OUTCOMES', 'noChatPathMetrics'],
   'cost-ledger': ['noSharedBudgets', 'noCostEraser'],
   'data-eraser-extension': ['DATA_ERASER_EXTENSION', 'noDataEraserExtension'],

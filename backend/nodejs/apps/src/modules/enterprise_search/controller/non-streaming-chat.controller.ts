@@ -1,3 +1,5 @@
+import { answeredConnectionHeaders } from '../../agent-harness/transport/answered-connection';
+import { boundApprovalOf } from '../services/conversation/http/approval-binding';
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { requireUsableAgent } from '../utils/agent-turn-access';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
@@ -129,6 +131,16 @@ const nonStreamingTurn =
         userId: StoredId;
         orgId: StoredId;
       };
+
+      // Before anything is written: a refusal here leaves the card it answers open.
+      const scheduledTurnHeaders =
+        mode === 'create'
+          ? {}
+          : await answeredConnectionHeaders(
+              req,
+              String(req.params.conversationId),
+              boundApprovalOf(req)?.card,
+            );
 
       const target = targetOf(req);
       let preparation: FirstSendPreparation | undefined;
@@ -299,6 +311,7 @@ const nonStreamingTurn =
               : null,
           conversationId,
         }),
+        scheduledTurnHeaders,
         modelInfo: extractModelInfo(body),
         requestId,
         run,

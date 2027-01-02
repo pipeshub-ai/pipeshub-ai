@@ -5,6 +5,9 @@ loads another one, under the same tool names, so a write could reach the wrong s
 asks first, on a card that names its connection, when another connection of the app has a sign-in record of this
 person (lapsed or not, the organization's or their own), or when it is not the connection used last: in this
 conversation, else by this person at all.
+
+A run a schedule fired compares with that schedule alone: it writes through the connection the schedule holds for the
+app and no other. While the schedule holds none, its next write asks, and the schedule keeps the answer.
 """
 
 from __future__ import annotations
@@ -12,7 +15,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from app.agents import toolset_store
 from app.utils.error_class import log_failure
@@ -23,10 +26,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _GUARDS = "_connection_guards"
-# Set on a run that a schedule or trigger started.
-UNATTENDED_RUN = "_unattended_run"
-# Set on a run another run started. It is not told whether a schedule started that one.
-CHILD_RUN = "_child_run"
+# A `ScheduleConnections`, set on a durable run a schedule may have started: its own, or that of the run it works for.
+SCHEDULE_CONNECTIONS = "_schedule_connections"
+# Why a write of a scheduled run is refused.
+CHANGED = "connection_changed"
+UNREAD = "connection_unread"
 # A record is read only to ask one more time, so it need not outlive a long-idle conversation.
 _TTL_SECONDS = 90 * 24 * 3600
 # A record still in use is written again after this long, so that it does not end while it is relied on.
@@ -35,6 +39,18 @@ _RENEW_SECONDS = 24 * 3600
 
 def _normalized(name: str) -> str:
     return name.lower().replace(" ", "").replace("_", "")
+
+
+class ScheduleConnections(Protocol):
+    """The connections the schedule behind a run writes through, by app."""
+
+    async def read(self) -> dict[str, str] | None:
+        """None for a run no schedule started."""
+        ...
+
+    async def keep(self, app: str, instance_id: str) -> str:
+        """Keeps ``instance_id`` unless the schedule already holds one; answers the one it holds."""
+        ...
 
 
 USED_DIRECTORY = "/services/agents/connections-used/"  # the Node API's org erase removes it by org
@@ -57,35 +73,35 @@ class ConnectionGuard:
     last: dict[str, str | None] = field(default_factory=dict)
     # When each record was written, epoch seconds.
     written: dict[str, float] = field(default_factory=dict)
-    # A helper's run: it may work for a chat or for a schedule, so any record that differs counts.
-    helper: bool = False
+    # Set for a run a schedule fired. ``kept`` is the schedule's connection of the app, None while it holds none.
+    schedule: ScheduleConnections | None = None
+    kept: str | None = None
+    unread: bool = False
+
+    @property
+    def refusal(self) -> str | None:
+        """Why no write may run on this connection, asked or not."""
+        if self.unread:
+            return UNREAD
+        return CHANGED if self.kept is not None and self.kept != self.instance_id else None
 
     @property
     def changed(self) -> bool:
-        if self.helper:
-            return any(known is not None and known != self.instance_id for known in self.last.values())
-        known = self.last.get("conversation") or self.last.get("person") or self.last.get("schedules")
+        known = self.last.get("conversation") or self.last.get("person")
         return known is not None and known != self.instance_id
 
     @property
     def must_ask(self) -> bool:
+        if self.schedule is not None:
+            return self.kept is None
         return self.another or self.changed
 
 
 def _scopes(context: "AgentContext") -> dict[str, str]:
     owner = context.credential_owner or context.user_id
-    # A turn nobody started by hand keeps a record of its own: what the person approved in a chat since must not
-    # move where their schedules write.
-    if context.schedule_firing_id or context.tool_state.get(UNATTENDED_RUN):
-        return {"schedules": f"schedules-{owner}"} if owner else {}
     scopes = {"person": f"owner-{owner}"} if owner else {}
     if context.conversation_id:
         scopes["conversation"] = f"conversation-{context.conversation_id}-{owner}"
-    if context.tool_state.get(CHILD_RUN) and owner:
-        # Read only: and a record of the helpers' own, which an approval in a chat does not move, for the schedule
-        # that writes through helpers alone.
-        scopes["schedules"] = f"schedules-{owner}"
-        scopes["helpers"] = f"helpers-{owner}"
     return scopes
 
 
@@ -114,6 +130,20 @@ async def _another_sign_in(context: "AgentContext", app: str, instance_id: str) 
     return False
 
 
+def _schedule_of(context: "AgentContext") -> ScheduleConnections | None:
+    found = context.tool_state.get(SCHEDULE_CONNECTIONS)
+    if found is not None:
+        return found
+    firing = context.tool_state.get("schedule_firing")
+    if isinstance(firing, dict) and firing.get("scheduleId"):
+        from app.agents.agent_loop.schedule_connections import (
+            ClassicScheduleConnections,
+        )
+
+        return ClassicScheduleConnections(firing.get("connections"))
+    return None
+
+
 async def connection_guard(context: "AgentContext", app_name: str, instance_id: str) -> ConnectionGuard:
     """The guard of ``instance_id``, read once per run."""
     app = _normalized(app_name)
@@ -121,8 +151,21 @@ async def connection_guard(context: "AgentContext", app_name: str, instance_id: 
     guard = guards.get((app, instance_id))
     if guard is not None:
         return guard
-    another = await _another_sign_in(context, app, instance_id)
-    guard = ConnectionGuard(instance_id, app, another, helper=bool(context.tool_state.get(CHILD_RUN)))
+    guard = ConnectionGuard(instance_id, app, another=False)
+    schedule = _schedule_of(context)
+    if schedule is not None:
+        try:
+            held = await schedule.read()
+        except Exception as e:
+            log_failure(logger, "connection_guard.unread", e, include_error_text=False)
+            guard.schedule, guard.unread = schedule, True
+            guards[(app, instance_id)] = guard
+            return guard
+        if held is not None:
+            guard.schedule, guard.kept = schedule, held.get(app)
+            guards[(app, instance_id)] = guard
+            return guard
+    guard.another = await _another_sign_in(context, app, instance_id)
     for name, scope in _scopes(context).items():
         try:
             record = await context.config_service.get_config(
@@ -140,14 +183,29 @@ async def connection_guard(context: "AgentContext", app_name: str, instance_id: 
     return guard
 
 
-async def used(context: "AgentContext", guard: ConnectionGuard, *, write: bool) -> None:
-    """Records the connection a call ran on. A read only fills an empty record: it shows nobody which connection it
-    used, so it must not make a later write to that connection go unasked. A write (asked about where it had to be)
-    replaces it."""
+def made_with(context: "AgentContext") -> dict[str, str]:
+    """By app, the connections a schedule made in this run writes through: those it loaded that nothing makes doubtful.
+    For any other app the schedule's first write asks."""
+    guards: dict[tuple[str, str], ConnectionGuard] = context.tool_state.get(_GUARDS, {})
+    return {g.app: g.instance_id for g in guards.values() if g.schedule is None and not g.must_ask}
+
+
+async def used(context: "AgentContext", guard: ConnectionGuard, *, write: bool) -> bool:
+    """Records the connection a call is about to run on; False when the call may not run on it after all.
+
+    A read only fills an empty record: it shows nobody which connection it used, so it must not make a later write to
+    that connection go unasked. A write (asked about where it had to be) replaces it. A scheduled run's write is kept
+    on its schedule, and nowhere else."""
+    if guard.schedule is not None:
+        if not write or guard.kept is not None or guard.unread:
+            return True
+        try:
+            guard.kept = await guard.schedule.keep(guard.app, guard.instance_id)
+        except Exception as e:
+            # Not kept: the schedule's next write asks again.
+            log_failure(logger, "connection_guard.unsaved", e, include_error_text=False)
+        return guard.refusal is None
     for name, scope in _scopes(context).items():
-        # What a helper does must not move where the schedules write: it may be a chat's.
-        if name == "schedules" and guard.helper:
-            continue
         last: Any = guard.last.get(name)
         now = time.time()
         if last == guard.instance_id:
@@ -166,3 +224,4 @@ async def used(context: "AgentContext", guard: ConnectionGuard, *, write: bool) 
                 logger.warning("connection_guard.unsaved")
         except Exception as e:
             log_failure(logger, "connection_guard.unsaved", e, include_error_text=False)
+    return True

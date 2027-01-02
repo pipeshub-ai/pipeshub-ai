@@ -43,6 +43,7 @@ export interface ScheduleDocument {
   lastChangedFrom?: ScheduleChangedFrom;
   skipNextAt?: number;
   codingEngine?: string;
+  connections?: Record<string, string>;
   /** A tombstone's (ScheduleTombstoneDocument) only. */
   deletedAt?: number;
   createdAt: number;

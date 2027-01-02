@@ -411,6 +411,9 @@ export class AgentAuthorizer implements PolicyStep {
           : {}),
         ...(mcpFirstUse ? { mcpFirstUse } : {}),
         ...(actionsOff ? { actionsOff } : {}),
+        ...(request.scheduleConnections !== undefined
+          ? { scheduleConnections: request.scheduleConnections }
+          : {}),
         // Only the assistant's servers are granted whole; a saved agent's always name their tools.
         ...(mcpFirstUse &&
         !actionsOff &&

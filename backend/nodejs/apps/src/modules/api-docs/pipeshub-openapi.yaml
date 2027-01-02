@@ -3467,6 +3467,11 @@ components:
           uniqueItems: true
           items: { $ref: '#/components/schemas/AgentScheduleNotifyChannel' }
           description: "Where the caller hears that a run ended (TR-07); default `[in_app]`. Each must be one the org allows (`triggers.notifyChannels`)"
+        connections:
+          type: object
+          maxProperties: 50
+          additionalProperties: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
+          description: "By app (lower-case letters, digits and `-`), the connection the schedule writes through, stored with it. Each must be a connection of that app the caller may use (the org's or their own), else `HTTP_AGENT_HARNESS_SCHEDULE_INVALID`. An app left out is asked at the schedule's first write"
 
     AgentScheduleOverlap:
       type: string
@@ -65709,6 +65714,8 @@ paths:
             The same status, with `Retry-After`, while the server is shutting
             down: it starts no new answers, and another server takes the request
             after that many seconds.
+            Also `SCHEDULE_CONNECTION_UNCHECKED`: an answer to an approval card was not taken, because the
+            connection of the schedule could not be checked just now. The card stays open.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -65931,6 +65938,8 @@ paths:
           description: |
             The server is shutting down and starts no new answers. Retry after the
             `Retry-After` seconds; another server takes the request.
+            Also `SCHEDULE_CONNECTION_UNCHECKED`: an answer to an approval card was not taken, because the
+            connection of the schedule could not be checked just now. The card stays open.
           headers:
             Retry-After:
               schema:
@@ -73673,6 +73682,8 @@ paths:
           description: |
             The server is shutting down and starts no new answers. Retry after the
             `Retry-After` seconds; another server takes the request.
+            Also `SCHEDULE_CONNECTION_UNCHECKED`: an answer to an approval card was not taken, because the
+            connection of the schedule could not be checked just now. The card stays open.
           headers:
             Retry-After:
               schema:
@@ -74501,6 +74512,8 @@ paths:
             The same status, with `Retry-After`, while the server is shutting
             down: it starts no new answers, and another server takes the request
             after that many seconds.
+            Also `SCHEDULE_CONNECTION_UNCHECKED`: an answer to an approval card was not taken, because the
+            connection of the schedule could not be checked just now. The card stays open.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -110525,6 +110538,86 @@ paths:
         '403': { description: "CP_FORBIDDEN: the token names no org" }
         '404': { description: No such binding in the token's org }
         '409': { description: "CP_REVISION_CONFLICT" }
+  /agent-harness/internal/runs/{runId}/schedule-connections:
+    get:
+      tags: [Agent Harness Internal]
+      summary: The connections of the schedule that fired this run
+      operationId: internalAgentHarnessReadRunConnections
+      x-internal: true
+      description: "Attempt token. The connections, by app, that the schedule behind this run writes through; a helper's run answers for the run it works for. `scheduled: false` for a run no schedule fired."
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: attemptId, in: query, required: true, schema: { type: string, maxLength: 128 } }
+        - { name: fence, in: query, required: true, schema: { type: integer, minimum: 0 } }
+      responses:
+        '200':
+          description: Whether a schedule fired the run, and its connections
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [scheduled]
+                properties:
+                  scheduled: { type: boolean }
+                  connections:
+                    type: object
+                    description: Present when `scheduled`; the connection id of each app
+                    additionalProperties: { type: string }
+        '400': { description: Malformed query }
+        '401': { description: "Missing, invalid, expired or superseded attempt token" }
+        '404': { description: "Run not found, or its schedule is gone; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
+        '429':
+          description: More than 30 schedule reads for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
+    post:
+      tags: [Agent Harness Internal]
+      summary: Keep the connection a scheduled run writes through on its schedule
+      operationId: internalAgentHarnessKeepRunConnection
+      x-internal: true
+      description: "Attempt token. Keeps the connection of one app on the schedule that fired the run. The first one kept stays: the answer names the connection the schedule holds."
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attemptId, fence, app, instanceId]
+              properties:
+                attemptId: { type: string, maxLength: 128 }
+                fence: { type: integer, minimum: 0 }
+                app: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+                instanceId: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
+      responses:
+        '200':
+          description: The connection the schedule holds for the app
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [instanceId]
+                properties:
+                  instanceId: { type: string }
+        '400': { description: Malformed body }
+        '401': { description: "Missing, invalid, expired or superseded attempt token" }
+        '404': { description: "Run not found, no schedule fired it or the schedule is gone; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
+        '429':
+          description: More than 30 schedule requests for this run in a minute
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitErrorResponse'
   /agent-harness/internal/runs/{runId}/schedules:
     post:
       tags: [Agent Harness Internal]
@@ -111854,7 +111947,7 @@ paths:
         '403': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_FORBIDDEN`: a service account, or a connector trigger by a non-admin; `HTTP_FORBIDDEN`: an OAuth access token or a personal access token rather than an interactive user session" }
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`: the org's Labs flag is off" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_LIMIT`: 50 per user or 500 per org. A schedule is made whether or not the org's agent harness is on (ADR-SCH-02): its firings run on the harness where it is on and as classic chat turns where it is off" }
-        '503': { description: "Scheduled runs are not configured on this deployment; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_STORE_UNAVAILABLE`: the install's MongoDB runs without a replica set (`REPLICA_SET_AVAILABLE=false`), which scheduling needs (ADR-SCH-02); the person is told to ask their administrator" }
+        '503': { description: "Scheduled runs are not configured on this deployment; `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_STORE_UNAVAILABLE`: the install's MongoDB runs without a replica set (`REPLICA_SET_AVAILABLE=false`), which scheduling needs (ADR-SCH-02); the person is told to ask their administrator; `SCHEDULE_CONNECTION_UNCHECKED`: a connection could not be checked just now, so nothing was stored" }
     get:
       tags: [Agents]
       summary: List schedules
@@ -112222,6 +112315,49 @@ paths:
         '404': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND` or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
         '409': { description: "`HTTP_AGENT_HARNESS_SCHEDULE_DISABLED`; `HTTP_AGENT_HARNESS_SCHEDULE_RAN_ONCE`: a one-time schedule that already ran or whose time passed (its slot was skipped)" }
         '503': { description: "`HTTP_CP_UNAVAILABLE`: the change could not be recorded in the audit chain, so it was not made" }
+  /agent-harness/schedules/{scheduleId}/connections/{app}:
+    put:
+      tags: [Agents]
+      summary: Keep the connection a schedule writes through
+      operationId: keepAgentScheduleConnection
+      description: |
+        Records, once, the connection of an app that a schedule's runs write through. A schedule's
+        connection is also kept when its owner allows the write in the app. A later request does not
+        replace it, and the answer is the connection the schedule holds. Only the schedule's own user.
+        The connection must be one of that app the caller may use (the org's or their own), else
+        `HTTP_AGENT_HARNESS_SCHEDULE_INVALID`.
+
+        Needs the person's own sign-in to the app: an OAuth access token or a personal access token gets `403`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: scheduleId, in: path, required: true, schema: { type: string } }
+        - { name: app, in: path, required: true, schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [instanceId]
+              properties:
+                instanceId: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
+      responses:
+        '200':
+          description: The connection the schedule holds for the app
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [instanceId]
+                properties:
+                  instanceId: { type: string }
+        '400': { description: Invalid app or connection id }
+        '401': { description: Not authenticated }
+        '403': { description: "APP_SESSION_REQUIRED: the call was not made with the person's own sign-in to the app" }
+        '404': { description: "No schedule of this user has that id, or `HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED`" }
+        '503': { description: "`SCHEDULE_CONNECTION_UNCHECKED`: a connection could not be checked just now, so nothing was stored" }
   /agent-harness/schedules/{scheduleId}/run:
     post:
       tags: [Agents]

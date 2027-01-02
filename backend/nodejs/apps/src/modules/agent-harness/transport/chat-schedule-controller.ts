@@ -17,6 +17,7 @@ import { scheduleCreateArgumentsSchema } from '../contracts/generated/ext/pipesh
 import { scheduleUpdateArgumentsSchema } from '../contracts/generated/ext/pipeshub/api/schedule-update-arguments';
 import { scheduleDeleteArgumentsSchema } from '../contracts/generated/ext/pipeshub/api/schedule-delete-arguments';
 import { scheduleFindArgumentsSchema } from '../contracts/generated/ext/pipeshub/api/schedule-find-arguments';
+import { CONNECTION_APP_NAME, CONNECTION_ID } from '../domain/schedules';
 import { HarnessAttemptRequest, logAuthorityRefusal } from './internal-auth';
 import { attemptClaims, transportError } from './internal-controller';
 import { scheduleHttpError } from './schedule-routes';
@@ -28,6 +29,11 @@ const boundedId = z.string().min(1).max(256);
  */
 const toolArguments = (args: unknown): ScheduleToolArguments =>
   scheduleCreateArgumentsSchema.parse(args);
+
+const appName = z.string().regex(CONNECTION_APP_NAME);
+const connectionId = z.string().regex(CONNECTION_ID);
+
+const connectionsSchema = z.record(appName, connectionId);
 
 export const createChatScheduleSchema = z.object({
   params: z.object({ runId: boundedId }),
@@ -44,6 +50,8 @@ export const createChatScheduleSchema = z.object({
         .optional(),
       /** The name the model's `call_tool` wrapper named, when it called the tool through it (ADR-SCH-03 D8). */
       calledAs: z.string().min(1).max(256).optional(),
+      /** The connections, by app, the new schedule writes through: those the worker's run loaded. */
+      connections: connectionsSchema.optional(),
     })
     .strict(),
 });
@@ -70,6 +78,23 @@ export const findChatSchedulesSchema = z.object({
 export const readChatScheduleSchema = z.object({
   params: scheduleParams,
   query: z.object(attemptFields).strict(),
+});
+
+export const runConnectionsSchema = z.object({
+  params: z.object({ runId: boundedId }),
+  query: z.object(attemptFields).strict(),
+});
+
+export const keepRunConnectionSchema = z.object({
+  params: z.object({ runId: boundedId }),
+  body: z
+    .object({
+      attemptId: boundedId,
+      fence: z.number().int().nonnegative(),
+      app: appName,
+      instanceId: connectionId,
+    })
+    .strict(),
 });
 
 /** ADR-SCH-03 D6: the approved call of `schedule_update` or `schedule_delete`, its `arguments.id` the path's. */
@@ -109,6 +134,9 @@ export class AgentHarnessChatScheduleController {
           ...(body.calledAs !== undefined ? { calledAs: body.calledAs } : {}),
           ...(body.callArgsDigest !== undefined
             ? { callArgsDigest: body.callArgsDigest }
+            : {}),
+          ...(body.connections !== undefined
+            ? { connections: body.connections }
             : {}),
         },
       );
@@ -164,6 +192,46 @@ export class AgentHarnessChatScheduleController {
             params.scheduleId,
           ),
         );
+    } catch (error) {
+      next(this.refused(req, error));
+    }
+  };
+
+  /** The connections of the schedule that fired this run. */
+  connections = async (
+    req: HarnessAttemptRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const claims = attemptClaims(req);
+      const { query } = runConnectionsSchema.parse(req);
+      await this.authority.authorizeAttempt(claims, query);
+      res
+        .status(HTTP_STATUS.OK)
+        .json(await this.schedules.runConnections(claims.orgId, claims.runId));
+    } catch (error) {
+      next(this.refused(req, error));
+    }
+  };
+
+  keepConnection = async (
+    req: HarnessAttemptRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const claims = attemptClaims(req);
+      const { body } = keepRunConnectionSchema.parse(req);
+      await this.authority.authorizeAttempt(claims, body);
+      res.status(HTTP_STATUS.OK).json({
+        instanceId: await this.schedules.keepRunConnection(
+          claims.orgId,
+          claims.runId,
+          body.app,
+          body.instanceId,
+        ),
+      });
     } catch (error) {
       next(this.refused(req, error));
     }

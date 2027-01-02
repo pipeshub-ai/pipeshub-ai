@@ -8,6 +8,7 @@ import {
   AgentAccessPolicy,
   AgentUseRequest,
 } from '../../agent-harness/ports/agent-access';
+import { SCHEDULE_CONNECTIONS_HEADER } from '../../agent-harness/transport/scheduled-turn-mark';
 
 const DENIED = new Set([401, 403, 404]);
 const ACCESS_CHECK_TIMEOUT_MS = 10_000;
@@ -51,6 +52,16 @@ export class HarnessAgentAccessPolicy implements AgentAccessPolicy {
         Authorization: request.authorization,
         'Content-Type': 'application/json',
       },
+      // Past the header allowlist; only a firing's own admission gives them.
+      ...(request.scheduleConnections !== undefined
+        ? {
+            scheduledTurnHeaders: {
+              [SCHEDULE_CONNECTIONS_HEADER]: JSON.stringify(
+                request.scheduleConnections,
+              ),
+            },
+          }
+        : {}),
       timeoutMs: ACCESS_CHECK_TIMEOUT_MS,
       maxAttempts: 2,
     }).execute();

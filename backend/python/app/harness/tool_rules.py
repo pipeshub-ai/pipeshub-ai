@@ -19,6 +19,7 @@ from app.agents.agent_loop.tool_approvals import (
     _blocked_message,
     _rules_for,
     _target,
+    connection_refusal,
     decide,
     unresolved_mcp_call,
     unresolved_message,
@@ -110,6 +111,10 @@ class ToolRulesPolicy:
             held = rules.layer.tools.get(target.tool_name)
             verdict = decide(own=own, layer=held, kind=target.kind, source=target.source, watched=True)
             rule = verdict.rule
+            refusal = connection_refusal(target, target.kind)
+            if refusal is not None:
+                self._rules[path] = ("block", refusal[1])
+                continue
             if rule != "block" and target.names_its_connection(target.kind):
                 rule = "ask"
                 self._connections.add(path)

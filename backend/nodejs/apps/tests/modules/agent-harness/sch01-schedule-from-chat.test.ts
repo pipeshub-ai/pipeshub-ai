@@ -408,6 +408,8 @@ describe('ADR-SCH-01 D3: a schedule made on the person’s approval in chat', ()
   const approvedCall = (args: unknown = ARGS): JournalEvent[] => [requested(ixOf(args), args), resolved(ixOf(args), 'approved')];
 
   interface World {
+    service: ChatScheduleService;
+    fired(scheduleId: string): void;
     controller: AgentHarnessChatScheduleController;
     events: JournalEvent[];
     marked: Array<{ interactionId: string; scheduleId: string }>;
@@ -441,6 +443,8 @@ describe('ADR-SCH-01 D3: a schedule made on the person’s approval in chat', ()
         extra.by ?? `p_${ALICE}`,
       ),
     }) as unknown as JournalEvent;
+
+  const HELPER = 'run-helper';
 
   function world(engines?: ChatScheduleOptions['engines']): World {
     const clock = new TestClock();
@@ -477,7 +481,13 @@ describe('ADR-SCH-01 D3: a schedule made on the person’s approval in chat', ()
     const service = new ChatScheduleService({
       ...(engines !== undefined ? { engines } : {}),
       runs: {
-        get: async (orgId, runId) => (orgId === ORG && runId === RUN ? run : null),
+        get: async (orgId, runId) => {
+          if (orgId !== ORG) return null;
+          if (runId === HELPER) {
+            return { ...run, runId, input: undefined, parent: { runId: RUN, invocationId: 'i', depth: 1 } } as never;
+          }
+          return runId === RUN ? run : null;
+        },
         runEvents: async () => events,
       },
       vias: { via: async () => 'session' },
@@ -519,13 +529,51 @@ describe('ADR-SCH-01 D3: a schedule made on the person’s approval in chat', ()
       }
       return { status: res.statusCode, body: res.payload };
     };
-    return { controller, events, marked, setting, actors, store, clock, schedules, admission, firer, call, lastError: () => refused };
+    const fired = (scheduleId: string) => {
+      (run.input as unknown as { trigger: unknown }).trigger = { scheduleId };
+    };
+    return { service, fired, controller, events, marked, setting, actors, store, clock, schedules, admission, firer, call, lastError: () => refused };
   }
 
   const body = (args: unknown = ARGS, interactionId = ixOf(ARGS)) => ({
     interactionId,
     toolId: SCHEDULE_CREATE_TOOL_ID,
     arguments: args,
+  });
+
+  it('a new schedule holds the connections its chat loaded, and a fired run reads and keeps its schedule’s own', async () => {
+    const w = world();
+    w.events.push(...approvedCall());
+    const made = (await w.call({ ...body(), connections: { jira: 'inst-a' } })).body as { schedule: { id: string } };
+    expect((await w.store.get(ORG, made.schedule.id))?.connections).to.deep.equal({ jira: 'inst-a' });
+
+    w.fired(made.schedule.id);
+    expect(await w.service.runConnections(ORG, RUN)).to.deep.equal({ scheduled: true, connections: { jira: 'inst-a' } });
+    expect(await w.service.keepRunConnection(ORG, RUN, 'jira', 'inst-b')).to.equal('inst-a');
+    expect(await w.service.keepRunConnection(ORG, RUN, 'slack', 'inst-s')).to.equal('inst-s');
+    // A helper of the fired run has no trigger of its own: its root's counts.
+    expect(await w.service.runConnections(ORG, HELPER)).to.deep.equal({
+      scheduled: true,
+      connections: { jira: 'inst-a', slack: 'inst-s' },
+    });
+    await w.store.delete(ORG, made.schedule.id);
+    expect(await code(w.service.runConnections(ORG, RUN))).to.equal('SCHEDULE_NOT_FOUND');
+  });
+
+  it('a schedule made in chat is stored with its connections in one write: nothing is left to fail after it', async () => {
+    const w = world();
+    w.events.push(...approvedCall());
+    const later = sinon.stub(w.store, 'keepConnection').rejects(new Error('store down'));
+    const answer = await w.call({ ...body(), connections: { jira: 'inst-a', slack: 'inst-s' } });
+    expect(answer.status).to.equal(201);
+    expect(later.called).to.equal(false);
+    const made = answer.body as { schedule: { id: string } };
+    expect((await w.store.get(ORG, made.schedule.id))?.connections).to.deep.equal({ jira: 'inst-a', slack: 'inst-s' });
+  });
+
+  it('a run no schedule fired has no schedule’s connections', async () => {
+    const w = world();
+    expect(await w.service.runConnections(ORG, RUN)).to.deep.equal({ scheduled: false });
   });
 
   it('approved: 201, the run’s person’s schedule with the chat’s agent and model, its origin recorded', async () => {

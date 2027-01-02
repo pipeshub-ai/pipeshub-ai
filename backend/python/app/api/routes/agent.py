@@ -200,7 +200,7 @@ from app.modules.retrieval.turn_filters import (
 from app.modules.transformers.blob_storage import (
     BlobStorage,  # noqa: F401 - re-exported, see above
 )
-from app.schedules.firing import scheduled_turn
+from app.schedules.firing import schedule_connections, scheduled_turn
 from app.schema.node_validator import SchemaValidationError
 from app.services.featureflag.platform_settings import (
     is_agent_harness_on,
@@ -2622,7 +2622,10 @@ async def get_agent_run_definition(
             agent = await _with_all_tools_servers(agent, pinning, ToolDescriptors(config_service))
         if agent.get("toolsets"):
             owner_of_sign_ins = agent_id if agent.get("isServiceAccount") else user_context["userId"]
-            agent = {**agent, "toolsets": await signed_in_first(agent["toolsets"], config_service, owner_of_sign_ins)}
+            held = set((schedule_connections(request.headers) or {}).values())
+            agent = {**agent, "toolsets": await signed_in_first(
+                agent["toolsets"], config_service, owner_of_sign_ins, held,
+            )}
         definition = build_run_definition(
             agent,
             agent_key=agent_id,
@@ -2735,6 +2738,11 @@ async def _assistant_run_definition(
         getattr(request.app.state, "toolset_registry", None), logger,
         actions_enabled=actions_enabled, mcp_enabled=mcp_enabled, user_doc=user_doc, api_toolsets=not actions_off,
     )
+    if assistant.get("toolsets"):
+        held = set((schedule_connections(request.headers) or {}).values())
+        assistant = {**assistant, "toolsets": await signed_in_first(
+            assistant["toolsets"], config_service, user_context["userId"], held,
+        )}
     servers = list(assistant.get("mcpServers") or [])
     listed = list(servers)
 
@@ -4286,6 +4294,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "toolApproval": chat_query.toolApproval,
                     "aclVersion": chat_query.aclVersion,
                     "scheduleFiring": scheduled_turn(request.headers),
+                    "heldConnections": schedule_connections(request.headers),
                     "nodeFeatures": chat_features(request.headers),
                     "nodeAuthorization": request.headers.get("authorization"),
                     "canWriteSkills": not token_lacks_scope(

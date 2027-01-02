@@ -1,4 +1,5 @@
 import { turnDeps } from '../helpers/turn-deps'
+import { useAnsweredConnectionKeeper } from '../../../../src/modules/agent-harness/transport/answered-connection'
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -14292,6 +14293,35 @@ describe('Enterprise Search Controller', () => {
           return Promise.resolve(mockStream)
         })
       }
+
+      it('sends what Node says of the schedule’s connections with a follow-up turn', async () => {
+        const mockStream = createMockStream()
+        stubAddMessageStreamDeps(mockStream)
+        let sent: Record<string, string> | undefined
+        ;(AIServiceCommand.prototype.executeStream as sinon.SinonStub).callsFake(function (this: any) {
+          sent = this.scheduledTurn
+          return Promise.resolve(mockStream)
+        })
+        const said = { 'x-pipeshub-schedule-connections': '{"jira":"inst-a"}' }
+        useAnsweredConnectionKeeper(async () => said)
+
+        try {
+          const res = createMockResponse()
+          res.flush = sinon.stub()
+          void addMessageStream(createMockAppConfig(), turnDeps())(createMockRequest({
+            params: { conversationId: VALID_OID },
+            body: { query: 'follow up' },
+            user: { userId: new mongoose.Types.ObjectId(VALID_OID), orgId: new mongoose.Types.ObjectId(VALID_OID2) },
+          }), res)
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          mockStream.emit('end')
+          await new Promise((resolve) => setTimeout(resolve, 50))
+        } finally {
+          useAnsweredConnectionKeeper(undefined)
+        }
+
+        expect(sent).to.deep.equal(said)
+      })
 
       it('should omit tools from AI payload when chatMode is agent but tools is not provided', async () => {
         const mockStream = createMockStream()

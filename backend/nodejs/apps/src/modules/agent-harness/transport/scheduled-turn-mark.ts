@@ -5,11 +5,16 @@ import type { ScheduledTurnMark } from '../application/classic-schedule-runner';
 export const SCHEDULE_FIRING_HEADER = 'x-pipeshub-schedule-firing';
 /** Until when an ask in that turn waits for the person: an ISO instant, the firing's deadline. */
 export const ASK_DEADLINE_HEADER = 'x-pipeshub-ask-deadline';
+/** The schedule and, as JSON by app, the connections it writes through. */
+export const SCHEDULE_ID_HEADER = 'x-pipeshub-schedule-id';
+export const SCHEDULE_CONNECTIONS_HEADER = 'x-pipeshub-schedule-connections';
 
 /** The headers only the scheduled classic runner sets; a client's own are dropped before a request is forwarded. */
 export const SCHEDULED_TURN_HEADERS: readonly string[] = [
   SCHEDULE_FIRING_HEADER,
   ASK_DEADLINE_HEADER,
+  SCHEDULE_ID_HEADER,
+  SCHEDULE_CONNECTIONS_HEADER,
 ];
 
 // Keyed by the request object the runner made, so nothing a client sends can mark a turn as scheduled.
@@ -32,6 +37,8 @@ export function scheduledTurnHeaders(req: Request): Record<string, string> {
   return {
     [SCHEDULE_FIRING_HEADER]: mark.firingId,
     [ASK_DEADLINE_HEADER]: new Date(mark.deadlineAt).toISOString(),
+    [SCHEDULE_ID_HEADER]: mark.scheduleId,
+    [SCHEDULE_CONNECTIONS_HEADER]: JSON.stringify(mark.connections ?? {}),
   };
 }
 

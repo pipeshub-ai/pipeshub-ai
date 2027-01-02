@@ -1,4 +1,8 @@
 /** ADR-SCH-02: scheduling is its own feature, and each firing runs on the runner the org's path picks when it fires. */
+import {
+  markScheduledTurn,
+  scheduledTurnHeaders,
+} from '../../../src/modules/agent-harness/transport/scheduled-turn-mark';
 import { expect } from 'chai';
 import { InMemoryScheduleStore } from '../../../src/modules/agent-harness/adapters/in-memory-schedules';
 import { ScheduleFirer } from '../../../src/modules/agent-harness/application/schedule-firer';
@@ -223,6 +227,14 @@ describe('ADR-SCH-02 schedules without the harness', () => {
         conversationId: scheduledConversationId(ORG, firing.id),
         title: schedule.name,
         deadlineAt: firing.watchUntil,
+        connections: {},
+      });
+      // What the query service is told: the schedule, and the connections it writes through.
+      const request = {} as never;
+      markScheduledTurn(request, { ...turn!.mark, connections: { jira: 'inst-a' } });
+      expect(scheduledTurnHeaders(request)).to.include({
+        'x-pipeshub-schedule-id': schedule.id,
+        'x-pipeshub-schedule-connections': '{"jira":"inst-a"}',
       });
       // `auto` is a harness mode: the assistant's classic route asks for its Agent mode.
       expect(turn!.body).to.include({ chatMode: 'agent' });

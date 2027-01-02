@@ -302,3 +302,27 @@ class TestAssistantDefinitionFollowsTheTokensScopes:
 
         kwargs = assistant.await_args.kwargs
         assert (kwargs["actions_enabled"], kwargs["mcp_enabled"], kwargs["api_toolsets"]) == (acts, acts, acts)
+
+
+@pytest.mark.parametrize(("sent", "named"), [(None, "inst-1"), ('{"jira": "inst-2"}', "inst-2")])
+async def test_a_fired_runs_definition_names_the_connection_its_schedule_holds(sent: str | None, named: str) -> None:
+    from app.api.routes.agent import get_agent_run_definition
+
+    second = {**_ASSISTANT["toolsets"][0], "instanceId": "inst-2"}
+    assistant = {**_ASSISTANT, "toolsets": [_ASSISTANT["toolsets"][0], second], "mcpServers": []}
+    services = _services()
+    services["config_service"].get_config.return_value = {"isAuthenticated": True}
+    request = _request(_SESSION)
+    request.headers = {} if sent is None else {"x-pipeshub-schedule-connections": sent}
+    with patch("app.api.routes.agent.get_services", new_callable=AsyncMock, return_value=services), \
+         patch("app.api.routes.agent._get_user_document", new_callable=AsyncMock, return_value={"_key": "uk1"}), \
+         patch("app.api.routes.agent.get_assistant_agent", AsyncMock(return_value=(assistant, {}))), \
+         patch("app.api.routes.agent.resolve_web_search", new_callable=AsyncMock,
+               return_value={"provider": "duckduckgo", "configuration": {}}), \
+         patch("app.services.featureflag.platform_settings.is_actions_enabled", new_callable=AsyncMock, return_value=True), \
+         patch("app.agents.mcp.service.is_mcp_enabled", new_callable=AsyncMock, return_value=False), \
+         patch("app.harness.mcp_hub.settings.hub_enabled", return_value=True), \
+         patch("app.harness.assembly.descriptor_pins.ToolDescriptors", return_value=_Approvals({})):
+        response = await get_agent_run_definition(request, ASSISTANT_AGENT_KEY)
+    toolsets = json.loads(response.body)["definition"]["toolsets"]
+    assert [t["instanceId"] for t in toolsets] == [named]

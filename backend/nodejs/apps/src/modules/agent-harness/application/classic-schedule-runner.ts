@@ -25,6 +25,8 @@ export interface ScheduledTurnMark {
   title: string;
   /** An ask in the turn waits for the person until then (D4). */
   deadlineAt: number;
+  /** The connections the schedule writes through, by app. */
+  connections?: Record<string, string>;
   /**
    * The runner asked the agent authority, as the schedule's owner, whether this firing's agent may run (and, when
    * pinned, whether the pin is the latest). The chat route then does not ask again: a second answer, after the
@@ -327,6 +329,9 @@ export class ClassicScheduleRunner implements ScheduleRunner {
         conversationId,
         title: request.scheduleName,
         deadlineAt: request.deadlineAt,
+        ...(request.connections !== undefined
+          ? { connections: request.connections }
+          : {}),
         ...(request.agentKey !== undefined && this.agents !== undefined
           ? { agentChecked: true as const }
           : {}),

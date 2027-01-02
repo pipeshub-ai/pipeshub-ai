@@ -139,6 +139,23 @@ export class InMemoryScheduleStore implements ScheduleStore, ScheduleEraser {
     return copy(next);
   }
 
+  async keepConnection(
+    orgId: string,
+    id: string,
+    app: string,
+    instanceId: string,
+  ): Promise<string | null> {
+    const found = this.schedules.get(id);
+    if (found?.orgId !== orgId) return null;
+    const kept = found.connections?.[app];
+    if (kept !== undefined) return kept;
+    this.schedules.set(id, {
+      ...found,
+      connections: { ...found.connections, [app]: instanceId },
+    });
+    return instanceId;
+  }
+
   async setAgentVersion(
     orgId: string,
     id: string,

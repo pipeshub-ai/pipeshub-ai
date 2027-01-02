@@ -57,6 +57,19 @@ describe('agent-harness scheduled firings ask for the harness (the assistant in 
     expect(seen[0]).to.include({ via: 'trigger', durableRequested: true });
   });
 
+  it('hands admission the connections the schedule holds, for the definition to name', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const admissions = {
+      submit: async (request: Record<string, unknown>) => {
+        seen.push(request);
+        return { route: 'durable', admission: { run: { runId: 'run-1' }, sessionId: 'ses-1' } };
+      },
+    };
+    const scheduled = new RunAdmissionScheduledRuns(admissions as never);
+    await scheduled.admit({ ...firing, scheduleConnections: { jira: 'inst-b' } } as never);
+    expect(seen[0]?.['scheduleConnections']).to.deep.equal({ jira: 'inst-b' });
+  });
+
   it('with that ask the assistant\'s Agent mode stays durable; without it, it would go to today\'s loop', () => {
     const org = { useHarness: true, reason: 'enabled' } as never;
     const allowed = { assistantModes: ['agent'] };

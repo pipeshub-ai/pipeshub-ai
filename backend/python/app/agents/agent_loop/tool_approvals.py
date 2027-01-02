@@ -54,6 +54,8 @@ from app.agent_loop_lib.hooks.middleware.decisions import PendingApproval, PreDe
 from app.agent_loop_lib.tools.executor import ToolExecutor, log_tool_call_end
 from app.agents.actions.util.read_only_sql import read_only_statement
 from app.agents.agent_loop import parked_turn
+from app.agents.agent_loop.connection_guard import CHANGED as CONNECTION_CHANGED
+from app.agents.agent_loop.connection_guard import UNREAD as CONNECTION_UNREAD
 from app.agents.agent_loop.connection_guard import ConnectionGuard
 from app.agents.agent_loop.connection_guard import used as connection_used
 from app.agents.constants.mcp_server_constants import (
@@ -817,7 +819,8 @@ def _deny_too_large(ctx: "ToolCallContext", target: ApprovalTarget) -> None:
 
 # `Verdict.reason` -> the `deny_reason` on the call's tool_call.end.
 _DENY_CODE = {"own": "rule", "layer": "rule", "default": "default_rule", "unattended": "unattended",
-              "connection_unseen": "connection_unseen"}
+              "connection_unseen": "connection_unseen", "connection_changed": "connection_changed",
+              "connection_unread": "connection_unread"}
 
 
 def approval_gate(context: "AgentContext") -> Any:  # noqa: ANN401
@@ -868,11 +871,15 @@ def approval_gate(context: "AgentContext") -> Any:  # noqa: ANN401
         # Which connection a write goes to stands over any Allow: a person's, an instance's or the kind's default.
         if verdict.rule == "allow" and not approved_call and target.names_its_connection(target.kind):
             verdict = Verdict("ask") if can_ask(context) else Verdict("block", "connection_unseen")
+        refusal = connection_refusal(target, target.kind)
+        if refusal is not None:
+            verdict = Verdict("block", refusal[0])
         if verdict.rule == "block":
             message = (
                 f"{target.tool_name} wasn't run: it would change data through the “{target.owner}” connection, which "
                 "someone has to confirm, and no one can here. Tell the user to run it in the PipesHub app."
-                if verdict.reason == "connection_unseen" else _blocked_message(verdict.reason, target)
+                if verdict.reason == "connection_unseen"
+                else refusal[1] if refusal is not None else _blocked_message(verdict.reason, target)
             )
             ctx.deny(message, code=_DENY_CODE.get(verdict.reason, verdict.reason))
         await next_fn()
@@ -883,6 +890,27 @@ def approval_gate(context: "AgentContext") -> Any:  # noqa: ANN401
     return _gate
 
 
+def connection_refusal(target: ApprovalTarget, kind: ToolKind) -> Optional[tuple[str, str]]:
+    """The reason and the sentence that refuse a scheduled run's write on another connection than the schedule's."""
+    reason = target.connection.refusal if kind != "read" and target.connection is not None else None
+    if reason is None:
+        return None
+    if reason == CONNECTION_UNREAD:
+        return reason, (
+            f"{target.tool_name} wasn't run: the connection this schedule writes through couldn't be checked. "
+            "Tell the user to try again in a moment."
+        )
+    return reason, _held_elsewhere(target)
+
+
+def _held_elsewhere(target: ApprovalTarget) -> str:
+    return (
+        f"{target.tool_name} wasn't run: this schedule writes through another connection of this app, not "
+        f"“{target.owner}”, and that one can't be used now. Tell the user to sign in to it again, or to make a new "
+        "schedule."
+    )
+
+
 async def _keep_connection(context: "AgentContext", ctx: "ToolCallContext") -> None:
     """Remembers the connection a call that is about to run goes to. A call still waiting for its card is not one."""
     target = _target(context, ctx.tool_path)
@@ -891,7 +919,16 @@ async def _keep_connection(context: "AgentContext", ctx: "ToolCallContext") -> N
     if context.tool_state.get(_STOPPED_CALL) == getattr(getattr(ctx.scope, "call", None), "id", ""):
         return
     kind = call_kind(target, ctx.tool_path, ctx.tool_input)
-    await connection_used(context, target.connection, write=kind != "read")
+    # A card of a schedule's conversation, answered: Node has kept the connection the person allowed and says what the
+    # schedule holds (`answeredConnectionHeaders`). Another card of that conversation may name another one.
+    held = (context.tool_state.get("held_connections") or {}).get(target.connection.app)
+    if kind != "read" and held is not None and held != target.connection.instance_id and is_approved_call(context, ctx):
+        ctx.deny(_held_elsewhere(target), code=CONNECTION_CHANGED)
+        return
+    if not await connection_used(context, target.connection, write=kind != "read"):
+        refusal = connection_refusal(target, kind)
+        if refusal is not None:
+            ctx.deny(refusal[1], code=refusal[0])
 
 
 async def ask_restricted(
@@ -1424,7 +1461,9 @@ async def _run(context: "AgentContext", run: Any, target: ApprovalTarget, pendin
 
     call = ToolCall(id=call_id, name=name, arguments=pending.arguments)
     await _emit(run, EventType.TOOL_CALL_START, {**_start_payload(call_id, name, pending, target, "allowed"), "approved": True})
-    context.tool_state[_APPROVED_CALL] = _ApprovedCall(target.tool.path, _arguments_key(pending.arguments))
+    context.tool_state[_APPROVED_CALL] = _ApprovedCall(
+        target.tool.path, _arguments_key(pending.arguments),
+    )
     try:
         result = await ToolExecutor(run.runtime.tool_registry, run.runtime.hooks).call_tool(
             call, session_id=run.session_id, on_denied=_on_denied,

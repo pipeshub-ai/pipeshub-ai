@@ -45,6 +45,17 @@ describe('HarnessAgentAccessPolicy', () => {
     expect(command.headers.authorization).to.equal('Bearer user-token');
   });
 
+  it('names a fired run’s schedule connections to the authority, and nothing otherwise', async () => {
+    const execute = respond(200, { definition: agentDefinition({ agentKey: 'agent/1' }) });
+    const policy = new HarnessAgentAccessPolicy(() => 'http://q');
+    await policy.authorizeRun(request);
+    await policy.authorizeRun({ ...request, scheduleConnections: { jira: 'inst-b' } });
+    const sent = [0, 1].map(
+      (n) => (execute.getCall(n).thisValue as unknown as { headers: Record<string, string> }).headers['x-pipeshub-schedule-connections'],
+    );
+    expect(sent).to.deep.equal([undefined, '{"jira":"inst-b"}']);
+  });
+
   for (const status of [401, 403, 404]) {
     it(`denies on ${String(status)}`, async () => {
       respond(status);

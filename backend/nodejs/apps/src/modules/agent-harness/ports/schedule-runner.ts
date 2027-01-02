@@ -34,6 +34,8 @@ export interface ScheduleRunRequest {
   agentVersion?: number;
   /** The coding engine the schedule keeps for its runs' new chats (an engine kind or `none`); absent: the default. */
   codingEngine?: string;
+  /** `AgentSchedule.connections`, for a classic turn; a durable run asks for them itself. */
+  connections?: Record<string, string>;
   idempotencyKey: string;
   deadlineMs: number;
   /** When the run's watch ends: an ask still open then expires. */

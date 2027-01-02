@@ -17,7 +17,6 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from app.agents.agent_loop.connection_guard import CHILD_RUN, UNATTENDED_RUN
 from app.agents.run_definition import ASSISTANT_AGENT_KEY
 from app.harness.classification import in_tool_call
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
@@ -841,11 +840,6 @@ async def _agent_environment(
         # As the agent route's: the assistant when it runs as the placeholder agent, else the saved agent.
         invocation=run.invocation(assistant=bool(state.get("is_placeholder_agent"))),
     )
-    # A schedule's or trigger's run compares the connection it writes to with what such runs used.
-    if run.unattended:
-        context.tool_state[UNATTENDED_RUN] = True
-    elif run.child:
-        context.tool_state[CHILD_RUN] = True
     context.agent_assigned_skills = [
         skill["name"] for skill in (agent or {}).get("skills") or [] if isinstance(skill, dict) and skill.get("name")
     ]

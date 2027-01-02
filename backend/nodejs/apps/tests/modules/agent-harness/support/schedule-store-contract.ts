@@ -498,6 +498,30 @@ export function describeScheduleStoreContract(
       expect(await f.store.setAgentVersion(ORG, gone.id, 1, T0)).to.equal(null);
     });
 
+    it('keeps the first connection of each app, also against a second write at the same time, within its org', async () => {
+      const made = await f.store.create(aSchedule(), LIMITS);
+      expect(await f.store.keepConnection(ORG, made.id, 'jira', 'inst-a')).to.equal('inst-a');
+      expect(await f.store.keepConnection(ORG, made.id, 'jira', 'inst-b')).to.equal('inst-a');
+      expect(await f.store.keepConnection(ORG, made.id, 'slack', 'inst-s')).to.equal('inst-s');
+      expect((await f.store.get(ORG, made.id))?.connections).to.deep.equal({ jira: 'inst-a', slack: 'inst-s' });
+      const both = await Promise.all(
+        ['inst-1', 'inst-2'].map((id) => f.store.keepConnection(ORG, made.id, 'drive', id)),
+      );
+      expect(both[0]).to.equal(both[1]);
+      expect(await f.store.keepConnection(OTHER_ORG, made.id, 'box', 'inst-x')).to.equal(null);
+      expect((await f.store.get(ORG, made.id))?.connections).to.not.have.property('box');
+      await f.store.delete(ORG, made.id);
+      expect(await f.store.keepConnection(ORG, made.id, 'box', 'inst-x')).to.equal(null);
+    });
+
+    it('stores the connections a schedule is created with in the create itself, and keeps them', async () => {
+      const made = await f.store.create(aSchedule({ connections: { jira: 'inst-a', slack: 'inst-s' } }), LIMITS);
+      expect((await f.store.get(ORG, made.id))?.connections).to.deep.equal({ jira: 'inst-a', slack: 'inst-s' });
+      expect(await f.store.keepConnection(ORG, made.id, 'jira', 'inst-b')).to.equal('inst-a');
+      expect(await f.store.keepConnection(ORG, made.id, 'drive', 'inst-d')).to.equal('inst-d');
+      expect((await f.store.get(ORG, made.id))?.connections).to.deep.equal({ jira: 'inst-a', slack: 'inst-s', drive: 'inst-d' });
+    });
+
     it('ST-7, CLEANUP-G2: erasing a user deletes their schedules and firings; erasing the org deletes all of its; nobody else is touched', async () => {
       const mine = await f.store.create(aSchedule({ webhookTokenHash: 'ab'.repeat(32) }), LIMITS);
       await f.store.claimSlot(aFiring(mine));

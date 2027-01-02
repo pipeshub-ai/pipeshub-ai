@@ -23,6 +23,7 @@ from app.agent_loop_lib.hooks.middleware.decisions import PreDecision
 from app.agent_loop_lib.tools.registry import ToolRegistry
 from app.agents.agent_loop import schedule_tool
 from app.agents.agent_loop import tool_approvals as approvals
+from app.agents.agent_loop.connection_guard import ConnectionGuard
 from app.agents.agent_loop.context import AgentContext
 from app.agents.agent_loop.schedule_tool import (
     SCHEDULES_API_PATH,
@@ -365,11 +366,32 @@ async def test_sch02_a_refusal_or_an_outage_is_told_plainly(node: _Node, says: s
     assert result.is_error and says in str(result.content)
 
 
+async def test_a_connection_that_could_not_be_checked_is_told_as_nothing_scheduled() -> None:
+    body = {"error": {"code": "SCHEDULE_CONNECTION_UNCHECKED",
+                      "message": "The connection could not be checked just now, so nothing was saved."}}
+    node = _Node(503, body)
+    output = await ClassicScheduleCreateTool(_chat(), SchedulesApi(None, transport=node.transport())).execute(**_once())
+    assert not output.success
+    assert output.error.startswith("Not scheduled: The connection could not be checked just now")
+
+
 async def test_sch02_a_one_off_approved_after_its_time_is_still_sent() -> None:
     tool = ClassicScheduleCreateTool(_chat(), SchedulesApi(None, transport=(node := _Node(201, _view(_once()))).transport()))
     late = {**_once(), "when": {"kind": "once", "at": _in(-1), "timeZone": "UTC"}}
     output = await tool.execute(**late)
     assert output.success and len(node.requests) == 1
+
+
+async def test_a_classic_chats_new_schedule_keeps_the_chats_connections() -> None:
+    context = _chat()
+    context.tool_state["_connection_guards"] = {("jira", "inst-a"): ConnectionGuard("inst-a", "jira", another=False),
+                                                ("slack", "s1"): ConnectionGuard("s1", "slack", another=True)}
+    node = _Node(201, {**_view(_once()), "instanceId": "inst-a"})
+    output = await ClassicScheduleCreateTool(context, SchedulesApi(None, transport=node.transport())).execute(**_once())
+    assert output.success
+    # The doubtful one is left out: the schedule's first write through it asks.
+    assert [(r.method, r.url.path.rsplit("/schedules", 1)[1]) for r in node.requests] == [("POST", "")]
+    assert json.loads(node.requests[0].content)["connections"] == {"jira": "inst-a"}
 
 
 async def test_sch02_resume_finds_the_platform_target() -> None:

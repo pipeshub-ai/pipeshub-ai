@@ -17,6 +17,7 @@ from starlette.datastructures import QueryParams
 from app.agents.actions.knowledge_graph.ops.search import execute_search
 from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
 from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_SUMMARIES_ENV_VAR
+from app.agents.agent_loop.context import AgentContext
 from app.agents.chat_modes.prefetch import prefetch_retrieval
 from app.modules.agents.qna.chat_state import build_initial_state
 from app.modules.retrieval.turn_filters import (
@@ -25,6 +26,7 @@ from app.modules.retrieval.turn_filters import (
     intersect_time_ranges,
     turn_time_range,
 )
+from app.schedules.firing import SCHEDULE_CONNECTIONS_HEADER
 
 _PEOPLE = [{"roles": ["author"], "self": True}]
 _DATES = {"createdAfter": "2025-01-01", "createdBefore": "2025-03-31"}
@@ -344,3 +346,49 @@ def test_the_agent_route_does_too(monkeypatch: pytest.MonkeyPatch) -> None:
     for headers in (_SHOWN, {}):
         client.post("/api/v1/agent/private/chat/stream", headers={**as_user("alice"), **headers}, json={"query": "hi"})
     assert [query["nodeFeatures"] for query in seen] == [["dashboard_proposals"], []]
+
+
+# A turn carries two things from the request's headers to the run: what its Node shows of the stream, and the
+# connections the conversation's schedule holds. Neither may replace the other.
+_BOTH = {**_SHOWN, SCHEDULE_CONNECTIONS_HEADER: '{"jira": "connection-1"}'}
+
+
+def _marks(query: dict[str, Any]) -> tuple[object, object]:
+    return query["nodeFeatures"], query["heldConnections"]
+
+
+@pytest.mark.asyncio
+async def test_the_assistant_route_hands_the_turn_both_the_node_features_and_the_held_connections() -> None:
+    assert _marks(await _assistant_query_dict(headers=_BOTH)) == (["dashboard_proposals"], {"jira": "connection-1"})
+
+
+def test_the_agent_route_hands_the_turn_both(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.support.agent_routes import InMemoryGraph, as_user, make_client
+
+    seen: list[dict[str, Any]] = []
+
+    async def fake_loop(query_info: dict[str, Any], *_a: object, **_k: object):  # noqa: ANN202
+        seen.append(query_info)
+        yield "event: complete\ndata: {}\n\n"
+
+    async def llm(*_a: object, **_k: object) -> tuple[object, dict, dict]:
+        return object(), {"isMultimodal": False, "provider": "openai"}, {}
+
+    monkeypatch.setattr("app.api.routes.agent.run_agent_loop_stream", fake_loop)
+    monkeypatch.setattr("app.api.routes.agent.get_llm_for_chat", llm)
+    graph = InMemoryGraph()
+    graph.add_agent("private", "alice")
+    client, _ = make_client(graph)
+    client.post("/api/v1/agent/private/chat/stream", headers={**as_user("alice"), **_BOTH}, json={"query": "hi"})
+    assert [_marks(query) for query in seen] == [(["dashboard_proposals"], {"jira": "connection-1"})]
+
+
+def test_the_run_state_keeps_both() -> None:
+    query = {"query": "hi", "nodeFeatures": ["dashboard_proposals"], "heldConnections": {"jira": "connection-1"}}
+    user = {"userId": "u1", "orgId": "o1", "userEmail": "u@example.com"}
+    state = build_initial_state(
+        query, user, None, logging.getLogger("test"), None, None, None, None, "m", "k", has_sql_connector=False,
+    )
+    context = AgentContext.from_chat_state(state)
+    assert context.node_features == frozenset({"dashboard_proposals"})
+    assert context.tool_state["held_connections"] == {"jira": "connection-1"}
