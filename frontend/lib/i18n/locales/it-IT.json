@@ -2200,6 +2200,7 @@
       "remove": "Rimuovi dalla coda",
       "sendNow": "Invia ora",
       "sendNowTitle": "Invia ora (Ctrl+X, poi Ctrl+S)",
+      "sendNowAfterAnswer": "File, fonti e comandi vengono inviati dopo la risposta",
       "retry": "Riprova",
       "heldAfterRefusal": "Non inviato: non è stato possibile rispondere al messaggio precedente.",
       "files_one": "{{count}} file",

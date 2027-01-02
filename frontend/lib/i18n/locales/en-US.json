@@ -2172,6 +2172,7 @@
       "remove": "Remove from queue",
       "sendNow": "Send now",
       "sendNowTitle": "Send now (Ctrl+X, then Ctrl+S)",
+      "sendNowAfterAnswer": "Files, sources and commands go out after the answer",
       "retry": "Retry",
       "heldAfterRefusal": "Not sent: the message before it couldn't be answered.",
       "files_one": "{{count}} file",

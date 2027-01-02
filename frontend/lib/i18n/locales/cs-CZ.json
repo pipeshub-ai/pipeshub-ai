@@ -2228,6 +2228,7 @@
       "remove": "Odebrat z fronty",
       "sendNow": "Odeslat hned",
       "sendNowTitle": "Odeslat hned (Ctrl+X, pak Ctrl+S)",
+      "sendNowAfterAnswer": "Soubory, zdroje a příkazy se odešlou po dokončení odpovědi",
       "retry": "Zkusit znovu",
       "heldAfterRefusal": "Neodesláno: na předchozí zprávu se nepodařilo odpovědět.",
       "full": "Do fronty můžete zařadit nejvýše {{count}} zpráv. Počkejte, až se některá odešle, nebo jednu odeberte.",

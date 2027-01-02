@@ -102,6 +102,19 @@ describe('QueueList — Send now', () => {
     );
   });
 
+  it('on a classic answer: a plain question can go now, one with sources shows why it cannot', () => {
+    const slotId = chatWithQueue([], { isStreaming: true, durableRun: null, runId: 'run-1' });
+    queueSend(slotId, { query: 'plain question' });
+    queueSend(slotId, { query: 'with a source', mentionIds: ['kb-1'] } as never);
+    mount(slotId);
+
+    expect(within(rows()[0]).getByRole('button', { name: 'Send now' })).toBeTruthy();
+    expect(within(rows()[1]).queryByRole('button', { name: 'Send now' })).toBeNull();
+    const held = within(rows()[1]).getByTestId('queued-send-now-after');
+    expect(held.hasAttribute('disabled')).toBe(true);
+    expect(held.getAttribute('aria-label')).toBe('Files, sources and commands go out after the answer');
+  });
+
   it('is not offered on a classic answer, which cannot read a message midway', () => {
     const slotId = chatWithQueue(['first'], { isStreaming: true, durableRun: null });
     mount(slotId);

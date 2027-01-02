@@ -2165,6 +2165,7 @@
       "remove": "从队列中移除",
       "sendNow": "立即发送",
       "sendNowTitle": "立即发送（Ctrl+X，然后 Ctrl+S）",
+      "sendNowAfterAnswer": "文件、来源和命令会在回答结束后发送",
       "retry": "重试",
       "heldAfterRefusal": "未发送：上一条消息无法回答。",
       "files_one": "{{count}} 个文件",

@@ -85,6 +85,7 @@ export function QueueList({ slotId }: { slotId: string | null }) {
             rowTags={view.rowTags}
             boxHasText={boxHasText}
             canSendNow={(paired ? pairedCanSendNow : ownCanSendNow) && ((paired ? pairedDurable : ownDurable) || isPlainQuestion(item))}
+            sendNowAfterAnswer={(paired ? pairedCanSendNow : ownCanSendNow) && !(paired ? pairedDurable : ownDurable) && !isPlainQuestion(item)}
             onSendNow={() => sendQueuedNow(rowSlotId, item.clientMessageId)}
             onEdit={() => editQueued(rowSlotId, item.clientMessageId)}
             onRemove={() => removeQueued(rowSlotId, item.clientMessageId)}
@@ -103,13 +104,15 @@ interface QueueRowProps {
   rowTags: QueueListExtension['rowTags'];
   boxHasText: boolean;
   canSendNow: boolean;
+  /** Send now exists here, but this question needs the request a new turn builds (files, sources, a command): it goes after the answer. */
+  sendNowAfterAnswer: boolean;
   onSendNow: () => void;
   onEdit: () => void;
   onRemove: () => void;
   onRetry: () => void;
 }
 
-function QueueRow({ item, text, paired, rowTags, boxHasText, canSendNow: sendNowOk, onSendNow, onEdit, onRemove, onRetry }: QueueRowProps) {
+function QueueRow({ item, text, paired, rowTags, boxHasText, canSendNow: sendNowOk, sendNowAfterAnswer, onSendNow, onEdit, onRemove, onRetry }: QueueRowProps) {
   const { t } = useTranslation();
   const files = item.attachments?.length ?? 0;
   // An edit takes the text back into the box, which must be empty: it never mixes with a draft.
@@ -125,7 +128,19 @@ function QueueRow({ item, text, paired, rowTags, boxHasText, canSendNow: sendNow
           files: files > 0 ? <QueueTag icon="attach_file" text={String(files)} label={t('chat.queue.files', { count: files })} /> : null,
         })}
         {/* A refused question is retried instead; with no answer running there is nothing to go ahead of. */}
-        {sendNowOk && !item.failed && (
+        {item.steering && (
+          <IconButton size="1" variant="ghost" color="gray" disabled aria-label={t('chat.steering.added')} title={t('chat.steering.added')} data-testid="queued-steering" style={FLUSH}>
+            <MaterialIcon name="check" size={14} />
+          </IconButton>
+        )}
+        {sendNowAfterAnswer && !item.failed && !item.steering && (
+          <span title={t('chat.queue.sendNowAfterAnswer')} style={{ display: 'inline-flex' }}>
+            <IconButton size="1" variant="ghost" color="gray" disabled aria-label={t('chat.queue.sendNowAfterAnswer')} data-testid="queued-send-now-after" style={FLUSH}>
+              <MaterialIcon name="arrow_upward" size={14} />
+            </IconButton>
+          </span>
+        )}
+        {sendNowOk && !item.failed && !item.steering && (
           <IconButton
             size="1"
             variant="ghost"
@@ -140,7 +155,7 @@ function QueueRow({ item, text, paired, rowTags, boxHasText, canSendNow: sendNow
           </IconButton>
         )}
         <span title={editLabel} style={{ display: 'inline-flex' }}>
-          <IconButton size="1" variant="ghost" color="gray" aria-label={editLabel} disabled={boxHasText} onClick={onEdit} style={FLUSH}>
+          <IconButton size="1" variant="ghost" color="gray" aria-label={editLabel} disabled={boxHasText || item.steering} onClick={onEdit} style={FLUSH}>
             <MaterialIcon name="edit" size={14} />
           </IconButton>
         </span>
@@ -150,6 +165,7 @@ function QueueRow({ item, text, paired, rowTags, boxHasText, canSendNow: sendNow
           color="gray"
           aria-label={t('chat.queue.remove')}
           title={t('chat.queue.remove')}
+          disabled={item.steering}
           onClick={onRemove}
           style={FLUSH}
         >

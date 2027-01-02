@@ -2165,6 +2165,7 @@
       "remove": "대기열에서 제거",
       "sendNow": "지금 보내기",
       "sendNowTitle": "지금 보내기 (Ctrl+X, 이어서 Ctrl+S)",
+      "sendNowAfterAnswer": "파일, 소스, 명령은 답변이 끝난 뒤에 전송됩니다",
       "retry": "다시 시도",
       "heldAfterRefusal": "보내지 않음: 이전 메시지에 답변할 수 없습니다.",
       "files_one": "파일 {{count}}개",

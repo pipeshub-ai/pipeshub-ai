@@ -48,7 +48,7 @@ function steerQueued(slotId: string, item: QueuedSend): void {
 export function sendQueuedNow(slotId: string, id: string): boolean {
   const slot = useChatStore.getState().slots[slotId];
   const item = queueOf(slot).find((q) => q.clientMessageId === id);
-  if (!item || item.failed || !canSendNow(slot)) return false;
+  if (!item || item.failed || item.steering || !canSendNow(slot)) return false;
   // A classic answer reads it before its next model call: the question stays queued until the answer says it read it.
   if (!canSteerSlot(slot)) {
     if (!isPlainQuestion(item)) return false;

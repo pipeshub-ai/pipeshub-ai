@@ -186,3 +186,23 @@ describe('steerRead', () => {
     expect(steerReadIds({ ids: 'a' })).toEqual([]);
   });
 });
+
+describe('a question offered to the running answer', () => {
+  it('shows as sent at once, and is free again when the answer does not take it', async () => {
+    const slotId = classicRun();
+    queueSend(slotId, { query: 'and this?' });
+    api.reply = { status: 'not_active' };
+    const pending = offerQueuedToRunningAnswer(slotId);
+    expect(queueOf(slotOf(slotId))[0].steering).toBe(true);
+    await pending;
+    expect(queueOf(slotOf(slotId))[0].steering).toBeUndefined();
+  });
+
+  it('is free again when the request fails', async () => {
+    const slotId = classicRun();
+    queueSend(slotId, { query: 'and this?' });
+    api.fail = true;
+    await offerQueuedToRunningAnswer(slotId);
+    expect(queueOf(slotOf(slotId))[0].steering).toBeUndefined();
+  });
+});

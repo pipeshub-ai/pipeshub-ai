@@ -4,7 +4,7 @@ import { toast } from '@/lib/store/toast-store';
 import { ChatApi } from '@/app/(main)/chat/api';
 import { useChatStore } from '@/app/(main)/chat/store';
 import type { ChatSlot, QueuedSend } from '@/app/(main)/chat/types';
-import { queueOf, removeQueued } from './queued-send';
+import { markSteering, queueOf, removeQueued } from './queued-send';
 
 /** The stream's custom event naming the questions the answer's loop has read. */
 export const STEER_READ_EVENT = 'steer_read';
@@ -63,10 +63,16 @@ export async function offerQueuedToRunningAnswer(slotId: string, onlyId?: string
     if (offered.has(key)) continue;
     if (!isPlainQuestion(item)) return;
     offered.add(key);
+    // The row shows it at once: the answer reads it at its next step, a few seconds on.
+    markSteering(slotId, item.clientMessageId, true);
     try {
       const { status } = await ChatApi.steerStream(slot.convId as string, slot.runId as string, item.clientMessageId, item.query);
-      if (status !== 'accepted') return;
+      if (status !== 'accepted') {
+        markSteering(slotId, item.clientMessageId, false);
+        return;
+      }
     } catch {
+      markSteering(slotId, item.clientMessageId, false);
       return;
     }
   }

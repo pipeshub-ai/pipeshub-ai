@@ -53,7 +53,9 @@ async def test_the_question_is_in_the_next_model_call_and_the_run_finishes_norma
     assert result.success is True
     assert len(transport.calls) == 2
     assert "also check 2025" not in " ".join(_user_texts(transport.calls[0]["messages"]))
-    assert _user_texts(transport.calls[1]["messages"])[-1] == "also check 2025"
+    last = _user_texts(transport.calls[1]["messages"])[-1]
+    assert "also check 2025" in last
+    assert "still finish their earlier request" in last
     assert inbox.read_ids == ["m1"]
 
 

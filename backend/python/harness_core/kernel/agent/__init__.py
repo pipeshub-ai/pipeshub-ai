@@ -721,7 +721,9 @@ class Agent:
         # first turn (nothing has run yet) nor the wrap-up one (no turn follows it to answer).
         if runtime.steer_inbox is not None and turn_index > 0 and not final_answer_only:
             for steered in await runtime.steer_inbox.drain():
-                await context.add(UserMessage(content=steered.text))  # pyright: ignore[reportOptionalMemberAccess]
+                # Framed, or a model that reads it as the newest request drops the task it was doing.
+                note = f"While you were working, the user sent another message:\n{steered.text}\n\nReply to it, and still finish their earlier request."
+                await context.add(UserMessage(content=note))  # pyright: ignore[reportOptionalMemberAccess]
 
         messages = await context.messages()  # pyright: ignore[reportOptionalMemberAccess]
 
