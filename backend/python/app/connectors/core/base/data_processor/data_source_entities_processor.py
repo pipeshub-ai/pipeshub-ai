@@ -194,6 +194,9 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType, read_role
 from app.modules.code_graph import deleted_files
+from app.modules.code_graph.build_state import (
+    sync_point_key_for as code_build_state_key,
+)
 from app.modules.indexing import embed_resume, refresh_intent
 from app.modules.indexing.connector_off_events import INDEXED_REVISION_FIELD
 from app.modules.indexing.parse_now_marker import PARSE_NOW_STATUS
@@ -9925,6 +9928,13 @@ class DataSourceEntitiesProcessor:
                 if not (result or {}).get("success", False):
                     raise RuntimeError(f"record delete failed: {(result or {}).get('reason')}")
 
+            # A repository's code-graph build state is keyed by its group: left behind, the scheduled rebuild asks for it
+            # again and again. Also with the trash on (a restore asks for a build again); the build runner forgets one a
+            # running build writes back. Removed before the group, so a failure leaves the group for a retry of every step.
+            async with self.data_store_provider.transaction() as tx_store:
+                for group_id in group_ids:
+                    await tx_store.delete_sync_point(code_build_state_key(group_id))
+
             if soft_delete and record_ids:
                 self.logger.debug(
                     f"Keeping record group (external_id: {external_group_id}): records in the trash still belong to it"
@@ -9945,6 +9955,12 @@ class DataSourceEntitiesProcessor:
             else:
                 async with self.data_store_provider.transaction() as tx_store:
                     await tx_store.delete_nodes_and_edges(group_ids, CollectionNames.RECORD_GROUPS.value)
+            # Each code file's delete kept its names for the group's next build, which never comes (trash on: a restored
+            # file is present again, which such a point never serves).
+            for group_id in group_ids:
+                await deleted_files.forget_group(
+                    getattr(self.data_store_provider, "graph_provider", None), self.org_id, group_id, self.logger,
+                )
             # A connector's record delete leaves the access cache to the end of its
             # sync; a group taken away at the source drops it now.
             await self._access_changed([connector_id])

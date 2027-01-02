@@ -7,15 +7,18 @@ from cachetools import TTLCache
 
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.registry.filters import (
+    MAX_REPOS_PER_INSTANCE,
     FilterCategory,
     FilterCollection,
     FilterField,
     FilterType,
     IndexingFilterKey,
     ListOperator,
+    MultiselectOperator,
     OptionSourceType,
     SyncFilterKey,
     load_connector_filters,
+    selected_repo_count,
 )
 from app.modules.parsers.code_parser.path_match import refusal
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -145,8 +148,9 @@ def indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
 
 _REF_KEYS = (SyncFilterKey.BRANCH.value, SyncFilterKey.PINNED_REVISIONS.value)
 # What a repository decides for itself on its next run: it compares the refs and the Include entries of its own checkpoint with the ones now saved,
-# and re-lists only when its own differ. A change to anything else (an Exclude entry, the repository selection, a window) is the connector's.
-_REPOSITORY_KEYS = (*_REF_KEYS, SyncFilterKey.INCLUDE_PATHS.value)
+# and re-lists only when its own differ. The repository selection too: an added repository has no checkpoint and syncs in full on its own, and every
+# run, incremental or full, removes the ones taken out (the scope reconcilers). A change to anything else (an Exclude entry, a window) is the connector's.
+_REPOSITORY_KEYS = (*_REF_KEYS, SyncFilterKey.INCLUDE_PATHS.value, SyncFilterKey.REPO_IDS.value, SyncFilterKey.PROJECT_IDS.value)
 
 
 def _without_ref_filters(filters: dict | None, keys: tuple[str, ...] = _REF_KEYS) -> dict:
@@ -315,16 +319,40 @@ def branch_filter_field() -> FilterField:
         filter_type=FilterType.SELECT,
         category=FilterCategory.SYNC,
         description=(
-            "The branch whose files are indexed. Leave it unset to follow the "
-            "repository's default branch."
+            "The branch whose files are indexed, when one repository is selected. Leave it unset to follow the "
+            "repository's default branch; with several repositories each follows its own default branch "
+            "(pin another revision per repository in Pinned Revisions)."
         ),
         option_source_type=OptionSourceType.DYNAMIC,
     )
 
 
+def repository_filter_field(name: str, *, nested: bool = False) -> FilterField:
+    """The repository selection of a GitHub (``repo_ids``) or GitLab (``project_ids``, ``nested``) connector: up to
+    ``MAX_REPOS_PER_INSTANCE`` repositories, chosen by ``in`` only (a ``not_in`` would sync every other repository)."""
+    example = "group/project" if nested else "owner/repo"
+    return FilterField(
+        name=name,
+        display_name="Repositories",
+        description=(
+            f"Select the repositories to sync (`{example}`), up to {MAX_REPOS_PER_INSTANCE} per connector instance. "
+            "Branch applies only when one is selected; otherwise each repository syncs its default branch, or the "
+            "revision Pinned Revisions names for it. An added repository syncs in full; the others keep their progress."
+        ),
+        filter_type=FilterType.MULTISELECT,
+        category=FilterCategory.SYNC,
+        option_source_type=OptionSourceType.DYNAMIC,
+        required=True,
+        default_operator=MultiselectOperator.IN.value,
+        allowed_operators=[MultiselectOperator.IN.value],
+        max_selections=MAX_REPOS_PER_INSTANCE,
+    )
+
+
 def code_branch(sync_filters: FilterCollection | None) -> str | None:
-    """The branch the admin picked for a code connector; None means the default branch."""
-    if not sync_filters:
+    """The branch the admin picked for a code connector; None means each repository's default branch. A branch belongs to
+    one repository: with several selected it applies to none (the save refuses that, a config written around it too)."""
+    if not sync_filters or selected_repo_count(sync_filters) > 1:
         return None
     found = sync_filters.get(SyncFilterKey.BRANCH)
     if found is None or found.is_empty():

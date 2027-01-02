@@ -97,12 +97,12 @@ async def test_a_scan_reads_this_connectors_files_however_many_the_org_holds() -
     assert "error" not in out, out
     # src/b.py's `def target(` matches too; _with_unlinked_sites drops definitions.
     assert [(m["file_path"], m["line"]) for m in out["matches"]] == [("src/a.py", 2), ("src/b.py", 1)]
-    # The window for rows without the scope used the rest of the budget but found none: no sign that any lie past it.
+    # The window for rows without the scope was full but found none: no sign that any lie past it.
     assert out["truncated"] is False
-    # The connector's rows are read by its scope first; the org's rows only fill what is left of the one budget the
-    # org-wide scan had (for rows without the scope), so no call reads more than main did. Only this connector's rows are ACL-checked.
+    # The connector's rows are read by its scope first; the window for rows without the scope reads what the org-wide scan read,
+    # so a call reads at most the connector's own rows more than main did. Only this connector's rows are ACL-checked.
     assert graph.prefix_scans[0] == {"orgId": ORG, "connectorId": CONN}
-    assert graph.prefix_rows_read <= search._TEXT_SCAN_LIMIT
+    assert graph.prefix_rows_read <= 4 + search._TEXT_SCAN_LIMIT
     assert sum(graph.acl_ids) <= 10
 
 
@@ -116,12 +116,12 @@ async def test_a_code_file_written_without_its_scope_is_still_scanned() -> None:
 
 async def test_past_the_budget_an_unscoped_row_is_not_read_but_the_scoped_ones_are() -> None:
     """The known limit (IMPL-NOTES OQ-1): no index on Neo4j can seek a row without connectorId, so the unscoped rows are
-    read only within the budget the org-wide scan had. The connector's scoped files are all read regardless."""
+    read only within the window the org-wide scan read. The connector's scoped files are all read regardless."""
     graph = BigOrg(unscoped=("rec-a",))
     out = await _scan(graph)
     found = [(m["file_path"], m["line"]) for m in out["matches"]]
     assert ("src/b.py", 1) in found and ("src/a.py", 2) not in found
-    assert graph.prefix_rows_read <= search._TEXT_SCAN_LIMIT
+    assert graph.prefix_rows_read <= 4 + search._TEXT_SCAN_LIMIT
 
 
 async def test_before_the_backfill_the_scan_stays_org_wide_and_says_it_was_cut_short() -> None:
@@ -219,3 +219,20 @@ async def test_a_scan_that_fails_leaves_the_answer_as_it_was(monkeypatch, caplog
     assert (sites["count"], sites["sites"], sites["truncated"]) == (0, [], True)
     assert "failed" in sites["note"]
     assert "unlinked call sites unavailable" in caplog.text
+
+
+async def test_a_directory_listing_reads_this_connectors_files_however_many_the_org_holds() -> None:
+    """The listing's scan shares the scope: another connector's files that sort first do not fill its window."""
+    from app.agents.actions.code_graph import query
+    listing = await query._list_children(BigOrg(others=query._LIST_SCAN_LIMIT), ORG, USER, "", CONN, 50, include_tests=True)
+    assert [d["path"] for d in listing["directories"]] == ["src", "web"] and listing["truncated"] is False, listing
+
+
+async def test_an_empty_listing_cut_short_is_still_answered_as_a_directory() -> None:
+    """Before the backfill the scan is org-wide: a window another connector filled lists nothing here, but it says it was cut short
+    rather than calling a bare directory name 'not a path'."""
+    from app.agents.actions.code_graph import query
+    out = await query.query_code_graph_impl(
+        graph_provider=BigOrg(scope_ready=False, others=query._LIST_SCAN_LIMIT), org_id=ORG, user_id=USER, connector_id=CONN, select="aaa",
+    )
+    assert out.get("resolved_as") == "directory" and out["truncated"] is True and not out["files"], out

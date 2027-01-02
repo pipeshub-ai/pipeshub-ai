@@ -186,14 +186,22 @@ class CodeEdgeBuildRunner:
                 )
 
     async def _connector_stays(self, connector_id: str, record_group_id: str) -> bool:
-        """False when the repo's connector is gone, whose leftover state is then removed, or is being deleted: a build
-        would write a state the delete no longer takes. One that is put back is still owed its build."""
+        """False when the repo's connector or its record group is gone (a repository taken out of the connector, one
+        in the trash), whose leftover state is then removed, or the connector is being deleted: a build would write a
+        state the delete no longer takes. One that is put back is still owed its build."""
         app = await self._graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
         if app is None:
             await self._state.forget(record_group_id)
             self._log.info("Code edge build dropped: its connector is gone | connector=%s record_group=%s", connector_id, record_group_id)
             return False
-        return not is_app_deleting(app)
+        if is_app_deleting(app):
+            return False
+        group = await self._graph_provider.get_document(record_group_id, CollectionNames.RECORD_GROUPS.value, raise_on_error=True)
+        if group is None or group.get("isDeletedAtSource"):
+            await self._state.forget(record_group_id)
+            self._log.info("Code edge build dropped: its repository is gone | connector=%s record_group=%s", connector_id, record_group_id)
+            return False
+        return True
 
     async def _build(self, *, org_id: str, connector_id: str, record_group_id: str,
                      lease: BuildLease) -> tuple[bool, int, str | None]:

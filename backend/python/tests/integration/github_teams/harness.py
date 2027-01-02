@@ -445,6 +445,24 @@ class World:
         if self.synced_once:
             self.pending_full_sync = True
 
+    def save_repos(self, repos: list[Repo]) -> bool:
+        """The admin edits the repository list of an instance that syncs several. Whether the next sync is a full one is
+        decided by the product's own rule (``code_filters_need_full_sync``), not by this harness."""
+        import copy
+
+        from app.connectors.core.registry.code_indexing_flags import (
+            code_filters_need_full_sync,
+        )
+
+        old = copy.deepcopy(self.config)
+        self.config["filters"]["sync"].setdefault("values", {})["repo_ids"] = {
+            "operator": "in", "type": "multiselect", "value": [r.full_name for r in repos]}
+        self.scope = {r.id for r in repos}
+        needs = code_filters_need_full_sync(old, self.config)
+        if needs and self.synced_once:
+            self.pending_full_sync = True
+        return needs
+
     def set_window(self, start_seconds: int) -> None:
         """The admin sets the "updated since" window (GitHub time): a filter change."""
         self.config["filters"]["sync"]["values"]["modified"] = {

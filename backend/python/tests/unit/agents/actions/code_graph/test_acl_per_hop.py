@@ -74,7 +74,7 @@ async def test_a_scope_that_cannot_be_read_denies_instead_of_widening(monkeypatc
     monkeypatch.setattr(scope, "derive_scope", broken)
     tool = cg.CodeGraph({"org_id": ORG, "user_id": USER,
                          "graph_provider": FakeGraphProvider(), "blob_store": object()})
-    assert "error" in tool._in_scope(CONN)
+    assert "error" in await tool._in_scope(CONN)
 
 
 async def test_a_failure_reaches_the_model_as_an_id_not_its_text() -> None:

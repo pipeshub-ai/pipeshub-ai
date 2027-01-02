@@ -25,6 +25,7 @@ from app.connectors.sources.gitlab.leavers import (
     READ_GAP_MS,
     SCOPE_NARROWED_KEY,
     LeaverWithdrawal,
+    _covers,
 )
 from app.services.notification.types import NotificationOutcome
 
@@ -396,6 +397,22 @@ class TestWithdrawLeavers:
         await world.run({"1"}, project=project)
         assert world.db.withdrawn_ids() == ["3"]
 
+    async def test_a_read_still_counts_after_a_project_is_taken_out_of_the_selection(self, world: World) -> None:
+        """Absent from every project of the larger selection is absent from every project of the smaller one."""
+        world.link("bob@example.com", "3")
+        await world.run({"1"}, project="acme/api,acme/web")
+        await world.run({"1"}, project=PROJECT)
+        assert world.db.withdrawn_ids() == ["3"]
+
+    async def test_a_read_does_not_count_after_a_project_is_added(self, world: World) -> None:
+        """The added project's members have been read once: one read is no proof."""
+        world.link("bob@example.com", "3")
+        await world.run({"1"}, project=PROJECT)
+        await world.run({"1"}, project="acme/api,acme/web")
+        assert world.db.withdrawals == []
+        await world.run({"1"}, project="acme/api,acme/web")
+        assert world.db.withdrawn_ids() == ["3"]
+
     async def test_a_slow_schedule_keeps_the_record_for_two_intervals(self, world: World) -> None:
         world.config.configs[f"/services/connectors/{CONNECTOR}/config"] = {
             "sync": {"selectedStrategy": "SCHEDULED", "scheduledConfig": {"intervalMinutes": 14 * 24 * 60}},
@@ -483,3 +500,10 @@ class TestWithdrawLeavers:
         assert all(sid.startswith("creator_stale_") for sid in world.db.withdrawn_ids())
         assert world.absent() == set()
         assert world.config.configs[SCOPE_NARROWED_KEY.format(connector_id=CONNECTOR)] is True
+
+
+def test_an_earlier_read_counts_only_when_it_named_every_project_read_now() -> None:
+    """A read with no project list on record (an older run) never stands in for this one."""
+    assert _covers("g/a,g/b", "g/a") and _covers("g/a", "g/a")
+    assert not _covers("g/a", "g/a,g/b")
+    assert not _covers(None, "g/a") and not _covers(1, "g/a")

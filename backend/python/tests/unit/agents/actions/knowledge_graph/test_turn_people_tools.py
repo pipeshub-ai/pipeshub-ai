@@ -911,12 +911,12 @@ class TestCodeGraph:
             "filters": {"people": _people(person)} if person else {},
         })
 
-    def test_a_turn_with_people_gets_no_code_graph_answer(self) -> None:
-        refused = self._tool(DOMINIC)._in_scope("conn-1")
+    async def test_a_turn_with_people_gets_no_code_graph_answer(self) -> None:
+        refused = await self._tool(DOMINIC)._in_scope("conn-1")
         assert refused and "people" in refused["error"]
 
-    def test_without_people_it_is_unchanged(self) -> None:
-        assert self._tool(None)._in_scope("conn-1") is None
+    async def test_without_people_it_is_unchanged(self) -> None:
+        assert await self._tool(None)._in_scope("conn-1") is None
 
 
 # ---------------------------------------------------------------------------

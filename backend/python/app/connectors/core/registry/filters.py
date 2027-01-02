@@ -438,6 +438,8 @@ class FilterField:
             not set at all (for example a sync filter that falls back to the last
             30 days). The UI shows it while the filter is cleared, so the
             fallback never becomes invisible. Must be one of the field's operators.
+        max_selections: MULTISELECT only: the most values a save or enable accepts
+            (``sync_filter_selection_problems``); such a field also takes only ``in``.
 
     Value types by filter_type:
         STRING      → str
@@ -471,6 +473,7 @@ class FilterField:
     path_style: str | None = None
     # Folder paths only: the connector reads `*`, `?` and `**` in them.
     wildcards: bool = False
+    max_selections: int | None = None
     def __post_init__(self) -> None:
         """Validate configuration"""
 
@@ -577,6 +580,9 @@ class FilterField:
 
         if self.wildcards:
             schema["folderWildcards"] = True
+
+        if self.max_selections is not None:
+            schema["maxSelections"] = self.max_selections
 
         return schema
 
@@ -1197,14 +1203,31 @@ def _selected_ids(raw: Any) -> list[str]:
     return ids
 
 
+# The code connectors' repository selection (GitHub, GitLab): a Branch applies only while it holds one repository.
+_REPO_SELECTION_KEYS = (SyncFilterKey.REPO_IDS.value, SyncFilterKey.PROJECT_IDS.value)
+# The most repositories one GitHub or GitLab connector instance syncs.
+MAX_REPOS_PER_INSTANCE = 50
+
+
+def selected_repo_count(sync_filters: FilterCollection | None) -> int:
+    """How many repositories a code connector's parsed sync filters select (0 when none, or not a code connector)."""
+    if not sync_filters:
+        return 0
+    # Blanks do not count, as in the save guard (sync_filter_selection_problems).
+    return max((len(_selected_ids(list(v))) for key in _REPO_SELECTION_KEYS
+                if isinstance(v := sync_filters.get_value(key, default=None), (list, tuple))), default=0)
+
+
 def sync_filter_selection_problems(
     schema_fields: list[dict[str, Any]],
     sync_values: dict[str, Any],
     action: str = "enabling this connector",
 ) -> list[str]:
-    """Reasons to refuse ``action``: a required sync filter with no value, or a
-    SELECT filter holding more than one value or a non-``in`` operator (both
-    possible in configs written while the field was still a multiselect).
+    """Reasons to refuse ``action``: a required sync filter with no value, a SELECT
+    filter holding more than one value, a capped MULTISELECT (``maxSelections``)
+    holding more than its cap, a non-``in`` operator on either (possible in configs
+    written before the field took its current form), and a Branch set while more
+    than one repository is selected (a branch belongs to one repository).
 
     Called on the enable toggle (a connector can be enabled straight after
     authentication without ever saving filters) and on the filter save routes.
@@ -1218,6 +1241,8 @@ def sync_filter_selection_problems(
         values = _selected_ids(entry.get("value")) if isinstance(entry, dict) else []
         display = str(field.get("displayName") or name)
         is_select = field.get("filterType") == FilterType.SELECT.value
+        cap = field.get("maxSelections")
+        capped = field.get("filterType") == FilterType.MULTISELECT.value and isinstance(cap, int)
         # Only list-valued fields can be judged: _selected_ids reads lists and strings,
         # so a required boolean, number or datetime would always look empty.
         is_list_like = field.get("filterType") in (
@@ -1227,19 +1252,33 @@ def sync_filter_selection_problems(
             problems.append(
                 f"Select a {display.lower()} before {action}. "
                 f"Each connector instance syncs exactly one {display.lower()}."
+                if is_select else f"Select at least one entry in {display} before {action}."
             )
         elif is_select and len(values) > 1:
             problems.append(
                 f"{display} has {len(values)} selections. Narrow it down to one to "
                 f"continue, as each connector instance syncs exactly one {display.lower()}."
             )
-        elif is_select and values:
+        elif capped and len(values) > cap:
+            problems.append(
+                f"{display} has {len(values)} selections; one connector instance syncs at most {cap}. "
+                f"Remove {len(values) - cap}, or add another connector instance for the rest."
+            )
+        elif (is_select or capped) and values:
             operator = str((entry or {}).get("operator") or "")
             if operator != FilterOperator.IN:
                 problems.append(
                     f"Re-select the {display.lower()} to continue. The saved "
                     f"configuration uses an unsupported '{operator}' rule."
                 )
+    repos = max((len(_selected_ids(sync_values[k].get("value"))) for k in _REPO_SELECTION_KEYS
+                 if isinstance(sync_values.get(k), dict)), default=0)
+    branch = sync_values.get(SyncFilterKey.BRANCH.value)
+    if repos > 1 and isinstance(branch, dict) and _selected_ids(branch.get("value")):
+        problems.append(
+            f"Branch applies only when one repository is selected ({repos} are). Clear Branch to sync each "
+            "repository's default branch, or pin a revision per repository in Pinned Revisions."
+        )
     return problems
 
 

@@ -174,6 +174,7 @@ class RemovedProjects:
         ):
             c.note_sync_problem(f"could not remove project {project_path}, which is gone or no longer selected")
             return
+        await c.repos.git.evict(project_id)
         for suffix in (
             *_PROJECT_GROUP_SUFFIXES, "-work-items-deletion-check", "-merge-requests-deletion-check",
             MILESTONES_SUFFIX, ITERATIONS_SUFFIX,

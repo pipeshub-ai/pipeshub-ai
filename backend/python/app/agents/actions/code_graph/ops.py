@@ -12,9 +12,11 @@ file, so the path is what disambiguates it -- two indexed files can each hold
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import unicodedata
 from collections import Counter
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import (
@@ -35,6 +37,7 @@ from .results import saw_commit
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Iterator
 
+    from app.modules.retrieval.selection_scope import SelectionScope
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
@@ -330,7 +333,7 @@ async def _path_scope_ready(graph_provider: IGraphDBProvider, org_id: str) -> bo
 
 async def _repo_groups(graph_provider: IGraphDBProvider, org_id: str, repo: str, connector_id: str) -> list[str]:
     """Every record group ``_repo_matches`` can accept for ``repo``, and maybe more: the group ``repo`` names by id, the groups whose ``repoKey`` is the
-    wanted name's (a name matches only if the keys do), and their child groups (named after their parent). The caller still applies ``_repo_matches``."""
+    wanted name's (a name matches only if the keys do), and their child groups (named after their parent). A top group is kept only if its name is one ``_repo_matches`` accepts; the caller still applies it."""
     # A group id stands for its repo (``_repo_matches``): the repo's key is the key of the name that group has, not of the id.
     named = (await repo_names(graph_provider, org_id, {repo})).get(repo)
     key = repo_key((named or repo).casefold().strip("/"))
@@ -339,9 +342,13 @@ async def _repo_groups(graph_provider: IGraphDBProvider, org_id: str, repo: str,
         collection=_RECORD_GROUPS, filters={"orgId": org_id, "repoKey": key},
         return_fields=["_key", "connectorId", "externalGroupId", "groupName"], raise_on_error=True,
     ) or []
+    wanted = repo.casefold().strip("/")
     for top in map(_unwrap, tops):
-        if named and (top.get("groupName") or "").casefold() != named.casefold() and (top.get("_key") or top.get("id")) != repo:
+        name = (top.get("groupName") or "").casefold()
+        if named and name != named.casefold() and (top.get("_key") or top.get("id")) != repo:
             continue          # a group id names one repo: another repo that ends in the same segment is not a candidate, and its children are not read
+        if not named and name != wanted and not name.endswith("/" + wanted):
+            continue          # `acme/shop` is not `other/shop`: a repo the name does not match must not use up a caller's scan budget
         if top.get("connectorId") not in (None, "", connector_id):       # another connector's repo holds none of this connector's files
             continue
         found.add(top.get("_key") or top.get("id"))
@@ -1021,6 +1028,26 @@ async def get_record_roles(
     return out
 
 
+# A saved agent's, project's or connected app's sources that name part of a connector (some of its repositories): the
+# caller's user key and the scope of each. ``RecordAccess`` then admits only records every one of them holds.
+_HELD_TO: ContextVar[tuple[str, tuple[SelectionScope, ...]] | None] = ContextVar("code_graph_held_to", default=None)
+
+
+@contextlib.contextmanager
+def held_to(bounds: tuple[str, tuple[SelectionScope, ...]] | None) -> Iterator[None]:
+    """Hold every ``RecordAccess`` in this context to ``bounds`` (None: no bound below app level)."""
+    token = _HELD_TO.set(bounds)
+    try:
+        yield
+    finally:
+        _HELD_TO.reset(token)
+
+
+def held_now() -> bool:
+    """Whether this context is held to sources below app level (``held_to``)."""
+    return _HELD_TO.get() is not None
+
+
 class RecordAccess:
     """Which records the caller may read, decided per record id and cached.
 
@@ -1048,6 +1075,14 @@ class RecordAccess:
             allowed = await self._graph_provider.filter_accessible_record_ids(
                 unknown, self._user_id, self._org_id,
             )
+            held = _HELD_TO.get()
+            if held is not None:
+                # Sources that name some of a connector's repositories admit only records inside them.
+                user_key, scopes = held
+                inside = (await self._graph_provider.check_access(
+                    user_key, self._org_id, node_ids=unknown, scopes=scopes,
+                )).node_ids_in_scope
+                allowed = [rid for rid in allowed or () if rid in inside]
             for rid in unknown:
                 self._verdicts[rid] = rid in (allowed or ())
         admitted = {rid for rid in wanted if self._verdicts.get(rid)}

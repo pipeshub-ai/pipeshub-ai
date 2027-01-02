@@ -77,6 +77,8 @@ class RepoScopeReconciler:
         # False where every record of the connector is readable regardless of grants (an app-level
         # connector): withdrawing grants hides nothing there, so a missing repository is removed at once.
         self.hides_by_grants = True
+        # Called with a removed repository's id, to drop its local git copy (set by the connector).
+        self.on_repo_removed: Callable[[str], Awaitable[None]] | None = None
 
     async def remove_out_of_scope(
         self,
@@ -251,6 +253,8 @@ class RepoScopeReconciler:
                 generate_record_sync_point_key(Connectors.GITHUB_TEAMS.value, f"{repo_id}{suffix}", "")
             )
         removed += await self._remover.remove_group(repo_id)
+        if self.on_repo_removed is not None:
+            await self.on_repo_removed(repo_id)
         self._logger.info(
             "GitHub repository id=%s left the sync's scope; removed it and %s record(s)", repo_id, removed
         )

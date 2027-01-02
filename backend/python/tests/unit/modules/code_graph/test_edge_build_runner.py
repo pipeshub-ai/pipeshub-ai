@@ -488,6 +488,21 @@ async def test_a_repo_whose_connector_is_gone_is_not_built_and_leaves_no_state()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("group", [None, {"_key": "g", "isDeletedAtSource": True}])
+async def test_a_repo_taken_out_of_its_connector_is_not_built_and_leaves_no_state(group) -> None:
+    """A repository removed from a connector that stays (or kept in the trash) is asked for no more builds."""
+    runner, graph = _runner(OWED)
+    if group is None:
+        graph.gone_groups.add("g")
+    else:
+        graph.record_groups["g"] = group
+    build = AsyncMock()
+    assert await _run(runner, build) is False
+    build.assert_not_awaited()
+    assert graph.points == {}
+
+
+@pytest.mark.asyncio
 async def test_a_repo_whose_connector_is_being_deleted_is_not_built_and_stays_owed() -> None:
     """The delete removes its state; one that is put back is still owed the build."""
     runner, graph = _runner(OWED)
