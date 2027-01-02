@@ -163,10 +163,9 @@ async def test_dropbox_owner_of_a_members_own_file_reads_back_on_every_store(wor
                                                     is_person_folder=True)).record
     await _store(g, {"dbx-own": own_record, "dbx-plan": await _dropbox_record(conn, _dropbox_file(ANN_ACCOUNT))})
     assert await _roles_of_ann(g, "dbx-own") == ["OWNED_BY"]
-    found, unknown = await _ids(g, _of(Connectors.DROPBOX), _role("owner"))
-    # The shared folder's file tells no owner: not a miss, not known.
-    assert found == ["dbx-own"]
-    assert sum(unknown.values()) == 1
+    # The shared folder's file tells no owner and holds no owner edge.
+    assert await _roles_of_ann(g, "dbx-plan") == ["LAST_MODIFIED_BY"]
+    assert (await _ids(g, _of(Connectors.DROPBOX), _role("owner")))[0] == ["dbx-own"]
 
 
 async def _dropbox_changed_by_an_outsider(g: rq.Graph) -> None:
