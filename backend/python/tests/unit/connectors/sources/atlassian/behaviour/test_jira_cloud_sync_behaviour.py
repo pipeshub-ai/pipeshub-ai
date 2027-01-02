@@ -3892,7 +3892,7 @@ class TestCustomFields:
     def _values_written(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.models import entities
 
-        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
 
     async def test_a_sync_asks_for_the_custom_fields_and_the_ticket_keeps_their_values(
         self, api, site_db, checkpoints, search

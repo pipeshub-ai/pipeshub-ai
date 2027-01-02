@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.config.constants.arangodb import Connectors
 from app.connectors.sources.atlassian.jira_cloud import connector as jira
 from app.connectors.sources.atlassian.jira_cloud.connector import (
     ATTRIBUTES_REREAD_SYNC_KEY,
@@ -65,7 +66,7 @@ class _Points:
 
 @pytest.fixture
 def claims_on(monkeypatch: pytest.MonkeyPatch) -> _Floor:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
     floor = _Floor()
     monkeypatch.setattr(jira, "type_gen_floor", lambda *_a: floor)

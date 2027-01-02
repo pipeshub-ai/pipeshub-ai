@@ -172,6 +172,8 @@ _OVERRIDES: dict[type, dict[str, object]] = {
     E.SQLColumnRecord: {"fqn": "db.public.t.c", "table_fqn": "db.public.t"},
     # Every code-file writer sets the path. The hash is NOT overridden: it can be None (sha: str | None).
     E.CodeFileRecord: {"file_path": "src/app.py"},
+    # An enum in the schema, free text on the model; slack/common/writers.py sends one of the three.
+    E.MessageRecord: {"writer_kind": "MIXED"},
 }
 
 

@@ -270,3 +270,19 @@ async def test_the_reads_a_refusal_takes_away_are_exactly_those(ann: set[str], b
         return
     with pytest.raises(AssertionError):
         await world.assert_kept_not_overshared(before, "refused", withdrawn={"ann": {"page:1"}, "ben": set()})
+
+
+@pytest.mark.parametrize(("records", "ann", "ok"), [
+    ({"page:1", "page:2"}, {"page:1", "page:2"}, True),     # the deleted page is not noticed yet
+    ({"page:2"}, {"page:2"}, True),                         # it is gone, for everybody
+    ({"page:1", "page:2"}, {"page:2"}, False),              # it is still stored, and someone lost it
+    ({"page:1"}, {"page:1"}, False),                        # another page went
+])
+async def test_a_page_the_wiki_deleted_may_go_and_no_other(records: set[str], ann: set[str], ok: bool) -> None:
+    before = {"records": {"page:1", "page:2"}, "ann": {"page:1", "page:2"}}
+    world = _Held({"records": records, "ann": ann}, {"ann": {"page:2"}})
+    if ok:
+        await world.assert_kept_not_overshared(before, "failed midway", deleted=frozenset({"page:1"}))
+        return
+    with pytest.raises(AssertionError):
+        await world.assert_kept_not_overshared(before, "failed midway", deleted=frozenset({"page:1"}))

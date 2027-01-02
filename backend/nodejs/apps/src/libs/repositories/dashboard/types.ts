@@ -130,6 +130,12 @@ export interface DashboardRepository {
     id: string,
   ): Promise<DashboardDto | null>;
 
+  /** Those of `ids` that `findOpenable` would open, in no order. */
+  findOpenableSummaries(
+    viewer: DashboardPerson,
+    ids: readonly string[],
+  ): Promise<DashboardSummary[]>;
+
   /**
    * The next version. A tile without an id gets the next free one; an id this dashboard never gave out is refused
    * (`DefinitionRefused`), and none is given out twice. Null: this person has no such dashboard.

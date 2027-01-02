@@ -2954,7 +2954,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
     async def _load_attribute_fields(self, api_version: str) -> None:
         """Register the custom fields of every object in ``custom_fields.SOBJECTS`` in the attribute catalog, from the
         describe answers the record steps read anyway: one store write per sync. Once records store attribute values
-        (``entities.SOURCE_ATTRIBUTES_WRITE``), the record steps also select the fetched ones. Only a fresh describe of
+        (``entities.writes_values``), the record steps also select the fetched ones. Only a fresh describe of
         every object is a complete list: with any one missing nothing is saved, since a partial list would drop the
         other objects' fields from the catalog. A failure leaves the sync without attributes, never failed."""
         self._attribute_fields = {}
@@ -2986,7 +2986,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             # record write replaces each map without it.
             found = await self._attribute_kit().register(
                 self.config_service, self.data_entities_processor.org_id, read_definitions([items]),
-                fetch_within=self._fetched_within_query_limit if entities.SOURCE_ATTRIBUTES_WRITE else None,
+                fetch_within=self._fetched_within_query_limit if entities.writes_values(self.connector_name) else None,
             )
         except DefinitionsUnreadable:
             log_event(self.logger, "salesforce.attributes.not_registered", level=logging.WARNING,
@@ -2999,9 +2999,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         fetched = dict(found.fetched)
         log_event(self.logger, "salesforce.attributes.registered", connector_id=self.connector_id,
                   definitions=len(found.definitions), left_out=found.left_out, restricted=found.restricted,
-                  fetched=len(fetched) if entities.SOURCE_ATTRIBUTES_WRITE else 0,
+                  fetched=len(fetched) if entities.writes_values(self.connector_name) else 0,
                   fetched_cut=found.cut)
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(self.connector_name):
             return
         if found.values_deferred:
             # A key the query budget dropped still reads indexed: this run reads no values, so the record steps keep
@@ -3052,7 +3052,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         for every key past the fetched ones, they are building. Only the keys of an object whose step ran to the end
         count as read, so a failed step never keeps an earlier ``indexed`` for its keys. A run that read no values
         while records store them (describe, registration or a key's demotion failed) demotes every stored key."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(self.connector_name):
             return
         kit = self._attribute_kit()
         org_id = self.data_entities_processor.org_id
@@ -3083,7 +3083,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
     def _values_owed(self, sobject: str) -> bool:
         """Whether ``sobject``'s rows are stored this run without the custom field values records now keep."""
-        return (entities.SOURCE_ATTRIBUTES_WRITE and not self._attribute_fields_read
+        return (entities.writes_values(self.connector_name) and not self._attribute_fields_read
                 and sobject in salesforce_attributes.SOBJECTS)
 
     async def _describe(

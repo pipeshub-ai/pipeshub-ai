@@ -70,6 +70,13 @@ class DataStoreProvider(ABC):
         """
         pass
 
+    async def compare_and_set_record_revisions(
+        self, rows: Sequence[tuple[str, str | None, str | None]],
+    ) -> list[str]:
+        """For each ``(record key, revision as read, new revision)``: write the record's ``externalRevisionId`` only
+        while it still holds the revision read. Returns the keys written. Raises on a store failure."""
+        raise NotImplementedError
+
     async def write_claim_chunk(
         self, connector_id: str, chunk: int, chunk_keys: Sequence[str], reads: Sequence[ChunkRead],
     ) -> ClaimWriteOutcome:

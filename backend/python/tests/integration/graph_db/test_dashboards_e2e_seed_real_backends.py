@@ -5,7 +5,8 @@ could have been seen here.
 
   docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it
-  cd backend/python && pytest tests/integration/graph_db/test_dashboards_e2e_seed_real_backends.py -m integration
+  cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 \\
+    pytest tests/integration/graph_db/test_dashboards_e2e_seed_real_backends.py -m integration
   scripts/pg_graph_it_local.sh runs the PostgreSQL case on a throwaway server.
 """
 
