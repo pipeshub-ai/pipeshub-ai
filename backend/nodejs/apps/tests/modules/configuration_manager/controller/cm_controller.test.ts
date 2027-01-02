@@ -1885,6 +1885,21 @@ describe('ConfigurationManager Controller', () => {
       expect(flags.find((f: any) => f.key === 'ENABLE_BETA_CONNECTORS')).to.be.undefined
     })
 
+    it('keeps dashboards out of Labs, off unless stored as on, and tells the page which', async () => {
+      const listed = createMockResponse()
+      await getAvailablePlatformFeatureFlags()(createMockRequest(), listed, createMockNext())
+      expect(listed.json.firstCall.args[0].flags.map((f: any) => f.key)).to.not.include('ENABLE_DASHBOARDS')
+
+      const effective = async (stored: string | null) => {
+        const res = createMockResponse()
+        const store = createMockKeyValueStore({ get: sinon.stub().resolves(stored) })
+        await getEffectivePlatformFeatureFlags(store, undefined, HARNESS_OFF)(createMockRequest(), res, createMockNext())
+        return res.json.firstCall.args[0].featureFlags.ENABLE_DASHBOARDS
+      }
+      expect(await effective(null)).to.equal(false)
+      expect(await effective(`encrypted:${JSON.stringify({ featureFlags: { ENABLE_DASHBOARDS: true } })}`)).to.equal(true)
+    })
+
     it('should mark internal flags as advanced and keep them in the list', async () => {
       const handler = getAvailablePlatformFeatureFlags()
       const req = createMockRequest()

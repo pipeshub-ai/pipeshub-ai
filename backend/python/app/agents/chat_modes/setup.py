@@ -151,10 +151,11 @@ def with_mode_instructions(
     composition: bool = False,
     thorough: bool = False,
     entity_tools: bool = False,
+    sections: Mapping[str, str] | None = None,
 ) -> str:
     if policy.system_prompt_key == "internal_search":
         addendum = internal_search_instructions(
-            composition=composition, thorough=thorough, entity_tools=entity_tools,
+            composition=composition, thorough=thorough, entity_tools=entity_tools, sections=sections,
         )
     else:
         addendum = MODE_INSTRUCTIONS.get(policy.system_prompt_key, "")
@@ -173,6 +174,7 @@ def apply_mode_instructions(chat_state: dict[str, Any], policy: ChatModePolicy) 
     disagree within a request. Entity tools are granted exactly when
     `entity_tools_granted` says so (`factory._initial_entity_tool_grant`), from
     the knowledge-graph policy decided before this runs."""
+    from app import edition_services
     internal_search = policy.system_prompt_key == "internal_search"
     thorough = internal_search and thorough_retrieval_enabled()
     with_mode = partial(
@@ -180,6 +182,7 @@ def apply_mode_instructions(chat_state: dict[str, Any], policy: ChatModePolicy) 
         composition=internal_search and answer_composition_rules_enabled(),
         thorough=thorough,
         entity_tools=entity_tools_granted(chat_state),
+        sections=edition_services.search_prompt_sections(chat_state) if internal_search else None,
     )
     chat_state["instructions"] = with_mode(chat_state.get("instructions"))
     chat_state[MODE_TEXT_STATE_KEY] = with_mode(None)
@@ -404,7 +407,7 @@ async def prepare_chat_state(
     profile: ChatProfile = CLOUD_PROFILE,
 ) -> ChatSetup:
     """The `ChatState` of one turn in `policy`'s mode: connector flags, the
-    web-search provider, the attachments (which widen the KB filter), the
+    web-search provider, the attachments (part of the question: they limit no search), the
     user's visible connectors, demo exclusions, and the mode's instructions.
 
     ``entity_vector_store`` (optional) backs the knowledge-graph
@@ -467,15 +470,10 @@ async def prepare_chat_state(
     has_slack_connector = connector_instances_have_slack(connector_instances)
     has_code_connector = connector_instances_have_code(connector_instances)
     filters = await _turn_filters(query_info, user_info, org_id, policy, graph_provider, resolved_attachments, log)
-    if resolved_attachments.virtual_record_ids:
-        # Widened, never narrowed: an attachment scoped search must not
-        # accidentally EXCLUDE the rest of the org's knowledge the user
-        # didn't explicitly filter to.
-        existing_kb = list(filters.get("kb") or [])
-        filters["kb"] = list({*existing_kb, *resolved_attachments.virtual_record_ids})
+    # The attached files stay out of the filters. ``apps`` and ``kb`` name sources alone, so a file's id there admits nothing
+    # and, where the person picked no source, would leave the turn's searches with no source at all.
     query_info = {
         **query_info, "filters": filters, "chatMode": policy.loop_chat_mode,
-        # From the request's own filters: the attachments added to `kb` above are part of the question, not a pick.
         "pickedSourceIds": picked_source_ids(query_info.get("filters"), filters),
         # The chat's files it picked: in a turn others read, with every member's, the only ones the model is told of.
         "pickedFileIds": picked_file_ids(query_info.get("filters")),

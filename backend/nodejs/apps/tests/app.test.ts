@@ -78,6 +78,9 @@ import { KnowledgeBaseContainer } from '../src/modules/knowledge_base/container/
 import { MailServiceContainer } from '../src/modules/mail/container/mailService.container';
 import { CONVERSATION_TYPES } from '../src/modules/enterprise_search/services/conversation/conversation.types';
 import { conversationEdition } from '../src/config';
+import * as availability from '../src/modules/dashboards/availability';
+import { DASHBOARDS_AVAILABLE } from '../src/modules/dashboards/availability';
+import { DashboardsFeature } from '../src/modules/dashboards/feature';
 import { NotificationContainer } from '../src/modules/notification/container/notification.container';
 import { CrawlingManagerContainer } from '../src/modules/crawling_manager/container/cm_container';
 import { OAuthProviderContainer } from '../src/modules/oauth_provider/container/oauth.provider.container';
@@ -1058,6 +1061,85 @@ describe('Application', () => {
         // The app's catch-all API 404 route answers them.
         expect(fields).to.include({ method: 'GET', route: '*', status: 404, error_class: 'not_found' })
         expect(JSON.stringify(fields)).to.not.include('access-log-probe')
+      }
+    });
+
+    it('answers for dashboards as for an unknown address while either of their two switches is off', async () => {
+      // The constant of the build is off: then not even an organisation whose flag is on has them. Once it is on: the flag is off.
+      sandbox.stub(DashboardsFeature, 'isOn').resolves(!DASHBOARDS_AVAILABLE);
+      const served = (app as any).app as express.Express;
+      const server = http.createServer((req, res) => void served(req, res));
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address() as AddressInfo;
+      const ownToEachRequest = new Set(['date', 'x-request-id', 'etag', 'ratelimit-remaining', 'ratelimit-reset']);
+      const ask = (method: string, path: string, headers: Record<string, string>, body?: string): Promise<string> =>
+        new Promise((resolve, reject) => {
+          const req = http.request(
+            { host: '127.0.0.1', port, method, path, agent: false, headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), 'x-request-id': 'same', ...headers } },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on('data', (c: Buffer) => chunks.push(c));
+              res.on('end', () => {
+                const said = Object.entries(res.headers).filter(([name]) => !ownToEachRequest.has(name));
+                resolve(JSON.stringify([res.statusCode, said.sort(), Buffer.concat(chunks).toString()]).replace(/dashboardz/g, 'dashboards'));
+              });
+            },
+          );
+          req.on('error', reject);
+          req.end(body);
+        });
+      const claims = Buffer.from(JSON.stringify({ orgId: '64f0c0ffee0000000000000a', userId: '64f0c0ffee0000000000000b' })).toString('base64url');
+      const id = '/64f0c0ffee0000000000000d';
+      const addresses = ['', '/', '//', '/capabilities', '/preview', id, `/${id}`, `${id}/results`, '?search=x', '/%zz', ...(DASHBOARDS_AVAILABLE ? [] : ['?search=%3Cscript%3Ealert(1)%3C/script%3E'])];
+      // A build that serves them leaves markup to the routes, whose own checks tell it from script.
+      const bodies = ['{"definition":{}}', '{"a":', '[1]', ...(DASHBOARDS_AVAILABLE ? [] : ['{"definition":{"title":"<script>alert(1)</script>"}}'])];
+      try {
+        for (const headers of [{}, { authorization: `Bearer eyJhbGciOiJIUzI1NiJ9.${claims}.x` }] as Record<string, string>[])
+          for (const address of addresses)
+            for (const [method, body] of [['GET'], ['HEAD'], ['DELETE'], ['OPTIONS'], ...bodies.flatMap((b) => [['POST', b], ['PUT', b]])] as [string, string?][])
+              expect(await ask(method, `/api/v1/dashboards${address}`, headers, body), `${method} ${address} ${body ?? ''}`).to.equal(
+                await ask(method, `/api/v1/dashboardz${address}`, headers, body),
+              );
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    it('keeps no refusal of a body it cannot read where dashboards are served, and changes nothing where they are not', async () => {
+      const post = async (served: express.Express, path: string, body: string): Promise<[number, string | undefined, string]> => {
+        const server = http.createServer((req, res) => void served(req, res));
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        try {
+          return await new Promise((resolve, reject) => {
+            const req = http.request(
+              { host: '127.0.0.1', port: (server.address() as AddressInfo).port, method: 'POST', path, agent: false, headers: { 'content-type': 'application/json', 'x-request-id': 'same' } },
+              (res) => {
+                const chunks: Buffer[] = [];
+                res.on('data', (c: Buffer) => chunks.push(c));
+                res.on('end', () => resolve([res.statusCode ?? 0, res.headers['cache-control'], Buffer.concat(chunks).toString()]));
+              },
+            );
+            req.on('error', reject);
+            req.end(body);
+          });
+        } finally {
+          server.closeAllConnections();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+      };
+      sandbox.stub(availability, 'DASHBOARDS_AVAILABLE').value(true);
+      const flag = sandbox.stub(DashboardsFeature, 'isOn');
+      const serving = new Application();
+      await serving.initialize();
+      const bodies = [['{"a":', 400], [JSON.stringify('x'.repeat(10 * 1024 * 1024)), 413]] as const;
+      for (const [body, status] of bodies) {
+        const unknown = await post((serving as any).app, '/api/v1/dashboardz', body);
+        expect(unknown[0]).to.equal(status);
+        flag.resolves(true);
+        expect(await post((serving as any).app, '/api/v1/dashboards', body)).to.deep.equal([status, 'no-store', unknown[2]]);
+        flag.resolves(false);
+        expect(await post((serving as any).app, '/api/v1/dashboards', body), 'switched off').to.deep.equal(unknown);
       }
     });
 

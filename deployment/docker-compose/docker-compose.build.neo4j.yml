@@ -427,6 +427,8 @@ services:
       - GOVERNOR_BASELINE_MEMORY_MB=${GOVERNOR_BASELINE_MEMORY_MB:-}
       - INDEXING_LLM_MAX_CONCURRENCY=${INDEXING_LLM_MAX_CONCURRENCY:-}
       - MAX_CONCURRENT_INDEXING_LLM_CALLS=${MAX_CONCURRENT_INDEXING_LLM_CALLS:-}
+      - INDEXING_LLM_AUTO_CONCURRENCY=${INDEXING_LLM_AUTO_CONCURRENCY:-}
+      - INDEXING_LLM_AUTO_MAX=${INDEXING_LLM_AUTO_MAX:-}
       - PIPESHUB_CPU_BUDGET=${PIPESHUB_CPU_BUDGET:-}
       - PIPESHUB_MEMORY_BUDGET=${PIPESHUB_MEMORY_BUDGET:-}
       - PIPESHUB_CAPACITY_PROFILE=${PIPESHUB_CAPACITY_PROFILE:-}
@@ -666,6 +668,9 @@ services:
         hard: 60000
     restart: always
     environment:
+      # Neo4j's usage report and Neo4j Browser's usage analytics, both on by default.
+      - NEO4J_dbms_usage__report_enabled=false
+      - NEO4J_client_allow__telemetry=false
       - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD (SEC-D-06)}
       - NEO4J_PLUGINS=["apoc"]
       - NEO4J_dbms_security_procedures_unrestricted=apoc.*
@@ -963,6 +968,8 @@ services:
       - qdrant-storage-guard
       - ./entrypoint.sh
     environment:
+      # Qdrant reports anonymous usage to telemetry.qdrant.io unless this is set.
+      - QDRANT__TELEMETRY_DISABLED=true
       - PIPESHUB_QDRANT_STORAGE_VERSION=${PIPESHUB_QDRANT_STORAGE_VERSION:-}
       - QDRANT__SERVICE__API_KEY=${QDRANT_API_KEY:?set QDRANT_API_KEY to a random value, e.g. openssl rand -hex 24 (SEC-D-06)}
       # Performance optimizations

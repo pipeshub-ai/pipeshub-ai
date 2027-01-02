@@ -240,6 +240,7 @@ class GitHubExpected:
             inherit_permissions=True,
             preview_renderable=False,
             status=status,
+            source_status=_issue_source_status(issue),
             state_category=state_category_of(status),
             resolved_at=epoch_ms(issue.get("closed_at")),
             priority=_issue_priority(issue.get("issue_field_values")),
@@ -436,12 +437,24 @@ def _issue_status(issue: dict[str, Any]) -> str:
     finished from work that was abandoned, and collapsing both to "closed" loses that.
     """
     state = (issue.get("state") or "").lower()
-    if state != "closed":
-        return Status.REOPENED.value if state == "reopened" else Status.OPEN.value
     reason = (issue.get("state_reason") or "").lower()
+    if state != "closed":
+        # A reopened issue is open with the reason ``reopened``.
+        return Status.REOPENED.value if "reopened" in (state, reason) else Status.OPEN.value
     if reason in ("not_planned", "duplicate"):
         return Status.CANCELLED.value
     return Status.DONE.value
+
+
+def _issue_source_status(issue: dict[str, Any]) -> Optional[str]:
+    """The state and close reason in GitHub's words, as its issue page shows them."""
+    state = (issue.get("state") or "").lower()
+    reason = (issue.get("state_reason") or "").lower()
+    if state in ("open", "reopened"):
+        return "Reopened" if "reopened" in (state, reason) else "Open"
+    if state != "closed":
+        return None
+    return f"Closed as {reason.replace('_', ' ')}" if reason else "Closed"
 
 
 def _pr_status(pr: dict[str, Any]) -> str:

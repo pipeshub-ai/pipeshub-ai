@@ -10,7 +10,8 @@ tool showed by name alone (``ledger.remember_named``: a listing's folders, recor
 groups and apps, whose ids the reader's access check reads as it reads a
 record's, and the records an entity search took its names from) or counted
 (``ledger.remember_counted``: listed too, and again under `counted` where the run
-read nothing else of them). Public web
+read nothing else of them; ``ledger.remember_tallied``: the same of what a record
+query's figures rest on, under `tallied`, which counts for everyone but the asker). Public web
 results name no record and are left out. A chat message, an item that names no
 record, or a list past `MAX_SOURCES_READ`, makes it incomplete, which Node treats
 as unknown.
@@ -26,6 +27,7 @@ from typing import Any
 from app.modules.agents.privacy.ledger import (
     COUNTED_STATE_KEY,
     NAMED_STATE_KEY,
+    TALLIED_STATE_KEY,
     UNNAMED_STATE_KEY,
 )
 from app.utils.record_access import read_as_agent
@@ -88,6 +90,7 @@ def sources_read(
     tool_records: Iterable[Any] | None = None,
     known_record_ids: Iterable[Any] | None = None,
     counted_record_ids: Iterable[str] = (),
+    tallied_record_ids: Iterable[str] = (),
 ) -> dict[str, Any] | None:
     """The `sourcesRead` an answer carries; None when its tools read no record."""
     ids, complete = _shown([*(records or {}).values(), *(final_results or ()), *(tool_records or ())])
@@ -98,17 +101,32 @@ def sources_read(
             complete = False
     counted = sorted(set(counted_record_ids) - ids)
     ids.update(counted)
-    if not ids and complete:
+    tallied = sorted(set(tallied_record_ids) - ids)
+    if not ids and not tallied and complete:
         return None
-    ordered = sorted(ids)
-    if len(ordered) > MAX_SOURCES_READ:
-        return {"recordIds": ordered[:MAX_SOURCES_READ], "complete": False}
-    return {"recordIds": ordered, "complete": complete, **({"counted": counted} if counted else {})}
+    if len(ids) + len(tallied) > MAX_SOURCES_READ:
+        # Nothing says of a list that was cut which of it was only tallied, so none of that is on it.
+        return {"recordIds": sorted(ids)[:MAX_SOURCES_READ], "complete": False}
+    return {
+        "recordIds": sorted({*ids, *tallied}), "complete": complete,
+        **({"counted": counted} if counted else {}), **({"tallied": tallied} if tallied else {}),
+    }
 
 
 def only_counted(state: Mapping[str, Any]) -> set[str]:
     """The records the run's results counted (``remember_counted``) and did not return, surface or name, without the files
     that came with the question: the model was given those."""
+    return {str(i) for i in state.get(COUNTED_STATE_KEY) or ()} - _more_than_counted(state)
+
+
+def only_tallied(state: Mapping[str, Any]) -> set[str]:
+    """``only_counted`` of what a record query's figures rest on (``remember_tallied``), without what was counted as well."""
+    tallied = {str(i) for i in state.get(TALLIED_STATE_KEY) or ()} - {str(i) for i in state.get(COUNTED_STATE_KEY) or ()}
+    return tallied - _more_than_counted(state) if tallied else tallied
+
+
+def _more_than_counted(state: Mapping[str, Any]) -> set[str]:
+    """The records of which the run was given more than that they are there."""
     records = state.get("virtual_record_id_to_result")
     returned, _ = _shown([
         *(records.values() if isinstance(records, Mapping) else ()),
@@ -116,7 +134,7 @@ def only_counted(state: Mapping[str, Any]) -> set[str]:
     ])
     shown = {i for key in ("known_record_ids", NAMED_STATE_KEY) for i in state.get(key) or ()}
     files = {a.get("recordId") for a in state.get("attachments") or () if isinstance(a, Mapping)}
-    return {str(i) for i in state.get(COUNTED_STATE_KEY) or ()} - returned - shown - files
+    return {str(i) for i in returned | shown | files if i}
 
 
 def sources_read_of_state(state: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -130,13 +148,17 @@ def sources_read_of_state(state: Mapping[str, Any] | None) -> dict[str, Any] | N
             if isinstance(ids := state.get(key), (set, frozenset, list, tuple)) for i in ids
         ]
         counted = only_counted(state)
+        tallied = only_tallied(state)
         known.extend({*(state.get(COUNTED_STATE_KEY) or ())} - counted)
+        # A file the question brought is on the list only for what a figure says of it.
+        known.extend({*(state.get(TALLIED_STATE_KEY) or ())} - tallied - counted)
         read = sources_read(
             records=records if isinstance(records, Mapping) else None,
             final_results=_list(state.get("final_results")),
             tool_records=_list(state.get("tool_records")),
             known_record_ids=known,
             counted_record_ids=counted,
+            tallied_record_ids=tallied,
         )
         if state.get(UNNAMED_STATE_KEY):
             read = {**(read or {"recordIds": []}), "complete": False}
@@ -150,4 +172,4 @@ def _list(value: object) -> list[Any] | None:
     return value if isinstance(value, list) else None
 
 
-__all__ = ["MAX_SOURCES_READ", "only_counted", "sources_read", "sources_read_of_state"]
+__all__ = ["MAX_SOURCES_READ", "only_counted", "only_tallied", "sources_read", "sources_read_of_state"]

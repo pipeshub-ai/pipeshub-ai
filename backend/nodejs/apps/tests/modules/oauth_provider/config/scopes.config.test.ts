@@ -19,6 +19,7 @@ import {
   RetiredTokenScopes,
 } from '../../../../src/modules/oauth_provider/config/scopes.config'
 import { OAuthScopeNames } from '../../../../src/libs/enums/oauth-scopes.enum'
+import { DASHBOARDS_AVAILABLE } from '../../../../src/modules/dashboards/availability'
 
 describe('oauth_provider/config/scopes.config - coverage', () => {
   it('validateScopes marks unknown scopes invalid', () => {
@@ -168,7 +169,8 @@ describe('oauth_provider/config/scopes.config - coverage', () => {
     const missing = Object.values(OAuthScopeNames).filter(
       (name) => !(name in OAuthScopes) && !RetiredTokenScopes.has(name),
     )
-    expect(missing).to.deep.equal([])
+    // Its routes are served by no build yet. The change that serves them offers it, here and in the API docs.
+    expect(missing).to.deep.equal(DASHBOARDS_AVAILABLE ? [] : [OAuthScopeNames.DASHBOARD_READ])
   })
 
   it('config:write is retired: not grantable, and no other scope is', () => {

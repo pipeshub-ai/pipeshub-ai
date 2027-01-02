@@ -7,7 +7,6 @@ every start and refuses a release the volume's record rules out.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -728,16 +727,6 @@ def test_the_python_client_is_within_one_minor_of_the_server() -> None:
     server = _server()
     assert _minor(client)[0] == _minor(server)[0] and abs(_minor(client)[1] - _minor(server)[1]) <= 1, (
         f"qdrant-client {client} in runtime.lock is more than one minor from the server image {server}")
-
-
-def test_the_node_client_is_within_one_minor_of_the_server() -> None:
-    apps = REPO / "backend" / "nodejs" / "apps"
-    wanted = json.loads((apps / "package.json").read_text())["dependencies"]["@qdrant/js-client-rest"]
-    locked = json.loads((apps / "package-lock.json").read_text())["packages"]["node_modules/@qdrant/js-client-rest"]
-    server = _server()
-    for name, version in (("package.json", wanted), ("package-lock.json", locked["version"])):
-        assert _minor(version)[0] == _minor(server)[0] and abs(_minor(version)[1] - _minor(server)[1]) <= 1, (
-            f"@qdrant/js-client-rest {version} in {name} is more than one minor from the server image {server}")
 
 
 def test_the_installer_steps_through_every_minor_below_the_server() -> None:

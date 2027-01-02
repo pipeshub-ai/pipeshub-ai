@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
 # DEV-ONLY: the e2e lane's PgBouncer (docker-compose.pg.yml) in transaction mode, as an install runs it in front of the
-# document store: the logins the app uses (node, jobs) with their passwords, and the targeted reset of
+# document store and the graph: the logins the app uses with their passwords, and the targeted reset of
 # backend/python/app/core/db/README.md (no client resets its session; the pooler does, after every transaction).
 set -euo pipefail
 dir=/tmp/pgbouncer
 mkdir -p "$dir"
 umask 077
 printf '"pipeshub_node_login" "%s"\n"pipeshub_jobs" "%s"\n' "$PG_NODE_PASSWORD" "$PG_JOBS_PASSWORD" >"$dir/users.txt"
+for service in CONNECTORS QUERY INDEXING KV; do
+  password="PG_${service}_PASSWORD"
+  [[ -z "${!password:-}" ]] || printf '"pipeshub_%s_login" "%s"\n' "${service,,}" "${!password}" >>"$dir/users.txt"
+done
 cat >"$dir/pgbouncer.ini" <<INI
 [databases]
 ${PG_DATABASE} = host=postgres port=5432 dbname=${PG_DATABASE}
+; The same database under the names an install gives its sign-in reads and its Knowledge Hub reads (postgres/pgbouncer.ini).
+${PG_DATABASE}_kh = host=postgres port=5432 dbname=${PG_DATABASE}
+${PG_DATABASE}_signin = host=postgres port=5432 dbname=${PG_DATABASE} max_db_connections=12
 [pgbouncer]
 listen_addr = 0.0.0.0
 listen_port = 6432

@@ -22,7 +22,7 @@ class TestArtifactType:
 
     def test_member_count(self):
         from app.models.entities import ArtifactType
-        assert len(ArtifactType) == 10
+        assert len(ArtifactType) == 11
 
     def test_is_str_enum(self):
         from app.models.entities import ArtifactType

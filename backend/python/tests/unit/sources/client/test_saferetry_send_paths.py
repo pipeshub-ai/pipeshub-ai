@@ -75,6 +75,8 @@ DIRECT_HTTP: dict[str, str] = {
     "app.agents.actions.util.attachments": "reads attachments from blob storage (GET)",
     "app.agents.actions.util.blob_staging": "reads staged blobs (GET)",
     "app.agents.actions.jira.jira": "httpx exception types only, no request",
+    "app.agents.actions.jira.write_outcome": "httpx exception types only, no request",
+    "app.agents.actions.jira_data_center.jira_data_center": "httpx exception types only, no request",
     # Main's attachment uploads: the request goes through the connector's datasource (send_upload); httpx only names
     # the timeout it reports.
     "app.agents.actions.jira.attachments": "httpx exception types only, no request",

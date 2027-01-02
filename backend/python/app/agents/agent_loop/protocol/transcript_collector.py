@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict
 from app.agent_loop_lib.agent.tool_loop import RESULT_PREVIEW_CHARS
 from app.agent_loop_lib.events.base import EventEmitter, EventType, ToolCallStatus
 from app.agents.agent_loop.protocol.result_views import ResultViewBudget
+from app.agents.agent_loop.server_lists import without_list_offer
 from app.edition import TOOL_ARGS_PREVIEW_CHARS
 from app.utils.citations import (
     kept_citation_link_text,
@@ -162,7 +163,11 @@ def serialize_tool_args(args: object) -> str:
 
 
 class MessagePart(TypedDict, total=False):
-    type: Literal["text", "reasoning", "tool_call", "sub_agent", "mcp_sign_in", "context_compacted", "notice"]
+    type: Literal["text", "reasoning", "tool_call", "sub_agent", "mcp_sign_in", "context_compacted", "notice", "dashboard_proposal"]
+    # On a `dashboard_proposal` part (`actions/dashboards/tools.py`): a dashboard suggested to the person who asked. Theirs
+    # alone: no other reader of the answer is given it, nor a later model.
+    proposalId: str
+    definition: dict[str, Any]
     # On a `notice` part: what the run went without (`item`, an MCP server's name), why, and where to fix it.
     code: str
     item: str
@@ -222,7 +227,7 @@ def saved_text(text: str, ref_to_url: Mapping[str, str] | None, cap: int | None 
 
     A signed storage link loses its signature: the stored step outlives the link's purpose,
     and later turns read the step's summary, not this copy."""
-    text, expanded, unresolved = rewrite_request_refs(text, ref_to_url)
+    text, expanded, unresolved = rewrite_request_refs(without_list_offer(text), ref_to_url)
     text = hide_storage_signatures(text)
     if cap is not None and len(text) > cap:
         text = _head_outside_url(text, cap - 1) + "…"

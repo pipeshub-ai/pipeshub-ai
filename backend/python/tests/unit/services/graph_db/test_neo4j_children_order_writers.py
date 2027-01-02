@@ -59,6 +59,7 @@ UNTOUCHED = {
     "_cypher_log_deletion": "a deletion log node (no record, name, stub flag or edge); the delete it goes with is its caller's",
     "log_scope_deletion": "a deletion log node (no record, name, stub flag or edge)",
     "backfill_role_carriers": "an App's role carriers and their cursor",
+    "backfill_chat_authors": "a chat record's author edges, copied from its INVOLVED_IN members, and the App's cursor, claim and stamp",
     "_carry_role_carriers_forward": "an App's role carriers and their cursor",
     "backfill_indexed_copy_flags": "a record's indexed-copy flag",
     "batch_create_entity_relations": "entity relation edges",
@@ -257,6 +258,7 @@ _BOUND = re.compile(r"\((\w+):(?:Record|RecordGroup|\{[^}]*\})[^)]*\)|\[(\w+):(?
 # Public methods the scan flags whose result carries no whole document of those, and why.
 NO_DOCUMENT_HANDED_OUT = {
     "update_node": "returns whether a node was written",
+    "backfill_chat_authors": "returns whether its claim held and the page's size; the page's records never leave the statement",
     "find_named_nodes": "returns named fields (id, names, email) of users and people; the subquery's node never leaves the statement",
     "find_nodes_by_emails": "returns named fields (id, names, email) of users and people; the subquery's node never leaves the statement",
     "batch_update_nodes": "returns whether every node was written",

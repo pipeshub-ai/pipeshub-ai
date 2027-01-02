@@ -146,6 +146,15 @@ class Steps:
     read: Callable[..., t.Shown] = read_result
 
 
+def without_hidden_containers(tile: t.Tile, request: t.Request) -> t.Tile:
+    """The tile without the containers the asker is not shown, where one they are shown is left: as the service asks it."""
+    if not t.names_containers_apart(tile, request):
+        return tile
+    return dataclasses.replace(tile, where=tuple(
+        {**c, "in": [i for i in c["in"] if t.reaches_container(i, request)] or c["in"]} if c.get("field") == "container" else c
+        for c in tile.where))
+
+
 async def shown(
     records: list[w.Record], tile: t.Tile, request: t.Request, steps: Steps = Steps(), *, stop_after: int | None = None,
 ) -> t.Shown:
@@ -155,7 +164,7 @@ async def shown(
     provider = steps.provider(records)
     context = await steps.context(provider, request)
     limits = {} if stop_after is None else {"window": stop_after, "deadline_seconds": 0.0}
-    result = await steps.run(provider, context, query_args(tile), request, **limits)
+    result = await steps.run(provider, context, query_args(without_hidden_containers(tile, request)), request, **limits)
     mine_only = t.needs_me(tile.where, request.asker)
     holds_a_role = True
     if mine_only and not result.total:
@@ -169,7 +178,7 @@ def first_window(
 ) -> tuple[frozenset[str], bool]:
     """The candidates a run gets to when it stops after one window, newest first, and whether any were left."""
     apps = {w.RECORD_LEVEL_APP, *w.APP_GRANTS[request.asker]}
-    named = [c["in"] for c in tile.where if c.get("field") == "container"]
+    named = [c["in"] for c in without_hidden_containers(tile, request).where if c.get("field") == "container"]
     for containers in named:
         if not any(t.reaches_container(c, request) for c in containers):
             apps &= w.APP_LEVEL_APPS

@@ -699,6 +699,8 @@ class PipesHubEngineAssembler:
                     plan=False,
                     # ADR-MEM-04 D4: a forget is asked for in chat, of the chat's own model.
                     forget=False,
+                    # The gateway journals no proposal yet.
+                    dashboards=False,
                     log=log,
                     lazy_mcp=mcp_at_first_use(policy.tool_disclosure(), deep=False),
                 )

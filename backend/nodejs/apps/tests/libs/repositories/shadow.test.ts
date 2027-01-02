@@ -135,6 +135,11 @@ describe('shadow reads (DOC_STORE=shadow)', () => {
     expect(counts['connectors-config:diff']).to.equal(1);
   });
 
+  it('the reads of dashboards that are not named like one are reads', () => {
+    for (const read of ['history', 'readersOf']) expect(isReadMethod(read), read).to.equal(true);
+    for (const write of ['create', 'saveVersion', 'setShares', 'unshareAll', 'remove', 'handOver', 'giveBack', 'erasePerson']) expect(isReadMethod(write), write).to.equal(false);
+  });
+
   it('every repository method that looks like a read is classified (a new one must be added to the list or named so it is not one)', () => {
     const root = join(__dirname, '../../../src/libs/repositories');
     const looksRead = /^(find|get|list|count|exists?|search|lookup|has|resolve|read|fetch|load|query|check|select|stats|page)/;
@@ -150,24 +155,25 @@ describe('shadow reads (DOC_STORE=shadow)', () => {
   const g = (id: string, users?: string[]) => ({ _id: id, name: `n-${id}`, type: 'custom', ...(users && { users }) });
   const holder = (accountId: string) => ({ address: `${accountId}@example.com`, accountId, hold: null, life: null, switchedOff: false });
   // [method, MongoDB answer, the same in another order, a real difference]
-  const groupReads: Array<[string, unknown, unknown, unknown]> = [
+  const groupReads: Array<[string, unknown, unknown, unknown, string?]> = [
     ['groupsOfUser', [g('g1'), g('g2')], [g('g2'), g('g1')], [g('g1'), { ...g('g2'), name: 'other' }]],
     ['summariesForUsers', [g('g1', ['u1', 'u2']), g('g2', ['u3'])], [g('g2', ['u3']), g('g1', ['u2', 'u1'])], [g('g1', ['u1']), g('g2', ['u3'])]],
     ['memberIdsOfTypes', ['u1', 'u2', 'u2'], ['u2', 'u1', 'u2'], ['u1', 'u2']],
+    ['readersOf', ['u1', 'u2'], ['u2', 'u1'], ['u1'], 'dashboard'],
     ['findHolders', [holder('a1'), holder('a2')], [holder('a2'), holder('a1')], [holder('a1'), { ...holder('a2'), hold: 'full' }]],
     ['listIngestClientIds', ['c1', 'c2'], ['c2', 'c1'], ['c1']],
   ];
-  for (const [method, left, reordered, different] of groupReads) {
+  for (const [method, left, reordered, different, repo = 'group'] of groupReads) {
     it(`${method} is compared in any order: the same answer reordered is equal, a real difference is reported`, async () => {
       const read = (answer: unknown) =>
-        shadowWrap('group', { [method]: async () => left }, () => ({ [method]: async () => answer }), runPg)[method]!();
+        shadowWrap(repo, { [method]: async () => left }, () => ({ [method]: async () => answer }), runPg)[method]!();
       await read(reordered);
       await wait(100);
-      expect(counts['group:equal'], 'reordered').to.equal(1);
-      expect(counts['group:diff'], 'reordered').to.equal(undefined);
+      expect(counts[`${repo}:equal`], 'reordered').to.equal(1);
+      expect(counts[`${repo}:diff`], 'reordered').to.equal(undefined);
       await read(different);
       await wait(100);
-      expect(counts['group:diff'], 'different').to.equal(1);
+      expect(counts[`${repo}:diff`], 'different').to.equal(1);
     });
   }
 

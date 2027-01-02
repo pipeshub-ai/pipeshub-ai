@@ -9,6 +9,7 @@ import {
 } from '../domain/session-audience';
 import { RunTranscript } from '../ports/conversation-writer';
 import { JournalEvent } from '../domain/journal';
+import { DASHBOARD_PROPOSAL_PART } from '../domain/dashboard-proposals';
 import { GVISOR_REQUIRED_MESSAGE } from '../domain/engine-isolation';
 import { codePoints } from './text-filter';
 import {
@@ -68,6 +69,18 @@ export function compactedParts(timeline: Timeline): MessagePart[] {
     ? []
     : [{ type: 'context_compacted', compacted, runId: timeline.runId }];
 }
+
+/**
+ * The dashboards the run suggested, each a part of its own type on the answer's row (or the failure's). The type is what
+ * keeps them to the person who asked: a reader of somebody else's answer is given its text parts and job cards alone,
+ * while a field of the row would be copied to them.
+ */
+export const proposalParts = (timeline: Timeline): MessagePart[] =>
+  timeline.proposals.map((proposal) => ({
+    type: DASHBOARD_PROPOSAL_PART,
+    ...proposal,
+    runId: timeline.runId,
+  }));
 
 /** A steering message as a part, where the run took it (or at the end, untaken). */
 export function inputPart(input: InputView, runId: string): MessagePart {
@@ -432,6 +445,7 @@ export function buildParts(timeline: Timeline): MessagePart[] {
   }
   // Sent while the run ran but never taken (it stopped or ran out of turns): after the answer.
   inputsAfter(null);
+  parts.push(...proposalParts(timeline));
   // Main's sign-in card, last (`AnswerFinalizer._attach_parts`); an audience other than the owner keeps only
   // the final text part (`sharedCompletion`).
   if (answer?.mcpSignIn !== undefined) {
@@ -899,6 +913,7 @@ export function failureParts(timeline: Timeline): MessagePart[] {
     ]
       .sort((a, b) => a.seq - b.seq)
       .map((entry) => entry.part),
+    ...proposalParts(timeline),
   ];
 }
 

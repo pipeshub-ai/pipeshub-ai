@@ -2367,6 +2367,16 @@ describe('the reader check: who may see an answer', () => {
       expect(view.content).to.equal('')
     })
 
+    it('nothing of a dashboard it suggests, hidden or removed', () => {
+      const definition = { title: 'Overdue of R', queries: { q: { where: [{ container: { ids: [R] } }] } } }
+      const a = answer('Here is a dashboard.', { parts: [{ type: 'text', text: 'Here.' }, { type: 'dashboard_proposal', proposalId: 'dpr_1', definition, dashboardId: 'd1', baseVersion: 2 }] }, { direct: { records: [R] } })
+      const views = [hiddenView(a), ...(['no_access', 'personal', 'deleted'] as const).map((reason) => hiddenRowFor(a, { verdict: 'hidden', reason } as never, { userId: BOB }))]
+      for (const view of views) {
+        expect(view.parts).to.deep.equal([])
+        expect(JSON.stringify(view)).to.not.match(/dashboard_proposal|dpr_1|Overdue|baseVersion/)
+      }
+    })
+
     it('who asked, also when the row names them only as its sender', () => {
       const a = answer('R says.', { requestedBy: undefined, senderId: CAROL }, { direct: { records: [R] } })
       const view = hiddenView(a)
@@ -2389,11 +2399,22 @@ describe('the reader check: who may see an answer', () => {
     it("an answer whose label is incomplete reads as made with its asker's access, never as content the reader lacks", () => {
       const ran = answer('F(15) is 610.', {}, { complete: false, incomplete: ['harness_label_incomplete'] })
       const shown = hiddenRowFor(ran, { verdict: 'hidden', reason: 'label_incomplete' }, { userId: CAROL })
-      expect(shown.content).to.equal("You can't see this answer. It was made with the access of the person who asked.")
+      expect(shown.content).to.equal("You can't see this answer. It was made with the access of the person who asked. Ask the question yourself to get an answer from what you can open.")
       expect(shown.answerHidden).to.include({ reason: 'personal' })
       // A stop before its label was whole still says it was stopped.
       const stopped = { ...ran, status: 'stopped' }
       expect((hiddenRowFor(stopped, { verdict: 'hidden', reason: 'label_incomplete' }, { userId: CAROL }).answerHidden as { reason: string }).reason).to.equal('stopped')
+    })
+
+    it('an answer whose sources are not known says that with or without a reader named: nobody lost a source', () => {
+      const row = answer('F(15) is 610.')
+      const unnamed = { redacted: true, reason: 'sources_not_known' }
+      for (const of of [undefined, { userId: CAROL }]) {
+        const shown = hiddenRowFor(row, { verdict: 'hidden', reason: 'unnamed' }, of)
+        expect(shown.answerHidden).to.deep.equal(unnamed)
+        expect(shown.content).to.match(/^Not everyone in this chat can see this answer, because its sources aren't known\. Ask the question yourself/)
+      }
+      expect(hiddenRowFor(row, { verdict: 'hidden', reason: 'sources' }).answerHidden).to.include({ reason: 'no_longer_accessible' })
     })
 
     it("a person's own failed run hides from them as an answer does", () => {
@@ -2591,7 +2612,7 @@ describe('the reader check: who may see an answer', () => {
     it("made with its asker's own access: a tool, server or skill on her sign-in", async () => {
       const a = answer('From your tracker.', {}, { direct: { records: [R], personal: [DANA] } })
       expect(await told(CAROL, a, world([a]))).to.deep.equal({
-        content: "You can't see this answer. It was made with the access of the person who asked.",
+        content: "You can't see this answer. It was made with the access of the person who asked. Ask the question yourself to get an answer from what you can open.",
         reason: 'personal',
       })
     })
@@ -2743,7 +2764,7 @@ describe('the reader check: who may see an answer', () => {
       const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
       for (const who of [BOB, CAROL]) {
         const { rows } = await readerView(reader(who), session, [q, a], { deps: w.deps, member: true, perRecordView })
-        expect(rows[1], who).to.deep.include({ content: "You can't see this answer. It was made with the access of the person who asked.", answerHidden: { redacted: true, reason: 'personal' } })
+        expect(rows[1], who).to.deep.include({ content: "You can't see this answer. It was made with the access of the person who asked. Ask the question yourself to get an answer from what you can open.", answerHidden: { redacted: true, reason: 'personal' } })
         expect(JSON.stringify(rows[1]), who).to.not.include('R says.')
       }
       const dana = await readerView(reader(DANA), session, [q, a], { deps: w.deps, member: true, perRecordView })

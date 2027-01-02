@@ -129,24 +129,38 @@ fi
 if [[ "${E2E_FAKE_SLACK:-}" == "1" ]]; then
   start slack-bot bash -c 'cd /app/backend && exec node dist/integrations/slack-bot/src/index.js'
 fi
-start connectors python /e2e/pyrun.py app.connectors_main
+# Where the graph is on PostgreSQL, each process signs in as its own service, as the image's process monitor has it
+# (process_monitor.sh use_own_pg_login). `env` becomes the process, so the pid written down is still the process's own.
+AS=()
+as_service() {
+  local url="PG_CORE_${1^^}_URL"
+  AS=()
+  [[ -z "${!url:-}" ]] || AS=(env "PG_RUNTIME_SERVICE=$1" "PG_CORE_URL=${!url}")
+}
+as_service connectors
+start connectors "${AS[@]}" python /e2e/pyrun.py app.connectors_main
+as_service query
 if [[ "${E2E_SUPERVISE_QUERY:-}" == "1" ]]; then
-  start_supervised query python /e2e/pyrun.py app.query_main
+  start_supervised query "${AS[@]}" python /e2e/pyrun.py app.query_main
 else
-  start query python /e2e/pyrun.py app.query_main
+  start query "${AS[@]}" python /e2e/pyrun.py app.query_main
 fi
+# The gateway and the worker have no login of their own: they take the connectors' (process_monitor.sh).
+as_service connectors
 # The image's process monitor starts the gateway with the harness (ADR-OPS-06); a lane with it off (run.sh off) runs none.
 if [[ "${AGENT_HARNESS_WORKER_ENABLED:-false}" == "true" ]]; then
-  start model-gateway python /e2e/pyrun.py app.model_gateway_main
+  start model-gateway "${AS[@]}" python /e2e/pyrun.py app.model_gateway_main
 fi
 # QA-6 (matrix lane): knowledge rows read a record the stack indexed itself, parsed in-process and embedded
 # by the scripted model's /v1/embeddings.
 # Supervised: indexing exits when the connector service is not up yet, and the image's process monitor starts it again.
 if [[ "${E2E_INDEXING:-}" == "1" ]]; then
-  start_supervised indexing python /e2e/pyrun.py app.indexing_main
+  as_service indexing
+  start_supervised indexing "${AS[@]}" python /e2e/pyrun.py app.indexing_main
+  as_service connectors
 fi
 if [[ "${E2E_DURABLE:-}" == "1" && "${AGENT_HARNESS_WORKER_ENABLED:-false}" == "true" ]]; then
-  start_supervised worker python /e2e/pyrun.py app.harness_main
+  start_supervised worker "${AS[@]}" python /e2e/pyrun.py app.harness_main
 fi
 
 # A stop (`docker compose stop`, its TERM forwarded by the init) reaches the processes themselves, as the image's

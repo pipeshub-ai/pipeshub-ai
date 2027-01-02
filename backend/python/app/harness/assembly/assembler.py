@@ -216,6 +216,7 @@ from harness_core.journal.types import (
     AGENT_READS,
     ANSWER_SOURCES,
     ATTACHMENT_COUNT,
+    DASHBOARD_PROPOSALS,
     LABEL_UNNAMED_READS,
     OUTCOME_LEDGER,
     OUTCOME_WORDS,
@@ -280,6 +281,7 @@ if TYPE_CHECKING:
 
     from pydantic import JsonValue
 
+    from app.agents.agent_loop.context import AgentContext
     from app.agents.agent_loop.mcp_lazy import LazyMcpServers
     from app.config.configuration_service import ConfigurationService
     from app.control_plane.runtime.types import ItemLoad
@@ -1352,6 +1354,7 @@ async def load_run_tools(
     check_skills: bool = True,
     plan: bool = True,
     forget: bool = True,
+    dashboards: bool = True,
     lazy_mcp: bool = False,
 ) -> RunTools:
     """Sources, then the catalog the pin allows, then the pinned items at their pinned digests (CPD-7).
@@ -1418,6 +1421,10 @@ async def load_run_tools(
     if scheduling:
         sourced.extend(scheduling)
         by_source["schedules"] = len(scheduling)
+    counting = await dashboard_tools(env.context, run, claim, registry) if dashboards else []
+    if counting:
+        sourced.extend(counting)
+        by_source["dashboards"] = len(counting)
     for viewing in workspace_tools(workspace):
         registry.register_tool(viewing)
         workspace_id = f"{PLATFORM}@workspace/{viewing.name}"
@@ -1975,6 +1982,29 @@ async def schedule_tools(
         registry.register_tool(tool)
     register_schedules_toolset(registry, [t.name for t in tools])
     return [SourcedTool(t.name, TOOL_IDS[t.name], None, provenance=NO_CONTENT_RULE) for t in tools]
+
+
+async def dashboard_tools(context: AgentContext, run: RunContext, claim: NodeClaim, registry: ToolRegistry) -> list[SourcedTool]:
+    """Registers the ``dashboards`` toolset (preview, propose) for a run a person started in the web app, which is where a
+    proposal has somebody to see it: not a child run nor one a schedule or trigger fired, and only under a Node that
+    takes a proposal and shows it to its person alone. Whether this build and this run may have them is
+    ``offered_in``'s, the same as for the classic chat."""
+    from app.agents.actions.dashboards.tools import TOOL_IDS as DASHBOARD_TOOL_IDS
+    from app.agents.actions.dashboards.tools import add_to, offered_in
+
+    child = claim.spec.run_kind == "child" or run.sub_agent is not None
+    if (
+        child
+        or getattr(claim, "trigger_context", None) is not None
+        or not run.web_app
+        or not claim.journal_accepts(DASHBOARD_PROPOSALS)
+        or not await offered_in(context)
+    ):
+        return []
+    return [
+        SourcedTool(name, DASHBOARD_TOOL_IDS[name], None, provenance=platform_rule(name, DASHBOARD_TOOL_IDS[name]))
+        for name in add_to(registry, context)
+    ]
 
 
 def run_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> _RunMemory | None:

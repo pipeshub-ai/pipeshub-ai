@@ -977,14 +977,14 @@ jobs:
           python3 ../../scripts/assert_no_skips.py junit-ocr-memory.xml --min-tests 10 \
             --expect-suite 'tests.unit.modules.ocr.memory_limit.test_ocr_under_a_memory_limit=10'
 
-  # What a dashboard tile must show each person, compared with find_records over 10,000 generated worlds; a pull request
-  # compares 200 of them in its shard. A job of its own, as a shard has no room for it under its limit.
+  # What a dashboard tile must show each person, compared with find_records and with the tiles the service answers, each
+  # over 10,000 generated worlds; a pull request compares 200 of them in its shard. A job of its own, as a shard has no room for it under its limit.
   dashboard-reference-worlds:
     # The weekly coverage run calls this workflow too, and has no use for it.
     needs: rerun-gate
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.generate-coverage-reports && !contains(needs.rerun-gate.outputs.passed, '"dashboard-reference-worlds"')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 95
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1013,6 +1013,23 @@ jobs:
           pytest -p no:cacheprovider tests/unit/modules/dashboards/test_reference_equals_find_records.py \
             -n logical --dist load --timeout=60 --junitxml=junit-dashboard-worlds.xml
           python3 ../../scripts/assert_no_skips.py junit-dashboard-worlds.xml --min-tests 62
+
+      - name: Answer the tiles of 10,000 worlds
+        timeout-minutes: 50
+        working-directory: backend/python
+        env:
+          DASHBOARD_WORLDS: '10000'
+          DASHBOARD_DRAWN_WORLDS: '4000'
+          DASHBOARD_OUTAGES: '200'
+          DASHBOARD_SEED: ${{ github.run_id }}
+        run: |
+          # Against the reference; with what a person cannot open left out or renamed; with every read failing in turn; for the
+          # first thousand, under each limit a chat can have; and the reports made of them, against the records they name.
+          pytest -p no:cacheprovider tests/unit/modules/dashboards/test_tiles_against_reference.py \
+            tests/unit/modules/dashboards/test_noninterference.py tests/unit/modules/dashboards/test_outage.py \
+            tests/unit/modules/dashboards/test_run_scope.py tests/unit/modules/dashboards/test_report_sources.py \
+            -n logical --dist load --timeout=60 --junitxml=junit-dashboard-tiles.xml
+          python3 ../../scripts/assert_no_skips.py junit-dashboard-tiles.xml --min-tests 185
 
   python-unit-tests:
     needs: [rerun-gate, changes, python-unit, python-ocr-tools, python-coverage, python-agent-evals, python-integration-offline, python-spend-redis]

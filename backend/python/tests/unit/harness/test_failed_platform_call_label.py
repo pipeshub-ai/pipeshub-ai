@@ -11,7 +11,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.agents.actions.knowledge_graph.entity_search_surface import (
+    FIND_RECORDS_TOOL_NAME,
+)
+from app.agents.actions.knowledge_graph.ops import record_query
 from app.agents.agent_loop.artifact_provenance import (
+    answer_sources_read,
     request_provenance,
     request_sources,
 )
@@ -19,6 +24,7 @@ from app.agents.agent_loop.tool_adapter import PipesHubStructuredToolAdapter
 from app.config.constants.arangodb import CollectionNames
 from app.harness.assembly.tool_sources import PLATFORM
 from app.harness.citations import EVENT as CITATIONS_EVENT
+from app.harness.gateway.citations import JournalCitationSink
 from app.harness.labels import (
     SessionSourceLedger,
     _accounted_call,
@@ -45,6 +51,13 @@ from harness_core.testing.contracts.source_ledger import ATTEMPT, ENGINE, Stream
 from harness_core.tools.durable_port import RegistryToolPort
 from harness_core.tools.registry import ToolRegistry
 from harness_core.tools.tags import TAG_EFFECT_WRITE, TAG_PROVIDER_PLATFORM
+from tests.unit.agents.actions.knowledge_graph.test_find_records_clear_answers import (
+    Asker,
+    field,
+)
+from tests.unit.agents.actions.knowledge_graph.test_find_records_names_what_it_tells import (
+    tracker,
+)
 from tests.unit.harness.engines.test_named_records import (  # noqa: F401
     ORG,
     OWNER,
@@ -416,7 +429,7 @@ def test_only_code_whose_texts_were_read_says_itself_that_a_call_was_not_valid()
     code = re.compile(r"""["']invalid_call["']|\bINVALID_CALL\b""")
     used = {str(p.relative_to(root)) for top in ("app", "harness_core") for p in (root / top).rglob("*.py") if code.search(p.read_text())}
     assert used == {
-        *(f"app/agents/actions/{name}.py" for name in ("artifacts/artifacts", "knowledge_graph/knowledge_graph")),
+        *(f"app/agents/actions/{name}.py" for name in ("artifacts/artifacts", "dashboards/tools", "knowledge_graph/knowledge_graph")),
         *(f"app/agents/actions/knowledge_graph/ops/{name}.py" for name in ("__init__", "search", "time_range", "timeline")),
         *(f"app/agents/agent_loop/{name}.py" for name in ("public_error", "schedule_tool", "tool_adapter", "tool_approvals")),
         *(f"app/harness/{name}.py" for name in ("assembly/plan", "memory_asks", "schedules")),
@@ -443,6 +456,36 @@ async def test_a_table_made_of_a_record_keeps_the_record_s_name_when_its_query_f
     _outcome(turn.stream, "run-0", invocation, ending)
     assert not _failed_opaque_calls(turn.stream.events)
     assert request_sources(turn.state) == {"rec-sheet"}
+
+
+@pytest.mark.parametrize("through", ["the loop", "the gateway"])
+@pytest.mark.parametrize("ends", ["error", "ok"])
+async def test_a_record_query_that_failed_after_it_began_to_read_leaves_the_answer_not_whole(
+    monkeypatch: pytest.MonkeyPatch, ends: str, through: str,
+) -> None:
+    """Its failure alone closes nothing, as that of any tool that names its records: only the mark it leaves does, so the
+    mark has to reach the journal and the answer's own list with a call that failed too."""
+    ask, graph = Asker(monkeypatch), tracker()
+    turn = _Turn(run_id="run-0", **ask.state, graph_provider=graph)
+    if ends == "error":
+        monkeypatch.setattr(record_query, "run_record_query", AsyncMock(side_effect=record_query.QueryNotRunnable("too broad")))
+    call, invocation = turn.asked(FIND_RECORDS_TOOL_NAME, f"{PLATFORM}@knowledgegraph/find_records")
+    ok, _ = await record_query.execute_find_records(turn.state, where=[field("priority", "HIGH")], limit=0)
+    assert ok is (ends == "ok")
+    turn.state["all_tool_results"].append({"tool_name": FIND_RECORDS_TOOL_NAME, "status": "success" if ok else "error"})
+    if through == "the loop":
+        await turn.answered(call, error=not ok)
+    else:
+        turn.add(JournalCitationSink(turn.state, turn.presenter.citations_for).record(invocation))
+    _outcome(turn.stream, "run-0", invocation, ends)
+
+    recorded = [e.data for e in turn.stream.events if e.type == CITATIONS_EVENT]
+    assert any("" in cast("list[str]", data.get("knownRecordIds") or []) for data in recorded) is not ok
+    assert not _failed_opaque_calls([e for e in turn.stream.events if e.type != "tool.outcome"])
+    turn.ledger.apply(turn.stream.events)
+    assert (turn.ledger.source_records("run-0") is not None) is ok
+    assert answer_sources_read(turn.state)["complete"] is ok
+    assert (request_sources(turn.state) is not None) is ok
 
 
 async def test_a_file_of_the_chat_loop_s_next_turn_names_no_source_after_a_failed_call() -> None:

@@ -161,6 +161,7 @@ from app.services.llm_gateway.fleet_redis import (
     open_fleet_redis,
 )
 from app.services.llm_gateway.gateway import get_llm_gateway
+from app.services.llm_gateway.llm_window import StageSlots, process_window
 from app.services.llm_gateway.rate_bucket import set_home_loop
 from app.services.llm_gateway.trial_lease import get_trial_renewer
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
@@ -3866,6 +3867,16 @@ async def start_kafka_consumers(
             )),
         )
 
+        window = process_window()
+        stage_slots: dict[str, StageSlots] = {}
+        if window is not None and window.mode == "on":
+            stage_slots = pipeline_runtime.window_stage_slots(window)
+            setattr(
+                app_container,
+                "llm_window_task",
+                spawn_detached(_refresh_stage_slots(list(stage_slots.values()))),
+            )
+
         async def start_stage_consumers() -> None:
             # Bound only once the topics exist: Kafka holds a send to a missing topic for its
             # metadata timeout, and the record handler's hand-off would wait with it.
@@ -3897,6 +3908,7 @@ async def start_kafka_consumers(
                             stage=stage_name,
                             limit=pipeline_runtime.stage_limits[stage_name],
                             workers=_indexing_worker_count(),
+                            live_limit=stage_slots.get(stage_name),
                         ),
                         worker=worker,
                     )
@@ -4040,6 +4052,11 @@ async def _send_hold_notice(producer: Any, document: dict[str, Any]) -> bool:  #
         return bool(await producer.send_message(topic=Topic.NOTIFICATION.value, message=notification_message(document, org), key=key))
 
 
+async def _refresh_stage_slots(slots: list[StageSlots]) -> None:
+    """Keep the stage consumers' permits in step with the model windows until cancelled."""
+    await asyncio.gather(*(slot.run() for slot in slots))
+
+
 async def _run_provider_hold_leader(
     fleet: FleetRedis,
     concurrency_manager: IDistributedLeaseManager | None,
@@ -4070,7 +4087,7 @@ async def stop_kafka_consumers(container: IndexingAppContainer, *, close_worker_
 
     logger = container.logger()
     # A stage start still waiting for its topics must not start consumers once these stop.
-    for attr in ("stage_startup_task", "record_title_startup_task", "priority_startup_task", "provider_hold_task"):
+    for attr in ("stage_startup_task", "record_title_startup_task", "priority_startup_task", "provider_hold_task", "llm_window_task"):
         startup = getattr(container, attr, None)
         if isinstance(startup, asyncio.Task) and not startup.done():
             _ = startup.cancel()

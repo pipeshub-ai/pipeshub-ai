@@ -310,6 +310,9 @@ export const selectCustomSourcesEnabled = (s: Pick<FeatureFlagsState, 'flags'>) 
 export const selectKnowledgeGraphEnabled = (s: Pick<FeatureFlagsState, 'flags'>) =>
   s.flags?.ENABLE_KNOWLEDGE_GRAPH_VIEW === true;
 
+/** Dashboards are off unless the server says they are on; "not yet loaded" and "could not be read" read as off. */
+export const selectDashboardsEnabled = (s: Pick<FeatureFlagsState, 'flags'>) => s.flags?.ENABLE_DASHBOARDS === true;
+
 export type FeatureFlagGate =
   | 'mcp'
   | 'actions'

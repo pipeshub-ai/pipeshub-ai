@@ -23,6 +23,7 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.base.data_store.graph_data_store import RESYNC_FIELDS
+from app.connectors.core.constants import IconPaths
 from app.connectors.core.interfaces.connector.apps import App
 from app.connectors.core.registry.connector_builder import (
     ConnectorBuilder,
@@ -64,11 +65,11 @@ class CustomSourceApp(App):
     .with_scopes([ConnectorScope.TEAM.value])\
     .with_permission_model(PermissionModel.RECORD_LEVEL)\
     .configure(lambda builder: builder
+        .with_icon(IconPaths.connector_icon(SOURCE_TYPE))\
         .with_sync_strategies([SyncStrategy.MANUAL])\
         .with_scheduled_config(False, 0)\
         .with_sync_support(False)
         .with_agent_support(True)
-        .with_hide_connector(True)  # no screens to set it up with yet
     )\
     .build_decorator()
 class CustomSourceConnector(BaseConnector):

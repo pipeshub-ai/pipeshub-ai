@@ -111,7 +111,7 @@ refused "no signature" "$(run "$B" require)" "it is not signed"
 refused "no signature under warn" "$(run "$B" warn)" "it is not signed"
 
 B="$(make_bundle "$TMP_ROOT/forged")"
-sed -i 's/^version 1.2.3$/version 1.2.4/' "$B"
+sed -i.bak 's/^version 1.2.3$/version 1.2.4/' "$B"
 refused "a manifest the release did not sign" "$(run "$B" require)" "its signature is not a PipesHub release signature"
 
 B="$(make_bundle "$TMP_ROOT/tampered")"
@@ -123,7 +123,7 @@ B="$(make_bundle "$TMP_ROOT/missing")"; rm "$TMP_ROOT/missing/"*.tar.gz.01
 refused "a missing part" "$(run "$B" require)" "is missing"
 
 B="$(make_bundle "$TMP_ROOT/escape")"
-sed -i 's/^part \(pipeshub-offline-1.2.3-amd64.tar.gz.00\)/part ..\/\1/' "$B"; sha256sum "$B" | cut -d' ' -f1 >>"$STUB_SIGNED"
+sed -i.bak 's/^part \(pipeshub-offline-1.2.3-amd64.tar.gz.00\)/part ..\/\1/' "$B"; sha256sum "$B" | cut -d' ' -f1 >>"$STUB_SIGNED"
 refused "a part outside the bundle's folder" "$(run "$B" require)" "outside its folder"
 
 B="$(make_bundle "$TMP_ROOT/root")"; echo '{}' >"$TMP_ROOT/root/sigstore-trusted-root.json"
@@ -133,7 +133,7 @@ IMAGE_TAG="2.0.0"
 refused "another version than asked" "$(run "$GOOD" require)" "it holds version 1.2.3, but this install asks for 2.0.0"
 IMAGE_TAG=""
 
-B="$(make_bundle "$TMP_ROOT/nonbundle")"; sed -i '1s/.*/something else/' "$B"
+B="$(make_bundle "$TMP_ROOT/nonbundle")"; sed -i.bak '1s/.*/something else/' "$B"
 refused "a file that is not a manifest" "$(run "$B" require)" "not a PipesHub offline bundle manifest"
 refused "a manifest that does not exist" "$(run "$TMP_ROOT/nowhere.manifest" require)" "does not exist"
 

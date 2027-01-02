@@ -8,6 +8,7 @@ import json
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from app.connectors.sources.microsoft.common.msgraph_client import (
@@ -694,16 +695,16 @@ class TestGetDeltaResponseSharepoint:
         result_obj = MagicMock()
         result_obj.value = None
         result_obj.odata_next_link = None
-        result_obj.odata_delta_link = None
+        result_obj.odata_delta_link = "https://delta"
         client.client.request_adapter.send_async = AsyncMock(return_value=result_obj)
 
         resp = await client.get_delta_response_sharepoint("https://graph/delta")
         assert resp["drive_items"] == []
         assert resp["next_link"] is None
-        assert resp["delta_link"] is None
+        assert resp["delta_link"] == "https://delta"
 
     @pytest.mark.asyncio
-    async def test_no_next_link_no_delta_link(self):
+    async def test_a_page_without_any_link_is_refused(self) -> None:
         client = _make_client()
         result = MagicMock()
         result.value = ["item1"]
@@ -711,10 +712,8 @@ class TestGetDeltaResponseSharepoint:
         result.odata_delta_link = None
         client.client.request_adapter.send_async = AsyncMock(return_value=result)
 
-        resp = await client.get_delta_response_sharepoint("https://graph/delta")
-        assert resp["drive_items"] == ["item1"]
-        assert resp["next_link"] is None
-        assert resp["delta_link"] is None
+        with pytest.raises(httpx.RemoteProtocolError, match="cut the drive listing short"):
+            await client.get_delta_response_sharepoint("https://graph/delta")
 
     @pytest.mark.asyncio
     async def test_exception_raised(self):
@@ -732,7 +731,7 @@ class TestGetDeltaResponseSharepoint:
         # Use a simple object without .value
         result = MagicMock(spec=["odata_next_link", "odata_delta_link"])
         result.odata_next_link = None
-        result.odata_delta_link = None
+        result.odata_delta_link = "https://delta"
         client.client.request_adapter.send_async = AsyncMock(return_value=result)
 
         resp = await client.get_delta_response_sharepoint("https://graph/delta")

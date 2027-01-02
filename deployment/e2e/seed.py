@@ -5,6 +5,9 @@
     python3 seed.py durable    (run.sh durable) Labs ENABLE_AGENT_HARNESS and ENABLE_MCP, the scripted SaaS as
                                an MCP server instance, an engine agent (engineProfile {}) with its write tool
     python3 seed.py harness    (run.sh harness, after durable) a chat-loop agent with the same write tool
+    python3 seed.py dashboards (E2E_DASHBOARDS=1) dashboards and what they count with switched on, and a second person
+                               who signs in with a password (E2E_MEMBER_FILE, mode 600); seed_dashboards.py then
+                               writes the tickets of both
 
 Reads E2E_API (Node's base URL), E2E_ADMIN_EMAIL, E2E_ADMIN_PASSWORD, E2E_LLM_KEY, E2E_STATE (a JSON
 file it writes the ids to) and E2E_ENGINE (the engine agent's coding engine, engines.py; default the release's). Standard library only: it runs on the host.
@@ -12,8 +15,10 @@ file it writes the ids to) and E2E_ENGINE (the engine agent's coding engine, eng
 
 from __future__ import annotations
 
+import base64
 import json
 import os
+import secrets
 import sys
 import time
 import urllib.error
@@ -38,11 +43,15 @@ FAKE_LLM_ENDPOINT = "http://pxh-fake-llm:8080/v1"
 AGENT_NAME = "E2E Analyst"
 USER_SYNC_WAIT_S = 90
 HARNESS_FLAG = "ENABLE_AGENT_HARNESS"
+DASHBOARD_FLAGS = ("ENABLE_DASHBOARDS", "KNOWLEDGE_GRAPH_TOOLS", "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES",
+                   "KNOWLEDGE_GRAPH_RECORD_QUERY")
 MCP_FLAG = "ENABLE_MCP"
 # Off by default since main #4785, and the projects API answers 403 while it is off (R46LANE-FU-2).
 PROJECTS_FLAG = "ENABLE_PROJECTS"
 ENGINE_AGENT_NAME = "E2E Engine Analyst"
 TOOL_AGENT_NAME = "E2E Ticket Agent"
+# Node takes a starting password for an account of this domain alone.
+MEMBER_EMAIL = "member@acme-demo.example"
 MCP_NAME = "e2esaas"
 MCP_TOOL = "create_ticket"
 FAKE_SAAS_MCP = "http://pxh-fake-saas:8090/mcp"
@@ -314,6 +323,38 @@ def seed_harness() -> None:
     print(json.dumps({k: v for k, v in state.items() if k != "token"}))
 
 
+def create_member(token: str, state: dict[str, Any], full_name: str, email: str, path: str) -> None:
+    """A member of the org who signs in with a password, which goes to ``path`` (mode 600) and nowhere else."""
+    if os.path.exists(path) and state.get("memberId"):
+        return
+    password = f"Member-{secrets.token_hex(6)}!1a"
+    answer, _ = call("POST", "/api/v1/users", {"fullName": full_name, "email": email, "role": "member",
+                                               "password": password}, token=token)
+    user = (answer or {}).get("user") or answer or {}
+    state["memberId"] = str(user.get("_id") or user.get("id") or "")
+    if not state["memberId"]:
+        raise SeedError(f"the member create returned no id: {json.dumps(answer)[:300]}")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        json.dump({"email": email, "password": password, "id": state["memberId"]}, handle)
+    save_state(state)
+
+
+def user_id_of(token: str) -> str:
+    payload = token.split(".")[1]
+    return str(json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["userId"])
+
+
+def seed_dashboards() -> None:
+    state = load_state()
+    token = sign_in()
+    set_flags(token, dict.fromkeys(DASHBOARD_FLAGS, True))
+    state["adminId"] = user_id_of(token)
+    create_member(token, state, "Morgan Member", MEMBER_EMAIL, os.environ["E2E_MEMBER_FILE"])
+    save_state(state)
+    print(json.dumps({k: v for k, v in state.items() if k != "token"}))
+
+
 def create_agent(token: str) -> Any:  # noqa: ANN401
     # The query service finds the user in the graph, which the connector service writes from Node's
     # entity event a moment after the org is created: until then the route answers "User not found".
@@ -378,8 +419,10 @@ def main() -> None:
             seed_durable()
         elif sys.argv[1:] == ["harness"]:
             seed_harness()
+        elif sys.argv[1:] == ["dashboards"]:
+            seed_dashboards()
         else:
-            raise SeedError("usage: seed.py seed | durable | harness")
+            raise SeedError("usage: seed.py seed | durable | harness | dashboards")
     except SeedError as error:
         print(f"E2E seed: {error}", file=sys.stderr)
         sys.exit(1)

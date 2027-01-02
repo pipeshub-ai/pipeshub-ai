@@ -1443,8 +1443,8 @@ export function parseMarkdownTableCells(row: string): string[] {
   return row
     .replace(/^\s*\|/, "")
     .replace(/\|\s*$/, "")
-    .split("|")
-    .map((cell) => cell.trim());
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.trim().replaceAll("\\|", "|"));
 }
 
 export function getFenceMarker(line: string): FenceMarker | null {
