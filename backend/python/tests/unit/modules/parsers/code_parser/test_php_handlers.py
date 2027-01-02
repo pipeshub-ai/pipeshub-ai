@@ -57,7 +57,8 @@ def test_extends_implements_and_trait_uses_are_heritage() -> None:
 def test_the_type_table_reads_properties_parameters_and_new() -> None:
     table = parse_code(SRC, "php").type_table
     assert table == {"$this->repo": "UserRepo", "$this->cache": "Cache", "$repo": "UserRepo", "$mailer": "Mailer",
-                     "$this->mailer": "Mailer", "$request": "Req", "$user": "User"}   # no builtin, no union
+                     "$this->mailer": "Mailer", "$request": "Req", "$user": "User",
+                     "UserController.show()": "User"}   # no builtin, no union; a method's declared return type
 
 
 def test_new_is_a_call_to_the_class_and_receivers_keep_their_keyword() -> None:
