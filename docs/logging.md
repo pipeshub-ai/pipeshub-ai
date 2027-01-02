@@ -1616,7 +1616,7 @@ DEBUG `mail.send.retry` (`attempt`, `error_class`, `smtp_code`, `next_retry_ms`)
 - **The direct route** (`POST /api/v1/mail/emails/sendEmail`) writes no line of its own: the request's `http.request.error` is
   the one line. A failure the server caused carries a text-free `{ status }` cause, so it is `upstream_5xx`, `unavailable` or
   `timeout` (WARNING), and the client gets that status: 502 (a refused message or a server error), 503 (a temporary refusal
-  or a lost connection) or 504 (the deadline passed). Our own failures (an unknown template, our sender refused) stay a 500
+  or a connection lost before the message was handed over) or 504 (the deadline passed, or the connection was lost after that). Our own failures (an unknown template, our sender refused) stay a 500
   `internal` (ERROR). A refused login or an unreachable server is answered 502 with the admin sentence and is `upstream_5xx`.
   SMTP not set up, or email turned off, is stopped before the send with a 400 `smtp_not_configured`; only email turned off
   while a send is already under way still ends `internal`.
