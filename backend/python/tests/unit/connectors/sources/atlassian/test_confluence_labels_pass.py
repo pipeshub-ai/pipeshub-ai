@@ -9,6 +9,7 @@ from app.connectors.sources.atlassian.confluence_cloud.connector import (
 )
 from app.connectors.sources.atlassian.confluence_cloud.labels_pass import (
     DAY_MS,
+    PAGE_LABELS_API_TOKEN_BUDGET_S,
     PAGE_LABELS_PER_ITEM_MAX,
     PAGE_LABELS_REQUEST_RESERVE,
     PAGE_LABELS_ROTATION_LIMIT,
@@ -160,6 +161,20 @@ class TestApiTokenPacer:
             pacer.charge(200, {}, [_page(3)] * 50)
         pacer.charge(429, {"Retry-After": "5"}, [])
         assert await pacer.allow() is False
+
+
+    async def test_an_api_token_pass_stops_when_its_time_in_the_sync_is_spent(self) -> None:
+        """No quota bounds it, so the pass keeps to a fixed time in each sync and goes on at the next one."""
+        now = [1_000.0]
+        with clock.use_monotonic(lambda: now[0]):
+            pacer = ApiTokenPacer()
+            assert await pacer.allow()
+            now[0] += PAGE_LABELS_API_TOKEN_BUDGET_S - 1
+            assert await pacer.allow()
+            now[0] += 1
+            assert await pacer.allow() is False
+            assert pacer.stopped
+        assert 0 < PAGE_LABELS_API_TOKEN_BUDGET_S <= 15 * 60
 
 
 class TestPassOutlook:
