@@ -1983,7 +1983,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         A few of a group's people opening the item does not show that the group still grants it: the group may have been
         replaced at the source by shares to most of them. So a group keeps its grant only when every person in it was
         asked and opens the item. Otherwise it goes, and each of its people who opens the item gets a read grant of
-        their own. A person's own grant stays, with its role, only when they open the item. A group whose
+        their own. A person's own grant stays, with its role, only when they open the item. With ``moved`` a group whose
         list gives an error stays as it is stored; the rest is settled, and then that error raises. Someone who cannot be asked
         (outside the synced users, or refused by Google) confirms nothing. ``reader`` just read the
         item. A check that fails for another reason raises, so the item is checked again. So does an item nobody opens
@@ -2022,6 +2022,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                 except ReindexSuperseded:
                     raise
                 except Exception as e:
+                    if not moved:
+                        raise
                     held[group_id], people[group_id] = e, None
         named = {(h.email or "").lower() for h in holders} | set(person_roles)
         known_people = named.union(*(p for p in people.values() if p))
