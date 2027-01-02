@@ -100,9 +100,12 @@ function bodyParserError(error: Error): HttpError | null {
  * message quotes the segment as sent, so a fixed sentence replaces it. Our own
  * `decodeURIComponent` throws a URIError without `status`: that stays a 500.
  */
+export const isMalformedPathError = (error: unknown): boolean =>
+  error instanceof URIError &&
+  (error as URIError & { status?: unknown }).status === 400;
+
 function malformedPathError(error: Error): HttpError | null {
-  return error instanceof URIError &&
-    (error as URIError & { status?: unknown }).status === 400
+  return isMalformedPathError(error)
     ? new BadRequestError(INVALID_PATH_SEGMENT_MESSAGE)
     : null;
 }
