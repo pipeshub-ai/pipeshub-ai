@@ -152,6 +152,8 @@ class Issue:
     archived_at: int | None = None
     created_at: int = 0
     updated_at: int = 0
+    # ``slaBreachesAt``; the other property dates of the listing are null.
+    sla_breaches_at: int | None = None
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
 
     @property
@@ -627,7 +629,9 @@ class LinearWorkspace:
             "url": f"https://linear.app/{self.url_key}/issue/{issue.identifier}",
             "createdAt": _iso(issue.created_at), "updatedAt": _iso(issue.updated_at), "completedAt": None,
             "trashed": issue.trashed or None, "archivedAt": _iso(issue.archived_at) if issue.archived_at else None,
-            "canceledAt": None, "state": {"id": "state-todo", "name": "Todo", "type": "unstarted"},
+            "canceledAt": None, "startedAt": None, "triagedAt": None, "addedToCycleAt": None, "slaStartedAt": None,
+            "slaHighRiskAt": None, "slaBreachesAt": _iso(issue.sla_breaches_at) if issue.sla_breaches_at else None,
+            "state": {"id": "state-todo", "name": "Todo", "type": "unstarted"},
             "cycle": {"id": issue.cycle.id, "name": issue.cycle.name or None, "number": issue.cycle.number}
             if issue.cycle else None,
             "assignee": None, "creator": None, "team": self._team(issue.team),

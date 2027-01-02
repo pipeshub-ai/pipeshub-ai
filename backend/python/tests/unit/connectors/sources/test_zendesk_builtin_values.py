@@ -119,7 +119,9 @@ class TestBuiltinMap:
         fields = [{"id": 360000 + i, "type": "text", "title": f"F{i}", "visible_in_portal": True, "active": True}
                   for i in range(10)]
         found = AttributeKit(SOURCE, CONN, "ZENDESK").definitions([*fields, *BUILTIN_DEFINITIONS], max_fetched=7)
-        assert set(found.fetched) == set(BUILTIN_SPECS)
+        # Pinned: the list request's bound cuts only the custom fields, never a built-in the ticket pages carry.
+        assert set(BUILTIN_SPECS) <= set(found.fetched)
+        assert len(set(found.fetched) - set(BUILTIN_SPECS)) == 7
 
 
 # ------------------------------------------------------------------------------------------------- reading values

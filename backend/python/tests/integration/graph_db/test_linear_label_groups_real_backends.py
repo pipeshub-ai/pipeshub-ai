@@ -23,6 +23,9 @@ from tests.integration.graph_db.test_linear_access_real_backends import (
 )
 from tests.support.in_memory_config import InMemoryConfigService
 
+PROPERTY = "/issue:"
+BREACHES = 1_788_393_600_000  # 2026-09-03T00:00:00Z
+
 if TYPE_CHECKING:
     from tests.integration.graph_db.linear_workspace import Issue
 
@@ -52,7 +55,18 @@ async def _prepare(env: _Env) -> InMemoryConfigService:  # noqa: F811
 
 
 async def _values(env: _Env, issue: Issue) -> dict[str, Any] | None:  # noqa: F811
-    """The stored values, None while they are unknown."""
+    """The stored label group values, None while they are unknown."""
+    stored = await _stored(env, issue)
+    return None if stored is None else {k: v for k, v in stored.items() if PROPERTY not in k}
+
+
+async def _properties(env: _Env, issue: Issue) -> dict[str, Any] | None:  # noqa: F811
+    """The stored issue property values by field id, None while they are unknown."""
+    stored = await _stored(env, issue)
+    return None if stored is None else {k.split(PROPERTY)[1]: v for k, v in stored.items() if PROPERTY in k}
+
+
+async def _stored(env: _Env, issue: Issue) -> dict[str, Any] | None:  # noqa: F811
     record = await env.record(issue.id)
     assert record is not None
     return decode_map(record, SOURCE_ATTRIBUTES) if chunk_is_current(record, 1) else None
@@ -69,9 +83,15 @@ async def test_a_sync_stores_values_and_an_outage_leaves_them_unknown_until_the_
     config = await _prepare(env)
     key = f"{env.connector_id}/labelgroup:{severity.id}"
 
+    bare.sla_breaches_at = BREACHES
     await env.sync()
     assert await _values(env, issue) == {key: [s1.id]}
     assert await _values(env, bare) == {}
+    # The issue properties are stored beside the groups, from the same listing.
+    assert await _properties(env, issue) == {"state_type": "unstarted"}
+    assert await _properties(env, bare) == {"state_type": "unstarted", "sla_breaches_at": "2026-09-03T00:00:00.000Z"}
+    assert (await CoverageStore(config).load(env.org_id, env.connector_id))[
+        f"{env.connector_id}/issue:sla_breaches_at"] == INDEXED
     assert (await CoverageStore(config).load(env.org_id, env.connector_id))[key] == INDEXED
 
     ws.failing["issuelabels"] = lambda _: True

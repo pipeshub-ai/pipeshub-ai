@@ -54,6 +54,12 @@ class LinearGraphQLOperations:
                 trashed
                 archivedAt
                 canceledAt
+                startedAt
+                triagedAt
+                addedToCycleAt
+                slaStartedAt
+                slaHighRiskAt
+                slaBreachesAt
                 dueDate
                 state {
                     id
@@ -160,6 +166,12 @@ class LinearGraphQLOperations:
                 trashed
                 archivedAt
                 canceledAt
+                startedAt
+                triagedAt
+                addedToCycleAt
+                slaStartedAt
+                slaHighRiskAt
+                slaBreachesAt
                 dueDate
                 state {
                     id

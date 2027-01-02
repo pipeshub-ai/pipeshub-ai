@@ -83,6 +83,11 @@ class AttributeSource(ABC):
     #: that returns is live under the same key. RESTRICTED keeps it out of what an asker may name, so a filter on it
     #: raises ``UnknownAttribute`` and its stored values are shown to nobody.
     deprecates_removed: ClassVar[bool] = False
+    #: Field refs (as ``kit.spec_ref`` gives them) of fixed properties the source adds to every definitions pass and its
+    #: list payload carries on every record whatever else is asked (Zendesk's and Linear's built-in properties). Each is
+    #: in values chunk 1 and outside ``CHUNK_SIZE`` (``values_pass.assign_chunks``), so a source field placed before it
+    #: can never push it into a later chunk. A user-defined field is never pinned: it is what the chunk bound is for.
+    pinned_fields: ClassVar[frozenset[str]] = frozenset()
 
     @abstractmethod
     def field_spec(self, raw: Mapping[str, Any]) -> FieldSpec | None:

@@ -303,7 +303,10 @@ run; once it has, those rollbacks wait for that command. The copy to PostgreSQL
   newer epoch, never leaves a key stale for ever nor clears it early. `stale` inside `keys` is unreadable.
 - **Values chunks are stored and the later ones are read after the sync.** A key's values chunk is stored on its
   definition (`values_chunk`): the connector kit's definitions pass keeps it for every key still there and gives a new
-  key the lowest chunk with room, so no key moves between chunks. Chunk 1 rides the sync's list request; chunks 2 to
+  key the lowest chunk with room, so no key moves between chunks. A source's pinned fields (`AttributeSource.pinned_fields`:
+  fixed built-in properties its list payload always carries, such as Zendesk's and Linear's) are always in chunk 1 and
+  take no room there, so an older catalog whose chunk 1 is full of the source's own fields still gets them read; a
+  pinned key moved into chunk 1 from a later one is demoted to `building` first. Chunk 1 rides the sync's list request; chunks 2 to
   `MAX_VALUE_PASSES` are read by `connectors/core/attributes/values_passes.py` in a task beside the rest of the sync,
   over the records the sync wrote chunk 1 for, within a budget of rate-limit points (`MAX_VALUE_PASS_POINTS`, charged
   as the source bills: Jira takes one point a call and one an issue returned). The source stops the passes when its

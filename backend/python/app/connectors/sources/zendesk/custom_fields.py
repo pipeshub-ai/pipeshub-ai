@@ -229,6 +229,8 @@ class ZendeskAttributeSource(AttributeSource):
     record_audiences = frozenset({STAFF, END_USER})
     proposed_mappings = PROPOSED_MAPPINGS
     deprecates_removed = True
+    # Read from the ticket pages the sync lists (``builtin_values``), never by a values pass.
+    pinned_fields = frozenset(BUILTIN_SPECS)
 
     def field_spec(self, raw: Mapping[str, Any]) -> FieldSpec | None:
         if raw.get(BUILTIN_MARK) is True:
