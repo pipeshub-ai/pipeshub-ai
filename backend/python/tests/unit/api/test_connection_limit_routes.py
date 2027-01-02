@@ -31,6 +31,7 @@ from app.api.routes.agent import _resolve_turn_filters
 from app.api.routes.records import read_record_content
 from app.api.routes.search import SearchQuery, search
 from app.connectors.api.router import (
+    download_file,
     get_record_by_id,
     get_record_content,
     knowledge_graph_lookup,
@@ -222,6 +223,55 @@ class TestRecordsById:
             with pytest.raises(HTTPException) as exc:
                 await stream_record(_request(), "rec-out", graph_provider=graph, config_service=AsyncMock())
         assert exc.value.status_code == 403
+        serve.assert_not_awaited()
+
+    async def _follow_link(self, request: MagicMock, record_id: str, serve: AsyncMock, *, hidden_demo: bool = False) -> object:
+        """Follow a valid signed link to ``record_id``, minted for user-1."""
+        graph = self._graph_with_access()
+        graph.get_document = AsyncMock(return_value={"_key": "org-1", "type": "DRIVE"})
+        graph.get_record_by_id = AsyncMock(return_value=SimpleNamespace(
+            id=record_id, org_id="org-1", connector_id=ROWS[record_id]["connectorId"], record_type=RecordType.FILE,
+        ))
+        handler = MagicMock()
+        handler.validate_token.return_value = SimpleNamespace(
+            user_id="user-1", record_id=record_id, additional_claims={"org_id": "org-1"},
+        )
+        with patch(DEMO_CHECK, AsyncMock(return_value=hidden_demo)), \
+             patch(f"{ROUTER}._resolve_record_content_response", serve):
+            return await download_file(
+                request, "org-1", record_id, "drive", "link-token", signed_url_handler=handler, graph_provider=graph,
+            )
+
+    @pytest.mark.asyncio
+    async def test_a_signed_link_to_a_file_outside_the_limit_is_refused(self) -> None:
+        """The limit may have been narrowed after the link was minted."""
+        serve = AsyncMock()
+        with pytest.raises(HTTPException) as exc:
+            await self._follow_link(_request(), "rec-out", serve)
+        assert exc.value.status_code == 403 and exc.value.detail == CONNECTION_OUTSIDE_MESSAGE
+        serve.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("limit", "record_id"), [(LIMIT, "rec-in"), (None, "rec-out")])
+    async def test_a_signed_link_inside_the_limit_or_without_one_is_served(
+        self, limit: dict | None, record_id: str,
+    ) -> None:
+        serve = AsyncMock(return_value="content")
+        assert await self._follow_link(_request(limit), record_id, serve) == "content"
+
+    @pytest.mark.asyncio
+    async def test_a_signed_link_followed_by_the_indexing_service_is_served(self) -> None:
+        request = _request(None)
+        request.state.user = {"orgId": "org-1", "token_type": "scoped", "scopes": ["connector:signedUrl"]}
+        serve = AsyncMock(return_value="content")
+        assert await self._follow_link(request, "rec-out", serve) == "content"
+
+    @pytest.mark.asyncio
+    async def test_a_signed_link_to_a_switched_off_demo_record_outside_the_limit_is_still_a_404(self) -> None:
+        serve = AsyncMock()
+        with pytest.raises(HTTPException) as exc:
+            await self._follow_link(_request(), "rec-out", serve, hidden_demo=True)
+        assert exc.value.status_code == 404
         serve.assert_not_awaited()
 
     @staticmethod
