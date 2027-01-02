@@ -75,7 +75,7 @@ _PLAIN = re.compile(r"""[^\s;|&)`"'\\$:]+""")
 _SLASHES = re.compile(r"\\+")
 _INNER = re.compile(r"\$\([^()\n]*\)|`[^`\n]+`")
 #: Between two literals of one item in source code: `"app:" "secret"`, `"app:" + "secret"`.
-_JOINED = re.compile(r"""\s*\+?\s*(?=\\*["'])""")
+_JOINED = re.compile(r"""\s*(?:\+\s*)?(?=\\*["'])""")
 _PLACEHOLDER = re.compile(r"""(?:<[^<>\n]*>|«[^»\n]*»)(?:\\*["'])*\Z""")
 _MAX_USER = 200
 
@@ -109,6 +109,8 @@ class _Around:
             elif kind == "end":
                 if self.curl and not self.inner and len(self.frames) == self.curl[0] and self.quotes == self.curl[1]:
                     self.curl = None
+            elif "'" in (self.quotes[0], self.inner):
+                continue  # between single quotes `$(` and a backtick are characters
             elif kind == "open" or (kind == "tick" and self.frames[-1][0] != "`"):
                 self.frames.append(("`" if kind == "tick" else "(", [""] * len(_LEVELS), self.depth))
             elif len(self.frames) > 1 and (kind == "tick" or (self.frames[-1][0] == "(" and not self.quotes[0])):

@@ -285,10 +285,11 @@ def test_a_curl_password_may_start_as_code_or_hold_a_line_break(password: str) -
 
 @pytest.mark.parametrize("command", [
     r'curl -H "foo\\" -u app:{} https://x.test', r"curl -H 'foo\\' -u app:{} https://x.test", r'curl -H "X: C:\\" -u app:{} https://x.test', r"curl -H 'foo\' -u app:{} https://x.test",
+    "curl -H 'x: $(' -u app:{} https://x.test", "curl -H 'x: `' -u app:{} https://x.test",
     'curl -H "X: C:\\\\" https://x.test; docker run -u 1000:1000 img; curl -u app:{} x',
 ])
-@pytest.mark.parametrize("password", ["hunter2hunter2", '" hunter2hunter2"', "''hunter2hunter2"])
-def test_a_backslash_before_a_closing_quote_does_not_hide_a_curl_password(command: str, password: str) -> None:
+@pytest.mark.parametrize("password", ["hunter2hunter2", '" hunter2hunter2"', "''hunter2hunter2", r"foo\ bar99"])
+def test_what_an_earlier_header_holds_does_not_hide_a_curl_password(command: str, password: str) -> None:
     plain, clean = command.format(password), command.format("«REDACTED:curl-password»")
     assert redact_text(plain) == clean
     assert redact_text(json.dumps(plain)) == json.dumps(clean, ensure_ascii=False)
@@ -313,6 +314,14 @@ def test_a_curl_password_is_removed_behind_any_user(option: str, user: str) -> N
 def test_a_curl_password_in_joined_literals_is_removed(item: str, redacted: str) -> None:
     command = 'run(["curl", "-u", {}, "https://x.test"])'
     assert redact_text(command.replace("{}", item)) == command.replace("{}", redacted).replace("{}", "«REDACTED:curl-password»")
+
+
+@pytest.mark.parametrize("start", ['run(["curl", "-u", "a:b"', 'curl "-u"', "curl -u", 'curl -u "a:b', "curl -u a:", 'token: "', "curl -u 'a:b'"])
+@pytest.mark.parametrize("char", [" ", "\\", "'", "$", ":", "a"])
+def test_a_long_run_after_a_curl_option_is_read_in_linear_time(start: str, char: str) -> None:
+    with thread_cpu() as cpu:
+        redact_text(start + char * 200_000 + ', "x"])')
+    assert cpu.seconds < 5
 
 
 @pytest.mark.parametrize("code", [
