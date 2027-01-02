@@ -345,6 +345,9 @@ _UNREAD_MARK = "unread"
 _COMMENT_DIGEST_PREFIX = "comments:"
 # What a read of every comment of a page that found none writes in place of a digest (which is hex).
 _COMMENTS_NONE = f"{_COMMENT_DIGEST_PREFIX}none"
+# Notion answered 403 on some of the page's comments (the integration lacks Read comments, or the reader cannot see
+# them): unknown, not none, and the run says how many. A 404 (a block gone meanwhile) leaves no part at all.
+_COMMENTS_REFUSED = f"{_COMMENT_DIGEST_PREFIX}refused"
 # The reason a run shows when a parent page that was not synced yet could not be checked with Notion.
 _PLACEHOLDER_UNCHECKED = "Some pages whose parent page was not synced yet could not be checked with Notion."
 # A run whose database row values were not stored: they read as unknown until the rows are read again.
@@ -404,7 +407,8 @@ def _with_block_comments_owed(revision: str | None) -> str | None:
 
 
 def _is_comments_read_part(part: str) -> bool:
-    return part.startswith(_COMMENT_DIGEST_PREFIX)
+    """A digest or ``comments:none``; ``comments:refused`` says they are unknown."""
+    return part.startswith(_COMMENT_DIGEST_PREFIX) and part != _COMMENTS_REFUSED
 
 
 def _comments_read(revision: str | None) -> bool:
@@ -823,6 +827,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._comments_refused: set[str] = set()
         # Pages this run saved with their block comments owed: the run's status says how many.
         self._block_comments_deferred: set[str] = set()
+        # Pages this run saved with comments Notion refused with a 403: the run's status says how many.
+        self._comments_forbidden: set[str] = set()
         # Whether each page this run read still owes its block comments, over what a listing snapshot says.
         self._owed_read: dict[str, bool] = {}
         # Requests the owed block comments may still cost this run (None: not planned yet), and every
@@ -1108,6 +1114,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             pages = len(self._block_comments_deferred)
             log_event(self.logger, "notion.block_comments.owed", connector_id=self.connector_id, pages=pages)
             self.last_sync_summary = {**(self.last_sync_summary or {}), "blockCommentsPending": pages}
+        if self._comments_forbidden:
+            # Indexed without those comments, and never as "none": a stream, and a later read, ask for them again.
+            pages = len(self._comments_forbidden)
+            log_event(self.logger, "notion.comments.refused", level=logging.WARNING, connector_id=self.connector_id,
+                      pages=pages)
+            self.last_sync_summary = {**(self.last_sync_summary or {}), "commentsUnread": pages}
 
     @staticmethod
     def _is_unauthorized(error: BaseException) -> bool:
@@ -2679,6 +2691,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._comments_saved = set()
         self._comments_refused = set()
         self._block_comments_deferred = set()
+        self._comments_forbidden = set()
         self._owed_read = {}
         self._owed_budget = None
         self._recheck_point_read = None
@@ -4828,7 +4841,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         )
         try:
             page_url = obj_data.get("url", "")
-            refused: set[str] = set()
+            refused: dict[str, bool] = {}
             read_block_comments = not owed
             attachment_records, comments_by_block = await self._fetch_page_attachments_and_comments(
                 obj_id, page_url, block_comments=read_block_comments, refused=refused,
@@ -4859,10 +4872,16 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # Comments do not move last_edited_time, so their state is part of the revision: a
         # rechecked page whose comments changed is indexed again, an unchanged one is not.
         partly_read = bool(refused)
+        forbidden = any(refused.values())
+        if forbidden:
+            self._comments_forbidden.add(obj_id)
+        else:
+            self._comments_forbidden.discard(obj_id)
         # A read with a refusal did not read every block's comments: a page that owed them still does.
         owed = owed or (partly_read and existing is not None and _owes_block_comments(existing.external_revision_id))
         revision = (
-            _edit_part(record.external_revision_id) if partly_read
+            (f"{_edit_part(record.external_revision_id)}|{_COMMENTS_REFUSED}" if forbidden
+             else _edit_part(record.external_revision_id)) if partly_read
             else _with_comment_digest(_edit_part(record.external_revision_id), comments_by_block)
         )
         record.external_revision_id = with_row_mark(_with_block_comments_owed(revision) if owed else revision, mark)
@@ -5257,13 +5276,13 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         page_url: str = "",
         *,
         block_comments: bool = True,
-        refused: set[str] | None = None,
+        refused: dict[str, bool] | None = None,
     ) -> Tuple[List[FileRecord], Dict[str, List[Tuple[Dict[str, Any], str]]]]:
         """
         Fetch all attachments and comments from a Notion page in a single traversal.
 
-        ``refused`` gets the ids whose comments read Notion refused (403 without Read comments, 404 for a block gone
-        meanwhile): those comments are unknown, not none. It belongs to this call, so a read of the same page running
+        ``refused`` gets the ids whose comments read Notion refused, each True for a 403 (no Read comments, or a reader
+        who cannot see them) and False for a 404 (a block gone meanwhile): those comments are unknown, not none. It belongs to this call, so a read of the same page running
         at the same time (a reindex, another person's pass) cannot clear it.
 
         Uses efficient single-traversal approach:
@@ -5291,7 +5310,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
         # Fetch comments for page and all collected block IDs
         self._comments_refused.difference_update([page_id, *all_block_ids])
-        own: set[str] = set() if refused is None else refused
+        own: dict[str, bool] = {} if refused is None else refused
         # Without block_comments, the page's own comments only: one request instead of one per block.
         all_comments = await self._fetch_comments_for_blocks(
             page_id, all_block_ids if block_comments else [], refused=own,
@@ -5421,7 +5440,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     async def _fetch_comments_for_block(
         self,
         block_id: str,
-        refused: set[str] | None = None,
+        refused: dict[str, bool] | None = None,
     ) -> List[Dict[str, Any]]:
         """
         Fetch all comments for a specific block with pagination.
@@ -5458,7 +5477,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     if self._comments_unavailable(response):
                         self._comments_refused.add(block_id)
                         if refused is not None:
-                            refused.add(block_id)
+                            refused[block_id] = not self._is_definitive_not_found(response)
                         self.logger.debug(
                             "Comments unavailable for block %s (status %s); skipping",
                             block_id, response.status_code,
@@ -5491,7 +5510,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     if error_code in ("object_not_found", "restricted_resource"):
                         self._comments_refused.add(block_id)
                         if refused is not None:
-                            refused.add(block_id)
+                            refused[block_id] = error_code == "restricted_resource"
                         self.logger.debug(
                             "Comments unavailable for block %s (%s); skipping", block_id, error_code,
                         )
@@ -5543,7 +5562,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         page_id: str,
         block_ids: List[str],
         *,
-        refused: set[str] | None = None,
+        refused: dict[str, bool] | None = None,
     ) -> List[Tuple[Dict[str, Any], str]]:
         """
         Fetch comments for a page and a list of block IDs.
