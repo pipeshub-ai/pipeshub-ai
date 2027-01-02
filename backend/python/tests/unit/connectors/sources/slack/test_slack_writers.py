@@ -29,7 +29,9 @@ SYSTEM = {"ts": "6.0", "subtype": "channel_topic", "text": "set the topic"}
 
 @pytest.mark.parametrize(("message", "expected"), [
     (TYPED, False), (BOT, True), (USER_TOKEN_APP, True), (WEBHOOK, True), (SLACKBOT, True), (SYSTEM, False),
-    ({"ts": "7.0", "user": "B9"}, True), ({"ts": "8.0", "user": "U1", "bot_profile": {"name": "x"}}, True),
+    ({"ts": "8.0", "user": "U1", "bot_profile": {"name": "x"}}, True),
+    # A user id is opaque: its first letter says nothing about who posted.
+    ({"ts": "7.0", "user": "B9"}, False),
 ])
 def test_one_definition_of_an_app_posted_message(message: dict, expected: bool) -> None:
     assert app_posted(message) is expected

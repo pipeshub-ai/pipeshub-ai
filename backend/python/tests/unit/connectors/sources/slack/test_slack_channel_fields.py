@@ -46,6 +46,10 @@ def test_a_kind_the_object_does_not_state_is_left_unknown(conversation: dict) ->
     ({"is_shared": True, "is_org_shared": True}, "ORG"),
     ({"is_shared": False}, "NONE"),
     ({"is_shared": False, "is_ext_shared": False, "is_org_shared": False}, "NONE"),
+    # Awaiting approval to become an outside share: Slack says to treat it as shared, even on one workspace.
+    ({"is_pending_ext_shared": True}, "EXTERNAL"),
+    ({"is_shared": False, "is_pending_ext_shared": True}, "EXTERNAL"),
+    ({"is_shared": True, "is_org_shared": True, "is_pending_ext_shared": True}, "EXTERNAL"),
 ])
 def test_the_sharing_is_external_then_org_then_none(conversation: dict, expected: str) -> None:
     assert channel_sharing(conversation) == expected
@@ -55,7 +59,6 @@ def test_the_sharing_is_external_then_org_then_none(conversation: dict, expected
     {},                                   # the object did not say
     {"is_shared": True},                  # shared, but neither way said
     {"is_shared": None},
-    {"is_pending_ext_shared": True},      # awaiting approval: not yet shared
 ])
 def test_a_sharing_the_object_does_not_state_is_left_unknown(conversation: dict) -> None:
     assert channel_sharing(conversation) is None
