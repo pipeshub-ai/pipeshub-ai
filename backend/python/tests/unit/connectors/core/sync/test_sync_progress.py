@@ -56,6 +56,7 @@ from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.microsoft.send_safe_middleware import SendReportHandler
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.settle import SETTLE_S, settle
 
 _LOG = logging.getLogger("test")
 
@@ -1055,6 +1056,74 @@ async def test_a_store_that_refuses_progress_writes_does_not_fail_the_sync() -> 
     await run_sync_task(_connector(run_sync), "c1", gp, _LOG)
     run = parse_run_history(_idle_write(gp)[Keys.SYNC_RUNS])[0]
     assert (run["outcome"], run["counts"]["new"]) == ("succeeded", 1)
+
+
+async def test_a_progress_write_in_flight_when_the_run_ends_is_let_finish(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancel there closes the store's connection under the write, and the Neo4j server logs an error for it."""
+    gp = _graph_provider()
+    began, answer, ended = asyncio.Event(), asyncio.Event(), []
+    wait = asyncio.wait
+
+    async def wait_for_the_writer(tasks: set[asyncio.Task], **kwargs: object) -> object:
+        # The store answers only once the runner waits for the writer, so the write is in flight when the run ends.
+        if any(getattr(t, "get_name", str)() == "sync_progress_c1" for t in tasks):
+            answer.set()
+        return await wait(tasks, **kwargs)
+
+    monkeypatch.setattr(asyncio, "wait", wait_for_the_writer)
+
+    async def write(*args: object, **_: object) -> bool:
+        if Keys.SYNC_PROGRESS in args[2]:
+            began.set()
+            try:
+                await answer.wait()
+            except asyncio.CancelledError:
+                ended.append("cancelled")
+                raise
+            ended.append("answered")
+        return True
+
+    gp.update_node_fields_if_match = AsyncMock(side_effect=write)
+    gp.update_node = AsyncMock(side_effect=lambda *a, **_: ended.append("idle") if a[2].get("status") == AppStatus.IDLE.value else None)
+
+    async def run_sync() -> None:
+        await began.wait()
+
+    await run_sync_task(_connector(run_sync), "c1", gp, _LOG)
+    assert ended == ["answered", "idle"]
+
+
+async def test_a_progress_write_the_store_never_answers_does_not_hold_up_the_idle_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.core.sync import sync_runner
+
+    monkeypatch.setattr(sync_runner, "_PROGRESS_WRITER_STOP_TIMEOUT_S", 0.05)
+    gp = _graph_provider()
+    began, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def write(*args: object, **_: object) -> bool:
+        if Keys.SYNC_PROGRESS in args[2]:
+            began.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        return True
+
+    gp.update_node_fields_if_match = AsyncMock(side_effect=write)
+
+    async def run_sync() -> None:
+        await began.wait()
+
+    # Not wait_for: its cancel would end the runner's wait too, and hide a wait without a bound.
+    run = asyncio.create_task(run_sync_task(_connector(run_sync), "c1", gp, _LOG))
+    done, _ = await asyncio.wait({run}, timeout=SETTLE_S)
+    if not done:
+        run.cancel()
+    assert done, "the run waited on a write the store never answered"
+    await run
+    assert _idle_write(gp)
+    await settle(cancelled.wait())
 
 
 # ---- what is read back ----------------------------------------------------

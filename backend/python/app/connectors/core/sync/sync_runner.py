@@ -1280,18 +1280,19 @@ async def _write_progress_while_running(
     progress: SyncProgress,
     lease: SyncLease | None,
     run_mark: dict[str, Any],
+    done: asyncio.Event,
 ) -> None:
-    """Keep ``syncProgress`` on the app doc current until cancelled.
+    """Keep ``syncProgress`` on the app doc current until ``done``: a write already sent then is let finish, no other is begun.
 
     An update, never an upsert, so it cannot resurrect a connector deleted
     mid-run, and only while the doc still carries ``run_mark`` (this run's status
-    and start time): a write that outlives the finalizer's cancel wait is dropped,
+    and start time): a write that outlives the wait at the run's end is dropped,
     on an IDLE doc and on the next run's alike.
     Failures are logged and retried on the next tick: progress is for people to
     look at, and must never fail the sync.
     """
     written = -1
-    while True:
+    while not done.is_set():
         if lease is not None and lease.lost.is_set():
             # Someone else owns the connector now; its doc is theirs to write.
             return
@@ -1307,7 +1308,8 @@ async def _write_progress_while_running(
                     written = version
             except Exception as e:
                 logger.debug(f"Could not write sync progress for {connector_id}: {e}")
-        await asyncio.sleep(_PROGRESS_WRITE_INTERVAL_S)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(done.wait(), timeout=_PROGRESS_WRITE_INTERVAL_S)
 
 
 def _left_unread(connector: "BaseConnector") -> dict[str, object] | None:
@@ -1777,6 +1779,7 @@ async def run_sync_task(
     stored_runs: object = HISTORY_UNREAD
     run_mark: dict[str, Any] = {"status": start_status}
     progress_writer: asyncio.Task | None = None
+    progress_done = asyncio.Event()
     start_failed = False
     run_started_at: int | None = None
     request_cleared = False
@@ -1906,7 +1909,7 @@ async def run_sync_task(
         except Exception as e:
             error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="clear_pending_resync")
         progress_writer = spawn_in_request(
-            _write_progress_while_running(graph_provider, logger, connector_id, progress, lease, run_mark),
+            _write_progress_while_running(graph_provider, logger, connector_id, progress, lease, run_mark, progress_done),
             name=f"sync_progress_{connector_id}",
         )
         # The licence gate, before the source is read: raises (the run does not start) when it cannot be applied.
@@ -2002,10 +2005,14 @@ async def run_sync_task(
             # Waited for, briefly: a snapshot write landing after the IDLE write
             # below would leave a live-looking run on an idle connector. Readers
             # ignore a snapshot on an idle connector too, so a write that
-            # outlives this wait is harmless.
-            progress_writer.cancel()
+            # outlives this wait is harmless. Asked to end, not cancelled: a run of a
+            # few milliseconds ends while its first write is in flight, and a cancel
+            # there makes the Neo4j driver close the connection, which the server
+            # logs as an error.
+            progress_done.set()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await asyncio.wait({progress_writer}, timeout=_PROGRESS_WRITER_STOP_TIMEOUT_S)
+            progress_writer.cancel()  # the store did not answer in time; does nothing to one that ended
         # Not awaited: a second cancel during that wait would skip the finalizer below. The heartbeat ends on its own.
         heartbeat_done.set()
         if seen is not None:
