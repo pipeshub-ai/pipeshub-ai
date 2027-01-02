@@ -4651,6 +4651,36 @@ class TestPageLabels:
         assert not point.get("sizedPages") and not point.get("sizings"), "the next pass is sized by this one"
 
     @pytest.mark.usefixtures("writing")
+    async def test_a_count_answered_with_no_json_is_charged_and_the_pass_reads_on(
+        self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        connector = await self._held_units(api, db, checkpoints, search, monkeypatch, page={}, blog={})
+        asked: list[str] = []
+
+        def not_json(request: httpx.Request) -> httpx.Response:
+            asked.append(request.url.path)
+            return httpx.Response(200, content=b"<html>not json</html>")
+        api.on("GET", f"{V1}/search", not_json)
+        paid, read = _PointsPacer(10**9), []
+
+        async def pacer() -> _PointsPacer:
+            return paid
+
+        async def reads(space_key: str, record_type: Any, key: str, point: dict, pacer: Any) -> tuple[int, int]:  # noqa: ANN401
+            read.append(key)
+            return 0, 0
+        monkeypatch.setattr(connector, "_labels_pacer", pacer)
+        monkeypatch.setattr(connector, "_rotate_page_labels_of", reads)
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            await connector._rotate_page_labels(["ENG"])
+
+        assert len(asked) == 2 and paid.counts.requests == 2, "each count charged"
+        assert len(read) == 2, "the pass read on"
+        assert "sizedPages" not in self._point(checkpoints, "CONFLUENCE_PAGE"), "no count is not a size"
+        assert logged_line(caplog.records, logging.INFO, "labels_pass.end") is not None
+
+    @pytest.mark.usefixtures("writing")
     async def test_a_count_is_charged_to_the_pass_and_a_spent_pass_asks_for_none(
         self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
