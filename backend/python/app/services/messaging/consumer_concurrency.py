@@ -1834,6 +1834,8 @@ class RequeueWithoutAttempt(Exception):
     or a stage job whose dependency is paused.
     """
 
+    # Read by ``indexing_timing.stage`` (which does not import this module): the step it ends did not fail.
+    hands_back_uncounted = True
     # Whether hand-backs count toward the delivery backstop, which stops a message from
     # being handed back forever.
     counts_toward_backstop = True

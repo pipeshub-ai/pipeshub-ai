@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.core import org_context
+from app.modules.transformers.vectorstore import VirtualRecordBusy
 from app.platform_events import catalog
 from app.services.messaging import broker_events
 from app.services.messaging import consumer_concurrency as concurrency
@@ -88,6 +89,34 @@ class TestStages:
         outcomes = {s["stage"]: s["outcome"] for s in facts(events, "indexing.stage.completed")}
         assert outcomes == {"queued": "success", "embed": "success", "store": "failure"}
         assert SECRET not in repr(events)
+
+    @pytest.mark.parametrize(
+        "hand_back",
+        [VirtualRecordBusy("held by another record"), concurrency.LeaseLost("not renewed"), concurrency.RequeueWithoutAttempt("wait")],
+        ids=["shared copy busy", "lease lost", "any other"],
+    )
+    def test_a_step_that_hands_the_record_back_is_timed_and_does_not_fail_its_stage(self, hand_back: Exception) -> None:
+        with captured_events("indexing.stage.completed") as events:
+            timeline, token = self._timeline()
+            timeline.mark(timing.ADMITTED)
+            with pytest.raises(type(hand_back)), timing.stage("graph.dedup"):
+                raise hand_back
+            timing.end_record(timeline, token, outcome="requeued")
+
+        store = facts(events, "indexing.stage.completed")[-1]
+        assert (store["stage"], store["count"], store["outcome"]) == ("store", 1, "success")
+
+    def test_a_hand_back_does_not_hide_a_step_of_the_same_stage_that_failed(self) -> None:
+        with captured_events("indexing.stage.completed") as events:
+            timeline, token = self._timeline()
+            timeline.mark(timing.ADMITTED)
+            for error in (ConnectionError("no answer"), VirtualRecordBusy("held by another record")):
+                with pytest.raises(type(error)), timing.stage("vector.delete"):
+                    raise error
+            timing.end_record(timeline, token, outcome="requeued")
+
+        store = facts(events, "indexing.stage.completed")[-1]
+        assert (store["stage"], store["count"], store["outcome"]) == ("store", 2, "failure")
 
     def test_a_record_that_never_got_a_slot_or_never_finished_parsing_says_so(self) -> None:
         with captured_events("indexing.stage.completed") as events:

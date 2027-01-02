@@ -274,7 +274,7 @@ class RecordTimeline:
         """``(stage, seconds, steps, ok)`` for each of :data:`STAGES` this record spent time in, in that order.
 
         ``queued`` is the wait for an indexing slot and for a parse slot; ``parse`` the parse itself (ok once it
-        returned); the others add up the busy time of the pipeline steps that belong to them (ok when none raised)."""
+        returned); the others add up the busy time of the pipeline steps that belong to them (ok when none failed)."""
         phases = self.phases(now)
         found: dict[str, list] = {}
         queued = phases.get("wait_slot", 0.0) + (phases.get("parse_wait", 0.0) if "parse" in phases else 0.0)
@@ -577,7 +577,8 @@ def record_stage(
     logger: logging.Logger | None = None,
     failed: bool = False,
 ) -> None:
-    """Add a measured step to the current record and warn if it was slow. ``failed``: the step raised."""
+    """Add a measured step to the current record and warn if it was slow. ``failed``: the step raised
+    anything but a hand-back that uses no attempt."""
     threshold = slow_step_seconds()
     slow = seconds >= threshold
     timeline = _current.get()
@@ -609,11 +610,16 @@ def stage(
 
     Timed whether the step succeeds or raises, so a step that fails after
     a long wait still shows where that wait was.
+    A hand-back without an attempt (``RequeueWithoutAttempt``) is timed but is
+    no failure of the step, as it is none of the delivery.
     """
     started = time.perf_counter()
-    failed = True
+    failed = False
     try:
         yield
-        failed = False
+    except BaseException as exc:
+        # By attribute: the class lives in the consumers' module, which the pipeline's helpers do not import.
+        failed = getattr(exc, "hands_back_uncounted", False) is not True
+        raise
     finally:
         record_stage(name, time.perf_counter() - started, detail=detail, logger=logger, failed=failed)
