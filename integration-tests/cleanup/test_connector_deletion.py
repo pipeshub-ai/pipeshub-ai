@@ -79,8 +79,10 @@ async def connector_delete(
             {names["doomed_unique"]: src.unique_text("doomed"), names["doomed_shared"]: shared_body},
             created,
         )
+        # Enriched, here and below: edges and vectors are counted before the delete and compared after it. The twin's copy
+        # of the shared file is not waited on: its own edges are not compared.
         doomed_records = await fp.wait_for_connector_records(
-            graph_provider, doomed, [names["doomed_unique"], names["doomed_shared"]]
+            graph_provider, doomed, [names["doomed_unique"], names["doomed_shared"]], enriched=True
         )
         twin = await _minio_connector(
             pipeshub_client, graph_provider, storage, "twin",
@@ -90,6 +92,7 @@ async def connector_delete(
         twin_records = await fp.wait_for_connector_records(
             graph_provider, twin, [names["twin_unique"], names["twin_shared"]]
         )
+        await fp.wait_for_connector_records(graph_provider, twin, [names["twin_unique"]], enriched=True)
 
         pg.ensure_schema()
         pg.create_table_with_rows("notes", [("Perch height", "Kestrels favour posts two metres up.")])
@@ -99,7 +102,9 @@ async def connector_delete(
         )
         created["connectors"].append(other)
         other_names = await graph_provider.fetch_record_names(other)
-        other_records = await fp.wait_for_connector_records(graph_provider, other, other_names)
+        other_records = await fp.wait_for_connector_records(graph_provider, other, other_names, enriched=True)
+        for connector_id in (doomed, twin, other):
+            await fp.wait_for_processing(graph_provider, connector_id)
 
         shared_vrid = doomed_records[names["doomed_shared"]].virtual_record_id
         assert shared_vrid and twin_records[names["twin_shared"]].virtual_record_id == shared_vrid, (

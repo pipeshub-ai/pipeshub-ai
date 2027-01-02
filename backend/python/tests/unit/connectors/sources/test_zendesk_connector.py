@@ -497,10 +497,12 @@ class TestTicketToRecord:
     async def test_returns_none_without_id(self, zendesk_connector) -> None:
         assert await zendesk_connector._ticket_to_record({"subject": "no id"}) is None
 
-    @pytest.mark.parametrize(("sent", "stored"), [(None, "UNKNOWN"), ("low", "LOW"), ("normal", "MEDIUM"), ("urgent", "HIGHEST")])
+    @pytest.mark.parametrize(("sent", "stored"), [
+        (None, None), ("", None), ("low", "LOW"), ("normal", "MEDIUM"), ("high", "HIGH"), ("urgent", "HIGHEST"),
+    ])
     async def test_priority_as_stored_today(self, zendesk_connector, sent, stored) -> None:
-        """Pinned: a ticket with no priority is stored as UNKNOWN on Zendesk (unlike a source that leaves it empty, which
-        stores no value). Changing Linear's "No priority" must not move this."""
+        """Zendesk's priority is optional (null when unset): a ticket without one stores no value, as every other source
+        stores no priority, so it counts under ``priority missing: true``, never as UNKNOWN."""
         result = await zendesk_connector._ticket_to_record({
             "id": 556, "subject": "s", "group_id": 7, "requester_id": 10, "status": "open", "priority": sent,
             "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",

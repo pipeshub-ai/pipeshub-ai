@@ -152,13 +152,38 @@ class TestNeo4jGetArtifactDetailQueryShape:
         assert 'MATCH (u:User {id: $user_id})-[perm:PERMISSION {type: "USER"}]->(rec:Record)' in query
         assert "rec.orgId = $org_id" in query
         assert "coalesce(rec.isDeleted, false) = false" in query
-        assert "rec.id = $artifact_id" in query
+        assert "rec.id IN $artifact_ids" in query
         assert 'art.artifactType <> "TOOL_RESULT"' in query
         assert "coalesce(art.isTemporary, false) = false" in query
         assert 'coalesce(art.visibility, "VISIBLE") = "VISIBLE"' in query
         assert params["user_id"] == "user-key"
         assert params["org_id"] == "org-1"
-        assert params["artifact_id"] == "art-1"
+        assert params["artifact_ids"] == ["art-1"]
+
+    @pytest.mark.asyncio
+    async def test_reads_many_in_one_statement(self, provider) -> None:
+        provider.client.execute_query = AsyncMock(return_value=[{"result": {"id": "art-1"}}])
+        assert await provider.get_artifact_details("user-key", "org-1", ["art-1", "art-2", "art-1"]) == [{"id": "art-1"}]
+        assert provider.client.execute_query.await_count == 1
+        assert provider.client.execute_query.await_args.kwargs["parameters"]["artifact_ids"] == ["art-1", "art-2"]
+
+    @pytest.mark.asyncio
+    async def test_of_two_edges_onto_one_the_owners_row_is_given_in_either_order(self, provider) -> None:
+        mine, given = ({"id": "art-1", "permission": {"role": role}} for role in ("OWNER", "READER"))
+        other = {"id": "art-2", "permission": {"role": "READER"}}
+        for rows in ([mine, other, given], [given, other, mine]):
+            provider.client.execute_query = AsyncMock(return_value=[{"result": row} for row in rows])
+            assert sorted(await provider.get_artifact_details("user-key", "org-1", ["art-1", "art-2"]), key=lambda r: r["id"]) == [mine, other]
+            assert await provider.get_artifact_detail("user-key", "org-1", "art-1") == mine
+
+    @pytest.mark.asyncio
+    async def test_reads_the_grants_on_many_records_in_one_statement(self, provider) -> None:
+        provider.client.execute_query = AsyncMock(return_value=[
+            {"r": {"role": "READER"}, "from_id": "u", "from_labels": ["User"], "to_id": "a", "to_labels": ["Record"]}])
+        assert await provider.get_record_grants(["a", "b"]) == {"a": [
+            {"role": "READER", "from_id": "u", "from_collection": "users", "to_id": "a", "to_collection": "records"}]}
+        assert provider.client.execute_query.await_count == 1
+        assert provider.client.execute_query.await_args.kwargs["parameters"] == {"record_ids": ["a", "b"]}
 
 
 class TestNeo4jGalleryReadFailuresPropagate:

@@ -341,6 +341,9 @@ def _edit_part(revision: str | None) -> str | None:
 
 
 _UNREAD_MARK = "unread"
+_COMMENT_DIGEST_PREFIX = "comments:"
+# What a read of every comment of a page that found none writes in place of a digest (which is hex).
+_COMMENTS_NONE = f"{_COMMENT_DIGEST_PREFIX}none"
 # The reason a run shows when a parent page that was not synced yet could not be checked with Notion.
 _PLACEHOLDER_UNCHECKED = "Some pages whose parent page was not synced yet could not be checked with Notion."
 # A run whose database row values were not stored: they read as unknown until the rows are read again.
@@ -360,6 +363,16 @@ def _is_unread(revision: str | None) -> bool:
     return _UNREAD_MARK in (revision or "").split("|")[1:]
 
 
+def _comments_read_as_none(revision: str | None) -> bool:
+    """True only for a revision a read of every comment wrote when it found none. A revision without a comment
+    part says nothing: a placeholder promoted, or a page saved before this part was written, had none read."""
+    return _COMMENTS_NONE in (revision or "").split("|")[1:]
+
+
+def _without_comments_none(revision: str | None) -> str | None:
+    return "|".join(p for p in revision.split("|") if p != _COMMENTS_NONE) if revision else revision
+
+
 def _read_in_full(records: list[tuple[Record, list[Permission]]] | None) -> bool:
     """False when ``_records_for_search_object`` could not read the object, saved or not."""
     return records is None or (bool(records) and not _is_unread(records[0][0].external_revision_id))
@@ -368,15 +381,17 @@ def _read_in_full(records: list[tuple[Record, list[Permission]]] | None) -> bool
 def _with_comment_digest(
     revision: str | None, comments_by_block: dict[str, list[tuple[dict[str, Any], str]]]
 ) -> str | None:
-    """``revision`` with a digest of the page's comments (ids and edit times) appended."""
+    """``revision`` with a digest of the page's comments (ids and edit times) appended, or the mark that it has none."""
     stamps = sorted(
         f"{comment.get('id')}@{comment.get('last_edited_time')}"
         for items in comments_by_block.values() for comment, _ in items
     )
-    if not revision or not stamps:
+    if not revision:
         return revision
+    if not stamps:
+        return f"{revision}|{_COMMENTS_NONE}"
     digest = hashlib.sha256("\n".join(stamps).encode()).hexdigest()[:16]
-    return f"{revision}|comments:{digest}"
+    return f"{revision}|{_COMMENT_DIGEST_PREFIX}{digest}"
 
 
 def _user_email(user: object) -> str:
@@ -470,6 +485,10 @@ class _CommentRecheck:
     at: int
     carried: frozenset[str]  # the plan's pages that an earlier run left to be read
     written: dict[str, Any] | None = None
+
+
+class ReindexIncomplete(RuntimeError):
+    """A reindex queued every record, but could not mark some pages' comments for a fresh read: it reports a failure."""
 
 
 class _DatabaseGone(Exception):
@@ -655,7 +674,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     _COMMENT_RECHECK_UNTIMED_MS = 60 * 60 * 1000
     # Times a run tries one page, so a page one person cannot read may still be read as another.
     _COMMENT_RECHECK_TRIES_PER_RUN = 2
-    # Pages whose sync-time comments are kept for the stream that indexes them.
+    # Pages with comments whose sync-time comments are kept for the stream that indexes them. A page
+    # with none needs no slot: its revision says so, and its stream reads no comments at all.
     _SYNC_COMMENTS_CACHE_MAX = 20000
     # A page is read whole before it is sent, slowly when Notion throttles: indexing downloads may be padded.
     pads_slow_streams = True
@@ -1115,19 +1135,20 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return
         await self._register_authenticated_identity(datasource)
 
-        await self._load_property_definitions()
-
-        # Step 2: Sync all data sources (Search API returns all, regardless of hierarchy)
-        await self._sync_objects_by_type("data_source")
-
-        # Step 3: Sync all pages (Search API returns all, regardless of hierarchy)
-        # along with all page attachments and comments
-        await self._sync_objects_by_type("page")
-        await self._reread_owed_data_sources()
-        await self._record_property_coverage()
+        await self._walk_records()
 
         await self._finish_sync()
         log_sync_finished(self.logger, "✅ Notion", items_to_retry=len(self._failed_pages))
+
+    async def _walk_records(self) -> None:
+        """The data source and page walks (Search returns every object, whatever its place in the hierarchy), with the
+        property steps around them: definitions before the walks, so each row saved stores its values; the owed re-reads
+        and coverage after them. One sequence for every connector built on this one, so none walks rows without values."""
+        await self._load_property_definitions()
+        await self._sync_objects_by_type("data_source")
+        await self._sync_objects_by_type("page")
+        await self._reread_owed_data_sources()
+        await self._record_property_coverage()
 
     async def _finish_sync(self) -> None:
         """The passes after the record walks. Deliberately outside the raising path: a failure
@@ -2224,7 +2245,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         short, a data source that could not be confirmed, a malformed answer or a failed save leaves the catalog as
         stored and the run without values, never failed."""
         self._property_read = _PropertyRead()
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(self.connector_name):
             return
         try:
             data_sources = await self._all_data_sources()
@@ -2384,7 +2405,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         connector-wide definitions read here could save an older schema over a newer one a sync saved meanwhile. A
         store failure, an unreadable scope or a scope no sync saved yet leaves the definitions unread, so rows store
         only their version and their values read as unknown. Returned, not kept: a sync on this instance keeps its own."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(self.connector_name):
             return _PropertyRead()
         gen_only = await self._type_gen_only()
         if not gen_only.gen_read:
@@ -2409,7 +2430,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         as unknown, never as cleared; otherwise it leaves what is stored. A page that is not a row holds no values: a
         row moved out of its data source must not keep the values it had there as current. ``props``: a reindex's
         own; a sync reads with the instance's."""
-        if self._per_user or not entities.SOURCE_ATTRIBUTES_WRITE:
+        if self._per_user or not entities.writes_values(self.connector_name):
             return
         props = props or self._property_read
         record.source_version = _row_read_version(record.source_updated_at, get_epoch_timestamp_in_ms())
@@ -3497,7 +3518,15 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             # The sync read these comments for this very revision: no comments call per block again.
             wanted = set(block_ids) | {page_id}
             comments_by_block.update({bid: items for bid, items in cached[1].items() if bid in wanted})
+        elif _comments_read_as_none(revision):
+            # The read that stored this revision found no comments. Without this, a page the cache
+            # no longer holds (indexed after the next sync began, or after a restart) reads every
+            # block's comments a second time. A comment added since waits for the re-check rotation,
+            # as on a page whose comments the cache held.
+            return
         else:
+            if cached is not None and cached[0] != revision:
+                del self._sync_comments[page_id]  # a later or an earlier read's: never used by this revision
             for comment, block_id in await self._fetch_comments_for_blocks(page_id, block_ids):
                 comments_by_block[block_id].append((comment, block_id))
         if comments_by_block:
@@ -3526,12 +3555,15 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             # A reindex reads comments live: ones changed since the sync keep its revision.
             for record in records:
                 self._sync_comments.pop(record.external_record_id, None)
+            # Before any path below (per-user, a failed page read, an unchanged page): each queues the stored revision.
+            unmarked = await self._forget_comments_read_as_none(records)
 
             if await self._load_access_mode():
                 # The source check below reads with one credential and deletes what it cannot
                 # see: in per-user mode that is one user's view, not the source's. The sync
                 # refreshes content; a reindex only queues the stored records again.
                 await self.data_entities_processor.reindex_existing_records(records)
+                self._raise_if_unmarked(unmarked)
                 return
 
             self.logger.debug(f"Starting reindex for {len(records)} Notion records")
@@ -3597,9 +3629,39 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 await self._write_unchanged_row_values(unchanged_rows, props)
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
                 self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
+            self._raise_if_unmarked(unmarked)
         except Exception as e:
             self.logger.error(f"Error during Notion reindex: {e}", exc_info=True)
             raise
+
+    async def _forget_comments_read_as_none(self, records: list[Record]) -> int:
+        """A reindex reads comments live: a page whose stored read found none is stored as unknown, so every stream
+        of it (the reindex's, a retry, one after a restart) reads them until a sync reads them all again. Its revision
+        alone is written, and only while it is still the one read: a sync that stored a newer one meanwhile keeps it.
+        Returns how many pages could not be written (the store failed); their streams show what the sync read."""
+        pages = [r for r in records if r.record_type == RecordType.WEBPAGE and r.id
+                 and _comments_read_as_none(r.external_revision_id)]
+        if not pages:
+            return 0
+        rows = [(p.id, p.external_revision_id, _without_comments_none(p.external_revision_id)) for p in pages]
+        try:
+            written = set(await self.data_store_provider.compare_and_set_record_revisions(rows))
+        except ReindexSuperseded:
+            raise
+        except Exception as e:
+            error_class.log_failure(self.logger, "notion.reindex.comment_state_unsaved", e, include_error_text=False,
+                                    connector_id=self.connector_id, pages=len(pages))
+            return len(pages)
+        for page in pages:
+            if page.id in written:
+                page.external_revision_id = _without_comments_none(page.external_revision_id)
+        return 0
+
+    @staticmethod
+    def _raise_if_unmarked(unmarked: int) -> None:
+        """After every record is queued: a reindex whose pages may stream stale comments says so."""
+        if unmarked:
+            raise ReindexIncomplete(f"The comments of {unmarked} Notion page(s) could not be marked for a fresh read")
 
     @staticmethod
     def _is_definitive_not_found(response: Any) -> bool:
@@ -3685,8 +3747,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
         if object_type == "page":
             self._set_row_values(updated, obj_data, props)
-        if _is_unread(record.external_revision_id):
-            updated.external_revision_id = _as_unread(updated.external_revision_id)  # its files are still not stored
+        if object_type == "page" or _is_unread(record.external_revision_id):
+            # Saved without its blocks, files or comments read: the next sync walks it, and its
+            # stream reads its comments, instead of taking the new revision for a full read.
+            updated.external_revision_id = _as_unread(updated.external_revision_id)
         updated.id = record.id
         updated.record_group_id = record.record_group_id
         if not updated.external_record_group_id:
@@ -4107,9 +4171,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if object_type == "data_source":
             self._fresh_data_sources = set()
             self._walked_pages = set()
-            # Comments the last sync kept for streams that never came (a page indexed late or
-            # not at all): drop them, so the cache holds only this sync's pages.
-            self._sync_comments = {}
             saved = await self.pages_sync_point.read_sync_point(self._touched_sync_point_key())
             self._touched_data_sources.update((saved or {}).get("ids") or [])
             self._persisted_touched = sorted(self._touched_data_sources)
@@ -4502,8 +4563,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
         try:
             page_url = obj_data.get("url", "")
+            refused: set[str] = set()
             attachment_records, comments_by_block = await self._fetch_page_attachments_and_comments(
-                obj_id, page_url
+                obj_id, page_url, refused=refused,
             )
             files: list[FileRecord] = list(attachment_records)
             if comments_by_block:
@@ -4530,13 +4592,25 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             self._touch_tables_of(record, existing)  # not before the read: one that fails is not saved, so moves nothing
         # Comments do not move last_edited_time, so their state is part of the revision: a
         # rechecked page whose comments changed is indexed again, an unchanged one is not.
-        record.external_revision_id = with_row_mark(_with_comment_digest(
-            _edit_part(record.external_revision_id), comments_by_block
-        ), mark)
+        partly_read = bool(refused)
+        record.external_revision_id = with_row_mark(
+            _edit_part(record.external_revision_id) if partly_read
+            else _with_comment_digest(_edit_part(record.external_revision_id), comments_by_block),
+            mark,
+        )
         self._walked_pages.add(obj_id)
         self._sync_comments.pop(obj_id, None)
         files_indexing_enabled = self._indexing_wanted(RecordType.FILE)
-        if recheck_comments and same_edit and existing.external_revision_id == record.external_revision_id:
+        # Stored before a read wrote that it found none: the content is as indexed, so only the revision is written.
+        marked_none = (
+            recheck_comments and same_edit and is_live_record(existing)
+            and _comments_read_as_none(record.external_revision_id)
+            and not _comments_read_as_none(existing.external_revision_id)
+            and existing.external_revision_id == _without_comments_none(record.external_revision_id)
+        )
+        if recheck_comments and same_edit and (
+            existing.external_revision_id == record.external_revision_id or marked_none
+        ):
             children = await self.data_entities_processor.get_records_by_parent(self.connector_id, obj_id)
             stored = {c.external_record_id: c for c in children or [] if c.record_type == RecordType.FILE}
             # Saving it again would change nothing but its timestamps, on every page the rotation
@@ -4551,7 +4625,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 current = {f.external_record_id for f in files}
                 # Notion's edit time has minute precision, so a file removed within the minute
                 # leaves the revision as it was.
-                await self._prune_removed_files(obj_id, current)
+                if not partly_read:
+                    await self._prune_removed_files(obj_id, current)
+                if marked_none:
+                    await self._write_revision_only(existing, record.external_revision_id)
                 kept = [existing.id, *(stored[i].id for i in current)]
                 if is_live_record(existing):
                     self.progress.note_unchanged(kept)
@@ -4563,7 +4640,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         will_stream = indexing_enabled and not (
             existing is not None and existing.external_revision_id == record.external_revision_id
         )
-        if will_stream and len(self._sync_comments) < self._SYNC_COMMENTS_CACHE_MAX:
+        if will_stream and comments_by_block and not partly_read and len(self._sync_comments) < self._SYNC_COMMENTS_CACHE_MAX:
             self._sync_comments[obj_id] = (record.external_revision_id, comments_by_block)
         if will_stream and self._per_user:
             self._keep_row_properties(obj_data, record.external_revision_id)
@@ -4572,9 +4649,28 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if not files_indexing_enabled:
                 file_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
             out.append((file_record, []))
-        if existing is not None:
+        # A refused comments read did not see those comments' attachments: they are not gone.
+        if existing is not None and not partly_read:
             await self._prune_removed_files(obj_id, {f.external_record_id for f in files})
         return out
+
+    async def _write_revision_only(self, stored: Record, revision: str | None) -> bool:
+        """Write ``revision`` without saving the page again: saved, it would be indexed again for nothing. False when
+        the write failed; the stored revision stays, and a later re-check writes it."""
+        try:
+            updated = await self.data_entities_processor.batch_update_nodes(
+                [{"_key": stored.id, "externalRevisionId": revision}], CollectionNames.RECORDS.value,
+            )
+            if updated is not True:
+                raise RuntimeError(f"batch_update_nodes returned {updated!r}")
+        except ReindexSuperseded:
+            raise
+        except Exception as e:
+            error_class.log_failure(self.logger, "notion.revision_only.unsaved", e, include_error_text=False,
+                                    connector_id=self.connector_id, page_id=stored.external_record_id)
+            return False
+        stored.external_revision_id = revision
+        return True
 
     def _note_kept(self, record_ids: list[str]) -> None:
         """Note stored records kept: a page through the workspace, a file through its page. The grants a page has in
@@ -4866,10 +4962,16 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     async def _fetch_page_attachments_and_comments(
         self,
         page_id: str,
-        page_url: str = ""
+        page_url: str = "",
+        *,
+        refused: set[str] | None = None,
     ) -> Tuple[List[FileRecord], Dict[str, List[Tuple[Dict[str, Any], str]]]]:
         """
         Fetch all attachments and comments from a Notion page in a single traversal.
+
+        ``refused`` gets the ids whose comments read Notion refused (403 without Read comments, 404 for a block gone
+        meanwhile): those comments are unknown, not none. It belongs to this call, so a read of the same page running
+        at the same time (a reindex, another person's pass) cannot clear it.
 
         Uses efficient single-traversal approach:
         - Single recursive pass collects attachment blocks AND all block IDs
@@ -4895,8 +4997,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 file_records.append(file_record)
 
         # Fetch comments for page and all collected block IDs
-        self._comments_refused.discard(page_id)
-        all_comments = await self._fetch_comments_for_blocks(page_id, all_block_ids)
+        self._comments_refused.difference_update([page_id, *all_block_ids])
+        own: set[str] = set() if refused is None else refused
+        all_comments = await self._fetch_comments_for_blocks(page_id, all_block_ids, refused=own)
+        if own:
+            # The page's comments are unknown: the re-check does not count it read, and tries it again.
+            self._comments_refused.add(page_id)
 
         # Group comments by block_id
         comments_by_block: Dict[str, List[Tuple[Dict[str, Any], str]]] = {}
@@ -5017,7 +5123,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
     async def _fetch_comments_for_block(
         self,
-        block_id: str
+        block_id: str,
+        refused: set[str] | None = None,
     ) -> List[Dict[str, Any]]:
         """
         Fetch all comments for a specific block with pagination.
@@ -5052,6 +5159,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     # failure the caller must see, or the page indexes without its comments.
                     if self._comments_unavailable(response):
                         self._comments_refused.add(block_id)
+                        if refused is not None:
+                            refused.add(block_id)
                         self.logger.debug(
                             "Comments unavailable for block %s (status %s); skipping",
                             block_id, response.status_code,
@@ -5065,9 +5174,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                             status=response.status_code,
                             message=response.error,
                         )
-                    except HTTPException as refused:
+                    except HTTPException as mapped:
                         # The mapped error is for the reader; the status it came from decides the log level of a skipped page.
-                        raise refused from ApiCallError(f"Notion refused the comments of block {block_id}", response.status_code)
+                        raise mapped from ApiCallError(f"Notion refused the comments of block {block_id}", response.status_code)
 
                 if not response.data:
                     break
@@ -5083,6 +5192,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     error_code = data.get("code", "unknown")
                     if error_code in ("object_not_found", "restricted_resource"):
                         self._comments_refused.add(block_id)
+                        if refused is not None:
+                            refused.add(block_id)
                         self.logger.debug(
                             "Comments unavailable for block %s (%s); skipping", block_id, error_code,
                         )
@@ -5132,7 +5243,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     async def _fetch_comments_for_blocks(
         self,
         page_id: str,
-        block_ids: List[str]
+        block_ids: List[str],
+        *,
+        refused: set[str] | None = None,
     ) -> List[Tuple[Dict[str, Any], str]]:
         """
         Fetch comments for a page and a list of block IDs.
@@ -5151,12 +5264,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         """
         # A failure propagates: comments missing from one block would leave the page indexed
         # without them, and its revision would not change to bring them back.
-        page_comments = await self._fetch_comments_for_block(page_id)
+        page_comments = await self._fetch_comments_for_block(page_id, refused)
         all_comments: list[tuple[dict[str, Any], str]] = [(comment, page_id) for comment in page_comments]
 
         comment_results = await gather_with_concurrency(
             _STREAM_FETCH_CONCURRENCY,
-            *[self._fetch_comments_for_block(block_id) for block_id in block_ids],
+            *[self._fetch_comments_for_block(block_id, refused) for block_id in block_ids],
         )
         all_comments.extend(
             (comment, block_id) for block_id, comments in zip(block_ids, comment_results) for comment in comments

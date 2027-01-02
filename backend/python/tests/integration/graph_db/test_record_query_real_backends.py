@@ -3116,6 +3116,27 @@ async def test_a_condition_leaves_out_the_types_that_never_have_the_field_on_eve
     assert await told(labelled, files) == (0, {}, 0, {"labels": 5})
 
 
+@every_start
+async def test_a_zendesk_ticket_with_no_due_date_is_unknown_and_one_with_a_due_date_is_decided_on_every_backend(
+        seeded: Graph) -> None:
+    """Zendesk is not in ``CORE_FIELD_WRITERS["due"]``: t4 and t5 hold no due date and are unknown, never "no due date";
+    t1's stored one decides. Jira is a writer: t3 holds none and has none."""
+    g = seeded
+    tickets = {"field": "record_type", "in": ["TICKET"]}
+
+    async def told(*where: dict[str, Any], **asked: Any) -> tuple[list[str], dict[str, int]]:  # noqa: ANN401
+        r = await _told(g, tickets, *where, **asked)
+        return _names(g, r), r.unknown
+
+    assert await told({"field": "due", "missing": True}) == (["t3"], {"due": 2})
+    assert await told({"field": "due", "missing": False}) == (["t1"], {"due": 2})
+    assert await told({"field": "due", "from": "1970-01-01", "to": "1970-01-01"}) == (["t1"], {"due": 2})
+    grouped = await _told(g, tickets, group_by={"month": "due"})
+    assert [(grp.key, grp.count) for grp in grouped.groups] == [("1970-01", 1)]
+    assert sorted((grp.label, grp.count) for grp in grouped.unassigned) == [
+        ("(no due)", 1), ("unknown (due not stored)", 2)]
+
+
 # ---------------------------------------------------------------- commenters
 
 
@@ -3600,6 +3621,11 @@ async def test_an_outlook_mail_answers_each_mail_field_from_its_own_write_and_an
     assert _names(g, told) == ["o-new", "o-personal"]
     told = await _told(g, mails, {"field": "content_state", "in": ["draft"]})
     assert told.total == 0
+    # The older mail and Gmail's hold no draft flag the query reads: their state is not known, so neither lacks it.
+    told = await _told(g, mails, {"field": "content_state", "missing": True})
+    assert (told.total, told.unknown) == (0, {"content_state": 2})
+    told = await _told(g, mails, {"field": "content_state", "missing": False})
+    assert (told.total, _names(g, told), told.unknown) == (2, ["o-new", "o-personal"], {"content_state": 2})
 
 
 # ------------------------------------------------- Linear "No priority" rewrite
@@ -3613,6 +3639,8 @@ NO_PRIORITY_SPECS: dict[str, Spec] = {
     "n2": Spec("ticket", LINEAR, "linear", 3_800, 48_000, ticket=_ticket("OPEN", "Todo", None)),
     "nph": Spec("ticket", LINEAR, "linear", 3_900, 49_000, ticket=_ticket("OPEN", "Todo", "UNKNOWN"), placeholder=True),
     "zu": Spec("ticket", ZENDESK, "child", 4_100, 51_000, ticket=_ticket("OPEN", "Open", "UNKNOWN")),
+    # A Zendesk ticket without a priority as the connector stores it now: no value.
+    "zn": Spec("ticket", ZENDESK, "child", 4_200, 52_000, ticket=_ticket("OPEN", "Open", None)),
 }
 
 
@@ -3700,3 +3728,30 @@ async def test_a_linear_priority_set_back_to_no_priority_is_cleared_on_every_bac
     await g.graph.batch_upsert_records([_record(g, "n1", cleared)])
     assert await _priorities(g, "n1") == {"n1": None}
     assert "n1" in await _linear_issues(g, {"field": "priority", "missing": True})
+
+
+async def test_a_zendesk_ticket_stored_with_unknown_priority_is_not_known_on_every_backend(seeded: Graph) -> None:
+    """Zendesk stored UNKNOWN for a ticket without a priority and now stores none: zn is missing a priority, zu (the
+    older form) is unknown for every priority condition, never a match, a miss or "none"."""
+    g = seeded
+    await _seed_no_priority(g)
+
+    async def run(*conditions: dict[str, Any], **query: Any) -> Any:  # noqa: ANN401
+        return await run_record_query(g.graph, _context(g), RecordQuery.model_validate(
+            {"where": [{"field": "source", "in": ["ZENDESK"]}, *conditions], "limit": 50, **query}), window=50)
+
+    def keys(result: Any) -> set[str]:  # noqa: ANN401
+        return {r["record_id"].removeprefix(f"{g.org}-") for r in result.rows}
+
+    missing = await run({"field": "priority", "missing": True})
+    assert keys(missing) == {"zn"} and missing.unknown == {"priority": 1}
+    present = await run({"field": "priority", "missing": False})
+    assert not keys(present) & {"zn", "zu"} and present.unknown == {"priority": 1}
+    for wanted in (["UNKNOWN"], ["LOW"]):
+        told = await run({"field": "priority", "in": wanted})
+        assert not keys(told) & {"zn", "zu"} and told.unknown == {"priority": 1}
+
+    grouped = await run(group_by={"field": "priority"})
+    assert "UNKNOWN" not in {grp.key for grp in grouped.groups}
+    assert [(grp.label, grp.count) for grp in grouped.unassigned] == [
+        ("(no priority)", 1), ("unknown (priority not stored)", 1)]

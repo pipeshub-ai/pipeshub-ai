@@ -50,6 +50,11 @@ from app.connectors.core.base.connector.failure_notices import (
     switched_off_after_rejection,
 )
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
+from app.connectors.core.base.data_processor.commenter_backfill import (
+    SETTLED,
+    CommenterBackfill,
+    CommentersRead,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
     ReindexSuperseded,
@@ -115,6 +120,11 @@ from app.connectors.sources.linear.api_gateway import (
     LinearTransientError,
     classify,
 )
+from app.connectors.sources.linear.commenters import (
+    comments_the_text_shows,
+    linear_commenters,
+    shown_name,
+)
 from app.connectors.sources.linear.common.apps import LinearApp
 from app.connectors.sources.linear.cycles import (
     cycle_external_id,
@@ -156,6 +166,7 @@ from app.models.blocks import (
 from app.models.entities import (
     AppUser,
     AppUserGroup,
+    Commenter,
     DeliveryStatus,
     FileRecord,
     ItemType,
@@ -319,6 +330,8 @@ PROJECT_PAGE_SIZE: int = 10
 ACTIVITY_PAGE_SIZE: int = 250
 PROJECT_UPDATE_PAGE_SIZE: int = 50
 ISSUE_REFRESH_BATCH: int = 50
+# Sync point of the commenter backfill's cursor (``data_processor/commenter_backfill.py``).
+COMMENTERS_BACKFILL_SYNC_KEY = "commenters_backfill"
 # As many teams of its project a listed document names at most; with so many, there may be more.
 DOCUMENT_TEAMS_LISTED: int = 10
 
@@ -1057,6 +1070,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             await self._run_step("remove deleted teams", self._remove_stale_teams(synced_team_ids))
 
             # Step 7: Sync issues for teams, with their labels' groups
+            await self._stamp_commenters_if_first_sync()
             await self._load_label_groups(sorted(synced_team_ids))
             full_sync_team_ids, failed_issue_team_keys = await self._sync_issues_for_teams(team_record_groups)
             await self._record_label_group_coverage(synced_team_ids)
@@ -1123,6 +1137,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 synced_team_ids=synced_team_ids,
                 full_sync_team_ids=full_sync_team_ids,
             )
+
+            # Step 16: Commenters of the issues stored before this connector wrote them
+            await self._commenter_backfill().run()
 
             self.logger.info(
                 "✅ Linear sync completed; placeholders backfilled: %s",
@@ -1193,6 +1210,64 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 message=f"The step '{name}' failed: {str(e)[:200]}. It will run again on the next sync.",
             )
             return None
+
+    def _commenters_of(self, comments: list[dict[str, Any]]) -> tuple[list[Commenter], int]:
+        """``(commenters, unlinked)`` of an issue, from every one of its comments."""
+        return linear_commenters(comments_the_text_shows(comments), self._parse_linear_datetime)
+
+    async def _stamp_commenters_if_first_sync(self) -> None:
+        """A connector with nothing stored yet owes no commenter backfill. A failed check only leaves the stamp for
+        the backfill to set; it never fails the sync."""
+        try:
+            await self._commenter_backfill().stamp_if_nothing_stored()
+        except Exception as e:
+            if self._stops_the_sync(e):
+                raise
+            error_class.log_failure(self.logger, "commenter_backfill.first_sync_check_failed", e, level=logging.INFO,
+                                    include_error_text=False, connector_id=self.connector_id)
+
+    def _commenter_backfill(self) -> CommenterBackfill:
+        return CommenterBackfill(
+            self.data_entities_processor, self.connector_id, self.connector_name, (RecordType.TICKET.value,),
+            self._read_backfill_commenters,
+            lambda: self.issues_sync_point.read_sync_point(COMMENTERS_BACKFILL_SYNC_KEY),
+            lambda point: self.issues_sync_point.update_sync_point(COMMENTERS_BACKFILL_SYNC_KEY, point),
+            self.logger,
+            read_chunk=ISSUE_REFRESH_BATCH,
+        )
+
+    async def _read_backfill_commenters(self, records: list[Record]) -> dict[str, CommentersRead | str]:
+        """The commenters of stored issues, for the commenter backfill: one issue listing for the page, filtered by id,
+        and the further comment pages of an issue with more than it carries. An issue Linear leaves out of the answer is
+        gone, for the deletion passes to take out; one whose ``updatedAt`` differs from the stored one is the next sync's,
+        which reads its commenters with its text. An issue whose further comments could not be read is left unread; a refusal
+        that would stop the sync (a dead token, the hourly allowance spent) stops the pass."""
+        answers: dict[str, CommentersRead | str] = {}
+        ids = [str(r.external_record_id) for r in records if r.external_record_id]
+        if not ids:
+            return answers
+        data = await self._api.run(
+            "issues", lambda ds: ds.issues(first=len(ids), filter={"id": {"in": ids}}, includeArchived=True))
+        read = {n["id"]: n for n in (data.get("issues") or {}).get("nodes") or [] if n and n.get("id")}
+        for record in records:
+            issue = read.get(str(record.external_record_id))
+            if issue is None or self._parse_linear_datetime(issue.get("updatedAt") or "") != record.source_updated_at:
+                answers[record.id] = SETTLED
+                continue
+            if not isinstance(issue.get("comments"), dict):
+                continue
+            try:
+                comments = await self._api.complete(
+                    issue, "comments", "issueComments", ["issue", "comments"], page_size=NESTED_PAGE_SIZE)
+            except LinearApiError as e:
+                if self._stops_the_sync(e):
+                    # Every issue after it would wait out the same refusal: the pass stops and resumes from its cursor.
+                    raise
+                error_class.log_failure(self.logger, "commenter_backfill.comments_unread", e, level=logging.INFO,
+                                        include_error_text=False, connector_id=self.connector_id, record_id=record.id)
+                continue
+            answers[record.id] = CommentersRead(*self._commenters_of(comments))
+        return answers
 
     async def _forget_checkpoints_of_rekeyed_teams(
         self, team_record_groups: list[tuple[RecordGroup, list[Permission]]]
@@ -2347,7 +2422,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         """Set *ticket*'s label group values. When they cannot be told, claims mode stores only the version read, so
         the values of an issue that changed read as unknown, never as absent. One that did not change keeps its values:
         they fit the catalog, which is not renewed either, and a group whose options changed is reopened when it is."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(self.connector_name):
             return
         label_ids = issue_data.get("labelIds")
         groups = None
@@ -2477,6 +2552,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
         # The list query carries the first comments; an issue with more gets the remaining pages.
         # Before the ticket is built: its revision says which comments its text is made from.
+        comments_listed = isinstance(issue_data.get("comments"), dict)
         comments_data = await self._api.complete(
             issue_data, "comments", "issueComments", ["issue", "comments"], page_size=NESTED_PAGE_SIZE)
 
@@ -2498,6 +2574,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             ticket_record.parent_external_record_id = ticket_record.parent_record_type = None
 
         await self._put_label_groups(ticket_record, issue_data)
+        if comments_listed:
+            # An answer that carried no comment list read none: the stored commenters stay.
+            ticket_record.commenters, ticket_record.commenters_unlinked = self._commenters_of(comments_data)
 
         # Set indexing status based on filters
         if self.indexing_filters and not self.indexing_filters.is_enabled(IndexingFilterKey.ISSUES):
@@ -5784,7 +5863,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         block_group_index += 1
 
         # 2. Comment Thread BlockGroups (index=1,2,...) and Comment Blocks
-        comments_data = ((issue_data.get("comments") or {}).get("nodes") or [])
+        comments_data = comments_the_text_shows((issue_data.get("comments") or {}).get("nodes") or [])
 
         if comments_data:
             sorted_threads = self._organize_issue_comments_to_threads(comments_data)
@@ -5818,9 +5897,6 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 # Create BlockGroup objects for each comment in the thread
                 for comment in thread_comments:
                     comment_body = comment.get("body") or ""
-                    if not comment_body:
-                        continue
-
                     comment_id = comment.get("id", "")
                     comment_url = comment.get("url", "")
                     comment_created_at_str = comment.get("createdAt", "")
@@ -5830,8 +5906,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     self._parse_linear_datetime_to_datetime(comment_created_at_str)
                     self._parse_linear_datetime_to_datetime(comment_updated_at_str)
 
-                    user = comment.get("user") or {}
-                    author_name = user.get("displayName") or user.get("name") or "Unknown"
+                    author_name = shown_name(comment.get("user"))
 
                     # Convert images in comment body to base64
                     comment_body = await self._convert_images_to_base64_in_markdown(comment_body)

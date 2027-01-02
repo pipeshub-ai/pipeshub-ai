@@ -519,6 +519,20 @@
       "hint": "Its content was removed because a source it came from was deleted. Run the chat again to make it again."
     }
   },
+  "pins": {
+    "title": "Pinned files and dashboards",
+    "seeAll": "See all",
+    "pin": "Pin",
+    "unpin": "Unpin",
+    "pinNamed": "Pin {{name}}",
+    "unpinNamed": "Unpin {{name}}",
+    "pinFailed": "Couldn't pin this",
+    "unpinFailed": "Couldn't unpin this",
+    "incomplete": "Some pinned items could not be loaded. They are still pinned.",
+    "loadFailed": "Couldn't load your pinned items",
+    "dashboard": "Dashboard",
+    "file": "File"
+  },
   "notifications": {
     "title": "Notifications",
     "close": "Close notifications",
