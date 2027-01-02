@@ -827,3 +827,23 @@ def test_a_stale_chunk_stays_unknown_where_the_keys_contexts_cannot_decide() -> 
     assert (attr.undecided(current), current[attr.UNKNOWN]) == ((SEVERITY,), [SEVERITY])
     found = tally(q(where=[{"field": SEVERITY, "in": ["High"]}]), [stale, current])
     assert ([r["_key"] for r in found.matched], dict(found.unknown)) == ([], {SEVERITY: 1})
+
+
+def test_a_stale_chunk_stays_unknown_where_the_keys_contexts_rule_the_record_out() -> None:
+    """A context naming another record group rules out a record holding no value, but only a value read now can say it
+    holds none: read in a chunk older than its last change, or never read, the record is unknown, as a stored value
+    decides over every context. Read at its current version it is outside the key."""
+    elsewhere = _definition(SEVERITY, "Severity", AttributeType.KEYWORD,
+                            applicability=(ApplicabilityContext(connector=JIRA, record_group="other"),))
+    binding = attr.AttributeBinding({SEVERITY: elsewhere}, frozenset({SEVERITY}))
+    stale = attr.resolve_row(_row(1, {POINTS: 3}, claims_mode=True, read_at=50), binding)
+    never_read = _row(2, {POINTS: 3}, claims_mode=True)
+    never_read["valuesAsOf"] = None
+    unread = attr.resolve_row(never_read, binding)
+    current = attr.resolve_row(_row(3, {POINTS: 3}, claims_mode=True), binding)
+    for row in (stale, unread):
+        assert (row[attr.UNKNOWN], row[attr.NOT_APPLICABLE]) == ([SEVERITY], [])
+    assert (current[attr.UNKNOWN], current[attr.NOT_APPLICABLE]) == ([], [SEVERITY])
+    for where in ([{"field": SEVERITY, "in": ["High"]}], [{"field": SEVERITY, "missing": True}]):
+        found = tally(q(where=where), [stale, unread, current])
+        assert ([r["_key"] for r in found.matched], dict(found.unknown)) == ([], {SEVERITY: 2}), where
