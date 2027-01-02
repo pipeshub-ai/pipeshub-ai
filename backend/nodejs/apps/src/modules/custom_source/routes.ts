@@ -270,9 +270,11 @@ export function createIngestDoor(options: IngestDoorOptions): Router {
             url:
               `${options.connectorUrl()}/api/v1/connectors/${connectorId}/ingest${sub.replace(
                 ':sessionId',
-                encodeURIComponent(req.params.sessionId ?? '').replace(/%3A/g, ':'),
-              )}` +
-              (query < 0 ? '' : req.originalUrl.slice(query)),
+                encodeURIComponent(req.params.sessionId ?? '').replace(
+                  /%3A/g,
+                  ':',
+                ),
+              )}` + (query < 0 ? '' : req.originalUrl.slice(query)),
             body,
             clientGone,
             timeoutMs: timings.gatewayMs,
