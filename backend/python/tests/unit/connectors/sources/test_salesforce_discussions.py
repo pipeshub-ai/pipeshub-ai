@@ -81,16 +81,22 @@ class _OrgWithPosts(_OrgWithRights):
         self.chatter = True      # False: switched off for the whole org
         self.sites = True      # for partners or customers: without them no post has a Visibility
         self.lists_posts = True      # the connected user has View All Data
+        self.sees_tasks = True
         self.addresses: dict[str, str] = {}      # of users, where it is not made from the id
         self.feed_answer: tuple[int, str] | None = None      # what Chatter says instead of a feed
         self.feeds_asked: list[str] = []
         self.hours = 0      # that have passed in the test
+        self.rest_at: str | None = None      # the address of what follows the first row of a list within a row; "": none is given
+        self._rest: list[dict[str, Any]] = []
         self._changes = 0
 
     def later(self) -> str:
         """After every change before, and in time for the next sync."""
         self._changes += 1
-        at = datetime.now(timezone.utc) + timedelta(hours=self.hours, seconds=self._changes - 200)
+        return self.ago(200 - self._changes)
+
+    def ago(self, seconds: int) -> str:
+        at = datetime.now(timezone.utc) + timedelta(hours=self.hours, seconds=-seconds)
         return at.strftime("%Y-%m-%dT%H:%M:%S.000+0000")
 
     # --- what people do there ------------------------------------------------------------------------------------
@@ -112,6 +118,21 @@ class _OrgWithPosts(_OrgWithRights):
             said.update(LastModifiedDate=at, SystemModstamp=at)
         return self._add_said("FeedComment", "0D7", at, {
             "FeedItemId": post, "ParentId": said["ParentId"], "CommentBody": body, "IsRichText": False, "Status": "Published", **fields})
+
+    def plan(self, case: str, activity: str, subject: str) -> str:
+        """A task or an event. Salesforce posts that on it. Chatter shows it with the case, a query for the posts of the case
+        does not."""
+        self.add("Task" if activity.startswith("00T") else "Event", activity,
+                 Subject=subject, Status="Not Started", WhatId=case, What={"Type": "Case"})
+        return self.post(activity, kind="CreateRecordEvent")
+
+    def log_a_call(self, record: str, words: str, *answers: str) -> None:
+        """A logged call is a task, and its post hangs on that."""
+        self.add("Task", CALL, Subject="Call with Bo", Description=words, Status="Completed", TaskSubtype="Call",
+                 WhatId=record, What={"Type": "Opportunity" if record.startswith("006") else "Case"})
+        post = self.post(CALL, kind="CallLogPost")
+        for answer in answers:
+            self.reply(post, answer)
 
     def comment(self, case: str, body: str, *, public: bool = True, at: str = OLD) -> str:
         return self._add_said("CaseComment", "00a", at, {"ParentId": case, "CommentBody": body, "IsPublished": public})
@@ -171,6 +192,8 @@ class _OrgWithPosts(_OrgWithRights):
         answer = super()._query(_INSIDE.sub("", q), deleted=deleted)
         if not answer.success and "INVALID_TYPE" in answer.message:
             return _refused(400, "INVALID_TYPE", f"sObject type '{sobject}' is not supported.")
+        if sobject == "Task" and answer.success and not self.sees_tasks:
+            answer.data.update(records=[], totalSize=0)
         if sobject == "Task" and answer.success and not deleted:      # only queryAll returns archived ones
             answer.data["records"] = [
                 row for row in answer.data["records"] if not self.rows["Task"].get(row["Id"], {}).get("IsArchived")]
@@ -182,7 +205,14 @@ class _OrgWithPosts(_OrgWithRights):
             for fields, name in inside:
                 rows = [{f: child.get(f) for f in fields.split(", ")} for child in self.rows[sobject][row["Id"]].get(name) or ()]
                 row[name] = {"totalSize": len(rows), "done": True, "records": rows} if rows else None
+                if self.rest_at is not None and len(rows) > 1:
+                    self._rest = rows[1:]
+                    row[name].update(done=False, records=rows[:1], nextRecordsUrl=self.rest_at or None)
         return answer
+
+    async def soql_query_next(self, next_url: str) -> SalesforceResponse:
+        assert next_url == self.rest_at
+        return SalesforceResponse(success=True, status_code=200, data={"done": True, "records": self._rest})
 
     async def sobject_describe(self, api_version: str, sobject: str) -> SalesforceResponse:
         if sobject not in _SAID:
@@ -202,24 +232,31 @@ class _OrgWithPosts(_OrgWithRights):
         self.feeds_asked.append(record_group_id)
         if self.feed_answer is not None or not self.chatter:
             return _refused(*(self.feed_answer or (403, "FORBIDDEN")), "no")
-        calls = {t["Id"]: t for t in self.rows["Task"].values()
-                 if t.get("TaskSubtype") == "Call" and t.get("WhatId") == record_group_id and not t["IsDeleted"]}
-        posts = [p for p in self.rows["FeedItem"].values() if p["ParentId"] in (record_group_id, *calls) and not p["IsDeleted"]]
+        tasks = {t["Id"]: t for kind in ("Task", "Event") for t in self.rows[kind].values()
+                 if t.get("WhatId") == record_group_id and not t["IsDeleted"]}
+        posts = [p for p in self.rows["FeedItem"].values() if not p["IsDeleted"] and (
+            p["ParentId"] == record_group_id or p["ParentId"] in tasks and p["Type"] in ("CallLogPost", "CreateRecordEvent"))]
         return SalesforceResponse(success=True, data={
-            "elements": [self._as_chatter_has_it(p, calls.get(p["ParentId"])) for p in posts], "nextPageUrl": None})
+            "elements": [self._as_chatter_has_it(p, tasks.get(p["ParentId"])) for p in posts], "nextPageUrl": None})
 
-    def _as_chatter_has_it(self, post: dict[str, Any], call: dict[str, Any] | None) -> dict[str, Any]:
+    def _as_chatter_has_it(self, post: dict[str, Any], task: dict[str, Any] | None) -> dict[str, Any]:
         def body(text: str | None) -> dict[str, Any]:
             return {"text": text, "isRichText": False, "messageSegments": [{"type": "Text", "text": text}]}
 
         replies = [r for r in self.rows["FeedComment"].values() if r["FeedItemId"] == post["Id"] and not r["IsDeleted"]]
+        who = post["CreatedBy"]["Name"]
         capabilities: dict[str, Any] = {"comments": {"page": {"items": [
             {"id": r["Id"], "createdDate": r["CreatedDate"], "user": {"name": r["CreatedBy"]["Name"]}, "body": body(r["CommentBody"])}
             for r in replies]}}}
-        if call is not None:
-            capabilities["enhancedLink"] = {"title": call["Subject"], "description": call.get("Description")}
+        header = {"text": who}
+        if task is not None and post["Type"] == "CallLogPost":
+            capabilities["enhancedLink"] = {"title": task["Subject"], "description": task.get("Description")}
+        elif task is not None:
+            header = {"text": f"{task['Subject']} — {who} created a task."}
+            capabilities["recordSnapshot"] = {"recordView": {"id": task["Id"], "name": task["Subject"]}}
         return {"id": post["Id"], "type": post["Type"], "createdDate": post["CreatedDate"], "body": body(post["Body"]),
-                "actor": {"name": post["CreatedBy"]["Name"]}, "visibility": post["Visibility"], "capabilities": capabilities}
+                "parent": {"id": post["ParentId"]}, "header": header,
+                "actor": {"name": who}, "visibility": post["Visibility"], "capabilities": capabilities}
 
 
 class _WorldWithPosts(_World):
@@ -701,7 +738,9 @@ class TestWhatCannotBeRead:
         assert "First words" in await world.said(DEAL)
 
     @pytest.mark.parametrize("sobject", ["FeedItem", "FeedComment", "CaseComment"])
-    @pytest.mark.parametrize(("status", "code"), [(503, "SERVER_UNAVAILABLE"), (500, "UNKNOWN_EXCEPTION"), (403, "REQUEST_LIMIT_EXCEEDED")])
+    @pytest.mark.parametrize(("status", "code"), [
+        (503, "SERVER_UNAVAILABLE"), (500, "UNKNOWN_EXCEPTION"), (403, "REQUEST_LIMIT_EXCEEDED"), (400, "QUERY_TIMEOUT"),
+    ])
     async def test_a_list_that_fails_fails_the_text(self, world: _WorldWithPosts, sobject: str, status: int, code: str) -> None:
         world.org.post(CASE, "First words")
         await world.sync()
@@ -709,9 +748,41 @@ class TestWhatCannotBeRead:
 
         with pytest.raises(HTTPException):
             await world.text(CASE)
+        assert world.org.feeds_asked == [], "it is no answer about what the connected user may list"
 
         world.org.refused = {}
         assert "First words" in await world.said(CASE)
+
+    @pytest.mark.parametrize("begins", [
+        "SELECT Id, ParentId, Type", "SELECT Id, FeedItemId", "SELECT Id, ParentId, IsPublished", "SELECT Id, WhatId, Subject",
+    ], ids=["posts", "answers", "case comments", "logged calls"])
+    async def test_a_list_that_is_cut_short_fails_the_text(self, world: _WorldWithPosts, begins: str) -> None:
+        """Salesforce says that more rows follow, and gives no way to them."""
+        world.org.reply(world.org.post(CASE, "First words"), "An answer")
+        world.org.comment(CASE, "A comment")
+        world.org.log_a_call(CASE, "He is cross")
+        await world.sync()
+        world.org.cut_short = begins
+
+        with pytest.raises(HTTPException) as cut:
+            await world.text(CASE)
+        assert cut.value.status_code >= 500, "the indexer asks again"
+
+        world.org.cut_short = None
+        assert _says(await world.said(CASE), ("First words", "An answer", "A comment", "He is cross")) == {True}
+
+    async def test_a_list_within_a_post_is_read_to_its_end(self, world: _WorldWithPosts) -> None:
+        world.org.post(DEAL, kind="TrackedChange", FeedTrackedChanges=[
+            {"FieldName": "Opportunity.StageName", "OldValue": "Offer", "NewValue": "Talks"},
+            {"FieldName": "Opportunity.StageName", "OldValue": "Talks", "NewValue": "Signed"}])
+        await world.sync()
+
+        world.org.rest_at = ""
+        with pytest.raises(HTTPException):
+            await world.text(DEAL)
+
+        world.org.rest_at = "/services/data/query/the-rest"
+        assert "Signed" in await world.said(DEAL)
 
     @pytest.mark.parametrize(("status", "code", "waits"), [
         (503, "SERVER_UNAVAILABLE", True), (500, "UNKNOWN_EXCEPTION", True), (403, "REQUEST_LIMIT_EXCEEDED", True),
@@ -865,6 +936,30 @@ class TestAUserWhoMayNotListPosts:
 
         assert "First words" in await limited.said(DEAL)
         assert limited.org.feeds_asked == [DEAL]
+
+    @pytest.mark.parametrize("activity", ["00T000000000005AAA", "00U000000000005AAA"], ids=["task", "event"])
+    async def test_that_somebody_made_a_task_is_not_in_the_text(self, limited: _WorldWithPosts, activity: str) -> None:
+        """Chatter says its subject with the case. Who may open the case may not open each task on it."""
+        limited.org.post(CASE, "First words")
+        limited.org.reply(limited.org.plan(CASE, activity, "Ask about the lawsuit"), "He says no")
+        await limited.sync()
+
+        text = await limited.said(CASE)
+
+        assert limited.org.feeds_asked == [CASE]
+        assert _says(text, ("First words", "Written on the case")) == {True}
+        assert _says(text, ("lawsuit", "He says no")) == {False}
+        assert text.count('"comment_thread"') == 2, "nor an empty post"
+
+    async def test_a_logged_call_is(self, limited: _WorldWithPosts) -> None:
+        """What people say in a call is its post."""
+        limited.org.add("Task", CALL, Subject="Call with Bo", Description="He is cross", Status="Completed", TaskSubtype="Call",
+                        WhatId=CASE, What={"Type": "Case"})
+        limited.org.reply(limited.org.post(CALL, kind="CallLogPost"), "No wonder")
+        await limited.sync()
+
+        assert _says(await limited.said(CASE), ("Call with Bo", "He is cross", "No wonder")) == {True}
+        assert limited.org.feeds_asked == [CASE]
 
     async def test_salesforce_is_not_asked_for_the_list_again_for_every_record(self, limited: _WorldWithPosts) -> None:
         """Nor for the texts asked for later, which the first reading did not bring along."""
@@ -1332,7 +1427,7 @@ async def test_a_list_that_was_cut_is_listed_again_for_the_next_step(world: _Wor
     world.settle()
     since = world.point("cases")["lastSyncTimestamp"]
     world.org.edit("FeedItem", post, Body="New words")
-    world.org.cut_short = "SELECT ParentId, CreatedDate, SystemModstamp FROM FeedItem"
+    world.org.cut_short = "SELECT Id, ParentId, CreatedDate, SystemModstamp FROM FeedItem"
 
     await world.connector.run_sync()
     assert world.trash.written == [], "the one row is the one that is missing"

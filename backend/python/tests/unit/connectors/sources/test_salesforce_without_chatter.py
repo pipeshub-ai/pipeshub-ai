@@ -616,7 +616,7 @@ async def test_what_was_not_listed_in_full_is_listed_again(posted: _World) -> No
     await posted.sync()
     posted.settle()
     posted.org.chatter = True
-    posted.org.cut_short = "SELECT ParentId, CreatedDate, SystemModstamp FROM FeedItem"
+    posted.org.cut_short = "SELECT Id, ParentId, CreatedDate, SystemModstamp FROM FeedItem"
     await posted.connector.run_sync()
     assert posted.sent_again() == [], "the one row is the one that is missing"
     posted.settle()

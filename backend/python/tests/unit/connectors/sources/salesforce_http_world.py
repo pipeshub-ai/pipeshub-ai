@@ -527,7 +527,7 @@ class HttpWorld:
             data_store_provider=self.trash.provider, config_service=self.config, connector_id=CONNECTOR_ID,
         )
         # Everybody may see every field; test_salesforce_field_security.py has the rights.
-        async def field_rights(*_: object) -> tuple[frozenset[str], frozenset[str]]:
+        async def field_rights(*_: object, **__: object) -> tuple[frozenset[str], frozenset[str]]:
             connector._field_security = (0, MagicMock(
                 people_read=True, unread=False, tasks_ruled=False,
                 open_to_all=AsyncMock(side_effect=lambda _: self.org.products_open)))

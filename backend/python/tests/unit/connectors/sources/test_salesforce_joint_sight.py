@@ -114,7 +114,7 @@ class _TwelveDeals:
 
         self.org._query = only_what_is_selected
 
-    async def _rights(self, api_version: str, sobject: str) -> tuple[frozenset[str], frozenset[str]]:
+    async def _rights(self, api_version: str, sobject: str, **_: bool) -> tuple[frozenset[str], frozenset[str]]:
         rights = self.http.connector._rights_of_now(api_version)
         if rights is not self.people_read_for:  # asked for once a sync, as field_security.py does
             async for _ in self.http.connector._whole_list(api_version, READERS_SOQL):

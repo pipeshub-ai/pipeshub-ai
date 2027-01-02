@@ -59,6 +59,9 @@ _SHOWING_SOQL = (
     "AND SobjectType = '{sobject}' AND Field IN ({fields})"
 )
 _REFUSED = (HttpStatusCode.BAD_REQUEST.value, HttpStatusCode.FORBIDDEN.value, HttpStatusCode.NOT_FOUND.value)
+# Answered with one of these, and all the same no refusal: too much was asked today, or at once, or the place in a long list
+# is lost.
+_PASSES = frozenset({"REQUEST_LIMIT_EXCEEDED", "QUERY_TIMEOUT", "INVALID_QUERY_LOCATOR"})
 # So many people without a permission set are asked about once more (_read_people). With more, sets are missing.
 _ASKED_AGAIN_AT_MOST = 100
 
@@ -67,7 +70,7 @@ def refused_for_good(error: BaseException) -> bool:
     """Whether Salesforce refused what was asked, rather than failing on it, giving up on it after two minutes or counting
     it against the allowance."""
     answer = salesforce_error(error)
-    return answer is not None and answer.status in _REFUSED and answer.error_code not in ("REQUEST_LIMIT_EXCEEDED", "QUERY_TIMEOUT")
+    return answer is not None and answer.status in _REFUSED and answer.error_code not in _PASSES
 
 
 class IncompleteListError(Exception):

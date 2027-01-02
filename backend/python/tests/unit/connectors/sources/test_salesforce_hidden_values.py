@@ -1,12 +1,13 @@
 """What Salesforce hides from somebody is out of PipesHub with the sync that learns of it.
 
-The next text of a record leaves it out as well (test_salesforce_field_security.py). But that one may wait for Salesforce for
-hours, fail, or never be made, and until it is there search goes on with the last one. So the last one goes first, and with
-it the values the store holds. Here the indexer is played too: what it made of each record, and whether that is found.
+The next text of a record leaves it out as well (test_salesforce_field_security.py), but can take hours to come. So the last
+one leaves search first, and with it go the values the store holds. Here the indexer is played too: what it made of each
+record, and whether that is found.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
@@ -219,6 +220,31 @@ class TestTheLastText:
         assert "quantities" not in world.line_items()[0]
         assert not [line for line in world.problems() if "indexed again" in line]
 
+    @pytest.mark.parametrize(("record", "fields", "held"), [
+        (TASK, ("Task.Priority", "Task.Status"), ("priority", "status")),
+        (PRODUCT, ("Product2.Family", "Product2.StockKeepingUnit"), ("productFamily", "sku")),
+    ], ids=["task", "product"])
+    async def test_it_stays_where_it_never_says_the_field(
+        self, world: _Indexed, record: str, fields: tuple[str, ...], held: tuple[str, ...],
+    ) -> None:
+        """The value goes from the store all the same."""
+        world.org.rows["Task"][TASK].update(Priority="High", Status="Open")
+        world.org.rows["Product2"][PRODUCT].update(Family="Pumps", StockKeepingUnit="P-1")
+        await world.sync_and_index()
+        world.settle()
+        text = world.found(record)
+        assert text
+        assert all(world.stored(record).get(name) for name in held)
+
+        for field in fields:
+            world.org.hide(field)
+        for _ in range(2):
+            await world.sync()
+            assert world.found(record) == text
+            assert world.sent_again() == []
+            assert not [name for name in held if world.stored(record).get(name)]
+        assert not [line for line in world.problems() if "indexed again" in line]
+
     async def test_it_goes_once(self, world: _Indexed) -> None:
         world.org.hide("Opportunity.Description")
         await world.sync_and_index()
@@ -296,6 +322,108 @@ class TestASyncThatDoesNotGetThere:
 
         assert (world.found(DEAL), world.found(CASE), world.found(TASK)) == ("", "", "")
         assert "Leaking" not in world.kept(CASE)
+
+    async def test_the_texts_it_had_made_again_are_not_made_a_second_time(self, world: _Indexed) -> None:
+        """That would use up the requests of the next day too."""
+        await world.sync_and_index()
+        for field in ("Case.Description", "Task.Description", "Opportunity.Description"):
+            world.org.hide(field)
+        world.settle()
+        world.org.refused = {"Product2": (403, "REQUEST_LIMIT_EXCEEDED")}
+        with pytest.raises(HTTPException):
+            await world.connector.run_sync()
+        assert world.sent_again() == sorted([DEAL, QUIET_DEAL, CASE, QUIET_CASE, TASK])
+        world.org.refused = {}
+        await world.index()
+        texts = {record: world.found(record) for record in (DEAL, CASE, TASK)}
+        assert all(texts.values())
+
+        await world.sync()
+
+        assert world.sent_again() == []
+        assert {record: world.found(record) for record in texts} == texts
+
+    async def test_the_service_is_stopped_in_a_later_step(self, world: _Indexed) -> None:
+        """Nothing runs after that."""
+        def stop() -> None:
+            raise asyncio.CancelledError
+
+        await world.sync_and_index()
+        world.org.hide("Opportunity.Description")
+        world.org.right_after["Product2"] = stop
+
+        with pytest.raises(asyncio.CancelledError):
+            await world.connector.run_sync()
+
+        assert world.found(DEAL) == ""
+
+    async def test_nobody_can_say_whether_partners_read_here(self, world: _Indexed, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Salesforce has said which fields it hides, and that is enough for those."""
+        await world.connect(BO, "Standard")
+        for _ in range(2):
+            await world.sync_and_index()
+        world.org.hide("Opportunity.Description")
+        answer = world.org._query
+
+        def not_who_they_are(q: str, *, deleted: bool) -> SalesforceResponse:
+            if "UserType, IsActive FROM User WHERE" not in q:
+                return answer(q, deleted=deleted)
+            return SalesforceResponse(
+                success=False, error="HTTP 503", status_code=503, message='[{"errorCode": "SERVER_UNAVAILABLE", "message": "no"}]')
+
+        with monkeypatch.context() as down:
+            down.setattr(world.org, "_query", not_who_they_are)
+            with pytest.raises(IncompleteSyncError):
+                await world.connector.run_sync()
+        assert world.found(DEAL) == ""
+
+        await world.sync_and_index()
+
+        assert world.found(DEAL)
+        assert "discount" not in world.found(DEAL)
+
+    @pytest.mark.parametrize("code", ["QUERY_TIMEOUT", "INVALID_QUERY_LOCATOR"])
+    @pytest.mark.parametrize("asked", ["PermissionSetAssignment", "FieldPermissions"])
+    async def test_rights_that_only_took_too_long_take_no_text_along(self, world: _Indexed, asked: str, code: str) -> None:
+        """Salesforce answers 400 to that, as it does to what it refuses for good."""
+        await world.sync_and_index()
+        world.settle()
+        texts = {record: world.found(record) for record in (DEAL, CASE, TASK, PRODUCT)}
+        assert all(texts.values())
+        world.org.refused = {asked: (400, code)}
+
+        with pytest.raises(IncompleteSyncError):
+            await world.connector.run_sync()
+        world.org.refused = {}
+        await world.sync()
+
+        assert {record: world.found(record) for record in texts} == texts
+        assert world.sent_again() == []
+
+    @pytest.mark.parametrize("why", ["a field is hidden", "a partner reads here now"])
+    async def test_a_record_that_cannot_be_written_has_the_others_made_again_once(self, world: _Indexed, why: str) -> None:
+        """Every sync skips it, and says so."""
+        await world.sync_and_index()
+        world.org.rows["Case"][QUIET_CASE]["Contact"] = {"Email": 5}
+        world.settle()
+        if why == "a field is hidden":
+            world.org.hide("Case.Description")
+        else:
+            await world.connect(GUS, "PowerPartner")
+
+        await world.connector.run_sync()
+        assert [record for record in world.sent_again() if record in (CASE, QUIET_CASE)] == sorted([CASE, QUIET_CASE])
+        await world.index()
+        assert world.found(CASE)
+        assert world.found(QUIET_CASE), "its text can be made"
+        for _ in range(2):
+            await world.connector.run_sync()
+            assert world.sent_again() == []
+
+        del world.org.rows["Case"][QUIET_CASE]["Contact"]
+        world.org.edit("Case", QUIET_CASE, Subject="Quiet no more", LastModifiedDate=world.org.later())
+        await world.sync_and_index()
+        assert world.stored(QUIET_CASE)["recordName"] == "Quiet no more"
 
     @staticmethod
     def _refuse_the_users(world: _Indexed, status: int, code: str) -> None:
@@ -839,11 +967,11 @@ class TestARecordInTheTrash:
 
 
 class TestAfterAnEarlierVersion:
-    """It noted what is hidden and wrote each record again, and left the last text in search until the next was there."""
+    """The first sync after the update finds the notes and the texts of the version before."""
 
     @staticmethod
     def update(world: _Indexed) -> None:
-        """What the store holds now was written a day ago, by that version."""
+        """As the version before left the store, a day ago."""
         points = world.trash.graph.sync_points
         for key in [key for key in points if key.endswith(("_texts", "/discussions"))]:
             del points[key]
@@ -943,7 +1071,7 @@ class TestAfterAnEarlierVersion:
         assert updated.found(DEAL) == deal
 
     async def test_a_text_asked_for_before_the_first_sync_leaves_out_internal_posts_too(self, world: _Indexed) -> None:
-        """That version knew nothing of them, so its note does not name them."""
+        """The note of the version before does not name them."""
         await world.connect(GUS, "PowerPartner")
         world.org.comment(CASE, "He never pays", public=False)
         world.org.hide("Case.Subject")
@@ -1002,7 +1130,7 @@ class TestAfterAnEarlierVersion:
 
     @pytest.mark.parametrize("later", [False, True], ids=["at the start", "with the deals"])
     async def test_what_people_answered_to_a_call_whose_words_are_hidden_goes(self, world: _Indexed, *, later: bool) -> None:
-        """That version took out the words, and left the answers."""
+        """Whatever the note of the version before says of them."""
         world.org.add("Task", CALL, Subject="Call with Bo", Description="He is cross", Status="Completed", TaskSubtype="Call",
                       WhatId=DEAL, What={"Type": "Opportunity"})
         world.org.reply(world.org.post(CALL, kind="CallLogPost"), "No wonder")
@@ -1021,7 +1149,7 @@ class TestAfterAnEarlierVersion:
         assert "No wonder" not in world.found(DEAL)
 
     async def test_what_a_line_item_holds_goes_from_the_store(self, world: _Indexed) -> None:
-        """That version waited for its step, and Salesforce gives no line items."""
+        """Also while Salesforce gives no line items."""
         await world.sync_and_index()
         links = [dict(link) for link in world.line_items()]
         world.org.hide("OpportunityLineItem.Quantity")
@@ -1232,13 +1360,12 @@ class TestWhenAnOutsiderJoins:
     async def test_also_while_no_new_text_can_be_made(self, spoken: _Indexed) -> None:
         await self._with_an_account(spoken)
         spoken.org.refused = {"FeedItem": (503, "SERVER_UNAVAILABLE"), "CaseComment": (503, "SERVER_UNAVAILABLE")}
-        await spoken.sync_and_index()
-        assert (spoken.found(DEAL), spoken.found(CASE)) == ("", "")
 
-        with pytest.raises(IncompleteSyncError):
-            await spoken.connector.run_sync()
-        await spoken.index()
-        assert (spoken.found(DEAL), spoken.found(CASE)) == ("", "")
+        for _ in range(2):
+            with pytest.raises(IncompleteSyncError):
+                await spoken.connector.run_sync()
+            await spoken.index()
+            assert (spoken.found(DEAL), spoken.found(CASE)) == ("", "")
 
     @pytest.mark.parametrize("leaves", ["closes the account", "is switched off in Salesforce"])
     async def test_it_is_back_when_the_last_one_leaves(self, spoken: _Indexed, leaves: str) -> None:
@@ -1305,8 +1432,8 @@ class TestWhenTaskTextsAreLeftOut:
     def leave_out(world: _Indexed) -> None:
         rights = world.connector._field_rights
 
-        async def with_task_texts(api_version: str, sobject: str) -> tuple[frozenset[str], frozenset[str]]:
-            asked, hidden = await rights(api_version, sobject)
+        async def with_task_texts(api_version: str, sobject: str, **how: bool) -> tuple[frozenset[str], frozenset[str]]:
+            asked, hidden = await rights(api_version, sobject, **how)
             left_out = frozenset({"task.subject", "task.description"}) if sobject in ("Opportunity", "Case") else frozenset()
             return asked, hidden | left_out
 

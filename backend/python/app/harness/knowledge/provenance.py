@@ -51,8 +51,10 @@ UNTRUSTED_CONNECTORS: Final[Mapping[str, str]] = {
     Connectors.CUSTOM_SOURCE.value: "Custom source",
     Connectors.UNKNOWN.value: "an unknown source",
 }
-# What only the organization's own people write in a source above. A Salesforce case can come from a web form or a
-# customer's email, a task holds such an email, and a file can be what the customer attached.
+# What only known people with a login write in a source above: the organization's own, and on a Salesforce deal its partners
+# too, who can post there. They are no unknown sender, and a deal counted as from outside would have people asked before each
+# mail about one. A case can come from a web form or a customer's email, a task holds such an email, and a file can be what
+# the customer attached.
 _OWN_RECORD_TYPES: Final[Mapping[str, frozenset[str]]] = {
     Connectors.SALESFORCE.value: frozenset({RecordTypes.DEAL.value, RecordTypes.PRODUCT.value}),
 }

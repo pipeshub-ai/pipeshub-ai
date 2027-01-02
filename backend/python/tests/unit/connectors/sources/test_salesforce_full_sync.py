@@ -18,6 +18,7 @@ from app.connectors.core.base.connector.connector_service import IncompleteSyncE
 from app.connectors.sources.salesforce import connector
 from app.utils.user_errors import INDEXING_STOPPED
 from tests.unit.connectors.sources.test_salesforce_discussions import (
+    CALL,
     COMMENT_CHANGES,
     POST_CHANGES,
     QUIET_CASE,
@@ -25,6 +26,7 @@ from tests.unit.connectors.sources.test_salesforce_discussions import (
     _OrgWithPosts,
 )
 from tests.unit.connectors.sources.test_salesforce_field_security import (
+    ANA,
     BO,
     CASE,
     GUS,
@@ -223,6 +225,35 @@ class TestWhatChanged:
         await indexed.full_sync()
         assert indexed.sent_again() == [], "once"
 
+    @pytest.mark.parametrize("full", [True, False], ids=["full sync", "normal sync"])
+    @pytest.mark.parametrize(("to", "what"), [
+        (QUIET_DEAL, "Opportunity"), (CASE, "Case"), ("701000000000001AAA", "Campaign"), (None, None),
+    ], ids=["another deal", "a case", "a campaign", "nothing"])
+    async def test_a_logged_call_that_was_on_the_wrong_deal(
+        self, indexed: _World, to: str | None, what: str | None, *, full: bool,
+    ) -> None:
+        """Somebody corrects that, and the first deal no longer says it."""
+        says = ("Call with Bo", "He is cross", "No wonder")
+        indexed.org.log_a_call(DEAL, "He is cross", "No wonder")
+        indexed.org.edit("Task", CALL)
+        await indexed.sync_and_index()
+        assert all(words in indexed.found(DEAL) for words in says)
+        indexed.settle()
+
+        indexed.org.edit("Task", CALL, WhatId=to, What={"Type": what} if to else None, LastModifiedDate=indexed.org.later())
+        await (indexed.full_sync() if full else indexed.sync())
+
+        corrected = sorted({DEAL, to} & set(SPOKEN_OF))
+        assert [record for record in indexed.sent_again() if record != CALL] == corrected
+        await indexed.index()
+        assert not [words for words in says if words in indexed.found(DEAL)]
+        assert indexed.with_posts(DEAL)
+        if to in SPOKEN_OF:
+            assert all(words in indexed.found(to) for words in says)
+        indexed.settle()
+        await indexed.full_sync()
+        assert indexed.sent_again() == [], "once"
+
     async def test_a_post_that_came_and_went_without_a_trace(self, indexed: _World) -> None:
         """A sync that did not get to the end of the deals had it in the text. No list names it any more."""
         for deal in (DEAL, QUIET_DEAL):
@@ -382,6 +413,24 @@ class TestWhenAllOfThemAreMadeAgain:
 
         await self._all_are_made_again_once(indexed, EVERYTHING)
 
+    async def test_when_an_earlier_version_ran_for_a_day(self, indexed: _World) -> None:
+        """It moved the checkpoints. Nobody knows how it made its texts, nor what it did not notice, as that a post was
+        deleted."""
+        [post, *_] = indexed.org.rows["FeedItem"]
+        record = indexed.org.rows["FeedItem"][post]["ParentId"]
+        indexed.org.delete(post)
+        indexed.settle()
+        for key in ("deals", "cases", "products", "tasks"):
+            indexed.point(key)["lastSyncTimestamp"] = indexed.now()
+        await indexed.sync()
+        assert indexed.sent_again() == []
+        indexed.settle()
+
+        await self._all_are_made_again_once(indexed, EVERYTHING)
+
+        await indexed.index()
+        assert "Words on" not in await indexed.said(record)
+
     @pytest.mark.parametrize("hidden_until_then", [False, True])
     async def test_when_another_filter_was_set(self, indexed: _World, *, hidden_until_then: bool) -> None:
         """A text from before can be of a record the last syncs left out."""
@@ -396,11 +445,7 @@ class TestWhenAllOfThemAreMadeAgain:
 
     async def test_when_the_connector_is_signed_in_as_somebody_else(self, indexed: _World) -> None:
         """Who sees other records, fields and posts."""
-        async def sign_in(*_: object) -> None:
-            await indexed.connector._register_authenticated_identity("59.0")
-
-        indexed.connector._sync_user_list.side_effect = sign_in
-        indexed.config["credentials"] = {"id": f"https://login.salesforce.com/id/00D000000000001AAA/{GUS}"}
+        self._sign_in(indexed, GUS)
 
         await self._all_are_made_again_once(indexed, EVERYTHING)
 
@@ -421,6 +466,103 @@ class TestWhenAllOfThemAreMadeAgain:
 
         await world.index()
         assert "Serial number" in await world.said(CASE)
+
+    @pytest.mark.parametrize("syncs_after", [0, 1, 3])
+    @pytest.mark.parametrize(("field", "words", "kinds"), [
+        ("Opportunity.Description", "discount", ["deal"]), ("Task.Description", "He is cross", ["deal", "case", "task"]),
+    ], ids=["of deals", "of tasks"])
+    async def test_when_the_connected_user_lacked_a_field_for_a_while(
+        self, indexed: _World, field: str, words: str, kinds: list[str], syncs_after: int,
+    ) -> None:
+        """Without a licence. Salesforce does not give it then, and a deal is edited meanwhile."""
+        indexed.trash.processor.skips_permission_writes = AsyncMock(return_value=True)
+        indexed.org.log_a_call(DEAL, "He is cross")
+        await indexed.sync_and_index()
+        assert words in await indexed.said(DEAL)
+        indexed.settle()
+        indexed.org.unlisted = {field}
+        indexed.org.edit("Opportunity", DEAL, Amount=2.0, LastModifiedDate=indexed.org.later())
+        await indexed.sync_and_index()
+        assert indexed.found(DEAL)
+        assert words not in indexed.found(DEAL)
+        indexed.settle()
+
+        indexed.org.unlisted = set()
+        for _ in range(syncs_after):
+            await indexed.sync_and_index()
+            indexed.settle()
+
+        await self._all_are_made_again_once(indexed, [record for kind in kinds for record in KINDS[kind]])
+
+    @staticmethod
+    def _sign_in(world: _World, user: str) -> None:
+        async def sign_in(*_: object) -> None:
+            await world.connector._register_authenticated_identity("59.0")
+
+        world.connector._sync_user_list.side_effect = sign_in
+        world.config["credentials"] = {"id": f"https://login.salesforce.com/id/00D000000000001AAA/{user}"}
+
+    @pytest.mark.parametrize("licence", [True, False])
+    @pytest.mark.parametrize("syncs_after", [0, 2])
+    async def test_when_somebody_else_was_signed_in_for_a_while(self, indexed: _World, syncs_after: int, *, licence: bool) -> None:
+        """Who sees no tasks, and so not what was said in a call."""
+        if not licence:
+            indexed.trash.processor.skips_permission_writes = AsyncMock(return_value=True)
+        indexed.org.log_a_call(DEAL, "He is cross")
+        self._sign_in(indexed, ANA)
+        await indexed.full_sync()
+        await indexed.index()
+        assert "He is cross" in indexed.found(DEAL)
+        indexed.settle()
+
+        self._sign_in(indexed, BO)
+        indexed.org.sees_tasks = False
+        indexed.org.edit("Opportunity", DEAL, Amount=2.0, LastModifiedDate=indexed.org.later())
+        await indexed.sync_and_index()
+        assert "He is cross" not in indexed.found(DEAL)
+        indexed.settle()
+
+        self._sign_in(indexed, ANA)
+        indexed.org.sees_tasks = True
+        for _ in range(syncs_after):
+            await indexed.sync_and_index()
+            indexed.settle()
+
+        await self._all_are_made_again_once(indexed, EVERYTHING)
+
+    async def test_when_their_sync_stopped_half_way(self, indexed: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+        """It had made one text, and did not get to the end of the deals, where it notes what it has done."""
+        indexed.org.log_a_call(DEAL, "He is cross")
+        self._sign_in(indexed, ANA)
+        await indexed.full_sync()
+        await indexed.index()
+        indexed.settle()
+        write = indexed.trash.processor.on_record_content_update
+
+        async def write_the_last(*given: object, **how: object) -> object:
+            indexed.org.refused = {"Opportunity": (503, "SERVER_UNAVAILABLE")}
+            return await write(*given, **how)
+
+        self._sign_in(indexed, BO)
+        indexed.org.sees_tasks = False
+        indexed.org.edit("Opportunity", DEAL, Amount=2.0, LastModifiedDate=indexed.org.later())
+        indexed.org.post(QUIET_DEAL, "Last words", at=indexed.org.later())      # a deal that is asked for after that
+        with monkeypatch.context() as patch:
+            patch.setattr(indexed.trash.processor, "on_record_content_update", write_the_last)
+            with pytest.raises(IncompleteSyncError, match="Opportunity"):
+                await indexed.connector.run_sync()
+        assert indexed.sent_again() == [DEAL]
+        indexed.org.refused = {}
+        await indexed.index()
+        assert "He is cross" not in indexed.found(DEAL)
+        indexed.settle()
+
+        self._sign_in(indexed, ANA)
+        indexed.org.sees_tasks = True
+        await indexed.full_sync()
+        await indexed.index()
+
+        assert "He is cross" in indexed.found(DEAL)
 
     async def test_after_a_pause_longer_than_salesforce_keeps_what_was_deleted(self, indexed: _World) -> None:
         """Then no list says that a post is gone. Nobody posts on a task or a product."""
@@ -484,22 +626,3 @@ class TestAFullSyncThatIsRunAgain:
         await indexed.full_sync()
 
         assert indexed.sent_again() == sorted([DEAL, QUIET_CASE])
-
-
-async def test_what_an_earlier_version_did_not_see_meanwhile_is_found(indexed: _World) -> None:
-    """It ran for a day, moved the checkpoints, and did not notice that a post was deleted."""
-    [post, *_] = indexed.org.rows["FeedItem"]
-    record = indexed.org.rows["FeedItem"][post]["ParentId"]
-    indexed.org.delete(post)
-    indexed.settle()
-    for key in ("deals", "cases", "products", "tasks"):
-        indexed.point(key)["lastSyncTimestamp"] = indexed.now()
-    await indexed.sync()
-    assert indexed.sent_again() == []
-    indexed.settle()
-
-    await indexed.full_sync()
-
-    assert indexed.sent_again() == [record]
-    await indexed.index()
-    assert "Words on" not in indexed.found(record)

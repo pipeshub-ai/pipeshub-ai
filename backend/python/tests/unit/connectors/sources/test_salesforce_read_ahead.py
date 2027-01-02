@@ -11,6 +11,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from fastapi import HTTPException
 
 from app.connectors.sources.salesforce import discussions
 from app.connectors.sources.salesforce.discussions import (
@@ -37,10 +38,14 @@ class _Source:
         self.reads: list[list[str]] = []
         self.at_once = at_once
         self.during: Any = None      # what happens while it reads
+        self.fails: dict[str, Exception] = {}      # a reading with this record
 
     async def read(self, record_ids: list[str]) -> dict[str, Discussion]:
         self.reads.append(record_ids)
         await asyncio.sleep(0)
+        for broken, error in self.fails.items():
+            if broken in record_ids:
+                raise error
         if self.during is not None:
             during, self.during = self.during, None
             during()
@@ -138,17 +143,60 @@ class TestReadingAhead:
         assert _reading(await ahead.of(third)) == 2
 
     async def test_a_reading_that_fails_is_tried_again(self, source: _Source, ahead: ReadAhead) -> None:
-        def fail() -> None:
-            raise ConnectionError("away")
-
-        ahead.due(_deals(3))
-        source.during = fail
+        """An outage. Nothing is wrong with the others, so they are read together once it is over."""
+        deals = _deals(3)
+        ahead.due(deals)
+        source.fails = dict.fromkeys(deals, ConnectionError("away"))
         with pytest.raises(ConnectionError):
-            await ahead.of(_deals(1)[0])
+            await ahead.of(deals[0])
+        source.reads.clear()
 
-        found = [_reading(await ahead.of(deal)) for deal in _deals(3)]
+        source.fails = {}
+        found = [_reading(await ahead.of(deal)) for deal in deals]
 
-        assert found == [2, 2, 2]
+        assert found == [1, 1, 1]
+        assert source.reads == [deals]
+
+    @pytest.mark.parametrize("asked_for", [0, 7, 19], ids=["first", "itself", "last"])
+    async def test_one_that_cannot_be_read_holds_up_no_other(self, source: _Source, ahead: ReadAhead, asked_for: int) -> None:
+        """Salesforce answers 500 about it each time."""
+        deals = _deals(20)
+        ahead.due(deals)
+        source.fails = {deals[7]: HTTPException(status_code=500, detail="no")}
+        failed = []
+
+        for deal in [deals[asked_for], *deals]:
+            try:
+                assert (await ahead.of(deal)).posts[0]["id"] == deal
+            except HTTPException:
+                failed.append(deal)
+
+        assert set(failed) == {deals[7]}
+        assert len([reads for reads in source.reads if deals[7] in reads and len(reads) > 1]) <= 2, "a slow failure is not repeated"
+
+    async def test_those_written_after_it_are_read_together_as_before(self, source: _Source, ahead: ReadAhead) -> None:
+        deals = _deals(400)
+        ahead.due(deals)
+        source.fails = {deals[0]: HTTPException(status_code=500, detail="no")}
+
+        with pytest.raises(HTTPException):
+            await ahead.of(deals[0])
+        for deal in deals[1:]:
+            await ahead.of(deal)
+
+        assert [len(read) for read in source.reads] == [150, 1, 150, 150, 99]
+
+    @pytest.mark.parametrize("status", [401, 403, 409, 429])
+    async def test_one_that_nobody_may_read_now_is_asked_about_once(self, source: _Source, ahead: ReadAhead, status: int) -> None:
+        """The sign-in or the allowance is why, and a second question would cost the same."""
+        deals = _deals(20)
+        ahead.due(deals)
+        source.fails = {deals[7]: HTTPException(status_code=status, detail="no")}
+
+        with pytest.raises(HTTPException):
+            await ahead.of(deals[0])
+
+        assert source.reads == [deals]
 
     async def test_a_record_nobody_asks_for_holds_up_none(self, source: _Source, ahead: ReadAhead) -> None:
         """As where people choose by hand what is indexed."""

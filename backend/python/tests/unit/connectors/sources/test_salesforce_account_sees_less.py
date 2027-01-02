@@ -419,15 +419,17 @@ class TestWhatIsClosedToAnAccountThatHoldsAllItDid:
         _sees_by_shares(world)
         world.org.rights[ADMIN] = VIEW_ALL_ON_EACH - {"Opportunity"}
         await world.sync()
+        world.org.sees[ADMIN].remove(DEALS[3])
+        await world.sync()
 
         world.org.days = 3
         await _sync_without_an_answer_to(world, question)
-        assert all(world.trash.readers(deal) for deal in DEALS)
+        assert {deal for deal in DEALS if not world.trash.readers(deal)} == {DEALS[3]}
         world.org.days = 4
         world.org.sees[ADMIN].remove(DEALS[4])
         await world.sync()
 
-        assert {deal for deal in DEALS if not world.trash.readers(deal)} == {DEALS[4]}
+        assert {deal for deal in DEALS if not world.trash.readers(deal)} == {*DEALS[3:5]}
 
     @pytest.mark.parametrize("closed", ["before it", "after it"])
     @pytest.mark.parametrize("question", [WHAT_IT_MAY, WHICH_ROLE, IN_WHICH_GROUPS])
@@ -1604,8 +1606,8 @@ async def test_what_comes_into_sight_again_shows_the_fields_that_people_may_see_
     people may see again comes back once it does: the syncs in between had nothing to write the deals with."""
     org, hidden, every_field = world.org, before, world.connector._field_rights
 
-    async def rights(api_version: str, sobject: str) -> tuple[frozenset[str], frozenset[str]]:
-        await every_field(api_version, sobject)
+    async def rights(api_version: str, sobject: str, **how: bool) -> tuple[frozenset[str], frozenset[str]]:
+        await every_field(api_version, sobject, **how)
         asked = {AMOUNT} if sobject == "Opportunity" else set()
         return frozenset(asked), frozenset(asked & hidden)
     world.connector._field_rights = rights

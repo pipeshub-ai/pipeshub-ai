@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from itertools import islice
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.salesforce.api_errors import salesforce_error
 from app.connectors.sources.salesforce.field_security import refused_for_good
 from app.connectors.sources.salesforce.soql_fields import (
@@ -62,6 +63,11 @@ _ROWS_AT_ONCE = 5_000
 _KEPT_FOR_S = 15 * 60
 _KEPT = 4 * _RECORDS_AT_ONCE
 _DUE_AT_MOST = 200_000
+# The sign-in, a permission or the allowance is the cause: no smaller question fares better.
+_REFUSES_ANY = frozenset({
+    HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value, HttpStatusCode.CONFLICT.value,
+    HttpStatusCode.TOO_MANY_REQUESTS.value,
+})
 
 _PICTURE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
 _ATTRIBUTE = re.compile(r"""\b(src|alt)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
@@ -122,7 +128,17 @@ class ReadAhead:
             # Not from the first on: a record nobody indexes, as where people choose by hand, stays due.
             after = ((other, at) for other, at in self._due.items() if at > written and other not in self._ahead)
             others = dict(islice(after, _RECORDS_AT_ONCE - 1))
-            found = await self._read([record_id, *others])
+            try:
+                found = await self._read([record_id, *others])
+            except Exception as e:
+                if not others or getattr(e, "status_code", None) in _REFUSES_ANY:
+                    raise
+                found = await self._read([record_id])
+                # So one of the others is why, and would be each time. Each is read by itself now, and holds up none.
+                for other, at in others.items():
+                    if self._due.get(other) == at:
+                        del self._due[other]
+                others = {}
             discussion = found[record_id]
             for other, at in others.items():
                 if other in found and self._due.get(other) == at:      # not written again meanwhile
