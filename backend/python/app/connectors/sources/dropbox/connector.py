@@ -125,7 +125,6 @@ from app.ee.permission_sync.dropbox_access import DropboxGrants
 from app.ee.permission_sync.dropbox_team import (
     DropboxPermissionsMixin,
     _next_cursor,
-    member_grant_id,
 )
 
 # Model imports
@@ -1509,12 +1508,13 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         shows is checked and removed. A page that cannot be read ends this namespace for this run and is recorded,
         so the run is not reported as a success and a full sync removes nothing.
         """
-        # _v3: a listing written by an earlier version is read once more from the start, and what it no longer
+        # _v4: a listing written by an earlier version is read once more from the start, and what it no longer
         # shows is removed, to repair what that version stored (parents lost to a child listed before its
-        # folder, paths left by moves, records of replaced files, team folders without their members).
+        # folder, paths left by moves, records of replaced files, team folders without their members, and file
+        # members whose access level opens no content granted read access).
         context = user_id if folder_id is None else f"{user_id}_{folder_id}"
         group = "users" if folder_id is None else "shared_folders"
-        sync_point_key = generate_record_sync_point_key(RecordType.DRIVE.value, f"{group}_v3", context)
+        sync_point_key = generate_record_sync_point_key(RecordType.DRIVE.value, f"{group}_v4", context)
         if folder_id is None:
             sync_log_name = f"personal folder of member {user_id}"
             record_group_id = user_id
@@ -1522,8 +1522,14 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             sync_log_name = f"shared folder {folder_id} for member {user_id}"
             record_group_id = folder_id
         sync_point = await self.dropbox_cursor_sync_point.read_sync_point(sync_point_key)
-        older = sync_point.get('cursor') is None and bool((await self.dropbox_cursor_sync_point.read_sync_point(
-            generate_record_sync_point_key(RecordType.DRIVE.value, f"{group}_v2", context))).get('cursor'))
+        older = False
+        if sync_point.get('cursor') is None:
+            for version in ("v3", "v2"):
+                earlier = await self.dropbox_cursor_sync_point.read_sync_point(
+                    generate_record_sync_point_key(RecordType.DRIVE.value, f"{group}_{version}", context))
+                if (earlier or {}).get('cursor'):
+                    older = True
+                    break
         # A folder with no live record (new, shared again, restored from the archive) is listed in full: an old
         # cursor would list only what changed since, and its records went with the group when it was deleted.
         cursor = None if folder_id in self._fresh_folders else sync_point.get('cursor')
@@ -1794,6 +1800,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         # Found again each run from what is stored: a folder is listed from the start only in the run that finds
         # it fresh, and a move a stopped run did not finish is listed again, its cursor not having passed it.
         self._fresh_folders = set()
+        self._unmapped_access_levels: set[str] = set()
         self._moved_folders = []
         self._kept_folders = set()
         try:
@@ -2019,59 +2026,11 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             team_admin_user: AppUser with team_admin role for API calls
         """
         try:
-            # Fetch folder members with pagination
-            all_users_list = []
-            all_groups_list = []
-
-            folder_members = await self.data_source.sharing_list_folder_members(
-                shared_folder_id=folder_id,
-                team_member_id=team_admin_user.source_user_id,
-                as_admin=True
-            )
-
-            if not folder_members.success:
-                self.logger.warning(
-                    f"Failed to fetch members for folder '{folder_name}': {error_kind(folder_members.error)}"
-                )
+            # Every page, as the full sync reads it; None when they could not all be read. The full sync writes the
+            # folder within the hour either way, so a member list cut short is not written as the folder's access.
+            permissions_list = await self._shared_folder_members(folder_id, team_admin_user.source_user_id, as_admin=True)
+            if permissions_list is None:
                 return
-
-            # Collect members from first page
-            if folder_members.data.users:
-                all_users_list.extend(folder_members.data.users)
-            if folder_members.data.groups:
-                all_groups_list.extend(folder_members.data.groups)
-
-            # Handle pagination
-            cursor = folder_members.data.cursor
-            has_more = getattr(folder_members.data, 'has_more', False)
-
-            while has_more:
-                self.logger.debug(f"Fetching more members for folder '{folder_name}'...")
-
-                members_continue = await self.data_source.sharing_list_folder_members_continue(
-                    cursor=cursor,
-                    team_member_id=team_admin_user.source_user_id,
-                    as_admin=True
-                )
-
-                if not members_continue.success:
-                    self.logger.warning(
-                        f"Error during member pagination for folder '{folder_name}': {error_kind(members_continue.error)}"
-                    )
-                    break
-
-                if members_continue.data.users:
-                    all_users_list.extend(members_continue.data.users)
-                if members_continue.data.groups:
-                    all_groups_list.extend(members_continue.data.groups)
-
-                cursor = members_continue.data.cursor
-                has_more = getattr(members_continue.data, 'has_more', False)
-
-            self.logger.debug(
-                f"Fetched {len(all_users_list)} users and {len(all_groups_list)} groups "
-                f"for folder '{folder_name}'"
-            )
 
             # Create record group
             record_group = RecordGroup(
@@ -2083,39 +2042,6 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 connector_id=self.connector_id,
                 group_type=RecordGroupType.DRIVE,
             )
-
-            # Create permissions
-            dropbox_to_permission_type = {
-                'owner': PermissionType.OWNER,
-                'editor': PermissionType.WRITE,
-                'viewer': PermissionType.READ,
-            }
-
-            permissions_list = []
-            await self._check_outside_members(all_users_list, f"team folder {folder_id}")
-
-            for user_info in all_users_list:
-                access_level_tag = user_info.access_type._tag
-                permission_type = dropbox_to_permission_type.get(access_level_tag, PermissionType.READ)
-
-                user_permission = Permission(
-                    email=user_info.user.email,
-                    external_id=member_grant_id(user_info.user),
-                    type=permission_type,
-                    entity_type=EntityType.USER
-                )
-                permissions_list.append(user_permission)
-
-            for group_info in all_groups_list:
-                access_level_tag = group_info.access_type._tag
-                permission_type = dropbox_to_permission_type.get(access_level_tag, PermissionType.READ)
-
-                group_permission = Permission(
-                    external_id=group_info.group.group_id,
-                    type=permission_type,
-                    entity_type=EntityType.GROUP
-                )
-                permissions_list.append(group_permission)
 
             # Submit to processor
             await self.data_entities_processor.on_new_record_groups([(record_group, permissions_list)])

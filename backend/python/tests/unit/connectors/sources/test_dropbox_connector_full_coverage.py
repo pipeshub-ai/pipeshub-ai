@@ -1552,8 +1552,7 @@ class TestCreateAndSyncSingleRecordGroup:
         members_data = MagicMock()
         members_data.users = [user_membership]
         members_data.groups = [group_membership]
-        members_data.cursor = "mc1"
-        members_data.has_more = False
+        members_data.cursor = None
 
         connector.data_source.sharing_list_folder_members = AsyncMock(
             return_value=_make_dropbox_response(success=True, data=members_data)
@@ -1580,7 +1579,6 @@ class TestCreateAndSyncSingleRecordGroup:
         page1_data.users = [user1]
         page1_data.groups = []
         page1_data.cursor = "mc1"
-        page1_data.has_more = True
 
         user2 = MagicMock()
         user2.access_type = MagicMock(_tag="editor")
@@ -1589,8 +1587,7 @@ class TestCreateAndSyncSingleRecordGroup:
         page2_data = MagicMock()
         page2_data.users = [user2]
         page2_data.groups = []
-        page2_data.cursor = "mc2"
-        page2_data.has_more = False
+        page2_data.cursor = None
 
         connector.data_source.sharing_list_folder_members = AsyncMock(
             return_value=_make_dropbox_response(success=True, data=page1_data)
@@ -1615,7 +1612,6 @@ class TestCreateAndSyncSingleRecordGroup:
         page1_data.users = []
         page1_data.groups = []
         page1_data.cursor = "mc1"
-        page1_data.has_more = True
 
         page2 = _make_dropbox_response(success=False, error="pagination fail")
 

@@ -91,7 +91,8 @@ def _next_cursor(page: object) -> str | None:
     return cursor if isinstance(cursor, str) and cursor else None
 
 
-# Levels that open a folder's content; traverse, no_access and anything new grant nothing.
+# Levels that open a folder's content (AccessLevel, sharing_folders.stone); traverse, no_access (the official SDK's
+# sharing.py) and anything new grant nothing.
 _PERMISSION = {
     "owner": PermissionType.OWNER,
     "editor": PermissionType.WRITE,
@@ -161,7 +162,15 @@ def folder_grants(users: Iterable, groups: Iterable, invitees: Iterable) -> list
 
 
 def _permission(membership: object) -> PermissionType | None:
-    return _PERMISSION.get(getattr(getattr(membership, "access_type", None), "_tag", None))
+    return _PERMISSION.get(_access_level(membership))
+
+
+def _access_level(membership: object) -> str | None:
+    return getattr(getattr(membership, "access_type", None), "_tag", None)
+
+
+# Levels the SDK documents that open no content: expected on folders, so not worth a warning.
+_OPENS_NOTHING = frozenset({"traverse", "no_access"})
 
 
 class DropboxPermissionsMixin:
@@ -173,6 +182,20 @@ class DropboxPermissionsMixin:
         empty, not None: None is this connector's "could not read", which reports every file and shared folder as a
         part of the run that failed."""
         return await self.data_entities_processor.skips_permission_writes(self.connector_id)
+
+    def _note_unmapped_levels(self, *memberships: Iterable) -> None:
+        """Say which members got no grant for their access level: a documented level that opens nothing at debug, any
+        other (the SDK's catch-all ``other``, or a level added later) once per level per run at warning."""
+        warned: set[str] = self.__dict__.setdefault("_unmapped_access_levels", set())
+        for membership in (m for group in memberships for m in group):
+            level = _access_level(membership)
+            if level in _PERMISSION:
+                continue
+            if level in _OPENS_NOTHING:
+                self.logger.debug("dropbox.access_level_unmapped", extra={"access_level": level})
+            elif str(level) not in warned:
+                warned.add(str(level))
+                self.logger.warning("dropbox.access_level_unmapped", extra={"access_level": str(level)})
 
     async def _check_outside_members(self, memberships: Iterable, what: str) -> None:
         """Members outside the team go through the account check before the grants naming them are written, so their
@@ -246,17 +269,15 @@ class DropboxPermissionsMixin:
                     members_result.data.invitees.extend(page.data.invitees)
                     cursor = _next_cursor(page.data)
 
-            # Map Dropbox AccessLevel to PermissionType
-            access_level_map = {
-                'owner': PermissionType.OWNER,
-                'editor': PermissionType.WRITE,
-                'viewer': PermissionType.READ,
-            }
+            self._note_unmapped_levels(
+                getattr(members_result.data, "users", None) or [],
+                getattr(members_result.data, "groups", None) or [],
+                (getattr(members_result.data, "invitees", None) or []) if is_file else [],
+            )
 
             if hasattr(members_result.data, 'users') and members_result.data.users:
                 for user_membership in members_result.data.users:
-                    access_type_tag = user_membership.access_type._tag
-                    permission_type = access_level_map.get(access_type_tag, PermissionType.READ)
+                    permission_type = _permission(user_membership)
 
                     user_info = user_membership.user
 
@@ -269,7 +290,9 @@ class DropboxPermissionsMixin:
                         continue
 
                     covered_emails.add(email)
-                    if is_file and not member_is_direct(is_inherited=getattr(user_membership, "is_inherited", None)):
+                    if permission_type is None or (
+                        is_file and not member_is_direct(is_inherited=getattr(user_membership, "is_inherited", None))
+                    ):
                         continue
 
                     permissions.append(Permission(
@@ -284,8 +307,9 @@ class DropboxPermissionsMixin:
                 for group_membership in members_result.data.groups:
                     if is_file and not member_is_direct(is_inherited=getattr(group_membership, "is_inherited", None)):
                         continue
-                    access_type_tag = group_membership.access_type._tag
-                    permission_type = access_level_map.get(access_type_tag, PermissionType.READ)
+                    permission_type = _permission(group_membership)
+                    if permission_type is None:
+                        continue
 
                     group_info = group_membership.group
                     permissions.append(Permission(
@@ -303,12 +327,13 @@ class DropboxPermissionsMixin:
                     email = getattr(invitee, "email", None)
                     if not email or str(email).endswith("#"):
                         continue
-                    access_type = getattr(invitee_membership, "access_type", None)
-                    access_type_tag = getattr(access_type, "_tag", "viewer")
+                    permission_type = _permission(invitee_membership)
+                    if permission_type is None:
+                        continue
                     permissions.append(Permission(
                         external_id=email,
                         email=email,
-                        type=access_level_map.get(access_type_tag, PermissionType.READ),
+                        type=permission_type,
                         entity_type=EntityType.USER,
                     ))
 
@@ -319,11 +344,15 @@ class DropboxPermissionsMixin:
 
         return DropboxGrants(permissions, covered_emails=covered_emails)
 
-    async def _shared_folder_members(self, folder_id: str, member_id: str) -> list[Permission] | None:
-        """A shared folder's own members as grants, every page; None when they could not all be read."""
+    async def _shared_folder_members(
+        self, folder_id: str, member_id: str, *, as_admin: bool = False,
+    ) -> list[Permission] | None:
+        """A shared folder's own members as grants, every page; None when they could not all be read. ``as_admin`` reads
+        a team folder the admin ``member_id`` is not a member of."""
         if await self._copies_no_source_access():
             return []
-        response = await self.data_source.sharing_list_folder_members(shared_folder_id=folder_id, team_member_id=member_id)
+        admin = {"as_admin": True} if as_admin else {}
+        response = await self.data_source.sharing_list_folder_members(shared_folder_id=folder_id, team_member_id=member_id, **admin)
         if not response.success:
             self.logger.error(
                 f"Could not read the members of shared folder {folder_id}, so its stored grants stay: {error_kind(response.error)}"
@@ -332,7 +361,7 @@ class DropboxPermissionsMixin:
         users, groups, invitees = list(response.data.users), list(response.data.groups), list(response.data.invitees)
         cursor = _next_cursor(response.data)
         while cursor:
-            response = await self.data_source.sharing_list_folder_members_continue(cursor=cursor, team_member_id=member_id)
+            response = await self.data_source.sharing_list_folder_members_continue(cursor=cursor, team_member_id=member_id, **admin)
             if not response.success:
                 self.logger.error(
                     f"Could not read every member of shared folder {folder_id}, so its stored grants stay: {error_kind(response.error)}"
@@ -343,6 +372,7 @@ class DropboxPermissionsMixin:
             invitees.extend(response.data.invitees)
             cursor = _next_cursor(response.data)
         await self._check_outside_members(users, f"shared folder {folder_id}")
+        self._note_unmapped_levels(users, groups, invitees)
         return folder_grants(users, groups, invitees)
 
     async def _sync_user_groups(self) -> None:
