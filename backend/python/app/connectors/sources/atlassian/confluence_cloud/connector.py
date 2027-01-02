@@ -3454,13 +3454,20 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         settled, recovered = settled and archived_ok, recovered | archived_synced
         # After the recovery, so a page brought back in this sync is stated in it too.
         settled = await self._store_content_states(space, stored, existing, recovered) and settled
+        archived_left_out: list[Record] = []
         if listing.full:
             # The content search leaves archived pages out; Confluence still shows them to those
-            # allowed, so a full sync keeps them rather than unlinking them, and reads their access again: no
-            # other step does.
+            # allowed, so a full sync keeps them, unless the sync filters leave them out, and reads their access
+            # again: no other step does.
             archived = [r for r in stored if existing.get(r.external_record_id) == "archived"]
-            if archived and self.data_entities_processor.full_sync_running(self.connector_id):
-                archived = await self._archived_the_filters_admit(space.short_name, record_type, archived)
+            if archived and listing.complete:
+                admitted = await self._archived_the_filters_admit(space.short_name, record_type, archived)
+                if admitted is None:
+                    settled = False
+                else:
+                    kept_ids = {r.id for r in admitted}
+                    archived_left_out = [r for r in archived if r.id not in kept_ids]
+                    archived = admitted
             if archived:
                 self.data_entities_processor.note_kept_records(self.connector_id, [r.id for r in archived])
                 if self.data_entities_processor.full_sync_running(self.connector_id):
@@ -3518,6 +3525,14 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                             f"in space {space.short_name}"
                         )
                     doomed.extend(left_out)
+        if listing.full and archived_left_out:
+            # Removed here as a current page the filters leave out is, so no later step of the sync (the restriction
+            # re-check among them) reads it again and keeps it.
+            self.logger.debug(
+                f"Removing {len(archived_left_out)} archived {record_type.value} records the sync filters leave out "
+                f"in space {space.short_name}"
+            )
+            doomed.extend(archived_left_out)
         if doomed:
             settled = await self._delete_content_records(doomed) and settled
         if record_type == RecordType.CONFLUENCE_PAGE:
@@ -3825,7 +3840,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
     async def _filter_verdict(
         self, space_key: str, record_type: RecordType, ids: list[str], filters: dict[str, Any],
-        *, resumed: bool = False,
+        *, resumed: bool = False, content_statuses: list[str] | None = None,
     ) -> tuple[set[str], set[str]] | None:
         """Split ids the full listing missed into (left out by the filters, unexplained); None if a search failed.
 
@@ -3835,10 +3850,12 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         listing, one the filters still admit was read before it stopped, so only
         an id the search doesn't find is unexplained.
         """
-        anywhere = await self._search_ids_in_space(space_key, record_type, ids, {})
+        statuses = {"content_statuses": content_statuses} if content_statuses else {}
+        anywhere = await self._search_ids_in_space(space_key, record_type, ids, {}, **statuses)
         if anywhere is None:
             return None
-        in_scope = await self._search_ids_in_space(space_key, record_type, sorted(anywhere), filters) if anywhere else set()
+        in_scope = (await self._search_ids_in_space(space_key, record_type, sorted(anywhere), filters, **statuses)
+                    if anywhere else set())
         if in_scope is None:
             return None
         excluded = anywhere - in_scope
@@ -3848,20 +3865,23 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
     async def _archived_the_filters_admit(
         self, space_key: str, record_type: RecordType, archived: list[Record],
-    ) -> list[Record]:
-        """The stored archived pages the sync filters still admit, which a full sync keeps; the rest it unlinks, as it
-        does a current page the filters leave out. The content search is asked by id with the archived status, which it
-        otherwise leaves out. Every one is kept when no filter is set or the search fails: an outage is not "left out"."""
+    ) -> list[Record] | None:
+        """The stored archived pages a full sync keeps: all but those the sync filters are shown to leave out, which it
+        removes as it does a current page the filters leave out. Asked with the archived status, which the content search
+        otherwise leaves out, and split as ``_filter_verdict`` splits current pages: left out only when the search finds
+        the page without the filters and not with them, so one a lagging index cannot find is kept. None when a search
+        failed: the caller keeps every one and leaves the space unsettled, so the full sync stays owed."""
         filters = self._content_filter_kwargs(record_type)
         if not filters:
             return archived
-        found = await self._search_ids_in_space(
+        verdict = await self._filter_verdict(
             space_key, record_type, sorted(r.external_record_id for r in archived), filters,
             content_statuses=["current", "archived"],
         )
-        if found is None:
-            return archived
-        return [r for r in archived if r.external_record_id in found]
+        if verdict is None:
+            return None
+        excluded, _ = verdict
+        return [r for r in archived if r.external_record_id not in excluded]
 
     async def _search_ids_in_space(
         self, space_key: str, record_type: RecordType, ids: list[str], filters: dict[str, Any],
