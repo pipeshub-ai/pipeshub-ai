@@ -54,6 +54,7 @@ from app.connectors.core.sync.run_context import (
     bind_run_stats,
     unread_parts,
 )
+from app.connectors.sources.atlassian.confluence_cloud import labels_pass
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     V1_EXPANSION_DEFAULT_LIMIT,
     ConfluenceConnector,
@@ -4521,6 +4522,111 @@ class TestPageLabels:
         (problem,) = [p for p in connector._sync_problems if p.startswith("Page labels")]
         # A page every 4 days against every 1.2 last time: the last page is read again at about 158 days old.
         assert "about 158 days" in problem and utc_day(now - 90 * day) in problem and "0% of pages" in problem
+
+    async def _held_units(self, api, db, checkpoints, search, monkeypatch, page: dict, blog: dict) -> Any:  # noqa: ANN401
+        """A connector whose ENG units hold ``page`` and ``blog`` as their progress, and whose pass reads no page, so
+        what the end of the pass does is all there is."""
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("20"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        self._listing(search, v1_page("20"))
+        search.by_created = {None: search_page([])}
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        for kind, point in (("CONFLUENCE_PAGE", page), ("CONFLUENCE_BLOGPOST", blog)):
+            key = next(k for k in checkpoints.sync_points if "labels_rotation" in k and kind in k)
+            checkpoints.sync_points[key] = point
+
+        async def reads_nothing(*_: Any) -> tuple[int, int]:  # noqa: ANN401
+            return 0, 0
+        monkeypatch.setattr(connector, "_rotate_page_labels_of", reads_nothing)
+        return connector
+
+    @staticmethod
+    def _counts(api, total: int = 30, status: int = 200) -> list[dict[str, str]]:
+        asked: list[dict[str, str]] = []
+
+        def count(request: httpx.Request) -> httpx.Response:
+            asked.append(AtlassianApiStub.query(request))
+            return json_response({"results": [], "size": 0, "totalSize": total}, status=status)
+        api.on("GET", f"{V1}/search", count)
+        return asked
+
+    @staticmethod
+    def _point(checkpoints, kind: str) -> dict[str, Any]:
+        return next(v for k, v in checkpoints.sync_points.items() if "labels_rotation" in k and kind in k)
+
+    @pytest.mark.usefixtures("writing")
+    async def test_a_unit_with_no_whole_pass_is_counted_and_the_units_behind_it_wait_for_its_rest(
+        self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        now, day = 1_800_000_000_000, 24 * 60 * 60 * 1000
+        connector = await self._held_units(
+            api, db, checkpoints, search, monkeypatch,
+            page={"cursor": "", "lastPassStartedAt": now - 25 * day, "lastPassEndedAt": now - 15 * day,
+                  "lastPassPages": 10},
+            # A first pass, 10 pages in 10 days: counted at 30, it has 20 days to go.
+            blog={"cursor": "b1", "passStartedAt": now - 10 * day, "passPages": 10})
+        asked = self._counts(api, total=30)
+        with clock.use_clock(now):
+            await connector._rotate_page_labels(["ENG"])
+
+        (count,) = asked
+        assert count["cql"].startswith("type=blogpost") and "ENG" in count["cql"] and count["limit"] == "0"
+        assert self._point(checkpoints, "CONFLUENCE_BLOGPOST")["sizedPages"] == 30
+        (problem,) = [p for p in connector._sync_problems if p.startswith("Page labels")]
+        assert "about 45 days" in problem, "25 days old, behind 20 days of the blog posts' first pass"
+
+    @pytest.mark.usefixtures("writing")
+    async def test_no_more_units_are_counted_in_a_sync_than_its_cap(
+        self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        connector = await self._held_units(api, db, checkpoints, search, monkeypatch, page={}, blog={})
+        asked = self._counts(api)
+        monkeypatch.setattr(labels_pass, "PAGE_LABELS_SIZINGS_PER_SYNC", 1)
+        await connector._rotate_page_labels(["ENG"])
+        assert len(asked) == 1
+        assert "sizedPages" not in self._point(checkpoints, "CONFLUENCE_BLOGPOST")
+
+    @pytest.mark.usefixtures("writing")
+    async def test_a_count_that_fails_leaves_the_unit_uncounted_and_the_projection_a_floor(
+        self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        now, day = 1_800_000_000_000, 24 * 60 * 60 * 1000
+        connector = await self._held_units(
+            api, db, checkpoints, search, monkeypatch,
+            page={"cursor": "", "lastPassStartedAt": now - 25 * day, "lastPassEndedAt": now - 15 * day,
+                  "lastPassPages": 10},
+            blog={"cursor": "b1", "passStartedAt": now - 10 * day, "passPages": 10})
+        asked = self._counts(api, status=500)
+        with clock.use_clock(now), caplog.at_level(logging.INFO):
+            await connector._rotate_page_labels(["ENG"])
+
+        assert asked, "the count was asked"
+        assert "sizedPages" not in self._point(checkpoints, "CONFLUENCE_BLOGPOST"), "a failed count is not a size of 0"
+        end = logged_line(caplog.records, logging.INFO, "labels_pass.end")
+        assert end is not None and end.projection_floor is True
+
+    @pytest.mark.usefixtures("writing")
+    async def test_a_count_is_charged_to_the_pass_and_a_spent_pass_asks_for_none(
+        self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        connector = await self._held_units(api, db, checkpoints, search, monkeypatch, page={}, blog={})
+        asked = self._counts(api)
+        paid = _PointsPacer(10**9)
+
+        async def pacer() -> _PointsPacer:
+            return paid
+        monkeypatch.setattr(connector, "_labels_pacer", pacer)
+        await connector._rotate_page_labels(["ENG"])
+        assert paid.counts.requests == len(asked) == 2 and paid.counts.points == 2
+
+        asked.clear()
+        for kind in ("CONFLUENCE_PAGE", "CONFLUENCE_BLOGPOST"):
+            self._point(checkpoints, kind).clear()
+        monkeypatch.setattr(connector, "_labels_pacer", _points(0))
+        await connector._rotate_page_labels(["ENG"])
+        assert asked == []
 
     @pytest.mark.usefixtures("writing")
     async def test_a_rotation_page_not_read_keeps_the_cursor(self, api, db, checkpoints, search) -> None:

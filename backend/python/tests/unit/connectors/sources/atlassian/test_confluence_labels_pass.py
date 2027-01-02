@@ -17,6 +17,7 @@ from app.connectors.sources.atlassian.confluence_cloud.labels_pass import (
     OAuthPacer,
     RotationUnit,
     listing_points,
+    needs_size,
     pass_outlook,
     rotation_order,
 )
@@ -198,17 +199,22 @@ def _units(*points: dict[str, Any]) -> list[RotationUnit]:
 
 def _simulated_oldest_read(units: list[dict[str, Any]], now: int) -> int:
     """The rotation step by step: the units in the pass's order, each page read in creation order at the pace of the
-    pass under way (else its unit's last pace), and the oldest a list is when it is read again."""
+    pass under way (else its unit's last pace, or the mean last pace for a unit with none), and the oldest a list is
+    when it is read again. A unit's pages past its last pass, up to its counted ``size``, take their time but were never
+    read."""
     order = rotation_order([RotationUnit(u["space"], "CONFLUENCE_PAGE", u["point"]) for u in units])
     by_space = {u["space"]: u for u in units}
     pace = next((u["pace"] for u in units if "done" in u), None)
+    known = [u["q"] for u in units if u["n"]]
     at, oldest = now, 0
     for unit in order:
         u = by_space[unit.space_key]
         stamps = [u["last_start"] + i * u["q"] for i in range(u["n"])]
-        per_page = u["pace"] if "done" in u else (pace if pace is not None else u["q"])
-        for i in range(u.get("done", 0), u["n"]):
-            oldest = max(oldest, at - stamps[i])
+        own = u["q"] if u["n"] else sum(known) / len(known)
+        per_page = u["pace"] if "done" in u else (pace if pace is not None else own)
+        for i in range(u.get("done", 0), max(u["n"], u.get("size", 0))):
+            if i < u["n"]:
+                oldest = max(oldest, at - stamps[i])
             at += per_page
     return oldest
 
@@ -266,6 +272,34 @@ class TestPassOutlook:
             assert outlook.projection_floor, ahead
             assert outlook.projected_days is not None and outlook.projected_days >= 20
 
+    def test_a_counted_unit_never_begun_holds_up_the_units_behind_it(self) -> None:
+        """Counted at 20 pages and read at the last pace of the others (a page a day), a unit never begun holds lists 20
+        days old behind it for 20 days."""
+        now = 100 * DAY_MS
+        outlook = pass_outlook(_units(
+            {"sizedPages": 20},
+            {"lastPassStartedAt": now - 20 * DAY_MS, "lastPassEndedAt": now - 10 * DAY_MS, "lastPassPages": 10},
+        ), now)
+        assert round(outlook.projected_days) == 40 and not outlook.projection_floor and outlook.never_read
+
+    def test_a_counted_first_pass_holds_up_the_units_behind_it_for_its_rest(self) -> None:
+        now = 100 * DAY_MS
+        outlook = pass_outlook(_units(
+            # 5 of 15 pages in 5 days: 10 days to go.
+            {"passStartedAt": now - 5 * DAY_MS, "passPages": 5, "sizedPages": 15},
+            {"lastPassStartedAt": now - 25 * DAY_MS, "lastPassEndedAt": now - 15 * DAY_MS, "lastPassPages": 10},
+        ), now)
+        assert round(outlook.projected_days) == 35 and not outlook.projection_floor
+
+    def test_a_pass_read_past_its_count_is_a_floor_again(self) -> None:
+        now = 100 * DAY_MS
+        outlook = pass_outlook(_units(
+            {"passStartedAt": now - 16 * DAY_MS, "passPages": 16, "sizedPages": 15},
+            {"lastPassStartedAt": now - 25 * DAY_MS, "lastPassEndedAt": now - 15 * DAY_MS, "lastPassPages": 10},
+        ), now)
+        assert outlook.projection_floor
+
+
     def test_a_unit_whose_rest_is_not_known_but_is_last_leaves_the_projection_whole(self) -> None:
         now = 100 * DAY_MS
         outlook = pass_outlook(_units(
@@ -302,11 +336,37 @@ class TestPassOutlook:
                 last_start = now - rng.randint(0, 60) * DAY_MS - n * q
                 units.append({"space": f"S{i}", "n": n, "q": q, "last_start": last_start, "point": {
                     "lastPassStartedAt": last_start, "lastPassEndedAt": last_start + n * q, "lastPassPages": n}})
+                if rng.random() < 0.3:
+                    # The space grew since its last pass, and a count has sized this one.
+                    units[-1]["size"] = units[-1]["point"]["sizedPages"] = n + rng.randint(1, 10)
+            if rng.random() < 0.3:
+                # A unit never begun, sized by a count: it goes first and its pages were never read.
+                size = rng.randint(1, 30)
+                units.append({"space": "S9", "n": 0, "q": 0, "last_start": 0, "size": size,
+                              "point": {"sizedPages": size}})
             if rng.random() < 0.6:
-                u = min(units, key=lambda x: (x["last_start"], x["space"]))
+                u = min((x for x in units if x["n"]), key=lambda x: (x["last_start"], x["space"]))
                 if u["n"] > 1:
                     u["done"], u["pace"] = rng.randint(1, u["n"] - 1), rng.randint(1, 8) * HOUR_MS
                     u["point"].update(passStartedAt=now - u["done"] * u["pace"], passPages=u["done"])
             projected = pass_outlook([RotationUnit(u["space"], "CONFLUENCE_PAGE", u["point"]) for u in units], now)
-            assert projected.projected_days is not None
+            assert projected.projected_days is not None and not projected.projection_floor
             assert abs(projected.projected_days * DAY_MS - _simulated_oldest_read(units, now)) < 1, units
+
+
+class TestNeedsSize:
+    """``needs_size``: which units the pass counts before it projects."""
+
+    def test_a_unit_with_no_whole_pass_and_no_count_is_counted(self) -> None:
+        assert needs_size({}) and needs_size({"passStartedAt": 1, "passPages": 3})
+        assert not needs_size({"passStartedAt": 1, "passPages": 3, "sizedPages": 10, "sizings": 1})
+
+    def test_a_pass_past_its_size_is_counted_again_once(self) -> None:
+        grown = {"passStartedAt": 1, "passPages": 12, "lastPassStartedAt": 0, "lastPassEndedAt": 1, "lastPassPages": 10}
+        assert needs_size(grown)
+        assert needs_size({**grown, "sizedPages": 11, "sizings": 1})
+        assert not needs_size({**grown, "sizedPages": 11, "sizings": 2})
+
+    def test_a_unit_with_a_whole_pass_and_a_pass_within_it_is_not_counted(self) -> None:
+        last = {"lastPassStartedAt": 0, "lastPassEndedAt": 1, "lastPassPages": 10}
+        assert not needs_size(last) and not needs_size({**last, "passStartedAt": 1, "passPages": 9})
