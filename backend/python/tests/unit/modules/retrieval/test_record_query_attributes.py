@@ -35,6 +35,7 @@ from app.modules.retrieval.record_query.evaluate import (
     _group_keys,
     evaluate,
     settle,
+    tally,
 )
 from app.modules.retrieval.record_query.model import FieldCondition, RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
@@ -811,3 +812,18 @@ async def test_the_scan_prune_and_the_evaluator_agree_past_the_readings_cap(
     unpruned = await run([{"not": {"not": c}} for c in where])
     assert pruned == unpruned
     assert pruned[1] == {}
+
+
+def test_a_stale_chunk_stays_unknown_where_the_keys_contexts_cannot_decide() -> None:
+    """Holding no value of a key whose context names an issue type the row does not carry, a record read in a chunk
+    older than its last change may hold one now: unknown for every condition, never undecided, which would make a value
+    condition an exact miss. Read at its current version it is undecided."""
+    bug_only = _definition(SEVERITY, "Severity", AttributeType.KEYWORD,
+                           applicability=(ApplicabilityContext(connector=JIRA, record_type="10004"),))
+    binding = attr.AttributeBinding({SEVERITY: bug_only}, frozenset({SEVERITY}))
+    stale = attr.resolve_row(_row(1, {POINTS: 3}, claims_mode=True, read_at=50), binding)
+    current = attr.resolve_row(_row(2, {POINTS: 3}, claims_mode=True), binding)
+    assert (attr.undecided(stale), stale[attr.UNKNOWN]) == ((), [SEVERITY])
+    assert (attr.undecided(current), current[attr.UNKNOWN]) == ((SEVERITY,), [SEVERITY])
+    found = tally(q(where=[{"field": SEVERITY, "in": ["High"]}]), [stale, current])
+    assert ([r["_key"] for r in found.matched], dict(found.unknown)) == ([], {SEVERITY: 1})
