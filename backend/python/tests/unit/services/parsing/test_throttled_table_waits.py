@@ -55,7 +55,7 @@ async def test_the_wait_survives_the_hop(extension: str, monkeypatch: pytest.Mon
     for module in (csv_parser, excel_parser):
         monkeypatch.setattr(module, "tables_without_model", AsyncMock(return_value=False))
         monkeypatch.setattr(module, "mode_is_private", AsyncMock(return_value=False))
-        monkeypatch.setattr(module, "indexing_table_model", AsyncMock(return_value=MagicMock()))
+        monkeypatch.setattr(module, "indexing_llm_or_none", AsyncMock(return_value=MagicMock()))
     parser, content, mime_type = {
         "csv": (csv_parser.CSVParser(MagicMock()), b"Name,Offset\nREG0,1\nREG1,2\n", "text/csv"),
         "xlsx": (

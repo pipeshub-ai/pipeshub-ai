@@ -4,6 +4,7 @@ import sinon from 'sinon'
 import {
   AIServiceCommand,
   AICommandOptions,
+  STREAM_HEADERS_TIMEOUT_MS,
 } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum'
@@ -322,6 +323,48 @@ describe('AIServiceCommand', () => {
   })
 
   describe('executeStream', () => {
+    describe('the response-headers deadline', () => {
+      let clock: sinon.SinonFakeTimers
+      beforeEach(() => { clock = sinon.useFakeTimers() })
+      afterEach(() => { try { clock.restore() } catch { /* restored by the test */ } })
+      const command = () => new AIServiceCommand({ uri: 'http://ai.local/api/v1/chat/stream', method: HttpMethod.POST, headers: {} })
+
+      it('gives up on an AI service that sends no headers at STREAM_HEADERS_TIMEOUT_MS, with one attempt', async () => {
+        fetchStub.callsFake(fetchLike('hang'))
+        const result = settle(command().executeStream())
+        await clock.tickAsync(STREAM_HEADERS_TIMEOUT_MS - 1)
+        expect(fetchStub.firstCall.args[1].signal.aborted).to.equal(false)
+        await clock.tickAsync(1)
+        expect(((await result).error as Error).name).to.equal('TimeoutError')
+        expect(fetchStub.callCount).to.equal(1)
+      })
+
+      it('never cuts a stream whose headers came in time, however long it runs', async () => {
+        const body = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new TextEncoder().encode('data: 0\n\n')); c.close() } })
+        fetchStub.callsFake(() =>
+          new Promise<Response>((resolve) => setTimeout(() => resolve(new Response(body)), STREAM_HEADERS_TIMEOUT_MS - 1000)))
+        const opened = settle(command().executeStream())
+        await clock.tickAsync(STREAM_HEADERS_TIMEOUT_MS - 1000)
+        const stream = (await opened).value!
+        await clock.tickAsync(10 * STREAM_HEADERS_TIMEOUT_MS)
+        expect(fetchStub.firstCall.args[1].signal.aborted).to.equal(false)
+        clock.restore()
+        let got = ''
+        for await (const chunk of stream) got += String(chunk)
+        expect(got).to.equal('data: 0\n\n')
+      })
+
+      it('puts no time limit on the stream itself (no AbortSignal.timeout on the fetch)', async () => {
+        const timeoutSpy = sinon.spy(AbortSignal, 'timeout')
+        fetchStub.resolves(new Response('data: 0\n\n'))
+        const before = clock.countTimers()
+        const stream = await command().executeStream()
+        expect(clock.countTimers()).to.equal(before)
+        stream.destroy()
+        expect(timeoutSpy.called).to.equal(false)
+      })
+    })
+
     it('should return a readable stream from a successful streaming response', async () => {
       const encoder = new TextEncoder()
       let readCount = 0

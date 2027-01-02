@@ -59,7 +59,9 @@ SUBSETS = [
     pytest.param(name, subset, id=f"{name}:{i}")
     for name in COLLECTIONS
     if (name, True) in DOCS
-    for i, subset in enumerate(gen.partial_subsets(DOCS[(name, True)], name))
+    for i, subset in enumerate(
+        gen.partial_subsets(DOCS[(name, True)], name, together=gen.written_together(SCHEMAS[name]))
+    )
 ]
 INTERNAL = sorted(getattr(node_validator, "INTERNAL_PROPERTIES", None) or {"khSortName", "khScope"})
 

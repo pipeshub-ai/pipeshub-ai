@@ -69,7 +69,9 @@ from app.models.entities import (
     TicketRecord,
     WebpageRecord,
 )
+from app.models.page_labels import PAGE_LABELS_FRESH_MS
 from app.models.work_state import StateCategory, state_category_of
+from app.modules.retrieval import carried_fields
 from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
 from app.modules.retrieval.record_fields import (
     MAIL_LIST_CUT_AT,
@@ -564,10 +566,11 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
         "_key": g.rid(name), "externalRecordId": g.rid(name), "recordName": f"{name} title",
         "recordType": {"ticket": "TICKET", "deal": "DEAL", "file": "FILE"}[spec.kind],
         "connectorName": spec.connector.value, "connectorId": g.app(spec.connector),
-        "recordGroupId": g.gid(spec.group) if spec.group else None, "webUrl": f"https://example.test/{name}",
+        "recordGroupId": g.gid(spec.group) if spec.group else None, "externalParentId": None, "externalGroupId": None,
+        "webUrl": f"https://example.test/{name}",
         "createdAt": spec.created, "updatedAt": spec.updated,
         "ticket": dict(spec.ticket) if spec.ticket else None, "deal": dict(spec.deal) if spec.deal else None,
-        "project": None, "pullRequest": None, "mail": None,
+        "project": None, "pullRequest": None, "mail": None, "webpage": None,
         "people": people, "organizations": orgs, "links": links,
         "extractionStatus": spec.extraction,
         # Every seeded record is written at version 1, without a source's own fields or claims read from its text.
@@ -822,10 +825,11 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     assert set(by_key) == set(LIVE)
     for row in rows:
         assert set(row) == {"_key", "externalRecordId", "recordName", "recordType", "connectorName", "connectorId", "recordGroupId",
-                            "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "mail", "people", "organizations", "links",
+                            "externalParentId", "externalGroupId", "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "mail", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "version",
                             "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities",
-                            "commenterCount", "commenterEdges", "authorsPartial", "assigneeStated", "file", "sizeInBytes", "channel", "message", "attachedFile"}
+                            "commenterCount", "commenterEdges", "authorsPartial", "assigneeStated", "file", "sizeInBytes", "channel", "message", "webpage",
+                            "attachedFile"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
     # A file's own facts come from the record and its file node, and read as the fields name them.
     assert by_key["f1"]["file"] == {"extension": "pdf", "isFile": True, "sizeInBytes": None}
@@ -1654,6 +1658,59 @@ async def test_pull_requests_carry_labels_a_milestone_and_a_resolved_date_on_eve
 
 
 @every_start
+async def test_confluence_page_labels_are_read_only_for_a_connector_that_stores_them(
+        seeded: Graph, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page's labels are on its Webpage node. Every store reads them into the row, and while no connector is in
+    ``PAGE_LABEL_CONNECTORS`` every answer is the one it was before: a page's labels are never carried, and the scan keeps
+    every page. In the set, a page's stored labels match, ``[]`` is known none, and one with no labels stored, or stored
+    with a read time older than ``PAGE_LABELS_FRESH_MS``, is unknown, which the scan keeps."""
+    g = seeded
+    app = f"{g.org}-app-wiki"
+    base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_id": app, "connector_name": Connectors.CONFLUENCE,
+            "version": 1, "source_created_at": 1, "source_updated_at": 1, "indexing_status": ProgressStatus.COMPLETED.value}
+    labelled = {"p-ops": ["ops", "Release-Notes"], "p-none": [], "b-ops": ["ops"], "p-stale": ["ops"]}
+    day, now = 24 * 60 * 60 * 1000, clock.now_ms()
+    read_at = {name: now - (PAGE_LABELS_FRESH_MS + day if name == "p-stale" else day) for name in labelled}
+    pages = [WebpageRecord(**base, id=f"{g.org}-{name}", external_record_id=name, record_name=name,
+                           record_type=RecordType.CONFLUENCE_BLOGPOST if name.startswith("b-") else RecordType.CONFLUENCE_PAGE)
+             for name in (*labelled, "p-unread")]
+    await g.graph.batch_upsert_records(pages)
+    await g.graph.batch_upsert_nodes([{"id": f"{g.org}-{name}", "orgId": g.org, "labels": labels, "labelsReadAt": read_at[name]}
+                                      for name, labels in labelled.items()], C.WEBPAGES.value)
+    ids = [p.id for p in pages]
+    rows = {r["_key"].removeprefix(f"{g.org}-"): r for r in await g.graph.get_record_query_rows(
+        g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())}
+    assert {name: (row["webpage"] or {}).get("labels") for name, row in rows.items()} == {**labelled, "p-unread": None}
+    assert {name: (row["webpage"] or {}).get("labelsReadAt") for name, row in rows.items()} == {**read_at, "p-unread": None}
+
+    def found(*where: dict[str, Any], read: dict[str, dict[str, Any]] = rows) -> tuple[list[str], dict[str, int]]:
+        t = tally(RecordQuery.model_validate({"where": list(where)}), list(read.values()))
+        return sorted(r["_key"].removeprefix(f"{g.org}-") for r in t.matched), dict(t.unknown)
+
+    async def kept(*where: dict[str, Any]) -> list[str]:
+        got = await g.graph.get_record_query_candidates(
+            g.org, connector_ids=[app], pushdown=pushdown(RecordQuery.model_validate({"where": list(where)})))
+        return sorted(k.id.removeprefix(f"{g.org}-") for k in got.keys)
+
+    ops, missing, held = {"field": "labels", "in": ["OPS"]}, {"field": "labels", "missing": True}, {"field": "labels", "missing": False}
+    unread = {name: {**row, "webpage": None} for name, row in rows.items()}
+    for where in (ops, missing, held, {"field": "labels", "in": ["release-notes"]}):
+        # As on a build that does not read the Webpage node.
+        assert found(where) == found(where, read=unread), where
+    assert found(ops)[0] == []
+    assert await kept(ops) == ["b-ops", "p-none", "p-ops", "p-stale", "p-unread"]
+
+    monkeypatch.setattr(carried_fields, "PAGE_LABEL_CONNECTORS", frozenset({Connectors.CONFLUENCE.value}))
+    assert found(ops) == (["b-ops", "p-ops"], {"labels": 2})
+    assert found({"field": "labels", "in": [" release-notes "]}) == (["p-ops"], {"labels": 2})
+    assert found(missing) == (["p-none"], {"labels": 2})
+    assert found(held) == (["b-ops", "p-ops"], {"labels": 2})
+    # A fresh [] is a known miss; a page with no labels stored, or read too long ago, is the evaluator's: unknown.
+    assert await kept(ops) == ["b-ops", "p-ops", "p-stale", "p-unread"]
+    assert found({"not": ops}) == (["p-none"], {"labels": 2})
+
+
+@every_start
 async def test_a_record_with_a_ticket_and_a_pull_request_node_is_pruned_by_its_tickets_labels(seeded: Graph) -> None:
     """The evaluator reads a ticket's labels before a pull request's, so the scan does too: a record whose ticket holds the
     wanted label stays though its pull request node holds none."""
@@ -2127,6 +2184,34 @@ async def test_inside_a_folder_ann_cannot_open_counts_nothing_on_every_backend(s
     for root in ("H", "Dhidden"):
         ids, result = await _inside(g, root)
         assert (ids, result.total, result.notes) == (set(), 0, [])
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_files_in_a_folder_leave_its_subfolders_out_with_is_folder_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_drive(g)
+    # Da as Drive stores a file whose size it was not told: 0 on the record and on the file node.
+    da = _drive_record(g, "Da", "file")
+    da.size_in_bytes = 0
+    await g.graph.batch_upsert_records([da])
+    files = {"field": "is_folder", "in": ["FALSE"]}
+    typed = {"field": "record_type", "in": ["FILE"]}
+    direct, result = await _inside(g, "D", typed, depth=1)
+    assert direct == {"Da", "Dsub"}, "record type alone counts the subfolder as a file"
+    direct, result = await _inside(g, "D", typed, files, depth=1)
+    assert (direct, result.total, dict(result.unknown)) == ({"Da"}, 1, {})
+    sized, _ = await _inside(g, "D", typed, {"field": "size_bytes", "missing": False}, depth=1)
+    assert sized == set(), "the size workaround drops the file stored with size 0"
+    deep, _ = await _inside(g, "D", files)
+    assert deep == {"Da", "Dsub-b", "Dsub-deep-c"}
+    folders, _ = await _inside(g, "D", {"field": "is_folder", "in": ["TRUE"]})
+    assert folders == {"Dsub", "Dsub-deep"}
+    # Negated, the pages inside (not FILE records) do not carry the field, so they are kept.
+    not_folders, _ = await _inside(g, "D", {"not": {"field": "is_folder", "in": ["TRUE"]}})
+    assert not_folders == {"Da", "Dsub-b", "Dsub-deep-c", "Dpage", "Dpage-child"}
+    query = RecordQuery.model_validate({"where": [{"inside": {"id": _drive_id(g, "D")}}], "group_by": {"field": "is_folder"}})
+    grouped = await run_record_query(g.graph, _drive_context(g), query, window=4)
+    assert sorted((grp.label, grp.count) for grp in grouped.groups) == [("FALSE", 3), ("TRUE", 2)]
 
 
 # A page in the same drive (PAGE_TREE: name -> (carrier, relations, kind, readable)): two attachments, one of

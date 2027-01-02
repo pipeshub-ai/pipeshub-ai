@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 import uuid
 from functools import partial
 from typing import TYPE_CHECKING
@@ -116,3 +117,46 @@ async def test_a_turn_kept_to_its_own_files_saves_onto_its_own_among_many(world:
 
 async def test_a_file_is_found_by_name_with_one_read_a_hundred(world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch) -> None:
     await cases.a_file_is_found_by_name_with_one_read_a_hundred(world, monkeypatch)
+
+
+async def test_every_grant_on_a_file_is_read_with_many(world: cases.SourceWorld) -> None:
+    await cases.every_grant_on_a_file_is_read_with_many(world)
+
+
+async def _one_more_edge(w: cases.SourceWorld, edge: dict[str, object]) -> None:
+    """Beside the one that is there. No write of the product makes a second, and nothing in Neo4j forbids one."""
+    doc = {k: v for k, v in edge.items() if v is not None and k not in ("from_id", "from_collection", "to_id", "to_collection")}
+    await w.graph.client.execute_query(
+        "MATCH (u:User {id: $u}), (r:Record {id: $r}) CREATE (u)-[e:PERMISSION]->(r) SET e = $doc",
+        parameters={"u": edge["from_id"], "r": edge["to_id"], "doc": doc},
+    )
+
+
+@pytest.mark.parametrize("world", ["neo4j"], indirect=True)
+async def test_a_file_is_a_chats_only_where_no_other_edge_gives_it(
+    world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await cases.a_file_is_a_chats_only_where_no_other_edge_gives_it(world, partial(_one_more_edge, world), monkeypatch)
+
+
+@pytest.fixture
+def statements(world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What the store is asked from here on."""
+    asked: list[str] = []
+    real = world.graph.client.execute_query
+
+    async def recorded(statement: str, *args: object, **kwargs: object) -> object:
+        # Neo4j is also asked now and then, whatever the request, for a plan and for when it was started.
+        if not re.search(r"^(CYPHER .*)?EXPLAIN|dbms\.queryJmx", statement):
+            asked.append(statement)
+        return await real(statement, *args, **kwargs)
+
+    monkeypatch.setattr(world.graph.client, "execute_query", recorded)
+    return asked
+
+
+@pytest.mark.parametrize("world", ["neo4j"], indirect=True)
+async def test_opening_many_files_costs_the_statements_of_one(
+    world: cases.SourceWorld, statements: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await cases.opening_many_files_costs_the_statements_of_one(world, lambda: len(statements), monkeypatch)

@@ -19,15 +19,25 @@ if TYPE_CHECKING:
 async def indexing_table_model(config_service: ConfigurationService) -> Any:  # noqa: ANN401
     """The indexing-role model a table call is made with: ``get_llm_for_role(config_service, "indexing", ...)``'s model, or in
     a remote record a handle, after core has acquired its own model and said yes. Raises what the acquisition raises
-    (``LLMNotConfiguredError``, ``AISettingsUnavailableError``, a build error)."""
+    (``LLMNotConfiguredError``, ``AISettingsUnavailableError``, ``LLMUnavailableError`` for a model that cannot be built)."""
     record = current_remote_record()
     if record is None:
+        from app.exceptions.indexing_exceptions import IndexingError
         from app.utils.aimodels import INDEXING_SDK_RETRIES
-        from app.utils.llm import get_llm_for_role
-
-        model, _config = await get_llm_for_role(
-            config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+        from app.utils.llm import (
+            MODEL_NOT_STARTED,
+            LLMUnavailableError,
+            get_llm_for_role,
         )
+
+        try:
+            model, _config = await get_llm_for_role(
+                config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+            )
+        except (IndexingError, LLMUnavailableError):
+            raise
+        except Exception as exc:
+            raise LLMUnavailableError(MODEL_NOT_STARTED) from exc
         return model
     if record.table_handle is None:
         await record.paid.table_model(record.run)

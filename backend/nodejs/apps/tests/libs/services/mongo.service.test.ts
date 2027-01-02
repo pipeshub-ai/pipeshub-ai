@@ -358,7 +358,7 @@ describe('MongoService', () => {
       // Should have been called for collections not in the existing list
       expect(createCollectionStub.called).to.be.true;
       const made = createCollectionStub.args.map(([name]) => name as string);
-      expect(made).to.include('dashboards').and.not.include('users');
+      expect(made).to.include('dashboards').and.include('item_pins').and.not.include('users');
     });
 
     it('should ignore code 48 (already exists) errors', async () => {

@@ -135,13 +135,57 @@ class TestGatewayNotFound:
         assert isinstance(raised.value.__cause__, RuntimeError)
         assert _count("lookup_failed", "not_found") == before + 1
 
-    async def test_a_failed_re_lookup_after_a_signed_url_error_re_raises_that_error(self) -> None:
+    async def test_a_failed_re_lookup_after_a_signed_url_403_re_raises_that_error(self) -> None:
+        bs = _bs([RuntimeError("graph down")])
+        bs._cached_signed_url = AsyncMock(return_value=None)
+        _envelopes(bs, {"old": SignedUrlReadError("Failed to retrieve record: status 403", 403)})
+
+        with pytest.raises(SignedUrlReadError):
+            await bs.get_record_from_storage(VRID, ORG, lookup_result=_lookup("old"))
+
+    async def test_a_failed_re_lookup_after_a_signed_url_404_is_unavailable_not_a_404(self) -> None:
+        # A signed 404 under an unchanged mapping reads as gone (below): an outage of the re-lookup must not pass for it.
         bs = _bs([RuntimeError("graph down")])
         bs._cached_signed_url = AsyncMock(return_value=None)
         _envelopes(bs, {"old": SignedUrlReadError("Failed to retrieve record: status 404", 404)})
 
-        with pytest.raises(SignedUrlReadError):
+        with pytest.raises(StorageLookupUnavailableError) as raised:
             await bs.get_record_from_storage(VRID, ORG, lookup_result=_lookup("old"))
+
+        assert not isinstance(raised.value, StorageDocumentNotFoundError)
+
+    async def test_a_graph_outage_the_provider_would_hide_is_unavailable_not_a_404(self) -> None:
+        """The real mapping lookup over a provider that reads a failure as "no document" unless asked to raise."""
+        async def suppressed(*args: object, raise_on_error: bool = False, **kwargs: object) -> None:
+            if raise_on_error:
+                raise RuntimeError("graph down")
+
+        bs = _bs()
+        del bs.get_document_id_by_virtual_record_id   # the real helper, below which the read fails
+        bs.graph_provider.get_document = AsyncMock(side_effect=suppressed)
+        bs.graph_provider.get_nodes_by_filters = AsyncMock(side_effect=suppressed)
+        _envelopes(bs, {"old": _signed("https://blob/old")})
+        bs._record_from_signed_url = AsyncMock(side_effect=SignedUrlReadError("Failed to retrieve record: status 404", 404))
+
+        with pytest.raises(StorageLookupUnavailableError) as raised:
+            await bs.get_record_from_storage(VRID, ORG, lookup_result=_lookup("old"))
+
+        assert not isinstance(raised.value, StorageDocumentNotFoundError)
+
+    @pytest.mark.parametrize("ranged", [False, True])
+    @pytest.mark.parametrize("mapping", ["unchanged", "gone"])
+    async def test_a_signed_url_404_under_the_mapped_document_is_not_found(self, ranged: bool, mapping: str) -> None:
+        """A cloud object gone under its document row: the answer local storage gives (StorageDocumentNotFoundError)."""
+        bs = _bs(_lookup("old") if mapping == "unchanged" else None)
+        _envelopes(bs, {"old": _signed("https://blob/old")})
+        original = SignedUrlReadError("Failed to retrieve record: status 404", 404, ranged=ranged)
+        bs._record_from_signed_url = AsyncMock(side_effect=original)
+
+        with pytest.raises(StorageDocumentNotFoundError) as raised:
+            await bs.get_record_from_storage(VRID, ORG, lookup_result=_lookup("old"))
+
+        assert raised.value.__cause__ is original
+        assert bs.get_document_id_by_virtual_record_id.await_count == 1
 
     async def test_the_new_document_failing_too_is_not_looked_up_again(self) -> None:
         bs = _bs([_lookup("new"), _lookup("newer")])

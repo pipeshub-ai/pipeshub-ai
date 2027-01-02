@@ -241,6 +241,7 @@
     "uploadFailedDefault": "Nahrávání se nezdařilo",
     "uploadIncomplete": "Nahrávání nebylo dokončeno",
     "serverError": "Nahrávání se nezdařilo na straně serveru",
+    "pictureNeedsModel": "Obrázky lze číst jen pomocí modelu AI. Až bude připojen, nahrajte tento obrázek znovu.",
     "skippedFolderFailed": "Přeskočeno: vytvoření složky se nezdařilo",
     "genericFailureHint": "Nahrávání se nezdařilo. Zkuste to znovu nebo použijte podporovaný typ souboru.",
     "ariaFailed": "{{name}}, nahrávání se nezdařilo",
@@ -538,6 +539,20 @@
       "label": "Zdroj smazán",
       "hint": "Obsah byl odstraněn, protože byl smazán zdroj, ze kterého vznikl. Spusťte chat znovu a vytvořte ho znovu."
     }
+  },
+  "pins": {
+    "title": "Připnuté soubory a přehledy",
+    "seeAll": "Zobrazit vše",
+    "pin": "Připnout",
+    "unpin": "Odepnout",
+    "pinNamed": "Připnout: {{name}}",
+    "unpinNamed": "Odepnout: {{name}}",
+    "pinFailed": "Nepodařilo se připnout",
+    "unpinFailed": "Nepodařilo se odepnout",
+    "incomplete": "Některé připnuté položky se nepodařilo načíst. Zůstávají připnuté.",
+    "loadFailed": "Vaše připnuté položky se nepodařilo načíst",
+    "dashboard": "Přehled",
+    "file": "Soubor"
   },
   "notifications": {
     "title": "Oznámení",
@@ -2693,6 +2708,17 @@
         "description": "PipesHub byl obnoven ze zálohy. Tento zdroj zůstane pro čtenáře zavřený, dokud váš program vše nepošle znovu. Potom požádejte správce vašeho serveru PipesHub, aby ho znovu otevřel.",
         "closedTitle": "Zdroj je uzavřen",
         "closedDescription": "Tento zdroj zůstane pro čtenáře zavřený, dokud váš program vše nepošle znovu. Potom požádejte správce vašeho serveru PipesHub, aby ho znovu otevřel."
+      },
+      "details": {
+        "title": "Podrobnosti",
+        "type": "Typ",
+        "typeValue": "Obsah posílá váš program"
+      },
+      "card": {
+        "noCredential": "Chybí přihlašovací údaj. Vytvořte ho, aby váš program mohl posílat obsah.",
+        "failed": "Záznamy, které se nepodařilo indexovat: {{count}}",
+        "open": "Spravovat {{name}}",
+        "records": "celkem {{total}}, indexováno {{indexed}}, čeká {{waiting}}, selhalo {{failed}}"
       }
     },
     "users": {
@@ -4902,6 +4928,8 @@
         "message": "{{name}} je momentálně povolen. Aby bylo možné {{action}}, bude nejprve automaticky zakázán. Chcete pokračovat?",
         "messageNoName": "Tento konektor je momentálně povolen. Aby bylo možné {{action}}, bude nejprve automaticky zakázán. Chcete pokračovat?",
         "removeMessage": "{{name}} bude zakázán a smazán se všemi svými záznamy. Tuto akci nelze vrátit zpět.",
+        "restartMessage": "{{name}} je zapnutý. Aby se změny uložily, PipesHub ho na chvíli vypne a pak znovu zapne, čímž se spustí synchronizace s novým nastavením.",
+        "restartProceed": "Uložit a restartovat",
         "proceed": "Zakázat a pokračovat",
         "proceeding": "Zakazování...",
         "cancel": "Zrušit",
@@ -5873,10 +5901,16 @@
           "title": "Připojit váš účet k {{name}}",
           "description": "Vložte osobní přístupový token ze svého vlastního účtu {{source}}. PipesHub vám zobrazí jen stránky, které může otevřít váš účet.",
           "howTo": "Jak vytvořit osobní přístupový token",
+          "stepOpen": "Otevřete stránku svých tokenů v {{source}}",
+          "stepCreate": "Vyberte New token, zvolte oprávnění Notion API a platnost nejvýše jeden rok a token vytvořte.",
+          "stepPaste": "Zkopírujte token a vložte ho níže.",
+          "cannotCreate": "Nemůžete vytvořit token? V některých pracovních prostorech {{source}} to smějí jen vlastníci. Místo toho se můžete přihlásit.",
+          "signInInstead": "Přihlásit se přes {{source}}",
+          "useToken": "Použít token",
+          "useTokenHint": "Vidíte jen stránky, které jste vybrali v {{source}}. S osobním přístupovým tokenem uvidíte každou stránku, kterou můžete otevřít.",
           "tokenLabel": "Osobní přístupový token",
           "submitting": "Připojování…",
           "errorFallback": "Váš účet se nepodařilo připojit. Zkuste to znovu.",
-          "signInHint": "{{source}} nabízí jen stránky, ke kterým máte plný přístup. Podstránky vybrané stránky jsou zahrnuty, i nové. Chcete-li později přidat další stránky, přihlaste se znovu.",
           "signingIn": "Čeká se na {{source}}…",
           "signInFailed": "Přihlášení nebylo dokončeno. Zkuste to znovu.",
           "popupBlocked": "Prohlížeč zablokoval přihlašovací okno. Povolte pro tento web vyskakovací okna a zkuste to znovu.",
@@ -5944,14 +5978,13 @@
         "link": {
           "title": "Připojte svůj účet {{source}}",
           "forEmail": "pro {{email}}",
-          "continue": "Pokračovat do {{source}}",
           "loading": "Ověřujeme odkaz…",
           "alreadyConnected": "Váš účet {{source}} je už připojen.",
           "openApp": "Otevřít PipesHub",
           "expired": "Platnost tohoto odkazu vypršela nebo už byl použit. Požádejte administrátora o nový, nebo se připojte v PipesHub v části Vaše osobní konektory.",
           "optedOut": "Další připomínky k tomuto konektoru už nedostanete.",
           "error": "Něco se pokazilo. Zkuste to znovu za minutu.",
-          "noSignIn": "Tento konektor používá osobní přístupové tokeny. Otevřete PipesHub a v oznámení vyberte Připojit, kam vložíte svůj token.",
+          "noSignIn": "Tento konektor používá osobní přístupové tokeny. Otevřete PipesHub a vyberte Připojit, kam vložíte svůj token.",
           "done": "{{name}} je připojen. Vaše stránky se ve vyhledávání PipesHub objeví během několika minut.",
           "doneUnnamed": "Váš účet je připojen. Vaše stránky se ve vyhledávání PipesHub objeví během několika minut.",
           "failedTitle": "Připojení se nezdařilo",
@@ -5965,12 +5998,8 @@
         "workspace": {
           "noun": "pracovní prostor",
           "connectorNoun": "konektor",
-          "chooseNamed": "Až se {{source}} zeptá, vyberte {{workspace}}.",
-          "askNamed": "{{source}} se může zeptat, který pracovní prostor vybrat. Správce vám řekne, který používá {{name}}.",
           "tokenChooseNamed": "Vytvořte token v {{workspace}}.",
           "tokenAskNamed": "Správce vám řekne, který pracovní prostor {{source}} používá {{name}}.",
-          "choose": "Až se {{source}} zeptá, vyberte pracovní prostor {{workspace}}.",
-          "ask": "{{source}} se může zeptat, který pracovní prostor vybrat. Správce vám řekne, který používá konektor {{name}}.",
           "tokenChoose": "Vytvořte token v pracovním prostoru {{workspace}}.",
           "tokenAsk": "Správce vám řekne, který pracovní prostor {{source}} používá konektor {{name}}."
         },
@@ -5984,7 +6013,6 @@
         "disconnectDialog": {
           "title": "Odpojit váš účet od {{name}}?",
           "message": "Dokud se znovu nepřipojíte, neuvidíte výsledky z tohoto konektoru.",
-          "pickAgain": "Pro opětovné připojení se přihlaste do {{source}} a znovu vyberte své stránky.",
           "confirming": "Odpojování…"
         },
         "disconnected": "Odpojeno od {{name}}"
@@ -13013,7 +13041,11 @@
     },
     "member": {
       "title": "Nastavení pracovního prostoru není dokončené",
-      "body": "Požádejte správce pracovního prostoru, aby dokončil jeho nastavení."
+      "body": "Požádejte správce pracovního prostoru, aby dokončil jeho nastavení.",
+      "llm": {
+        "title": "Zatím není nastavený žádný model AI",
+        "body": "Požádejte správce pracovního prostoru, aby nějaký připojil. Jakmile bude připravený, můžete se zde zeptat."
+      }
     },
     "askAgain": "Zeptat se teď",
     "dismiss": "Zavřít"

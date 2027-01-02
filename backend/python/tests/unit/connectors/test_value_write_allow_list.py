@@ -104,13 +104,19 @@ def test_with_the_list_empty_no_family_stores_a_value(connector: Connectors) -> 
 
 
 @pytest.mark.parametrize("connector", FAMILIES)
+@pytest.mark.parametrize("clock", [False, True], ids=["map_written_by_the_upsert", "claims"])
 def test_one_connector_on_the_list_writes_its_values_and_no_other_does(
-        monkeypatch: pytest.MonkeyPatch, connector: Connectors) -> None:
+        monkeypatch: pytest.MonkeyPatch, connector: Connectors, clock: bool) -> None:
     _only(monkeypatch, connector)
-    assert _ticket(connector).to_arango_base_record()["sourceAttributes"] is not None
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", clock)
+    # With the store clock on, a claim writer's upsert records the version its values were read at, and the claim
+    # writer merges the values after it commits.
+    written = "sourceVersion" if entities.writes_claims(connector) else "sourceAttributes"
+    assert _ticket(connector).to_arango_base_record()[written] is not None
     for other in FAMILIES:
         if other is not connector:
-            assert "sourceAttributes" not in _ticket(other).to_arango_base_record(), other
+            stored = _ticket(other).to_arango_base_record()
+            assert "sourceAttributes" not in stored and "sourceVersion" not in stored, other
 
 
 @pytest.mark.parametrize("connector", sorted(entities.CLAIM_WRITING_CONNECTORS, key=lambda c: c.value))

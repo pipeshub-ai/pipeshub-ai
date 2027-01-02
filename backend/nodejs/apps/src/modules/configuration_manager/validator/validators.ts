@@ -432,7 +432,7 @@ export const dataRetentionSchema = z
   .object(dataRetentionShape)
   .strict()
   .describe(
-    'How long leftover data is kept, and per-task janitor switches; replaces the stored value as a whole (a save without tasks keeps the stored ones)',
+    'How long leftover data is kept, and per-task janitor switches; replaces the stored value as a whole, except tasks, which merge by task name (a task sent as {} is back on its defaults)',
   );
 
 // Platform settings schema (feature flags and upload limits)

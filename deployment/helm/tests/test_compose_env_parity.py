@@ -23,7 +23,7 @@ CONFIG_ENV = (
     "HIDE_EMAIL", "INVITE_MAILS_PER_HOUR", "INDEX_MAX_REMOTE_IMAGES", "JANITOR_ORG_PURGE_DRY_RUN",
     "JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN", "QUERY_MAX_TURNS_PER_WORKER", "SEARCH_CONTAINER_FILTER",
     "RERANKER_URL", "RERANKER_MODEL", "RERANKER_WIRE_FORMAT", "RERANKER_API_KEY",
-    "NODEJS_WORKERS",
+    "NODEJS_WORKERS", "UPLOAD_IDLE_TIMEOUT_SECONDS", "UPLOAD_MEMORY_BUDGET_MB",
 )
 PDF_TABLES = {
     "PDF_TABLE_EXTRACTION": "config.pdfTables.extraction",
@@ -158,12 +158,14 @@ class ConfigEnvTest(unittest.TestCase):
             "--set-string", "config.reranker.url=http://tei:8080/rerank", "--set-string", "config.reranker.model=m",
             "--set-string", "config.reranker.wireFormat=voyage", *KEY_SECRET,
             "--set", "config.nodejsWorkers=4", "--set", "config.inviteMailsPerHour=9000", "--set", "config.indexMaxRemoteImages=50",
+            "--set", "config.uploadIdleTimeoutSeconds=90", "--set", "config.uploadMemoryBudgetMb=1024",
         )
         expected = {
             "HIDE_EMAIL": "true", "JANITOR_ORG_PURGE_DRY_RUN": "false",
             "JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN": "false", "QUERY_MAX_TURNS_PER_WORKER": "0",
             "SEARCH_CONTAINER_FILTER": "on", "RERANKER_URL": "http://tei:8080/rerank", "RERANKER_MODEL": "m",
             "RERANKER_WIRE_FORMAT": "voyage", "NODEJS_WORKERS": "4", "INVITE_MAILS_PER_HOUR": "9000", "INDEX_MAX_REMOTE_IMAGES": "50",
+            "UPLOAD_IDLE_TIMEOUT_SECONDS": "90", "UPLOAD_MEMORY_BUDGET_MB": "1024",
         }
         self.assertEqual({n: [e.get("value") for e in entries(env, n)] for n in expected},
                          {n: [v] for n, v in expected.items()})

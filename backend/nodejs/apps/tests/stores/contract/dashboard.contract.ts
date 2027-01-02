@@ -261,6 +261,22 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         expect(await open(ada, d._id)).to.deep.equal(d);
       });
 
+      it('of many ids, gives the summaries of exactly those that would open', async () => {
+        const [mine, second, his, gone] = [await make(ada, 'Mine'), await make(ada, 'Second'), await make(bob, 'His'), await make(ada, 'Gone')];
+        const shared = await share(his, bob, ada, eve);
+        await repo.remove(ada, gone._id);
+        const all = [mine._id, second._id, shared._id, gone._id, fx().newId(), 'nope'];
+        const elsewhere = { orgId: fx().newId(), userId: ada.userId };
+        for (const viewer of [ada, bob, eve, elsewhere, { orgId, userId: 'nobody' }, { orgId: 'none', userId: ada.userId }]) {
+          const opens = await Promise.all(all.map((id) => open(viewer, id)));
+          const found = await repo.findOpenableSummaries(viewer, all);
+          expect(found.map((d) => d._id).sort()).to.deep.equal(opens.flatMap((d) => (d ? [d._id] : [])).sort());
+        }
+        const [summary] = await repo.findOpenableSummaries(ada, [second._id]);
+        expect(summary).to.deep.equal((await repo.list(ada, { skip: 0, limit: 10, search: 'Second' })).rows[0]);
+        expect(await repo.findOpenableSummaries(ada, [])).to.deep.equal([]);
+      });
+
       it('somebody it is shared with cannot open, change or see it yet', async () => {
         const d = await share(await make(), ada, bob);
         expect(await open(bob, d._id)).to.equal(null);

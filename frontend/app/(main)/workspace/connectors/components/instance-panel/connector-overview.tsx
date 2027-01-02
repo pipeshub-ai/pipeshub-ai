@@ -32,20 +32,12 @@ import {
   type SyncRun,
 } from '../../utils/connector-progress';
 import type { ConnectorInstance, ConnectorStatsResponse } from '../../types';
+import { BEING_INDEXED, NOT_INDEXED, NOT_SUPPORTED, UNFINISHED } from '../../utils/records-link';
 
 const K = 'workspace.connectors.progress';
 
 // Failures and missing models need someone; the rest is how the content is.
 const NEEDS_ATTENTION = new Set(['FAILED', 'ENABLE_MULTIMODAL_MODELS']);
-// The five Records cells split every status between them, so they add up to the total and each click
-// opens exactly the records its number counts.
-const BEING_INDEXED: IndexingStatus[] = ['QUEUED', 'IN_PROGRESS'];
-// Not started and paused records count as not indexed, yet they still get indexed without another sync.
-const UNFINISHED: IndexingStatus[] = ['NOT_STARTED', 'PAUSED', ...BEING_INDEXED];
-// Not indexed yet, but it can be: by itself, by Manual index, or once a model that reads images is added.
-const NOT_INDEXED: IndexingStatus[] = ['NOT_STARTED', 'PAUSED', 'AUTO_INDEX_OFF', 'ENABLE_MULTIMODAL_MODELS'];
-// Cannot be indexed as the file is; only a new version of it changes that.
-const NOT_SUPPORTED: IndexingStatus[] = ['EMPTY', 'FILE_TYPE_NOT_SUPPORTED', 'PASSWORD_PROTECTED', 'SKIPPED'];
 // Long lists start short: the biggest few, the rest on request.
 const ROWS_SHOWN = 3;
 
@@ -92,7 +84,8 @@ function SubLabel({ children }: { children: React.ReactNode }) {
   return <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>{children}</Text>;
 }
 
-function Stat({
+/** A figure of a records or run grid; with `onClick` it opens what it counts. */
+export function Stat({
   label,
   value,
   sub,

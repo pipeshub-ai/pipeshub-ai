@@ -22,6 +22,8 @@ from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from app.core.db import Tx
 
 _KB = Connectors.KNOWLEDGE_BASE.value
@@ -322,18 +324,23 @@ class KbListingsMixin(PgBase):
 
     async def get_artifact_detail(self, user_id: str, org_id: str, artifact_id: str) -> dict | None:
         """One visible artifact the user holds a grant on, or None."""
+        return next(iter(await self.get_artifact_details(user_id, org_id, [artifact_id])), None)
+
+    async def get_artifact_details(self, user_id: str, org_id: str, artifact_ids: Sequence[str]) -> list[dict]:
+        """See :meth:`IGraphDBProvider.get_artifact_details`."""
         org = current_org_id()
-        r = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.get_artifact_detail */ SELECT rec.doc AS rdoc, art.doc AS adoc, perm.doc AS pdoc
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_artifact_details */ SELECT DISTINCT ON (rec.id) rec.doc AS rdoc, art.doc AS adoc, perm.doc AS pdoc
             FROM graph.nodes u JOIN graph.edges perm ON perm.org_id = u.org_id AND perm.coll = 'permission' AND perm.from_coll = 'users' AND perm.from_id = u.id
-                AND perm.to_coll = 'records' AND perm.to_id = $4 AND perm.doc->>'type' = 'USER'
+                AND perm.to_coll = 'records' AND perm.to_id = ANY($4::text[]) AND perm.doc->>'type' = 'USER'
               JOIN graph.nodes rec ON rec.org_id = u.org_id AND rec.coll = 'records' AND rec.id = perm.to_id
               JOIN graph.edges te ON te.org_id = u.org_id AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = rec.id AND te.to_coll = 'artifacts'
               JOIN graph.nodes art ON art.org_id = u.org_id AND art.coll = 'artifacts' AND art.id = te.to_id
             WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2 AND rec.doc->>'orgId' = $3 AND rec.doc->>'recordType' = 'ARTIFACT'
               AND coalesce((rec.doc->>'isDeleted')::boolean, false) = false AND art.doc->>'artifactType' <> 'TOOL_RESULT'
-              AND coalesce((art.doc->>'isTemporary')::boolean, false) = false AND coalesce(art.doc->>'visibility', 'VISIBLE') = 'VISIBLE' LIMIT 1""",
-                                                  org, user_id, org_id, artifact_id), None)
-        return _artifact(r["rdoc"], r["adoc"], r["pdoc"]) if r else None
+              AND coalesce((art.doc->>'isTemporary')::boolean, false) = false AND coalesce(art.doc->>'visibility', 'VISIBLE') = 'VISIBLE'
+            ORDER BY rec.id, coalesce(perm.doc->>'role', '') <> 'OWNER'""",
+                                                  org, user_id, org_id, list(dict.fromkeys(artifact_ids))), None)
+        return [_artifact(r["rdoc"], r["adoc"], r["pdoc"]) for r in rows]
 
     # ---- agent templates and the legacy hub app ---------------------------------------------------------------------
     async def get_template(self, template_id: str, user_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:

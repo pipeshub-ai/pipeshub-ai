@@ -24,6 +24,7 @@ def _runner(point: dict | None = None, *, touched=("rec-1",), drained=True
             "syncPointKey": sync_point_key_for("g"), "orgId": "org", **point,
         }
     graph.has_nodes_by_filters = AsyncMock(return_value=not drained)
+    graph.count_nodes_by_filters = AsyncMock(return_value=0 if drained else 1)
     graph.get_nodes_updated_since = AsyncMock(return_value=[{"_key": k} for k in touched])
     redis = MagicMock()
     redis.eval = AsyncMock(return_value=1)
@@ -503,11 +504,11 @@ async def test_the_build_names_the_commit_read_before_its_drain_check() -> None:
     runner, graph = _runner(OWED)
     graph.record_groups = {"g": {"_key": "g", "lastSyncedCommit": "B"}}
 
-    async def drain(*_a, **_k) -> bool:
+    async def drain(*_a, **_k) -> int:
         graph.record_groups["g"]["lastSyncedCommit"] = "C"
-        return False
+        return 0
 
-    graph.has_nodes_by_filters = drain
+    graph.count_nodes_by_filters = drain
     await _run(runner, AsyncMock(return_value=EdgeBuildResult(edges_written=1)))
     assert _point(graph)["graphCommit"] == "B"
 

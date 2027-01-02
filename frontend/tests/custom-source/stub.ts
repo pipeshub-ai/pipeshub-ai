@@ -20,6 +20,12 @@ export interface Server {
   /** What confirming answers. */
   confirmResult?: 'applied' | 'checking';
   sources: Record<string, unknown>[];
+  /** Per source, where a screen with several needs them to differ; else `credentials` and the counts below. */
+  perSource?: Record<string, { credentials?: Record<string, unknown>[]; recordCounts?: Record<string, unknown> }>;
+  /** Who the directory knows; anybody else is gone. */
+  people?: Record<string, { fullName: string; profilePicture?: string }>;
+  /** What All records lists, whatever the filter: a reader sees only what was shared with them. */
+  records?: Record<string, unknown>[];
   credentials: Record<string, unknown>[];
   writes: string[];
   urls: string[];
@@ -75,6 +81,19 @@ export async function stub(page: Page, over: Partial<Server> = {}): Promise<Serv
     if (path.startsWith('/api/v1/userGroups/users/')) return answer(route, [{ type: 'admin', name: 'admin' }]);
     // No licence notice on this server: an empty body would break the shell's banners.
     if (path === '/api/v1/license/notice') return answer(route, {}, 404);
+    if (path === '/api/v1/users/by-ids') {
+      const { userIds } = request.postDataJSON() as { userIds: string[] };
+      return answer(route, userIds.filter((id) => server.people?.[id]).map((id) => ({ _id: id, orgId: ORG, ...server.people![id] })));
+    }
+    if (path === '/api/v1/knowledgeBase/knowledge-hub/nodes' && server.records) {
+      const items = server.records;
+      return answer(route, {
+        success: true, error: null, id: null, currentNode: null, parentNode: null, items, breadcrumbs: [],
+        pagination: { limit: 50, totalItems: items.length, hasNext: false, hasPrev: false, startIndex: 1, endIndex: items.length },
+        filters: { applied: {}, available: { connectors: [{ id: 'src-1', label: 'CRM notes', connectorType: 'Custom Source' }] } },
+        permissions: { role: 'READER', canUpload: false, canCreateFolders: false, canEdit: false, canDelete: false, canManagePermissions: false },
+      });
+    }
     if (path === '/api/v1/connectors/registry') {
       // As the server does: listed for the team while the switch is on, without anything of a single source.
       const listed = server.flag && !server.flagsUnread && url.searchParams.get('scope') === 'team';
@@ -90,6 +109,10 @@ export async function stub(page: Page, over: Partial<Server> = {}): Promise<Serv
 
     const [, id, rest] = /^\/api\/v1\/connectors\/([^/]+)(\/.*)?$/.exec(path) ?? [];
     if (id) {
+      const own = server.perSource?.[id];
+      if (rest === '/deletion') return answer(route, { connectorId: id, status: 'DELETING', startedAt: Date.now() - 60_000, recordsLeft: 420, retry: null });
+      if (rest === '/progress' && own?.recordCounts) return answer(route, { data: { recordCounts: own.recordCounts } });
+      if (rest === '/ingest-admin/credentials' && method === 'GET' && own?.credentials) return answer(route, { credentials: own.credentials });
       if (rest === '/progress') {
         return answer(route, {
           data: {

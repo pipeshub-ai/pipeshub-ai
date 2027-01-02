@@ -85,7 +85,8 @@ class FamilyRules:
     # Whether a receiver its parser left untyped takes a type from the file's table by bare name. Rust's
     # parser already chose between a local binding and the file-wide table's guess; Python's types a receiver
     # from the bindings that reach it (the file-wide table typed `user.save()` with another function's
-    # `user = AnonymousUser()`).
+    # `user = AnonymousUser()`). Go's types a receiver by the declaration that reaches it, block by block (another
+    # function's `r *http.Request` said `r := gin.Default()` was a Request).
     file_wide_receiver_types: bool = True
     # Files a bare name likely reaches when neither the file, its imports nor its
     # implicit scope define it, as INFERRED evidence: a C header's same-stem source.
@@ -161,7 +162,8 @@ _RULES: dict[str, FamilyRules] = {
                       file_wide_receiver_types=False),
     "js": FamilyRules(lexical_module_scope=True, module_binding_is_the_module=True, module_may_be_callable=True,
                       top_level_fields_uncallable=True),
-    "go": FamilyRules(bare_call_reaches_method="never", bare_names_from_imported_modules=False),
+    "go": FamilyRules(bare_call_reaches_method="never", bare_names_from_imported_modules=False,
+                      file_wide_receiver_types=False),
     "jvm": FamilyRules(bare_call_reaches_method="same_class", type_scope=jvm.package_types,
                        scoped_type_is_guess=jvm.in_other_module),
     "csharp": FamilyRules(bare_call_reaches_method="same_class",

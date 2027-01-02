@@ -89,7 +89,7 @@ _NONE = frozenset({
     Connectors.GITHUB, Connectors.GITHUB_TEAMS, Connectors.GITLAB, Connectors.GITLAB_PERSONAL,  # the same for issues
     Connectors.WEB,  # placeholder and ancestor records
     Connectors.BOOKSTACK,  # a missing revision count is written as the string "None"
-    Connectors.SALESFORCE,  # the latest Chatter comment time: deleting an older one keeps it
+    Connectors.SALESFORCE,  # a deal's text names its tasks and its account's cases, which change without it
     Connectors.S3, Connectors.MINIO, Connectors.CLOUDFLARE_R2,  # an object without an ETag gets "<bucket>/<key>|"
     Connectors.LINEAR,  # comments are indexed but do not move `updatedAt`
     Connectors.ZAMMAD,  # an attachment carries its ticket's token

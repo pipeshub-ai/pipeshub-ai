@@ -202,9 +202,9 @@ async def files_by_pattern(
 
 
 async def _select_by_path(
-    graph_provider: IGraphDBProvider, org_id: str, pattern: str, connector_id: str
+    graph_provider: IGraphDBProvider, org_id: str, pattern: str, connector_id: str, access: RecordAccess,
 ) -> tuple[list[dict], bool]:
-    """Blocks of the files whose path matches a glob (or a literal prefix).
+    """Blocks of the readable files whose path matches a glob (or a literal prefix).
 
     Matched against ``codeFiles``, which holds one row per file, rather than
     against blocks, which hold ~30 copies of the same path. The scan limit
@@ -215,8 +215,14 @@ async def _select_by_path(
     for a prefix that was cut short.
     """
     paths, files_capped, _ = await files_by_pattern(graph_provider, org_id, pattern, connector_id=connector_id)
+    # The sample below is drawn from files the caller can read, so files it cannot read never take its slots.
+    # shortcut: the codeFiles scan above still caps before this check, so unreadable files (this connector's, or the
+    # org's before the scope backfill) can fill it and set `scan_capped`; page it like `_readable_pages` once
+    # `get_nodes_by_field_prefix` takes an after-key.
+    readable = await access.readable(paths)
+    paths = {key: path for key, path in paths.items() if key in readable}
     if not paths:
-        return [], False
+        return [], files_capped
 
     # Bound the fan-out. Files are cheap to list, blocks are not: `backend/**`
     # matches thousands of files at ~30 blocks each, and an unbounded IN would
@@ -429,8 +435,9 @@ async def query_code_graph_impl(
             "to find a path first."
         )}
 
+    access = RecordAccess(graph_provider, org_id, user_id)
     matched, scan_capped = await _select_by_path(
-        graph_provider, org_id, select, connector_id
+        graph_provider, org_id, select, connector_id, access
     )
     how = "path"
 
@@ -443,7 +450,6 @@ async def query_code_graph_impl(
         names = await repo_names(graph_provider, org_id, (m.get("recordGroupId") for m in matched))
         matched = [m for m in matched if _repo_matches(repo, m.get("recordGroupId"), names)]
 
-    access = RecordAccess(graph_provider, org_id, user_id)
     # Readable first: the hidden-test count must not reveal unreadable files.
     matched = await _readable_only(access, matched)
 

@@ -16,9 +16,10 @@ const INPUT_PADDING_BUFFER = 24;
 interface UseInlineRenameOptions {
   connectorId: string;
   currentName: string;
+  onRenamed?: (name: string) => void;
 }
 
-export function useInlineRename({ connectorId, currentName }: UseInlineRenameOptions) {
+export function useInlineRename({ connectorId, currentName, onRenamed }: UseInlineRenameOptions) {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
   const renameConnectorInstance = useConnectorsStore((s) => s.renameConnectorInstance);
@@ -30,6 +31,9 @@ export function useInlineRename({ connectorId, currentName }: UseInlineRenameOpt
   const measureRef = useRef<HTMLSpanElement>(null);
   const [inputWidth, setInputWidth] = useState<number | undefined>(undefined);
   const cancelledRef = useRef(false);
+  const nameRef = useRef<HTMLDivElement>(null);
+  // Closed with Enter or Escape: the focus goes back to the name, and not when the reader left for something else.
+  const returnFocusRef = useRef(false);
   /** Why the last save was refused; the field stays open with the typed name until it is saved or cancelled. */
   const [renameError, setRenameError] = useState<string | null>(null);
   // The name that was refused: leaving the field with it unchanged does not send it again.
@@ -47,11 +51,15 @@ export function useInlineRename({ connectorId, currentName }: UseInlineRenameOpt
     if (isEditing && inputRef.current) {
       inputRef.current.focus();
       inputRef.current.select();
+    } else if (!isEditing && returnFocusRef.current) {
+      returnFocusRef.current = false;
+      if (document.activeElement === document.body) nameRef.current?.focus();
     }
   }, [isEditing]);
 
   const startEditing = useCallback(() => {
     cancelledRef.current = false;
+    returnFocusRef.current = false;
     refusedValueRef.current = null;
     setRenameError(null);
     const name = currentName;
@@ -93,6 +101,7 @@ export function useInlineRename({ connectorId, currentName }: UseInlineRenameOpt
         refusedValueRef.current = null;
         setRenameError(null);
         renameConnectorInstance(connectorId, trimmed);
+        onRenamed?.(trimmed);
         addToast({
           variant: 'success',
           title: t('workspace.connectors.settingsTab.renameSuccess'),
@@ -111,7 +120,7 @@ export function useInlineRename({ connectorId, currentName }: UseInlineRenameOpt
         if (closeField) setIsEditing(false);
       }
     },
-    [connectorId, currentName, editValue, isBusy, renameConnectorInstance, addToast, t]
+    [connectorId, currentName, editValue, isBusy, renameConnectorInstance, onRenamed, addToast, t]
   );
 
   // The field is disabled while saving, which drops focus; give it back after a refusal.
@@ -126,6 +135,10 @@ export function useInlineRename({ connectorId, currentName }: UseInlineRenameOpt
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      // Enter and Escape belong to the input method while it composes a word; Safari reports the
+      // confirming Enter with isComposing false but keyCode 229.
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+      returnFocusRef.current = e.key === 'Enter' || e.key === 'Escape';
       if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
@@ -156,6 +169,7 @@ export function useInlineRename({ connectorId, currentName }: UseInlineRenameOpt
     isBusy,
     renameError,
     inputRef,
+    nameRef,
     measureRef,
     inputWidth,
     startEditing,
