@@ -126,7 +126,6 @@ from app.models.entities import (
     ItemType,
     MimeTypes,
     OriginTypes,
-    Priority,
     Record,
     RecordGroup,
     RecordGroupType,
@@ -1953,7 +1952,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             version = existing_record.version + (0 if unchanged else 1)
         shown_status = self._end_user_status(ticket_data)
         status = self.value_mapper.map_status(shown_status) or Status.UNKNOWN
-        priority = self.value_mapper.map_priority(ticket_data.get("priority")) or Priority.UNKNOWN
+        # Zendesk's priority is optional: a ticket without one has none, stored as no value, so the record query counts
+        # it under ``priority missing: true``. ``UNKNOWN`` was written for it before (read as not known until re-read).
+        priority = self.value_mapper.map_priority(ticket_data.get("priority"))
         item_type = self.value_mapper.map_type(ticket_data.get("type")) or ItemType.UNKNOWN
         # A group we never synced would be auto-created unnamed, org-less and App-less.
         known_group = group_id is not None and str(group_id) in self._group_id_to_data
