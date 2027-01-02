@@ -109,11 +109,15 @@ def label_definitions(labels: Iterable[Mapping[str, Any]]) -> list[dict[str, Any
             malformed += 1
             continue
         state = _state(label)
-        if state and state not in _LIVE_STATES:
+        if not state:
+            # The full view always holds a lifecycle: one not read could be a draft or a deleted label.
+            malformed += 1
+            continue
+        if state not in _LIVE_STATES:
             continue
         label_id = label.get("id")
         fields = label.get("fields", [])
-        if not label_id or not isinstance(fields, list) or not all(isinstance(f, dict) for f in fields):
+        if not label_id or not isinstance(fields, list) or not all(isinstance(f, dict) and _state(f) for f in fields):
             malformed += 1
             continue
         out.extend({**f, "label_id": str(label_id), "label_title": _name(label, "title"), "label_state": state}
@@ -222,7 +226,8 @@ class DriveLabelAttributeSource(AttributeSource):
         """``raw`` is an item of ``label_definitions``."""
         label_id, field_id = str(raw.get("label_id") or ""), str(raw.get("id") or "")
         state = _state(raw)
-        if not label_id or not field_id or (state and state not in _LIVE_STATES):
+        label_state = str(raw.get("label_state") or "")
+        if not label_id or not field_id or state not in _LIVE_STATES or label_state not in _LIVE_STATES:
             return None
         kind = next((k for k in _TYPES if isinstance(raw.get(k), dict)), None)
         if kind is None:
@@ -245,7 +250,7 @@ class DriveLabelAttributeSource(AttributeSource):
             aliases=(display,) if title and display else (),
             enum_values=enum_values,
             kind=label_id,
-            deprecated=_DISABLED in (state, raw.get("label_state")),
+            deprecated=_DISABLED in (state, label_state),
         )
 
     def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
@@ -256,26 +261,39 @@ class DriveLabelAttributeSource(AttributeSource):
         return Unreadable.READ_FAILED
 
     def record_fields(self, record: Mapping[str, Any]) -> Mapping[str, Any]:
-        """A file's values by ``field_ref``, from the ``labelInfo`` its listing returned."""
+        """A file's values by ``field_ref``, from the ``labelInfo`` its listing returned. What the payload does not hold
+        in a shape Drive documents was not read: a missing or malformed ``labelInfo`` leaves every field its listing
+        asked for unknown, a label whose fields are not a map leaves its own fields unknown, and a label without its id
+        leaves every field no other label gave unknown (it may be any of them)."""
+        readable = record.get(READABLE_FIELDS_KEY)
+        readable = readable if isinstance(readable, (set, frozenset)) else frozenset()
         info = record.get("labelInfo")
         labels = info.get("labels") if isinstance(info, dict) else None
         if not isinstance(labels, list):
-            return {}
+            return dict.fromkeys(readable, Unreadable.READ_FAILED)
         many = record.get(MANY_FIELDS_KEY)
         many = many if isinstance(many, (set, frozenset)) else frozenset()
         out: dict[str, Any] = {}
+        unread_labels: set[str] = set()
+        any_unread = False
         for label in labels:
             if not isinstance(label, dict) or not label.get("id"):
+                any_unread = True
                 continue
+            label_id = str(label["id"])
             fields = label.get("fields")
             if not isinstance(fields, dict):
+                unread_labels.add(label_id)
                 continue
             for field_id, field in fields.items():
                 try:
-                    ref = field_ref(str(label["id"]), str(field_id))
+                    ref = field_ref(label_id, str(field_id))
                 except InvalidKey:
                     continue
                 out[ref] = _field_value(field, many=ref in many) if isinstance(field, dict) else Unreadable.READ_FAILED
+        for ref in readable:
+            if ref not in out and (any_unread or _label_of(ref) in unread_labels):
+                out[ref] = Unreadable.READ_FAILED
         return out
 
     def unlisted_field(self, record: Mapping[str, Any], field_ref: str) -> Unreadable | None:
