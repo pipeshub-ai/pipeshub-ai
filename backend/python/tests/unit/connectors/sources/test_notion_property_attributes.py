@@ -88,7 +88,14 @@ def test_types_map_to_value_kinds_and_the_rest_is_left_out() -> None:
     assert defs[_key(world.DS_TASKS, "du")].type is AttributeType.DATE
     assert defs[_key(world.DS_TASKS, "id")].type is AttributeType.KEYWORD
     labels = {d.label for d in defs.values()}
-    for left_out in ("Name", "Notes", "Owner", "Deal", "Deal count", "Score", "Created", "Files", "Gone"):
+    assert (defs[_key(world.DS_TASKS, "ow")].type, defs[_key(world.DS_TASKS, "ow")].cardinality) == (
+        AttributeType.PERSON, Cardinality.MANY)
+    assert (defs[_key(world.DS_TASKS, "rl")].type, defs[_key(world.DS_TASKS, "rl")].cardinality) == (
+        AttributeType.REFERENCE, Cardinality.MANY)
+    verified = defs[_key(world.DS_TASKS, "vf")]
+    assert (verified.type, verified.enum_values) == (
+        AttributeType.ENUM, (("verified", "Verified"), ("unverified", "Unverified"), ("expired", "Expired")))
+    for left_out in ("Name", "Notes", "Vendor", "Deal count", "Score", "Created", "Files", "Gone"):
         assert left_out not in labels
 
 
@@ -169,6 +176,8 @@ def test_values_come_from_the_page_object() -> None:
         _key(world.DS_TASKS, "dn"): True, _key(world.DS_TASKS, "du"): "2026-03-01",
         _key(world.DS_TASKS, "ln"): "https://example.com/a", _key(world.DS_TASKS, "ct"): "someone@example.com",
         _key(world.DS_TASKS, "ph"): "+1 555 0100", _key(world.DS_TASKS, "id"): "TSK-7",
+        _key(world.DS_TASKS, "ow"): ["u:u-1"], _key(world.DS_TASKS, "rl"): ["x:row-deal"],
+        _key(world.DS_TASKS, "vf"): "verified",
     }
 
 
@@ -233,6 +242,88 @@ def test_a_value_in_a_shape_notion_does_not_document_is_unreadable_never_empty_o
         name: str, prop: dict[str, Any]) -> None:
     key = next(_key(world.DS_TASKS, p["id"]) for n, p in world.ROWS[0]["properties"].items() if n == name)
     assert _values(_row_with(**{name: prop}))[key] == _READ_FAILED
+
+
+_CUT = unreadable(Unreadable.CUT)
+
+
+def _people(count: int) -> dict[str, Any]:
+    return {"id": "ow", "type": "people", "people": [{"object": "user", "id": f"u-{i}"} for i in range(count)]}
+
+
+def test_people_are_stored_as_accounts_and_a_bot_as_given() -> None:
+    values = _values(_row_with(Owner={"id": "ow", "type": "people", "people": [
+        {"object": "user", "id": "u-1", "type": "person"}, {"object": "user", "id": "b-1", "type": "bot"}]}))
+    assert values[_key(world.DS_TASKS, "ow")] == ["u:u-1", "u:b-1"]
+
+
+def test_people_at_the_page_response_cap_read_as_cut_never_as_the_part_listed() -> None:
+    """A page response "can omit people when there are more than 25" and does not say when it did
+    (https://developers.notion.com/reference/page-property-values)."""
+    assert _values(_row_with(Owner=_people(24)))[_key(world.DS_TASKS, "ow")] == [f"u:u-{i}" for i in range(24)]
+    assert _values(_row_with(Owner=_people(25)))[_key(world.DS_TASKS, "ow")] == _CUT
+
+
+def test_a_group_in_people_reads_as_a_group_never_as_the_users_beside_it() -> None:
+    values = _values(_row_with(Owner={"id": "ow", "type": "people", "people": [
+        {"object": "user", "id": "u-1"}, {"object": "group", "id": "g-1", "name": None}]}))
+    assert values[_key(world.DS_TASKS, "ow")] == unreadable(Unreadable.GROUP)
+
+
+@pytest.mark.parametrize("people", [
+    [{"object": "user"}], [{"id": "u-1"}], [{"object": "user", "id": " u-1"}], ["u-1"], {"object": "user", "id": "u-1"},
+])
+def test_people_in_a_shape_notion_does_not_document_are_unreadable(people: Any) -> None:  # noqa: ANN401
+    values = _values(_row_with(Owner={"id": "ow", "type": "people", "people": people}))
+    assert values[_key(world.DS_TASKS, "ow")] == _READ_FAILED
+
+
+def test_empty_people_and_relation_are_left_out() -> None:
+    values = _values(_row_with(Owner=_people(0), Deal={"id": "rl", "type": "relation", "relation": [],
+                                                        "has_more": False}))
+    assert _key(world.DS_TASKS, "ow") not in values and _key(world.DS_TASKS, "rl") not in values
+
+
+def test_a_relation_with_more_pages_than_the_response_holds_reads_as_cut() -> None:
+    """A page response "returns up to 25 references. ``has_more: true`` means more exist"."""
+    pages = [{"id": f"p-{i}"} for i in range(25)]
+    more = _values(_row_with(Deal={"id": "rl", "type": "relation", "relation": pages, "has_more": True}))
+    assert more[_key(world.DS_TASKS, "rl")] == _CUT
+    whole = _values(_row_with(Deal={"id": "rl", "type": "relation", "relation": pages, "has_more": False}))
+    assert whole[_key(world.DS_TASKS, "rl")] == [f"x:p-{i}" for i in range(25)]
+    unsaid = _values(_row_with(Deal={"id": "rl", "type": "relation", "relation": pages}))
+    assert unsaid[_key(world.DS_TASKS, "rl")] == _CUT
+
+
+def test_a_relation_item_without_its_page_id_is_unreadable() -> None:
+    values = _values(_row_with(Deal={"id": "rl", "type": "relation", "relation": [{"id": "p-1"}, {}],
+                                     "has_more": False}))
+    assert values[_key(world.DS_TASKS, "rl")] == _READ_FAILED
+
+
+def test_a_relation_to_a_data_source_the_walk_did_not_list_is_no_attribute() -> None:
+    """"The connection needs access to the related database, or values may come back empty or incomplete": an empty
+    list from it proves nothing, so it is never a key."""
+    defs = _by_key()
+    assert _key(world.DS_TASKS, "vn") not in defs
+    only_tasks = property_attributes.property_definitions([world.DATA_SOURCES[0]])
+    assert _key(world.DS_TASKS, "rl") not in {d.key for d in _kit().definitions(only_tasks).definitions}
+
+
+@pytest.mark.parametrize(("verification", "stored"), [
+    ({"state": "unverified", "date": None, "verified_by": None}, "unverified"),
+    ({"state": "expired", "date": {"start": "2026-01-01T00:00:00.000Z", "end": None}, "verified_by": None}, "expired"),
+    (None, None),
+])
+def test_a_verification_stores_its_state(verification: Any, stored: str | None) -> None:  # noqa: ANN401
+    values = _values(_row_with(Verified={"id": "vf", "type": "verification", "verification": verification}))
+    assert values.get(_key(world.DS_TASKS, "vf")) == stored
+
+
+@pytest.mark.parametrize("verification", [{"state": "pending"}, {"date": None}, "verified"])
+def test_a_verification_in_a_shape_notion_does_not_document_is_unreadable(verification: Any) -> None:  # noqa: ANN401
+    values = _values(_row_with(Verified={"id": "vf", "type": "verification", "verification": verification}))
+    assert values[_key(world.DS_TASKS, "vf")] == _READ_FAILED
 
 
 def test_an_id_property_with_no_number_yet_holds_nothing() -> None:

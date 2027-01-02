@@ -3,7 +3,8 @@ https://developers.notion.com/reference/data-source and https://developers.notio
 
 What it holds on purpose: one property name on both data sources with other types, the title id ``title`` in both,
 URL-encoded property ids, an option a row still holds after it left the schema, empty values of every type, people,
-relation, rollup and formula properties, and a trashed data source.
+relation, verification, rollup and formula properties, a relation to a data source the walk did not list, and a
+trashed data source.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ from app.connectors.sources.notion.property_attributes import (
 DS_TASKS = "11111111-1111-4111-8111-111111111111"
 DS_DEALS = "22222222-2222-4222-8222-222222222222"
 DS_TRASHED = "33333333-3333-4333-8333-333333333333"
+#: A data source the token cannot read: a relation to it is not an attribute.
+DS_UNLISTED = "44444444-4444-4444-8444-444444444444"
 
 
 def _opt(option_id: str, name: str) -> dict[str, Any]:
@@ -54,6 +57,10 @@ _TASKS_SCHEMA: dict[str, dict[str, Any]] = {
     "Deal": {"id": "rl", "name": "Deal", "type": "relation",
              "relation": {"data_source_id": DS_DEALS, "database_id": None, "type": "single_property",
                           "single_property": {}}},
+    "Vendor": {"id": "vn", "name": "Vendor", "type": "relation",
+               "relation": {"data_source_id": DS_UNLISTED, "database_id": None, "type": "single_property",
+                            "single_property": {}}},
+    "Verified": {"id": "vf", "name": "Verified", "type": "verification", "verification": {}},
     "Deal count": {"id": "ru", "name": "Deal count", "type": "rollup",
                    "rollup": {"relation_property_id": "rl", "relation_property_name": "Deal",
                               "rollup_property_id": "title", "rollup_property_name": "Name", "function": "count"}},
@@ -84,6 +91,8 @@ def _row(ds_id: str, schema: dict[str, dict[str, Any]], values: dict[str, Any]) 
     for name, prop in schema.items():
         kind = prop["type"]
         properties[name] = {"id": prop["id"], "type": kind, kind: values.get(name, _EMPTY[kind])}
+        if kind == "relation":
+            properties[name]["has_more"] = False
     return {"object": "page", "id": f"row-{len(values)}-{ds_id[:4]}", "properties": properties,
             "parent": {"type": "data_source_id", "data_source_id": ds_id, "database_id": "db"}}
 
@@ -92,7 +101,7 @@ def _row(ds_id: str, schema: dict[str, dict[str, Any]], values: dict[str, Any]) 
 _EMPTY: dict[str, Any] = {
     "title": [], "rich_text": [], "select": None, "status": None, "multi_select": [], "number": None,
     "checkbox": False, "date": None, "url": None, "email": None, "phone_number": None,
-    "unique_id": {"prefix": None, "number": None}, "people": [], "relation": [],
+    "unique_id": {"prefix": None, "number": None}, "people": [], "relation": [], "verification": None,
     "rollup": {"type": "number", "number": None, "function": "count"},
     "formula": {"type": "number", "number": None}, "created_time": "2026-01-02T03:04:00.000Z", "files": [],
 }
@@ -110,6 +119,9 @@ ROWS: list[dict[str, Any]] = [
         "Notes": [{"type": "text", "plain_text": "long notes"}],
         "Owner": [{"object": "user", "id": "u-1"}],
         "Deal": [{"id": "row-deal"}],
+        "Vendor": [{"id": "row-vendor"}],
+        "Verified": {"state": "verified", "date": {"start": "2026-03-01T00:00:00.000Z", "end": None},
+                     "verified_by": {"object": "user", "id": "u-1"}},
         "Deal count": {"type": "number", "number": 1, "function": "count"},
         "Score": {"type": "number", "number": 50},
     }),
@@ -136,7 +148,7 @@ def ref(ds_id: str, raw_id: str) -> str:
 
 
 _ATTRIBUTE_PROPS = {
-    DS_TASKS: ("St%3Ag", "s%5Ct", "tg", "es", "dn", "du", "ln", "ct", "ph", "id"),
+    DS_TASKS: ("St%3Ag", "s%5Ct", "tg", "es", "dn", "du", "ln", "ct", "ph", "id", "ow", "rl", "vf"),
     DS_DEALS: ("St%3Ag", "id", "cl"),
 }
 ATTRIBUTE_IDS = frozenset(ref(ds, pid) for ds, pids in _ATTRIBUTE_PROPS.items() for pid in pids)
@@ -160,6 +172,12 @@ def _other(kind: str, value: Any) -> Any:  # noqa: ANN401
         return {"start": "1999-12-31", "end": None, "time_zone": None}
     if kind == "unique_id":
         return {"prefix": "TWN", "number": 99}
+    if kind == "people":
+        return [{"object": "user", "id": "twin-user"}]
+    if kind == "relation":
+        return [{"id": "twin-page"}]
+    if kind == "verification":
+        return {"state": "expired", "date": None, "verified_by": None}
     return "twin-value"
 
 
