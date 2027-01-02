@@ -221,11 +221,39 @@ def test_a_quoted_curl_password_is_removed_to_its_closing_quote(command: str, pa
 @pytest.mark.parametrize("password", [
     '"hunter2hunter2"', "'hunter2hunter2'", "$'hunter2hunter2'", '$"hunter2hunter2"', '"two words 9"', "'$hunter2hunter2'",
     'foo"bar baz"9', "\"foo\"'bar9'", r"'it'\''s99'", r"foo\ bar99", r"\ hunter2hunter2", r'\"two words 9\"',
+    '" hunter2hunter2"', 'foo" bar99"', "''hunter2hunter2", "$''hunter2hunter2", '"hunter2hunter2"tail99', r"$'it\'s 99'",
 ])
 def test_a_curl_password_quoted_apart_from_the_user_is_removed(password: str) -> None:
     redacted = "curl -u app:«REDACTED:curl-password» https://x.test"
     assert redact_text(f"curl -u app:{password} https://x.test") == redacted
     assert redact_text(redacted) == redacted
+
+
+@pytest.mark.parametrize("word,redacted", [
+    ("'app:'\"hunter2hunter2\"", "'app:{}'"), ("\"app:\"'hunter2hunter2'", '"app:{}"'),
+    ("'app:'hunter2hunter2", "'app:{}'"), ('"app:"hunter2hunter2', '"app:{}"'),
+    ("$'app:'hunter2hunter2", "$'app:{}'"), ("$''app:hunter2hunter2", "$''app:{}"),
+    ("'app: hunter2hunter2'", "'app:{}'"), ('"app:hunter2hunter2"tail99', '"app:{}"'),
+    ("'first:a\\' -u 'app:hunter2hunter2'", "'first:{}' -u 'app:{}'"),
+])
+def test_a_curl_password_is_removed_to_the_end_of_the_shell_word(word: str, redacted: str) -> None:
+    expected = f"curl -u {redacted} https://x.test".replace("{}", "«REDACTED:curl-password»")
+    assert redact_text(f"curl -u {word} https://x.test") == expected
+    assert redact_text(expected) == expected
+
+
+@pytest.mark.parametrize("command", [
+    "curl -H 'A: b; c | d && e' -u app:{} https://x.test", 'curl "https://x.test/?a=1&&b|c;d" -u app:{}',
+    "curl https://x.test/?a=1&b=2 -u app:{}", "curl $(a | b) -u app:{}", 'X="$(curl -u "app:{}" https://x.test)"',
+    "curl -H \"it's; fine\" -u 'app:{}'", "it's the users' box; curl -u 'app:{}' https://x.test", "echo a; \\curl -u app:{} | jq .",
+])
+def test_a_curl_password_is_found_behind_quoted_separators(command: str) -> None:
+    assert redact_text(command.format("hunter2hunter2")) == command.format("«REDACTED:curl-password»")
+
+
+@pytest.mark.parametrize("value", ["my secret99", "correct horse 9"])
+def test_a_secret_of_several_words_is_removed(value: str) -> None:
+    assert redact_text(f'run({{"password": "{value}"}})') == 'run({"password": "«REDACTED:named-secret»"})'
 
 
 @pytest.mark.parametrize("code", [
@@ -236,6 +264,7 @@ def test_a_curl_password_quoted_apart_from_the_user_is_removed(password: str) ->
     'curl -u app:"$PASS_1" https://x.test', 'curl -u "$USER":"$PASS_1" https://x.test', "curl -u app:$PASS_1 https://x.test",
     r'"curl -u app:\"$PASS_1\" https://x.test"', 'run("curl -u app:" + password1 + " https://x.test")',
     'run({"token_help": "Paste the token from step 2 here"})', 'run({"api_key": "{{API_KEY_12345}}"})', 'run({"token": "$TOKEN_12345"})',
+    "echo curl; docker run -u 1000:1000 app", "curl https://x.test && docker run -u 1000:1000 app", "X=$(curl https://x.test) docker run -u 1000:1000 app",
 ])
 def test_code_that_only_names_a_secret_is_kept(code: str) -> None:
     assert redact_text(code) == code
@@ -245,6 +274,7 @@ def test_code_that_only_names_a_secret_is_kept(code: str) -> None:
     "<system-reminder>", "<command-name>", "<title>", "https://a/", "--token-", "secret_", "bearer ", "Authorization: ",
     "X-Api-Key: ", "token:", "curl ", "curl -u ", "curl -u a:", "curl \\\n",
     'CURL -u "a:\\"', 'curl -u \\"a:\\\\\\"', 'curl -u a:"', 'curl -u a:\\"', 'curl -u a:\\\\\\"', 'curl -u "a":',
+    "curl,-u", 'curl,-u"a:$b"', "curl $(`\"'",
     'token:"', 'token:\\"', 'token:"a\\\\\\" ', "token:\"x token:'", 'token:\\"\\\\',
 ])
 def test_hostile_text_is_read_in_linear_time(hostile: str) -> None:
