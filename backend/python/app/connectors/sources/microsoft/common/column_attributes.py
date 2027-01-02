@@ -1,5 +1,9 @@
 """A document library's own columns as attribute catalog entries and file record attribute values.
 
+Every name and type below is the one Microsoft Graph's v1.0 metadata (https://graph.microsoft.com/v1.0/$metadata) gives:
+``columnDefinition`` and its facet types, ``drive.list``, ``list.columns``, ``driveItem.listItem``, ``listItem.fields``
+(``fieldValueSet``, an open type: its properties are the library's column names).
+
 A library's columns (https://learn.microsoft.com/en-us/graph/api/resources/columndefinition) are read once per library
 per sync through ``GET /drives/{drive-id}/list/columns``; a file's values come with the delta listing the sync already
 pages through, expanded as ``listItem($expand=fields)`` (delta "supports the $select, $expand, and $top OData query
