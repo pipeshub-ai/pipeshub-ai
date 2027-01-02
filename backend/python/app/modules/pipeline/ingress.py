@@ -9,6 +9,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from app.config import file_types
 from app.config.constants.arangodb import CollectionNames, Connectors, ProgressStatus
 from app.exceptions.indexing_exceptions import RecordDeletedError
 from app.models.entities import Record
@@ -148,7 +149,7 @@ class StageIngress:
             rev = facts.blocks_digest[:16]
             # The record held no revision, so a count it carries belongs to content of unknown identity: it goes with the new revision.
             await write_with_revision_rule(self._graph, record.id, CollectionNames.RECORDS.value, {"contentRev": rev})
-        extension = getattr(record, "extension", None)
+        extension = file_types.read_extension(record.mime_type, getattr(record, "extension", None))
         view = RecordView(
             org_id=record.org_id,
             virtual_record_id=record.virtual_record_id or "",

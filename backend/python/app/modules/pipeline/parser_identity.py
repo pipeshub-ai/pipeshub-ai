@@ -163,6 +163,7 @@ def parser_key(
     """
     if service is None:
         service = service_pipeline_configured()
+    extension = file_types.read_extension(mime_type, extension)  # a stored native Doc's none and its old "docx" agree
     mime, ext, name = _known(mime_type), _known(extension), record_name or ""
     if record_type != RecordTypes.CODE_FILE.value and (held := file_types.inside_envelope(ext, name)) is not None:
         # A signed envelope is read by the parser of the file it holds, whether the labels are the graph's (the
@@ -245,6 +246,7 @@ def untracked_key(
     """
     if service is None:
         service = service_pipeline_configured()
+    extension = file_types.read_extension(mime_type, extension)  # a stored native Doc's none and its old "docx" agree
     mime, ext, name = _known(mime_type), _known(extension), record_name or ""
     if record_type != RecordTypes.CODE_FILE.value and (held := file_types.inside_envelope(ext, name)) is not None:
         # A signed envelope is read by the parser of the file it holds, whether the labels are the graph's (the

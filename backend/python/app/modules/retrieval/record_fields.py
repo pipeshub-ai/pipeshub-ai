@@ -256,7 +256,8 @@ FIELDS: dict[str, RecordField] = by_name((
     RecordField("extension", FieldKind.VALUE, Store.FILE, "extension", FILE_TYPES, blank_is_missing=True,
                 unknown_values=("unknown",),
                 description="a file's extension, from its name, lower case without the dot: pdf, docx, png, ...; a "
-                            "folder or a file whose name has no dot has none"),
+                            "folder, a file whose name has no dot and a source's own document (a Google Doc, Sheet or "
+                            "Slides file) have no extension: ask for those by mime_type"),
     # The unit is in the name: the tool description lists names only, so a model that sees "size" sends 10 for 10 MB.
     RecordField("size_bytes", FieldKind.NUMBER, Store.RECORD, "sizeInBytes", FILE_TYPES, missing_is_unknown=True,
                 description="a file's size as a whole number of bytes, as its source reports it; convert the user's "
@@ -272,8 +273,9 @@ FIELDS: dict[str, RecordField] = by_name((
                             "file node is not stored"),
     RecordField("mime_type", FieldKind.VALUE, Store.RECORD, "mimeType", FILE_TYPES,
                 unknown_values=(MimeTypes.UNKNOWN.value,), missing_is_unknown=True,
-                description="a file's media type as its source reports it, lower case: application/pdf, image/png, "
-                            "...; a source's own document types keep their own (application/vnd.google-apps.document)"),
+                description="a file's media type, lower case: application/pdf, image/png, ...; a source's own "
+                            "document types keep their own (application/vnd.google-apps.document); folders from every "
+                            "source are stored as text/directory, so ask for folders by that value or by is_folder"),
     # Every channel has a kind and a sharing at its source: a channel group stored before they were read holds none, and
     # that is not known, never "none".
     RecordField("channel_type", FieldKind.VALUE, Store.CHANNEL, "channelType", CHAT_TYPES, CHANNEL_TYPES,

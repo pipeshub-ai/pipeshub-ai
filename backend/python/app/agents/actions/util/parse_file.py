@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Final, Optional, Union
 from pydantic import BaseModel
 
 from app.api.routes.chatbot import get_model_config
+from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 from app.models.entities import FileRecord, LlmTextContent
@@ -106,6 +107,12 @@ def _validate_magic(data: bytes, ext: str) -> None:
     elif ext in _OLE2_EXTENSIONS:
         if len(data) < 8 or data[:8] != _MAGIC_OLE2:
             raise ValueError(f".{ext} file does not look like an OLE2 container")
+
+
+def _read_extension(file_record: FileRecord) -> str:
+    """The extension the fetched bytes are read by: a native Google file stores none and streams its export."""
+    extension = file_types.read_extension(getattr(file_record, "mime_type", None), file_record.extension)
+    return (extension or "").strip().lower().lstrip(".")
 
 
 def _docling_document_name(file_name: str, ext: str) -> str:
@@ -195,7 +202,7 @@ class FileContentParser:
         if not isinstance(raw, (bytes, bytearray)) or not raw:
             raise ValueError("File content is required")
 
-        ext_n = (file_record.extension or "").strip().lower().lstrip(".")
+        ext_n = _read_extension(file_record)
         file_name = file_record.record_name or "document"
         # A spreadsheet's rows go to a model while parsing: in a harness run the classification extension
         # point checks this record.
@@ -238,7 +245,7 @@ class FileContentParser:
         The context cites the record's blocks by reference, and the record
         becomes a source of the run's citations only on success."""
         try:
-            ext_n = (file_record.extension or "").strip().lower().lstrip(".")
+            ext_n = _read_extension(file_record)
             if not ext_n or not self.is_supported_extension(ext_n):
                 return (False, _error_list("File type not supported"))
 

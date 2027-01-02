@@ -1197,6 +1197,18 @@ _LEGACY_ORDER: Final = (
 _GOOGLE_ROUTES: Final = frozenset({Route.GOOGLE_SLIDES, Route.GOOGLE_DOCS, Route.GOOGLE_SHEETS})
 
 
+def read_extension(mime_type: str | None, extension: str | None) -> str | None:
+    """The extension a file is read by: a source's own document type (Google Docs, Sheets, Slides) is read as the
+    format it is exported in, whatever extension it stores. Drive stores none for them (it gives ``fileExtension``
+    only for binary content), and with none the name's suffix would stand in for it (``code_extension``), so a Doc
+    named ``main.py`` would be read as source. Records stored before that keep the export's extension, which reads
+    the same."""
+    ft = _MAIN_CHAIN_MIMES.get(mime_type) if isinstance(mime_type, str) else None
+    if ft is not None and ft.route in _GOOGLE_ROUTES and ft.format:
+        return ft.format
+    return extension
+
+
 @dataclass(frozen=True, slots=True)
 class Dispatch:
     route: Route

@@ -2,7 +2,9 @@
 
 Google-native files keep whatever the user typed as the name, including a
 suffix like ``.py``. That suffix must not become the record extension: the
-parser would treat a Doc named ``main.py`` as source code.
+parser would treat a Doc named ``main.py`` as source code. Nor does the export
+format: Drive reports no extension for a native file, and a stored ``docx``
+would count every Google Doc as a Word file.
 """
 
 from __future__ import annotations
@@ -86,15 +88,15 @@ def export_extension_for(mime_type: str | None, *, pdf: bool = False) -> str | N
 def resolve_extension(metadata: dict) -> str | None:
     """Extension to store on the record, without a leading dot.
 
-    Exportable Google files always get the export extension. Their name is not
-    consulted. Binary files use Drive's ``fileExtension``, then the name suffix,
-    then the mime type.
+    Drive gives ``fileExtension`` only for files with binary content, so a
+    Google-native file stores none: neither its name's suffix nor the format it
+    is exported in (a Doc is not a Word file). The export format is
+    ``export_extension_for``; the indexing pipeline reads a native file by it
+    (``file_types.read_extension``). Binary files use Drive's ``fileExtension``,
+    then the name suffix, then the mime type.
     """
     mime = metadata.get("mimeType") or ""
-    kind = classify_drive_mime(mime)
-    if kind is DriveNativeKind.EXPORTABLE:
-        return GOOGLE_EXPORT_FORMATS[mime][1]
-    if kind is not DriveNativeKind.BINARY:
+    if classify_drive_mime(mime) is not DriveNativeKind.BINARY:
         return None
 
     file_extension = metadata.get("fileExtension")

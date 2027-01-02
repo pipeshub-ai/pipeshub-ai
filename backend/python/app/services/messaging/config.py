@@ -3,8 +3,9 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, JsonValue, PrivateAttr
+from pydantic import BaseModel, Field, JsonValue, PrivateAttr, field_validator
 
+from app.config import file_types
 from app.services.resource_governor.models import ParseTier
 from app.utils.env_config import env_choice as _env_choice
 from app.utils.env_config import env_int as _env_int
@@ -103,6 +104,19 @@ class StreamMessage(BaseModel):
     @property
     def superseded(self) -> bool:
         return self._superseded
+
+    @field_validator("payload")
+    @classmethod
+    def _read_extension(cls, payload: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        # A Google Docs, Sheets or Slides record stores no extension, and every broker, tier, timeout and reader
+        # after this point picks by the payload's: it gets the export's, as a record stored before carried.
+        mime = payload.get("mimeType")
+        if isinstance(mime, str):
+            extension = payload.get("extension")
+            read = file_types.read_extension(mime, extension if isinstance(extension, str) else None)
+            if read != extension and read is not None:
+                payload["extension"] = read
+        return payload
 
 
 class PipelineEventData(BaseModel):
