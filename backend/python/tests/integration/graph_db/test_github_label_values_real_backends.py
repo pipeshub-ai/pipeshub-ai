@@ -428,6 +428,7 @@ async def test_a_label_pass_and_a_sweep_from_the_first_issue_make_a_total_exact(
     c.connector_id, c.connector_name, c.config_service, c.logger = w.app, Connectors.GITHUB, config, logger
     c.repo_scope = SimpleNamespace(hides_by_grants=False)  # as the personal connector sets it
     c.repos = SimpleNamespace(git=None)
+    c.sync_filters = None  # no sync window: a window keeps every key from ``indexed``
     c.data_entities_processor.org_id = w.org
     c.data_entities_processor.data_store_provider = GraphDataStore(logger, w.graph)
     c.record_sync_point = SimpleNamespace(read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock())
