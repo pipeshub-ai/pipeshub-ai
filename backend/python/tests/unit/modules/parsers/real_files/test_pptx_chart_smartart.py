@@ -417,6 +417,55 @@ def test_a_diagram_past_the_cap_is_cut_and_says_so_in_the_log_without_its_text(
     assert_not_logged(caplog.records, "N00000", "N09999")
 
 
+def test_diagrams_past_the_document_budget_are_left_out_with_one_log_line(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    from pptx import Presentation
+
+    from app.modules.parsers.pptx import chart_smartart
+    from tests.support.log_capture import logged_line
+
+    deck = Presentation()
+    slide = _slide(deck, "Many")
+    for n in range(5):
+        _diagram(deck, slide.shapes, slide, _point("a", f"NODE-{n}"), left=n)
+    monkeypatch.setattr(chart_smartart, "MAX_DOCUMENT_DRAWINGS", 2)
+    with caplog.at_level(logging.WARNING, logger="app.modules.parsers.pptx.chart_smartart"):
+        container = _blocks(_save(deck))
+    assert _texts_on(container, 1, "- ") == ["- NODE-0", "- NODE-1"]
+    assert logged_line(caplog.records, logging.WARNING, "drawing_text.budget_spent").drawing_count == 2
+
+
+@pytest.mark.parametrize(("limit", "value", "kept"), [
+    ("MAX_DOCUMENT_DRAWINGS", 2, 2), ("MAX_DOCUMENT_DRAWING_ELEMENTS", 1, 1), ("MAX_DOCUMENT_DRAWING_CHARS", 1, 1),
+])
+def test_charts_past_the_document_budget_keep_their_picture_without_text_and_diagrams_are_counted_apart(
+    limit: str, value: int, kept: int, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+
+    from app.modules.parsers.pptx import chart_smartart
+    from tests.support.log_capture import logged_line
+
+    deck = Presentation()
+    for n in range(4):
+        slide = _slide(deck, f"Slide {n}")
+        data = CategoryChartData()
+        data.categories = ["KCAT"]
+        data.add_series("KSER", (n,))
+        _chart(slide.shapes, "COLUMN_CLUSTERED", data)
+    _diagram(deck, slide.shapes, slide, _point("a", "NODE-APART"))
+    monkeypatch.setattr(chart_smartart, limit, value)
+    with caplog.at_level(logging.WARNING, logger="app.modules.parsers.pptx.chart_smartart"):
+        container = _blocks(_save(deck))
+    assert [len(_texts_on(container, n, "Chart")) for n in range(1, 5)] == [1] * kept + [0] * (4 - kept)
+    pictures = [b.citation_metadata.slide_number for b in container.blocks if b.type == BlockType.IMAGE]
+    assert pictures == [1, 2, 3, 4]
+    assert _texts_on(container, 4, "- ") == ["- NODE-APART"]
+    assert logged_line(caplog.records, logging.WARNING, "drawing_text.budget_spent").drawing_count == kept
+
+
 def test_a_broken_diagram_frame_is_skipped_and_the_rest_is_kept(
     smartart_blocks: BlocksContainer, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -10,7 +10,8 @@ adds, at the slide and frame of each:
 - a SmartArt diagram: one text item listing its nodes in tree order, read from the diagram's data part.
 
 A chart or diagram that cannot be read is skipped with a warning (slide number and error type only) and never fails
-the deck. Imported only where a converter is built: the module loads Docling.
+the deck. A chart past what one document may cost (``DrawingBudget``) stays as a picture, without its text; a diagram
+past it is left out. Each says so with one warning. Imported only where a converter is built: the module loads Docling.
 """
 from __future__ import annotations
 
@@ -53,6 +54,14 @@ MIN_HEADER_CELL_CHARS = 24
 MAX_DIAGRAM_NODES = 2_000
 MAX_DIAGRAM_CHARS = 20_000
 MAX_DIAGRAM_NODE_CHARS = 1_000
+# One file's charts together (and, counted apart, its diagrams). Any number of frames may name one part, and each is read
+# and adds its text again, so the caps above do not bound a file. Checked before a part is read: the one that passes a
+# limit is kept whole.
+MAX_DOCUMENT_DRAWINGS = 2_000
+MAX_DOCUMENT_DRAWING_ELEMENTS = 2_000_000
+MAX_DOCUMENT_DRAWING_CHARS = 10_000_000
+# What a part that could not be read counts for, as its size is not known.
+UNREADABLE_DRAWING_ELEMENTS = 20_000
 
 _DGM = "{http://schemas.openxmlformats.org/drawingml/2006/diagram}"
 _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -71,8 +80,56 @@ def pptx_format_option() -> PowerpointFormatOption:
     return PowerpointFormatOption(backend=ChartAndDiagramTextBackend)
 
 
+class DrawingBudget:
+    """What one document's charts, or its diagrams, may still cost. A backend, made for one document, holds its own."""
+
+    def __init__(self) -> None:
+        self._drawings = self._elements = self._chars = 0
+        self._logged = False
+
+    def take(self) -> bool:
+        """Count one more drawing, or answer False when the document's budget is spent and it is not to be read."""
+        if (
+            self._drawings < MAX_DOCUMENT_DRAWINGS
+            and self._elements < MAX_DOCUMENT_DRAWING_ELEMENTS
+            and self._chars < MAX_DOCUMENT_DRAWING_CHARS
+        ):
+            self._drawings += 1
+            return True
+        if not self._logged:
+            self._logged = True
+            logger.warning(
+                "drawing_text.budget_spent",
+                extra={"drawing_count": self._drawings, "element_count": self._elements, "char_count": self._chars},
+            )
+        return False
+
+    def add_part(self, root: Any) -> None:  # noqa: ANN401 - an lxml element
+        self._elements += int(etree._Element.xpath(root, "count(.//*)"))
+
+    def add_unreadable_part(self) -> None:
+        self._elements += UNREADABLE_DRAWING_ELEMENTS
+
+    def add_text(self, texts: list[str]) -> None:
+        self._chars += sum(map(len, texts))
+
+
 class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401 - Docling's
+        self._chart_budget = DrawingBudget()
+        self._diagram_budget = DrawingBudget()
+        super().__init__(*args, **kwargs)
+
     def _handle_chart(self, shape, parent_slide, slide_ind, doc, slide_size):  # noqa: ANN001, ANN202 - Docling's
+        if not self._chart_budget.take():
+            # Docling's own reader is skipped too: it builds a table of every value on each call.
+            try:
+                doc.add_picture(parent=parent_slide, prov=self._generate_prov(shape, slide_ind, "", slide_size))
+            except MemoryError:
+                raise
+            except Exception as exc:  # a malformed frame (position, or an item Docling refuses) skips this chart only
+                logger.warning("pptx.chart_picture_skipped", extra={"slide_number": slide_ind + 1, "error_type": type(exc).__name__})
+            return
         try:
             super()._handle_chart(shape, parent_slide, slide_ind, doc, slide_size)
         except MemoryError:
@@ -80,7 +137,10 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
         except Exception as exc:  # Docling cannot classify or tabulate every chart; that never fails the deck
             logger.warning("pptx.chart_picture_skipped", extra={"slide_number": slide_ind + 1, "error_type": type(exc).__name__})
         try:
-            texts = chart_text(shape.chart, slide_ind + 1)
+            chart = shape.chart
+            self._chart_budget.add_part(chart.element)
+            texts = chart_text(chart, slide_ind + 1)
+            self._chart_budget.add_text(texts)
         except MemoryError:
             raise
         except Exception as exc:  # one unreadable chart never fails the deck
@@ -137,15 +197,19 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
             elif shape._element.xpath("./a:graphic/a:graphicData/@uri") == [_DIAGRAM_URI]:
                 yield shape, shape_hidden
 
-    @staticmethod
-    def _diagram_text(slide: Any, frame: Any, slide_number: int) -> str | None:  # noqa: ANN401
+    def _diagram_text(self, slide: Any, frame: Any, slide_number: int) -> str | None:  # noqa: ANN401
+        if not self._diagram_budget.take():
+            return None
         try:
             rel_id = frame._element.xpath("./a:graphic/a:graphicData/*")[0].get(f"{_R}dm")
             root = etree.fromstring(slide.part.related_part(rel_id).blob, _XML_PARSER)
+            self._diagram_budget.add_part(root)
             lines, total, cut = diagram_lines(root)
+            self._diagram_budget.add_text(lines)
         except MemoryError:
             raise
         except Exception as exc:  # a missing or malformed data part skips this diagram only
+            self._diagram_budget.add_unreadable_part()
             logger.warning("pptx.diagram_text_skipped", extra={"slide_number": slide_number, "error_type": type(exc).__name__})
             return None
         if len(lines) < total or cut:
