@@ -3336,7 +3336,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         (``labels_pass.PAGE_LABELS_API_TOKEN_BUDGET_S``) is spent. The unit whose last whole pass began longest ago goes
         first (one with none before any), since its lists are the oldest; each reads on from its
         cursor at most once a sync, and one whose pass ends starts the next at the next sync. Ends with one
-        ``labels_pass.end`` line, and a sync problem when a whole pass is projected past ``PAGE_LABELS_FRESH_MS``.
+        ``labels_pass.end`` line, and a sync problem when a list will be older than ``PAGE_LABELS_FRESH_MS`` before it is read again.
         """
         if not page_labels.PAGE_LABELS_WRITE:
             return
@@ -3414,8 +3414,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             f"the oldest was read on {utc_day(outlook.oldest_read_at)}")
         fresh = f"{round(share * 100)}%" if share is not None else "an unknown share"
         self._note_problem(
-            f"Page labels: reading every page's labels again would take about {round(days)} days, longer than the 30 "
-            f"days a label list counts as current; {oldest}, and {fresh} of pages were read in the last 30 days",
+            f"Page labels: some page label lists will be about {round(days)} days old before they are read again, "
+            f"longer than the 30 days a label list counts as current; {oldest}, and {fresh} of pages were read in the "
+            f"last 30 days",
             unread=False,
         )
 

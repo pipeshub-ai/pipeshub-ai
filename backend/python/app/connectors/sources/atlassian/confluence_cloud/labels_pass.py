@@ -76,6 +76,9 @@ class OAuthPacer:
         self.stopped = False
         self._reading: QuotaReading | None = None
         self._reading_hour: int | None = None
+        # The hour the server last said less than 20% of the quota is left: kept apart from the policy reading, as the
+        # burst headers can carry it on an answer that names no policy, and an empty reading must not move the pool.
+        self._near_limit_hour: int | None = None
         self._held = 0
         self._held_hour: int | None = None
         self._held_in: PointsLedger | None = None
@@ -90,7 +93,7 @@ class OAuthPacer:
     def _idle(self, now: int) -> bool:
         """The hour's last minutes, and the server's own last reading says the quota has room (never without one)."""
         r = self._reading
-        if r is None or r.limit is None or r.near_limit or self._reading_hour != utc_hour(now):
+        if r is None or r.limit is None or self._near_limit_hour == utc_hour(now) or self._reading_hour != utc_hour(now):
             return False
         if now % HOUR_MS < HOUR_MS - PAGE_LABELS_IDLE_WINDOW_MS:
             return False
@@ -108,8 +111,7 @@ class OAuthPacer:
             # Held points belong to the hour and the pool they were claimed from: settled there, not carried over.
             await self._settle()
             self._held, self._held_hour, self._held_in = 0, hour, ledger
-        r = self._reading
-        if r is not None and r.near_limit and self._reading_hour == hour:
+        if self._near_limit_hour == hour:
             # The server says less than 20% of the app's quota is left this hour: the rest is every other call's.
             self.stopped = True
             return False
@@ -136,6 +138,8 @@ class OAuthPacer:
             cost = max(before.remaining - reading.remaining, cost)
         if reading.limit is not None:
             self._reading, self._reading_hour = reading, utc_hour(now)
+        if reading.near_limit:
+            self._near_limit_hour = utc_hour(now)
         if self._held_hour == utc_hour(now):
             self._held -= cost
         self.counts.requests += 1
@@ -208,9 +212,10 @@ def pass_outlook(points: list[dict[str, Any]], now: int) -> PassOutlook:
     ``lastPassEndedAt``, ``lastPassPages`` of the last whole one): how long a whole pass takes, the oldest a stored
     list can be, and the share of pages read in the last ``PAGE_LABELS_FRESH_MS``.
 
-    A unit's pass is projected from the last whole one's size and this one's pace; a first pass with no size known yet
-    counts as at least as long as it has run. Its pages not yet reached hold the last pass's reads, so the oldest list is
-    the last pass's start; with no last pass some lists were never read."""
+    What a reader sees is how old a list is, so a unit counts as the longer of the age of its oldest list and its pass
+    under way projected from the last whole one's size and this one's pace (a first pass with no size known yet counts
+    as at least as long as it has run). Its pages not yet reached hold the last pass's reads, so its oldest list dates
+    from the last pass's start; with no last pass, or no progress at all yet, some lists were never read."""
     outlook = PassOutlook()
     for point in points:
         started, pages = _int(point.get("passStartedAt")), _int(point.get("passPages")) or 0
@@ -225,10 +230,12 @@ def pass_outlook(points: list[dict[str, Any]], now: int) -> PassOutlook:
         if last_start is not None:
             if started is None and last_end is not None:
                 days = max(last_end - last_start, 0) / DAY_MS
+            # Its oldest list has been waiting since the last pass began, however short that pass was.
+            days = max(days or 0.0, max(now - last_start, 0) / DAY_MS)
             if now - last_start <= PAGE_LABELS_FRESH_MS:
                 outlook.fresh_pages += max(total - pages, 0) if started is not None else total
             outlook.oldest_read_at = last_start if outlook.oldest_read_at is None else min(outlook.oldest_read_at, last_start)
-        elif started is not None or total:
+        else:
             outlook.never_read = True
         outlook.pages += total
         if days is not None:
