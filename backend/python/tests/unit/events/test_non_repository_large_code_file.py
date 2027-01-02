@@ -56,3 +56,14 @@ async def test_a_large_sql_file_from_a_non_repository_source_is_read_as_text(con
                                 connectorName=connector))
     assert "skip" not in outcome, f"skipped: {outcome.get('skip')}"
     assert world.processor.process_plain_text_document.called
+
+
+@pytest.mark.asyncio
+async def test_a_parsed_upload_grown_past_the_limit_loses_its_old_symbols() -> None:
+    """The text it is now read as has no symbols: the last version's code blocks must not stay in the graph."""
+    outcome: dict = {}
+    world = _world("GOOGLE_DRIVE", outcome)
+    await world.run(world.event(BIG_SQL, event_type="updateRecord", mime="text/plain", ext="sql", name="dump.sql",
+                                connectorName="GOOGLE_DRIVE"))
+    assert world.processor.process_plain_text_document.called
+    world.processor._drop_code_blocks.assert_awaited_once_with("rec-1")
