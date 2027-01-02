@@ -158,11 +158,14 @@ class ChartAndDiagramTextBackend(MsPowerpointDocumentBackend):
 
 # -- charts ------------------------------------------------------------------------------------------------------------
 
-def chart_text(chart: Any, slide_number: int) -> list[str]:  # noqa: ANN401 - a python-pptx chart
+def chart_text(chart: Any, slide_number: int | None) -> list[str]:  # noqa: ANN401 - a python-pptx chart
     """The chart as text blocks. Each starts with the chart's title and type, its axis titles and the table's header
     row, then holds as many rows as fit ``CHART_BLOCK_CHARS``, so every block reads alone (as a table row carries its
     column names) and none is cut into embedding windows that lose the header. A chart with more series than one
     block's header holds is split into column groups: each group's blocks carry the category column and its series.
+
+    Plots drawn against other categories than the first plot's (a visible secondary category axis) get a table of their
+    own, so no value is read beside another plot's label. ``slide_number`` is for the log; a Word file's chart has none.
 
     Read from the chart XML, not python-pptx's plot classes: python-pptx has no class for 3-D, bar-of-pie, stock or
     surface plots, and its readers walk every declared point. At most ``MAX_CHART_ROWS`` rows are built."""
@@ -177,7 +180,8 @@ def chart_text(chart: Any, slide_number: int) -> list[str]:  # noqa: ANN401 - a 
     xy_plots = [x for x, _ in plots if etree.QName(x).localname in _XY_PLOTS]
     blocks: list[str] = []
     remaining, declared = MAX_CHART_ROWS, 0
-    for kind_plots, table in ((category_plots, _category_table), (xy_plots, _xy_table)):
+    category_groups = [(group, _category_table) for group in _by_categories(chart, category_plots)]
+    for kind_plots, table in (*category_groups, (xy_plots, _xy_table)):
         if not kind_plots:
             continue
         axis_line, header, rows, total = table(chart, kind_plots, date1904=date1904, limit=remaining)
@@ -270,6 +274,20 @@ def _category_table(
     ]
     titles = (_axis_title(axis), _axis_title(value_axes[0]) if value_axes else "")
     return _axis_line(("Category", "Value"), titles), header, rows, total
+
+
+def _by_categories(chart: Any, plots: list[Any]) -> list[list[Any]]:  # noqa: ANN401
+    """The plots that share one category column. A plot without categories of its own, or whose category axis is hidden,
+    is read against the first plot's, as it is drawn."""
+    groups: dict[tuple[tuple[str | None, str | None], ...], list[Any]] = {}
+    for x_chart in plots:
+        labels = tuple((v.getparent().get("idx"), v.text) for v in _xp(x_chart, "./c:ser[1]/c:cat//c:v"))
+        axes = _axes(chart, x_chart, "c:catAx c:dateAx")
+        hidden = bool(axes) and bool(_xp(axes[0], "./c:delete[not(@val) or @val = '1' or @val = 'true']"))
+        if groups and (hidden or not labels):
+            labels = next(iter(groups))
+        groups.setdefault(labels, []).append(x_chart)
+    return list(groups.values())
 
 
 def _categories(axis: Any, x_chart: Any, *, date1904: bool, limit: int) -> tuple[list[str], int]:  # noqa: ANN401

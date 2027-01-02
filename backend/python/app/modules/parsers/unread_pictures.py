@@ -3,7 +3,7 @@
 Docling keeps such a picture (an unsupported or damaged image) without its image, and a picture block without an image is
 left out of the index. Only Word files are noted: a deck's charts reach the blocks the same way, and their text is indexed
 beside them (``pptx/chart_smartart.py``). A Word file's native chart is a picture without an image as well, and is not
-damaged, so it is not noted.
+damaged: it is noted only when its text is not indexed beside it (``word_charts.py``).
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 def note_for_unread_pictures(container: BlocksContainer, doc: DoclingDocument) -> str | None:
     """The note to put on a Word file's record, or None when every picture block but the charts has its image."""
-    # Docling's Word reader classifies only native charts, and keeps their numbers in ``tabular_chart``.
+    # Docling's Word reader describes only native charts; ``word_charts`` takes that away from one it has no text for.
     charts = {p.self_ref for p in doc.pictures if p.meta and (p.meta.classification or p.meta.tabular_chart)}
     for block in container.blocks:
         if (block.type == BlockType.IMAGE and block.source_id not in charts
