@@ -1203,10 +1203,11 @@ async def test_a_further_label_page_never_spends_a_call_sync_owes(
     first, second = ok_response([_label(11, "bug")]), ok_response([_label(12, "P1")])
     first.has_next_page = True
     asked: list[tuple[int, int]] = []
+    ids = {"api": 901, "web": 902}
 
-    async def ds_call(_method: object, repo_id: int, *, per_page: int, page: int) -> Any:  # noqa: ANN401
-        asked.append((repo_id, page))
-        return {(901, 1): first, (901, 2): second}.get((repo_id, page), ok_response([]))
+    async def ds_call(_method: object, _owner: str, name: str, *, per_page: int, page: int) -> Any:  # noqa: ANN401
+        asked.append((ids[name], page))
+        return {(901, 1): first, (901, 2): second}.get((ids[name], page), ok_response([]))
 
     c.runtime.ds_call = AsyncMock(side_effect=ds_call)
     labels = LabelAttributes(c)
