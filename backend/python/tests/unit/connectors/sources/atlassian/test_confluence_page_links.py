@@ -297,7 +297,7 @@ def _sync_with(c: Any, ds: MagicMock, items: list[dict[str, Any]], stored: dict[
     records = {item["id"]: MagicMock(id=f"rec-{item['id']}", external_revision_id="1:c1", inherit_permissions=True,
                                      related_external_records=None) for item in items}
 
-    async def process(data: dict[str, Any], *_args: Any) -> MagicMock:  # noqa: ANN401
+    async def process(data: dict[str, Any], *_args: Any, **_kwargs: Any) -> MagicMock:  # noqa: ANN401
         return MagicMock(record=records[data["id"]])
 
     c._process_webpage_with_update = process
