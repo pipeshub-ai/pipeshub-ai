@@ -16,9 +16,10 @@ const INPUT_PADDING_BUFFER = 24;
 interface UseInlineRenameOptions {
   connectorId: string;
   currentName: string;
+  onRenamed?: () => void;
 }
 
-export function useInlineRename({ connectorId, currentName }: UseInlineRenameOptions) {
+export function useInlineRename({ connectorId, currentName, onRenamed }: UseInlineRenameOptions) {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
   const renameConnectorInstance = useConnectorsStore((s) => s.renameConnectorInstance);
@@ -93,6 +94,7 @@ export function useInlineRename({ connectorId, currentName }: UseInlineRenameOpt
         refusedValueRef.current = null;
         setRenameError(null);
         renameConnectorInstance(connectorId, trimmed);
+        onRenamed?.();
         addToast({
           variant: 'success',
           title: t('workspace.connectors.settingsTab.renameSuccess'),
@@ -111,7 +113,7 @@ export function useInlineRename({ connectorId, currentName }: UseInlineRenameOpt
         if (closeField) setIsEditing(false);
       }
     },
-    [connectorId, currentName, editValue, isBusy, renameConnectorInstance, addToast, t]
+    [connectorId, currentName, editValue, isBusy, renameConnectorInstance, onRenamed, addToast, t]
   );
 
   // The field is disabled while saving, which drops focus; give it back after a refusal.

@@ -1,0 +1,146 @@
+import React from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { renderWithCache, source } from './fixtures';
+
+const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() }));
+vi.mock('@/lib/api', () => ({ apiClient: http }));
+const nav = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), params: new URLSearchParams() }));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: nav.push, replace: nav.replace }),
+  useSearchParams: () => nav.params,
+}));
+vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
+vi.mock('@/config', () => ({
+  PermissionLockIcon: () => <span data-testid="permission-lock" />,
+  useUserPermission: () => true,
+}));
+const person = vi.hoisted(() => ({ name: 'Ada Admin' as string | null }));
+vi.mock('@/lib/hooks/use-user-directory-entry', () => ({
+  useUserDirectoryEntry: (id?: string) => (id && person.name ? { userId: id, name: person.name } : null),
+}));
+
+import { CustomSourcePage } from '../custom-source-page';
+import { listsFewerThanOverview, parseAllRecordsParams, parseOverviewCount } from '@/app/(main)/knowledge-base/url-params';
+
+const USED = Date.UTC(2026, 11, 20, 9, 30);
+let credentials: unknown[];
+let counts: Record<string, unknown>;
+beforeEach(() => {
+  person.name = 'Ada Admin';
+  credentials = [{ clientId: 'c1', createdAt: USED - 1000, lastUsedAt: USED }];
+  counts = { total: 9, indexed: 5, indexing: 2, failed: 1, indexingStatus: {} };
+  nav.push.mockReset();
+  nav.params = new URLSearchParams('connectorType=Custom+Source');
+  http.put.mockReset();
+  http.get.mockReset();
+  http.get.mockImplementation(async (url: string) => {
+    if (url === '/api/v1/connectors')
+      return { data: { connectors: [source({ createdBy: 'u1', createdAtTimestamp: Date.UTC(2026, 10, 3, 12) })] } };
+    if (url.endsWith('/credentials')) return { data: { credentials } };
+    if (url.endsWith('/progress')) return { data: { data: { recordCounts: counts } } };
+    if (url.endsWith('/settings')) return { data: { reopenNeeded: false } };
+    if (url.endsWith('/problems')) return { data: { problems: [], nextCursor: null } };
+    return { data: { heldEmails: [], nextCursor: null } };
+  });
+});
+
+const list = () => renderWithCache(<CustomSourcePage enabled switchKnown />);
+const detail = () => {
+  nav.params = new URLSearchParams('connectorType=Custom+Source&sourceId=src-1');
+  return list();
+};
+const card = () => screen.findByTestId('custom-source-card-src-1');
+const lastPush = () => new URL(nav.push.mock.calls.at(-1)![0] as string, 'http://x').searchParams;
+
+describe('a custom source card', () => {
+  it('says who made it, when, what it holds and when its program last connected', async () => {
+    list();
+    const c = within(await card());
+    expect(await c.findByText('Ada Admin')).toBeTruthy();
+    expect(c.getByText(/Nov 3, 2026|3 Nov 2026/)).toBeTruthy();
+    expect(await c.findByText('9 total, 5 indexed, 2 waiting, 1 failed')).toBeTruthy();
+    expect(c.getByText(/Dec 20, 2026|20 Dec 2026/)).toBeTruthy();
+    expect(c.getByRole('button', { name: 'Action needed' })).toBeTruthy();
+  });
+
+  it.each([
+    ['a credential not yet used', [{ clientId: 'c1', createdAt: USED, lastUsedAt: null }], 'Not since the credential was created'],
+    ['no credential', [], 'No credential'],
+  ])('tells %s apart', async (_, held, words) => {
+    credentials = held as unknown[];
+    list();
+    expect(await within(await card()).findByText(words)).toBeTruthy();
+  });
+
+  it('shows nothing to act on when all is well, and a dash for somebody gone', async () => {
+    counts = { total: 0, indexed: 0, indexing: 0, failed: 0, indexingStatus: {} };
+    person.name = null;
+    list();
+    const c = within(await card());
+    await c.findByText('0 total, 0 indexed, 0 waiting, 0 failed');
+    expect(c.queryByRole('button', { name: 'Action needed' })).toBeNull();
+    expect(c.getByText('—')).toBeTruthy();
+  });
+
+  it('shows only that it is being removed, not records or an action to take', async () => {
+    const answer = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (url: string) =>
+      url === '/api/v1/connectors' ? { data: { connectors: [source({ status: 'DELETING' })] } } : answer(url),
+    );
+    list();
+    const c = within(await card());
+    expect(c.getByText('Removing')).toBeTruthy();
+    expect(c.queryByText('Records')).toBeNull();
+    expect(c.queryByRole('button', { name: 'Action needed' })).toBeNull();
+  });
+
+  it('opens the source by its chevron, and its records by the count', async () => {
+    list();
+    const c = within(await card());
+    fireEvent.click(c.getByRole('button', { name: 'Manage CRM notes' }));
+    expect(nav.push).toHaveBeenLastCalledWith('/workspace/connectors/team/?connectorType=Custom+Source&sourceId=src-1');
+    fireEvent.click(await c.findByRole('button', { name: /9 total/ }));
+    expect(lastPush().get('connectorIds')).toBe('src-1');
+    expect(lastPush().get('indexingStatus')).toBeNull();
+    expect(lastPush().get('expected')).toBe('9');
+  });
+});
+
+describe('a custom source page', () => {
+  it('has the details, and reads the list again after a rename', async () => {
+    http.put.mockResolvedValue({ data: {} });
+    detail();
+    expect(await screen.findByText('Content is sent by your program')).toBeTruthy();
+    expect(await screen.findByText('Ada Admin')).toBeTruthy();
+    fireEvent.click(screen.getByText('CRM notes'));
+    const field = await screen.findByRole('textbox');
+    fireEvent.change(field, { target: { value: 'Tickets' } });
+    const before = http.get.mock.calls.filter(([u]) => u === '/api/v1/connectors').length;
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(http.put).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(http.get.mock.calls.filter(([u]) => u === '/api/v1/connectors').length).toBeGreaterThan(before),
+    );
+  });
+
+  it.each([
+    ['items', 9, null],
+    ['indexed', 5, 'COMPLETED'],
+    ['waiting', 2, 'NOT_STARTED,QUEUED,PAUSED,IN_PROGRESS'],
+    ['failed', 1, 'FAILED'],
+    ['notIndexed', 1, 'EMPTY,FILE_TYPE_NOT_SUPPORTED,PASSWORD_PROTECTED,AUTO_INDEX_OFF,SKIPPED,ENABLE_MULTIMODAL_MODELS'],
+  ])('opens All records for the %s figure, which says so when it lists fewer', async (name, value, statuses) => {
+    detail();
+    const figure = await screen.findByTestId(`custom-source-count-${name}`);
+    fireEvent.click(within(figure).getByRole('button'));
+    const params = lastPush();
+    expect(params.get('view')).toBe('all-records');
+    expect(params.get('connectorIds')).toBe('src-1');
+    expect(params.get('indexingStatus')).toBe(statuses);
+    // What All records makes of the link: every status is kept, and a shorter list is explained.
+    const { filter } = parseAllRecordsParams(params);
+    expect(listsFewerThanOverview(parseOverviewCount(params), filter, '', { totalItems: 0 })).toBe(true);
+    expect(listsFewerThanOverview(parseOverviewCount(params), filter, '', { totalItems: value })).toBe(false);
+  });
+});

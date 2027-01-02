@@ -2576,6 +2576,20 @@
         "description": "PipesHub가 백업에서 복원되었습니다. 프로그램이 모든 항목을 다시 보낼 때까지 이 소스는 읽는 사용자에게 닫혀 있습니다. 그런 다음 PipesHub 서버를 운영하는 담당자에게 다시 열어 달라고 요청하세요.",
         "closedTitle": "소스가 닫혀 있습니다",
         "closedDescription": "프로그램이 모든 항목을 다시 보낼 때까지 이 소스는 읽는 사용자에게 닫혀 있습니다. 그런 다음 PipesHub 서버를 운영하는 담당자에게 다시 열어 달라고 요청하세요."
+      },
+      "details": {
+        "lastConnected": "프로그램의 마지막 연결",
+        "notSinceCreated": "자격 증명을 만든 뒤로 없음",
+        "noCredential": "자격 증명 없음",
+        "title": "세부 정보",
+        "type": "유형",
+        "typeValue": "콘텐츠는 사용자의 프로그램이 보냅니다"
+      },
+      "card": {
+        "noCredential": "자격 증명이 없습니다. 프로그램이 콘텐츠를 보낼 수 있도록 하나 만드세요.",
+        "failed": "색인하지 못한 레코드: {{count}}",
+        "open": "{{name}} 관리",
+        "records": "전체 {{total}}, 색인됨 {{indexed}}, 대기 {{waiting}}, 실패 {{failed}}"
       }
     },
     "users": {

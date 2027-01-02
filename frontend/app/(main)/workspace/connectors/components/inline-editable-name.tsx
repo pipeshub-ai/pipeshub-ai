@@ -26,6 +26,8 @@ interface InlineEditableNameProps {
   locked?: boolean;
   /** Renaming is off for a reason other than permission (the connector is being removed): no edit icon, and the reason is announced. */
   disabledReason?: string;
+  /** After a saved rename, for a caller that reads the name from somewhere other than the connectors store. */
+  onRenamed?: () => void;
 }
 
 export function InlineEditableName({
@@ -39,6 +41,7 @@ export function InlineEditableName({
   style,
   locked = false,
   disabledReason,
+  onRenamed,
 }: InlineEditableNameProps) {
   const { t } = useTranslation();
   const {
@@ -54,7 +57,7 @@ export function InlineEditableName({
     handleKeyDown,
     handleChange,
     cancelEditing,
-  } = useInlineRename({ connectorId, currentName: name });
+  } = useInlineRename({ connectorId, currentName: name, onRenamed });
   const errorId = useId();
 
   // A rename open when the connector starts being removed is dropped, not saved: the server refuses it now.
