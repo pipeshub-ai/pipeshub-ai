@@ -278,9 +278,32 @@ def test_what_stands_beside_a_curl_password_is_kept() -> None:
         assert redact_text(text.format("hunter2hunter2")) == text.format("«REDACTED:curl-password»")
 
 
-@pytest.mark.parametrize("password", ['"+ hunter2hunter2"', "', hunter2hunter2'", '"] hunter2hunter2"', "'; hunter2hunter2'", "'hunter2\nhunter2'", '"hunter2\nhunter2"9'])
+@pytest.mark.parametrize("password", ['"+ hunter2hunter2"', "', hunter2hunter2'", '"] hunter2hunter2"', "'; hunter2hunter2'", "'hunter2\nhunter2'", '"hunter2\nhunter2"9', "'x\n" + "y" * 5000 + "hunter2'"])
 def test_a_curl_password_may_start_as_code_or_hold_a_line_break(password: str) -> None:
     assert redact_text(f"curl -u app:{password} https://x.test\nkept") == "curl -u app:«REDACTED:curl-password» https://x.test\nkept"
+
+
+@pytest.mark.parametrize("command", [
+    r'curl -H "foo\\" -u app:{} https://x.test', r"curl -H 'foo\\' -u app:{} https://x.test", r'curl -H "X: C:\\" -u app:{} https://x.test', r"curl -H 'foo\' -u app:{} https://x.test",
+    'curl -H "X: C:\\\\" https://x.test; docker run -u 1000:1000 img; curl -u app:{} x',
+])
+@pytest.mark.parametrize("password", ["hunter2hunter2", '" hunter2hunter2"', "''hunter2hunter2"])
+def test_a_backslash_before_a_closing_quote_does_not_hide_a_curl_password(command: str, password: str) -> None:
+    plain, clean = command.format(password), command.format("«REDACTED:curl-password»")
+    assert redact_text(plain) == clean
+    assert redact_text(json.dumps(plain)) == json.dumps(clean, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("value", ["Correct Horse Battery 9", "The secret is 99"])
+def test_a_sentence_under_the_name_of_a_secret_is_removed(value: str) -> None:
+    assert redact_text(f'{{"password": "{value}"}}') == '{"password": "«REDACTED:named-secret»"}'
+
+
+@pytest.mark.parametrize("user", ['"app user":', "'app user':", r"app\ user:", "'a;b':", "$(id -un):", "`whoami`:", '"$(whoami)":', "${USER}:"])
+@pytest.mark.parametrize("option", ["-u", "'-u'", '"--user"', "-ksU"])
+def test_a_curl_password_is_removed_behind_any_user(option: str, user: str) -> None:
+    command = "curl " + option + " " + user + "%s https://x.test"
+    assert redact_text(command % "hunter2hunter2") == command % "«REDACTED:curl-password»"
 
 
 @pytest.mark.parametrize("item,redacted", [

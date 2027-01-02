@@ -18,8 +18,6 @@ except ImportError:  # the plugin's copy, beside its copy of secret_scan
 __all__ = ["redact_text"]
 
 _MARK = "«REDACTED:{}»"
-#: A longer quoted text with several words is a text, not a passphrase.
-MAX_PHRASE = 200
 _PAT = re.compile(r"\bphpat_[A-Za-z0-9._\-]{16,}")
 _AUTH_HEADER = re.compile(r"(?i)\b(authorization\\?[\"']?\s*[:=]\s*\\?[\"']?(?:bearer|basic|token)\s+)([A-Za-z0-9._~+/=\-]{8,})")
 _BEARER = re.compile(r"(?i)\b(bearer\s+)([A-Za-z0-9._~+/=\-]{20,})")
@@ -46,13 +44,16 @@ _COLON = re.compile(
     rf"|([\"']){_NO_VALUE}((?:\\[^\n]|(?!\3)[^\n\\]){{8,}})(?=\3)"
     rf"|\\?[\"']?(?!{_ADDRESS})([^\s\"'$<`«:(\[{{\\][^\s\"'`<«\\,;)}}]{{7,}}))"
 )
+# The name itself ends in the word (`password`, `x_api_key`), so what it holds is the secret; `token_help` is about one.
+_HOLDS_SECRET = re.compile(r"(?i)(?:password|passwd|secret|token|api[_\-]?key|access[_\-]?key|credential)$")
+
 # The `user:password` of a curl command is read as one shell word, because the shell joins what stands side by side:
 # `'app:'"two words"9`. A command goes to its line's end, lines continued with a backslash included.
 _CURL = re.compile(r"(?i)\bcurl\b(?:[^\\\n]+|\\(?:\r\n|[\s\S]))*")
 # `-u`, also as `-sSu` or `--user=`, or for a proxy, up to where its value starts. Group 1: the option is an item of a list.
 _CURL_USER = re.compile(
     r"""(?<![^\s"',\[])(?:--(?:proxy-)?user(?![\w\-])|-[#0-46afgijklnpqsvBGIJLNORSZ]{0,12}[uU])"""
-    r"""(\\*["'](?=\s*,))?(?:[\s=,]|\\(?=\s)){0,40}"""
+    r"""(?:(\\*["'](?=\s*,))|\\*["'](?=\s))?(?:[\s=,]|\\(?=\s)){0,40}"""
 )
 # What says where a curl command and the string around it start and end.
 _SHELL = re.compile(
@@ -60,18 +61,23 @@ _SHELL = re.compile(
 )
 #: How deep a quote is, by the backslashes before it: none, one in a string, three in a string of a string.
 _LEVELS = {0: 0, 1: 1, 3: 2}
+
+
+def _level(slashes: int) -> int:
+    r"""The same after escaped backslashes: `"C:\\\\"` ends with a plain quote. -1: deeper than what is read here."""
+    return next((level for level in range(len(_LEVELS)) if slashes % 2 ** (level + 1) == 2**level - 1), -1)
+
+
 _QUOTES = re.compile(r"""(?<!\\)(\\*)(["'])""")
 #: A quote that opens a piece of a word; `$'…'` and `$"…"` are quotes too.
 _OPENING = re.compile(r"""(\$?)(\\\\\\|\\|)(["'])""")
 _PLAIN = re.compile(r"""[^\s;|&)`"'\\$:]+""")
 _SLASHES = re.compile(r"\\+")
+_INNER = re.compile(r"\$\([^()\n]*\)|`[^`\n]+`")
 #: Between two literals of one item in source code: `"app:" "secret"`, `"app:" + "secret"`.
 _JOINED = re.compile(r"""\s*\+?\s*(?=\\*["'])""")
 _PLACEHOLDER = re.compile(r"""(?:<[^<>\n]*>|«[^»\n]*»)(?:\\*["'])*\Z""")
-_SPACE = re.compile(r"\s")
 _MAX_USER = 200
-#: How far past its line a quoted password is looked for.
-_MAX_MORE = 200
 
 
 class _Around:
@@ -111,7 +117,9 @@ class _Around:
                     self.curl = None
 
     def _quote(self, text: str, token: re.Match[str]) -> None:
-        level, quote, at = _LEVELS.get(len(token["slashes"]), -1), token["quote"], token.start("quote")
+        level, quote, at = _level(len(token["slashes"])), token["quote"], token.start("quote")
+        if quote == self.quotes[0] == "'" and text[at + 1:at + 2].isspace():
+            level = 0  # in the shell's `'…'` a backslash is a character
         open_one = self.quotes[level] if level >= 0 else ""
         if level < 0 or (quote == "'" and not open_one and text[at - 1:at].isalnum() and text[at + 1:at + 2].isalpha()):
             return  # an apostrophe (`don't`)
@@ -130,9 +138,10 @@ def _closing(text: str, start: int, end: int, level: int, quote: str, *, escapes
         slashes, at = len(found.group(1)), found.start(2)
         if found.group(2) != quote:
             continue
-        if slashes % 2 ** (level + 1) == 2**level - 1 or not (level or escapes):
+        found_level = _level(slashes)
+        if found_level == level or not (level or escapes):
             return at - (2**level - 1), at + 1
-        if any(slashes % 2 ** (outer + 1) == 2**outer - 1 for outer in range(level)):
+        if 0 <= found_level < level:
             return found.start(), found.start()
     return end, end
 
@@ -149,6 +158,10 @@ def _shell_word(text: str, start: int, end: int, around: _Around, *, item: bool)
             at = plain.end()
             continue
         char = text[at]
+        inner = _INNER.match(text, at, end) if char == "$" or (char == "`" and around.frames[-1][0] != "`") else None
+        if inner:  # a command in the word, as in `$(whoami):password`
+            at = inner.end()
+            continue
         if char.isspace() or char in ";|&)`":
             break
         if char == ":":
@@ -181,8 +194,7 @@ def _shell_word(text: str, start: int, end: int, around: _Around, *, item: bool)
                 continue
         stop, after = _closing(text, inside, end, level, quote, escapes=escapes)
         if stop == after and not (around.depth or level or item):  # a password may hold a line break
-            limit = min(len(text), end + _MAX_MORE)
-            stop, after = _closing(text, inside, limit, level, quote, escapes=escapes)
+            stop, after = _closing(text, inside, len(text), level, quote, escapes=escapes)
             if stop == after:
                 stop = after = end
             else:
@@ -237,7 +249,7 @@ def _curl_passwords(text: str) -> str:
                 continue
             colon, close, at = _shell_word(text, value, end, around, item=bool(option.group(1)))
             end = max(end, at)
-            if 0 <= colon < at and colon - value <= _MAX_USER and not _SPACE.search(text, value, colon) and _is_password(text[colon:at], close):
+            if 0 <= colon < at and colon - value <= _MAX_USER and _is_password(text[colon:at], close):
                 out += text[done:colon], _MARK.format("curl-password"), close
                 done = at
         at = end
@@ -254,26 +266,19 @@ def _value(kind: str, group: int):  # noqa: ANN202
     return sub
 
 
-def _is_sentence(text: str) -> bool:
-    """Prose, such as the help text of a field: words from a capital letter on, with digits only as numbers of their own."""
-    words = text.split()
-    return len(words) >= 4 and words[0][0].isupper() and all(w.strip(".,:;!?()").isdigit() or not any(c.isdigit() for c in w) for w in words)
-
-
 def _named(m: re.Match[str]) -> str:
     quoted = m.group(2) or m.group(4)
     value = quoted or m.group(5)
+    words = value.split()
+    first = words[0]
     before = m.group(0)[: -len(value)]
-    first = value.split()[0]
     secret = len(first) >= 8 and any(c.isdigit() for c in first) and (quoted or "(" not in value)
+    # Under another name the first word decides, so that a sentence (`"token_help": "Paste the token from step 2"`) is kept.
+    if quoted and not secret and _HOLDS_SECRET.search(before.split(":")[0].rstrip("\\\"' \t")):
+        secret = any(c.isdigit() for word in words if word[0] not in "$<{«" for c in word)
     if secret or "«REDACTED:" in first:  # a mark with more behind it: an earlier rule took only a part
         return before + _MARK.format("named-secret")
-    if not quoted:
-        return m.group(0)
-    inner = _COLON.sub(_named, value)
-    if inner == value and len(value) <= MAX_PHRASE and any(c.isdigit() for c in value) and not _is_sentence(value):
-        return before + _MARK.format("named-secret")
-    return before + inner
+    return before + _COLON.sub(_named, value) if quoted else m.group(0)
 
 
 def redact_text(text: str) -> str:
