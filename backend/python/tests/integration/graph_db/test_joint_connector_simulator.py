@@ -1089,7 +1089,9 @@ async def test_outlook_mail_fields_with_text(org: Org, monkeypatch: pytest.Monke
 
 # ---- Salesforce ------------------------------------------------------------------------------------------------
 
-SALESFORCE_HOST = "jointsim.my.salesforce.com"
+# The address guard resolves the name before the router sends it to the simulator, so it must resolve; nothing is
+# sent to it.
+SALESFORCE_HOST = "acme.my.salesforce.com"
 # 2026-03-10 and 2026-05-01, 12:00 UTC, as the scenario takes dates (epoch ms).
 MARCH_10_MS, MAY_1_MS = 1773144000000, 1777636800000
 
