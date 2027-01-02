@@ -780,3 +780,34 @@ async def test_the_scan_prune_and_the_evaluator_agree_on_records_whose_applicabi
     assert pruned[:3] == unpruned[:3]
     assert pruned[1] == {}
     assert (await run([{"field": SEVERITY, "missing": True}]))[1] == {SEVERITY: 2}
+
+
+_MANY = [f"{JIRA}/customfield_1006{i}" for i in range(6)]
+
+
+@pytest.mark.parametrize("where", [
+    [{"field": k, "missing": False} for k in _MANY],
+    [{"field": k, "in": ["High"]} for k in _MANY],
+    [{"any_of": [{"field": k, "in": ["High"]} for k in _MANY]}],
+])
+async def test_the_scan_prune_and_the_evaluator_agree_past_the_readings_cap(
+        readable: set[str], where: list[dict[str, Any]]) -> None:
+    """More undecided keys than settle enumerates readings for: each pruned condition is still a miss under both readings
+    of its own key, so the empty tickets are exact misses under a double negation as well as in the pruned scan."""
+    readable.update({"r001", "r002", "r003"})
+    bug_only = (ApplicabilityContext(connector=JIRA, record_type="10004"),)
+    definitions = {k: _definition(k, f"Field {i}", AttributeType.KEYWORD, applicability=bug_only)
+                   for i, k in enumerate(_MANY)}
+    binding = attr.AttributeBinding(definitions, frozenset(_MANY))
+
+    async def run(query_where: list[dict[str, Any]]) -> tuple[set[str], dict[str, int], int | None]:
+        provider = FakeProvider([_row(1, dict.fromkeys(_MANY, "High")), _row(2, None), _row(3, None)])
+        with use_clock(NOW):
+            result = await engine.run_record_query(provider, CONTEXT, q(where=query_where), attributes=binding,
+                                                   people_and_companies=True)
+        return {r["record_id"] for r in result.rows}, dict(result.unknown), result.total
+
+    pruned = await run(where)
+    unpruned = await run([{"not": {"not": c}} for c in where])
+    assert pruned == unpruned
+    assert pruned[1] == {}
