@@ -258,7 +258,7 @@ from app.models.blocks import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.models import entities
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
-from app.modules.attributes.definition import Cardinality
+from app.modules.attributes.definition import AttributeType, Cardinality
 from app.models.work_state import StateCategory, state_category_of
 from app.services.graph_db.common.connector_delete import KEEPS_A_PERSON, removable_person
 from app.services.graph_db.common.record_visibility import HAS_INDEXED_COPY, in_connector_trash, is_searchable_record
@@ -411,7 +411,8 @@ class ChatterElement(BaseModel):
 # ---------------------------------------------------------------------------
 
 class _CustomFieldsRow(BaseModel):
-    """A row whose custom field (``__c``) values are kept apart: None when the query selected none of them."""
+    """A row whose attribute values, its custom fields (``__c``) and the standard ones kept as attributes
+    (``custom_fields.STANDARD_NAMES``), are kept apart: None when the query selected none of them."""
 
     sf_custom_fields: dict[str, Any] | None = Field(default=None, exclude=True)
 
@@ -419,7 +420,8 @@ class _CustomFieldsRow(BaseModel):
     @classmethod
     def _keep_custom_fields(cls, data: Any) -> Any:  # noqa: ANN401
         if isinstance(data, dict):
-            custom = {k: v for k, v in data.items() if isinstance(k, str) and k.endswith(salesforce_attributes.CUSTOM_SUFFIX)}
+            custom = {k: v for k, v in data.items() if isinstance(k, str) and (
+                k.endswith(salesforce_attributes.CUSTOM_SUFFIX) or k in salesforce_attributes.STANDARD_NAMES)}
             if custom:
                 return {**data, "sf_custom_fields": custom}
         return data
@@ -1133,6 +1135,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self._attribute_fields: dict[str, Any] = {}
         self._attribute_definitions: tuple[Any, ...] = ()
         self._attribute_multi: frozenset[str] = frozenset()
+        # The fetched lookups, PERSON or REFERENCE, by qualified name: their ids are stored in the forms of source_refs.
+        self._attribute_refs: dict[str, AttributeType] = {}
         self._attribute_fields_read = False
         # The objects whose describe lists no custom field the catalog keeps: their rows carry no values at all.
         self._attribute_bare: frozenset[str] = frozenset()
@@ -3751,6 +3755,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self._attribute_fields = {}
         self._attribute_definitions = ()
         self._attribute_multi = frozenset()
+        self._attribute_refs = {}
         self._attribute_fields_read = False
         self._attribute_bare = frozenset()
         items: list[Any] = []
@@ -3765,6 +3770,17 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             except ValueError:
                 log_event(self.logger, "salesforce.attributes.not_registered", level=logging.WARNING,
                           connector_id=self.connector_id, sobject=sobject, reason="describe_malformed")
+                return
+            try:
+                described_items = await self._mark_shown(api_version, sobject, described_items)
+            except Exception as e:
+                if stops_the_run(e):
+                    raise
+                # Without knowing whom Salesforce hides a standard field from, none can be open; and dropping them would
+                # drop their keys, so nothing is saved, as for an unread describe.
+                error_class.log_failure(self.logger, "salesforce.attributes.not_registered", e, level=logging.WARNING,
+                                        include_error_text=False, connector_id=self.connector_id, sobject=sobject,
+                                        reason="field_rights_unread")
                 return
             items.extend(described_items)
         try:
@@ -3806,7 +3822,24 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self._attribute_multi = frozenset(
             fid for fid, d in fetched.items() if d.cardinality is Cardinality.MANY
         )
+        self._attribute_refs = {
+            fid: d.type for fid, d in fetched.items() if d.type in (AttributeType.PERSON, AttributeType.REFERENCE)
+        }
         self._attribute_fields_read = True
+
+    async def _mark_shown(self, api_version: str, sobject: str, items: list[Any]) -> list[Any]:
+        """``items`` with each standard field in ``custom_fields.STANDARD_FIELDS`` that field-level security hides from
+        nobody who can read ``sobject`` marked ``SHOWN_KEY``: the same rights the record steps follow this sync
+        (``_field_rights``), so a field hidden since the last sync is never asked for. Raises when they cannot be read."""
+        names = salesforce_attributes.STANDARD_FIELDS.get(sobject, ())
+        if not names:
+            return items
+        _, hidden = await self._field_rights(api_version, sobject)
+        return [
+            {**item, salesforce_attributes.SHOWN_KEY: f"{sobject}.{item['name']}".lower() not in hidden}
+            if isinstance(item, dict) and item.get("name") in names else item
+            for item in items
+        ]
 
     @staticmethod
     def _fetched_within_query_limit(fetched: Mapping[str, Any]) -> dict[str, Any]:
@@ -3833,7 +3866,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         clears: what its records hold is for fields since removed, and no later write would select one."""
         if not self._attribute_fields_read:
             return None
-        values = salesforce_attributes.row_values(sobject, custom, self._attribute_multi) if custom is not None else None
+        names = salesforce_attributes.selected_fields(self._attribute_fields, sobject)
+        values = salesforce_attributes.row_values(
+            sobject, custom or {}, self._attribute_multi, names, self._attribute_refs,
+        )
         if values is None:
             return {} if sobject in self._attribute_bare else None
         return self._attribute_kit().values(values, self._attribute_fields)
