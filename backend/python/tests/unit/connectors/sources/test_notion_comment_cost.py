@@ -11,10 +11,12 @@ import json
 from collections import Counter
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
+from app.connectors.sources.notion.connector import _owes_block_comments
 from app.models.entities import RecordType
 from tests.unit.connectors.sources.test_notion_row_properties import _connector
 
@@ -123,7 +125,7 @@ async def _stream(connector: NotionConnector, revision: str | None) -> str:
 async def test_a_page_read_with_no_comments_streams_without_one_comments_call() -> None:
     notion = _Notion(blocks=10)
     connector = _workspace(notion)
-    revision = await _sync(connector)
+    revision = await _sync_edited(connector)
     assert notion.requests["comments"] == 11  # the sync's full read: the page and each of its 10 blocks
     connector._sync_comments.clear()  # indexed after the next sync began, or after a restart
     notion.requests.clear()
@@ -135,7 +137,7 @@ async def test_a_page_read_with_no_comments_streams_without_one_comments_call() 
 async def test_a_commented_page_the_cache_lost_streams_its_comments_again() -> None:
     notion = _Notion(blocks=10, comments={"b3": ["fix the date"]})
     connector = _workspace(notion)
-    revision = await _sync(connector)
+    revision = await _sync_edited(connector)
     connector._sync_comments.clear()  # indexed after a restart
     notion.requests.clear()
     assert "fix the date" in await _stream(connector, revision)
@@ -146,7 +148,7 @@ async def test_a_commented_page_the_cache_lost_streams_its_comments_again() -> N
 async def test_a_commented_page_streams_from_the_syncs_cache() -> None:
     notion = _Notion(blocks=10, comments={"b3": ["fix the date"]})
     connector = _workspace(notion)
-    revision = await _sync(connector)
+    revision = await _sync_edited(connector)
     assert set(connector._sync_comments) == {_PAGE}
     notion.requests.clear()
     assert "fix the date" in await _stream(connector, revision)
@@ -156,7 +158,7 @@ async def test_a_commented_page_streams_from_the_syncs_cache() -> None:
 @pytest.mark.asyncio
 async def test_a_page_with_no_comments_takes_no_cache_slot() -> None:
     connector = _workspace(_Notion(blocks=10))
-    await _sync(connector)
+    await _sync_edited(connector)
     assert connector._sync_comments == {}
 
 
@@ -245,6 +247,26 @@ async def test_a_reindex_makes_every_later_stream_read_the_comments(path: str) -
 
 
 @pytest.mark.asyncio
+async def test_a_reindex_of_an_owed_page_reads_its_block_comments() -> None:
+    """Its digest covers the page's own comments only: kept, every stream of it would skip the blocks' comments until
+    the owed pass reached it. The mark stays, so that pass still reads them."""
+    notion = _Notion(blocks=4, comments={_PAGE: ["on the page"]})
+    connector = _workspace(notion)
+    revision = await _sync(connector)
+    assert revision.startswith(f"{_EDITED}|comments:") and revision.endswith("|bc:owed")
+    notion.comments["b2"] = [_comment("c-b2", "b2", "inline since")]
+    stored = _known(revision)
+    store = _Store({"r-1": revision})
+    _reindexing(connector, stored, store)
+    await connector.reindex_records([stored])
+    assert store.revisions == {"r-1": f"{_EDITED}|bc:owed"}
+    connector._sync_comments.clear()
+    notion.requests.clear()
+    assert "inline since" in await _stream(connector, store.revisions["r-1"])
+    assert notion.requests["comments"] == 5
+
+
+@pytest.mark.asyncio
 async def test_a_reindex_keeps_a_revision_a_sync_stored_meanwhile() -> None:
     notion = _Notion(blocks=4)
     connector = _workspace(notion)
@@ -308,7 +330,7 @@ async def test_a_refused_comments_read_removes_no_stored_file(recheck: bool) -> 
     connector = _workspace(notion)
     notion.comment_status["b1"] = 403
     pruned: list = []
-    connector._prune_removed_files = lambda page, current: _append(pruned, page)
+    connector._prune_removed_files = lambda page, current, **_: _append(pruned, page)
     # The re-check reads a page as stored; a sync reads one edited since.
     stored = SimpleNamespace(**{**vars(_stored(_EDITED if recheck else "2025-12-01T00:00:00.000Z")),
                                 "parent_external_record_id": None})
@@ -383,6 +405,231 @@ def _returning(value: object) -> object:
     async def answer(*_a: object, **_k: object) -> object:
         return value
     return answer
+
+
+# ---- a first read owes the blocks' comments ----------------------------------------------------------------------
+
+def _known(revision: str) -> SimpleNamespace:
+    return SimpleNamespace(**{**vars(_stored(revision)), "parent_external_record_id": None})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocks", [1, 10, 100])
+async def test_a_first_read_costs_the_blocks_walk_and_one_comments_request(blocks: int) -> None:
+    notion = _Notion(blocks=blocks, comments={"b0": ["inline note"]})
+    connector = _workspace(notion)
+    revision = await _sync(connector)
+    assert notion.requests == {"children": 1, "comments": 1}
+    assert revision == f"{_EDITED}|comments:none|bc:owed"
+
+
+@pytest.mark.asyncio
+async def test_a_first_read_indexes_the_page_and_its_own_comments_and_no_block_comment_yet() -> None:
+    notion = _Notion(blocks=10, comments={_PAGE: ["on the page"], "b3": ["inline note"]})
+    connector = _workspace(notion)
+    revision = await _sync(connector)
+    assert revision.startswith(f"{_EDITED}|comments:") and revision.endswith("|bc:owed")
+    notion.requests.clear()
+    text = await _stream(connector, revision)
+    assert "on the page" in text and "paragraph 9" in text and "inline note" not in text
+    assert notion.requests["comments"] == 0  # the sync's cache
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("page_comments", "calls"), [([], 0), (["on the page"], 1)])
+async def test_an_owed_page_the_cache_lost_streams_only_its_own_comments(page_comments: list, calls: int) -> None:
+    notion = _Notion(blocks=10, comments={_PAGE: page_comments, "b3": ["inline note"]})
+    connector = _workspace(notion)
+    revision = await _sync(connector)
+    connector._sync_comments.clear()
+    notion.requests.clear()
+    text = await _stream(connector, revision)
+    assert notion.requests["comments"] == calls
+    assert "inline note" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_page_read_in_full_before_is_read_in_full_when_edited() -> None:
+    notion = _Notion(blocks=10, comments={"b3": ["inline note"]})
+    connector = _workspace(notion)
+    connector.data_entities_processor.get_record_by_external_id.return_value = _known("2025-12-01T00:00:00.000Z")
+    revision = await _sync(connector)
+    assert notion.requests["comments"] == 11
+    assert "|comments:" in revision and "bc:owed" not in revision
+
+
+@pytest.mark.asyncio
+async def test_an_owed_page_edited_again_still_owes_them() -> None:
+    notion = _Notion(blocks=10, comments={"b3": ["inline note"]})
+    connector = _workspace(notion)
+    connector.data_entities_processor.get_record_by_external_id.return_value = _known(
+        "2025-12-01T00:00:00.000Z|bc:owed")
+    revision = await _sync(connector)
+    assert notion.requests["comments"] == 1
+    assert revision == f"{_EDITED}|comments:none|bc:owed"
+
+
+@pytest.mark.asyncio
+async def test_the_re_check_reads_an_owed_pages_block_comments_and_writes_it_complete() -> None:
+    notion = _Notion(blocks=10, comments={"b3": ["inline note"]})
+    connector = _workspace(notion)
+    connector.data_entities_processor.get_record_by_external_id.return_value = _known(f"{_EDITED}|bc:owed")
+    rows = await connector._records_for_search_object(_page(), "page", recheck_comments=True)
+    revision = rows[0][0].external_revision_id
+    assert notion.requests["comments"] == 11
+    assert "|comments:" in revision and "bc:owed" not in revision
+    notion.requests.clear()
+    assert "inline note" in await _stream(connector, revision)
+
+
+@pytest.mark.asyncio
+async def test_a_page_placeholder_owes_them_too() -> None:
+    notion = _Notion(blocks=10)
+    connector = _workspace(notion)
+    connector.data_entities_processor.get_record_by_external_id.return_value = SimpleNamespace(
+        **{**vars(_known(None)), "is_placeholder": True})
+    assert (await _sync(connector)).endswith("|bc:owed")
+    assert notion.requests["comments"] == 1
+
+
+def test_the_owed_mark_lives_beside_the_row_mark_and_the_digest() -> None:
+    from app.connectors.sources.notion.connector import (
+        _edit_part,
+        _is_unread,
+        _owes_block_comments,
+    )
+    from app.connectors.sources.notion.row_properties import (
+        ROW_FORMAT,
+        row_mark_of,
+        with_row_mark,
+    )
+
+    revision = with_row_mark(f"{_EDITED}|comments:0123456789abcdef|bc:owed", ROW_FORMAT)
+    assert revision == f"{_EDITED}|view:{ROW_FORMAT}|comments:0123456789abcdef|bc:owed"
+    assert row_mark_of(revision) == ROW_FORMAT
+    assert _owes_block_comments(revision) and not _is_unread(revision)
+    assert _edit_part(revision) == _EDITED
+    assert _owes_block_comments(with_row_mark(revision, "page1"))
+
+
+@pytest.mark.asyncio
+async def test_the_runs_status_counts_the_pages_that_owe_them() -> None:
+    connector = _workspace(_Notion(blocks=3))
+    await _sync(connector)
+    connector._report_incomplete_reasons()
+    assert connector.last_sync_summary == {"blockCommentsPending": 1}
+    assert "skipped" not in connector.last_sync_summary  # indexed, not a part left unread
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page_comments", [[], ["on the page"]])
+async def test_an_owed_page_whose_blocks_carry_none_only_loses_its_mark(page_comments: list) -> None:
+    """Indexed as it was: saved again, it would be indexed again for nothing."""
+    notion = _Notion(blocks=10, comments={_PAGE: page_comments})
+    connector = _workspace(notion)
+    first = await _sync(connector)
+    stored = _known(first)
+    records = _Records()
+    processor = connector.data_entities_processor
+    processor.get_record_by_external_id.return_value = stored
+    processor.batch_update_nodes = records.batch_update_nodes
+    notion.requests.clear()
+    assert await connector._records_for_search_object(_page(), "page", recheck_comments=True) is None
+    assert notion.requests["comments"] == 11
+    complete = first.removesuffix("|bc:owed")
+    assert records.revisions == {"r-1": complete} and stored.external_revision_id == complete
+
+
+@pytest.mark.asyncio
+async def test_an_owed_page_keeps_its_mark_when_clearing_it_fails() -> None:
+    """Not read: the re-check reads it again, the run counts it owed, and a full sync keeps it linked."""
+    connector = _workspace(_Notion(blocks=3))
+    stored = _known(f"{_EDITED}|comments:none|bc:owed")
+    processor = connector.data_entities_processor
+    processor.get_record_by_external_id.return_value = stored
+    processor.batch_update_nodes = _Records(fails=True).batch_update_nodes
+    processor.full_sync_running.return_value = True
+    assert await connector._records_for_search_object(_page(), "page", recheck_comments=True) == []
+    assert stored.external_revision_id == f"{_EDITED}|comments:none|bc:owed"
+    assert _PAGE in connector._block_comments_deferred
+    kept = [i for call in processor.note_kept_records.call_args_list for i in call.args[1]]
+    assert "r-1" in kept
+
+
+@pytest.mark.asyncio
+async def test_an_owed_page_a_refused_re_check_left_unknown_streams_the_comments_it_could_read() -> None:
+    """The re-check read b1's comment and was refused b2's: the page still owes them, and its stream keeps b1's."""
+    notion = _Notion(blocks=4, comments={"b1": ["readable note"]})
+    notion.comment_status["b2"] = 403
+    connector = _workspace(notion)
+    connector.data_entities_processor.batch_update_nodes = _Records().batch_update_nodes
+    connector.data_entities_processor.get_record_by_external_id.return_value = _known(
+        f"{_EDITED}|comments:none|bc:owed")
+    rows = await connector._records_for_search_object(_page(), "page", recheck_comments=True)
+    revision = rows[0][0].external_revision_id
+    assert _owes_block_comments(revision)
+    connector._sync_comments.clear()
+    notion.requests.clear()
+    assert "readable note" in await _stream(connector, revision)
+    assert notion.requests["comments"] == 5
+
+
+def _file(record_id: str, external_id: str) -> SimpleNamespace:
+    return SimpleNamespace(id=record_id, external_record_id=external_id, record_type=RecordType.FILE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stored", "deleted"), [
+    # Owed: its read skips the blocks' comments, so a comment attachment a re-check saved is not gone.
+    ("2025-12-01T00:00:00.000Z|bc:owed", ["f-body"]),
+    # Read in full: both are gone from the page.
+    ("2025-12-01T00:00:00.000Z", ["f-comment", "f-body"]),
+])
+async def test_an_edited_owed_page_keeps_the_comment_attachments_it_did_not_read(stored: str, deleted: list) -> None:
+    connector = _workspace(_Notion(blocks=3))
+    processor = connector.data_entities_processor
+    processor.get_record_by_external_id.return_value = _known(stored)
+    processor.get_records_by_parent.return_value = [_file("f-comment", "ca_c-b1-0_plan.pdf"), _file("f-body", "b9")]
+    processor.on_record_deleted = AsyncMock()
+    processor.full_sync_running.return_value = True
+    await _sync(connector)
+    assert [call.args[0] for call in processor.on_record_deleted.await_args_list] == deleted
+    kept = [i for call in processor.note_kept_records.call_args_list for i in call.args[1]]
+    assert ("f-comment" in kept) == ("f-comment" not in deleted)
+
+
+@pytest.mark.asyncio
+async def test_a_block_comment_the_re_check_cannot_read_keeps_the_page_owed() -> None:
+    notion = _Notion(blocks=3)
+    answer = notion.answer
+
+    def failing(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/comments") and request.url.params.get("block_id") == "b1":
+            return httpx.Response(500, json={"object": "error", "status": 500, "code": "internal_server_error"})
+        return answer(request)
+
+    notion.answer = failing
+    connector = _workspace(notion)
+    connector.data_entities_processor.get_record_by_external_id.return_value = _known(f"{_EDITED}|comments:none|bc:owed")
+    assert await connector._records_for_search_object(_page(), "page", recheck_comments=True) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [f"{_EDITED}|comments:none|bc:owed", f"{_EDITED}|bc:owed"])
+async def test_a_re_check_with_a_refused_read_keeps_the_owed_mark(stored: str) -> None:
+    """The re-check did not read every block's comments: the page still owes them, and is not counted read."""
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    notion.comment_status["b1"] = 403
+    records = _Records()
+    connector.data_entities_processor.batch_update_nodes = records.batch_update_nodes
+    page = SimpleNamespace(**{**vars(_stored(stored)), "parent_external_record_id": None})
+    connector.data_entities_processor.get_record_by_external_id.return_value = page
+    rows = await connector._records_for_search_object(_page(), "page", recheck_comments=True)
+    assert records.revisions == {}  # never the revision-only write
+    assert rows is None or all(_owes_block_comments(r.external_revision_id) for r, _ in rows
+                               if r.external_record_id == _PAGE)
+    assert _PAGE in connector._comments_refused
 
 
 @pytest.mark.asyncio
