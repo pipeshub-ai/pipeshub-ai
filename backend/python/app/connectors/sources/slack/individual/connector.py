@@ -42,6 +42,7 @@ import hashlib
 import mimetypes
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
@@ -563,6 +564,8 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         self._kept_channel_ids: set[str] = set()
         # Of those, the oldest message ts read before Slack refused a later page.
         self._kept_channel_read_from: dict[str, str] = {}
+        # Listed conversations Slack would not let this account read in this run.
+        self._refused_channel_ids: set[str] = set()
 
         # ── Channel-filter cache ──────────────────────────────────────────
         self.channel_filter_cache: dict[str, dict[str, str]] = {}
@@ -599,6 +602,9 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         oldest = self._compute_sync_window_oldest()
         return FullSyncCoverage(
             complete=not getattr(self, "_full_sync_read_failed", False),
+            # What is stored of a refused conversation was noted as kept, so the rest may be unlinked, but its new
+            # messages are missing: the run is not shown as a success.
+            read_failed=getattr(self, "_full_sync_read_failed", False) or bool(getattr(self, "_refused_channel_ids", None)),
             window_start_ms=int(float(oldest) * 1000) if oldest else None,
             windowed_group_types=frozenset({RecordGroupType.SLACK_THREAD.value}),
         )
@@ -799,6 +805,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         # full_sync_coverage.
         self._full_sync_read_failed = False
         self._kept_channel_ids = set()
+        self._refused_channel_ids = set()
         self._kept_channel_read_from = {}
 
         self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -840,7 +847,22 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         # Phase 4 — Thread-growth detection (edit detection bypassed for now)
         await self._sync_thread_growth()
 
+        if self._refused_channel_ids:
+            self.last_sync_summary = {"skipped": self._refused_summary()}
         self.logger.info("✅ Slack Individual sync complete")
+
+    def _refused_summary(self) -> str:
+        """What the connector's card says about the conversations Slack refused: how many of each kind, never whose."""
+        kinds = Counter(self.channel_type_cache.get(cid, "channel") for cid in self._refused_channel_ids)
+        parts = [
+            f"{kinds[kind]} {word if kinds[kind] == 1 else word + 's'}"
+            for kind, word in (("im", "direct message conversation"), ("mpim", "group conversation"), ("channel", "channel"))
+            if kinds[kind]
+        ]
+        return (
+            f"Slack listed {' and '.join(parts)} but did not let PipesHub read the messages, so new ones are not synced. "
+            "What was synced before is kept. If you can still open them in Slack, reconnect Slack in the connector's settings."
+        )
 
     # =========================================================================
     # 2.  Phase 1 — User sync
@@ -1540,6 +1562,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                         f"Skipping channel {channel_id}: {error}"
                     )
                     self._kept_channel_ids.add(channel_id)
+                    self._refused_channel_ids.add(channel_id)
                 else:
                     self.logger.warning(
                         f"❌ conversations.history({channel_id}) failed: {error}"

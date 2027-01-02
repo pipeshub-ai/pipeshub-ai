@@ -157,3 +157,20 @@ class TestScopeReporting:
         ds.client.auth_test = MagicMock(return_value=MagicMock(data={"ok": True}, headers={}))
         resp = await ds.check_token_scopes()
         assert resp.data == {"ok": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("code", "status", "level"), [
+    ("channel_not_found", 200, "WARNING"), ("missing_scope", 200, "WARNING"), ("ratelimited", 429, "WARNING"),
+    ("fatal_error", 200, "ERROR"),
+])
+async def test_a_refusal_the_caller_handles_is_a_warning(code: str, status: int, level: str, caplog: pytest.LogCaptureFixture) -> None:
+    from slack_sdk.errors import SlackApiError
+
+    answer = MagicMock(status_code=status, headers={}, data={"ok": False, "error": code})
+    answer.get = answer.data.get
+    error = SlackApiError("The request to the Slack API failed.", answer)
+    with caplog.at_level("INFO"):
+        response = await _make_datasource()._handle_slack_error(error)
+    assert response.error == code
+    assert [r.levelname for r in caplog.records if "Slack API error" in r.getMessage()] == [level]

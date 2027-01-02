@@ -267,6 +267,32 @@ class TestUnreadableChannels:
         assert result.complete
         assert_unlinks_only(result, {gone})
 
+    @pytest.mark.parametrize("error", ["not_in_channel", "channel_not_found"])
+    async def test_a_refused_conversation_is_not_a_full_success_and_the_card_says_so(
+        self, workspace, store, checkpoints, error,
+    ) -> None:
+        stage_channel(workspace, GENERAL, "general")
+        connector, _ = await personal_connector(store, checkpoints)
+        await connector.run_sync()
+        assert connector.full_sync_coverage().read_failed is False
+        assert not getattr(connector, "last_sync_summary", None)
+
+        workspace.fail("conversations.history", SlackError(error), times=None,
+                       when=lambda p: p.get("channel") == GENERAL)
+        await connector.run_sync()  # a quick sync too
+
+        coverage = connector.full_sync_coverage()
+        assert coverage.complete and coverage.read_failed is True
+        said = connector.last_sync_summary["skipped"]
+        assert said.startswith("Slack listed 1 channel but did not let PipesHub read the messages")
+        assert "general" not in said
+
+    async def test_the_card_counts_each_kind_and_names_nobody(self, store, checkpoints) -> None:
+        connector, _ = await personal_connector(store, checkpoints)
+        connector._refused_channel_ids = {"D1", "D2", "G1"}
+        connector.channel_type_cache = {"D1": "im", "D2": "im", "G1": "mpim"}
+        assert "2 direct message conversations and 1 group conversation but" in connector._refused_summary()
+
     async def test_channel_not_found_after_the_first_page_keeps_the_rest(self, workspace, store, checkpoints) -> None:
         stage_channel(workspace, GENERAL, "general")
         gone = ts_minutes_ago(30)
