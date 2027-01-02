@@ -847,3 +847,24 @@ def test_a_stale_chunk_stays_unknown_where_the_keys_contexts_rule_the_record_out
     for where in ([{"field": SEVERITY, "in": ["High"]}], [{"field": SEVERITY, "missing": True}]):
         found = tally(q(where=where), [stale, unread, current])
         assert ([r["_key"] for r in found.matched], dict(found.unknown)) == ([], {SEVERITY: 2}), where
+
+
+_OTHER_KEY = f"{JIRA}/customfield_10099"
+
+
+@pytest.mark.parametrize("sibling", [
+    {"field": "priority", "in": ["LOW"]},  # a plain miss: the ticket is HIGH
+    {"field": _OTHER_KEY, "in": ["x"]},  # a key whose context the row cannot decide
+])
+def test_a_negated_all_of_with_a_part_on_a_key_the_record_is_outside_of_leaves_it_out(sibling: dict[str, Any]) -> None:
+    """A ticket filed outside Severity's record group is in no condition on Severity, negated or not: an all_of with a
+    part on it is outside whatever its other parts say, so its negation does not match it either."""
+    elsewhere = _definition(SEVERITY, "Severity", AttributeType.KEYWORD,
+                            applicability=(ApplicabilityContext(connector=JIRA, record_group="other"),))
+    bug_only = _definition(_OTHER_KEY, "Other", AttributeType.KEYWORD,
+                           applicability=(ApplicabilityContext(connector=JIRA, record_type="10004"),))
+    binding = attr.AttributeBinding({SEVERITY: elsewhere, _OTHER_KEY: bug_only}, frozenset({SEVERITY, _OTHER_KEY}))
+    ticket = attr.resolve_row(_row(1, {POINTS: 3}, claims_mode=True), binding)
+    assert attr.not_applicable(ticket, SEVERITY)
+    found = tally(q(where=[{"not": {"all_of": [{"field": SEVERITY, "in": ["Web"]}, sibling]}}]), [ticket])
+    assert ([r["_key"] for r in found.matched], dict(found.unknown)) == ([], {})
