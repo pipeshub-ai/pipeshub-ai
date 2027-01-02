@@ -15,10 +15,12 @@ export interface IDashboardShare {
   principalId: string;
   sharedBy: Types.ObjectId | null;
   sharedAt: Date;
+  shareId?: string;
 }
 
 export interface IDashboardHandOver {
-  userId: Types.ObjectId;
+  /** Null once they are erased. */
+  userId: Types.ObjectId | null;
   at: Date;
 }
 
@@ -85,6 +87,7 @@ const dashboardSchema = new Schema<IDashboardDocument>(
         principalId: { type: String, required: true },
         sharedBy: person,
         sharedAt: { type: Date, required: true },
+        shareId: String,
       },
     ],
     sharesChangedAt: Date,
@@ -93,7 +96,7 @@ const dashboardSchema = new Schema<IDashboardDocument>(
     handOvers: [
       {
         _id: false,
-        userId: { type: Schema.Types.ObjectId, required: true },
+        userId: person,
         at: { type: Date, required: true },
       },
     ],

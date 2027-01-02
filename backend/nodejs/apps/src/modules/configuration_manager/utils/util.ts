@@ -194,7 +194,7 @@ export interface PlatformSettingsExpected {
 export interface PlatformSettingsSave extends FlagChanges {
   fileUploadMaxSizeBytes?: number;
   agentHarness?: AgentHarnessPlatformSettings;
-  /** Replaces the stored value as a whole; omitted keeps it. */
+  /** Replaces the stored value as a whole, except `tasks`, merged by task name; omitted keeps it. */
   dataRetention?: DataRetention;
   responseLanguage?: string;
   expected?: PlatformSettingsExpected;
@@ -247,19 +247,22 @@ export function staleChoices(
 }
 
 /**
- * A `dataRetention` save without `tasks` keeps the stored task switches: a client that sends only the durations
+ * A `dataRetention` save keeps the stored switches of every task it does not name: a client that sends only the durations
  * must not switch a task the admin turned off (or to dry-run) back to its default.
  */
 export function keepTaskSwitches(
   sent: DataRetention,
   stored: unknown,
 ): DataRetention {
-  if (sent.tasks !== undefined) return sent;
-  const tasks =
-    stored !== null && typeof stored === 'object' && !Array.isArray(stored)
-      ? (stored as DataRetention).tasks
-      : undefined;
-  return tasks === undefined ? sent : { ...sent, tasks };
+  const isMap = (v: unknown): v is Record<string, unknown> =>
+    v !== null && typeof v === 'object' && !Array.isArray(v);
+  const tasks = isMap(stored) ? stored.tasks : undefined;
+  if (!isMap(tasks)) return sent;
+  // By task name: a save naming one task leaves the others' switches; a task sent as {} is back on its defaults.
+  return {
+    ...sent,
+    tasks: { ...(tasks as DataRetention['tasks']), ...sent.tasks },
+  };
 }
 
 export class PlatformSettingsChanged extends Error {

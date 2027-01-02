@@ -2,7 +2,7 @@
  * Pinned files and dashboards in a browser: the group in the chat rail and in All artifacts, by keyboard, without an accessibility
  * violation and nothing wider than the screen. AF_THEME=dark runs it in the dark theme. Every answer is served here.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { json, serveChatShell } from '../author-filters/support/chat-shell';
 import { shoot } from '../author-filters/support/shots';
 import { expectAccessible } from './support/accessible';
@@ -61,6 +61,16 @@ const sideways = (page: Page) => page.evaluate(() => document.documentElement.sc
 /** The page's is a landmark, the rail's a group. */
 const onPage = (page: Page) => page.getByRole('region', { name: GROUP });
 const inRail = (page: Page) => page.getByRole('group', { name: GROUP });
+const rowHeights = (page: Page) => inRail(page).getByRole('link').evaluateAll((all) => all.map((row) => Math.round(row.getBoundingClientRect().height)));
+/** What a finger cannot hit well: smaller than 44px, its hit area counted in. */
+const tooSmall = (place: Locator) => place.evaluate((el) =>
+  [...el.querySelectorAll<HTMLElement>('a, button')]
+    .map((e) => {
+      const after = getComputedStyle(e, '::after');
+      const tap = (side: 'width' | 'height') => Math.max(e.getBoundingClientRect()[side], after.content === 'none' ? 0 : parseFloat(after[side]) || 0);
+      return { text: e.getAttribute('aria-label') ?? e.textContent, width: tap('width'), height: tap('height') };
+    })
+    .filter((e) => e.width < 44 || e.height < 44));
 const both = (page: Page) => onPage(page).or(inRail(page));
 
 for (const [name, viewport] of [['desktop', { width: 1280, height: 900 }], ['phone', { width: 375, height: 812 }]] as const) {
@@ -76,17 +86,16 @@ for (const [name, viewport] of [['desktop', { width: 1280, height: 900 }], ['pho
       expect(await sideways(page)).toBeLessThanOrEqual(0);
       await expectAccessible(page, both(page));
       if (name === 'phone') {
-        const small = await group.evaluate((el) =>
-          [...el.querySelectorAll<HTMLElement>('a, button')]
-            .map((e) => {
-              const after = getComputedStyle(e, '::after');
-              const tap = (side: 'width' | 'height') => Math.max(e.getBoundingClientRect()[side], after.content === 'none' ? 0 : parseFloat(after[side]) || 0);
-              return { text: e.getAttribute('aria-label') ?? e.textContent, width: tap('width'), height: tap('height') };
-            })
-            .filter((e) => e.width < 44 || e.height < 44));
-        expect(small).toEqual([]);
+        expect(await tooSmall(group)).toEqual([]);
       }
       await shoot(page, 'pins-all-artifacts');
+      if (name === 'phone') {
+        await page.getByRole('button', { name: 'Open sidebar' }).click();
+        await expect(inRail(page).getByRole('link')).toHaveCount(6);
+        expect(await rowHeights(page)).toEqual([44, 44, 44, 44, 44, 44]);
+        expect(await tooSmall(page.getByRole('dialog')), 'every other row and button of the rail too').toEqual([]);
+        await shoot(page, 'pins-rail-phone');
+      }
     });
   });
 }
@@ -142,6 +151,7 @@ test.describe('with a keyboard', () => {
     await expect(group.getByRole('link', { name: 'Dashboard 6' })).toHaveCount(0);
     await expectAccessible(page, both(page));
     await shoot(page, 'pins-rail');
+    expect(await rowHeights(page), 'with a mouse').toEqual([36, 36, 36, 36, 36, 36]);
     await group.getByRole('link', { name: 'See all' }).focus();
     await page.keyboard.press('Enter');
     await expect(page).toHaveURL(/\/artifacts\/?$/);

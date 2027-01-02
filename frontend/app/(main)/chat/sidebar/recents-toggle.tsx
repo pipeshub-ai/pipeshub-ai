@@ -28,6 +28,7 @@ export function RecentsToggle({
       aria-expanded={!collapsed}
       aria-controls={controls}
       data-testid="recents-toggle"
+      className="touch-size"
       onClick={onToggle}
       style={{
         display: 'flex',

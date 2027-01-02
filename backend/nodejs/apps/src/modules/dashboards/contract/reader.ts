@@ -83,6 +83,10 @@ const STRAY_LINE_FEEDS = /^\n|\n$|\n{3}/;
 const REFUSED_CHARACTERS =
   // eslint-disable-next-line no-control-regex -- control characters are what it looks for
   /[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/;
+/** The same but the line feed. Not a copy of the text without its line feeds: that is slow on a text of a million lines. */
+const REFUSED_BESIDE_LINE_FEEDS =
+  // eslint-disable-next-line no-control-regex -- as above
+  /[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/;
 /** Spelled out, not String.trim(): Python and JavaScript disagree on what a space is. */
 const SPACES: ReadonlySet<string> = new Set(
   [
@@ -601,7 +605,7 @@ function textOf(
   return (value, path) => {
     if (
       !isText(value) ||
-      REFUSED_CHARACTERS.test(lines ? value.replace(/\n/g, '') : value) ||
+      (lines ? REFUSED_BESIDE_LINE_FEEDS : REFUSED_CHARACTERS).test(value) ||
       value === '' ||
       bare(value) !== value ||
       STRAY_LINE_FEEDS.test(value) ||

@@ -252,7 +252,8 @@ async def _described(
     # A viewer for whom nothing can be counted is told why, tile by tile, as they are when they ask for the numbers.
     if viewer.unsupported is None:
         names = await describe(viewer, (k for query in queries.values() for k in query_keys(query)), until)
-    both = {name for name, query in queries.items() if _names_both(viewer, query, names)}
+    # A query that lost a key is to be repaired first: its tile keeps the sentence that says where.
+    both = {name for name, query in queries.items() if not lost_a_key(query) and _names_both(viewer, query, names)}
     if draft and both:
         if None in names.of.values():
             await asyncio.sleep(max(0.0, until - clock.monotonic()))

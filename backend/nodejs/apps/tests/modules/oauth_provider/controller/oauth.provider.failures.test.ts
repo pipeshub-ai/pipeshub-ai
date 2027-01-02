@@ -16,6 +16,7 @@ import { requestContextMiddleware } from '../../../../src/libs/middlewares/reque
 import { accessLog } from '../../../../src/libs/middlewares/access-log.middleware'
 import { OAuthProviderController } from '../../../../src/modules/oauth_provider/controller/oauth.provider.controller'
 import { OAuthAppService } from '../../../../src/modules/oauth_provider/services/oauth.app.service'
+import { TokenExchangeService } from '../../../../src/modules/oauth_provider/services/token-exchange.service'
 import { OAUTH_SERVER_FAILURE } from '../../../../src/modules/oauth_provider/utils/oauth-failure'
 import * as platformEvents from '../../../../src/libs/platform-events'
 import { setOrgRepository } from '../../../../src/libs/repositories/org'
@@ -67,6 +68,7 @@ describe('OAuthProviderController failures', function () {
       refreshTokens: sinon.stub(),
       introspectToken: sinon.stub(),
       audienceFor: sinon.stub().returns(undefined),
+      verifyAccessToken: sinon.stub(),
     },
     // The refresh grant caps the app's scopes through allowedScopesOf before it reaches refreshTokens.
     device: {
@@ -109,7 +111,7 @@ describe('OAuthProviderController failures', function () {
       } as never,
       dcr as never,
       device as never,
-      {} as never,
+      new TokenExchangeService(Logger.getInstance({ service: 'TokenExchange' }), token as never, {} as never, true),
       {} as never,
     )
 
@@ -292,6 +294,36 @@ describe('OAuthProviderController failures', function () {
       expect(a.body.error).to.equal('invalid_client')
       expect(failed(a)).to.deep.equal([])
     })
+  })
+
+  describe('POST /token, token exchange', () => {
+    const exchange = async () =>
+      call(await tokenEndpoint(), 'POST', {
+        grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+        subject_token: 'phsvc_abc',
+        requested_subject: 'person@example.com',
+      })
+
+    it('answers a store outage 503, not invalid_grant, so the caller keeps its service token', async () => {
+      token.verifyAccessToken.rejects(new Error(STORE_DOWN))
+      const a = await exchange()
+
+      expect(a.status).to.equal(503)
+      expect(a.body).to.deep.equal({ error: 'temporarily_unavailable', error_description: OAUTH_SERVER_FAILURE })
+      expect(failed(a).map(level)).to.deep.equal(['error'])
+      expect(loggedCause(a)).to.equal(STORE_DOWN)
+    })
+
+    for (const error of [new InvalidTokenError('Token has been revoked'), new ExpiredTokenError('Access token has expired')]) {
+      it(`still refuses the service token on ${error.constructor.name}: 400 invalid_grant`, async () => {
+        token.verifyAccessToken.rejects(error)
+        const a = await exchange()
+
+        expect(a.status).to.equal(400)
+        expect(a.body).to.deep.equal({ error: 'invalid_grant', error_description: 'The subject token is not valid.' })
+        expect(failed(a)).to.deep.equal([])
+      })
+    }
   })
 
   describe('POST /token, Basic client authentication', () => {

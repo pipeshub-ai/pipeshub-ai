@@ -115,7 +115,7 @@ export function TimeGroup({
         </Flex>
       )}
 
-      {/* Chat items: rows sit flush, one 36px row after another */}
+      {/* Chat items: rows sit flush, one row after another */}
       <Flex direction="column">
         {pendingSortedNewestFirst.map((pending) => (
           <GeneratingTitleItem key={pending.slotId} slotId={pending.slotId} />

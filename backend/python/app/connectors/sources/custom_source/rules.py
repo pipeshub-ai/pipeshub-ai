@@ -661,6 +661,24 @@ def _repeats_place(change: Change, row: LedgerRow, incoming: str) -> bool:
     return all(i in stored and not old[i] and stored[i][0] == stored[i][1] for i in differing)
 
 
+def _leaves_place(change: Change, row: LedgerRow, incoming: str, part: int) -> bool:
+    """Whether the change names another container or parent (``part``) than the entry has. A place without a digest, as an
+    earlier removal pass leaves it, is compared by its id."""
+    new, old = _split(incoming)[part], _split(row.content_digest)[part]
+    if not new or old:
+        return bool(new) and new != old
+    container, parent = _place(row)
+    return change.container != container if part == _CONTAINER_AT else change.parent != parent
+
+
+def _half_named(change: Change, row: LedgerRow, incoming: str) -> bool:
+    """Whether the change names a place, but not the half that an earlier removal pass left unknown."""
+    named, stored = _split(incoming), _split(row.content_digest)
+    here = {_CONTAINER_AT: row.container or row.pending_container, _PARENT_AT: row.parent or row.pending_parent}
+    unknown = any(here[i] is not None and not stored[i] and not named[i] for i in here)
+    return change.entity != "group" and unknown and any(named[i] for i in here)
+
+
 def _names_stored_place(change: Change, row: LedgerRow, incoming: str) -> bool:
     if change.entity == "group":
         return True
@@ -941,8 +959,10 @@ def _decide_removals(
     if row.state != "live":
         return Decision(access=result)
     incoming = digests(change)
-    stored_place, named = _split(row.content_digest), _split(incoming.content)
-    moved = any(named[i] and named[i] != stored_place[i] for i in (_CONTAINER_AT, _PARENT_AT))
+    moved_container = _leaves_place(change, row, incoming.content, _CONTAINER_AT)
+    # A half that is neither known nor named may be another one, so it counts as a move.
+    moved = moved_container or _leaves_place(change, row, incoming.content, _PARENT_AT) \
+        or _half_named(change, row, incoming.content)
     if access and access.version < (row.access_version or 0):
         return _refused(row, change, facts, now_ms,
                         _refuse("stale_access_version", currentAccessVersion=row.access_version),
@@ -1012,8 +1032,7 @@ def _decide_removals(
         write = AccessWrite(linked, combine, None if by_job or kept == stored else _sorted(kept))
     writes = _finish(
         row, _stamped(after, change, facts), now_ms, access=write, needs_job=by_job,
-        cut_children=change.entity == "item" and bool(named[_CONTAINER_AT]) and moved
-        and named[_CONTAINER_AT] != stored_place[_CONTAINER_AT],
+        cut_children=change.entity == "item" and moved_container,
     )
     return Decision(access="applying" if by_job else "applied" if narrowed else "unchanged", writes=writes)
 

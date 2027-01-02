@@ -263,12 +263,13 @@ column dashboards.dashboard_hand_overs.at type=timestamp with time zone notnull=
 column dashboards.dashboard_hand_overs.dashboard_id type=dashboards.oid24 notnull=true identity= generated= default=-
 column dashboards.dashboard_hand_overs.org_id type=text notnull=true identity= generated= default=-
 column dashboards.dashboard_hand_overs.pos type=integer notnull=true identity= generated= default=-
-column dashboards.dashboard_hand_overs.user_id type=dashboards.oid24 notnull=true identity= generated= default=-
+column dashboards.dashboard_hand_overs.user_id type=dashboards.oid24 notnull=false identity= generated= default=-
 column dashboards.dashboard_shares.dashboard_id type=dashboards.oid24 notnull=true identity= generated= default=-
 column dashboards.dashboard_shares.org_id type=text notnull=true identity= generated= default=-
 column dashboards.dashboard_shares.pos type=integer notnull=true identity= generated= default=-
 column dashboards.dashboard_shares.principal_id type=text notnull=true identity= generated= default=-
 column dashboards.dashboard_shares.principal_type type=text notnull=true identity= generated= default=-
+column dashboards.dashboard_shares.share_id type=text notnull=false identity= generated= default=-
 column dashboards.dashboard_shares.shared_at type=timestamp with time zone notnull=true identity= generated= default=-
 column dashboards.dashboard_shares.shared_by type=dashboards.oid24 notnull=false identity= generated= default=-
 column dashboards.dashboard_versions.dashboard_id type=dashboards.oid24 notnull=true identity= generated= default=-

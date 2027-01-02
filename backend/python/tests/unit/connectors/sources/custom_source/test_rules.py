@@ -538,6 +538,20 @@ def test_an_org_grant_left_out_is_still_owed_after_a_pass_that_only_takes_away(w
     assert w.links[("item", "i")].grants == {EVERYONE}
 
 
+@pytest.mark.parametrize(("named", "readers"), [({"container": "c1"}, {"ann"}), ({"container": "c2"}, set()), ({"parent": None}, set())])
+def test_a_removal_pass_after_one_that_cut_the_place_tells_the_place_it_has_from_another(
+    w: MemoryWriter, named: dict[str, object], readers: set[str]
+) -> None:
+    """The source moves the item to c2 and back to c1, and the last pass names c1, c2 or only a parent."""
+    saved(w.push(item("i", 1, container="c1", access=access(1, "container", BOB))))
+    saved(w.push(item("i", 2, container="c2", access=access(2, "container", BOB), mode="remove_only")))
+    assert not w.rows[("item", "i")].content_digest and w.readers("item", "i") == {"bob"}
+    saved(w.push(Change("item", "i", access=access(3, "container", BOB))))
+    assert w.readers("item", "i") == {"ann", "bob"}
+    saved(w.push(item("i", 4, **named, access=access(4, "container"), mode="remove_only")))
+    assert w.readers("item", "i") == readers
+
+
 # -- references that have not arrived ----------------------------------------------------------------------------------
 
 

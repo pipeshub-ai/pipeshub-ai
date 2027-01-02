@@ -276,7 +276,7 @@ export interface DashboardsDashboardHandOvers {
   org_id: string;
   dashboard_id: string;
   pos: number;
-  user_id: string;
+  user_id: string | null;
   at: Date;
 }
 
@@ -288,6 +288,7 @@ export interface DashboardsDashboardShares {
   shared_by: string | null;
   shared_at: Date;
   pos: number;
+  share_id: string | null;
 }
 
 export interface DashboardsDashboardVersions {

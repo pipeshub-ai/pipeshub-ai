@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 import { getI18n } from 'react-i18next';
+import { CHAT_ITEM_HEIGHT } from '@/app/components/sidebar/constants';
 import { installMemoryStorage } from '@/lib/api/__tests__/sse-response';
 import type { PinnedItem, PinnedItems } from '../api';
 
@@ -194,6 +195,21 @@ describe('the pin of a page', () => {
     expect(usePinsStore.getState().items).toEqual([chart]);
   });
 
+  it('a refused unpin does not bring back a file that was deleted before its pin was answered', async () => {
+    const chart: PinnedItem = { ...pin(2), id: 'f1', title: 'Chart' };
+    show(<PinButton item={chart} />);
+    let through: (value: unknown) => void = () => undefined;
+    api.put.mockReturnValue(new Promise((resolve) => { through = resolve; }));
+    api.delete.mockRejectedValue({ statusCode: 503 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin Chart' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Unpin Chart' }));
+    act(() => usePinsStore.getState().forget(chart));
+    await act(async () => through({ data: chart }));
+    await settle();
+    expect(api.delete).toHaveBeenCalledTimes(1);
+    expect(shownIds()).toEqual([]);
+  });
+
   it('a refused unpin does not bring back a file that was deleted meanwhile', async () => {
     answers({ items: pins(3), incomplete: false });
     let refuse: (error: unknown) => void = () => undefined;
@@ -346,7 +362,7 @@ describe('the group in the chat rail', () => {
     act(() => usePinsStore.setState(usePinsStore.getInitialState(), true));
     show(<PinnedItemsSection />);
     const room = document.querySelector<HTMLElement>('[data-pinned-room]');
-    expect(room).not.toBeNull();
+    expect(room?.style.height).toBe(`calc(2 * ${CHAT_ITEM_HEIGHT})`);
     await screen.findAllByRole('link');
     expect(document.querySelector('[data-pinned-room]')).toBeNull();
     // a number, never a title

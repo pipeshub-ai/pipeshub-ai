@@ -193,7 +193,7 @@ export function ChatSection({
               ))}
             </Flex>
           ) : (
-            /* Flat list: rows sit flush, one 36px row after another */
+            /* Flat list: rows sit flush, one row after another */
             <Flex direction="column">
               {[...pendingConversations]
                 .sort((a, b) => b.createdAt - a.createdAt)

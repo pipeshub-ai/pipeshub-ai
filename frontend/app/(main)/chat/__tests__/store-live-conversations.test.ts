@@ -52,6 +52,25 @@ describe('a chat still answering stays in Your chats', () => {
     expect(useChatStore.getState().conversations.map((c) => c.id)).toEqual(['live', 'old', 'other']);
   });
 
+  it("keeps it first when this tab's clock is behind the server's", () => {
+    const old = chat('old', { lastActivityAt: Date.now() + 600_000 });
+    useChatStore.getState().setSidebarLists(page([old]));
+    startNewChat('live');
+
+    useChatStore.getState().setSidebarLists(page([old]));
+
+    expect(useChatStore.getState().conversations.map((c) => c.id)).toEqual(['live', 'old']);
+  });
+
+  it('keeps the name of a chat whose first answer failed when it is asked again', () => {
+    const slotId = startNewChat('live');
+    useChatStore.getState().updateSlot(slotId, { isStreaming: false });
+    useChatStore.getState().setSidebarLists(page([chat('old')]));
+    useChatStore.getState().connectNewConversation(slotId, 'live', null);
+
+    expect(useChatStore.getState().conversations[0]).toMatchObject({ id: 'live', title: 'Running chat' });
+  });
+
   it('keeps a chat whose durable run is still going after its first stream settled', () => {
     const slotId = startNewChat('live');
     useChatStore.getState().updateSlot(slotId, {

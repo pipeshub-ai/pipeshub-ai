@@ -82,6 +82,7 @@ export async function importDashboardDocs(
         principal_id: s.principalId,
         shared_by: idText(s.sharedBy),
         shared_at: s.sharedAt,
+        share_id: s.shareId ?? null,
         pos: i + 1,
       }),
     );

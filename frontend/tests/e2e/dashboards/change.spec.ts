@@ -150,6 +150,49 @@ test.describe('on a desktop', () => {
     await expectAccessible(page);
   });
 
+  test('while it is saved nothing can be changed, also with a tile that was held before: what is agreed to is what was asked about', async ({ page }) => {
+    const world = await serveDashboards(page, EVERYDAY, { shared: true });
+    await page.goto(PAGE);
+    await choose(page, 'Edit');
+    const title = page.getByRole('textbox', { name: 'Title', exact: true });
+    await title.fill('Payments today');
+    const release = world.holdSaves();
+    const from = (await page.getByTestId('drag-t1').boundingBox())!;
+    const to = (await page.getByTestId('drag-t3').boundingBox())!;
+    const field = (await title.boundingBox())!;
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.getByRole('button', { name: 'Save' }).focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => world.saved.length).toBe(1);
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
+    await page.mouse.up();
+    await page.mouse.click(field.x + field.width / 2, field.y + field.height / 2);
+    await page.keyboard.type('unseen');
+    for (let i = 0; i < 40; i += 1) await page.keyboard.press('Tab');
+    expect(await page.evaluate(() => document.activeElement?.closest('[inert]') ?? null)).toBeNull();
+    release();
+    const asked = page.getByRole('alertdialog', { name: 'Show this to the people who read it?' });
+    await expect(asked.getByRole('listitem').first()).toHaveText('Payments today');
+    await asked.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('heading', { name: 'Payments today' })).toBeVisible();
+    expect(world.saved).toHaveLength(2);
+    expect(world.saved[1].definition).toEqual(world.saved[0].definition);
+    expect(world.saved[0].definition!.tiles.map((one) => one.id)).toEqual(EVERYDAY.map((_, i) => `t${i + 1}`));
+  });
+
+  test('a save that failed gives the keyboard back to Save', async ({ page }) => {
+    await serveDashboards(page, EVERYDAY);
+    await page.goto(PAGE);
+    await choose(page, 'Edit');
+    await page.getByRole('textbox', { name: 'Title', exact: true }).fill('Mine');
+    await page.route(/\/api\/v1\/dashboards\/d-1$/, (route) => route.fulfill({ status: 500, json: { error: { message: 'No' } } }));
+    await page.getByRole('button', { name: 'Save' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('alert').filter({ hasText: 'Your changes could not be saved. Try again.' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Save' })).toBeFocused();
+  });
+
   test('somebody else saved meanwhile: nothing is overwritten, and the new version is offered', async ({ page }) => {
     const world = await serveDashboards(page, EVERYDAY);
     await page.goto(PAGE);
@@ -158,6 +201,7 @@ test.describe('on a desktop', () => {
     world.saveElsewhere();
     await page.getByRole('button', { name: 'Save' }).click();
     await expect(page.getByRole('alert').filter({ hasText: 'This dashboard was saved again after you opened it' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Load it' })).toBeFocused();
     await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue('Mine');
     await expectAccessible(page);
     await shoot(page, 'dashboard-edit-lost');

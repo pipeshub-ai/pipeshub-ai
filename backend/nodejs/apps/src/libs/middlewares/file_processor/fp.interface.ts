@@ -49,6 +49,11 @@ export interface FileProcessorConfiguration {
    * a 400 for the request otherwise.
    */
   checkContent?: boolean;
+  /**
+   * False for a service's own storage write: it takes no share of the upload memory budget and so never gets its
+   * 503 (`MeteredMulterOptions.memoryBudget`). Defaults to true.
+   */
+  memoryBudget?: boolean;
 }
 
 /** A file dropped during processing, with a machine-readable reason. */

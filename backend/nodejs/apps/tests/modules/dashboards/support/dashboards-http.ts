@@ -8,6 +8,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { Container } from 'inversify';
 import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext';
 import { UnauthorizedError } from '../../../../src/libs/errors/http.errors';
+import { setDashboardSharing } from '../../../../src/libs/edition/dashboard-sharing';
 import { addUpstreams } from '../../../../src/libs/http/upstream-call';
 import { accessLog } from '../../../../src/libs/middlewares/access-log.middleware';
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware';
@@ -67,7 +68,9 @@ export class DashboardsHttp {
   private servers: http.Server[] = [];
   private base = '';
 
+  /** With a licence that covers sharing, unless a test says otherwise. */
   async start(authMiddleware: object = { authenticate: authenticateAsSaid }, available = true): Promise<void> {
+    setDashboardSharing({ available: () => Promise.resolve(true) });
     const tiles = await listen((req, res) => {
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => chunks.push(c));
@@ -105,6 +108,7 @@ export class DashboardsHttp {
   }
 
   async stop(): Promise<void> {
+    setDashboardSharing();
     await Promise.all(
       this.servers.map(
         (s) =>

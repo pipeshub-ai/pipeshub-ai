@@ -281,7 +281,7 @@ class TestLifecycle:
         assert point["edgeBuildStatus"] == "retrying"
         assert point["edgeBuildAttempts"] == 1
         assert 11_000 <= point["edgeBuildNextAttemptAt"] <= 11_200
-        assert point["edgeBuildLastError"] == "ValueError: boom"
+        assert point["edgeBuildLastError"] == "internal (ValueError)"  # failure_reason: never the error text
         assert point["edgeBuildPending"] is True
 
         await store.begin(ORG, CONN, REPO, "l2")

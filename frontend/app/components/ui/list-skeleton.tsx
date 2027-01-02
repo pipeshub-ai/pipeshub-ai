@@ -96,7 +96,7 @@ export interface ListSkeletonProps {
   variant: ListSkeletonVariant;
   /** Rows, groups, cards or text lines. Defaults per variant: 3, 4, 6, 3, 3, 3. */
   count?: number;
-  /** Row height in px; defaults to the real row's (sidebar 36, menu 32, table 60). */
+  /** Row height in px; defaults to the real row's (sidebar 36, or 44 on a touch screen, menu 32, table 60). */
   rowHeight?: number;
   /** Glyph slot before the text, in px (sidebar 14, inbox 32, menu 14). 0 for none. */
   glyphSize?: number;
@@ -189,7 +189,7 @@ function Rows({ props }: { props: ListSkeletonProps }) {
 
   switch (variant) {
     case 'sidebar-row': {
-      const rowHeight = props.rowHeight ?? 36;
+      const rowHeight = props.rowHeight ?? 'var(--rail-row-height)';
       const glyphSize = props.glyphSize ?? 0;
       return (
         <>

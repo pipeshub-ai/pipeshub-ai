@@ -494,9 +494,15 @@ export class MongoDashboardRepository implements DashboardRepository {
           principalId,
           sharedBy: oid(owner.userId),
           sharedAt: now,
+          ...(change.shareId && { shareId: change.shareId }),
         })),
     ];
-    if (shares.length > MAX_SHARES) return 'too-many';
+    // An owner who read it before keeps their entry and is no reader now. Taking somebody off is never too many.
+    if (
+      shares.length > kept.length &&
+      readersIn(shares, owner.userId) > MAX_SHARES
+    )
+      return 'too-many';
     // The share revision is part of the filter, so the list is still the one read above when this matches.
     const row = await Dashboard.findOneAndUpdate(
       seen.filter,
@@ -535,6 +541,41 @@ export class MongoDashboardRepository implements DashboardRepository {
     if (!row) return null;
     const ownerUserId = String(row.ownerUserId);
     return { ownerUserId, readers: readersIn(row.shares, ownerUserId) };
+  }
+
+  async takeBackShare(
+    orgId: string,
+    id: string,
+    { shareId, gone: left }: { shareId: string; gone: readonly string[] },
+  ): Promise<void> {
+    const gone = left.map((p) => p.toLowerCase());
+    if (!allValid(orgId, id, ...gone)) return;
+    const taken = [
+      { $in: ['$$this.principalId', gone] },
+      { $eq: ['$$this.shareId', literal(shareId)] },
+    ];
+    await Dashboard.updateOne(
+      {
+        _id: id,
+        orgId,
+        $or: [
+          { 'shares.principalId': { $in: gone } },
+          { 'shares.shareId': shareId },
+        ],
+      },
+      [
+        {
+          $set: {
+            shares: {
+              $filter: { input: '$shares', cond: { $not: [{ $or: taken }] } },
+            },
+            shareRevision: { $add: ['$shareRevision', 1] },
+            sharesChangedAt: new Date(),
+          },
+        },
+      ],
+      { updatePipeline: true },
+    );
   }
 
   async listShared(
@@ -807,7 +848,8 @@ export class MongoDashboardRepository implements DashboardRepository {
                   },
                   versions: forgetIn('$versions', 'savedBy'),
                   shares: without('$shares', 'principalId', text),
-                  handOvers: without('$handOvers', 'userId', id),
+                  // The time stays: since then its owner has it, which readers are told.
+                  handOvers: forgetIn('$handOvers', 'userId'),
                   shareRevision: { $add: ['$shareRevision', 1] },
                   sharesChangedAt: {
                     $cond: [

@@ -47,7 +47,7 @@ TASK_FIELDS = (
 )
 OPPORTUNITY_FIELDS = (
     "Id", "Name", "AccountId", "StageName", "Amount", "ExpectedRevenue", "CloseDate", "Probability", "Type",
-    "Description", "OwnerId", "IsWon", "IsClosed", "CreatedDate", "LastModifiedDate",
+    "Description", "OwnerId", "IsWon", "IsClosed", "CreatedDate", "LastModifiedDate", "SystemModstamp",
 )
 REFS = {
     "OwnerId": "Owner", "AccountId": "Account", "ContactId": "Contact", "CreatedById": "CreatedBy",
@@ -398,7 +398,8 @@ async def test_a_complete_full_sync_still_starts_deletion_tracking_from_now() ->
 
 @pytest.mark.asyncio
 async def test_a_request_that_got_no_answer_stops_the_sync() -> None:
-    # No status: the connection or the sign-in failed, not the object; every later request would too.
+    # No status: the connection or the sign-in failed, not the object; every later step would fail too. Only access is
+    # tried once more, to the records and to private files: who lost it in Salesforce must not keep it while syncs break.
     order: list[str] = []
     connector = _connector(_FakeSalesforce(fail=("Case", None, "")), order)
 
@@ -406,7 +407,8 @@ async def test_a_request_that_got_no_answer_stops_the_sync() -> None:
         await _run(connector)
 
     assert not isinstance(raised.value, IncompleteSyncError)
-    assert "tasks" not in order and "permissions" not in order
+    assert "tasks" not in order
+    assert order[order.index("cases") + 1:] == ["permissions", "file_links"]
 
 
 @pytest.mark.asyncio
@@ -716,10 +718,13 @@ def _graph(connector: SalesforceConnector) -> tuple[list[str], list[str]]:
 
     tx_store = MagicMock()
     tx_store.get_nodes_by_field_in = AsyncMock(side_effect=_nodes)
+    tx_store.filter_linked_record_ids = AsyncMock(side_effect=lambda ids: ids)
     transaction = MagicMock()
     transaction.__aenter__ = AsyncMock(return_value=tx_store)
     transaction.__aexit__ = AsyncMock(return_value=False)
     connector.data_store_provider.transaction = MagicMock(return_value=transaction)
+    connector.data_store_provider.graph_provider.keys_with_edges = AsyncMock(return_value=set())
+    connector.data_store_provider.graph_provider.edge_neighbors = AsyncMock(return_value={})
     removed: list[str] = []
 
     groups: list[str] = []
@@ -872,8 +877,18 @@ class _World:
         ) -> list[dict[str, Any]]:
             return [n for n in self.graph.values() if n.get(field) in values]
 
+        async def _nodes_like(
+            *, collection: str, filters: dict[str, Any], return_fields: list[str], raise_on_error: bool = False,
+        ) -> list[dict[str, Any]]:
+            return [n for n in self.graph.values() if all(n.get(name) == value for name, value in filters.items())]
+
+        async def _linked(record_ids: list[str]) -> list[str]:
+            return record_ids
+
         tx_store = MagicMock()
         tx_store.get_nodes_by_field_in = AsyncMock(side_effect=_nodes)
+        tx_store.get_nodes_by_filters = AsyncMock(side_effect=_nodes_like)
+        tx_store.filter_linked_record_ids = AsyncMock(side_effect=_linked)
         transaction = MagicMock()
         transaction.__aenter__ = AsyncMock(return_value=tx_store)
         transaction.__aexit__ = AsyncMock(return_value=False)
@@ -883,8 +898,8 @@ class _World:
         async def _new(pairs: list[tuple[Any, Any]]) -> None:
             for record, _ in pairs:
                 self.graph[record.external_record_id] = {
-                    "externalRecordId": record.external_record_id, "connectorId": c.connector_id,
-                    "externalGroupId": record.external_record_group_id,
+                    "_key": record.id, "externalRecordId": record.external_record_id, "connectorId": c.connector_id,
+                    "externalGroupId": record.external_record_group_id, "recordType": record.record_type.value,
                 }
 
         c.data_entities_processor.on_new_records = AsyncMock(side_effect=_new)

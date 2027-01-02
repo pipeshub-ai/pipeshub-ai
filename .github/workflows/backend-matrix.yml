@@ -180,6 +180,9 @@ on:
       # Where real-graph tests live.
       - 'backend/python/tests/integration/*.py'
       - 'backend/python/tests/integration/graph_db/**'
+      # The per-person Notion cases on the graph stores run this connector.
+      - 'backend/python/app/connectors/sources/notion/**'
+      - 'backend/python/app/connectors/core/base/user_access.py'
       # The cleanup contract (tests/cleanup_contract) and the cleanup code it reaches outside services/graph_db and vector_db.
       - 'backend/python/tests/cleanup_contract/**'
       - 'backend/python/app/connectors/services/trash_purge.py'
@@ -839,6 +842,7 @@ jobs:
           IMAGE: pgvector/pgvector:0.8.7-pg17-bookworm@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
         run: |
           set -euo pipefail
+          .github/scripts/docker_pull_retry.sh "$IMAGE"
           docker run -d --name pg-kv-it -p 127.0.0.1:5442:5432 -e POSTGRES_HOST_AUTH_METHOD=trust "$IMAGE"
           for _ in $(seq 1 60); do pg_isready -h 127.0.0.1 -p 5442 -U postgres && break; sleep 1; done
           python -m venv "$RUNNER_TEMP/migrate-venv"
@@ -854,6 +858,8 @@ jobs:
         run: |
           files=()
           for f in $COMPOSE; do files+=(-f "$f"); done
+          # shellcheck disable=SC2086
+          "$GITHUB_WORKSPACE/.github/scripts/docker_pull_retry.sh" --compose $COMPOSE -- $SERVICES
           # shellcheck disable=SC2086
           docker compose "${files[@]}" up -d --wait --wait-timeout 300 $SERVICES
 

@@ -31,9 +31,9 @@ test.beforeAll(() => {
   ownersWords = [seed.hidden, ...new Set(JSON.stringify(seed.definition).match(/[^"]+-dash-[^"]+/g) ?? [])];
   expect(ownersWords, 'the project, the ticket and the project that never was').toHaveLength(4);
 });
-// The reader's copy and the owner's dashboard, also after a failure.
+// The owner's dashboard and the reader's copy, also after a failure. The owner first: whoever only reads one cannot delete it.
 test.afterAll(async ({ browser }) => {
-  for (const who of [ADMIN, MEMBER]) {
+  for (const who of [MEMBER, ADMIN]) {
     const page = await browser.newPage(SOMEBODY);
     const api = await signedIn(page, who);
     for (const made of [title, pinned]) await takeAway(api, made);

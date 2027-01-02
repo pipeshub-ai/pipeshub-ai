@@ -64,8 +64,8 @@ describe('content importers: documents become rows', () => {
     const d = {
       _id: I, orgId: O, ownerUserId: U, version: 2, shareRevision: 3, nextTile: 4, definition, savedBy: null, savedAt: T, createdAt: T,
       versions: [{ version: 1, definition: { title: 'old' }, savedBy: U, savedAt: T }],
-      shares: [{ principalType: 'user', principalId: O, sharedBy: null, sharedAt: T }, { principalType: 'user', principalId: U, sharedBy: U, sharedAt: T }],
-      handOvers: [{ userId: O, at: T }, { userId: U, at: T }],
+      shares: [{ principalType: 'user', principalId: O, sharedBy: null, sharedAt: T }, { principalType: 'user', principalId: U, sharedBy: U, sharedAt: T, shareId: 's-1' }],
+      handOvers: [{ userId: O, at: T }, { userId: null, at: T }, { userId: U, at: T }],
     }
     const plain = { ...d, _id: U, versions: undefined, shares: undefined, handOvers: undefined, repeatKey: 'k', repeatDigest: 'x', place: 7, sharesChangedAt: T, sharingStoppedBy: O, sharingStoppedAt: T }
     const st = await importDashboardDocs(tx, 'dashboards', [d, plain, { ...d, ownerUserId: undefined }, { ...d, definition: ['no'] }, { ...plain, pendingUntil: T }])
@@ -75,8 +75,8 @@ describe('content importers: documents become rows', () => {
       { org_id: O, id: U, owner_user_id: U, version: 2, share_revision: 3, next_tile: 4, definition, saved_by: null, saved_at: T, repeat_key: 'k', repeat_digest: 'x', place: 7, created_at: T, shares_changed_at: T, sharing_stopped_by: O, sharing_stopped_at: T },
     ])
     expect(writes['dashboards.dashboard_versions']).to.deep.equal([{ ...at, version: 1, definition: { title: 'old' }, saved_by: U, saved_at: T }])
-    expect(writes['dashboards.dashboard_shares']!.map((r) => [r.pos, r.principal_id, r.shared_by])).to.deep.equal([[1, O, null], [2, U, U]])
-    expect(writes['dashboards.dashboard_hand_overs']!.map((r) => [r.pos, r.user_id])).to.deep.equal([[1, O], [2, U]])
+    expect(writes['dashboards.dashboard_shares']!.map((r) => [r.pos, r.principal_id, r.shared_by, r.share_id])).to.deep.equal([[1, O, null, null], [2, U, U, 's-1']])
+    expect(writes['dashboards.dashboard_hand_overs']!.map((r) => [r.pos, r.user_id])).to.deep.equal([[1, O], [2, null], [3, U]])
     expect(st.skipped).to.have.length(3)
     expect(st.skipped[2], 'nobody was shown it').to.deep.equal({ id: U, reason: 'dashboard whose making was not finished' })
     expect(MAPPINGS.find((m) => m.collection === 'dashboards')!.skip!({ ...plain, pendingUntil: T })).to.equal('dashboard whose making was not finished')

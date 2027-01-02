@@ -62,6 +62,8 @@ export interface SharingState {
   readers?: { id: string; name: string | null; since: string }[];
   /** An administrator took every reader off, until it is shared again. */
   sharingStopped?: { by: string | null; at: string } | null;
+  /** False while the licence does not cover sharing: then nobody else opens it, whoever is among the readers. */
+  sharingAvailable: boolean;
 }
 
 export interface OwnDashboard extends OpenedDashboard, SharingState {
@@ -200,6 +202,9 @@ export interface ReaderChange {
   parts: string[];
   title?: string;
   text?: string;
+  /** Of the dashboard itself, when it changes; `viewer`: the zone of whoever is looking. */
+  timezone?: string;
+  weekStartsOn?: string;
   /** Absent for a text, for a tile that cannot be counted here, and while it cannot be read. */
   sentence?: SentencePart[];
 }

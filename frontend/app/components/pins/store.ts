@@ -28,6 +28,8 @@ interface Writes {
   made: number;
   /** The pin as the server has it, as far as is known here: what shows again when the last change is refused. */
   kept: PinnedItem | undefined;
+  /** The item was deleted meanwhile: no answer on its way brings it back. */
+  gone: boolean;
 }
 let writing = new Map<string, Writes>();
 /** A list came that may not know of a change made here: another is asked for once all are answered. */
@@ -70,7 +72,7 @@ export const usePinsStore = create<PinsState>()((set, get) => ({
   forget: (item) => {
     deleted.push(item);
     const writes = writing.get(keyOf(item));
-    if (writes) writes.kept = undefined;
+    if (writes) Object.assign(writes, { kept: undefined, gone: true });
     const { items } = get();
     if (items?.some(same(item))) set({ items: items.filter((other) => !same(item)(other)) });
   },
@@ -80,7 +82,7 @@ export const usePinsStore = create<PinsState>()((set, get) => ({
     const others = () => (get().items ?? []).filter((other) => !same(item)(other));
     const key = keyOf(item);
     const earlier = writing.get(key);
-    const writes: Writes = earlier ?? { last: Promise.resolve(), made: 0, kept: (get().items ?? []).find(same(item)) };
+    const writes: Writes = earlier ?? { last: Promise.resolve(), made: 0, kept: (get().items ?? []).find(same(item)), gone: false };
     writing.set(key, writes);
     const mine = (writes.made += 1);
     const isLast = () => writes.made === mine;
@@ -94,7 +96,7 @@ export const usePinsStore = create<PinsState>()((set, get) => ({
         if (pinned) kept = await PinsApi.pin(item.kind, item.id);
         else await PinsApi.unpin(item.kind, item.id);
         if (!live()) return;
-        writes.kept = kept;
+        writes.kept = writes.gone ? undefined : kept;
         if (kept && isLast()) set({ items: (get().items ?? []).map((other) => (same(item)(other) ? kept : other)) });
       } catch (error) {
         if (live() && isLast()) {

@@ -51,7 +51,9 @@ export interface Printing {
 export function usePrint(tiles: Tiles): Printing {
   const [waiting, setWaiting] = useState(false);
   const going = useRef<AbortController | null>(null);
+  const delayed = useRef<ReturnType<typeof setTimeout>>(undefined);
   const cancel = useCallback(() => {
+    clearTimeout(delayed.current);
     going.current?.abort();
     going.current = null;
     setWaiting(false);
@@ -72,7 +74,8 @@ export function usePrint(tiles: Tiles): Printing {
       if (!isThere) return;
     }
     // Once the menu or the dialog is gone.
-    setTimeout(() => window.print(), 100);
+    clearTimeout(delayed.current);
+    delayed.current = setTimeout(() => window.print(), 100);
   };
   return { waiting, print: () => void print(), printNow: () => going.current?.abort(), cancel };
 }

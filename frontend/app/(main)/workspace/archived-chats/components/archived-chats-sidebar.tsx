@@ -336,7 +336,7 @@ function AgentGroupSection({
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
                       display: 'block',
-                      lineHeight: `${CHAT_ITEM_HEIGHT}px`,
+                      lineHeight: CHAT_ITEM_HEIGHT,
                       color: isActive ? 'var(--slate-12)' : 'var(--slate-11)',
                       fontWeight: isActive ? 500 : 400,
                     }}
@@ -540,7 +540,7 @@ export function ArchivedChatsSidebar({
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
                             display: 'block',
-                            lineHeight: `${CHAT_ITEM_HEIGHT}px`,
+                            lineHeight: CHAT_ITEM_HEIGHT,
                             color: isActive ? 'var(--slate-12)' : 'var(--slate-11)',
                             fontWeight: isActive ? 500 : 400,
                           }}

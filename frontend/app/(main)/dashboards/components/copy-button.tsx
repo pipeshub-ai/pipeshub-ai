@@ -40,9 +40,10 @@ export function CopyButton({ dashboard, onOutdated }: { dashboard: SharedDashboa
       if (statusCode >= 400 && statusCode < 500) key.current = null;
       const reason = reasonOf(error);
       if (reason === 'too_many_dashboards') toast.error(t('dashboards.shared.copyTooMany'));
+      else if (reason === 'newer_version') toast.error(t('dashboards.page.newer'));
       else toast.error(t(reason === 'version_changed' ? 'dashboards.shared.copyChanged' : 'dashboards.shared.copyFailed'));
       // Changed, or no longer shared: the page reads it again and says which.
-      if (reason === 'version_changed' || statusCode === 404) onOutdated();
+      if (reason === 'version_changed' || reason === 'newer_version' || statusCode === 404) onOutdated();
     } finally {
       setCopying(false);
     }

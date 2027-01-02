@@ -237,6 +237,7 @@
     "uploadFailedDefault": "上传失败",
     "uploadIncomplete": "上传未完成",
     "serverError": "服务器端上传失败",
+    "pictureNeedsModel": "读取图片需要 AI 模型。连接模型后，请重新上传此图片。",
     "skippedFolderFailed": "已跳过：文件夹创建失败",
     "genericFailureHint": "上传失败。请重试或使用受支持的文件类型。",
     "ariaFailed": "{{name}}，上传失败",
@@ -2590,6 +2591,17 @@
         "description": "PipesHub 已从备份还原。在您的程序重新发送全部内容之前，此来源对读者保持关闭。之后请让运行您的 PipesHub 服务器的人员重新开放它。",
         "closedTitle": "来源已关闭",
         "closedDescription": "在您的程序重新发送全部内容之前，此来源对读者保持关闭。之后请让运行您的 PipesHub 服务器的人员重新开放它。"
+      },
+      "details": {
+        "title": "详细信息",
+        "type": "类型",
+        "typeValue": "内容由您的程序发送"
+      },
+      "card": {
+        "noCredential": "没有凭据。请创建一个，以便您的程序发送内容。",
+        "failed": "无法编入索引的记录：{{count}}",
+        "open": "管理 {{name}}",
+        "records": "共 {{total}}，已索引 {{indexed}}，等待中 {{waiting}}，失败 {{failed}}"
       }
     },
     "users": {
@@ -4740,6 +4752,8 @@
         "message": "{{name}} 目前已启用。若要{{action}}，系统会先自动将其禁用。是否继续？",
         "messageNoName": "此连接器目前已启用。若要{{action}}，系统会先自动将其禁用。是否继续？",
         "removeMessage": "{{name}} 将被禁用，并连同其所有记录一起删除。此操作无法撤销。",
+        "restartMessage": "{{name}} 已启用。为保存更改，PipesHub 会暂时将其停用，然后重新启用，并使用新设置开始同步。",
+        "restartProceed": "保存并重新启动",
         "proceed": "禁用并继续",
         "proceeding": "正在禁用...",
         "cancel": "取消",
@@ -5453,7 +5467,19 @@
           "byType": "按类型",
           "showDetails": "显示详情",
           "hideDetails": "隐藏详情",
-          "onHold": "等待中：索引已暂停"
+          "onHold": "等待中：索引已暂停",
+          "inProgress": {
+            "title": "正在索引",
+            "row": "当前正在索引"
+          },
+          "queued": {
+            "title": "排队中",
+            "row": "正在排队等待索引"
+          },
+          "notSupported": "不支持",
+          "infoLabel": "“{{cell}}”包含哪些内容",
+          "indexed": "已索引",
+          "indexingFailed": "索引失败"
         },
         "actions": {
           "syncNow": "立即同步",
@@ -5464,9 +5490,6 @@
           "showAll": "显示全部 {{n, number}} 项",
           "showFewer": "收起"
         },
-        "notIndexed": {
-          "title": "未索引（因设置或内容本身）"
-        },
         "status": {
           "FAILED": "无法索引",
           "ENABLE_MULTIMODAL_MODELS": "需要能读取图片的 AI 模型",
@@ -5475,7 +5498,8 @@
           "EMPTY": "空",
           "SKIPPED": "已跳过",
           "PAUSED": "已暂停",
-          "PASSWORD_PROTECTED": "受密码保护"
+          "PASSWORD_PROTECTED": "受密码保护",
+          "NOT_STARTED": "未开始"
         },
         "history": {
           "title": "最近同步",
@@ -5691,10 +5715,16 @@
           "title": "将你的账户连接到 {{name}}",
           "description": "粘贴你自己的 {{source}} 账户中的个人访问令牌。PipesHub 只会向你显示你的账户可以打开的页面。",
           "howTo": "如何创建个人访问令牌",
+          "stepOpen": "打开你的 {{source}} 令牌页面",
+          "stepCreate": "选择 New token，勾选 Notion API 权限并设置最长一年的有效期，然后创建。",
+          "stepPaste": "复制令牌并粘贴到下方。",
+          "cannotCreate": "无法创建令牌？有些 {{source}} 工作空间只允许所有者创建。你可以改为登录。",
+          "signInInstead": "改为使用 {{source}} 登录",
+          "useToken": "改用令牌",
+          "useTokenHint": "你只能看到在 {{source}} 中选择的页面。使用个人访问令牌可以看到你能打开的所有页面。",
           "tokenLabel": "个人访问令牌",
           "submitting": "正在连接…",
           "errorFallback": "无法连接你的账户，请重试。",
-          "signInHint": "{{source}} 只列出你拥有完全访问权限的页面。所选页面的子页面（包括新建的）都会包含在内。之后如需添加更多页面，请重新登录。",
           "signingIn": "正在等待 {{source}}…",
           "signInFailed": "登录未完成。请重试。",
           "popupBlocked": "浏览器拦截了登录窗口。请允许此网站的弹出窗口后重试。",
@@ -5750,14 +5780,13 @@
         "link": {
           "title": "连接你的 {{source}} 账户",
           "forEmail": "适用于 {{email}}",
-          "continue": "继续前往 {{source}}",
           "loading": "正在检查链接…",
           "alreadyConnected": "你的 {{source}} 账户已连接。",
           "openApp": "打开 PipesHub",
           "expired": "此链接已过期或已被使用。请向管理员索取新链接，或在 PipesHub 的“您的个人连接器”中连接。",
           "optedOut": "你将不会再收到此连接器的提醒。",
           "error": "出了点问题。请一分钟后重试。",
-          "noSignIn": "此连接器使用个人访问令牌。打开 PipesHub，在通知中选择“连接”来粘贴你的令牌。",
+          "noSignIn": "此连接器使用个人访问令牌。打开 PipesHub，选择“连接”来粘贴你的令牌。",
           "done": "{{name}} 已连接。几分钟后，你的页面将出现在 PipesHub 搜索中。",
           "doneUnnamed": "你的账户已连接。几分钟后，你的页面将出现在 PipesHub 搜索中。",
           "failedTitle": "无法连接",
@@ -5771,12 +5800,8 @@
         "workspace": {
           "noun": "工作空间",
           "connectorNoun": "连接器",
-          "chooseNamed": "当 {{source}} 询问时，请选择 {{workspace}}。",
-          "askNamed": "{{source}} 可能会询问要选择哪个工作空间。请向管理员确认 {{name}} 使用的是哪一个。",
           "tokenChooseNamed": "请在 {{workspace}} 中创建令牌。",
           "tokenAskNamed": "请向管理员确认 {{name}} 使用的是哪个 {{source}} 工作空间。",
-          "choose": "当 {{source}} 询问时，请选择 {{workspace}} 工作空间。",
-          "ask": "{{source}} 可能会询问要选择哪个工作空间。请向管理员确认 {{name}} 连接器使用的是哪一个。",
           "tokenChoose": "请在 {{workspace}} 工作空间中创建令牌。",
           "tokenAsk": "请向管理员确认 {{name}} 连接器使用的是哪个 {{source}} 工作空间。"
         },
@@ -5790,7 +5815,6 @@
         "disconnectDialog": {
           "title": "要断开你在 {{name}} 上的账号吗？",
           "message": "重新连接之前，你将看不到此连接器的结果。",
-          "pickAgain": "要重新连接，请登录 {{source}} 并重新选择页面。",
           "confirming": "正在断开…"
         },
         "disconnected": "已断开与 {{name}} 的连接"
@@ -12465,7 +12489,11 @@
     },
     "member": {
       "title": "工作区尚未完成设置",
-      "body": "请让工作区管理员完成工作区设置。"
+      "body": "请让工作区管理员完成工作区设置。",
+      "llm": {
+        "title": "尚未设置 AI 模型",
+        "body": "请让工作区管理员连接一个模型。准备就绪后，您即可在此提问。"
+      }
     },
     "askAgain": "立即提问",
     "dismiss": "关闭"
@@ -12775,6 +12803,8 @@
       "hint": "以下内容对他们来说是新的：",
       "removed": "此图块将被移除。",
       "notSaid": "此图块没有说明统计内容。",
+      "viewerTimezone": "日期按查看者所在时区计算。",
+      "weekStart": "每周的第一天：{{day}}",
       "confirm": "保存"
     },
     "history": {
@@ -12972,7 +13002,8 @@
       "unread": "暂时无法读取图块统计的内容，因此未添加任何人。请稍后重试。",
       "notDescribed": "未添加任何人。每个图块都说明统计内容后才能分享。",
       "notMembers": "其中一人已不再是成员。请重新选择。",
-      "left": "已离开的人"
+      "left": "已离开的人",
+      "notLicensed": "无法添加任何人：当前许可证不支持分享仪表板。请让管理员检查“许可证”页面。您仍然可以移除人员。"
     },
     "shared": {
       "by": "由 {{name}} 分享",
@@ -12985,7 +13016,8 @@
       "copyTooMany": "您的仪表板数量已达到每人上限。请删除一个后再保存。",
       "copyFailed": "无法创建副本。请重试。",
       "stoppedBy": "{{name}} 已停止分享（{{when}}）。现在只有您能打开。",
-      "stopped": "管理员已停止分享（{{when}}）。现在只有您能打开。"
+      "stopped": "管理员已停止分享（{{when}}）。现在只有您能打开。",
+      "paused": "分享已暂停，因为当前许可证不包含此功能。现在只有您能打开。许可证包含此功能后，您分享过的人可以再次阅读。"
     }
   }
 }

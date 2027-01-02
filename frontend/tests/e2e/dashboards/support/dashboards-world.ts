@@ -22,6 +22,8 @@ export interface World {
   failWith: (status: number | null) => void;
   /** From now on no request for results is answered, until what this gives back is called. */
   hold: () => () => void;
+  /** The same for saves. */
+  holdSaves: () => () => void;
   deleted: string[];
   /** Bodies of the saves and of the restores, in order. */
   saved: { version: number; shareRevision: number; confirmAudience?: number; definition: Dashboard['definition'] }[];
@@ -41,7 +43,7 @@ export async function serveDashboards(page: Page, tiles: ServedTile[], { admin =
     await page.route(/\/api\/v1\/users\/[^/?]+(\?|$)/, (route) =>
       json(route, { _id: ME.userId, userId: ME.userId, orgId: ME.orgId, fullName: 'Mei Lin', firstName: 'Mei', lastName: 'Lin', email: 'mei@example.test', hasLoggedIn: true, role: 'member' }));
   }
-  const world: World = { asked: [], deleted: [], saved: [], restored: [], failWith: () => undefined, hold: () => () => undefined, saveElsewhere: () => undefined };
+  const world: World = { asked: [], deleted: [], saved: [], restored: [], failWith: () => undefined, hold: () => () => undefined, holdSaves: () => () => undefined, saveElsewhere: () => undefined };
   let failing: number | null = null;
   world.failWith = (status) => {
     failing = status;
@@ -50,6 +52,12 @@ export async function serveDashboards(page: Page, tiles: ServedTile[], { admin =
   world.hold = () => {
     let release = () => undefined as void;
     held = new Promise((done) => { release = done; });
+    return release;
+  };
+  let heldSaves = Promise.resolve();
+  world.holdSaves = () => {
+    let release = () => undefined as void;
+    heldSaves = new Promise((done) => { release = done; });
     return release;
   };
   await page.route('**/api/v1/configurationManager/platform/feature-flags/effective', (route) =>
@@ -65,6 +73,7 @@ export async function serveDashboards(page: Page, tiles: ServedTile[], { admin =
     version: 3,
     shareRevision: shared ? 1 : 0,
     readers: shared ? [{ id: 'u-9', name: 'Ada Moreno', since: '2026-06-02T08:00:00Z' }] : [],
+    sharingAvailable: true,
     definition: {
       schemaVersion: 1,
       title: TITLE,
@@ -114,10 +123,11 @@ export async function serveDashboards(page: Page, tiles: ServedTile[], { admin =
     next(dashboard.definition!.title);
     return json(route, dashboard);
   });
-  await page.route(/\/api\/v1\/dashboards\/d-1(\?|$)/, (route) => {
+  await page.route(/\/api\/v1\/dashboards\/d-1(\?|$)/, async (route) => {
     if (route.request().method() === 'PUT') {
       const body = route.request().postDataJSON() as World['saved'][number];
       world.saved.push(body);
+      await heldSaves;
       if (body.version !== dashboard.version) return json(route, lost, 409);
       if (shared && body.confirmAudience !== 1) {
         const [first, ...others] = body.definition!.tiles;

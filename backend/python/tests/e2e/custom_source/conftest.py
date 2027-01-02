@@ -92,6 +92,7 @@ def standin(install: Install) -> Iterator[Standin]:
     install.standin.leak.clear()
     install.standin.store_down = 0
     install.standin.combine_all = True
+    install.standin.groups_offered = False
 
 
 @pytest.fixture

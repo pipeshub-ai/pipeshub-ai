@@ -543,8 +543,15 @@ class ConfluenceCloudPermissionsMixin:
                     result = await self._sync_content(
                         space.short_name, record_type, defer_checkpoint=True, within_ids=chunk,
                     )
-                    # One the search did not return (its index behind) is checked again next sync.
-                    failed.update(chunk if not result.complete else set(chunk) - set(result.seen))
+                    if not result.complete:
+                        failed.update(chunk)
+                        continue
+                    # The sync applies the content filters, so a stored page they now leave out is not returned: its
+                    # access is read again by id all the same, or a removed reader keeps it. One that read cannot find
+                    # either (its index behind) is checked again next sync.
+                    unreturned = sorted(set(chunk) - set(result.seen))
+                    if unreturned:
+                        failed.update(await self._refresh_access_by_ids(space.short_name, record_type, unreturned, by_id))
                 if changed:
                     self.logger.debug(
                         f"Synced {len(changed)} {record_type.value} items in space {space.short_name} again: "
@@ -654,7 +661,8 @@ class ConfluenceCloudPermissionsMixin:
             if record_type == RecordType.FILE:
                 listing, by_ids = datasource.get_folders_v1, {"folder_ids": chunk, "folder_ids_operator": "in"}
             elif record_type == RecordType.CONFLUENCE_PAGE:
-                listing, by_ids = datasource.get_pages_v1, {"within_ids": chunk}
+                # A placeholder may be archived; the search holds current content only unless asked.
+                listing, by_ids = datasource.get_pages_v1, {"within_ids": chunk, "content_statuses": ["current", "archived"]}
             else:
                 listing, by_ids = datasource.get_blogposts_v1, {"within_ids": chunk}
             token: str | None = None
@@ -711,6 +719,8 @@ class ConfluenceCloudPermissionsMixin:
             RecordType.CONFLUENCE_BLOGPOST: datasource.get_blogposts_v1,
             RecordType.FILE: datasource.get_folders_v1,
         }[record_type]
+        # Pages only: a blog post has no archived status. Without it a stored archived page is never re-checked.
+        statuses = {"content_statuses": ["current", "archived"]} if record_type == RecordType.CONFLUENCE_PAGE else {}
         found: dict[str, str | None] = {}
         token: str | None = None
         followed: set[str] = set()
@@ -719,7 +729,7 @@ class ConfluenceCloudPermissionsMixin:
             try:
                 response = await listing(
                     space_key=space_key, expand=RESTRICTION_EXPAND_PARAMS, start=offset, cursor=cursor,
-                    limit=RESTRICTION_LISTING_LIMIT,
+                    limit=RESTRICTION_LISTING_LIMIT, **statuses,
                 )
                 data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
             except AtlassianQuotaExhausted:
@@ -823,6 +833,9 @@ class ConfluenceCloudPermissionsMixin:
                         expand="version,space,history.lastUpdated,ancestors",
                         start=start_offset,
                         cursor=cursor_token,
+                        # The search holds current content only otherwise, so a stored archived page whose
+                        # restriction changed would keep its old readers until a full sync.
+                        content_statuses=["current", "archived"],
                     )
 
                     if not response or response.status != HttpStatusCode.SUCCESS.value:

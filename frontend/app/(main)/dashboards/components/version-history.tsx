@@ -42,10 +42,12 @@ export function VersionHistory({ dashboard, open, onOpenChange, onReload }: Vers
     try {
       const { items } = await DashboardsApi.versions(id);
       if (mine === turn.current) setVersions(items);
-    } catch {
-      if (mine === turn.current) setFailure('load');
+    } catch (error) {
+      if (mine !== turn.current) return;
+      if (accessEnded(error)) onReload();
+      else setFailure('load');
     }
-  }, [id]);
+  }, [id, onReload]);
 
   useEffect(() => {
     if (!open) return;

@@ -28,7 +28,7 @@ export const CREATE_TRIES = MAX_DASHBOARDS;
 export const PENDING_MS = 60 * 60 * 1000;
 export const NO_PLACE_FOUND =
   'other creates of the same person kept taking the place of this one';
-/** Hand-overs a dashboard remembers. Past that the oldest entry goes, and that person can no longer get it back. */
+/** Hand-overs a dashboard remembers, those of erased people without their name. Past that the oldest entry goes, and that person can no longer get it back. */
 export const KEPT_HAND_OVERS = 10;
 
 /** A person in their organisation, as the session names them; never ids a client sent. */
@@ -132,6 +132,8 @@ export interface ExpectedState {
 export interface ShareChange {
   add?: SharePrincipal[];
   remove?: SharePrincipal[];
+  /** One id for this share, kept with everybody it adds: what it gave can be taken back when it fails, and nothing else. */
+  shareId?: string;
 }
 
 /** Somebody else's dashboard, as the store gives it to a reader: not who else reads it, nor who saved it. */
@@ -257,6 +259,16 @@ export interface DashboardRepository {
     id: string,
     by: string,
   ): Promise<{ ownerUserId: string; readers: number } | null>;
+
+  /**
+   * Takes back a share that failed after it was written, in one write and whoever owns the dashboard by now: everybody who is
+   * `gone`, and whoever has it from the share `shareId`. Nothing when none of them reads it.
+   */
+  takeBackShare(
+    orgId: string,
+    id: string,
+    what: { shareId: string; gone: readonly string[] },
+  ): Promise<void>;
 
   /** For an administrator, as `unshareAll`: which dashboards of this person somebody else reads, the latest change first. */
   listShared(

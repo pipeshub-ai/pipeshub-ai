@@ -7,24 +7,21 @@ import {
 import type { Container } from 'inversify';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { servesNoRoute } from '../../../libs/http/serving-router';
+import { addSharingRoutes } from '../../../ee/modules/dashboard-sharing/routes/sharing.routes';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireAppSession } from '../../../libs/middlewares/require-app-session.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import type { AppConfig } from '../../tokens_manager/config/config';
-import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
 import { createDashboardsController } from '../controller/dashboards.controller';
 import { requirePerson } from '../middlewares/require-person.middleware';
 import { quietValidation } from '../refusals';
 import { TileService } from '../services/tile-service';
 import {
-  adminUnshareSchema,
   copyDashboardSchema,
   createDashboardSchema,
   listDashboardsSchema,
-  listSharedSchema,
   openDashboardSchema,
-  peopleSchema,
   previewSchema,
   restoreDashboardSchema,
   resultsSchema,
@@ -159,37 +156,7 @@ export function createDashboardsRouter(container: Container): Router {
     dashboards.takeOutUnseen,
   );
 
-  for (const [act, run] of [
-    ['share', dashboards.share],
-    ['unshare', dashboards.unshare],
-  ] as const)
-    router.post(
-      `/:dashboardId/${act}`,
-      authenticate,
-      requireAppSession,
-      requirePerson,
-      ValidationMiddleware.validate(peopleSchema),
-      run,
-    );
-  // An administrator can stop a share without seeing what is shared. The role is read from the store at each request.
-  router.get(
-    '/admin/shared',
-    authenticate,
-    requireAppSession,
-    requirePerson,
-    userAdminCheck,
-    ValidationMiddleware.validate(listSharedSchema),
-    dashboards.listShared,
-  );
-  router.post(
-    '/:dashboardId/admin-unshare',
-    authenticate,
-    requireAppSession,
-    requirePerson,
-    userAdminCheck,
-    ValidationMiddleware.validate(adminUnshareSchema),
-    dashboards.adminUnshare,
-  );
+  addSharingRoutes(router, authenticate);
 
   router.use(quietValidation);
 

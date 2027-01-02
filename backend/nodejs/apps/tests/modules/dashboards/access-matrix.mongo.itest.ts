@@ -8,7 +8,7 @@ import { OAuthApp } from '../../../src/modules/oauth_provider/schema/oauth.app.s
 import { Org } from '../../../src/modules/user_management/schema/org.schema';
 import { Users } from '../../../src/modules/user_management/schema/users.schema';
 import { describeDashboardRoutes, type RoutesWorld } from '../../stores/contract/dashboard-routes.contract';
-import { describeSharingRoutes } from '../../stores/contract/dashboard-sharing-routes.contract';
+import { describeSharingRoutes } from '../../ee/modules/dashboard-sharing/dashboard-sharing-routes.contract';
 
 const uri = process.env.MONGO_IT_URI;
 if (!uri) throw new Error('MONGO_IT_URI must be set for the MongoDB tests');

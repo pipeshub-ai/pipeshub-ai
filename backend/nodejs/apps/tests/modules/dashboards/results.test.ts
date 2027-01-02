@@ -130,7 +130,7 @@ describe('dashboards API: what is counted', () => {
     api.answer = () => ({ body: description });
     const got = await api.call('GET', `/${DASHBOARD}?timezone=Europe/Berlin`, as());
     expect(got.body).to.deep.equal({
-      id: DASHBOARD, relation: 'owner', version: 3, shareRevision: 0, definition: twoTiles(), withheld: null, description, readers: [], sharingStopped: null, ownedSince: null,
+      id: DASHBOARD, relation: 'owner', version: 3, shareRevision: 0, sharingAvailable: true, definition: twoTiles(), withheld: null, description, readers: [], sharingStopped: null, ownedSince: null,
       savedAt: '2026-05-01T10:00:00.000Z', createdAt: '2026-04-01T10:00:00.000Z',
     });
     expect(api.asked[0]).to.deep.include({ path: '/api/v1/dashboard-tiles/describe', body: { definition: twoTiles(), timezone: 'Europe/Berlin' } });

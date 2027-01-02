@@ -248,7 +248,8 @@
         "has_link",
         "edited",
         "writer_kind",
-        "posting_app"
+        "posting_app",
+        "is_folder"
       ]
     },
     "Alias": {

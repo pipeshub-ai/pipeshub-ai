@@ -136,6 +136,7 @@ from app.agents.agent_loop.hooks import (
     sync_visible_tools_for_prompt,
 )
 from app.agents.agent_loop.hooks.attachment_resolver import default_message_budget
+from app.agents.agent_loop.hooks.code_graph_unlock import CODE_GRAPH_TOOLSET
 from app.agents.agent_loop.hooks.context_reduction import report_context_reduction
 from app.agents.agent_loop.hooks.flow_guard import build_legacy_flow_guard
 from app.agents.agent_loop.hooks.progressive_tools import (
@@ -318,27 +319,14 @@ _DOMAIN_SHARED_NAV_TOOL_NAMES: frozenset[str] = frozenset({
 
 # Code structure is cross-cutting: the exploring agent is where code questions
 # land, and routing them back through the parent costs a turn and loses the
-# child's context. The full codegraph set ships as shared so a search that
-# unlocks the toolset can walk edges and read symbols without another
-# delegation.
+# child's context. Every loaded codegraph tool ships as shared (read from the
+# registry, so a new tool cannot be left off) so a search that unlocks the
+# toolset can walk edges and read symbols without another delegation.
 #
 # SHARED, never claimed. `plan_domain_agents` claiming is exclusive, so listing
-# these on a definition would take them OFF the parent -- flipping
-# `surfaces.code_graph` to False and deleting the tool's own entry from the
-# parent's source list. Shared names never enter `claimed`, which is the same
-# mechanism `_DOMAIN_SHARED_NAV_TOOL_NAMES` relies on.
-_DOMAIN_SHARED_CODE_TOOL_NAMES: frozenset[str] = frozenset({
-    "codegraph__query_code_graph",
-    "codegraph__get_neighbour",
-    "codegraph__read_code",
-    "codegraph__find_symbol_path",
-    "codegraph__search_code",
-    "codegraph__outline",
-    "codegraph__impact",
-    "codegraph__impact_of_diff",
-    "codegraph__history",
-    "codegraph__entry_points",
-})
+# these on a definition would take them OFF the parent, deleting the tool's own
+# entry from the parent's source list. Shared names never enter `claimed`, which
+# is the same mechanism `_DOMAIN_SHARED_NAV_TOOL_NAMES` relies on.
 # The named-entity and typed-value tools, SHARED with the exploration child
 # (`reads_entities`) the same way: the child explores "documents over $50k" or
 # "everything naming Acme" with them, and the parent keeps them. Filtered
@@ -1064,7 +1052,7 @@ class PipesHubAgentFactory:
                     (DOMAIN_SHARED_SKILL_TOOL_NAMES if skill_manager is not None else frozenset())
                     | _DOMAIN_SHARED_NAV_TOOL_NAMES
                 ),
-                code_tool_names=_DOMAIN_SHARED_CODE_TOOL_NAMES,
+                code_tool_names=frozenset(tool_registry.tools_in_toolset(CODE_GRAPH_TOOLSET) or ()),
                 entity_tool_names=frozenset(
                     _initial_entity_tool_grant(list(_DOMAIN_SHARED_ENTITY_TOOL_NAMES), context)
                 ),

@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { setDashboardRepository } from '../../../src/libs/repositories/dashboard';
+import { getUserRepository } from '../../../src/libs/repositories/user';
 import { readStored } from '../../../src/modules/dashboards/contract/reader';
 import { DashboardsFeature } from '../../../src/modules/dashboards/feature';
 import { DashboardsHttp, refusalOf, type Answer } from './support/dashboards-http';
@@ -36,9 +37,19 @@ describe('dashboards API: bringing a version back', () => {
     const kept = readStored(twoTiles('As it was'));
     const saveVersion = sinon.spy(async () => dashboard({ version: 4, definition: kept }));
     setDashboardRepository({ ...oneDashboard(), findVersion: async () => kept, saveVersion } as never);
-    expect((await restore()).status).to.equal(200);
+    const { status, body } = await restore();
+    expect([status, body.version, body.definition.title, body.readers]).to.deep.equal([200, 4, 'As it was', []]);
     expect(saveVersion.firstCall.args.slice(2)).to.deep.equal([{ version: 3, shareRevision: 0 }, kept.data, false]);
     expect(api.asked, 'nothing is counted').to.deep.equal([]);
+  });
+
+  it('a save or a restore that is stored is a yes, also where nobody can say who reads it now', async () => {
+    const kept = readStored(twoTiles('As it was'));
+    const saved = dashboard({ version: 4, definition: kept, shares: [{ principal: { type: 'user', id: ADA.replace(/.$/, '0') }, sharedBy: ADA, sharedAt: new Date() }] });
+    setDashboardRepository({ ...oneDashboard(), findVersion: async () => kept, saveVersion: async () => saved } as never);
+    (getUserRepository().listNamesByIds as sinon.SinonStub).rejects(new Error('the names are away'));
+    const save = await api.call('PUT', `/${DASHBOARD}`, as(), { version: 3, shareRevision: 0, definition: kept.data });
+    for (const { status, body } of [save, await restore()]) expect([status, body.version, body.readers]).to.deep.equal([200, 4, undefined]);
   });
 
   it('asks before other people read it, and takes a yes for the readers who were named only', async () => {
@@ -51,6 +62,14 @@ describe('dashboards API: bringing a version back', () => {
     await restore({ confirmAudience: 1 });
     await restore({ confirmAudience: 0 });
     expect(saveVersion.args.map((args) => args[4])).to.deep.equal([false, false, true]);
+  });
+
+  it('says the time zone and the first day of the week that would come back with it', async () => {
+    const kept = readStored({ ...(twoTiles() as object), timezone: 'Europe/Berlin', weekStartsOn: 'sunday' });
+    const unconfirmed = [{ tile: null, parts: ['timezone', 'weekStartsOn'] }];
+    setDashboardRepository({ ...oneDashboard(), findVersion: async () => kept, saveVersion: async () => ({ unconfirmed, readers: 2 }) } as never);
+    const { body } = await restore();
+    expect((body.error as { details: { changes: unknown } }).details.changes).to.deep.equal([{ ...unconfirmed[0], timezone: 'Europe/Berlin', weekStartsOn: 'sunday' }]);
   });
 
   it('is for its owner alone: a reader is told what a stranger is', async () => {

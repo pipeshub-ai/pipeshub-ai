@@ -93,7 +93,7 @@ describe('dashboards API: its description', () => {
 
   it('admits null where a dashboard has no definition or no description to show', () => {
     const at = '2026-05-01T10:00:00.000Z';
-    const kept = { id: 'x', relation: 'owner', version: 3, shareRevision: 0, withheld: null, savedAt: at, createdAt: at };
+    const kept = { id: 'x', relation: 'owner', version: 3, shareRevision: 0, sharingAvailable: true, withheld: null, savedAt: at, createdAt: at };
     expect(schemaErrors('Dashboard', { ...kept, definition: null })).to.equal(null);
     expect(schemaErrors('Dashboard', { ...kept, definition: twoTiles() })).to.equal(null);
     expect(schemaErrors('Dashboard', { ...kept, definition: 'x' })).to.not.equal(null);
@@ -131,7 +131,7 @@ describe('dashboards API: its description', () => {
   it('admits the answers it gives while nothing can be counted: no words, and why', () => {
     const at = '2026-05-01T10:00:00.000Z';
     const common = { id: 'x', version: 1, savedAt: at, description: null, descriptionReason: 'unavailable' };
-    const own = { ...common, relation: 'owner', shareRevision: 0, definition: twoTiles(), withheld: null, createdAt: at, readers: [], sharingStopped: null, ownedSince: null };
+    const own = { ...common, relation: 'owner', shareRevision: 0, sharingAvailable: true, definition: twoTiles(), withheld: null, createdAt: at, readers: [], sharingStopped: null, ownedSince: null };
     const shared = { ...common, relation: 'reader', owner: { name: null, since: null }, definition: { title: 'x' } };
     const opened = documented.get('get /dashboards/{dashboardId}')!.responses['200'] as { content: { 'application/json': { schema: unknown } } };
     for (const answer of [own, shared, { ...own, definition: null }, { ...shared, definition: null }, { ...own, description: { tiles: [], requests: [] }, descriptionReason: undefined }])

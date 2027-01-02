@@ -202,7 +202,9 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
             };
             const before = await world.stored();
             const { method, path, body } = OPERATIONS(id, definition('New'), colleague.userId)[n]!;
-            const answer = await api.call(method, path, bearer(session(who[relation]!)), body);
+            // whoever was demoted comes with the token they got as an administrator
+            const token = session(who[relation]!, { tokenClass: 'session', ...(relation.includes('demoted') && { role: 'admin' }) });
+            const answer = await api.call(method, path, bearer(token), body);
             got.push(answer.status);
             if (answer.status >= 400) expect(await world.stored(), `${method} ${path}`).to.deep.equal(before);
             if (path.startsWith('/admin/')) expect(answer.text).to.not.contain('Shared"');
@@ -315,11 +317,14 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
       const [ada, bob] = [await world.newPerson(orgId), await world.newPerson(orgId)];
       const id = await make(ada, 'Agreed');
       const as = (p: Person) => bearer(session(p));
-      expect((await api.call('PUT', `/${id}`, as(ada), { version: 1, shareRevision: 0, definition: definition('New words') })).status).to.equal(200);
+      const first = (await api.call('GET', `/${id}?timezone=UTC`, as(ada))).body.definition;
+      expect((await api.call('PUT', `/${id}`, as(ada), { version: 1, shareRevision: 0, definition: { ...first, title: 'New words', timezone: 'Europe/Berlin', weekStartsOn: 'sunday' } })).status).to.equal(200);
       expect((await api.call('POST', `/${id}/share`, as(ada), { version: 2, shareRevision: 0, people: [bob.userId] })).status).to.equal(200);
       const read = async (): Promise<unknown> => (await api.call('GET', `/${id}?timezone=UTC`, as(bob))).body.definition.title;
       const back = (more: object = {}): Promise<Answer> => api.call('POST', `/${id}/restore`, as(ada), { version: 2, shareRevision: 1, restore: 1, ...more });
       for (const more of [{}, { confirmAudience: 0 }]) expect(refusalOf(await back(more))).to.include({ status: 409, reasonCode: 'readers_see_changes' });
+      const { details } = (await back()).body.error as { details: { changes: unknown } };
+      expect(details.changes).to.deep.equal([{ tile: null, parts: ['timezone', 'title', 'weekStartsOn'], title: 'Agreed', timezone: 'viewer', weekStartsOn: 'monday' }]);
       expect(await read()).to.equal('New words');
       expect((await back({ confirmAudience: 1 })).status).to.equal(200);
       expect(await read()).to.equal('Agreed');

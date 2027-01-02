@@ -337,17 +337,22 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
         const added = principals(change.add).filter(
           (p) => !kept.includes(p) && p !== me,
         );
-        if (kept.length + added.length > MAX_SHARES) return 'too-many';
+        // An owner who read it before keeps their row and is no reader now. Taking somebody off is never too many.
+        if (
+          added.length > 0 &&
+          kept.filter((p) => p !== me).length + added.length > MAX_SHARES
+        )
+          return 'too-many';
         await k.query(
           `/* pipeshub:dashboards.unshare */ DELETE FROM dashboards.dashboard_shares
            WHERE org_id = $1 AND dashboard_id = $2 AND principal_type = 'user' AND principal_id = ANY($3::text[])`,
           [k.orgId, oid, gone],
         );
         await k.query(
-          `/* pipeshub:dashboards.share */ INSERT INTO dashboards.dashboard_shares (org_id, dashboard_id, principal_type, principal_id, shared_by, shared_at, pos)
-           SELECT $1, $2::text, 'user', p.id, $4, $5, p.n + COALESCE((SELECT max(s.pos) FROM dashboards.dashboard_shares s WHERE s.org_id = $1 AND s.dashboard_id = $2::text), 0)
+          `/* pipeshub:dashboards.share */ INSERT INTO dashboards.dashboard_shares (org_id, dashboard_id, principal_type, principal_id, shared_by, shared_at, share_id, pos)
+           SELECT $1, $2::text, 'user', p.id, $4, $5, $6, p.n + COALESCE((SELECT max(s.pos) FROM dashboards.dashboard_shares s WHERE s.org_id = $1 AND s.dashboard_id = $2::text), 0)
            FROM unnest($3::text[]) WITH ORDINALITY AS p (id, n)`,
-          [k.orgId, oid, added, me, new Date()],
+          [k.orgId, oid, added, me, new Date(), change.shareId ?? null],
         );
         return dto(
           await raiseShareRevision(k, oid, added.length > 0 ? null : undefined),
@@ -381,6 +386,25 @@ export class PgDashboardRepository implements DashboardRepository, Importable {
       );
       await raiseShareRevision(k, oid, admin);
       return { ownerUserId, readers };
+    });
+  }
+
+  async takeBackShare(
+    orgId: string,
+    id: string,
+    what: { shareId: string; gone: readonly string[] },
+  ): Promise<void> {
+    const oid = oidOf(id);
+    if (!oid || !oidOf(orgId)) return;
+    await inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      await lock(k, [oid]);
+      const { rowCount } = await k.query(
+        `/* pipeshub:dashboards.take_back_share */ DELETE FROM dashboards.dashboard_shares s
+         WHERE s.org_id = $1 AND s.dashboard_id = $2 AND s.principal_type = 'user' AND (s.principal_id = ANY($3::text[]) OR s.share_id = $4)`,
+        [k.orgId, oid, what.gone.map((p) => p.toLowerCase()), what.shareId],
+      );
+      if (rowCount) await raiseShareRevision(k, oid);
     });
   }
 
@@ -671,7 +695,8 @@ const FORGET_PERSON = [
   '/* pipeshub:dashboards.erase_version_author */ UPDATE dashboards.dashboard_versions SET saved_by = NULL WHERE org_id = $1 AND dashboard_id = ANY($3::text[]) AND saved_by = $2',
   '/* pipeshub:dashboards.erase_reader */ DELETE FROM dashboards.dashboard_shares WHERE org_id = $1 AND dashboard_id = ANY($3::text[]) AND principal_id = $2',
   '/* pipeshub:dashboards.erase_sharer */ UPDATE dashboards.dashboard_shares SET shared_by = NULL WHERE org_id = $1 AND dashboard_id = ANY($3::text[]) AND shared_by = $2',
-  '/* pipeshub:dashboards.erase_hand_over */ DELETE FROM dashboards.dashboard_hand_overs WHERE org_id = $1 AND dashboard_id = ANY($3::text[]) AND user_id = $2',
+  // The time stays: since then its owner has it, which readers are told.
+  '/* pipeshub:dashboards.erase_hand_over */ UPDATE dashboards.dashboard_hand_overs SET user_id = NULL WHERE org_id = $1 AND dashboard_id = ANY($3::text[]) AND user_id = $2',
 ];
 
 /** The dashboards `d` that meet `where` (its first own parameter is `$2`), the first `limit` of them; it waits for nobody. */

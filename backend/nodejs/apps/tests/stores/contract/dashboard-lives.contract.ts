@@ -9,7 +9,7 @@ import { getDashboardRepository, type DashboardDto } from '../../../src/libs/rep
 import { getUserRepository } from '../../../src/libs/repositories/user';
 import { eraseUserDocs } from '../../../src/modules/user_management/janitor/user-purge.task';
 import { giveBackDashboards, handOverDashboards } from '../../../src/modules/user_management/services/user-lifecycle.service';
-import { shareWith } from '../../../src/modules/dashboards/services/sharing';
+import { shareWith } from '../../../src/ee/modules/dashboard-sharing/services/sharing';
 import { definition } from './dashboard.contract';
 import type { LeavingFixture } from './dashboard-leaving.contract';
 

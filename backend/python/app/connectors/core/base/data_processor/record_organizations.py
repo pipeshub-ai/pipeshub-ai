@@ -19,9 +19,10 @@ from app.models.entities import RecordType
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable, Mapping
     from logging import Logger
 
+    from app.connectors.core.base.data_store.data_store import TransactionStore
     from app.models.entities import Record
 
 # Record types a CRM files under an account. By record type, not record group
@@ -34,6 +35,19 @@ class OrganizationStore(Protocol):
     async def replace_record_entity_relations(
         self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
     ) -> None: ...
+
+
+def _account_edge(record_id: str, organization_id: str, connector_id: str) -> dict:
+    now = get_epoch_timestamp_in_ms()
+    return {
+        "_from": f"{CollectionNames.RECORDS.value}/{record_id}",
+        "_to": f"{CollectionNames.ORGS.value}/{organization_id}",
+        "edgeType": EntityRelations.FOR_ACCOUNT.value,
+        "origin": EntityOrigin.INFERRED.value,
+        "source": connector_id,
+        "createdAtTimestamp": now,
+        "updatedAtTimestamp": now,
+    }
 
 
 async def link_record_organization(
@@ -60,16 +74,7 @@ async def link_record_organization(
             raise
         logger.warning("Account lookup failed for record %s: %s", record.id, exc)
         return 0
-    now = get_epoch_timestamp_in_ms()
-    edges = [{
-        "_from": f"{CollectionNames.RECORDS.value}/{record.id}",
-        "_to": f"{CollectionNames.ORGS.value}/{organization_id}",
-        "edgeType": EntityRelations.FOR_ACCOUNT.value,
-        "origin": EntityOrigin.INFERRED.value,
-        "source": record.connector_id,
-        "createdAtTimestamp": now,
-        "updatedAtTimestamp": now,
-    }] if organization_id else []
+    edges = [_account_edge(record.id, organization_id, record.connector_id)] if organization_id else []
     try:
         # One replace, so a failed write keeps the old edge. Only INFERRED:
         # extraction's links to organisations the record names are its own to replace.
@@ -81,4 +86,44 @@ async def link_record_organization(
             raise
         logger.warning("Record %s: account edge not replaced: %s", record.id, exc)
         return 0
+    return len(edges)
+
+
+# Records linked anew in one transaction: on Neo4j and ArangoDB each is a call of its own, and Neo4j ends a transaction
+# after two minutes.
+_MOVED_AT_ONCE = 3000
+
+
+async def move_group_records(
+    store: TransactionStore, organizations: Mapping[str, str], connector_id: str, from_ids: Iterable[str], logger: Logger,
+) -> int:
+    """Link the records of the groups of ``organizations`` (group -> its account organisation now) whose account edge goes
+    to one of ``from_ids`` to their group's instead: a record is otherwise linked only when it is written. Those beyond
+    ``_MOVED_AT_ONCE`` keep their edge until then. Returns how many were linked. A failed read or write is raised, for
+    the caller's transaction to end with."""
+    linked: set[str] = set()
+    for from_id in from_ids:
+        for edge in await store.get_edges_to_node(
+            f"{CollectionNames.ORGS.value}/{from_id}", CollectionNames.ENTITY_RELATIONS.value, raise_on_error=True,
+        ):
+            if edge.get("edgeType") == EntityRelations.FOR_ACCOUNT.value:
+                linked.add(edge.get("from_id") or str(edge["_from"]).split("/", 1)[-1])
+    if not linked:
+        return 0
+    rows = await store.get_nodes_by_field_in(
+        CollectionNames.RECORDS.value, "id", sorted(linked), ["id", "recordGroupId"], raise_on_error=True,
+    )
+    edges = {
+        record_id: [_account_edge(record_id, organizations[row["recordGroupId"]], connector_id)]
+        for row in rows
+        if row.get("recordGroupId") in organizations and (record_id := row.get("id") or row.get("_key"))
+    }
+    if len(edges) > _MOVED_AT_ONCE:
+        logger.warning(
+            "%d record(s) stay linked to the former organization of their account until they are written again",
+            len(edges) - _MOVED_AT_ONCE,
+        )
+        edges = dict(list(edges.items())[:_MOVED_AT_ONCE])
+    if edges:
+        await store.replace_records_entity_relations(edges, [CollectionNames.ORGS.value], EntityOrigin.INFERRED.value)
     return len(edges)

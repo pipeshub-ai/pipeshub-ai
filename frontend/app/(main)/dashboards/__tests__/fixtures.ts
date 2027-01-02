@@ -44,6 +44,7 @@ export function dashboard(tiles: TileDefinition[], over: Partial<OwnDashboard> &
     relation: 'owner',
     version: 3,
     shareRevision: 0,
+    sharingAvailable: true,
     definition: definition(tiles, { refreshSeconds }),
     description: {
       tiles: tiles.map((t) => ({ tile: t.id, status: 'ok' as const, namesNothingYouCanOpen: false, sentence: t.type === 'text' ? [] : SENTENCE })),

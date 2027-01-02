@@ -1,3 +1,4 @@
+import { getDashboardSharing } from '../../libs/edition/dashboard-sharing';
 import type {
   DashboardPerson,
   SharePrincipal,
@@ -22,6 +23,10 @@ export const setPrincipalResolver = (
   resolver = r;
 };
 
-export const principalsOf = (
+/** None while dashboards cannot be shared here: then the person has their own only. */
+export const principalsOf = async (
   person: DashboardPerson,
-): Promise<readonly SharePrincipal[]> => resolver.principalsOf(person);
+): Promise<readonly SharePrincipal[]> =>
+  (await getDashboardSharing().available())
+    ? resolver.principalsOf(person)
+    : [];

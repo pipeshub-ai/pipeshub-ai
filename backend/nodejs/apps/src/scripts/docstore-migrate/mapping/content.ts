@@ -883,6 +883,7 @@ const dashboards: CollectionMapping = {
           presence: 'null',
         },
         { col: 'shared_at', path: 'sharedAt', type: 'date' },
+        { col: 'share_id', path: 'shareId', type: 'text' },
       ],
       derived: ['org_id'],
     },
@@ -892,7 +893,7 @@ const dashboards: CollectionMapping = {
       path: 'handOvers',
       orderCol: 'pos',
       fields: [
-        { col: 'user_id', path: 'userId', type: 'oid' },
+        { col: 'user_id', path: 'userId', type: 'oid', presence: 'null' },
         { col: 'at', path: 'at', type: 'date' },
       ],
       derived: ['org_id'],

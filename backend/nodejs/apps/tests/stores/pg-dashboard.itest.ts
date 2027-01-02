@@ -27,7 +27,7 @@ import {
 import {
   describeDashboardSharing,
   describeSharingWithPeople,
-} from './contract/dashboard-sharing.contract';
+} from '../ee/modules/dashboard-sharing/dashboard-sharing.contract';
 import { IdentityWorld } from './pg-identity-harness';
 import {
   OrgLedger,
@@ -67,6 +67,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     const world = new IdentityWorld(undefined as never, new OrgLedger());
     const repo = scoped(new PgDashboardRepository(), new OrgLedger(), {
       unshareAll: 0,
+      takeBackShare: 0,
       listShared: 0,
       readersOf: 0,
       handOver: 0,

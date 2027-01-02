@@ -117,12 +117,13 @@ export const contentDocs = (): Record<string, unknown[]> => ({
         { version: 2, definition: DASHBOARD('Second', 't2'), savedBy: USER_1, savedAt: at('2026-03-03T10:00:00.000Z') },
       ],
       shares: [
-        { principalType: 'user', principalId: String(USER_2), sharedBy: USER_1, sharedAt: at('2026-03-02T11:00:00.000Z') },
+        { principalType: 'user', principalId: String(USER_2), sharedBy: USER_1, sharedAt: at('2026-03-02T11:00:00.000Z'), shareId: 'share-1' },
         { principalType: 'user', principalId: String(USER_1), sharedBy: null, sharedAt: at('2026-03-02T12:00:00.000Z') },
       ],
       handOvers: [
         { userId: USER_2, at: at('2026-03-02T13:00:00.000Z') },
         { userId: USER_1, at: at('2026-03-03T13:00:00.000Z') },
+        { userId: null, at: at('2026-03-04T13:00:00.000Z') },
       ],
       createdAt: at('2026-03-02T10:00:00.000Z'),
     },

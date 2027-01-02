@@ -228,7 +228,15 @@ def test_a_plain_http_address_sends_nothing_and_says_why(laptop: Laptop, hub: Pi
     laptop.env["CLAUDE_PLUGIN_OPTION_SERVER_URL"] = "http://pipeshub.example.com"
     laptop.queue()
     laptop.run("upload")
-    assert not hub.got and laptop.waiting == 1 and "https://" in laptop.run("status")
+    status = laptop.run("status")
+    assert not hub.got and laptop.waiting == 1 and "https://" in status
+    assert "search connection" in status and "token unencrypted" in status, "the MCP entry uses the address without this check"
+
+
+def test_the_address_setting_says_the_search_connection_does_not_check_for_https() -> None:
+    manifest = json.loads((SCRIPTS.parent / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+    description = manifest["userConfig"]["server_url"]["description"]
+    assert "Use https" in description and "search connection does not check" in description
 
 
 def test_pause_stops_new_sessions(laptop: Laptop) -> None:

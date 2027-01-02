@@ -40,8 +40,10 @@ and none in the wiki. The rules encoded are the wiki's, not the connector's:
 - a page is read by whoever may read its home space, and by whoever may read a space it is shared into;
 - an open space (anonymous or authenticated) is read by every enabled user; a private one by the holders of any role on
   it, directly or through a group; a disabled user reads nothing;
-- only content spaces are part of a sync (basic, container, corporate blog and news): not the trash, a personal
-  workspace, the system space, news drafts or the desktop.
+- every space the token lists is part of a sync. The oracle knows content spaces only (basic, container, corporate blog
+  and news), so `sim_world.py` adds the others (`OtherSpace`): the system space and the news drafts follow the rule
+  above; the trash, a personal workspace and the desktop are read by their members alone, also when the wiki reports
+  them as open (handbook nodes 226 and 460).
 
 MISSING, STALE, DUPLICATE, PARENT, MISSING-GROUP, STALE-GROUP, `LEAK:<rule>`, `DENIED:<rule>` and SIM_UNMODELED fail a
 test. A difference an open pull request fixes can be named, narrowed to its exact case, in `KNOWN_GAPS` (sim_world.py) or

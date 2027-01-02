@@ -221,7 +221,7 @@ describe('dashboards API: what its log lines say', () => {
     };
     try {
       expect(await said(`/${DASHBOARD}/share`, body)).to.deep.equal([{ event: 'dashboard.share', target: DASHBOARD, outcome: 'success', version: 3 }]);
-      expect(await said(`/${DASHBOARD}/unshare`, body)).to.deep.equal([{ event: 'dashboard.unshare', target: DASHBOARD, outcome: 'success' }]);
+      expect(await said(`/${DASHBOARD}/unshare`, body)).to.deep.equal([{ event: 'dashboard.unshare', target: DASHBOARD, outcome: 'success', version: 3 }]);
       expect(await said(`/${GONE}/share`, body)).to.deep.equal([{ event: 'dashboard.share', target: GONE, outcome: 'failure', reason: 'not_found' }]);
       (getUserRepository().getRoleSnapshot as sinon.SinonStub).resolves({ role: 'admin' });
       expect(await said(`/${DASHBOARD}/admin-unshare`)).to.deep.equal([{ event: 'dashboard.admin_unshare', target: DASHBOARD, outcome: 'success' }]);

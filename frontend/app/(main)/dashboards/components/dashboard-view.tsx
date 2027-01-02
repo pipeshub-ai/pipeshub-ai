@@ -13,10 +13,10 @@ import { ShareSidebar } from '@/app/components/share';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ItemActionMenu } from '@/knowledge-base/components/item-action-menu';
 import { formatDateTime, formatRelativeTime } from '@/lib/utils/formatters';
+import { createDashboardShareAdapter, latestSharing } from '../../../../ee/app/(main)/dashboards/share-adapter';
 import { canChange } from '../edit';
 import { formatNumber } from '../format';
 import type { RefresherState, Tiles } from '../refresh';
-import { createDashboardShareAdapter } from '../share-adapter';
 import { sharedBy } from '../sharing-words';
 import type { Dashboard, OwnDashboard, SharingState } from '../types';
 import { useOpenDashboard } from '../use-open-dashboard';
@@ -68,10 +68,59 @@ function SharingLine({ dashboard, sharing }: { dashboard: Dashboard; sharing: Sh
     const { by, at } = sharing.sharingStopped;
     const when = formatRelativeTime(Date.parse(at));
     line = by ? t('dashboards.shared.stoppedBy', { name: by, when }) : t('dashboards.shared.stopped', { when });
+  } else if (sharing?.readers?.length && !sharing.sharingAvailable) {
+    line = t('dashboards.shared.paused');
   } else if (sharing?.readers?.length) {
     line = `${t('dashboards.list.readers', { value: formatNumber(sharing.readers.length) })} · ${t('dashboards.shared.ownNumbers')}`;
   }
   return line ? <Text as="p" size="1" mb="1" style={{ color: 'var(--text-secondary)', overflowWrap: 'anywhere' }}>{line}</Text> : null;
+}
+
+/** Who reads it as far as this page knows, and the panel to change that. A reader of somebody else's has no panel. */
+function useSharing(dashboard: Dashboard, onOutdated: () => void) {
+  const { t } = useTranslation();
+  // A later answer of the server takes the place of what was changed here, also where the version is the same.
+  const [changed, setChanged] = useState<{ of: Dashboard; to: SharingState } | null>(null);
+  const given = dashboard.relation === 'owner' ? dashboard : null;
+  const sharing: SharingState | null = changed?.of === dashboard ? changed.to : given;
+  const latest = useMemo(() => (dashboard.relation === 'owner' ? latestSharing(dashboard) : null), [dashboard]);
+  const [isOpen, setIsOpen] = useState(false);
+  const adapter = useMemo(() => {
+    if (dashboard.relation !== 'owner' || !latest) return null;
+    const readAgain = () => {
+      setIsOpen(false);
+      onOutdated();
+    };
+    return createDashboardShareAdapter(dashboard, t, {
+      latest,
+      // The answer to a share holds the dashboard as well, without its queries where they name somebody: the page has the whole of it.
+      onChanged: ({ shareRevision, readers, sharingStopped, sharingAvailable }) => setChanged({ of: dashboard, to: { shareRevision, readers, sharingStopped, sharingAvailable } }),
+      onOutdated: readAgain,
+    });
+    // Made anew when the licence starts or ends to cover sharing: whether somebody can be added is a part of it.
+  }, [dashboard, latest, t, onOutdated, sharing?.sharingAvailable]);
+  return {
+    sharing,
+    // Where nobody can be added there is only somebody to take off, if anybody.
+    button: adapter && (adapter.canAdd || sharing?.readers?.length) ? (
+      <HeaderButton icon="person_add" label={t('action.share')} onClick={() => setIsOpen(true)} />
+    ) : null,
+    panel: adapter ? <ShareSidebar open={isOpen} onOpenChange={setIsOpen} adapter={adapter} /> : null,
+  };
+}
+
+/** The owner's dashboard that only a newer release can read: its words are not known here, and its readers can still be taken off. */
+function UnreadableDashboard({ dashboard, onOutdated }: { dashboard: Dashboard; onOutdated: () => void }) {
+  const { t } = useTranslation();
+  const { sharing, button, panel } = useSharing(dashboard, onOutdated);
+  return (
+    <Page>
+      <PageHeader title={t('dashboards.title')} before={<BackToList />}>{button}</PageHeader>
+      <div style={{ padding: 'var(--space-3) var(--space-4) 0' }}><SharingLine dashboard={dashboard} sharing={sharing} /></div>
+      <PageMessage icon="info" title={t('dashboards.page.newer')} />
+      {panel}
+    </Page>
+  );
 }
 
 interface OpenDashboardProps {
@@ -90,16 +139,7 @@ function OpenDashboard({ dashboard, refresher, onEdit, onReload }: OpenDashboard
   const [interval, setInterval] = useState<number | null>(dashboard.description ? refresher.interval : definition.refreshSeconds);
   const [toDelete, setToDelete] = useState<ToDelete | null>(null);
   const [spoken, setSpoken] = useState('');
-  const [sharing, setSharing] = useState<SharingState | null>(dashboard.relation === 'owner' ? dashboard : null);
-  const [isShareOpen, setIsShareOpen] = useState(false);
-  const shareAdapter = useMemo(() => {
-    if (dashboard.relation !== 'owner') return null;
-    const readAgain = () => {
-      setIsShareOpen(false);
-      onReload();
-    };
-    return createDashboardShareAdapter(dashboard, t, { onChanged: setSharing, onOutdated: readAgain });
-  }, [dashboard, t, onReload]);
+  const { sharing, button, panel } = useSharing(dashboard, onReload);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const printing = usePrinting();
   // On paper "2 minutes ago" says nothing.
@@ -134,21 +174,19 @@ function OpenDashboard({ dashboard, refresher, onEdit, onReload }: OpenDashboard
     <Page>
       <PageHeader title={definition.title} before={<BackToList />}>
         <HeaderButton icon="refresh" label={t('action.refresh')} busy={state.refreshing} onClick={refresh} />
-        {shareAdapter && own ? (
-          <>
-            <HeaderButton icon="person_add" label={t('action.share')} onClick={() => setIsShareOpen(true)} />
-            <ItemActionMenu
-              triggerLabel={t('dashboards.page.options')}
-              actions={[
-                // While its tiles cannot be described nobody could see what they change.
-                canChange(own) && { icon: 'edit', label: t('action.edit'), onClick: () => onEdit(own) },
-                { icon: 'history', label: t('dashboards.history.title'), onClick: () => setIsHistoryOpen(true) },
-                pin,
-                print,
-                { icon: 'delete', label: t('action.delete'), color: 'red', separatorBefore: true, onClick: () => setToDelete({ id: dashboard.id, title: definition.title }) },
-              ]}
-            />
-          </>
+        {button}
+        {own ? (
+          <ItemActionMenu
+            triggerLabel={t('dashboards.page.options')}
+            actions={[
+              // While its tiles cannot be described nobody could see what they change.
+              canChange(own) && { icon: 'edit', label: t('action.edit'), onClick: () => onEdit(own) },
+              { icon: 'history', label: t('dashboards.history.title'), onClick: () => setIsHistoryOpen(true) },
+              pin,
+              print,
+              { icon: 'delete', label: t('action.delete'), color: 'red', separatorBefore: true, onClick: () => setToDelete({ id: dashboard.id, title: definition.title }) },
+            ]}
+          />
         ) : null}
         {dashboard.relation === 'reader' ? (
           <>
@@ -205,7 +243,7 @@ function OpenDashboard({ dashboard, refresher, onEdit, onReload }: OpenDashboard
       {own ? <VersionHistory dashboard={own} open={isHistoryOpen} onOpenChange={setIsHistoryOpen} onReload={onReload} /> : null}
       <PrintDialog printing={toPaper} tiles={state.tiles} />
       <DeleteDialog dashboard={toDelete} onClose={() => setToDelete(null)} onDeleted={(id) => { if (isAt(id)) router.replace('/dashboards/'); }} />
-      {shareAdapter ? <ShareSidebar open={isShareOpen} onOpenChange={setIsShareOpen} adapter={shareAdapter} /> : null}
+      {panel}
     </Page>
   );
 }
@@ -260,10 +298,10 @@ export function DashboardView({ id }: { id: string }) {
       />
     );
   }
+  if (opening.phase === 'open') return <UnreadableDashboard key={`${opening.dashboard.id} ${opening.dashboard.version}`} dashboard={opening.dashboard} onOutdated={reopen} />;
   let body;
   if (opening.phase === 'loading') body = <CardGridSkeleton />;
   else if (opening.phase === 'denied') body = <PageMessage icon="lock" title={t('dashboards.page.denied')} />;
-  else if (opening.phase === 'open') body = <PageMessage icon="info" title={t('dashboards.page.newer')} />;
   else {
     body = (
       <PageMessage

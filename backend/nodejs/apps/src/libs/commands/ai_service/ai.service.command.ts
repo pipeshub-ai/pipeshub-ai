@@ -39,6 +39,10 @@ interface FetchCommandError extends Error {
 
 const AI_SERVICE_TIMEOUT_MS = 620_000;
 
+// Response-headers deadline for a stream: a sizing margin over the query service's usual pre-header waits (TurnGate
+// MAX_WAIT_SECONDS 50 s + store reads), not a hard bound; a new account's first turn can add up to 30 s for the user ensure.
+export const STREAM_HEADERS_TIMEOUT_MS = 75_000;
+
 /**
  * Node's signed resolution of a legacy chat turn (CPD-10 §3). Only the query
  * service reads it, so only this command forwards it past the allow-list;
@@ -223,6 +227,15 @@ export class AIServiceCommand<T> extends BaseCommand<AIServiceResponse<T>> {
       if (held.call) endUpstreamCall(held.call, result);
       held.call = undefined;
     };
+    // Headers only: cleared at the response, so a long answer is never cut. Without it undici waits ~300 s.
+    const headersTimer = setTimeout(() => {
+      abortController.abort(
+        new DOMException(
+          `No response headers within ${String(STREAM_HEADERS_TIMEOUT_MS)} ms`,
+          'TimeoutError',
+        ),
+      );
+    }, STREAM_HEADERS_TIMEOUT_MS);
     let response: Response;
     try {
       response = await this.fetchWithRetry(
@@ -244,6 +257,8 @@ export class AIServiceCommand<T> extends BaseCommand<AIServiceResponse<T>> {
     } catch (error: unknown) {
       abortController.abort();
       throw error;
+    } finally {
+      clearTimeout(headersTimer);
     }
 
     if (!response.ok) {

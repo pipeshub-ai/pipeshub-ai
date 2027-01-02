@@ -152,6 +152,7 @@ export function EditDashboard({ dashboard, outdated, onClose, onReload }: EditDa
   const [spoken, setSpoken] = useState('');
   const titleField = useRef<HTMLInputElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
+  const loadButton = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const focus = useRef<Focus | null>(null);
   const titleErrorId = useId();
@@ -173,6 +174,11 @@ export function EditDashboard({ dashboard, outdated, onClose, onReload }: EditDa
 
   // The menu that led here is gone, and the focus with it.
   useEffect(() => titleField.current?.focus(), []);
+
+  // Save is off while it saves, and loses the focus with that.
+  useLayoutEffect(() => {
+    if (failure && document.activeElement === document.body) (loadButton.current ?? saveButton.current)?.focus();
+  }, [failure]);
 
   // A tile that changes its place loses the focus with it.
   useLayoutEffect(() => {
@@ -196,7 +202,8 @@ export function EditDashboard({ dashboard, outdated, onClose, onReload }: EditDa
     setSpoken(t('dashboards.edit.removed', { title: tiles[place].title ?? '' }));
   };
   const dropped = ({ active, over }: DragEndEvent) => {
-    if (over && over.id !== active.id) move(String(active.id), tiles.findIndex((tile) => tile.id === over.id));
+    // A tile that was held before the save can be dragged while it is on its way.
+    if (!saving && over && over.id !== active.id) move(String(active.id), tiles.findIndex((tile) => tile.id === over.id));
   };
 
   const save = async (confirmAudience?: number) => {
@@ -230,13 +237,14 @@ export function EditDashboard({ dashboard, outdated, onClose, onReload }: EditDa
         </LoadingButton>
       </PageHeader>
       <VisuallyHidden role="status">{spoken}</VisuallyHidden>
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 'var(--space-3) var(--space-4) var(--space-6)' }}>
+      {/* Changed while it is on its way, it would be lost with the answer, or agreed to without having been asked about. */}
+      <div inert={saving} style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 'var(--space-3) var(--space-4) var(--space-6)' }}>
         {lost || failure ? (
           <Callout.Root role="alert" color="amber" size="1" mb="3">
             <Callout.Icon><MaterialIcon name="warning" size={18} /></Callout.Icon>
             <Callout.Text>{lost ? t('dashboards.edit.changedMeanwhile') : t('dashboards.edit.failed')}</Callout.Text>
             {lost ? (
-              <Button variant="soft" color="gray" size="1" className="touch-size" onClick={() => (touched ? setLeaving('reload') : onReload())} style={{ justifySelf: 'start', gridColumn: 2 }}>
+              <Button ref={loadButton} variant="soft" color="gray" size="1" className="touch-size" onClick={() => (touched ? setLeaving('reload') : onReload())} style={{ justifySelf: 'start', gridColumn: 2 }}>
                 {t('dashboards.edit.load')}
               </Button>
             ) : null}

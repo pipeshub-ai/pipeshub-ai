@@ -48,6 +48,7 @@ export const COLUMNS: Readonly<Record<string, 'person' | 'no person'>> = {
   'shares.principalId': 'person',
   'shares.sharedBy': 'person',
   'shares.sharedAt': 'no person',
+  'shares.shareId': 'no person',
   'handOvers.userId': 'person',
   'handOvers.at': 'no person',
 };
@@ -507,6 +508,20 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         expect(swapped.shares).to.have.length(MAX_SHARES);
       });
 
+      it('an owner who read it before is not counted among its readers, and anybody can be taken off a list that is too long', async () => {
+        const heir = someone();
+        const d = await share(await make(), ada, heir, ...Array.from({ length: MAX_SHARES - 1 }, someone));
+        await repo.handOver(orgId, ada.userId, heir.userId, 'all');
+        const full = dashboardOf(await repo.setShares(heir, d._id, d, { add: [user(bob)] }));
+        expect(readersOf(full).filter((r) => r !== heir.userId)).to.have.length(MAX_SHARES);
+        expect(await repo.setShares(heir, d._id, full, { add: [user(eve)] })).to.equal('too-many');
+        // Somebody else takes it over: now the earlier heir reads it as well, one more than a share may add.
+        const next = someone();
+        await repo.handOver(orgId, heir.userId, next.userId, 'all');
+        const less = dashboardOf(await repo.setShares(next, d._id, full, { remove: [user(bob)] }));
+        expect(readersOf(less)).to.not.include(bob.userId);
+      });
+
       it('an administrator takes every reader off by organisation and id, and changes nothing else', async () => {
         const d = await share(await save(await make(), ada, 'two'), ada, bob, eve);
         expect(await repo.unshareAll(fx().newId(), d._id, eve.userId), 'another organisation').to.equal(null);
@@ -672,15 +687,23 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         expect(await open(people[1]!, d._id)).to.not.equal(null);
       });
 
-      it('an erased person leaves room in what a dashboard remembers', async () => {
-        const people = Array.from({ length: KEPT_HAND_OVERS + 2 }, someone);
-        const d = await make(people[0]);
-        for (let i = 0; i + 1 < people.length; i += 1) {
-          await repo.handOver(orgId, people[i]!.userId, people[i + 1]!.userId, 'all');
-          if (i === 5) await repo.erasePerson(orgId, people[3]!.userId);
-        }
-        expect(await repo.giveBack(orgId, people[0]!.userId)).to.equal(1);
-        expect(await open(people[0]!, d._id)).to.not.equal(null);
+      it('an erase of whoever had it before keeps since when its owner has it, also after it goes back', async () => {
+        const [a, b, c] = [someone(), someone(), someone()];
+        const d = await share(await make(a), a, bob);
+        await repo.handOver(orgId, a.userId, b.userId, 'all');
+        const sinceB = (await open(b, d._id))?.ownedSince;
+        await repo.handOver(orgId, b.userId, c.userId, 'all');
+        const sinceC = (await open(c, d._id))?.ownedSince;
+        expect([sinceB, sinceC].every((at) => at instanceof Date)).to.equal(true);
+        expect(await repo.erasePerson(orgId, a.userId)).to.equal(1);
+        expect((await open(c, d._id))?.ownedSince).to.deep.equal(sinceC);
+        expect(await repo.giveBack(orgId, a.userId), 'nobody gets it back by the place without a name').to.equal(0);
+        expect(await repo.giveBack(orgId, b.userId)).to.equal(1);
+        expect((await open(b, d._id))?.ownedSince, 'the one before is erased').to.deep.equal(sinceB);
+        await repo.handOver(orgId, b.userId, c.userId, 'all');
+        const again = (await open(c, d._id))?.ownedSince;
+        await repo.erasePerson(orgId, b.userId);
+        expect((await open(c, d._id))?.ownedSince).to.deep.equal(again);
       });
     });
 

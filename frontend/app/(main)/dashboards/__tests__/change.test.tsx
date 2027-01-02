@@ -321,6 +321,37 @@ describe('changing a dashboard on its page', () => {
     await act(async () => answered.resolve());
   });
 
+  it('cannot be changed while it is saved, and can again when that failed', async () => {
+    const answered = deferred<void>();
+    api.save.mockReturnValue(answered.promise);
+    await edit();
+    type(nameField(), 'Mine');
+    const fields = () => [...screen.getAllByRole('textbox'), ...screen.getAllByRole('combobox'), ...screen.getAllByRole('button', { name: /^(Move|Remove) / }), screen.getByTestId('drag-t1')];
+    const held = () => fields().filter((one) => one.closest('[inert]')).length;
+    expect(held()).toBe(0);
+    await press('Save');
+    expect(held()).toBe(fields().length);
+    await act(async () => answered.reject(failure(500)));
+    expect(held()).toBe(0);
+    expect(nameField()).toHaveProperty('value', 'Mine');
+  });
+
+  it('needs no licence: where sharing is not covered its owner changes it, sees its versions, prints and deletes it', async () => {
+    api.open.mockResolvedValue(kept({ sharingAvailable: false, readers: [{ id: 'u-bob', name: 'Bob', since: '2026-06-01T10:00:00Z' }] }));
+    await openMenu();
+    expect(screen.getAllByRole('menuitem').map((one) => one.textContent!.replace(/^[a-z_]+(?=[A-Z])/, ''))).toEqual(['Edit', 'Version history', 'Pin', 'Print', 'Delete']);
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' })); });
+    type(nameField(), 'Mine');
+    await press('Save');
+    expect(sent()).toMatchObject({ version: 3, definition: { title: 'Mine' } });
+    expect(toasts()).toEqual(['Dashboard saved']);
+    cleanup();
+    await choose('Version history');
+    await screen.findAllByRole('listitem');
+    await press('Restore version 2');
+    expect(api.restore).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves nothing on the screen when the session ends', async () => {
     await edit();
     type(nameField(), 'Mine alone');
@@ -507,10 +538,26 @@ describe('changing a dashboard that others read', () => {
     expect(toasts()).toEqual(['Version 2 is back']);
   });
 
+  it.each([
+    [{ timezone: 'Europe/Berlin', weekStartsOn: 'sunday' }, 'Days are counted in the time zone Europe/Berlin.First day of the week: Sunday'],
+    [{ timezone: 'viewer', weekStartsOn: 'monday' }, 'Days are counted in the time zone of whoever is looking.First day of the week: Monday'],
+    [{ weekStartsOn: 'saturday' }, 'First day of the week: Saturday'],
+  ])('a version with other settings comes back after a yes to what they will be: %o', async (settings, said) => {
+    api.restore.mockRejectedValue(readersSee([{ tile: null, parts: Object.keys(settings), ...settings }]));
+    await choose('Version history');
+    await screen.findAllByRole('listitem');
+    await press('Restore version 2');
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByRole('listitem').textContent).toBe(SECRET.dashboardTitle + said);
+    expect(within(dialog).getByRole('button', { name: 'Save' })).toBeTruthy();
+  });
+
   it('goes on from the readers of now when they were changed on this page, also after leaving the editor', async () => {
     people.fetchShareUsersPaginated.mockResolvedValue({ users: [{ id: 'u-eve', name: 'Eve', email: 'eve@example.com', isInOrg: true }], totalCount: 1 });
     const since = '2026-06-02T10:00:00Z';
-    api.share.mockResolvedValue({ shareRevision: 5, readers: ['Bob', 'Eve'].map((name) => ({ id: name, name, since })) });
+    // As the server answers: with the dashboard, but without what it counts, which it was not asked about.
+    const { description: _, ...told } = shared({ shareRevision: 5, withheld: 'unknown', definition: { ...kept().definition!, queries: undefined } });
+    api.share.mockResolvedValue({ ...told, readers: ['Bob', 'Eve'].map((name) => ({ id: name, name, since })) });
     renderPage();
     await screen.findAllByText('4,321');
     await press(/Share$/);
@@ -531,7 +578,7 @@ describe('changing a dashboard that others read', () => {
     await openEditor();
     type(nameField(), 'Mine again');
     await press('Save');
-    expect(sent()).toMatchObject({ version: 3, shareRevision: 5 });
+    expect(sent()).toMatchObject({ version: 3, shareRevision: 5, definition: { queries: kept().definition!.queries } });
   });
 });
 
@@ -618,6 +665,16 @@ describe('the versions of a dashboard', () => {
     await history();
     expect((await screen.findByRole('alert')).textContent).toContain('Load it and choose once more.');
     expect(button('Restore version 3')).toHaveProperty('disabled', true);
+  });
+
+  it('of one that is gone or not theirs any more are not offered again: the page closes', async () => {
+    api.versions.mockRejectedValue(failure(404));
+    await openMenu();
+    api.open.mockRejectedValue(failure(404));
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Version history' })); });
+    await screen.findByText("You can't open this any more.");
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(document.documentElement.outerHTML).not.toContain(SECRET.dashboardTitle);
   });
 
   it('that cannot be loaded can be tried again, and a failed restore says so', async () => {
@@ -790,6 +847,13 @@ describe('on paper', () => {
       expect(hook.current.waiting).toBe(true);
       unmount();
       await act(async () => read.resolve(true));
+      await noPrint();
+    });
+
+    it('nor after the page was left just before the browser was asked', async () => {
+      const { result: hook, unmount } = renderHook(() => usePrint({ readForPaper: () => null } as unknown as Tiles));
+      act(() => hook.current.print());
+      unmount();
       await noPrint();
     });
 

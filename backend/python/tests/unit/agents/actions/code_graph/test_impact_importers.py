@@ -36,7 +36,8 @@ def add_file(g: QueryGraphProvider, rid: str, path: str, *symbols: tuple[str, st
         block.pop("filePath")
         g.blocks[key] = block
     g.code_files[rid] = path
-    g.records[rid] = {"_key": rid, "orgId": ORG, "connectorId": CONN, "virtualRecordId": f"v-{rid}"}
+    g.records[rid] = {"_key": rid, "orgId": ORG, "connectorId": CONN, "virtualRecordId": f"v-{rid}",
+                     "recordGroupId": "repo-1"}
 
 
 def edge(a: str, b: str, rel: str, *, from_record: bool = False, to_record: bool = False) -> dict:

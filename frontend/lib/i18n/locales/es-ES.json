@@ -222,6 +222,7 @@
     "uploadFailedDefault": "Error al subir",
     "uploadIncomplete": "Subida incompleta",
     "serverError": "Error al subir en el servidor",
+    "pictureNeedsModel": "Las imágenes necesitan un modelo de IA para poder leerse. Cuando haya uno conectado, vuelve a subir esta imagen.",
     "skippedFolderFailed": "Omitido: error al crear la carpeta",
     "genericFailureHint": "Error al subir. Inténtelo de nuevo o use un tipo de archivo admitido.",
     "ariaFailed": "{{name}}, error al subir",
@@ -2637,6 +2638,17 @@
         "description": "PipesHub se restauró desde una copia de seguridad. Este origen permanece cerrado para los lectores hasta que tu programa haya enviado todo de nuevo. Después, pide a la persona que administra tu servidor de PipesHub que vuelva a abrirlo.",
         "closedTitle": "Origen cerrado",
         "closedDescription": "Este origen permanece cerrado para los lectores hasta que tu programa haya enviado todo de nuevo. Después, pide a la persona que administra tu servidor de PipesHub que vuelva a abrirlo."
+      },
+      "details": {
+        "title": "Detalles",
+        "type": "Tipo",
+        "typeValue": "Su programa envía el contenido"
+      },
+      "card": {
+        "noCredential": "No hay credencial. Cree una para que su programa pueda enviar contenido.",
+        "failed": "Registros que no se pudieron indexar: {{count}}",
+        "open": "Administrar {{name}}",
+        "records": "{{total}} en total, {{indexed}} indexados, {{waiting}} en espera, {{failed}} con error"
       }
     },
     "users": {
@@ -4721,6 +4733,8 @@
         "title": "El conector está actualmente habilitado",
         "message": "{{name}} está actualmente habilitado. Para {{action}}, se deshabilitará automáticamente primero. ¿Desea continuar?",
         "messageNoName": "Este conector está actualmente habilitado. Para {{action}}, se deshabilitará automáticamente primero. ¿Desea continuar?",
+        "restartMessage": "{{name}} está activado. Para guardar los cambios, PipesHub lo desactiva un momento y lo vuelve a activar, lo que inicia una sincronización con la nueva configuración.",
+        "restartProceed": "Guardar y reiniciar",
         "removeMessage": "{{name}} se deshabilitará y se eliminará con todos sus registros. Esta acción no se puede deshacer.",
         "proceed": "Deshabilitar y continuar",
         "proceeding": "Deshabilitando...",
@@ -5437,7 +5451,19 @@
           "byType": "Por tipo",
           "showDetails": "Mostrar detalles",
           "hideDetails": "Ocultar detalles",
-          "onHold": "En espera: indexación en pausa"
+          "onHold": "En espera: indexación en pausa",
+          "inProgress": {
+            "title": "Indexándose ahora",
+            "row": "Se están indexando en este momento"
+          },
+          "queued": {
+            "title": "En cola",
+            "row": "Esperando su turno para indexarse"
+          },
+          "notSupported": "No compatible",
+          "infoLabel": "Qué incluye «{{cell}}»",
+          "indexed": "Indexado",
+          "indexingFailed": "La indexación falló"
         },
         "actions": {
           "syncNow": "Sincronizar ahora",
@@ -5448,9 +5474,6 @@
           "showAll": "Mostrar todo ({{n, number}})",
           "showFewer": "Mostrar menos"
         },
-        "notIndexed": {
-          "title": "Sin indexar, por configuración o por su naturaleza"
-        },
         "status": {
           "FAILED": "No se pudo indexar",
           "ENABLE_MULTIMODAL_MODELS": "Necesita un modelo de IA que lea imágenes",
@@ -5459,7 +5482,8 @@
           "EMPTY": "Vacío",
           "SKIPPED": "Omitido",
           "PAUSED": "En pausa",
-          "PASSWORD_PROTECTED": "Protegido con contraseña"
+          "PASSWORD_PROTECTED": "Protegido con contraseña",
+          "NOT_STARTED": "Sin empezar"
         },
         "history": {
           "title": "Sincronizaciones recientes",
@@ -5679,10 +5703,16 @@
           "title": "Conecta tu cuenta a {{name}}",
           "description": "Pega un token de acceso personal de tu propia cuenta de {{source}}. PipesHub te mostrará solo las páginas que tu cuenta puede abrir.",
           "howTo": "Cómo crear un token de acceso personal",
+          "stepOpen": "Abre tu página de tokens de {{source}}",
+          "stepCreate": "Selecciona New token, elige la capacidad Notion API y una caducidad de hasta un año, y créalo.",
+          "stepPaste": "Copia el token y pégalo abajo.",
+          "cannotCreate": "¿No puedes crear un token? En algunos espacios de trabajo de {{source}} solo pueden hacerlo los propietarios. Puedes iniciar sesión en su lugar.",
+          "signInInstead": "Iniciar sesión con {{source}}",
+          "useToken": "Usar un token",
+          "useTokenHint": "Solo ves las páginas que elegiste en {{source}}. Con un token de acceso personal ves todas las páginas que puedes abrir.",
           "tokenLabel": "Token de acceso personal",
           "submitting": "Conectando…",
           "errorFallback": "No se pudo conectar tu cuenta. Inténtalo de nuevo.",
-          "signInHint": "{{source}} solo muestra las páginas a las que tienes acceso completo. Las subpáginas de una página que elijas se incluyen, también las nuevas. Para añadir más páginas después, vuelve a iniciar sesión.",
           "signingIn": "Esperando a {{source}}…",
           "signInFailed": "El inicio de sesión no se completó. Inténtalo de nuevo.",
           "popupBlocked": "Tu navegador bloqueó la ventana de inicio de sesión. Permite las ventanas emergentes para este sitio e inténtalo de nuevo.",
@@ -5746,14 +5776,13 @@
         "link": {
           "title": "Conecta tu cuenta de {{source}}",
           "forEmail": "para {{email}}",
-          "continue": "Continuar a {{source}}",
           "loading": "Comprobando tu enlace…",
           "alreadyConnected": "Tu cuenta de {{source}} ya está conectada.",
           "openApp": "Abrir PipesHub",
           "expired": "Este enlace ha caducado o ya se usó. Pide uno nuevo a tu administrador o conéctate desde Tus conectores personales en PipesHub.",
           "optedOut": "No recibirás más recordatorios para este conector.",
           "error": "Algo salió mal. Inténtalo de nuevo en un minuto.",
-          "noSignIn": "Este conector usa tokens de acceso personal. Abre PipesHub y selecciona Conectar en la notificación para pegar el tuyo.",
+          "noSignIn": "Este conector usa tokens de acceso personal. Abre PipesHub y selecciona Conectar para pegar el tuyo.",
           "done": "{{name}} está conectado. Tus páginas aparecerán en la búsqueda de PipesHub en unos minutos.",
           "doneUnnamed": "Tu cuenta está conectada. Tus páginas aparecerán en la búsqueda de PipesHub en unos minutos.",
           "failedTitle": "No se pudo conectar",
@@ -5767,12 +5796,8 @@
         "workspace": {
           "noun": "espacio de trabajo",
           "connectorNoun": "conector",
-          "chooseNamed": "Elige {{workspace}} cuando {{source}} te lo pida.",
-          "askNamed": "{{source}} puede preguntarte qué espacio de trabajo elegir. Tu administrador puede decirte cuál usa {{name}}.",
           "tokenChooseNamed": "Crea el token en {{workspace}}.",
           "tokenAskNamed": "Tu administrador puede decirte qué espacio de trabajo de {{source}} usa {{name}}.",
-          "choose": "Elige el espacio de trabajo {{workspace}} cuando {{source}} te lo pida.",
-          "ask": "{{source}} puede preguntarte qué espacio de trabajo elegir. Tu administrador puede decirte cuál usa el conector {{name}}.",
           "tokenChoose": "Crea el token en el espacio de trabajo {{workspace}}.",
           "tokenAsk": "Tu administrador puede decirte qué espacio de trabajo de {{source}} usa el conector {{name}}."
         },
@@ -5786,7 +5811,6 @@
         "disconnectDialog": {
           "title": "¿Desconectar tu cuenta de {{name}}?",
           "message": "Dejarás de ver resultados de este conector hasta que vuelvas a conectarte.",
-          "pickAgain": "Para volver a conectarte, inicia sesión en {{source}} y elige tus páginas de nuevo.",
           "confirming": "Desconectando…"
         },
         "disconnected": "Desconectado de {{name}}"
@@ -12800,7 +12824,11 @@
     },
     "member": {
       "title": "La configuración del espacio de trabajo no está terminada",
-      "body": "Pide al administrador del espacio de trabajo que termine de configurarlo."
+      "body": "Pide al administrador del espacio de trabajo que termine de configurarlo.",
+      "llm": {
+        "title": "Aún no hay ningún modelo de IA configurado",
+        "body": "Pide al administrador del espacio de trabajo que conecte uno. Podrás hacer tu pregunta aquí en cuanto esté listo."
+      }
     },
     "askAgain": "Preguntar ahora",
     "dismiss": "Descartar"
@@ -13110,6 +13138,8 @@
       "hint": "Esto será nuevo para ellas:",
       "removed": "Este recuadro desaparece.",
       "notSaid": "Este recuadro no indica qué cuenta.",
+      "viewerTimezone": "Los días se cuentan en la zona horaria de quien lo mira.",
+      "weekStart": "Primer día de la semana: {{day}}",
       "confirm": "Guardar"
     },
     "history": {
@@ -13307,7 +13337,8 @@
       "unread": "No se pudo leer ahora qué cuentan sus recuadros, así que no se añadió a nadie. Inténtelo de nuevo en un minuto.",
       "notDescribed": "No se añadió a nadie. Cada recuadro debe indicar qué cuenta antes de poder compartir esto.",
       "notMembers": "Una de estas personas ya no es miembro. Vuelva a elegirlas.",
-      "left": "Alguien que ya no está"
+      "left": "Alguien que ya no está",
+      "notLicensed": "No se puede añadir a nadie: compartir paneles no está disponible con la licencia actual. Pida a un administrador que revise la página Licencia. Todavía puede quitar a personas."
     },
     "shared": {
       "by": "Compartido por {{name}}",
@@ -13320,7 +13351,8 @@
       "copyTooMany": "Tiene tantos paneles como puede conservar una persona. Elimine uno para guardar otro.",
       "copyFailed": "No se pudo crear la copia. Inténtelo de nuevo.",
       "stoppedBy": "{{name}} dejó de compartirlo ({{when}}). Ahora solo usted puede abrirlo.",
-      "stopped": "Un administrador dejó de compartirlo ({{when}}). Ahora solo usted puede abrirlo."
+      "stopped": "Un administrador dejó de compartirlo ({{when}}). Ahora solo usted puede abrirlo.",
+      "paused": "El uso compartido está en pausa porque la licencia actual no lo incluye. Ahora solo usted puede abrirlo. Las personas con las que lo compartió podrán leerlo de nuevo cuando la licencia lo incluya."
     }
   }
 }

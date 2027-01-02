@@ -10,7 +10,7 @@ import { setOrgRepository } from '../../src/libs/repositories/org';
 import { setSessionFamilyRepository } from '../../src/libs/repositories/session-family';
 import { setUserRepository } from '../../src/libs/repositories/user';
 import { describeDashboardRoutes, type RoutesWorld } from './contract/dashboard-routes.contract';
-import { describeSharingRoutes } from './contract/dashboard-sharing-routes.contract';
+import { describeSharingRoutes } from '../ee/modules/dashboard-sharing/dashboard-sharing-routes.contract';
 import { IdentityWorld } from './pg-identity-harness';
 import { haveStack, inOrg, newId, OrgLedger, PG_BINS, type PgStack, startPgStack } from './pg-store-harness';
 

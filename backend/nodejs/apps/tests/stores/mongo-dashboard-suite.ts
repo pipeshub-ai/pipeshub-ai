@@ -19,7 +19,7 @@ import { describeDashboardModel } from './contract/dashboard.model';
 import { describeDashboardLives } from './contract/dashboard-lives.contract';
 import { describeDashboardPairs } from './contract/dashboard-pairs.contract';
 import { describeDashboardLeaving, type LeavingFixture } from './contract/dashboard-leaving.contract';
-import { describeDashboardSharing, describeSharingWithPeople } from './contract/dashboard-sharing.contract';
+import { describeDashboardSharing, describeSharingWithPeople } from '../ee/modules/dashboard-sharing/dashboard-sharing.contract';
 
 type Doc = Record<string, unknown>;
 

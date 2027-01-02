@@ -1,9 +1,12 @@
-import type { NextFunction, Response } from 'express';
+import {
+  readerForm,
+  resultsForm,
+} from '../../../ee/modules/dashboard-sharing/reader-form';
+import { readersSeeChanges } from '../../../ee/modules/dashboard-sharing/services/audience';
 import { leaveTimeOutOfLogs } from '../../../libs/context/request-context';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import {
   ConflictError,
-  NotFoundError,
   ServiceUnavailableError,
   UnprocessableEntityError,
 } from '../../../libs/errors/http.errors';
@@ -11,7 +14,6 @@ import type { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
   getDashboardRepository,
   MAX_DASHBOARDS,
-  MAX_SHARES,
   type DashboardDto,
   type DashboardPerson,
   type ExpectedState,
@@ -19,27 +21,18 @@ import {
   type OpenDashboard,
 } from '../../../libs/repositories/dashboard';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
-import { getUserRepository } from '../../../libs/repositories/user';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
 import { audit } from '../../../libs/services/audit';
 import { getIdempotencyKey } from '../../storage/utils/idempotency';
 import {
-  DefinitionRefused,
   queryKeys,
   type DashboardDefinition,
   type DefinitionData,
   type StoredQuery,
 } from '../contract/reader';
-import { personOf } from '../middlewares/require-person.middleware';
 import { principalsOf } from '../principals';
-import {
-  ownDefinition,
-  ownWords,
-  readerForm,
-  resultsForm,
-} from '../reader-form';
-import { codeAlone, refusedDefinition } from '../refusals';
-import { readersSeeChanges } from '../services/audience';
+import { ownWords } from '../owner-form';
+import { codeAlone } from '../refusals';
 import {
   NOT_ASKED,
   sightOf,
@@ -49,12 +42,6 @@ import {
   type Withheld,
 } from '../services/key-sight';
 import { definitionToCopy, makeCopy } from '../services/copying';
-import { shareWith } from '../services/sharing';
-import {
-  DASHBOARD_SHARED,
-  DASHBOARD_SHARING_STOPPED,
-  notifyAboutDashboard,
-} from '../../notification/registry/dashboard-events';
 import { proposalsInChats } from '../services/proposal-origin';
 import {
   notNow,
@@ -65,17 +52,26 @@ import type {
   CopyBody,
   CreateBody,
   ListQuery,
-  PeopleBody,
   PreviewBody,
   RestoreBody,
   ResultsBody,
   SaveBody,
-  SharedQuery,
   TakeOutBody,
 } from '../validators/dashboards.validators';
 
-/** The same for a dashboard of somebody else, of another organisation, for none and for an id that is no id. */
-export const DASHBOARD_NOT_FOUND = 'Dashboard not found';
+import {
+  changedMeanwhile,
+  handle,
+  idIn,
+  namesOf,
+  newerVersion,
+  notTheirs,
+  paginationOf,
+  shown,
+  shownAfterChange,
+  shownWithReaders,
+  type Handler,
+} from './answers';
 
 /** Asks what can be counted for the person at all: every record they can open, by no name. */
 export const PROBE = {
@@ -97,67 +93,8 @@ export const PROBE = {
   ],
 };
 
-type Handler = (
-  req: AuthenticatedUserRequest,
-  res: Response,
-  next: NextFunction,
-) => Promise<void>;
-
 /** Read after the save, for its audit line alone: neither kept with the dashboard nor told to anybody. */
 const origins = proposalsInChats(getConversationRepository);
-
-type Act =
-  | 'open'
-  | 'save'
-  | 'restore'
-  | 'delete'
-  | 'share'
-  | 'unshare'
-  | 'admin_unshare';
-
-const paginationOf = (
-  page: number,
-  limit: number,
-  totalCount: number,
-): Record<string, number> => ({
-  page,
-  limit,
-  totalCount,
-  totalPages: Math.ceil(totalCount / limit),
-});
-
-const handle =
-  (
-    run: (
-      person: DashboardPerson,
-      req: AuthenticatedUserRequest,
-      res: Response,
-    ) => Promise<void>,
-  ): Handler =>
-  async (req, res, next) => {
-    try {
-      await run(personOf(req), req, res);
-    } catch (error) {
-      next(
-        error instanceof DefinitionRefused
-          ? refusedDefinition(error.refusal)
-          : error,
-      );
-    }
-  };
-
-const idIn = (req: AuthenticatedUserRequest): string =>
-  (req.params as { dashboardId: string }).dashboardId;
-
-/** The one answer for whatever this person may not have, and the one line that says somebody asked. */
-const notTheirs = (act: Act, id: string): NotFoundError => {
-  audit(`dashboard.${act}`, {
-    target: id,
-    outcome: 'failure',
-    reason: 'not_found',
-  });
-  return new NotFoundError(DASHBOARD_NOT_FOUND);
-};
 
 /** The dashboard as this person may have it now: theirs, or shared with them. Read again at every request. */
 const openedBy = async (
@@ -170,71 +107,6 @@ const openedBy = async (
   );
   if (!found) throw notTheirs('open', id);
   return found;
-};
-
-const changedMeanwhile = (): ConflictError =>
-  new ConflictError('This dashboard has changed since it was opened.', {
-    reasonCode: 'version_changed',
-  });
-
-const newerVersion = (): ConflictError =>
-  new ConflictError(
-    'This dashboard was saved by a newer version of PipesHub.',
-    { reasonCode: 'newer_version' },
-  );
-
-/** For its owner. Its keys go out only as far as this answer asked what they can see (`sight`). */
-const shown = (
-  d: DashboardDto,
-  sight: KeySight = NOT_ASKED,
-): Record<string, unknown> => ({
-  id: d._id,
-  relation: 'owner',
-  version: d.version,
-  shareRevision: d.shareRevision,
-  ...ownDefinition(d.definition?.data ?? null, sight),
-  savedAt: d.savedAt,
-  createdAt: d.createdAt,
-});
-
-/** The names of live people, by id: whoever has left has none. */
-const namesOf = async (
-  orgId: string,
-  ids: string[],
-): Promise<Map<string, string>> => {
-  if (ids.length === 0) return new Map();
-  const people = await getUserRepository().listNamesByIds(orgId, [
-    ...new Set(ids),
-  ]);
-  return new Map(
-    people.flatMap((p) => (p.fullName ? [[p._id, p.fullName] as const] : [])),
-  );
-};
-
-/** For the owner: with who reads it, and who stopped that. */
-const shownWithReaders = async (
-  d: DashboardDto,
-  sight?: KeySight,
-): Promise<Record<string, unknown>> => {
-  const { sharingStopped: stopped } = d;
-  const readers = d.shares.filter((s) => s.principal.id !== d.ownerUserId);
-  const names = await namesOf(d.orgId, [
-    ...readers.map((s) => s.principal.id),
-    ...(stopped?.by ? [stopped.by] : []),
-  ]);
-  return {
-    ...shown(d, sight),
-    readers: readers.map(({ principal, sharedAt }) => ({
-      ...principal,
-      name: names.get(principal.id) ?? null,
-      since: sharedAt,
-    })),
-    sharingStopped: stopped && {
-      by: stopped.by === null ? null : (names.get(stopped.by) ?? null),
-      at: stopped.at,
-    },
-    ownedSince: d.ownedSince,
-  };
 };
 
 const namesByKey = (query: StoredQuery | undefined): boolean =>
@@ -268,10 +140,6 @@ export type DashboardsController = Record<
   | 'versions'
   | 'restore'
   | 'remove'
-  | 'share'
-  | 'unshare'
-  | 'listShared'
-  | 'adminUnshare'
   | 'results'
   | 'preview',
   Handler
@@ -462,9 +330,10 @@ export function createDashboardsController(
             definition,
           }),
         });
-      res
-        .status(201)
-        .json({ ...shown(made), ...(made.repeated && { repeated: true }) });
+      res.status(201).json({
+        ...(await shown(made)),
+        ...(made.repeated && { repeated: true }),
+      });
     }),
 
     /**
@@ -501,7 +370,7 @@ export function createDashboardsController(
           origin: 'copy',
         });
       res.status(201).json({
-        ...shown(mine, sight),
+        ...(await shown(mine, sight)),
         ...(mine.repeated && { repeated: true }),
       });
     }),
@@ -535,7 +404,7 @@ export function createDashboardsController(
         version: saved.version,
         origin: 'page',
       });
-      res.json(await shownWithReaders(saved, sight));
+      res.json(await shownAfterChange(saved, sight));
     }),
 
     save: handle(async (person, req, res) => {
@@ -565,7 +434,7 @@ export function createDashboardsController(
           definition,
         }),
       });
-      res.json(shown(saved));
+      res.json(await shownAfterChange(saved));
     }),
 
     /** What it was before, the version of now first. For its owner alone: who else reads it reads the one of now. */
@@ -613,7 +482,7 @@ export function createDashboardsController(
         outcome: 'success',
         version: saved.version,
       });
-      res.json(shown(saved));
+      res.json(await shownAfterChange(saved));
     }),
 
     remove: handle(async (person, req, res) => {
@@ -622,107 +491,6 @@ export function createDashboardsController(
         throw notTheirs('delete', id);
       audit('dashboard.delete', { target: id, outcome: 'success' });
       res.status(204).end();
-    }),
-
-    /** Gives more people the right to read it. The version is the one whose words the owner was shown. */
-    share: handle(async (person, req, res) => {
-      const id = idIn(req);
-      const { people, ...expected } = req.body as PeopleBody;
-      const shared = await shareWith(
-        person,
-        id,
-        expected,
-        people,
-        isReplicaSet(),
-      );
-      if (shared === null) throw notTheirs('share', id);
-      if (shared === 'conflict') throw changedMeanwhile();
-      if (shared === 'newer-version') throw newerVersion();
-      if (shared === 'too-many')
-        throw new ConflictError(
-          `A dashboard can be shared with ${String(MAX_SHARES)} people at most.`,
-          { reasonCode: 'too_many_readers' },
-        );
-      if (shared === 'not-members')
-        throw new UnprocessableEntityError(
-          'One of these people is no member of your organization any more. Choose them again.',
-          { reasonCode: 'not_members' },
-        );
-      audit('dashboard.share', {
-        target: id,
-        outcome: 'success',
-        version: shared.dashboard.version,
-        count: people.length,
-      });
-      await notifyAboutDashboard(
-        DASHBOARD_SHARED,
-        person.orgId,
-        id,
-        shared.added,
-      );
-      res.json(await shownWithReaders(shared.dashboard));
-    }),
-
-    /** Ends at their next request. Copies they made stay theirs. */
-    unshare: handle(async (person, req, res) => {
-      const id = idIn(req);
-      const { people, ...expected } = req.body as PeopleBody;
-      const left = await getDashboardRepository().setShares(
-        person,
-        id,
-        expected,
-        { remove: people.map((p) => ({ type: 'user', id: p })) },
-      );
-      if (left === null) throw notTheirs('unshare', id);
-      if (left === 'conflict' || left === 'too-many') throw changedMeanwhile();
-      audit('dashboard.unshare', {
-        target: id,
-        outcome: 'success',
-        count: people.length,
-      });
-      res.json(await shownWithReaders(left));
-    }),
-
-    /** For an administrator: that somebody shares, with how many and since when. Never a word of what. */
-    listShared: handle(async (person, req, res) => {
-      const { owner, page, limit } = req.query as unknown as SharedQuery;
-      const { rows, total } = await getDashboardRepository().listShared(
-        person.orgId,
-        owner,
-        { skip: (page - 1) * limit, limit },
-      );
-      res.json({
-        items: rows.map((r) => ({
-          id: r._id,
-          owner: { id: r.ownerUserId },
-          readers: r.readers,
-          changedAt: r.changedAt,
-        })),
-        pagination: paginationOf(page, limit, total),
-      });
-    }),
-
-    adminUnshare: handle(async (person, req, res) => {
-      const id = idIn(req);
-      const stopped = await getDashboardRepository().unshareAll(
-        person.orgId,
-        id,
-        person.userId,
-      );
-      if (!stopped) throw notTheirs('admin_unshare', id);
-      audit('dashboard.admin_unshare', {
-        target: id,
-        outcome: 'success',
-        count: stopped.readers,
-      });
-      if (stopped.ownerUserId !== person.userId.toLowerCase())
-        await notifyAboutDashboard(
-          DASHBOARD_SHARING_STOPPED,
-          person.orgId,
-          id,
-          [stopped.ownerUserId],
-        );
-      res.json({ id, readersRemoved: stopped.readers });
     }),
 
     /** What the tiles of a stored dashboard show now: its stored definition is counted, never one that was sent. */

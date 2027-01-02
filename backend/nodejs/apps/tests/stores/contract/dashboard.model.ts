@@ -21,7 +21,7 @@ interface Kept {
   savedBy: string | null;
   versions: { version: number; title: string; savedBy: string | null }[];
   shares: { id: string; by: string | null }[];
-  handOvers: string[];
+  handOvers: (string | null)[];
   stoppedBy: string | null;
   key: string | null;
   /** The title the key was used for. */
@@ -52,7 +52,7 @@ const fromStore = (d: Doc): Omit<Kept, 'keyTitle'> => ({
   savedBy: text(d.savedBy),
   versions: (d.versions ?? []).map((v: Doc) => ({ version: v.version, title: v.definition.title, savedBy: text(v.savedBy) })),
   shares: (d.shares ?? []).map((s: Doc) => ({ id: String(s.principalId), by: text(s.sharedBy) })),
-  handOvers: (d.handOvers ?? []).map((h: Doc) => String(h.userId)),
+  handOvers: (d.handOvers ?? []).map((h: Doc) => text(h.userId)),
   stoppedBy: text(d.sharingStoppedBy),
   key: d.repeatKey ?? null,
 });
@@ -75,7 +75,7 @@ export function describeDashboardModel(fx: () => DashboardFixture): void {
         const said: string[] = [];
 
         /** Moves on, as a hand-over and a give-back do: the earlier versions and the repeat key stay behind. */
-        const pass = (d: Kept, owner: string, handOvers: string[]): void => {
+        const pass = (d: Kept, owner: string, handOvers: (string | null)[]): void => {
           Object.assign(d, { owner, handOvers, versions: [], key: null, keyTitle: null });
         };
 
@@ -165,7 +165,7 @@ export function describeDashboardModel(fx: () => DashboardFixture): void {
               d.stoppedBy = forget(d.stoppedBy);
               d.versions = d.versions.map((v) => ({ ...v, savedBy: forget(v.savedBy) }));
               d.shares = d.shares.filter((s) => s.id !== a).map((s) => ({ ...s, by: forget(s.by) }));
-              d.handOvers = d.handOvers.filter((h) => h !== a);
+              d.handOvers = d.handOvers.map(forget);
             }
             return '';
           },

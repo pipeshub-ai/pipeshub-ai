@@ -111,6 +111,8 @@ def test_sharing_goes_back_and_forward_and_keeps_the_dashboards_and_their_reader
         c.execute(NEW_DASHBOARD, {"org": ORG, "ada": ADA, "first": 1, "last": 2})
         c.execute(NEW_READERS, {"org": ORG, "ada": ADA, "last": 1, "readers": 2})
         c.execute("UPDATE dashboards.dashboards SET shares_changed_at = now(), sharing_stopped_by = %s, sharing_stopped_at = now()", (ADMIN,))
+        c.execute("INSERT INTO dashboards.dashboard_hand_overs (org_id, dashboard_id, pos, user_id, at) SELECT %s, %s, p, CASE p WHEN 1 THEN %s END, now() "
+                  "FROM generate_series(1, 2) p", (ORG, "1".rjust(24, "0"), ADMIN))
     r = run_migrate(url, "downgrade", "dashboards_0003", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout + r.stderr
     assert epochs(cluster, name)["dashboards"][0] == 3
@@ -122,4 +124,6 @@ def test_sharing_goes_back_and_forward_and_keeps_the_dashboards_and_their_reader
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*), count(sharing_stopped_by) FROM dashboards.dashboards").fetchone() == (2, 0)
         assert c.execute("SELECT count(*) FROM dashboards.dashboard_shares").fetchone() == (2,)
+        # of two who had it before, the one without a name is gone
+        assert c.execute("SELECT pos, user_id FROM dashboards.dashboard_hand_overs").fetchall() == [(1, ADMIN)]
         assert c.execute("SELECT rule, object FROM kernel.rls_violations").fetchall() == []

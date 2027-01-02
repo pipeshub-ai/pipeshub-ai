@@ -71,7 +71,7 @@ function BetaNavLabel({ text }: { text: string }) {
   );
 }
 
-/** The geometry every nav row shares: a ghost Button stretched to the rail, its negative ghost margin cleared, 32px tall. */
+/** The geometry every nav row shares: a ghost Button stretched to the rail, its negative ghost margin cleared, 32px tall (`touch-size`: 44px for a finger). */
 const NAV_ROW_STYLE: CSSProperties = {
   width: '100%',
   height: 'var(--space-6)',
@@ -155,7 +155,7 @@ function NavRow({ icon, label, href, onClick, accent = false, selected = false, 
         variant="ghost"
         color={accent ? undefined : 'gray'}
         size="2"
-        className={SIDEBAR_ROW_TINT_CLASS}
+        className={`${SIDEBAR_ROW_TINT_CLASS} touch-size`}
         style={style}
       >
         {/* Full prefetch: these pages sit behind the (main) loading boundary, so the default stops there and a click
@@ -172,7 +172,7 @@ function NavRow({ icon, label, href, onClick, accent = false, selected = false, 
       variant="ghost"
       color={accent ? undefined : 'gray'}
       size="2"
-      className={SIDEBAR_ROW_TINT_CLASS}
+      className={`${SIDEBAR_ROW_TINT_CLASS} touch-size`}
       onClick={onClick}
       aria-current={selected ? 'page' : undefined}
       style={style}
