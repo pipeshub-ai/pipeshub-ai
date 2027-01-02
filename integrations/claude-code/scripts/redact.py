@@ -73,7 +73,8 @@ _QUOTES = re.compile(r"""(?<!\\)(\\*)(["'])""")
 _OPENING = re.compile(r"""(\$?)(\\\\\\|\\|)(["'])""")
 _PLAIN = re.compile(r"""[^\s;|&)`"'\\$:]+""")
 _SLASHES = re.compile(r"\\+")
-_INNER = re.compile(r"\$\([^()\n]*\)|`[^`\n]+`")
+_PARENTHESIS = re.compile(r"[()]")
+_TICKS = re.compile(r"`[^`\n]+`")
 #: Between two literals of one item in source code: `"app:" "secret"`, `"app:" + "secret"`.
 _JOINED = re.compile(r"""\s*(?:\+\s*)?(?=\\*["'])""")
 _PLACEHOLDER = re.compile(r"""(?:<[^<>\n]*>|«[^»\n]*»)(?:\\*["'])*\Z""")
@@ -86,6 +87,7 @@ class _Around:
     def __init__(self) -> None:
         self.frames: list[tuple[str, list[str], int]] = [("", [""] * len(_LEVELS), 0)]  # the last: the depth outside
         self.curl: tuple[int, list[str]] | None = None
+        self.last: dict[tuple[str, int], int] = {}
         self.inner = ""  # a quote of the command itself, in a command that stands in a string
 
     @property
@@ -98,7 +100,7 @@ class _Around:
         """How many strings the place is inside, which says how the command's own quotes and backslashes are written."""
         return max(self.frames[-1][2], *(level + 1 for level, quote in enumerate(self.quotes) if quote), 0)
 
-    def read(self, text: str, start: int, end: int) -> None:
+    def read(self, text: str, start: int, end: int, line_end: int) -> None:
         for token in _SHELL.finditer(text, start, end):
             kind = token.lastgroup
             if kind == "quote":
@@ -111,12 +113,19 @@ class _Around:
                     self.curl = None
             elif "'" in (self.quotes[0], self.inner):
                 continue  # between single quotes `$(` and a backtick are characters
+            elif (kind == "open" or self.frames[-1][0] != "`") and kind != "close" and token.start() >= self._last(text, kind, line_end):
+                continue  # nothing on the line ends it, so it is a character too
             elif kind == "open" or (kind == "tick" and self.frames[-1][0] != "`"):
                 self.frames.append(("`" if kind == "tick" else "(", [""] * len(_LEVELS), self.depth))
             elif len(self.frames) > 1 and (kind == "tick" or (self.frames[-1][0] == "(" and not self.quotes[0])):
                 self.frames.pop()
                 if self.curl and len(self.frames) < self.curl[0]:
                     self.curl = None
+
+    def _last(self, text: str, kind: str, line_end: int) -> int:
+        if (kind, line_end) not in self.last:
+            self.last[kind, line_end] = text.rfind(")" if kind == "open" else "`", 0, line_end)
+        return self.last[kind, line_end]
 
     def _quote(self, text: str, token: re.Match[str]) -> None:
         level, quote, at = _level(len(token["slashes"])), token["quote"], token.start("quote")
@@ -148,11 +157,25 @@ def _closing(text: str, start: int, end: int, level: int, quote: str, *, escapes
     return end, end
 
 
+def _after_command(text: str, at: int, end: int, *, ticks: bool) -> int:
+    """Where the `$(…)` or the backticks at ``at`` end; ``at`` when there are none, or no end in reach."""
+    if text[at] == "`":
+        found = _TICKS.match(text, at, end) if ticks else None
+        return found.end() if found else at
+    if text.startswith("$(", at):
+        depth = 0
+        for found in _PARENTHESIS.finditer(text, at, min(end, at + _MAX_USER)):
+            depth += 1 if found.group() == "(" else -1
+            if not depth:
+                return found.end()
+    return at
+
+
 def _shell_word(text: str, start: int, end: int, around: _Around, *, item: bool) -> tuple[int, str, int]:
     """Read ``user:password``. Returns where the password starts (-1: there is no colon), the closing quote the colon stands
     before, and the word's end. The quotes that are open ``around`` the command end the word and are not a part of it.
     ``item``: the word is an item of a list in source code, one string literal or a few joined ones."""
-    at, colon, close = start, -1, ""
+    at, colon, close, cut = start, -1, "", False
     quotes, unit = around.quotes, 2**around.depth  # a backslash of the command is written as two in a string
     while at < end:
         plain = _PLAIN.match(text, at, end)
@@ -160,10 +183,12 @@ def _shell_word(text: str, start: int, end: int, around: _Around, *, item: bool)
             at = plain.end()
             continue
         char = text[at]
-        inner = _INNER.match(text, at, end) if char == "$" or (char == "`" and around.frames[-1][0] != "`") else None
-        if inner:  # a command in the word, as in `$(whoami):password`
-            at = inner.end()
-            continue
+        if char in "$`" and not cut:  # a command in the word, as in `$(whoami):password`
+            after = _after_command(text, at, end, ticks=around.frames[-1][0] != "`")
+            cut = after == at and text.startswith("$(", at)
+            if after > at:
+                at = after
+                continue
         if char.isspace() or char in ";|&)`":
             break
         if char == ":":
@@ -245,7 +270,7 @@ def _curl_passwords(text: str) -> str:
         read = text.rfind("\n", 0, at) + 1
         while option := _CURL_USER.search(text, at, end):
             value = option.end()
-            around.read(text, read, value)
+            around.read(text, read, value, end)
             at = read = value
             if not around.curl:
                 continue

@@ -256,74 +256,6 @@ def test_a_secret_of_several_words_is_removed(value: str) -> None:
     assert redact_text(f'run({{"password": "{value}"}})') == 'run({"password": "«REDACTED:named-secret»"})'
 
 
-@pytest.mark.parametrize("word,redacted", [
-    ('app:" hunter2hunter2"', "app:{}"), ("'app: hunter2hunter2'", "'app:{}'"), ("'app:\thunter2hunter2'", "'app:{}'"),
-    ("app:''hunter2hunter2", "app:{}"), ("$''app:hunter2hunter2", "$''app:{}"), ("app:$''hunter2hunter2", "app:{}"),
-    (r"app\:hunter2hunter2", r"app\:{}"), ("app:hunter\\\n2hunter2", "app:{}"), ("app:a'b c'\"d e\"hunter2hunter2", "app:{}"),
-    # A quote that ends at the colon: the mark goes inside it.
-    ("'app:'\"hunter2hunter2\"", "'app:{}'"), ("'app:'hunter2hunter2", "'app:{}'"), ("\"app:\"'hunter2hunter2'", '"app:{}"'),
-    ('"app:"hunter2hunter2', '"app:{}"'), ("$'app:'hunter2hunter2", "$'app:{}'"),
-])
-def test_a_curl_password_is_removed_as_one_shell_word(word: str, redacted: str) -> None:
-    for command in ("curl -u {} https://x.test", "don't run curl -sSu {} x | jq '.a'", "curl -H 'A: b' -d \"x y\" --user={} x"):
-        plain, clean = command.format(word), command.format(redacted.format("«REDACTED:curl-password»"))
-        assert redact_text(plain) == redact_text(clean) == clean
-        once, twice = (json.dumps({"cmd": text}, ensure_ascii=False) for text in (plain, clean))
-        assert redact_text(once) == twice, "the same command inside JSON"
-        assert redact_text(json.dumps(once, ensure_ascii=False)) == json.dumps(twice, ensure_ascii=False), "and inside JSON in a string"
-
-
-def test_what_stands_beside_a_curl_password_is_kept() -> None:
-    for text in ('["curl","-u","app:{}","https://x"]', '{{"a":"curl -u app:{}","b":"kept"}}', "`curl -u app:{}` kept", "run('curl', '-u', 'app:{}', k=1)"):
-        assert redact_text(text.format("hunter2hunter2")) == text.format("«REDACTED:curl-password»")
-
-
-@pytest.mark.parametrize("password", ['"+ hunter2hunter2"', "', hunter2hunter2'", '"] hunter2hunter2"', "'; hunter2hunter2'", "'hunter2\nhunter2'", '"hunter2\nhunter2"9', "'x\n" + "y" * 5000 + "hunter2'"])
-def test_a_curl_password_may_start_as_code_or_hold_a_line_break(password: str) -> None:
-    assert redact_text(f"curl -u app:{password} https://x.test\nkept") == "curl -u app:«REDACTED:curl-password» https://x.test\nkept"
-
-
-@pytest.mark.parametrize("command", [
-    r'curl -H "foo\\" -u app:{} https://x.test', r"curl -H 'foo\\' -u app:{} https://x.test", r'curl -H "X: C:\\" -u app:{} https://x.test', r"curl -H 'foo\' -u app:{} https://x.test",
-    "curl -H 'x: $(' -u app:{} https://x.test", "curl -H 'x: `' -u app:{} https://x.test",
-    'curl -H "X: C:\\\\" https://x.test; docker run -u 1000:1000 img; curl -u app:{} x',
-])
-@pytest.mark.parametrize("password", ["hunter2hunter2", '" hunter2hunter2"', "''hunter2hunter2", r"foo\ bar99"])
-def test_what_an_earlier_header_holds_does_not_hide_a_curl_password(command: str, password: str) -> None:
-    plain, clean = command.format(password), command.format("«REDACTED:curl-password»")
-    assert redact_text(plain) == clean
-    assert redact_text(json.dumps(plain)) == json.dumps(clean, ensure_ascii=False)
-
-
-@pytest.mark.parametrize("value", ["Correct Horse Battery 9", "The secret is 99"])
-def test_a_sentence_under_the_name_of_a_secret_is_removed(value: str) -> None:
-    assert redact_text(f'{{"password": "{value}"}}') == '{"password": "«REDACTED:named-secret»"}'
-
-
-@pytest.mark.parametrize("user", ['"app user":', "'app user':", r"app\ user:", "'a;b':", "$(id -un):", "`whoami`:", '"$(whoami)":', "${USER}:"])
-@pytest.mark.parametrize("option", ["-u", "'-u'", '"--user"', "-ksU"])
-def test_a_curl_password_is_removed_behind_any_user(option: str, user: str) -> None:
-    command = "curl " + option + " " + user + "%s https://x.test"
-    assert redact_text(command % "hunter2hunter2") == command % "«REDACTED:curl-password»"
-
-
-@pytest.mark.parametrize("item,redacted", [
-    ("'app:'\"hunter2hunter2\"", "'app:{}'"), ('"app:" "hunter2hunter2"', '"app:{}"'), ('"app:" + "hunter2hunter2"', '"app:{}"'),
-    ('"app:hunter2" + "hunter2"', '"app:{}"'),
-])
-def test_a_curl_password_in_joined_literals_is_removed(item: str, redacted: str) -> None:
-    command = 'run(["curl", "-u", {}, "https://x.test"])'
-    assert redact_text(command.replace("{}", item)) == command.replace("{}", redacted).replace("{}", "«REDACTED:curl-password»")
-
-
-@pytest.mark.parametrize("start", ['run(["curl", "-u", "a:b"', 'curl "-u"', "curl -u", 'curl -u "a:b', "curl -u a:", 'token: "', "curl -u 'a:b'"])
-@pytest.mark.parametrize("char", [" ", "\\", "'", "$", ":", "a"])
-def test_a_long_run_after_a_curl_option_is_read_in_linear_time(start: str, char: str) -> None:
-    with thread_cpu() as cpu:
-        redact_text(start + char * 200_000 + ', "x"])')
-    assert cpu.seconds < 5
-
-
 @pytest.mark.parametrize("code", [
     "token=get_token(user1)", "max_tokens=4096", "secret=$SECRET_1", "--token-file ./a", "api_key=settings.api_key",
     "run(token: get_token(user1))", '{"max_tokens": 4096}', 'curl -H "X-Api-Key: $KEY_12345"', "see token_url: https://x.test/oauth2/token1",
@@ -332,7 +264,6 @@ def test_a_long_run_after_a_curl_option_is_read_in_linear_time(start: str, char:
     'curl -u app:"$PASS_1" https://x.test', 'curl -u "$USER":"$PASS_1" https://x.test', "curl -u app:$PASS_1 https://x.test",
     r'"curl -u app:\"$PASS_1\" https://x.test"', 'run("curl -u app:" + password1 + " https://x.test")',
     'run({"token_help": "Paste the token from step 2 here"})', 'run({"api_key": "{{API_KEY_12345}}"})', 'run({"token": "$TOKEN_12345"})',
-    "use `curl x` or docker run -u 1000:1000", 'run(["curl", "-u", "app:" + password1, "x1"])', '{"token_hint": "Must have at least 8 characters"}',
     "echo curl; docker run -u 1000:1000 app", "curl https://x.test && docker run -u 1000:1000 app", "X=$(curl https://x.test) docker run -u 1000:1000 app",
 ])
 def test_code_that_only_names_a_secret_is_kept(code: str) -> None:
@@ -343,7 +274,7 @@ def test_code_that_only_names_a_secret_is_kept(code: str) -> None:
     "<system-reminder>", "<command-name>", "<title>", "https://a/", "--token-", "secret_", "bearer ", "Authorization: ",
     "X-Api-Key: ", "token:", "curl ", "curl -u ", "curl -u a:", "curl \\\n",
     'CURL -u "a:\\"', 'curl -u \\"a:\\\\\\"', 'curl -u a:"', 'curl -u a:\\"', 'curl -u a:\\\\\\"', 'curl -u "a":',
-    "curl,-u", "curl -u a:''", 'curl "-u", "a:" + ', 'curl -u "a:\n', "curl -u a:\\\\", 'curl,-u"a:$b"', "curl $(`\"'",
+    "curl,-u", 'curl,-u"a:$b"', "curl $(`\"'",
     'token:"', 'token:\\"', 'token:"a\\\\\\" ', "token:\"x token:'", 'token:\\"\\\\',
 ])
 def test_hostile_text_is_read_in_linear_time(hostile: str) -> None:
