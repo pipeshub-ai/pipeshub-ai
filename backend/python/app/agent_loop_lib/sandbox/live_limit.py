@@ -50,7 +50,7 @@ from app.agent_loop_lib.sandbox.live_settings import MAX_MEMORY_OVERCOMMIT, Live
 from app.core.org_context import spawn_detached
 from app.services.resource_governor.lane_ledger import pid_alive
 from app.services.resource_governor.shared_slots import sandbox_state_directory
-from app.utils.error_class import error_text
+from app.utils.error_class import error_text, log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -606,21 +606,30 @@ class LiveLimit:
         await self._capacity.wait_measured(timeout=FIRST_READING_WAIT_S)
         await self.resolve()
         while True:
-            if self._mode.on:
-                try:
-                    await asyncio.to_thread(self.sample_once)
-                except Exception:
-                    logger.warning("sandbox live limit: sample failed", exc_info=True)
-            self.view(fresh=True)
-            if self.after_sample is not None:
-                try:
-                    await asyncio.to_thread(self.after_sample)
-                except Exception:
-                    logger.debug("sandbox live limit: after_sample failed", exc_info=True)
-            await asyncio.sleep(self._settings.interval_s + self._rng.uniform(0.0, JITTER_S))
-            again = self._mode.retry or self._lost(self._ledger.read(), self._clock())
-            if again and self._resolved_at is not None and self._clock() - self._resolved_at >= self.reresolve_after_s():
-                await self.resolve()
+            try:
+                await self._tick()
+            except Exception as exc:
+                # Nothing restarts the sampler, and an ended one would leave the limit where it was without a word.
+                log_failure(logger, "sandbox.live_limit.sampler_step_failed", exc, include_error_text=False)
+                await asyncio.sleep(self._settings.interval_s)
+
+    async def _tick(self) -> None:
+        """One turn of the sampler: sample, refresh the view, wait, and resolve again when due."""
+        if self._mode.on:
+            try:
+                await asyncio.to_thread(self.sample_once)
+            except Exception:
+                logger.warning("sandbox live limit: sample failed", exc_info=True)
+        self.view(fresh=True)
+        if self.after_sample is not None:
+            try:
+                await asyncio.to_thread(self.after_sample)
+            except Exception:
+                logger.debug("sandbox live limit: after_sample failed", exc_info=True)
+        await asyncio.sleep(self._settings.interval_s + self._rng.uniform(0.0, JITTER_S))
+        again = self._mode.retry or self._lost(self._ledger.read(), self._clock())
+        if again and self._resolved_at is not None and self._clock() - self._resolved_at >= self.reresolve_after_s():
+            await self.resolve()
 
     def _stale(self, rec: LiveRecord, now: float) -> bool:
         age = now - rec.stamp

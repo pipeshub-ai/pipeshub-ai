@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import time
 from dataclasses import replace
@@ -16,6 +17,8 @@ from app.agent_loop_lib.sandbox.host_reading import LiveMode
 from app.agent_loop_lib.sandbox.live_limit import LiveLimit
 from app.agent_loop_lib.sandbox.live_settings import LiveSettings
 from app.services.resource_governor.shared_slots import LocalTaggedSlots
+from tests.support.eventually import until
+from tests.support.log_capture import failure_line
 from tests.support.settle import settle
 
 from .live_fakes import FakeClock, FakeGovernor, FakeReader, capacity, sample
@@ -283,6 +286,32 @@ class TestSamplerTask:
         await live.stop()
         assert reader.reads == 1 and live.mode.mode == "on:host"
         assert governor.held_threads and threading.main_thread() not in governor.held_threads
+
+    async def test_an_error_between_samples_does_not_end_the_sampler(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        mode = LiveMode(mode="on:host", reader=FakeReader(), profile="host")
+        live = LiveLimit(
+            capacity(), None, settings=replace(LiveSettings(), interval_s=0.01), resolver=lambda: mode,  # type: ignore[arg-type]
+            directory=tmp_path / "state",
+        )
+        real, views = live.view, []
+
+        def view(*, fresh: bool = False) -> object:
+            views.append(fresh)
+            if len(views) == 1:
+                raise RuntimeError("boom")
+            return real(fresh=fresh)
+
+        monkeypatch.setattr(live, "view", view)
+        live.start()
+        try:
+            assert await until(lambda: len(views) > 1)
+        finally:
+            await live.stop()
+        failure_line(
+            caplog.records, "sandbox.live_limit.sampler_step_failed", "internal", logging.ERROR,
+        )
 
     async def test_a_rise_lets_a_local_waiter_in_without_polling(self, tmp_path: Path) -> None:
         clock = FakeClock()
