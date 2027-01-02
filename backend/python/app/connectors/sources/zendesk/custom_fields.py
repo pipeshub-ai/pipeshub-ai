@@ -210,6 +210,9 @@ def builtin_values(ticket: Mapping[str, Any], names: TicketNames) -> tuple[dict[
     elif isinstance(channel, str) and channel.strip():
         out["via_channel"] = channel.strip().lower()
     tags = ticket.get("tags")
+    # The Ticket schema gives tags as "An array of tag strings" or "A single tag string".
+    if isinstance(tags, str):
+        tags = [tags]
     if isinstance(tags, list):
         kept = [str(t).strip() for t in tags if isinstance(t, (str, int)) and not isinstance(t, bool) and str(t).strip()]
         if kept:

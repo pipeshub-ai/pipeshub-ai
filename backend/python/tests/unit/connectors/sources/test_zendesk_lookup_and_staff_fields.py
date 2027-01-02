@@ -254,6 +254,12 @@ class TestConnector:
         assert zendesk_connector._custom_status_agent_labels == {}
 
 
+def test_a_single_tag_string_is_one_tag() -> None:
+    """The Ticket schema allows tags as one string; dropped, the ticket would read as holding no tag."""
+    out, _ = builtin_values({"id": 1, "tags": "vip"}, _names())
+    assert out["tags"] == ["vip"]
+
+
 def test_the_lookup_map_names_every_type_it_keeps() -> None:
     assert set(custom_fields.LOOKUP_TYPES) == {"lookup", "multi_lookup"}
     assert not set(custom_fields.LOOKUP_TYPES) & custom_fields.NOT_ATTRIBUTES
