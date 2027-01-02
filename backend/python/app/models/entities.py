@@ -1745,7 +1745,7 @@ class WebpageRecord(Record):
     # None: not read on this save, so the stored list is kept; [] is a known "no labels" (app.models.page_labels).
     labels: list[str] | None = Field(default=None, description="The page's global labels; None keeps the stored ones")
     # When the request that read ``labels`` was sent, epoch ms: set exactly when ``labels`` is, as the webpages rule holds.
-    labels_read_at: StrictInt | None = Field(default=None, ge=0, description="When the labels were read (epoch ms)")
+    labels_read_at: int | None = Field(default=None, ge=0, strict=True, description="When the labels were read (epoch ms)")
 
     @model_validator(mode="after")
     def _labels_with_their_read_time(self) -> "WebpageRecord":
