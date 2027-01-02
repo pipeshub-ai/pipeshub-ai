@@ -73,7 +73,7 @@ describe('InstanceManagementPanel: counts', () => {
       await act(() => vi.advanceTimersByTimeAsync(60_000));
       expect(read).toHaveBeenCalledTimes(1);
 
-      // Not started yet is still "Being indexed" on the Overview, so it keeps the counts fresh too.
+      // Not started yet still gets indexed, though the Overview counts it as "Not indexed", so it keeps the counts fresh too.
       act(() =>
         useConnectorsStore.setState({ instanceStats: { c1: { stats: { total: 5, indexingStatus: { NOT_STARTED: 100 } } } } } as never),
       );

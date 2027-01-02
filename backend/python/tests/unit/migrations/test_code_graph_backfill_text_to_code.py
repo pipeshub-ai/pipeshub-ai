@@ -328,8 +328,10 @@ async def test_block_counts_per_group_do_not_grow_with_the_bumped_languages(new_
     store = _Store(records, _blocks("repo", "python"))
     await _stale(store)
     before = len(store.block_counts)
+    # Only languages without a version of their own: moving one off its own version (go's) drops a distinct one.
     for language in ("lua", "swift", "scala", "php", "csharp", "rust", "go"):
-        monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, language, _NEW)
+        if language not in version.LANGUAGE_PARSER_VERSIONS:
+            monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, language, _NEW)
     store.block_counts.clear()
     assert await _stale(store) == []
     assert len(store.block_counts) == before == 4 + len({own for _, own in code_graph_backfill._bumped_languages()})
