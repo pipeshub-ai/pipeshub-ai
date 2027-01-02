@@ -2577,9 +2577,6 @@
         "closedDescription": "Diese Quelle bleibt für Leser geschlossen, bis Ihr Programm alles erneut gesendet hat. Bitten Sie dann die Person, die Ihren PipesHub-Server betreibt, sie wieder zu öffnen."
       },
       "details": {
-        "lastConnected": "Programm zuletzt verbunden",
-        "notSinceCreated": "Seit dem Erstellen der Zugangsdaten nicht",
-        "noCredential": "Keine Zugangsdaten",
         "title": "Details",
         "type": "Typ",
         "typeValue": "Ihr Programm sendet den Inhalt"

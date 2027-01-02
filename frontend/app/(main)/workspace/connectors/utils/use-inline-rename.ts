@@ -128,6 +128,8 @@ export function useInlineRename({ connectorId, currentName, onRenamed }: UseInli
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      // Enter and Escape belong to the input method while it composes a word.
+      if (e.nativeEvent.isComposing) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();

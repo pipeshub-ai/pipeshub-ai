@@ -2695,9 +2695,6 @@
         "closedDescription": "Tento zdroj zůstane pro čtenáře zavřený, dokud váš program vše nepošle znovu. Potom požádejte správce vašeho serveru PipesHub, aby ho znovu otevřel."
       },
       "details": {
-        "lastConnected": "Program se naposledy připojil",
-        "notSinceCreated": "Od vytvoření přihlašovacího údaje ne",
-        "noCredential": "Chybí přihlašovací údaj",
         "title": "Podrobnosti",
         "type": "Typ",
         "typeValue": "Obsah posílá váš program"

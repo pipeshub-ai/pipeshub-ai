@@ -222,7 +222,7 @@ export function InstanceCard({
             textSize="2"
             textWeight="medium"
             truncate
-            style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}
+            style={{ flex: 1, minWidth: 0 }}
             locked={!canConfigureConnector}
             disabledReason={removing ? removingReason : undefined}
           />

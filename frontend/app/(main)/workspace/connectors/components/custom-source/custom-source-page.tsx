@@ -143,7 +143,6 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
                   key={item._key}
                   source={item}
                   onOpen={() => router.push(customSourceHref(item._key))}
-                  onViewRecords={(href) => router.push(href)}
                   onRenamed={() => void mutate()}
                 />
               ))}

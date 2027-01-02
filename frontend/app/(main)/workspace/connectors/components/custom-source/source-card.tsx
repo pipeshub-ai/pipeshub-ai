@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import NextLink from 'next/link';
 import { useTranslation } from 'react-i18next';
 import { Flex, IconButton, Link } from '@radix-ui/themes';
 import { ConnectorIcon } from '@/app/components/ui';
@@ -21,12 +22,10 @@ const CARD_POLL_MS = 60_000;
 export function SourceCard({
   source,
   onOpen,
-  onViewRecords,
   onRenamed,
 }: {
   source: Connector;
   onOpen: () => void;
-  onViewRecords: (href: string) => void;
   onRenamed: () => void;
 }) {
   const canRename = useUserPermission('configureConnector');
@@ -73,7 +72,7 @@ export function SourceCard({
             textSize="2"
             textWeight="medium"
             truncate
-            style={{ flex: '1 1 8rem', minWidth: 0, overflow: 'hidden' }}
+            style={{ flex: '1 1 8rem', minWidth: 0 }}
             locked={!canRename}
             disabledReason={removing ? t('workspace.connectors.instanceCard.removing') : undefined}
             onRenamed={onRenamed}
@@ -105,19 +104,14 @@ export function SourceCard({
             value={
               counts ? (
                 <Link asChild>
-                  <button
-                    type="button"
-                    className="touch-hit"
-                    style={{ background: 'none', border: 'none', padding: 0, font: 'inherit', textAlign: 'left', cursor: 'pointer' }}
-                    onClick={() => onViewRecords(recordsHref(id, undefined, counts.total))}
-                  >
+                  <NextLink className="touch-hit" href={recordsHref(id, undefined, counts.total)}>
                     {t('workspace.customSources.card.records', {
                       total: counts.total.toLocaleString(),
                       indexed: counts.indexed.toLocaleString(),
                       waiting: counts.indexing.toLocaleString(),
                       failed: counts.failed.toLocaleString(),
                     })}
-                  </button>
+                  </NextLink>
                 </Link>
               ) : (
                 '—'

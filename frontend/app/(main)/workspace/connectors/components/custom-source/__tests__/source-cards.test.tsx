@@ -28,7 +28,7 @@ let credentials: unknown[];
 let counts: Record<string, unknown>;
 beforeEach(() => {
   person.name = 'Ada Admin';
-  credentials = [{ clientId: 'c1', createdAt: USED - 1000, lastUsedAt: USED }];
+  credentials = [{ clientId: 'c1', createdAt: USED - 1000, lastUsedAt: null }];
   counts = { total: 9, indexed: 5, indexing: 2, failed: 1, indexingStatus: {} };
   nav.push.mockReset();
   nav.params = new URLSearchParams('connectorType=Custom+Source');
@@ -54,23 +54,33 @@ const card = () => screen.findByTestId('custom-source-card-src-1');
 const lastPush = () => new URL(nav.push.mock.calls.at(-1)![0] as string, 'http://x').searchParams;
 
 describe('a custom source card', () => {
-  it('says who made it, when, what it holds and when its program last connected', async () => {
+  it('says who made it, when and what it holds', async () => {
     list();
     const c = within(await card());
     expect(await c.findByText('Ada Admin')).toBeTruthy();
     expect(c.getByText(/Nov 3, 2026|3 Nov 2026/)).toBeTruthy();
     expect(await c.findByText('9 total, 5 indexed, 2 waiting, 1 failed')).toBeTruthy();
-    expect(c.getByText(/Dec 20, 2026|20 Dec 2026/)).toBeTruthy();
     expect(c.getByRole('button', { name: 'Action needed' })).toBeTruthy();
   });
 
-  it.each([
-    ['a credential not yet used', [{ clientId: 'c1', createdAt: USED, lastUsedAt: null }], 'Not since the credential was created'],
-    ['no credential', [], 'No credential'],
-  ])('tells %s apart', async (_, held, words) => {
-    credentials = held as unknown[];
+  it('asks for action when it has no credential', async () => {
+    counts = { total: 0, indexed: 0, indexing: 0, failed: 0, indexingStatus: {} };
+    credentials = [];
     list();
-    expect(await within(await card()).findByText(words)).toBeTruthy();
+    expect(await within(await card()).findByRole('button', { name: 'Action needed' })).toBeTruthy();
+  });
+
+  it('does not save a name while a word is still being composed', async () => {
+    http.put.mockResolvedValue({ data: {} });
+    list();
+    const c = within(await card());
+    fireEvent.click(c.getByText('CRM notes'));
+    const field = c.getByRole('textbox');
+    fireEvent.change(field, { target: { value: 'CRM にほ' } });
+    fireEvent.keyDown(field, { key: 'Enter', isComposing: true });
+    expect(http.put).not.toHaveBeenCalled();
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => expect(http.put).toHaveBeenCalledTimes(1));
   });
 
   it('shows nothing to act on when all is well, and a dash for somebody gone', async () => {
@@ -100,10 +110,10 @@ describe('a custom source card', () => {
     const c = within(await card());
     fireEvent.click(c.getByRole('button', { name: 'Manage CRM notes' }));
     expect(nav.push).toHaveBeenLastCalledWith('/workspace/connectors/team/?connectorType=Custom+Source&sourceId=src-1');
-    fireEvent.click(await c.findByRole('button', { name: /9 total/ }));
-    expect(lastPush().get('connectorIds')).toBe('src-1');
-    expect(lastPush().get('indexingStatus')).toBeNull();
-    expect(lastPush().get('expected')).toBe('9');
+    const records = new URL((await c.findByRole('link', { name: /9 total/ })).getAttribute('href')!, 'http://x').searchParams;
+    expect(records.get('connectorIds')).toBe('src-1');
+    expect(records.get('indexingStatus')).toBeNull();
+    expect(records.get('expected')).toBe('9');
   });
 });
 

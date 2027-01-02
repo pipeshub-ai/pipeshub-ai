@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Locator } from '@playwright/test';
 import { capture, expectWithinWindow, SECRET, source, stub, VIEWPORTS } from './stub';
 
 const SOURCE_PAGE = '/workspace/connectors/team/?connectorType=Custom+Source';
@@ -9,10 +9,34 @@ const GONE = 'b'.repeat(24);
 // Noon, so that no time zone moves a date to its neighbour.
 const MADE = Date.UTC(2026, 10, 3, 12);
 const FACE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="12" fill="teal"/></svg>')}`;
-const LONG = 'Customer support conversations exported every night from the regional help desks';
+// Longer than the room beside the badges even on a laptop.
+const LONG = 'Customer support conversations exported every night from the regional help desks, with the attachments and the notes that agents add to them afterwards';
 const used = [{ clientId: 'cl_7Qd2', createdAt: '2026-12-20T09:00:00Z', lastUsedAt: '2026-12-23T12:00:00Z' }];
 const counts = (total: number, indexed: number, indexing: number, failed: number) => ({ total, indexed, indexing, failed, indexingStatus: {} });
 const made = (over: Record<string, unknown>) => source({ createdBy: ADA, createdAtTimestamp: MADE, ...over });
+
+/** The ancestors that cut the focus outline of whatever has the keyboard. */
+const outlineCutBy = (page: Page) =>
+  page.evaluate(() => {
+    const el = document.activeElement as HTMLElement;
+    const own = getComputedStyle(el);
+    const grow = Math.max(0, parseFloat(own.outlineWidth) + parseFloat(own.outlineOffset));
+    const box = el.getBoundingClientRect();
+    const cut: string[] = [];
+    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+      const style = getComputedStyle(up);
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const edge = up.getBoundingClientRect();
+      if (box.left - grow < edge.left || box.top - grow < edge.top || box.right + grow > edge.right || box.bottom + grow > edge.bottom) {
+        cut.push(`${up.tagName} ${up.className}`);
+      }
+    }
+    return cut;
+  });
+
+/** A name too long for its row ends with an ellipsis. */
+const expectEllipsis = async (name: Locator) =>
+  expect(await name.evaluate((el) => [getComputedStyle(el).textOverflow, el.scrollWidth > el.clientWidth])).toEqual(['ellipsis', true]);
 
 /** One of each state a card can be in. */
 const severalSources = () => ({
@@ -262,9 +286,7 @@ for (const theme of ['light', 'dark'] as const) {
         await expect(card('src-1')).toContainText(/3 Nov 2026/);
         await expect(card('src-1').locator('img[src^="data:image/svg"]')).toBeVisible();
         await expect(card('paused')).toContainText('Paused');
-        await expect(card('bare')).toContainText('No credential');
         await expect(card('going')).toContainText('Removing');
-        await expect(card('orphan')).toContainText('Not since the credential was created');
         await expect(card('orphan')).not.toContainText('Ada Admin');
         for (const id of ['paused', 'bare']) await expect(card(id).getByRole('button', { name: 'Action needed' })).toBeVisible();
         const window = page.viewportSize()!.width;
@@ -275,6 +297,12 @@ for (const theme of ['light', 'dark'] as const) {
             const edge = (await button.boundingBox())!;
             expect(edge.x + edge.width, `a button of ${id}`).toBeLessThanOrEqual(box.x + box.width);
           }
+        }
+        await expectEllipsis(card('paused').getByText(LONG, { exact: true }));
+        const cardEdge = (await card('paused').boundingBox())!;
+        for (const badge of [card('paused').getByText('Paused', { exact: true }), card('paused').getByRole('button', { name: 'Action needed' })]) {
+          const box = (await badge.boundingBox())!;
+          expect(box.x + box.width, 'a badge is pushed out of the card').toBeLessThanOrEqual(cardEdge.x + cardEdge.width);
         }
         // A short name is read whole at any width; the badges make room for it.
         const name = card('bare').getByText('Wiki pages');
@@ -309,6 +337,7 @@ for (const theme of ['light', 'dark'] as const) {
           });
           if (names.includes(here)) {
             expect(await focusShows(page), `focus on ${here}`).toBe(true);
+            expect(await outlineCutBy(page), `the focus outline of ${here} is cut`).toEqual([]);
             if (here === names[1]) await shot(page, '11b-focus');
           }
           seen.push(here);
@@ -348,10 +377,23 @@ for (const theme of ['light', 'dark'] as const) {
           _key: 'drv-1', name: 'Team drive', type: 'Drive', appGroup: 'Google Workspace', authType: 'OAUTH',
           isAuthenticated: true, supportsSync: true, createdBy: ADA, updatedBy: ADA, createdAtTimestamp: MADE,
         });
-        await stub(page, { sources: [drive] });
+        const server = await stub(page, { sources: [drive] });
         await page.goto('/workspace/connectors/team/?connectorType=Drive');
         await expect(page.getByText('Team drive').first()).toBeVisible();
         await shot(page, '14-ordinary');
+
+        server.sources = [{ ...drive, name: LONG, actionItems: [{ code: 'x', title: 'Sign in again', message: 'Sign in again', severity: 'warning' }] }];
+        await page.reload();
+        // The card's own name, not the page heading: it is the one that renames.
+        const name = page.getByRole('button', { name: LONG }).getByText(LONG, { exact: true });
+        await expectEllipsis(name);
+        const badge = (await page.getByRole('button', { name: 'Action needed' }).boundingBox())!;
+        const manage = (await page.getByRole('button', { name: 'Manage' }).boundingBox())!;
+        const text = (await name.boundingBox())!;
+        expect(text.x + text.width, 'the name runs under the badge').toBeLessThanOrEqual(badge.x);
+        expect(badge.x + badge.width, 'the badge runs under the button').toBeLessThanOrEqual(manage.x);
+        expect(manage.x + manage.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+        await shot(page, '14b-ordinary-long-name');
       });
 
       test('nothing of custom sources while the switch is off and none exist', async ({ page }) => {

@@ -2578,9 +2578,6 @@
         "closedDescription": "在您的程式重新傳送全部內容之前，此來源對讀者保持關閉。之後請讓執行您的 PipesHub 伺服器的人員重新開放它。"
       },
       "details": {
-        "lastConnected": "程式上次連線時間",
-        "notSinceCreated": "建立憑證後尚未連線",
-        "noCredential": "沒有憑證",
         "title": "詳細資訊",
         "type": "類型",
         "typeValue": "內容由您的程式傳送"

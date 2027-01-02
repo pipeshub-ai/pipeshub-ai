@@ -2599,9 +2599,6 @@
         "closedDescription": "This source stays closed to readers until your program has sent everything again. Then ask the person who runs your PipesHub server to reopen it."
       },
       "details": {
-        "lastConnected": "Program last connected",
-        "notSinceCreated": "Not since the credential was created",
-        "noCredential": "No credential",
         "title": "Details",
         "type": "Type",
         "typeValue": "Content is sent by your program"

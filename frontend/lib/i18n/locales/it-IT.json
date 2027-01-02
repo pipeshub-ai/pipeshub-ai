@@ -2647,9 +2647,6 @@
         "closedDescription": "Questa origine resta chiusa ai lettori finché il programma non ha inviato di nuovo tutto. Poi chiedi a chi gestisce il server PipesHub di riaprirla."
       },
       "details": {
-        "lastConnected": "Ultima connessione del programma",
-        "notSinceCreated": "Nessuna da quando è stata creata la credenziale",
-        "noCredential": "Nessuna credenziale",
         "title": "Dettagli",
         "type": "Tipo",
         "typeValue": "Il contenuto viene inviato dal tuo programma"
