@@ -217,4 +217,5 @@ async def test_a_scan_that_fails_leaves_the_answer_as_it_was(monkeypatch, caplog
     assert out["neighbors"] == []
     sites = out["unlinked_call_sites"]
     assert (sites["count"], sites["sites"], sites["truncated"]) == (0, [], True)
+    assert "failed" in sites["note"]
     assert "unlinked call sites unavailable" in caplog.text

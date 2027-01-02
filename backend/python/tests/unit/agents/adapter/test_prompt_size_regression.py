@@ -136,7 +136,9 @@ _MID_CHAR_CEILINGS: dict[str, int] = {
     # The find_records_by_person routing line (+153 chars) took them to
     # 18,026 / 15,205; the other knowledge fixtures still fit their ceilings.
     # 15,720 with main's search-again and citation link rules plus the disagreeing-sources rule.
-    "lazy_with_bound_codegraph":      18_600,
+    # 18,820 with the rule that names where the server already searched the call text (and the
+    # search-again rule shortened to make room).
+    "lazy_with_bound_codegraph":      18_950,
     "lazy_with_pinned_and_codegraph": 16_150,
     "kb_with_calculator":   14_550,
     "lazy_with_calculator": 16_700,
