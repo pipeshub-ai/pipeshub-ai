@@ -109,7 +109,11 @@ are never compared with them. A value in no form is unknown, never a value.
 full name, ids from `search_entities`), resolved by the tool after the key is
 bound, so a key the asker may not see fails closed before anyone is looked up;
 `in` on a reference key takes record ids. The words of one `in` are alternatives:
-a required condition is refused only when none of them names anyone. Before the scan
+a required condition is refused only when none of them names anyone. A name or
+email that resolves to nobody the asker may see answers with one fixed sentence
+(`NOT_RESOLVED_MSG`), the same whether or not such a person exists, required or
+inside `any_of` or `not`: names resolve only for people linked by a role to a
+readable record, and the sentence offers a grouping by the key instead. Before the scan
 (`record_query/attribute_refs.py`) a person becomes their accounts on the
 key's connector (`get_connector_accounts`: a member's `userAppRelation`, an
 outsider's source key) and addresses, and `me` the accounts of every node of the
@@ -127,7 +131,8 @@ node limit is read again in halves, and one person, the asker for `me` or the id
 the count says it is not exact), so a person's rank never depends on how
 their records split across accounts. After the scan only the values an answer
 shows are named, the rows beside the page (a text ranking, possible matches)
-included (`name_views`): a person by `labels_for`, a readable record by its title
+included (`name_views`; the judge reads possible matches named, and a failure to
+name them leaves the exact answer with the recall check marked as not run): a person by `labels_for`, a readable record by its title
 (`get_records_by_connector_external_ids`), anything else by one fixed label, each
 marked `attributes.Named` so a title is never read as a stored form. A stored id
 is never shown. Resolving before the scan stops at the query's deadline; naming

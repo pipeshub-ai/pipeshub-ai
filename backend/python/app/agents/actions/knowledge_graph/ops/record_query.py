@@ -10,6 +10,7 @@ field's top values within the user's permissions when the model needs them.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime as dt
 import json
 import logging
@@ -48,7 +49,7 @@ from app.agents.actions.knowledge_graph.ops.record_attributes import (
     unmatched_value_lines,
 )
 from app.agents.actions.knowledge_graph.ops.scope import search_scope
-from app.agents.actions.knowledge_graph.views import CITE_NOTE
+from app.agents.actions.knowledge_graph.views import CITE_NOTE, _trunc
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.agents.agent_loop.protocol.run_usage import llm_usage_reporter
 from app.agents.agent_loop.server_lists import (
@@ -636,31 +637,45 @@ async def _find_records(
         remember_record_ids(state, keys, names={r["record_id"]: r.get("title") or "" for r in result.rows})
         note_retrieved_by(state, "entity", graph_record_refs([{"_key": k} for k in keys]))
     ranked = await _run_text(state, context, query, result, qid)
+    # Rows beside the page are named as the page's are, in their own bounded time as the engine names its own.
+    naming_s = max(NAMING_FLOOR_SECONDS, deadline - clock.monotonic())
+    if ranked:
+        try:
+            async with asyncio.timeout(naming_s):
+                result.ranked = ranked = await attribute_refs.name_views(state["graph_provider"], context, binding, ranked)
+        except attribute_refs.TooManyPeople:
+            return False, TOO_MANY_PEOPLE_MSG
+        except (TimeoutError, EntityAccessError):
+            logger.warning("record query %s: naming the ranked rows failed", qid, exc_info=True)
+            return False, LOOKUP_FAILED_MSG
     shown = (recall.possible if recall else [])[:MAX_POSSIBLE_SHOWN]
+    # Each row is cited for the facts it shows, as navigate and list_files cite
+    # theirs; totals and groups are computed, not quoted, so they get none.
+    possible = [row_view(r, context.app_names, query) for r in shown]
+    if possible:
+        try:
+            async with asyncio.timeout(naming_s):
+                possible = await attribute_refs.name_views(state["graph_provider"], context, binding, possible)
+        except (attribute_refs.TooManyPeople, TimeoutError, EntityAccessError) as exc:
+            # The recall check is advisory: its rows unnamed, it did not run, and the exact answer stands.
+            log_event(logger, "record_query.recall.naming_failed", level=logging.WARNING, query_id=qid,
+                      error_class=type(exc).__name__)
+            if recall is not None:
+                recall = dataclasses.replace(recall, ran=False, failed=True, possible=[])
+            shown, possible = [], []
     judged = None
     if shown and judge_module.JUDGE_ENABLED:
         try:
-            judged = await _judge(state, query, people, names, shown, passages, qid, context.app_names, binding)
+            # The judge reads a row as the answer shows it: people and records named, enum options by label.
+            judged = await _judge(state, query, people, names, shown, passages, qid, context.app_names, binding,
+                                  views={str(r.get("_key")): v for r, v in zip(shown, possible, strict=True)})
         except Exception as exc:  # the judge is advisory: its failure never fails the call
             logger.warning("record query %s judge: did not run (%s)", qid, type(exc).__name__)
             judged = JudgeOutcome(error=type(exc).__name__)
     if judged is not None and judged.ran:
-        shown = [r for r in shown if judged.of(str(r.get("_key"))) is not Verdict.CONTRADICTS]
-    # Each row is cited for the facts it shows, as navigate and list_files cite
-    # theirs; totals and groups are computed, not quoted, so they get none.
-    possible = [row_view(r, context.app_names, query) for r in shown]
-    try:
-        # Rows beside the page are named as the page's are, in their own bounded time as the engine names its own.
-        async with asyncio.timeout(max(NAMING_FLOOR_SECONDS, deadline - clock.monotonic())):
-            named = await attribute_refs.name_views(state["graph_provider"], context, binding, [*ranked, *possible])
-    except attribute_refs.TooManyPeople:
-        return False, TOO_MANY_PEOPLE_MSG
-    except (TimeoutError, EntityAccessError):
-        logger.warning("record query %s: naming the listed rows failed", qid, exc_info=True)
-        return False, LOOKUP_FAILED_MSG
-    ranked, possible = named[:len(ranked)], named[len(ranked):]
-    if ranked:
-        result.ranked = ranked
+        kept = [judged.of(str(r.get("_key"))) is not Verdict.CONTRADICTS for r in shown]
+        shown = [r for r, k in zip(shown, kept, strict=True) if k]
+        possible = [v for v, k in zip(possible, kept, strict=True) if k]
     if possible:
         remember_record_ids(state, [r["record_id"] for r in possible],
                             names={r["record_id"]: r.get("title") or "" for r in possible})
@@ -1059,7 +1074,7 @@ def _no_recall(query: RecordQuery) -> bool:
 
 def _people_names(people: Mapping[str, str]) -> dict[str, str]:
     """The people named back in this call, by the name asked."""
-    return {asked: label.split(" (", 1)[0] for asked, label in people.items() if label != NO_ONE_LABEL}
+    return {asked: label.split(" (", 1)[0] for asked, label in people.items() if not label.startswith(NO_ONE_LABEL)}
 
 
 def _remembered_entities(state: ChatState, query: RecordQuery, names: Mapping[str, str]) -> dict[str, tuple[str, str]]:
@@ -1151,10 +1166,10 @@ def _judge_conditions(
 async def _judge(
     state: ChatState, query: RecordQuery, people: Mapping[str, str], names: Mapping[str, str], shown: list[dict[str, Any]],
     passages: Mapping[str, list[str]], correlation_id: str, app_names: Mapping[str, str] | None = None,
-    binding: attr.AttributeBinding | None = None,
+    binding: attr.AttributeBinding | None = None, views: Mapping[str, dict[str, Any]] | None = None,
 ) -> JudgeOutcome:
     """The judge over ``shown``, possible matches the access check admitted:
-    only their own passages from the user's search are sent."""
+    only their own passages from the user's search are sent. ``views``: each row as the answer lists it, by key."""
     from app.agent_loop_lib.transport.opik_tracing import build_langchain_opik_callbacks
 
     candidates = []
@@ -1163,7 +1178,8 @@ async def _judge(
         own = passages.get(_passage_key(key)) or passages.get(
             _passage_key(virtual_id=str(row.get("virtualRecordId") or ""))) or []
         # The judge reads a row as the answer shows it: enum options by label, never their stored ids.
-        known = {k: v for k, v in _with_attributes(row_view(row, app_names, query), binding).items() if k != "record_id"}
+        view = (views or {}).get(key) or row_view(row, app_names, query)
+        known = {k: v for k, v in _with_attributes(view, binding).items() if k != "record_id"}
         candidates.append(Candidate(key, known, judge_module.bounded_passages(own)))
 
     async def model() -> Any:  # noqa: ANN401
@@ -1333,6 +1349,11 @@ async def resolve_attribute_words(
     by_id = {i for p in persons for i in p.ids}
     required = _required_fields(query.where)
     resolved: dict[str, list[str]] = {}
+    label_of: dict[str, str] = {}
+    for cond in person_conditions:
+        for w in cond.in_ or ():
+            word = shortener.resolve(w.strip()) if shortener is not None else w.strip()
+            label_of.setdefault(word, binding.definitions[cond.field].label)
     for word in words:
         folded = word.casefold()
         if folded in people_op.SELF_NAMES or (email and folded == email):
@@ -1354,7 +1375,8 @@ async def resolve_attribute_words(
             return people_op._ambiguous(word, [group for group, _ in shown], again=_ATTRIBUTE_AGAIN,
                                         ids_hint=_ATTRIBUTE_IDS_HINT), {}
         if not shown:
-            labels[word] = NO_ONE_LABEL
+            # Said alike whether or not the person exists, and kept as a person condition's "no one" is.
+            labels[word] = f"{NO_ONE_LABEL}. {_not_resolved(word, label_of[word]).removesuffix('.')}"
             resolved[word] = [NO_PERSON_ID]
             continue
         group = shown[0][0]
@@ -1370,11 +1392,20 @@ async def resolve_attribute_words(
         # names anyone, or the query would count nothing for a reason it never says.
         if id(cond) in required and ids == [NO_PERSON_ID]:
             word = next((asked(w) for w in cond.in_ or () if w.strip()), "")
-            similar = await similar_members(state, context.org_id, word)
-            return " ".join(filter(None, (people_op._no_match(state, word, context), similar))), {}
+            return _not_resolved(word, binding.definitions[cond.field].label), {}
         cond.in_ = ids
     logger.debug("find_records attribute people resolved=%d", len(resolved))
     return None, labels
+
+
+#: A name or email on a people key that resolves to nobody the asker may see, whether or not such a person exists: a
+#: group row shows a label and never the id ``in`` takes, so the grouping is offered without one.
+NOT_RESOLVED_MSG = ('"{name}" was not resolved for {label}. Names and emails resolve only for people linked by a role to '
+                    "a record you can open. To see who this field names on records you can open, group by it.")
+
+
+def _not_resolved(word: str, label: str) -> str:
+    return NOT_RESOLVED_MSG.format(name=_trunc(word), label=label)
 
 
 _ATTRIBUTE_AGAIN = 'Call knowledgegraph__find_records again with that person\'s email in the condition\'s "in".'
