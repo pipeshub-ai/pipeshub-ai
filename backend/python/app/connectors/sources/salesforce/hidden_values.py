@@ -44,7 +44,9 @@ KEPT_IN: dict[str, dict[str, tuple[str, ...]]] = {
         "amount": ("amount",), "expectedrevenue": ("expectedRevenue",), "closedate": ("expectedCloseDate", "closeDate"),
         "probability": ("conversionProbability",), "type": ("type",), "iswon": ("isWon",), "isclosed": ("isClosed",),
     },
-    "Case": {**_TICKET, "closeddate": ("resolvedAtTimestamp",)}, "Task": _TICKET,
+    # A case's resolved date is kept only while it is closed, so it says what IsClosed says.
+    "Case": {**_TICKET, "isclosed": ("stateCategory", "resolvedAtTimestamp"), "closeddate": ("resolvedAtTimestamp",)},
+    "Task": _TICKET,
 }
 # The links to a deal that hold one, by edge collection, and those a case or task has to a person by their email.
 _LINKS_TO_DEAL = {

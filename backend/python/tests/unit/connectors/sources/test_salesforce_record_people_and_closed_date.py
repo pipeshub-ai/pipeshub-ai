@@ -118,6 +118,8 @@ class TestTheQueriesAskForThem:
 
     def test_a_closed_date_hidden_from_a_reader_goes_from_the_stored_case(self) -> None:
         assert hidden_values.KEPT_IN["Case"]["closeddate"] == ("resolvedAtTimestamp",)
+        # Kept only while the case is closed, the resolved date says what IsClosed says.
+        assert "resolvedAtTimestamp" in hidden_values.KEPT_IN["Case"]["isclosed"]
         assert "closeddate" not in hidden_values.KEPT_IN["Task"]
 
     @pytest.mark.asyncio
