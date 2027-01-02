@@ -3,11 +3,20 @@ from __future__ import annotations
 import asyncio
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from app.agent_loop_lib.modules.providers.workspace.base import (
     GrepMatch,
     WorkspaceBackend,
 )
+from app.agent_loop_lib.modules.providers.workspace.bounded import (
+    matching_files,
+    matching_lines,
+    run_search,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 class LocalWorkspaceBackend(WorkspaceBackend):
@@ -72,39 +81,29 @@ class LocalWorkspaceBackend(WorkspaceBackend):
         return await asyncio.to_thread(_ls)
 
     async def glob(self, pattern: str) -> list[str]:
-        def _glob() -> list[str]:
-            return sorted(
-                str(p.relative_to(self._root))
-                for p in self._root.glob(pattern)
-                if p.is_file()
-            )
-
-        return await asyncio.to_thread(_glob)
+        if ".." in Path(pattern).parts:
+            raise ValueError(f"Path escapes workspace root: {pattern!r}")
+        return await run_search(matching_files, str(self._root), pattern)
 
     async def grep(self, pattern: str, path: str | None = None) -> list[GrepMatch]:
-        regex = re.compile(pattern)
+        re.compile(pattern)  # an invalid one is refused here
         scope = self._resolve(path) if path else self._root
 
-        def _grep() -> list[GrepMatch]:
+        def _files() -> Iterator[tuple[str, str]]:
             if scope.is_file():
                 files = [scope]
             elif scope.is_dir():
                 files = sorted(p for p in scope.rglob("*") if p.is_file())
             else:
                 raise FileNotFoundError(path)
-            matches: list[GrepMatch] = []
             for f in files:
                 try:
                     text = f.read_text()
                 except (UnicodeDecodeError, OSError):
                     continue
-                rel = str(f.relative_to(self._root))
-                for i, line in enumerate(text.splitlines(), start=1):
-                    if regex.search(line):
-                        matches.append(GrepMatch(path=rel, line_number=i, line=line))
-            return matches
+                yield str(f.relative_to(self._root)), text
 
-        return await asyncio.to_thread(_grep)
+        return await run_search(matching_lines, pattern, _files())
 
     async def exists(self, path: str) -> bool:
         target = self._resolve(path)
