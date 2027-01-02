@@ -4,8 +4,8 @@ Jira's field list (``/rest/api/3/field``, ``/rest/api/2/field``) says each custo
 field's id, name and type (``schema.type``, ``schema.items`` for a list, ``schema.custom``
 for the custom type). A field becomes a catalog attribute when its values can be
 filtered and counted: numbers, dates, single and multi selects, cascading selects,
-labels-like string lists, short text and URLs, version and group pickers, and user
-pickers. Long text belongs to text search. A user picker's value is a person
+labels-like string lists, short text and URLs, version and group pickers, the Team
+field, and user pickers. Long text belongs to text search. A user picker's value is a person
 (``u:<accountId>``, the id the user sync stores), resolved at plan time like any
 PERSON attribute; the issue's own assignee, reporter and creator stay person roles.
 A project picker is left out: it may name a project the reader cannot open.
@@ -79,10 +79,20 @@ _SKIPPED_CUSTOM = frozenset({
 })
 
 
+#: The Team field, by its custom type: its schema type is ``any``, so the type says nothing. Its value is a team by
+#: ``name`` (https://developer.atlassian.com/platform/teams/components/team-field-in-jira-rest-api).
+_TEAM_CUSTOM = frozenset({
+    "com.atlassian.teams:rm-teams-custom-field-team",
+    "com.atlassian.jira.plugin.system.customfieldtypes:atlassian-team",
+})
+
+
 def attribute_type(field_def: Mapping[str, Any]) -> AttributeType | None:
     schema = field_def.get("schema") or {}
     if not isinstance(schema, Mapping) or str(schema.get("custom") or "") in _SKIPPED_CUSTOM:
         return None
+    if str(schema.get("custom") or "") in _TEAM_CUSTOM:
+        return AttributeType.KEYWORD
     kind = str(schema.get("type") or "")
     if kind == "array":
         return _ARRAY_ITEMS.get(str(schema.get("items") or ""))
@@ -142,6 +152,9 @@ class JiraAttributeSource(AttributeSource):
                 child = raw.get("child")
                 child_value = child.get("value") if isinstance(child, Mapping) else None
                 return f"{raw['value']} / {child_value}" if child_value else raw["value"]
+            if raw.get("isVisible") is False:
+                # A team the connector's account may not see is named for it alone: not a value every reader sees.
+                return Unreadable.READ_FAILED
             if raw.get("name") is not None:
                 return raw["name"]
             # An option given by id alone (no value, no name): the source holds a value we cannot read.
