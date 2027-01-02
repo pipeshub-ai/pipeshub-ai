@@ -104167,7 +104167,7 @@ paths:
         as it is. The service JWT must include `project-files:level`; the org is taken from that token.
       operationId: setProjectFilesTeamLevel
       security:
-        - bearerAuth: []
+        - scopedToken: []
       parameters:
         - name: kbId
           in: path
