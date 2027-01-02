@@ -99,6 +99,7 @@ const codeToolSchemas = {
     body: z.object({
       ...repoFields,
       select: z.string().min(1).max(1000),
+      // Above 200 the Python route returns 200 rows with `truncated` (clamp, not refuse).
       limit: z.number().int().min(1).max(500).optional(),
     }),
   }),

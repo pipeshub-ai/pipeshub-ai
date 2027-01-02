@@ -44,10 +44,13 @@ __all__ = [
     "acquire_build_lock",
     "assert_lease_held",
     "claim_publish",
+    "count_records",
+    "count_unfinished_records",
     "group_has_unfinished_records",
     "is_code_record",
     "record_scope",
     "publishable_scope",
+    "record_gaps",
     "records_updated_since",
     "release_build_lock",
     "renew_build_lock_until_cancelled",
@@ -150,6 +153,43 @@ async def group_has_unfinished_records(
         filters={"orgId": org_id, "recordGroupId": record_group_id},
         in_filters={"indexingStatus": list(BLOCKING_STATUSES)},
     )
+
+
+async def count_records(graph_provider: "IGraphDBProvider", org_id: str, record_group_id: str,
+                        statuses: "list[str] | None" = None) -> int:
+    """How many of the group's records are in ``statuses`` (all of them when ``None``), on the repository index on every
+    store. Raises when the store cannot answer: an outage is not a count of 0."""
+    return int(await graph_provider.count_nodes_by_filters(
+        CollectionNames.RECORDS.value, {"orgId": org_id, "recordGroupId": record_group_id},
+        {"indexingStatus": statuses} if statuses is not None else None) or 0)
+
+
+async def count_unfinished_records(graph_provider: "IGraphDBProvider", org_id: str, record_group_id: str) -> int:
+    """How many of the group's records are still on their way through indexing."""
+    return await count_records(graph_provider, org_id, record_group_id, list(BLOCKING_STATUSES))
+
+
+_GAP_PATH_MAX = 200
+
+
+def _clean_path(path: str) -> str:
+    # A file name is author-controlled: no control characters, and short, wherever it is shown.
+    return "".join(c for c in path if c.isprintable())[:_GAP_PATH_MAX]
+
+
+async def record_gaps(graph_provider: "IGraphDBProvider", org_id: str, connector_id: str, record_group_id: str,
+                      *, stuck: int, limit: int) -> tuple[int, list[dict[str, str]]]:
+    """The group's FAILED code files, and up to ``limit`` of those and, when ``stuck``, of its unfinished records, as
+    ``{path, status}`` ordered by record key. Raises on a failed read: a build that cannot tell must not report the repo ready."""
+    failed = await count_records(graph_provider, org_id, record_group_id, [ProgressStatus.FAILED.value])
+    statuses = ([ProgressStatus.FAILED.value] if failed else []) + (list(BLOCKING_STATUSES) if stuck else [])
+    if not statuses:
+        return failed, []
+    records = await graph_provider.get_records_by_status(org_id, connector_id, statuses, limit=limit,
+                                                         record_group_id=record_group_id)
+    paths = await graph_provider.get_file_paths_for_records(org_id, [r.id for r in records], raise_on_error=True)
+    return failed, [{"path": _clean_path(getattr(paths.get(r.id), "file_path", None) or r.id),
+                     "status": str(r.indexing_status)} for r in records]
 
 
 # How far behind the last build's start the watermark looks. lastIndexTimestamp

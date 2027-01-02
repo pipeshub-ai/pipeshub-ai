@@ -2611,6 +2611,17 @@
         "description": "PipesHub 已从备份还原。在您的程序重新发送全部内容之前，此来源对读者保持关闭。之后请让运行您的 PipesHub 服务器的人员重新开放它。",
         "closedTitle": "来源已关闭",
         "closedDescription": "在您的程序重新发送全部内容之前，此来源对读者保持关闭。之后请让运行您的 PipesHub 服务器的人员重新开放它。"
+      },
+      "details": {
+        "title": "详细信息",
+        "type": "类型",
+        "typeValue": "内容由您的程序发送"
+      },
+      "card": {
+        "noCredential": "没有凭据。请创建一个，以便您的程序发送内容。",
+        "failed": "无法编入索引的记录：{{count}}",
+        "open": "管理 {{name}}",
+        "records": "共 {{total}}，已索引 {{indexed}}，等待中 {{waiting}}，失败 {{failed}}"
       }
     },
     "users": {
@@ -5714,10 +5725,16 @@
           "title": "将你的账户连接到 {{name}}",
           "description": "粘贴你自己的 {{source}} 账户中的个人访问令牌。PipesHub 只会向你显示你的账户可以打开的页面。",
           "howTo": "如何创建个人访问令牌",
+          "stepOpen": "打开你的 {{source}} 令牌页面",
+          "stepCreate": "选择 New token，勾选 Notion API 权限并设置最长一年的有效期，然后创建。",
+          "stepPaste": "复制令牌并粘贴到下方。",
+          "cannotCreate": "无法创建令牌？有些 {{source}} 工作空间只允许所有者创建。你可以改为登录。",
+          "signInInstead": "改为使用 {{source}} 登录",
+          "useToken": "改用令牌",
+          "useTokenHint": "你只能看到在 {{source}} 中选择的页面。使用个人访问令牌可以看到你能打开的所有页面。",
           "tokenLabel": "个人访问令牌",
           "submitting": "正在连接…",
           "errorFallback": "无法连接你的账户，请重试。",
-          "signInHint": "{{source}} 只列出你拥有完全访问权限的页面。所选页面的子页面（包括新建的）都会包含在内。之后如需添加更多页面，请重新登录。",
           "signingIn": "正在等待 {{source}}…",
           "signInFailed": "登录未完成。请重试。",
           "popupBlocked": "浏览器拦截了登录窗口。请允许此网站的弹出窗口后重试。",
@@ -5773,14 +5790,13 @@
         "link": {
           "title": "连接你的 {{source}} 账户",
           "forEmail": "适用于 {{email}}",
-          "continue": "继续前往 {{source}}",
           "loading": "正在检查链接…",
           "alreadyConnected": "你的 {{source}} 账户已连接。",
           "openApp": "打开 PipesHub",
           "expired": "此链接已过期或已被使用。请向管理员索取新链接，或在 PipesHub 的“您的个人连接器”中连接。",
           "optedOut": "你将不会再收到此连接器的提醒。",
           "error": "出了点问题。请一分钟后重试。",
-          "noSignIn": "此连接器使用个人访问令牌。打开 PipesHub，在通知中选择“连接”来粘贴你的令牌。",
+          "noSignIn": "此连接器使用个人访问令牌。打开 PipesHub，选择“连接”来粘贴你的令牌。",
           "done": "{{name}} 已连接。几分钟后，你的页面将出现在 PipesHub 搜索中。",
           "doneUnnamed": "你的账户已连接。几分钟后，你的页面将出现在 PipesHub 搜索中。",
           "failedTitle": "无法连接",
@@ -5794,12 +5810,8 @@
         "workspace": {
           "noun": "工作空间",
           "connectorNoun": "连接器",
-          "chooseNamed": "当 {{source}} 询问时，请选择 {{workspace}}。",
-          "askNamed": "{{source}} 可能会询问要选择哪个工作空间。请向管理员确认 {{name}} 使用的是哪一个。",
           "tokenChooseNamed": "请在 {{workspace}} 中创建令牌。",
           "tokenAskNamed": "请向管理员确认 {{name}} 使用的是哪个 {{source}} 工作空间。",
-          "choose": "当 {{source}} 询问时，请选择 {{workspace}} 工作空间。",
-          "ask": "{{source}} 可能会询问要选择哪个工作空间。请向管理员确认 {{name}} 连接器使用的是哪一个。",
           "tokenChoose": "请在 {{workspace}} 工作空间中创建令牌。",
           "tokenAsk": "请向管理员确认 {{name}} 连接器使用的是哪个 {{source}} 工作空间。"
         },
@@ -5813,7 +5825,6 @@
         "disconnectDialog": {
           "title": "要断开你在 {{name}} 上的账号吗？",
           "message": "重新连接之前，你将看不到此连接器的结果。",
-          "pickAgain": "要重新连接，请登录 {{source}} 并重新选择页面。",
           "confirming": "正在断开…"
         },
         "disconnected": "已断开与 {{name}} 的连接"

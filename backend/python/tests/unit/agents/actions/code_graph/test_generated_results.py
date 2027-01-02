@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.agents.actions.code_graph import search
+from app.agents.actions.code_graph import ops, search
 from app.agents.actions.code_graph.ops import (
     GENERATED_ROLE,
     SymbolRef,
@@ -49,6 +49,7 @@ async def test_exact_name_matches_list_hand_written_code_before_generated_code()
         {"recordId": "src", "name": "GetUser", "filePath": "svc/user.go", "startLine": 1, "qualifiedName": "GetUser"},
     ]
     with patch.object(search, "_readable_only", AsyncMock(side_effect=lambda _a, b: b)), \
+         patch.object(ops, "_readable_only", AsyncMock(side_effect=lambda _a, b: b)), \
          patch.object(search, "attach_file_paths", AsyncMock()), \
          patch.object(search, "get_record_roles", AsyncMock(return_value={"gen": GENERATED_ROLE})):
         kept, hidden = await search._in_scope(AsyncMock(), "o", blocks, None, include_tests=False, access=None)
@@ -71,6 +72,7 @@ async def test_identifier_search_itself_lists_hand_written_before_generated() ->
     graph = MagicMock()
     graph.get_documents_paginated = AsyncMock(return_value=rows)
     with patch.object(search, "_readable_only", AsyncMock(side_effect=lambda _a, b: b)), \
+         patch.object(ops, "_readable_only", AsyncMock(side_effect=lambda _a, b: b)), \
          patch.object(search, "attach_file_paths", AsyncMock()), \
          patch.object(search, "get_record_roles", AsyncMock(return_value={"gen": GENERATED_ROLE})):
         out = await search._by_identifier(graph, "o", "c", "GetUser", None, None, 10, include_tests=True, access=None)
@@ -140,9 +142,11 @@ async def test_external_search_lists_hand_written_callers_before_generated_ones(
     graph = MagicMock()
     graph.find_blocks_by_external_ref_prefix = AsyncMock(return_value=rows)
     with patch.object(search, "_readable_only", AsyncMock(side_effect=lambda _a, b: b)), \
+         patch.object(ops, "_readable_only", AsyncMock(side_effect=lambda _a, b: b)), \
          patch.object(search, "attach_file_paths", AsyncMock()), \
          patch.object(search, "get_record_roles", AsyncMock(return_value={"gen": GENERATED_ROLE})):
-        out = await search._by_external(graph, "o", "c", "grpc", None, None, None, 1, include_tests=True, access=None)
+        out = await search._by_external(graph, "o", "c", "grpc", None, None, None, 1, include_tests=True, access=None,
+                                        user_id="u")
     assert [m["qualified_name"] for m in out["matches"]] == ["z"]
     assert out["truncated"]
 

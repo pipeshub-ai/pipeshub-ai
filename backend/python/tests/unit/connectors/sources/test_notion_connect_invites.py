@@ -749,11 +749,6 @@ class TestInvitesRoute:
             await self._invite(user_ids=user_ids, all_people=all_people)
         assert e.value.status_code == 400
 
-    async def test_the_invite_says_whether_notion_will_ask_which_workspace(self) -> None:
-        for auth, sign_in in (({"authType": "OAUTH"}, True), ({"authType": "API_TOKEN"}, False)):
-            _, send, _ = await self._invite(user_ids=["a"], users={"a": _user("a")}, auth=auth)
-            assert send.await_args.args[0].sign_in is sign_in
-
     async def test_only_admins_invite(self) -> None:
         routes = _routes()
         with patch.object(routes, "is_request_admin", return_value=False):

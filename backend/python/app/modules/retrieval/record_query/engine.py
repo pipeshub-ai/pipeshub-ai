@@ -20,6 +20,7 @@ open, so nothing below one counts and nothing about it is said.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import uuid
 from collections import Counter
@@ -45,12 +46,20 @@ from app.connectors.core.base.data_processor.record_people import (
 )
 from app.models.content_state import ContentState
 from app.models.entities import RecordType
+from app.models.page_labels import (
+    PAGE_LABELS_PROPERTY,
+    PAGE_LABELS_READ_AT_PROPERTY,
+    fresh_read_at,
+    labels_fresh_after,
+    labels_read_since,
+)
 from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.definition import (
     ANY_SOURCE,
     AttributeDefinition,
     AttributeType,
 )
+from app.modules.retrieval import carried_fields
 from app.modules.retrieval.entity_filters import (
     TOO_BROAD_MESSAGE,
     EntityFilterHit,
@@ -81,6 +90,7 @@ from app.modules.retrieval.record_query.evaluate import (
     COMMENTER,
     CONTENT_STATE,
     NOT_CLASSIFIED,
+    PAGE_ROW_SECTION,
     ROLE_CARRIERS,
     ROLE_OF_EDGE,
     ROLES_HELD,
@@ -151,6 +161,7 @@ from app.services.graph_db.common.record_query_rows import (
     classification_pending,
     has_searchable_text,
     never_has_text,
+    page_label_prune_for,
 )
 from app.services.graph_db.common.record_query_rows import (
     matches_nothing as matches_nothing_pushed,
@@ -254,7 +265,65 @@ def _attribute_connectors(query: RecordQuery, binding: attr.AttributeBinding | N
     return out
 
 
-async def run_record_query(
+def _labels_condition(query: RecordQuery) -> bool:
+    return any(isinstance(c, FieldCondition) and c.field == "labels" for c in walk_conditions(query.where))
+
+
+def _names_labels(query: RecordQuery) -> bool:
+    return _labels_condition(query) or _shows_labels(query)
+
+
+def _shows_labels(query: RecordQuery) -> bool:
+    """Whether the answer shows the matched records' labels: grouped by them, or described."""
+    return (query.group_by is not None and query.group_by.field == "labels") or "labels" in query.describe
+
+
+def page_labels_read_note(query: RecordQuery, rows: Iterable[Row], pushed: Pushdown | None = None) -> str | None:
+    """``policy.PAGE_LABELS_READ_SINCE`` when the query names ``labels``, else None.
+
+    When the query's pushdown (``pushed``, else ``pushdown(query)``) lets the store drop pages by their labels
+    (``page_label_prune_for``), the answer rests on pages it never sees,
+    read at any time within the bound, and some may be records the asker cannot open: the day is the bound itself
+    (``labels_fresh_after``), said even when every page was dropped, never the oldest read among those. Otherwise every
+    page the answer rests on was admitted: the day is the oldest read among the lists it took as exact, and None when it
+    took none (a stale or unstamped list is not taken: it is not known)."""
+    if not _names_labels(query):
+        return None
+    if page_label_prune_for(pushdown(query) if pushed is None else pushed) is not None:
+        return policy.PAGE_LABELS_READ_SINCE.format(day=utc_day(labels_fresh_after()))
+    stamps = [stamp for row in rows if carried_fields.reads_page_labels(row)
+              and isinstance((row.get(PAGE_ROW_SECTION) or {}).get(PAGE_LABELS_PROPERTY), list)
+              and (stamp := fresh_read_at((row.get(PAGE_ROW_SECTION) or {}).get(PAGE_LABELS_READ_AT_PROPERTY))) is not None]
+    if not stamps:
+        return None
+    return policy.PAGE_LABELS_READ_SINCE.format(day=utc_day(min(stamps)))
+
+
+def page_labels_not_known_note(query: RecordQuery, rows: Iterable[Row]) -> str | None:
+    """``policy.PAGE_LABELS_NOT_KNOWN`` for the pages whose list the answer could not take (older than
+    ``PAGE_LABELS_FRESH_MS`` or never stamped) and that are not known for it: the labels condition left them undecided,
+    or a grouping by labels puts them under unknown (or a description of labels shows none of theirs). A page another
+    condition rules out is a miss, not counted. None when
+    the query does not name labels or no such page was read."""
+    in_where = _labels_condition(query)
+    grouped = _shows_labels(query)
+    if not (in_where or grouped):
+        return None
+    count = 0
+    for row in rows:
+        page = row.get(PAGE_ROW_SECTION) or {}
+        if not carried_fields.reads_page_labels(row) or (
+                isinstance(page.get(PAGE_LABELS_PROPERTY), list)
+                and fresh_read_at(page.get(PAGE_LABELS_READ_AT_PROPERTY)) is not None):
+            continue
+        verdict = settle(query.where, row)
+        if (in_where and verdict.value is None and "labels" in verdict.unknown_fields) or (
+                grouped and verdict.value is True):
+            count += 1
+    return policy.PAGE_LABELS_NOT_KNOWN.format(count=count) if count else None
+
+
+async def _run_record_query(
     graph_provider: IGraphDBProvider,
     context: EntityAccessContext,
     query: RecordQuery,
@@ -502,6 +571,10 @@ async def run_record_query(
     result.connector_ids, result.resolved_query = connector_ids, query
     _count_where(query, admitted_rows, result.matched_ids)
     result.notes = [*_notes(query, walk, approximate=result.approximate), *refs.notes]
+    if read_since := page_labels_read_note(query, admitted_rows, pushed):
+        result.notes.append(read_since)
+    if not_known := page_labels_not_known_note(query, admitted_rows):
+        result.notes.append(not_known)
     archived_matched = tally(query, archived).matched
     result.told_ids = _told(result, archived_matched) if of_rows else None
     if archived_matched:
@@ -533,6 +606,14 @@ async def run_record_query(
 # What withholds "exact" without telling of a record that is not named: one speaks of a source in scope, the others of
 # records the answer counts as undecided.
 _NOT_EXACT_OF_NO_OTHER = frozenset({policy.COMMENTERS_NOT_ALL_READ, policy.ROLES_STILL_CHECKED, policy.ROLES_NOT_JUDGED})
+
+
+@functools.wraps(_run_record_query)
+async def run_record_query(*args: Any, **kwargs: Any) -> RecordQueryResult:  # noqa: ANN401
+    # One freshness bound for a page's labels for the whole query, so its evaluation, its store prune and its note
+    # read the same one (``page_labels.labels_read_since``).
+    with labels_read_since():
+        return await _run_record_query(*args, **kwargs)
 
 
 def _tells_of_rows_alone(query: RecordQuery) -> bool:

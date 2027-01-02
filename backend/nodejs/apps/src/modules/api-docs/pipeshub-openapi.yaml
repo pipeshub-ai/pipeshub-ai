@@ -24,7 +24,7 @@ info:
 
     **OAuth scopes.** On an operation whose `security` names `oauth2` scopes, an OAuth access token holding none of them gets `403 HTTP_FORBIDDEN` ("Insufficient scope. Required: ...") right after authentication. Session tokens are never scope-checked.
 
-    **Uploads.** A `multipart/form-data` upload past one of its route's limits (a file too large, too many files, form fields or parts, or the whole request over its byte cap) is answered `413 HTTP_PAYLOAD_TOO_LARGE`, and one that cannot be read (cut short, without a boundary, or a file under a part name the route does not expect) `400 HTTP_BAD_REQUEST`. Both are refused while the body is read, before the route's handler runs. The agent-harness workspace upload (`POST .../workspace/files` on a conversation or agent conversation) answers the same statuses, with its own code for a limit: `413 HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`.
+    **Uploads.** A `multipart/form-data` upload past one of its route's limits (a file too large, too many files, form fields or parts, or the whole request over its byte cap) is answered `413 HTTP_PAYLOAD_TOO_LARGE`, and one that cannot be read (cut short, without a boundary, or a file under a part name the route does not expect) `400 HTTP_BAD_REQUEST`. Both are refused while the body is read, before the route's handler runs. The agent-harness workspace upload (`POST .../workspace/files` on a conversation or agent conversation) answers the same statuses, with its own code for a limit: `413 HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`. An upload that sends nothing for `UPLOAD_IDLE_TIMEOUT_SECONDS` (default 60) is cut with `408 HTTP_REQUEST_TIMEOUT`, An upload the server buffers in memory takes a share of `UPLOAD_MEMORY_BUDGET_MB` (default 512) for its declared length (or as its bytes arrive, when none is declared). It is refused with `503 HTTP_SERVICE_UNAVAILABLE` and `Retry-After: 30` when its share would take the uploads held in memory past the budget while the others already hold more than half of it; send it again after that. Uploads streamed to disk (the agent-harness workspace upload and the skill uploads) take no share.
 
     **Store outages.** Any operation served by the Python services (connectors, search, chat, agents, records, teams) may answer `503` with a `Retry-After` header when a store or service it depends on could not answer, even where the operation lists no `503`. The body carries a "briefly unavailable, please try again" message, not the operation's own words (a service's `5xx` wording is shown only from the gateway's allowlist). A failure of ours is not answered `503`, and neither is a write the service knows partly took effect, such as a connector created without its settings: the service answers `500`, which the gateway relays as `502` with its generic sentence (see Relayed failures). Before sending such a write again, check whether it took effect. A `503` after a write can also follow a partial one: a connector create that saved its OAuth app before the outage rolls the connector back but keeps the app, so check the OAuth app list before you create again.
 
@@ -1469,7 +1469,7 @@ components:
           type: boolean
         signInAvailable:
           type: boolean
-          description: True when users can sign in with the source (the connector uses an OAuth app); otherwise they paste a token.
+          description: True when users can sign in with the source (the connector uses an OAuth app). Pasting a personal access token works either way.
         connection:
           allOf:
             - $ref: '#/components/schemas/ConnectorUserConnection'
@@ -25499,8 +25499,8 @@ components:
       description: |
         How long leftover data is kept, deployment-wide, and switches for each background clean-up (janitor) task.
         Every key is optional; a missing key takes its default. GET returns every key with its default filled in.
-        A save replaces the stored value as a whole, except that a save without `tasks` keeps the stored task
-        switches. A stored value outside the bounds (edited by hand) is clamped by the readers.
+        A save replaces the stored value as a whole, except `tasks`, which merges by task name: a task not sent keeps
+        its stored switches, and a task sent as `{}` is back on its defaults. A stored value outside the bounds (edited by hand) is clamped by the readers.
       properties:
         softDeleteGraceDays: { type: integer, minimum: 1, maximum: 3650, default: 30, description: Days a soft-deleted item can be restored before it is purged }
         userActivitiesDays: { type: integer, minimum: 31, maximum: 3650, default: 180, description: Days of sign-in history kept (above the 30-day refresh token lifetime) }
@@ -25549,8 +25549,10 @@ components:
         tasks:
           type: object
           description: |
-            Per-task switches by task name (camelCase, matching `^[a-z][A-Za-z0-9]{1,63}$`); a task not listed
-            uses its own defaults
+            Per-task switches by task name (camelCase, matching `^[a-z][A-Za-z0-9]{1,63}$`); a task with no stored
+            switches uses its own defaults. A save merges by task name: a task not sent keeps its stored switches,
+            so send `{}` for each task to put back on its defaults. A `JANITOR_<TASK>_DRY_RUN` environment
+            variable still wins over both the stored switch and the default
           additionalProperties:
             type: object
             additionalProperties: false
@@ -25574,7 +25576,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [name, service, enabled, dryRun, lastRunAt, lastFinishedAt, lastOutcome, lastCounts, consecutiveFailures, nextAt, cursor]
+            required: [name, service, enabled, dryRun, lastRunAt, lastFinishedAt, lastOutcome, lastCounts, consecutiveFailures, nextAt]
             properties:
               name: { type: string, example: heartbeat }
               service: { type: string, enum: [python, node], description: The service that runs the task }
@@ -25600,10 +25602,6 @@ components:
                   failed: { type: integer }
               consecutiveFailures: { type: integer }
               nextAt: { type: integer, nullable: true, description: 'Earliest start of the next run, ms since the epoch (a failing task backs off); null when the task runs on its interval' }
-              cursor:
-                type: object
-                additionalProperties: true
-                description: Where the next run resumes, as the task stores it (for example the organization and the last id it reached); empty once a pass has finished
               backlog: { type: integer, description: Items the task reported still waiting }
 
     AgentHarnessPlatformSettings:
@@ -37732,7 +37730,16 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     CodeGraphUnavailable:
-      description: The query service could not be reached, or could not check access or read the graph. On `/code-graph/*` it is also the answer when the request did not finish within the code-graph deadline (`CODE_GRAPH_DEADLINE_SECONDS`, 45 s by default), which covers the whole request, the retrieval service a semantic search waits on included, so it does not always mean the graph failed to answer; `/graph/*` has no such deadline. Never an empty result.
+      description: The query service could not be reached, or could not check access or read the graph. On `/code-graph/*` it is also the answer when the request did not finish within the code-graph deadline (`CODE_GRAPH_DEADLINE_SECONDS`, 45 s by default), which covers the whole request, the retrieval service a semantic search waits on included, so it does not always mean the graph failed to answer. `/graph/*` answers `GraphViewUnavailable` instead. Never an empty result.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    GraphViewUnavailable:
+      description: The query service could not be reached, or could not check access or read the graph, or the request did not finish within the graph explorer's deadline (`GRAPH_VIEW_DEADLINE_SECONDS`, 20 s by default), which covers the whole request, the entity vector store and the feature-flag read included, so it does not always mean the graph failed to answer. Never an empty graph. Retry after `Retry-After`.
       headers:
         Retry-After:
           $ref: '#/components/headers/Retry-After'
@@ -80580,7 +80587,7 @@ paths:
                               type: string
                               nullable: true
                               description: |-
-                                The source workspace to choose when connecting, as the source names it. Null when not
+                                The source workspace to create the token in, or to choose when signing in, as the source names it. Null when not
                                 known yet.
                             optedOut:
                               type: boolean
@@ -81141,7 +81148,7 @@ paths:
                   workspaceName:
                     type: string
                     nullable: true
-                    description: The source workspace to choose when connecting; null when not known yet.
+                    description: The source workspace to create the token in, or to choose when signing in; null when not known yet.
                   expiresAt:
                     type: integer
                     format: int64
@@ -90987,6 +90994,16 @@ paths:
           description: Unauthorized
         '403':
           description: The token lacks the required scope
+        '503':
+          description: The graph did not answer within the code-graph deadline (`CODE_GRAPH_DEADLINE_SECONDS`, 45 s by default), or a connection-limited token's limit could not be checked (`graph_unavailable`). A repository that alone could not be read is listed with `state` `unavailable` instead. Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
   /local-repos/{repoKey}:
     parameters:
       - $ref: '#/components/parameters/LocalRepoKey'
@@ -91041,7 +91058,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: Another request of yours is registering or removing a repository, or is changing this one (`repository_busy`), or a newer release of the server wrote it (`state_newer_release`). Retry after `Retry-After`.
+          description: Another request of yours is registering or removing a repository, or is changing this one (`repository_busy`), or a newer release of the server wrote it (`state_newer_release`). Or the graph could not answer just now (`graph_unavailable`). Each of these can come before the registration, when nothing was changed, or from reading the status it answers with, when the registration may have taken effect. `PUT` is idempotent, so retry after `Retry-After`.
           headers:
             Retry-After:
               schema:
@@ -91094,7 +91111,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: Another request is changing this repository (`repository_busy`), a newer release of the server wrote it (`state_newer_release`), or the repository's connector or its failed files could not be read from the graph just now (`graph_unavailable`). Every cause answers with the `LocalRepoRefusal` body and a `Retry-After`; retry after it.
+          description: Another request is changing this repository (`repository_busy`), a newer release of the server wrote it (`state_newer_release`), or the repository's connector, its record counts, its failed files or a connection-limited token's limit could not be read from the graph just now or within the code-graph deadline (`CODE_GRAPH_DEADLINE_SECONDS`, 45 s by default; `graph_unavailable`). Only this read and the list are bounded by the deadline; the status that `PUT` and `commit` answer with, and the graph reads before a write, still wait on a graph that does not answer (up to the gateway's 120 s). Every cause answers with the `LocalRepoRefusal` body and a `Retry-After`; retry after it.
           headers:
             Retry-After:
               schema:
@@ -91408,7 +91425,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`.
+          description: Another request is changing this repository (`repository_busy`), or the graph could not answer just now (`graph_unavailable`), before the commit or while reading the status it answers with; the commit may then have been queued, and the status shows whether it was. Retry after `Retry-After`.
           headers:
             Retry-After:
               schema:
@@ -99714,7 +99731,7 @@ paths:
       description: |
         Writes the same forwarding settings to every entry of the connection in one compare-and-set, so its models never disagree. Credentials, endpoint and model id are left as stored. serviceApiKey is never returned; a read lists it under configuredFields.
         A save carrying a new secret (a non-empty `serviceApiKey`, or a typed value for a credential header such as `Ocp-Apim-Subscription-Key`) is refused with 400 `credential_reentry_required` when the connection's models do not all share one endpoint and baseUrl; nothing is stored. A save without a new secret applies to every entry whatever its endpoint.
-        On a LiteLLM or OpenAI Compatible connection, a save with forwarding turned on (`enabled: true`) and `serviceAuth: apiKey` with a key (new or stored) first runs a health check of every model of the connection with that key: a health-check request (workload `health_check`) sent with the service key. Only the connection's chat (`llm`) and embedding models are checked: background work calls no other kind through a gateway, and the health check has no check for the rest. If one is refused, the answer is 400 with a `message` naming the model and nothing is stored. If the AI service cannot run the check, or the check times out (504), the request fails with that status and nothing is stored.
+        On a LiteLLM, OpenAI Compatible or OpenRouter connection, a save with forwarding turned on (`enabled: true`) and `serviceAuth: apiKey` with a key (new or stored) first runs a health check of every model of the connection with that key: a health-check request (workload `health_check`) sent with the service key. Only the connection's chat (`llm`) and embedding models are checked: background work calls no other kind through a gateway, and the health check has no check for the rest. If one is refused, the answer is 400 with a `message` naming the model and nothing is stored. If the AI service cannot run the check, or the check times out (504), the request fails with that status and nothing is stored.
       operationId: setConnectionIdentityForwarding
       security:
         - bearerAuth: []
@@ -99822,6 +99839,20 @@ paths:
                         enum: [error]
                       message:
                         type: string
+        '500':
+          description: The check of a model with the service key for background work failed in the AI service (`model_check_failed`), so the key was neither accepted nor refused. Nothing was saved; try again.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, message]
+                properties:
+                  status:
+                    type: string
+                    enum: [error]
+                  message:
+                    type: string
         '502':
           description: The provider failed while answering the check of a model with the service key for background work, so the key was neither accepted nor refused. Nothing was saved; try again.
           content:
@@ -101825,8 +101856,8 @@ paths:
 
         `agentHarness` is optional; when omitted the stored value is kept.
 
-        `dataRetention` is optional; when sent it replaces the stored value as a whole, when omitted the stored
-        value is kept. A value outside its bounds, or an unknown key, is refused with 400.
+        `dataRetention` is optional; when sent it replaces the stored value as a whole, except `tasks`, which merges by
+        task name (a task sent as `{}` is back on its defaults); when omitted the stored value is kept. A value outside its bounds, or an unknown key, is refused with 400.
 
         **Overrides (UX1):** `featureFlags` holds the flags the admin changed. A flag set to its
         release default follows that default from then on; a flag not sent keeps its stored choice.
@@ -102070,7 +102101,6 @@ paths:
                     lastCounts: { processed: 1, deleted: 0, skipped: 0, failed: 0 }
                     consecutiveFailures: 0
                     nextAt: null
-                    cursor: {}
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':
@@ -104820,6 +104850,24 @@ paths:
                         last_error:
                           type: string
                           description: Why the last build failed. Absent when it did not.
+                        missing_files:
+                          type: object
+                          additionalProperties: false
+                          required: [failed, stuck, sample]
+                          description: Present while `graph_status` is `partial` because code files are missing from the graph for good, until a later build finds them indexed.
+                          properties:
+                            failed:
+                              type: integer
+                              description: Code files whose indexing failed; edges into or out of them are missing.
+                            stuck:
+                              type: integer
+                              description: Files that were still unfinished in indexing when the last build ran and that it went ahead without, once the repository's count of unfinished files had not dropped for the stuck threshold. The wait is measured for the repository, not per file, so a file queued during it can be counted without having waited that long itself. The count is from that build; a file that finishes later stays counted until the next build, which is asked for once no file in the repository is left unfinished.
+                            sample:
+                              type: array
+                              maxItems: 5
+                              description: Up to five of those files, ordered by record key. Each entry is the file's path with control characters removed and cut to 200 characters, or the record's id when no path could be read, so an entry is for display and is not always a usable path.
+                              items:
+                                type: string
                   truncated:
                     type: boolean
                     description: Present and `true` when trailing repositories were dropped to keep the answer under the size cap.
@@ -113575,7 +113623,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
   /graph/resolve:
     post:
       tags:
@@ -113650,7 +113698,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
   /graph/path:
     post:
       tags:
@@ -113721,7 +113769,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
   /code-graph/entry-points:
     post:
       tags:
@@ -113762,7 +113810,9 @@ paths:
         - Code Graph
       summary: Query a code graph
       description: |
-        Selects symbols from a repository with the code query language.
+        Selects symbols from a repository with the code query language. A `limit` above 200 returns
+        at most 200 rows, with `truncated` true when more matched. A directory listing applies the
+        limit to its subdirectories and its files separately, so it can return up to twice as many entries.
       operationId: queryCodeGraph
       security:
         - bearerAuth: []
@@ -113835,7 +113885,7 @@ paths:
         '403':
           $ref: '#/components/responses/GraphForbidden'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
         '404':
           description: Not readable. The same answer for hidden and missing.
           content:
@@ -113885,7 +113935,7 @@ paths:
         '403':
           $ref: '#/components/responses/GraphForbidden'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
   /graph/revalidate:
     post:
       tags:
@@ -113943,7 +113993,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          $ref: '#/components/responses/CodeGraphUnavailable'
+          $ref: '#/components/responses/GraphViewUnavailable'
 
   # ── MCP (Model Context Protocol) ──────────────────────────────────
   # These endpoints are mounted at /mcp (root-level, NOT under /api/v1).
@@ -113966,8 +114016,9 @@ paths:
         `pipeshub_code_entry_points`. `pipeshub_code_impact`'s optional
         `edge_types` takes any of `CALLS`, `INDIRECT_CALL`, `IMPORTS_FROM`, `INHERITS`, `IMPLEMENTS` and
         `OVERRIDES`; another value is refused. Their usage guidance (call `pipeshub_code_impact`
-        before grep for who-calls and what-breaks questions) is sent in the `initialize` result's
-        `instructions`. They are listed and callable only when the caller can read at least one
+        before grep for who-calls and what-breaks questions, and search the call text only when a
+        result says it is incomplete or the symbol is used as a value, such as a callback) is sent in
+        the `initialize` result's `instructions`. They are listed and callable only when the caller can read at least one
         indexed code repository and, for an OAuth access token or personal access token, holds
         `code:read`.
         The repository check fails open: when the query service answers it with an error other

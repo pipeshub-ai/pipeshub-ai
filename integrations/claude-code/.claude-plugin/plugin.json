@@ -1,13 +1,13 @@
 {
   "name": "pipeshub-sessions",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Search your past Claude Code sessions in PipesHub",
   "homepage": "https://github.com/pipeshub-ai/pipeshub-ai/tree/main/integrations/claude-code",
   "userConfig": {
     "server_url": {
       "type": "string",
       "title": "PipesHub address",
-      "description": "The address you open PipesHub at, such as https://pipeshub.example.com",
+      "description": "The address you open PipesHub at, such as https://pipeshub.example.com. Use https unless PipesHub runs on this computer: uploads refuse plain http, but the search connection does not check and would send your token unencrypted",
       "required": true
     },
     "api_token": {

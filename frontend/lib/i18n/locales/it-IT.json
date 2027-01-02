@@ -2680,6 +2680,17 @@
         "description": "PipesHub è stato ripristinato da un backup. Questa origine resta chiusa ai lettori finché il programma non ha inviato di nuovo tutto. Poi chiedi a chi gestisce il server PipesHub di riaprirla.",
         "closedTitle": "Origine chiusa",
         "closedDescription": "Questa origine resta chiusa ai lettori finché il programma non ha inviato di nuovo tutto. Poi chiedi a chi gestisce il server PipesHub di riaprirla."
+      },
+      "details": {
+        "title": "Dettagli",
+        "type": "Tipo",
+        "typeValue": "Il contenuto viene inviato dal tuo programma"
+      },
+      "card": {
+        "noCredential": "Nessuna credenziale. Creane una perché il tuo programma possa inviare contenuti.",
+        "failed": "Record non indicizzabili: {{count}}",
+        "open": "Gestisci {{name}}",
+        "records": "{{total}} in totale, {{indexed}} indicizzati, {{waiting}} in attesa, {{failed}} non riusciti"
       }
     },
     "users": {
@@ -5831,10 +5842,16 @@
           "title": "Collega il tuo account a {{name}}",
           "description": "Incolla un token di accesso personale del tuo account {{source}}. PipesHub ti mostrerà solo le pagine che il tuo account può aprire.",
           "howTo": "Come creare un token di accesso personale",
+          "stepOpen": "Apri la pagina dei tuoi token di {{source}}",
+          "stepCreate": "Seleziona New token, scegli la funzionalità Notion API e una scadenza massima di un anno, poi crealo.",
+          "stepPaste": "Copia il token e incollalo qui sotto.",
+          "cannotCreate": "Non puoi creare un token? In alcuni spazi di lavoro di {{source}} possono farlo solo i proprietari. In alternativa puoi accedere.",
+          "signInInstead": "Accedi invece con {{source}}",
+          "useToken": "Usa invece un token",
+          "useTokenHint": "Vedi solo le pagine che hai scelto in {{source}}. Con un token di accesso personale vedi tutte le pagine che puoi aprire.",
           "tokenLabel": "Token di accesso personale",
           "submitting": "Connessione…",
           "errorFallback": "Impossibile collegare il tuo account. Riprova.",
-          "signInHint": "{{source}} elenca solo le pagine a cui hai accesso completo. Le sottopagine di una pagina scelta sono incluse, anche quelle nuove. Per aggiungere altre pagine in seguito, accedi di nuovo.",
           "signingIn": "In attesa di {{source}}…",
           "signInFailed": "L'accesso non è stato completato. Riprova.",
           "popupBlocked": "Il browser ha bloccato la finestra di accesso. Consenti i pop-up per questo sito e riprova.",
@@ -5898,14 +5915,13 @@
         "link": {
           "title": "Collega il tuo account {{source}}",
           "forEmail": "per {{email}}",
-          "continue": "Continua su {{source}}",
           "loading": "Verifica del link…",
           "alreadyConnected": "Il tuo account {{source}} è già collegato.",
           "openApp": "Apri PipesHub",
           "expired": "Questo link è scaduto o è già stato usato. Chiedine uno nuovo all'amministratore oppure connettiti da I tuoi connettori in PipesHub.",
           "optedOut": "Non riceverai altri promemoria per questo connettore.",
           "error": "Si è verificato un errore. Riprova tra un minuto.",
-          "noSignIn": "Questo connettore usa token di accesso personali. Apri PipesHub e seleziona Connetti nella notifica per incollare il tuo.",
+          "noSignIn": "Questo connettore usa token di accesso personali. Apri PipesHub e seleziona Connetti per incollare il tuo.",
           "done": "{{name}} è connesso. Le tue pagine appariranno nella ricerca di PipesHub tra pochi minuti.",
           "doneUnnamed": "Il tuo account è connesso. Le tue pagine appariranno nella ricerca di PipesHub tra pochi minuti.",
           "failedTitle": "Impossibile connettersi",
@@ -5919,12 +5935,8 @@
         "workspace": {
           "noun": "spazio di lavoro",
           "connectorNoun": "connettore",
-          "chooseNamed": "Scegli {{workspace}} quando {{source}} te lo chiede.",
-          "askNamed": "{{source}} potrebbe chiederti quale spazio di lavoro scegliere. Il tuo amministratore può dirti quale usa {{name}}.",
           "tokenChooseNamed": "Crea il token in {{workspace}}.",
           "tokenAskNamed": "Il tuo amministratore può dirti quale spazio di lavoro {{source}} usa {{name}}.",
-          "choose": "Scegli lo spazio di lavoro {{workspace}} quando {{source}} te lo chiede.",
-          "ask": "{{source}} potrebbe chiederti quale spazio di lavoro scegliere. Il tuo amministratore può dirti quale usa il connettore {{name}}.",
           "tokenChoose": "Crea il token nello spazio di lavoro {{workspace}}.",
           "tokenAsk": "Il tuo amministratore può dirti quale spazio di lavoro {{source}} usa il connettore {{name}}."
         },
@@ -5938,7 +5950,6 @@
         "disconnectDialog": {
           "title": "Scollegare il tuo account da {{name}}?",
           "message": "Non vedrai più i risultati di questo connettore finché non ti ricolleghi.",
-          "pickAgain": "Per ricollegarti, accedi a {{source}} e scegli di nuovo le tue pagine.",
           "confirming": "Scollegamento…"
         },
         "disconnected": "Scollegato da {{name}}"

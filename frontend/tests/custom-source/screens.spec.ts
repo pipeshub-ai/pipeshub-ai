@@ -1,7 +1,67 @@
-import { expect, test, type Page } from '@playwright/test';
-import { capture, expectWithinWindow, SECRET, stub, VIEWPORTS } from './stub';
+import { expect, test, type Page, type Locator } from '@playwright/test';
+import { capture, expectWithinWindow, SECRET, source, stub, VIEWPORTS } from './stub';
 
 const SOURCE_PAGE = '/workspace/connectors/team/?connectorType=Custom+Source';
+
+// The directory is asked only for ids that look like its own.
+const ADA = 'a'.repeat(24);
+const GONE = 'b'.repeat(24);
+// Noon, so that no time zone moves a date to its neighbour.
+const MADE = Date.UTC(2026, 10, 3, 12);
+const FACE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="12" fill="teal"/></svg>')}`;
+// Longer than the room beside the badges even on a laptop.
+const LONG = 'Customer support conversations exported every night from the regional help desks, with the attachments and the notes that agents add to them afterwards';
+const used = [{ clientId: 'cl_7Qd2', createdAt: '2026-12-20T09:00:00Z', lastUsedAt: '2026-12-23T12:00:00Z' }];
+const counts = (total: number, indexed: number, indexing: number, failed: number) => ({ total, indexed, indexing, failed, indexingStatus: {} });
+const made = (over: Record<string, unknown>) => source({ createdBy: ADA, createdAtTimestamp: MADE, ...over });
+
+/** The ancestors that cut the focus outline of whatever has the keyboard. */
+const outlineCutBy = (page: Page) =>
+  page.evaluate(() => {
+    const el = document.activeElement as HTMLElement;
+    const own = getComputedStyle(el);
+    const grow = Math.max(0, parseFloat(own.outlineWidth) + parseFloat(own.outlineOffset));
+    const box = el.getBoundingClientRect();
+    const cut: string[] = [];
+    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+      const style = getComputedStyle(up);
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const edge = up.getBoundingClientRect();
+      if (box.left - grow < edge.left || box.top - grow < edge.top || box.right + grow > edge.right || box.bottom + grow > edge.bottom) {
+        cut.push(`${up.tagName} ${up.className}`);
+      }
+    }
+    return cut;
+  });
+
+/** A name too long for its row ends with an ellipsis. */
+const expectEllipsis = async (name: Locator) =>
+  expect(await name.evaluate((el) => [getComputedStyle(el).textOverflow, el.scrollWidth > el.clientWidth])).toEqual(['ellipsis', true]);
+
+/** One of each state a card can be in. */
+const severalSources = () => ({
+  sources: [
+    made({}),
+    made({ _key: 'paused', name: LONG, isActive: false }),
+    made({ _key: 'bare', name: 'Wiki pages' }),
+    made({ _key: 'going', name: 'Old archive', status: 'DELETING' }),
+    made({ _key: 'orphan', name: 'Field reports', createdBy: GONE }),
+  ],
+  people: { [ADA]: { fullName: 'Ada Admin', profilePicture: FACE } },
+  perSource: {
+    'src-1': { credentials: used, recordCounts: counts(38, 38, 0, 0) },
+    paused: { credentials: used, recordCounts: counts(12, 9, 0, 3) },
+    bare: { credentials: [], recordCounts: counts(0, 0, 0, 0) },
+    orphan: { credentials: [{ ...used[0], lastUsedAt: null }], recordCounts: counts(7, 2, 5, 0) },
+  },
+});
+
+/** Whether the reader can see where the keyboard is. */
+const focusShows = (page: Page) =>
+  page.evaluate(() => {
+    const style = getComputedStyle(document.activeElement!);
+    return (style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0) || style.boxShadow !== 'none';
+  });
 
 for (const theme of ['light', 'dark'] as const) {
   for (const [device, viewport] of Object.entries(VIEWPORTS)) {
@@ -143,8 +203,6 @@ for (const theme of ['light', 'dark'] as const) {
         const at = order.map((name) => seen.indexOf(name));
         expect(at.every((i) => i >= 0), seen.join(' | ')).toBe(true);
         expect([...at].sort((a, b) => a - b), seen.join(' | ')).toEqual(at);
-        // The closed note stands above the sections and has nothing to stop at.
-        expect(at[2], seen.join(' | ')).toBe(at[1] + 1);
         const note = (await page.getByText('PipesHub was restored from a backup.').boundingBox())!;
         const under = async (name: string) => (await page.getByRole('button', { name }).boundingBox())!.y;
         expect(note.y).toBeGreaterThan(await under('Remove source'));
@@ -240,6 +298,125 @@ for (const theme of ['light', 'dark'] as const) {
         await card.getByRole('button', { name: 'Custom sources: 1 active instance' }).focus();
         await page.keyboard.press('Enter');
         await expect(page.getByText('CRM notes')).toBeVisible();
+      });
+
+      test('several sources: each card says its state, who made it, and what it holds', async ({ page }) => {
+        await stub(page, severalSources());
+        await page.goto(SOURCE_PAGE);
+        const card = (id: string) => page.getByTestId(`custom-source-card-${id}`);
+        await expect(card('src-1')).toContainText('38 total, 38 indexed, 0 waiting, 0 failed');
+        await expect(card('src-1')).toContainText('Ada Admin');
+        await expect(card('src-1')).toContainText(/3 Nov 2026/);
+        await expect(card('src-1').locator('img[src^="data:image/svg"]')).toBeVisible();
+        await expect(card('paused')).toContainText('Paused');
+        await expect(card('going')).toContainText('Removing');
+        await expect(card('orphan')).not.toContainText('Ada Admin');
+        for (const id of ['paused', 'bare']) await expect(card(id).getByRole('button', { name: 'Action needed' })).toBeVisible();
+        const window = page.viewportSize()!.width;
+        for (const id of ['src-1', 'paused', 'bare', 'going', 'orphan']) {
+          const box = (await card(id).boundingBox())!;
+          expect(box.x + box.width, id).toBeLessThanOrEqual(window);
+          for (const button of await card(id).getByRole('button').all()) {
+            const edge = (await button.boundingBox())!;
+            expect(edge.x + edge.width, `a button of ${id}`).toBeLessThanOrEqual(box.x + box.width);
+          }
+        }
+        await expectEllipsis(card('paused').getByText(LONG, { exact: true }));
+        const cardEdge = (await card('paused').boundingBox())!;
+        for (const badge of [card('paused').getByText('Paused', { exact: true }), card('paused').getByRole('button', { name: 'Action needed' })]) {
+          const box = (await badge.boundingBox())!;
+          expect(box.x + box.width, 'a badge is pushed out of the card').toBeLessThanOrEqual(cardEdge.x + cardEdge.width);
+        }
+        // A short name is read whole at any width; the badges make room for it.
+        const name = card('bare').getByText('Wiki pages');
+        expect(await name.evaluate((el) => el.scrollWidth - el.clientWidth), 'the name is cut').toBeLessThanOrEqual(0);
+        await shot(page, '11-several');
+
+        await page.goto(`${SOURCE_PAGE}&sourceId=paused`);
+        await expect(page.getByText(LONG)).toBeVisible();
+        for (const control of [page.getByText(LONG), page.getByText('Paused', { exact: true }), page.getByRole('button', { name: 'Resume' }), page.getByRole('button', { name: 'Remove source' })]) {
+          const box = (await control.boundingBox())!;
+          expect(box.x + box.width).toBeLessThanOrEqual(window);
+        }
+        const heading = (await page.getByRole('heading').filter({ hasText: LONG }).boundingBox())!;
+        const back = (await page.getByRole('button', { name: 'Custom sources' }).boundingBox())!;
+        expect(heading.x, 'the name stands beside its icon').toBeGreaterThan(back.x + 20);
+        await shot(page, '11c-long-name-page');
+      });
+
+      test('the keyboard goes through a card and opens it, and focus shows', async ({ page }) => {
+        await stub(page, severalSources());
+        await page.goto(SOURCE_PAGE);
+        const first = page.getByTestId('custom-source-card-src-1');
+        await expect(first).toContainText('38 total');
+        const names = ['CRM notes', 'Manage CRM notes', '38 total, 38 indexed, 0 waiting, 0 failed'];
+        const seen: string[] = [];
+        for (let i = 0; i < 40 && seen.at(-1) !== names[2]; i += 1) {
+          await page.keyboard.press('Tab');
+          const here = await page.evaluate(() => {
+            const copy = document.activeElement!.cloneNode(true) as Element;
+            copy.querySelectorAll('[aria-hidden="true"]').forEach((icon) => icon.remove());
+            return (copy.getAttribute('aria-label') || copy.textContent || '').trim();
+          });
+          if (names.includes(here)) {
+            expect(await focusShows(page), `focus on ${here}`).toBe(true);
+            expect(await outlineCutBy(page), `the focus outline of ${here} is cut`).toEqual([]);
+            if (here === names[1]) await shot(page, '11b-focus');
+          }
+          seen.push(here);
+        }
+        expect(seen.slice(-3), seen.join(' | ')).toEqual(names);
+        await first.getByRole('button', { name: 'Manage CRM notes' }).press('Enter');
+        await expect(page).toHaveURL(/sourceId=src-1/);
+      });
+
+      test('a figure opens All records, which says why it lists fewer', async ({ page }) => {
+        await stub(page, {
+          ...severalSources(),
+          records: [{
+            id: 'rec-1', name: 'contract-501.pdf', nodeType: 'record', parentId: null, origin: 'CONNECTOR', connectorId: 'src-1',
+            connector: 'Custom Source',
+            hasChildren: false, sharingStatus: 'private', indexingStatus: 'COMPLETED',
+            permission: { role: 'READER', canEdit: false, canDelete: false },
+          }],
+        });
+        await page.goto(`${SOURCE_PAGE}&sourceId=src-1`);
+        await expect(page.getByText('Content is sent by your program')).toBeVisible();
+        await shot(page, '12-source-details');
+        const figure = page.getByTestId('custom-source-count-indexed').getByRole('button');
+        await figure.focus();
+        await page.keyboard.press('Shift+Tab');
+        await page.keyboard.press('Tab');
+        expect(await focusShows(page), 'focus on a figure').toBe(true);
+        await page.keyboard.press('Enter');
+        await expect(page).toHaveURL(/knowledge-base/);
+        await expect(page.getByText('contract-501.pdf')).toBeVisible();
+        await expect(page.getByText("This list is shorter than the connector's count")).toBeVisible();
+        await shot(page, '13-all-records-fewer');
+      });
+
+      test('an ordinary connector card, to set beside a source card', async ({ page }) => {
+        const drive = source({
+          _key: 'drv-1', name: 'Team drive', type: 'Drive', appGroup: 'Google Workspace', authType: 'OAUTH',
+          isAuthenticated: true, supportsSync: true, createdBy: ADA, updatedBy: ADA, createdAtTimestamp: MADE,
+        });
+        const server = await stub(page, { sources: [drive] });
+        await page.goto('/workspace/connectors/team/?connectorType=Drive');
+        await expect(page.getByText('Team drive').first()).toBeVisible();
+        await shot(page, '14-ordinary');
+
+        server.sources = [{ ...drive, name: LONG, actionItems: [{ code: 'x', title: 'Sign in again', message: 'Sign in again', severity: 'warning' }] }];
+        await page.reload();
+        // The card's own name, not the page heading: it is the one that renames.
+        const name = page.getByRole('button', { name: LONG }).getByText(LONG, { exact: true });
+        await expectEllipsis(name);
+        const badge = (await page.getByRole('button', { name: 'Action needed' }).boundingBox())!;
+        const manage = (await page.getByRole('button', { name: 'Manage' }).boundingBox())!;
+        const text = (await name.boundingBox())!;
+        expect(text.x + text.width, 'the name runs under the badge').toBeLessThanOrEqual(badge.x);
+        expect(badge.x + badge.width, 'the badge runs under the button').toBeLessThanOrEqual(manage.x);
+        expect(manage.x + manage.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+        await shot(page, '14b-ordinary-long-name');
       });
 
       test('nothing of custom sources while the switch is off and none exist', async ({ page }) => {

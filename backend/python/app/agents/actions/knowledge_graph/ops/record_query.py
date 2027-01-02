@@ -335,6 +335,10 @@ _TYPE_NOTES: dict[str, tuple[str, ...]] = {
         "organization.",
         "Records of Gmail answer none of these fields yet: each is unknown for them, never a match or a miss.",
     ),
+    "FILE": (
+        "A folder is a FILE record too: files in a folder, without its subfolders, are inside the folder with "
+        "is_folder in [FALSE]; its subfolders are is_folder in [TRUE].",
+    ),
 }
 
 

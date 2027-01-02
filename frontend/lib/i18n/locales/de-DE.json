@@ -2610,6 +2610,17 @@
         "description": "PipesHub wurde aus einem Backup wiederhergestellt. Diese Quelle bleibt für Leser geschlossen, bis Ihr Programm alles erneut gesendet hat. Bitten Sie dann die Person, die Ihren PipesHub-Server betreibt, sie wieder zu öffnen.",
         "closedTitle": "Quelle geschlossen",
         "closedDescription": "Diese Quelle bleibt für Leser geschlossen, bis Ihr Programm alles erneut gesendet hat. Bitten Sie dann die Person, die Ihren PipesHub-Server betreibt, sie wieder zu öffnen."
+      },
+      "details": {
+        "title": "Details",
+        "type": "Typ",
+        "typeValue": "Ihr Programm sendet den Inhalt"
+      },
+      "card": {
+        "noCredential": "Keine Zugangsdaten. Erstellen Sie welche, damit Ihr Programm Inhalte senden kann.",
+        "failed": "Nicht indexierbare Datensätze: {{count}}",
+        "open": "{{name}} verwalten",
+        "records": "{{total}} insgesamt, {{indexed}} indexiert, {{waiting}} wartend, {{failed}} fehlgeschlagen"
       }
     },
     "users": {
@@ -5642,10 +5653,16 @@
           "title": "Ihr Konto mit {{name}} verbinden",
           "description": "Fügen Sie ein persönliches Zugriffstoken aus Ihrem eigenen {{source}}-Konto ein. PipesHub zeigt Ihnen nur die Seiten, die Ihr Konto öffnen kann.",
           "howTo": "So erstellen Sie ein persönliches Zugriffstoken",
+          "stepOpen": "Öffnen Sie Ihre Token-Seite in {{source}}",
+          "stepCreate": "Wählen Sie „New token“, die Berechtigung „Notion API“ und eine Gültigkeit von höchstens einem Jahr und erstellen Sie das Token.",
+          "stepPaste": "Kopieren Sie das Token und fügen Sie es unten ein.",
+          "cannotCreate": "Sie können kein Token erstellen? In manchen {{source}}-Arbeitsbereichen dürfen das nur Inhaber. Sie können sich stattdessen anmelden.",
+          "signInInstead": "Stattdessen mit {{source}} anmelden",
+          "useToken": "Stattdessen ein Token verwenden",
+          "useTokenHint": "Sie sehen nur die Seiten, die Sie in {{source}} ausgewählt haben. Mit einem persönlichen Zugriffstoken sehen Sie jede Seite, die Sie öffnen können.",
           "tokenLabel": "Persönliches Zugriffstoken",
           "submitting": "Wird verbunden…",
           "errorFallback": "Ihr Konto konnte nicht verbunden werden. Versuchen Sie es erneut.",
-          "signInHint": "{{source}} listet nur Seiten auf, auf die Sie vollen Zugriff haben. Unterseiten einer ausgewählten Seite sind enthalten, auch neue. Um später weitere Seiten hinzuzufügen, melden Sie sich erneut an.",
           "signingIn": "Warten auf {{source}}…",
           "signInFailed": "Die Anmeldung wurde nicht abgeschlossen. Versuchen Sie es erneut.",
           "popupBlocked": "Ihr Browser hat das Anmeldefenster blockiert. Erlauben Sie Pop-ups für diese Website und versuchen Sie es erneut.",
@@ -5705,14 +5722,13 @@
         "link": {
           "title": "Verbinden Sie Ihr {{source}}-Konto",
           "forEmail": "für {{email}}",
-          "continue": "Weiter zu {{source}}",
           "loading": "Link wird geprüft…",
           "alreadyConnected": "Ihr {{source}}-Konto ist bereits verbunden.",
           "openApp": "PipesHub öffnen",
           "expired": "Dieser Link ist abgelaufen oder wurde bereits verwendet. Bitten Sie Ihren Admin um einen neuen oder verbinden Sie sich in PipesHub unter „Ihre persönlichen Konnektoren“.",
           "optedOut": "Sie erhalten keine weiteren Erinnerungen für diesen Connector.",
           "error": "Etwas ist schiefgelaufen. Versuchen Sie es in einer Minute erneut.",
-          "noSignIn": "Dieser Connector verwendet persönliche Zugriffstoken. Öffnen Sie PipesHub und wählen Sie in der Benachrichtigung „Verbinden“, um Ihres einzufügen.",
+          "noSignIn": "Dieser Connector verwendet persönliche Zugriffstoken. Öffnen Sie PipesHub und wählen Sie „Verbinden“, um Ihres einzufügen.",
           "done": "{{name}} ist verbunden. Ihre Seiten erscheinen in wenigen Minuten in der PipesHub-Suche.",
           "doneUnnamed": "Ihr Konto ist verbunden. Ihre Seiten erscheinen in wenigen Minuten in der PipesHub-Suche.",
           "failedTitle": "Verbindung fehlgeschlagen",
@@ -5726,12 +5742,8 @@
         "workspace": {
           "noun": "Arbeitsbereich",
           "connectorNoun": "Konnektor",
-          "chooseNamed": "Wählen Sie {{workspace}} aus, wenn {{source}} danach fragt.",
-          "askNamed": "{{source}} fragt eventuell, welchen Arbeitsbereich Sie wählen möchten. Ihr Administrator kann Ihnen sagen, welchen {{name}} verwendet.",
           "tokenChooseNamed": "Erstellen Sie das Token in {{workspace}}.",
           "tokenAskNamed": "Ihr Administrator kann Ihnen sagen, welchen {{source}}-Arbeitsbereich {{name}} verwendet.",
-          "choose": "Wählen Sie den Arbeitsbereich {{workspace}} aus, wenn {{source}} danach fragt.",
-          "ask": "{{source}} fragt eventuell, welchen Arbeitsbereich Sie wählen möchten. Ihr Administrator kann Ihnen sagen, welchen der Konnektor {{name}} verwendet.",
           "tokenChoose": "Erstellen Sie das Token im Arbeitsbereich {{workspace}}.",
           "tokenAsk": "Ihr Administrator kann Ihnen sagen, welchen {{source}}-Arbeitsbereich der Konnektor {{name}} verwendet."
         },
@@ -5745,7 +5757,6 @@
         "disconnectDialog": {
           "title": "Ihr Konto von {{name}} trennen?",
           "message": "Sie sehen keine Ergebnisse dieses Konnektors mehr, bis Sie sich erneut verbinden.",
-          "pickAgain": "Um sich erneut zu verbinden, melden Sie sich bei {{source}} an und wählen Ihre Seiten neu aus.",
           "confirming": "Wird getrennt…"
         },
         "disconnected": "Von {{name}} getrennt"

@@ -1,6 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
+import { EventEmitter } from 'events'
 import { PassThrough } from 'stream'
 import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import multer from 'multer'
@@ -48,7 +49,8 @@ function multipartRequest(field: string, filename: string): MultipartRequest {
 function run(handler: RequestHandler, req: MultipartRequest): Promise<void> {
   return new Promise((resolve, reject) => {
     const next: NextFunction = (err?: unknown) => (err ? reject(err) : resolve())
-    handler(req as unknown as Request, {} as Response, next)
+    // The upload middleware listens for the response closing, as Express's response emits.
+    handler(req as unknown as Request, new EventEmitter() as unknown as Response, next)
   })
 }
 

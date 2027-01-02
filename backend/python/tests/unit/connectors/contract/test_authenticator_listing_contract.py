@@ -743,6 +743,7 @@ class Salesforce(Source):
         conn._get_api_version = AsyncMock(return_value="59.0")
         conn._withdraw_ineligible_users = AsyncMock()
         conn._register_authenticated_identity = AsyncMock(side_effect=_UsersRead())
+        conn._follow_access_after_stop = AsyncMock()      # lists the users again
         conn._notify = AsyncMock()
         conn.authenticator_email = AsyncMock(return_value=CREATOR)
         checkpoint = {"lastSyncTimestamp": 1700000000000 if self.incremental else None}

@@ -49,7 +49,7 @@ graph providers, or the `find_records` agent tool.
 | `resolution_days` | number | ticket | derived: `resolved - created`, whole days |
 | `state_category` | value: not_started, in_progress, open, done, cancelled | ticket, project | `Ticket.stateCategory` / `Project.stateCategory`; a ticket without one: `state_category_of(Ticket.status)` |
 | `item_type` | value (source names) | ticket | `Ticket.type` |
-| `labels`, `component`, `release`, `iteration` | list of values | ticket; `labels` also pull request | `Ticket.labels`, `.components`, `.fixVersions`, `.iterations`; a pull request's `labels` |
+| `labels`, `component`, `release`, `iteration` | list of values | ticket; `labels` also pull request | `Ticket.labels`, `.components`, `.fixVersions`, `.iterations`; a pull request's `labels`; a Confluence page's or blog post's `Webpage.labels` only for a connector in `PAGE_LABEL_CONNECTORS` (`carried_fields.py`, empty in this build, so a page's labels are never carried), where a page with none stored, with no `labelsReadAt`, or read longer ago than `PAGE_LABELS_FRESH_MS` (30 days, `app/models/page_labels.py`) is unknown: it neither matches nor is excluded and joins the not-known count, and an answer that names `labels` says `page labels as read on or after <day>`: the freshness bound (30 days back) when a `labels` condition lets the store drop pages, else the oldest read it took, plus `<N> pages: label list older than 30 days or never read` for the pages it left not known |
 | `milestone` | value | ticket, pull request | `Ticket.milestone`, a pull request's `milestone`; unknown for a pull request whose connector stores none (`PULL_REQUEST_MILESTONE_CONNECTORS` in `carried_fields.py`: GitLab keeps no milestone on a merge request) |
 | `points` | number | ticket | `Ticket.storyPoints` |
 | `project_status` | text | project | `Project.status` |
@@ -66,6 +66,7 @@ graph providers, or the `find_records` agent tool.
 | `extension` | value, lower case, no dot | file | `File.extension` (the file node); none for a folder; `unknown` stored is unknown |
 | `size_bytes` | number, whole bytes | file | `Record.sizeInBytes`, else the file node's `sizeInBytes` (files written before the record held it); none for a folder (`File.isFile` false); unknown for a file with 0 or none stored |
 | `mime_type` | value, lower case | file | `Record.mimeType`; `application/unknown` or none stored is unknown |
+| `is_folder` | value: TRUE, FALSE | file | `File.isFile` (the file node), inverted: TRUE for a folder, FALSE for a file; unknown for a file record whose file node is absent or holds no boolean; `lazy` (listed by `describe=["FILE"]`) |
 | `channel_type` | value: PUBLIC, PRIVATE, DM, GROUP_DM | chat message | `RecordGroup.channelType` of the record's root group (`Record.rootRecordGroupId`, its channel); absent is unknown |
 | `shared_channel` | value: EXTERNAL, ORG, NONE | chat message | `RecordGroup.channelSharing` of the record's root group; absent is unknown, never NONE |
 | `in_thread` | value: TRUE, FALSE | chat message | `Message.inThread`, written on each save that read the messages (a thread's records, and a channel message or run of them that are all thread replies, are TRUE); absent is unknown, so a record saved before the field existed reads not known until it is read again. `isReply` is not read: older records hold it false without having read it. There is no `has_replies`: the channel record that holds a thread's parent is not saved again when the first reply comes, so its stored `hasReplies` can stay false |
@@ -150,7 +151,7 @@ until then the answer is the holder check's, as for a key that does not exist.
 
 **Mail fields.** The six fields above and `subject` are `lazy`: the tool's base text leaves them out and points to `describe=["MAIL"]`, which lists the fields only that record type has, from the registry (no data, so no access check), with the recipes: mail involving an address is an `any_of` of `sender_address` and `recipient_address` (no `participant` field); a company name is not a domain. Every one of them is unknown for a record of a connector in `MAIL_FIELDS_NOT_ANSWERED` (both Gmail connectors), and for a mail whose row has no `mail` part. The connectors in `mail_fields.MAIL_FIELD_WRITERS` store the fields: both Outlook connectors (team and personal), from what the mail delta read already selects (`outlook_folders.mail_core_fields`). A value Graph did not return is left out, so it reads as unknown. The personal connector does not read the mailbox's Graph object id, so its mail has no `thread` key. A Microsoft 365 group post stores only its thread, not its sender, recipients or attachment flag. An Outlook mail stored before its connector wrote the fields holds none of them and is unknown for each until a sync writes it again (a new or changed mail, or any mail on a full sync), never a miss. Gmail is not a writer. For the six, absent is unknown, never "none", and `missing` is unknown too; an empty stored text (a `threadId` the source gave none for) is not stored, in the evaluator and in every store's prune alike. One reader, `record_fields.recipients_may_be_missing`, says whether a mail's stored recipients may lack one it has: a recipient list (`toAddresses`, `ccAddresses`, `recipientDomains`) is absent or at the writers' cut (`MAIL_RECIPIENTS_STORED_MAX`), or the mail's `recipientsPartial` mark (To or Cc named an entry that is not an address) is not false. The mail schema stores the mark (generation 2 of the `mails` rule) and a writer of the lists writes it beside them, so `RECIPIENTS_PARTIAL_STORED` is on: every store's row holds it in the `mail` part, and a mark absent beside stored lists reads as partial. On such a mail a `recipient_address` or `recipient_domain` hit is a hit and no hit is unknown, never a miss; every store's prune keeps it (all three lists stored, none at the cut, and the mark false, before a mail is dropped); and a grouping by either field says more groups may exist only when a row in hand is such a mail. `subject` keeps its own rule (its row above): on a mail of a connector that answers mail fields, an empty subject is no subject, so `missing: true` matches it and a subject value does not. With members' emails hidden (`HIDE_EMAIL`), a grouping or describe of `sender_address` or `recipient_address` is refused (it would list every address among the matches); a typed address still filters. Bcc is in no field, pushdown key or index term: a mail is read only by its mailbox's audience, and only the sender's copy holds Bcc. `content_state` reads a mail's `Mail.isDraft` where the record stores no state: `draft`, else `current`, so a draft is `content_state: draft` (no `draft` field); unknown where the flag is not stored or the connector answers no mail field, for a value, for `missing: true` and `missing: false` and in a grouping alike.
 
-**A file's own facts.** `extension`, `size_bytes` and `mime_type` are what
+**A file's own facts.** `extension`, `size_bytes`, `mime_type` and `is_folder` are what
 every file connector already stores for a `FILE` record, so they need no
 source call and no connector change. They are read for `FILE` records only
 (`FILE_TYPES`): the record node holds `mimeType` and `sizeInBytes` for other
@@ -170,6 +171,16 @@ names no record type anywhere (an `any_of` branch counts), scans `FILE` records 
 - **Folders.** A folder is a `FILE` record whose file node says
   `isFile: false`; it has a media type, but no extension and no size, so it is
   counted in `lacking` and matches `{"field": "size_bytes", "missing": true}`.
+  `record_type` has no folder value, so `is_folder` is what tells the two apart:
+  `TRUE` for a folder, `FALSE` for a file. "How many files are in folder X" is
+  `inside` X with `{"field": "is_folder", "in": ["FALSE"]}`, which leaves the
+  subfolders out and keeps a file stored with a size of 0 (`size_bytes`
+  `missing: false` would drop it). A `FILE` record whose file node is not in its
+  row, or holds no boolean, is unknown for `is_folder`, never `FALSE`; a record
+  outside `FILE` does not carry it. It is `lazy`: the tool's base text names it
+  only in the pointer to `describe=["FILE"]`, with the recipe for a count or
+  list of files. No stored value changed: every store's row already read
+  `isFile` for `size_bytes` and `extension`.
 - **Not known.** A file is never without a size or a media type at its source,
   so one stored with none is unknown (`RecordField.missing_is_unknown`), never a
   miss. A stored size of 0 is unknown too: many writers store 0 when the source
@@ -972,7 +983,7 @@ timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
 targetAt, completedAt, stateCategory, from the Project type node), `pullRequest`
-(status, stateCategory, labels, milestone, closedAt, mergedAt), the deal fields, `mail` (subject, fromAddress, fromDomain, toAddresses, ccAddresses, recipientDomains, hasAttachments, isDraft, mailboxId, threadId, from the Mail type node), `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
+(status, stateCategory, labels, milestone, closedAt, mergedAt), `webpage` (labels, labelsReadAt, from the Webpage type node), the deal fields, `mail` (subject, fromAddress, fromDomain, toAddresses, ccAddresses, recipientDomains, hasAttachments, isDraft, mailboxId, threadId, from the Mail type node), `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
 `organizations: [{id, name}]`, `links: [{id, relation}]`, `extractionStatus`,
 the fields first use needs (`indexingStatus`, `virtualRecordId`,
 `contentRev`, `mimeType`), and `entities: [{type, id}]`, the query's

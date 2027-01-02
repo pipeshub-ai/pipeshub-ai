@@ -178,7 +178,9 @@ async def objects() -> AsyncIterator[dict]:
 _AFTER_RELOOKUP = {
     "gateway404_same_id": ({"old": "gone"}, ["old"], StorageDocumentNotFoundError, MessageErrorType.TRANSIENT),
     "gateway404_no_mapping": ({"old": "gone"}, [None], StorageDocumentNotFoundError, MessageErrorType.TRANSIENT),
-    "signed404_no_mapping": ({"old": 404}, [None], SignedUrlReadError, MessageErrorType.TRANSIENT),
+    # A cloud object gone under its document: not found, as local storage answers (its cause keeps the classification).
+    "signed404_same_id": ({"old": 404}, ["old"], StorageDocumentNotFoundError, MessageErrorType.TRANSIENT),
+    "signed404_no_mapping": ({"old": 404}, [None], StorageDocumentNotFoundError, MessageErrorType.TRANSIENT),
     "signed404_then_new_id_gateway404": (
         {"old": 404, "new": "gone"}, ["new"], StorageDocumentNotFoundError, MessageErrorType.TRANSIENT,
     ),
@@ -201,7 +203,7 @@ async def test_errors_after_a_re_lookup_keep_their_type_and_classification(objec
     assert MessageErrorClassifier.classify_by_exception(raised.value) == expected
 
 
-@pytest.mark.parametrize("case", ["gateway404_same_id", "signed404_then_new_id_gateway404"])
+@pytest.mark.parametrize("case", ["gateway404_same_id", "signed404_same_id", "signed404_then_new_id_gateway404"])
 async def test_a_named_entity_job_whose_document_is_gone_still_ends_gone(objects: dict, case: str) -> None:
     from app.modules.indexing import named_entity_persist_retry as nep
 

@@ -2611,6 +2611,17 @@
         "description": "PipesHub 已從備份還原。在您的程式重新傳送全部內容之前，此來源對讀者保持關閉。之後請讓執行您的 PipesHub 伺服器的人員重新開放它。",
         "closedTitle": "來源已關閉",
         "closedDescription": "在您的程式重新傳送全部內容之前，此來源對讀者保持關閉。之後請讓執行您的 PipesHub 伺服器的人員重新開放它。"
+      },
+      "details": {
+        "title": "詳細資訊",
+        "type": "類型",
+        "typeValue": "內容由您的程式傳送"
+      },
+      "card": {
+        "noCredential": "沒有憑證。請建立一組，讓您的程式能傳送內容。",
+        "failed": "無法建立索引的紀錄：{{count}}",
+        "open": "管理 {{name}}",
+        "records": "共 {{total}}，已索引 {{indexed}}，等待中 {{waiting}}，失敗 {{failed}}"
       }
     },
     "users": {
@@ -5714,10 +5725,16 @@
           "title": "將你的帳戶連接到 {{name}}",
           "description": "貼上你自己的 {{source}} 帳戶中的個人存取權杖。PipesHub 只會向你顯示你的帳戶可以開啟的頁面。",
           "howTo": "如何建立個人存取權杖",
+          "stepOpen": "開啟你的 {{source}} 權杖頁面",
+          "stepCreate": "選擇 New token，勾選 Notion API 權限並設定最長一年的有效期限，然後建立。",
+          "stepPaste": "複製權杖並貼到下方。",
+          "cannotCreate": "無法建立權杖？有些 {{source}} 工作區只允許擁有者建立。你可以改為登入。",
+          "signInInstead": "改用 {{source}} 登入",
+          "useToken": "改用權杖",
+          "useTokenHint": "你只會看到在 {{source}} 中選取的頁面。使用個人存取權杖可以看到你能開啟的所有頁面。",
           "tokenLabel": "個人存取權杖",
           "submitting": "正在連接…",
           "errorFallback": "無法連接你的帳戶，請重試。",
-          "signInHint": "{{source}} 只列出你擁有完整存取權限的頁面。所選頁面的子頁面（包括新建立的）都會包含在內。之後如需新增更多頁面，請重新登入。",
           "signingIn": "正在等待 {{source}}…",
           "signInFailed": "登入未完成。請重試。",
           "popupBlocked": "瀏覽器封鎖了登入視窗。請允許此網站的彈出視窗後重試。",
@@ -5773,14 +5790,13 @@
         "link": {
           "title": "連接你的 {{source}} 帳戶",
           "forEmail": "適用於 {{email}}",
-          "continue": "繼續前往 {{source}}",
           "loading": "正在檢查連結…",
           "alreadyConnected": "你的 {{source}} 帳戶已連接。",
           "openApp": "開啟 PipesHub",
           "expired": "此連結已過期或已被使用。請向管理員索取新連結，或在 PipesHub 的「您的個人連接器」中連接。",
           "optedOut": "你將不會再收到此連接器的提醒。",
           "error": "發生問題。請一分鐘後重試。",
-          "noSignIn": "此連接器使用個人存取權杖。開啟 PipesHub，在通知中選擇「連線」來貼上你的權杖。",
+          "noSignIn": "此連接器使用個人存取權杖。開啟 PipesHub，選擇「連線」來貼上你的權杖。",
           "done": "{{name}} 已連接。幾分鐘後，你的頁面將出現在 PipesHub 搜尋中。",
           "doneUnnamed": "你的帳戶已連接。幾分鐘後，你的頁面將出現在 PipesHub 搜尋中。",
           "failedTitle": "無法連接",
@@ -5794,12 +5810,8 @@
         "workspace": {
           "noun": "工作區",
           "connectorNoun": "連接器",
-          "chooseNamed": "當 {{source}} 詢問時，請選擇 {{workspace}}。",
-          "askNamed": "{{source}} 可能會詢問要選擇哪個工作區。請向管理員確認 {{name}} 使用哪一個。",
           "tokenChooseNamed": "請在 {{workspace}} 中建立權杖。",
           "tokenAskNamed": "請向管理員確認 {{name}} 使用哪個 {{source}} 工作區。",
-          "choose": "當 {{source}} 詢問時，請選擇 {{workspace}} 工作區。",
-          "ask": "{{source}} 可能會詢問要選擇哪個工作區。請向管理員確認 {{name}} 連接器使用哪一個。",
           "tokenChoose": "請在 {{workspace}} 工作區中建立權杖。",
           "tokenAsk": "請向管理員確認 {{name}} 連接器使用哪個 {{source}} 工作區。"
         },
@@ -5813,7 +5825,6 @@
         "disconnectDialog": {
           "title": "要中斷你在 {{name}} 上的帳號嗎？",
           "message": "重新連接之前，你將看不到此連接器的結果。",
-          "pickAgain": "要重新連接，請登入 {{source}} 並重新選擇頁面。",
           "confirming": "正在中斷…"
         },
         "disconnected": "已中斷與 {{name}} 的連接"

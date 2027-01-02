@@ -8,8 +8,8 @@ outbox and its drain, manual-mode parking and the leader lease. A record the ind
 same reason) keeps that reason, and the flag stops another pass.
 
 A connector whose switch is off has its flag set to the "off" key, so turning it on later runs the pass again. Turning it
-off re-queues nothing: the walk the toggle starts removes the path-generated records; a header-detected file indexed
-symbols-only stays so until it changes (no vectors, no classification).
+off re-queues nothing here: the walk the toggle starts removes the path-generated records and saves the rest, and the
+save re-indexes each one stored symbols-only (a header-detected file is then refused as before the switch; a file only a nested rule kept is indexed in full).
 """
 from __future__ import annotations
 

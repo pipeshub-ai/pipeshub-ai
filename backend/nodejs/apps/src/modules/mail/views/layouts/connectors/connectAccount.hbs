@@ -55,9 +55,10 @@
                       margin: 0 0 16px 0;
                     "
                   >
-                    {{productName}} will show you the {{sourceName}} pages you choose,
-                    in search and chat. You pick the pages in {{sourceName}};
-                    their sub-pages are included.
+                    {{productName}} will show you, in search and chat, the
+                    {{sourceName}} pages your account can open. You will need a
+                    personal access token from {{sourceName}}; {{productName}}
+                    shows you how to create one.
                   </div>
                   {{#if asksForWorkspace}}
                   <div
@@ -70,13 +71,9 @@
                     "
                   >
                     {{#if workspaceName}}
-                    {{#if pastesToken}}Create the token in{{else}}Choose{{/if}} {{#if addNoun}}the {{/if}}<strong style="font-weight: 700;">{{workspaceName}}</strong>{{#if addNoun}} workspace{{/if}}{{#unless pastesToken}} when {{sourceName}} asks{{/unless}}.
+                    Create the token in {{#if addNoun}}the {{/if}}<strong style="font-weight: 700;">{{workspaceName}}</strong>{{#if addNoun}} workspace{{/if}}.
                     {{else}}
-                    {{#if pastesToken}}
                     Your admin can tell you which {{sourceName}} workspace {{connectorPhrase}} uses.
-                    {{else}}
-                    {{sourceName}} may ask which workspace to choose. Your admin can tell you which one {{connectorPhrase}} uses.
-                    {{/if}}
                     {{/if}}
                   </div>
                   {{/if}}

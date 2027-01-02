@@ -346,6 +346,7 @@ from app.services.graph_db.common.record_query_rows import (
     classified_entities,
     mail_lists_guarded,
     matches_nothing,
+    page_label_prune_for,
     pushed_list_property,
     pushed_mail_held,
     pushed_mail_properties,
@@ -7879,6 +7880,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
+        after_key: str | None = None,
     ) -> list[dict[str, Any]]:
         if not prefixes:
             return []
@@ -7887,6 +7889,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         FOR b IN {CollectionNames.BLOCKS.value}
             FILTER b.orgId == @orgId AND b.connectorId == @connectorId
             FILTER @groups == null OR b.recordGroupId IN @groups
+            FILTER @after == null OR b._key > @after
             FILTER LENGTH(
                 FOR r IN (b.externalRefs || [])
                     FOR p IN @prefixes
@@ -7902,7 +7905,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             return await self.http_client.execute_aql(
                 query,
                 bind_vars={"orgId": org_id, "connectorId": connector_id, "prefixes": prefixes, "limit": limit,
-                           "groups": record_group_ids},
+                           "groups": record_group_ids, "after": after_key},
                 txn_id=transaction,
             ) or []
         except Exception as e:
@@ -28479,6 +28482,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         FILTER IS_SAME_COLLECTION("{CollectionNames.FILES.value}", v) LIMIT 1 RETURN v)
                     LET mg = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                         FILTER IS_SAME_COLLECTION("{CollectionNames.MESSAGES.value}", v) LIMIT 1 RETURN v)
+                    LET wp = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
+                        FILTER IS_SAME_COLLECTION("{CollectionNames.WEBPAGES.value}", v) LIMIT 1 RETURN v)
                     LET cg = r.rootRecordGroupId == null ? null
                         : FIRST(FOR g IN {CollectionNames.RECORD_GROUPS.value} FILTER g._key == r.rootRecordGroupId AND g.orgId == @org_id
                                 LIMIT 1 RETURN g)
@@ -28535,6 +28540,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                                                          hasLinks: mg.hasLinks, hasEdits: mg.hasEdits,
                                                          writerKind: mg.writerKind, appIds: mg.appIds,
                                                          appNames: mg.appNames}},
+                        "webpage": wp == null ? null : {{labels: wp.labels, labelsReadAt: wp.labelsReadAt}},
                         // A ternary, not AND: AQL runs a subquery under AND for every row, and the false branch is lazy from 3.12.1.
                         "attachedFile": (r.recordType IN @attached_file_types) ? LENGTH(FOR af, ae IN 1..1 OUTBOUND r {CollectionNames.NODE_RELATIONS.value}
                             FILTER ae.relationshipType IN @attached_relations AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", af)
@@ -28737,14 +28743,27 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                                 OR IS_SAME_COLLECTION("{pulls}", w))
                             AND w.stateCategory != null AND w.stateCategory NOT IN @state_categories_{i}
                         LIMIT 1 RETURN 1) == 0""")
-        for i, entry in enumerate(pushed.get("lists", [])):
+        lists = pushed.get("lists", [])
+        page = ""
+        if (pages := page_label_prune_for(pushed)) is not None:
+            # A page's labels, where its connector stores them and it has no ticket or pull request node (whose labels win).
+            bind_vars["page_label_connectors"], bind_vars["page_label_types"], bind_vars["page_labels_fresh_after"] = pages
+            page = f"""
+                                OR (IS_SAME_COLLECTION("{CollectionNames.WEBPAGES.value}", t)
+                                    AND rec.connectorName IN @page_label_connectors AND rec.recordType IN @page_label_types
+                                    AND IS_NUMBER(t.labelsReadAt) AND t.labelsReadAt >= @page_labels_fresh_after
+                                    AND LENGTH(FOR k IN 1..1 OUTBOUND rec {is_of_type}
+                                        FILTER IS_SAME_COLLECTION("{tickets}", k) OR IS_SAME_COLLECTION("{pulls}", k)
+                                        LIMIT 1 RETURN 1) == 0)"""
+        for i, entry in enumerate(lists):
             prop = pushed_list_property(entry)
             bind_vars[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
+            held = page if prop == "labels" else ""
             # A pull request's list only where the record has no ticket: the evaluator reads a ticket's first.
             where.append(f"""LENGTH(FOR t IN 1..1 OUTBOUND rec {is_of_type}
                         FILTER (IS_SAME_COLLECTION("{tickets}", t) OR (IS_SAME_COLLECTION("{pulls}", t)
                                 AND LENGTH(FOR k IN 1..1 OUTBOUND rec {is_of_type} FILTER IS_SAME_COLLECTION("{tickets}", k)
-                                    LIMIT 1 RETURN 1) == 0))
+                                    LIMIT 1 RETURN 1) == 0){held})
                             AND IS_ARRAY(t.{prop})
                             AND LENGTH(t.{prop}[* FILTER NOT REGEX_TEST(TO_STRING(CURRENT), "^[ -~]*$")
                                 OR UPPER(TRIM(TO_STRING(CURRENT))) IN @lists_{i}]) == 0

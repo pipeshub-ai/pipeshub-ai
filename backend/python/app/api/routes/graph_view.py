@@ -27,6 +27,7 @@ from app.api.middlewares.auth import (
     require_scopes,
 )
 from app.api.routes.code_graph import (
+    RETRY_AFTER_S,
     _caller,  # the code-graph routes' own reading of the caller
     _target,  # and of the repo a request names, with its connected-app limit
 )
@@ -45,6 +46,9 @@ from app.modules.graph_view.sources.code import CodeSource
 from app.modules.graph_view.sources.knowledge import KnowledgeSource, bind_admin
 from app.services.featureflag.platform_settings import is_knowledge_graph_view_enabled
 from app.utils.entity_vector_store import load_entity_vector_store
+from app.utils.error_class import log_failure
+from app.utils.request_deadline import graph_view_deadline_seconds
+from app.utils.store_deadline import bounded
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -124,24 +128,35 @@ async def _run(
     call: Callable[..., Awaitable[dict[str, Any]]],
 ) -> JSONResponse:
     started, outcome, items = time.perf_counter(), "ok", {}
+    seconds, guard = graph_view_deadline_seconds(), None
     try:
-        service, access, policy = await _service(request, body)
-        payload = await call(service, access, policy)
+        async with bounded(seconds) as guard:
+            service, access, policy = await _service(request, body)
+            payload = await call(service, access, policy)
         items = {"nodes": len(payload.get("nodes", ())), "edges": len(payload.get("edges", ())),
                  "ids": len(payload.get("visible", ()))}
         return JSONResponse(payload)
     except GraphViewError as exc:
         outcome = "not_found" if exc.status == 404 else "bad_request"
         raise HTTPException(exc.status, exc.detail) from None
-    except HTTPException:
-        outcome = "refused"
+    except HTTPException as exc:
+        if exc.status_code == 503:  # the connection-limit check could not answer: unavailable, not refused, and retried
+            outcome = "unavailable"
+            exc.headers = {**(exc.headers or {}), "Retry-After": str(RETRY_AFTER_S)}
+        else:
+            outcome = "refused"
         raise
     except Exception as exc:  # EntityAccessError, PermissionVerificationUnavailableError, a store error
         # Never an empty graph: "could not check" and "nothing there" need opposite handling.
         # The class only: a store's message can carry ids or query text.
         outcome = "unavailable"
-        logger.error("graph view %s failed: %s", operation, type(exc).__name__)
-        raise HTTPException(503, UNAVAILABLE) from None
+        if isinstance(exc, TimeoutError) and guard is not None and guard.expired():
+            # A hung store never raises: only the deadline ends the wait.
+            log_failure(logger, "graph_view.deadline_exceeded", exc, include_error_text=False, operation=operation,
+                        deadline_s=seconds)
+        else:
+            logger.error("graph view %s failed: %s", operation, type(exc).__name__)
+        raise HTTPException(503, UNAVAILABLE, headers={"Retry-After": str(RETRY_AFTER_S)}) from None
     finally:
         platform_events.emit(
             "graph_view.request.completed",

@@ -314,6 +314,7 @@ from app.services.graph_db.common.record_query_rows import (
     classified_entities,
     mail_lists_guarded,
     matches_nothing,
+    page_label_prune_for,
     pushed_list_property,
     pushed_mail_held,
     pushed_mail_properties,
@@ -6028,6 +6029,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
+        after_key: str | None = None,
     ) -> list[dict[str, Any]]:
         if not prefixes:
             return []
@@ -6038,6 +6040,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         MATCH (b:{label})
         WHERE b.orgId = $orgId AND b.connectorId = $connectorId
           AND ($groups IS NULL OR b.recordGroupId IN $groups)
+          AND ($after IS NULL OR b.id > $after)
           AND any(r IN coalesce(b.externalRefs, []) WHERE any(p IN $prefixes WHERE r STARTS WITH p))
         RETURN b
         ORDER BY b.id
@@ -6047,7 +6050,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             rows = await self.client.execute_query(
                 query,
                 parameters={"orgId": org_id, "connectorId": connector_id, "prefixes": prefixes,
-                            "limit": limit, "groups": record_group_ids},
+                            "limit": limit, "groups": record_group_ids, "after": after_key},
                 txn_id=transaction,
             )
             return [self._neo4j_to_arango_node(dict(row["b"]), CollectionNames.BLOCKS.value)
@@ -31970,6 +31973,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                             hasEdits: mg.hasEdits, writerKind: mg.writerKind, appIds: mg.appIds,
                             appNames: mg.appNames}} LIMIT 1
                   }}),
+                  webpage: head(COLLECT {{
+                    MATCH (rec)-[:IS_OF_TYPE]->(wp:Webpage)
+                    RETURN {{labels: wp.labels, labelsReadAt: wp.labelsReadAt}} LIMIT 1
+                  }}),
                   attachedFile: CASE WHEN rec.recordType IN $attached_file_types THEN EXISTS {{
                     MATCH (rec)-[af:NODE_RELATION]->(f:Record)
                     WHERE af.relationshipType IN $attached_relations AND f.orgId = $org_id
@@ -32127,12 +32134,21 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(w) WHERE (w:Ticket OR w:Project OR w:Prs) "
                 f"AND w.stateCategory IS NOT NULL AND NOT w.stateCategory IN $state_categories_{i} }}"
             )
-        for i, entry in enumerate(pushed.get("lists", [])):
+        lists = pushed.get("lists", [])
+        page = ""
+        if (pages := page_label_prune_for(pushed)) is not None:
+            # A page's labels, where its connector stores them and it has no ticket or pull request node (whose labels win).
+            params["page_label_connectors"], params["page_label_types"], params["page_labels_fresh_after"] = pages
+            page = (" OR (t:Webpage AND rec.connectorName IN $page_label_connectors AND rec.recordType IN $page_label_types"
+                    " AND t.labelsReadAt >= $page_labels_fresh_after"
+                    " AND NOT EXISTS { MATCH (rec)-[:IS_OF_TYPE]->(:Ticket|Prs) })")
+        for i, entry in enumerate(lists):
             prop = pushed_list_property(entry)
             params[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
+            held = page if prop == "labels" else ""
             where.append(
                 # A pull request's list only where the record has no ticket: the evaluator reads a ticket's first.
-                f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t) WHERE (t:Ticket OR (t:Prs AND NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(:Ticket) }})) "
+                f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t) WHERE (t:Ticket OR (t:Prs AND NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(:Ticket) }}){held}) "
                 f"AND t.{prop} IS NOT NULL "
                 f"AND none(v IN t.{prop} WHERE NOT toString(v) =~ '[ -~]*' "
                 f"OR toUpper(trim(toString(v))) IN $lists_{i}) }}"
