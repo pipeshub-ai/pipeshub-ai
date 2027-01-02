@@ -59,6 +59,7 @@ class PeopleNotion(FakeNotion):
         self.sees: dict[str, set[str]] = {}
         self.no_comments: set[str] = set()
         self.comment_status: dict[str, int] = {}
+        self.refused_blocks: set[str] = set()
         self.comment_calls: list[tuple[str, str]] = []
 
     def say(self, block_id: str, comment_id: str, text: str) -> None:
@@ -96,7 +97,7 @@ class PeopleNotion(FakeNotion):
     async def retrieve_comments(self, block_id: str, start_cursor: str | None = None, page_size: int = 100) -> _Response:
         who = self._who()
         self.comment_calls.append((who, block_id))
-        if who in self.no_comments:
+        if who in self.no_comments or block_id in self.refused_blocks:
             return _Response({"object": "error", "code": "restricted_resource"}, 403)
         if who in self.comment_status:
             return _Response({"object": "error"}, self.comment_status[who])
@@ -459,6 +460,34 @@ async def test_an_unchanged_page_keeps_the_comments_it_is_indexed_with_while_not
     assert world.search("ann", SAID) == [PAGE]
     (message,) = _notices(world)
     assert "Read comments" in message
+
+
+@pytest.mark.parametrize("own_refused", [True, False], ids=["its_own_comments", "those_of_a_block"])
+async def test_an_owed_page_loses_no_comment_to_a_read_notion_refused_in_part(own_refused: bool) -> None:
+    """Indexed with its own comments, its blocks' owed: refused its own, it stays as it is; refused those of one block,
+    it is indexed again and gains what Notion did show."""
+    world = World("ann", pages=3)
+    page, said = "p00", "a remark on a block"  # not the page whose comments the pass asks for first, to try the token
+    world.notion.say(page, "c0", "a remark on the page itself")
+    world.notion.say(f"b-{page}", "c9", said)
+    budget = world.conn._owed_request_budget
+    world.conn._owed_request_budget = AsyncMock(return_value=0)
+    await world.sync()
+    assert world.search("ann", "a remark on the page itself") == [page]
+    assert world.search("ann", said) == [], "its blocks' comments are owed"
+    world.notion.paragraph(page, "a second paragraph")
+    world.notion.blocks[page][-1]["id"] = "b-second"
+    world.notion.refused_blocks = {page if own_refused else "b-second"}
+    world.conn._owed_request_budget = budget
+
+    for _ in range(2):
+        await world.sync()
+
+    assert world.search("ann", "a remark on the page itself") == [page]
+    assert world.search("ann", said) == ([] if own_refused else [page])
+    world.notion.refused_blocks.clear()
+    await world.sync()
+    assert world.search("ann", said) == world.search("ann", "a remark on the page itself") == [page]
 
 
 async def test_a_page_one_person_edited_and_may_not_read_the_comments_of_is_read_as_the_next() -> None:

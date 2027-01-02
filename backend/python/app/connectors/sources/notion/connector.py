@@ -4980,10 +4980,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         )
         revision = _with_block_comments_owed(revision) if owed else revision
         if forbidden and same_edit and _holds_comments(existing.external_revision_id) and (
-            not comments_by_block or not _reads_own_comments_only(existing.external_revision_id)
+            refused.get(obj_id) or not _reads_own_comments_only(existing.external_revision_id)
         ):
-            # Indexed again now, it would lose the comments it is indexed with. Not an owed page this read found comments
-            # for: those of its blocks are not in its text yet.
+            # Indexed again now, it would lose the comments it is indexed with. Not an owed page whose own comments this
+            # read saw: it is indexed with those alone, and would gain the comments of the blocks Notion did show.
             revision = existing.external_revision_id
         record.external_revision_id = with_row_mark(revision, mark)
         if owed:
