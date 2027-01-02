@@ -9711,6 +9711,39 @@ class ConfluenceDataSource:
         resp = await self._client.execute(req)
         return resp
 
+    async def count_content_v1(
+        self,
+        space_key: str,
+        content_type: Literal["page", "blogpost"],
+        content_statuses: list[str] | None = None,
+    ) -> HTTPResponse:
+        """How many items of a type a space holds: a CQL search asking for no results, whose ``totalSize`` is the count.
+
+        HTTP GET /wiki/rest/api/search (``limit`` has a minimum of 0; the response carries ``totalSize``)
+
+        Args:
+            space_key: The space to count in
+            content_type: ``page`` or ``blogpost``
+            content_statuses: Statuses to count, as the listing's ``cqlcontext`` names them (current only when None)
+        """
+        if self._client is None:
+            raise ValueError('HTTP client is not initialized')
+        _query: dict[str, Any] = {
+            'cql': f'type={content_type} AND space="{_escape_cql_literal(space_key)}"',
+            'limit': 0,
+        }
+        if content_statuses:
+            _query['cqlcontext'] = json.dumps({"contentStatuses": list(content_statuses)}, separators=(",", ":"))
+        req = HTTPRequest(
+            method='GET',
+            url=f"{self._v1_rest_api_base()}/search",
+            headers={},
+            path={},
+            query=_as_str_dict(_query),
+            body=None,
+        )
+        return await self._client.execute(req)
+
     async def search_blogposts_cql(
         self,
         search_term: str,

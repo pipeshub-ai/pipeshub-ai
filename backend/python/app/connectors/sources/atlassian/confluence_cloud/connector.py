@@ -132,6 +132,7 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts
+from app.connectors.sources.atlassian.confluence_cloud import labels_pass
 from app.connectors.sources.atlassian.confluence_cloud.block_parser import (
     ConfluenceBlockParser,
 )
@@ -144,6 +145,7 @@ from app.connectors.sources.atlassian.confluence_cloud.labels_pass import (
     ApiTokenPacer,
     OAuthPacer,
     RotationUnit,
+    needs_size,
     pass_outlook,
     rotation_order,
 )
@@ -3370,9 +3372,46 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     log_skipped_part(self.logger, e, f"Could not read the labels of space {space_key}: {e}")
                     self._note_problem(f"Space {space_key}: couldn't read some page labels; the next sync goes on",
                                        unread=False)
+            await self._size_label_units(units, pacer)
         finally:
             await pacer.close()
         await self._end_labels_pass(units, pacer, read, written)
+
+    async def _size_label_units(self, units: list[RotationUnit], pacer: OAuthPacer | ApiTokenPacer) -> None:
+        """Count the units ``needs_size`` names, in the rotation's order, so the outlook can project the units behind them:
+        at most ``labels_pass.PAGE_LABELS_SIZINGS_PER_SYNC`` a sync, each count one request charged to ``pacer`` and
+        asked only while it allows. The count is kept in the unit's progress (``sizedPages``, ``sizings``) until its
+        pass ends. A count that fails or is refused leaves the unit uncounted, never counted as empty."""
+        asked = 0
+        datasource = None
+        for unit in rotation_order(units):
+            if asked >= labels_pass.PAGE_LABELS_SIZINGS_PER_SYNC:
+                break
+            point = await self.pages_sync_point.read_sync_point(unit.key) or {}
+            if not needs_size(point):
+                continue
+            if not await pacer.allow():
+                break
+            asked += 1
+            datasource = datasource or await self._get_fresh_datasource()
+            is_page = unit.record_type == RecordType.CONFLUENCE_PAGE.value
+            try:
+                # The pass lists archived pages too, so they are counted as it lists them.
+                response = await datasource.count_content_v1(
+                    unit.space_key, "page" if is_page else "blogpost",
+                    content_statuses=["current", "archived"] if is_page else None)
+            except Exception as e:
+                # Charged as asked: the request may have been answered and counted against the quota.
+                pacer.charge(None, None, [])
+                log_skipped_part(self.logger, e, f"Could not count the pages of space {unit.space_key}")
+                continue
+            data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
+            pacer.charge(response.status if response else None, response.headers if response else None, [])
+            total = data.get("totalSize") if isinstance(data, dict) else None
+            if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
+                await self.pages_sync_point.update_sync_point(unit.key, {
+                    **point, "sizedPages": total, "sizings": (point.get("sizings") or 0) + 1})
+        self.logger.debug("confluence.labels_rotation.sized", extra={"units_counted": asked})
 
     async def _labels_pacer(self) -> OAuthPacer | ApiTokenPacer | None:
         """The pacer for this connection's auth. Over OAuth it needs the app's client id to find the shared ledger; with
@@ -3497,8 +3536,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 break
             if not next_url:
                 # The pass ended: the next one starts at the next sync, from the first page created.
+                # A count sized this pass only: the next one is sized by this pass's pages.
                 await self.pages_sync_point.update_sync_point(key, {
-                    **point, "cursor": "", "passStartedAt": "", "passPages": 0, "lastPassStartedAt": started,
+                    **{k: v for k, v in point.items() if k not in ("sizedPages", "sizings")}, "cursor": "",
+                    "passStartedAt": "", "passPages": 0, "lastPassStartedAt": started,
                     "lastPassEndedAt": clock.now_ms(), "lastPassPages": pass_pages})
                 break
             await self.pages_sync_point.update_sync_point(

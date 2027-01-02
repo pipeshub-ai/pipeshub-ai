@@ -48,6 +48,10 @@ DAY_MS = 24 * 60 * 60 * 1000
 # Over an API token no quota bounds the pass, so it keeps to this much of each sync and goes on at the next one: a sync
 # is never held up by more than this.
 PAGE_LABELS_API_TOKEN_BUDGET_S = 10 * 60
+# A unit with no whole pass to size it is counted (one search request) so the units behind it can be projected; at most
+# this many a sync, so a site with many new spaces spends its pass on reading, and at most this many times in a pass.
+PAGE_LABELS_SIZINGS_PER_SYNC = 50
+PAGE_LABELS_SIZINGS_PER_PASS = 2
 
 
 def listing_points(items: list[Any]) -> int:
@@ -235,56 +239,93 @@ def pass_outlook(units: Iterable[RotationUnit], now: int) -> PassOutlook:
     under way). So a unit's pages are read again from ``now + t``, and ``t`` then grows by the time its rest takes. A
     first pass with no size known counts as at least as long as it has run.
 
-    A unit's rest is not known when it has no whole pass to size it (a first pass, or none begun) or its pass under way
-    has read past its last size (the listing has not ended). It adds nothing to ``t``, so a unit behind it is projected
-    at the least it will wait and ``projection_floor`` says ``projected_days`` is a floor; it becomes a count again once
-    that unit finishes a pass. With no last pass, or no progress at all, some lists were never read (``never_read``);
-    ``fresh_pages`` counts the pages read in the last ``PAGE_LABELS_FRESH_MS``."""
+    A unit's size is its last whole pass's page count, or its count (``sizedPages``, see ``needs_size``) when that is
+    larger or there is no whole pass. A unit never begun is read at the pace of the pass under way, else at the mean
+    last pace of the others. A unit's rest is not known when it has no size, no pace to go by, or its pass under way
+    has read past its size (the listing has not ended). It adds nothing to ``t``, so a unit behind it is projected at
+    the least it will wait and ``projection_floor`` says ``projected_days`` is a floor. With no last pass, or no
+    progress at all, some lists were never read (``never_read``); ``fresh_pages`` counts the pages read in the last
+    ``PAGE_LABELS_FRESH_MS``."""
     outlook = PassOutlook()
     ordered = rotation_order(units)
     pace = next((per_page for u in ordered if (per_page := _own_pace(u.point, now)) is not None), None)
+    last_paces = [q for u in ordered if (q := _last_pace(u.point)) is not None]
+    mean_last_pace = sum(last_paces) / len(last_paces) if last_paces else None
     t = 0.0
     rest_unknown = False
     for unit in ordered:
         point = unit.point
         started, done = _int(point.get("passStartedAt")), _int(point.get("passPages")) or 0
-        last_start, last_end = _int(point.get("lastPassStartedAt")), _int(point.get("lastPassEndedAt"))
+        last_start = _int(point.get("lastPassStartedAt"))
         n = _int(point.get("lastPassPages")) or 0
-        q = (last_end - last_start) / n if last_start is not None and last_end is not None and n else 0.0
+        q = _last_pace(point) or 0.0
+        size = _size(point)
         age: float | None = None
-        unknown_ahead = rest_unknown
-        rest_unknown |= last_start is None or (started is not None and done >= n)
+        rest: float | None = None
         if started is not None:
             elapsed = max(now - started, 0)
             outlook.fresh_pages += done if elapsed <= PAGE_LABELS_FRESH_MS else 0
+            per_page = _own_pace(point, now) or (q if last_start is not None else None)
+            if size is not None and done < size and per_page is not None:
+                rest = (size - done) * per_page
             if last_start is None:
                 age = t + elapsed
-            else:
-                per_page = _own_pace(point, now) or q
+            elif n > min(done, n):
                 m = min(done, n)
-                if n > m:
-                    # The first page not reached, and the last: the two ends of a straight line of ages.
-                    first = now + t - last_start - m * q
-                    last = first + (n - 1 - m) * (per_page - q)
-                    age = max(first, last)
-                t += max(n - m, 0) * per_page
-        elif last_start is not None and n:
+                # The first page not reached, and the last: the two ends of a straight line of ages.
+                first = now + t - last_start - m * q
+                last = first + (n - 1 - m) * ((per_page or q) - q)
+                age = max(first, last)
+        elif last_start is not None:
             per_page = pace if pace is not None else q
-            age = now + t - last_start + max((n - 1) * (per_page - q), 0.0)
-            t += n * per_page
+            rest = (size or 0) * per_page
+            if n:
+                age = now + t - last_start + max((n - 1) * (per_page - q), 0.0)
+        elif size is not None:
+            per_page = pace if pace is not None else mean_last_pace
+            rest = size * per_page if per_page is not None else None
+        if age is not None:
+            outlook.projection_floor |= rest_unknown
+            days = age / DAY_MS
+            outlook.projected_days = days if outlook.projected_days is None else max(outlook.projected_days, days)
+        if rest is None:
+            rest_unknown = True
+        else:
+            t += rest
+        total = max(size or 0, done)
         if last_start is not None:
-            total = max(n, done)
             if now - last_start <= PAGE_LABELS_FRESH_MS:
                 outlook.fresh_pages += max(total - done, 0) if started is not None else total
             outlook.oldest_read_at = last_start if outlook.oldest_read_at is None else min(outlook.oldest_read_at, last_start)
         else:
             outlook.never_read = True
-        outlook.pages += max(n, done)
-        if age is not None:
-            outlook.projection_floor |= unknown_ahead
-            days = age / DAY_MS
-            outlook.projected_days = days if outlook.projected_days is None else max(outlook.projected_days, days)
+        outlook.pages += total
     return outlook
+
+
+def _last_pace(point: Mapping[str, Any]) -> float | None:
+    """The time a page took in the unit's last whole pass; None with none, or one of no pages."""
+    start, end, pages = (_int(point.get(k)) for k in ("lastPassStartedAt", "lastPassEndedAt", "lastPassPages"))
+    return max(end - start, 0) / pages if start is not None and end is not None and pages else None
+
+
+def _size(point: Mapping[str, Any]) -> int | None:
+    """The pages the unit's pass reads: its last whole pass's, or its count when that is larger or there is no whole
+    pass; None with neither."""
+    last = _int(point.get("lastPassPages")) if _int(point.get("lastPassStartedAt")) is not None else None
+    counted = _int(point.get("sizedPages"))
+    return max(last or 0, counted or 0) if last is not None or counted is not None else None
+
+
+def needs_size(point: Mapping[str, Any]) -> bool:
+    """Whether the unit is to be counted before the pass is projected: it has no size (no whole pass and no count), or
+    its pass under way has read past its size, and it has been counted fewer than ``PAGE_LABELS_SIZINGS_PER_PASS`` times
+    this pass. The count is kept in the unit's progress until its pass ends."""
+    if (_int(point.get("sizings")) or 0) >= PAGE_LABELS_SIZINGS_PER_PASS:
+        return False
+    size = _size(point)
+    done = _int(point.get("passPages")) or 0
+    return size is None or (_int(point.get("passStartedAt")) is not None and done >= size)
 
 
 def _own_pace(point: Mapping[str, Any], now: int) -> float | None:
