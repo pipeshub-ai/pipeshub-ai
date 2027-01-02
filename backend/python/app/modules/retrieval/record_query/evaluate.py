@@ -33,6 +33,11 @@ from app.connectors.core.base.data_processor.record_people import PARTIAL_ROLE_W
 from app.connectors.core.base.data_processor.stated_assignees import states_assignees
 from app.models.content_state import ContentState
 from app.models.entities import pull_request_state_category
+from app.models.page_labels import (
+    PAGE_LABELS_PROPERTY,
+    PAGE_LABELS_READ_AT_PROPERTY,
+    fresh_read_at,
+)
 from app.models.work_state import StateCategory, state_category_of
 from app.modules.attributes.canonical import Case, canonical_keyword, keyword_set
 from app.modules.retrieval.carried_fields import (
@@ -187,9 +192,13 @@ def reads_page(row: Row, name: str) -> bool:
 
 
 def _page_value(row: Row) -> list[Any] | None:
-    # A list only: anything else stored is no value, so a page whose labels were not read stays unknown.
-    labels = (row.get(PAGE_ROW_SECTION) or {}).get("labels")
-    return labels if isinstance(labels, list) else None
+    """A page's stored labels when they were read recently enough to be exact (``page_labels.fresh_read_at``); else
+    None, so a page whose labels were not read, or were read too long ago, stays not known rather than "no labels"."""
+    page = row.get(PAGE_ROW_SECTION) or {}
+    labels = page.get(PAGE_LABELS_PROPERTY)
+    if not isinstance(labels, list) or fresh_read_at(page.get(PAGE_LABELS_READ_AT_PROPERTY)) is None:
+        return None
+    return labels
 
 
 def _pull_request_unwritten(row: Row, spec: RecordField) -> bool:

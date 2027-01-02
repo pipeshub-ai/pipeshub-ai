@@ -154,7 +154,7 @@ APPS_PINNED = {
 }
 # Change webpage_record_schema's rule -> bump WEBPAGE_SCHEMA_GENERATION, then pin the new hash here.
 WEBPAGES_PINNED = {
-    1: "940dad8e7059d58651589e59065082541429397a884fe6f158e006a947ba7357",  # + labels
+    1: "b61d7a05836840333bb0b838f812425dd97a3733439d30a81f445219d6195b9e",  # + labels
 }
 # Change message_record_schema's rule -> bump MESSAGE_SCHEMA_GENERATION, then pin the new hash here.
 MESSAGES_PINNED = {

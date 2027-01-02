@@ -297,7 +297,10 @@ def _typed_misses(pushed: Pushdown, p: Params) -> str | None:
         webpages = CollectionNames.WEBPAGES.value
         has_work = _edge_exists("from", "'isOfType'", f"e.to_coll IN ('{tickets}', '{CollectionNames.PULLREQUESTS.value}')", "k")
         page = (f"(w.coll = '{webpages}' AND r.doc->>'connectorName' = ANY({p.add(pages[0])}::text[]) "
-                f"AND r.doc->>'recordType' = ANY({p.add(pages[1])}::text[]) AND NOT {has_work})")
+                f"AND r.doc->>'recordType' = ANY({p.add(pages[1])}::text[]) AND NOT {has_work} "
+                # A CASE, not AND: PostgreSQL may cast before it checks the type, and a cast of a non-number fails the query.
+                f"AND CASE WHEN jsonb_typeof(w.doc->'labelsReadAt') = 'number' "
+                f"THEN (w.doc->>'labelsReadAt')::numeric >= {p.add(pages[2])} ELSE false END)")
         labelled = f"({held} OR {page})"
         typed = _CATEGORISED[:-1] + f", '{webpages}')"
     for entry in lists:
@@ -423,7 +426,7 @@ _TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (Collec
               "isDraft", "mailboxId", "threadId", "recipientsPartial")}),
           "message": (CollectionNames.MESSAGES.value, {"inThread": "inThread", "hasAttachments": "hasAttachments", "hasLinks": "hasLinks",
                                                        "hasEdits": "hasEdits"}),
-          "webpage": (CollectionNames.WEBPAGES.value, {"labels": "labels"})}
+          "webpage": (CollectionNames.WEBPAGES.value, {"labels": "labels", "labelsReadAt": "labelsReadAt"})}
 _TYPED_COLLECTIONS = "(" + ", ".join(f"'{collection}'" for collection, _ in _TYPED.values()) + ")"
 _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "recordType": "recordType", "connectorName": "connectorName", "connectorId": "connectorId",
            "recordGroupId": "recordGroupId", "webUrl": "webUrl", "createdAt": "sourceCreatedAtTimestamp", "updatedAt": "sourceLastModifiedTimestamp", "version": "version",

@@ -20,6 +20,7 @@ open, so nothing below one counts and nothing about it is said.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import uuid
 from collections import Counter
@@ -45,12 +46,19 @@ from app.connectors.core.base.data_processor.record_people import (
 )
 from app.models.content_state import ContentState
 from app.models.entities import RecordType
+from app.models.page_labels import (
+    PAGE_LABELS_PROPERTY,
+    PAGE_LABELS_READ_AT_PROPERTY,
+    fresh_read_at,
+    labels_read_since,
+)
 from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.definition import (
     ANY_SOURCE,
     AttributeDefinition,
     AttributeType,
 )
+from app.modules.retrieval import carried_fields
 from app.modules.retrieval.entity_filters import (
     TOO_BROAD_MESSAGE,
     EntityFilterHit,
@@ -80,6 +88,7 @@ from app.modules.retrieval.record_query.evaluate import (
     COMMENTER,
     CONTENT_STATE,
     NOT_CLASSIFIED,
+    PAGE_ROW_SECTION,
     ROLE_CARRIERS,
     ROLE_OF_EDGE,
     ROLES_HELD,
@@ -249,7 +258,25 @@ def _attribute_connectors(query: RecordQuery, binding: attr.AttributeBinding | N
     return out
 
 
-async def run_record_query(
+def _names_labels(query: RecordQuery) -> bool:
+    return (any(isinstance(c, FieldCondition) and c.field == "labels" for c in walk_conditions(query.where))
+            or (query.group_by is not None and query.group_by.field == "labels"))
+
+
+def page_labels_read_note(query: RecordQuery, rows: Iterable[Row]) -> str | None:
+    """``policy.PAGE_LABELS_READ_SINCE`` at the oldest read time among the page lists the answer took as exact, when the
+    query names ``labels``; None when it does not or took none (a stale or unstamped list is not taken: it is not known)."""
+    if not _names_labels(query):
+        return None
+    stamps = [stamp for row in rows if carried_fields.reads_page_labels(row)
+              and isinstance((row.get(PAGE_ROW_SECTION) or {}).get(PAGE_LABELS_PROPERTY), list)
+              and (stamp := fresh_read_at((row.get(PAGE_ROW_SECTION) or {}).get(PAGE_LABELS_READ_AT_PROPERTY))) is not None]
+    if not stamps:
+        return None
+    return policy.PAGE_LABELS_READ_SINCE.format(day=utc_day(min(stamps)))
+
+
+async def _run_record_query(
     graph_provider: IGraphDBProvider,
     context: EntityAccessContext,
     query: RecordQuery,
@@ -467,6 +494,8 @@ async def run_record_query(
     result.connector_ids, result.resolved_query = connector_ids, query
     _count_where(query, admitted_rows, result.matched_ids)
     result.notes = _notes(query, walk, approximate=result.approximate)
+    if read_since := page_labels_read_note(query, admitted_rows):
+        result.notes.append(read_since)
     archived_matched = tally(query, archived).matched
     result.told_ids = _told(result, archived_matched) if of_rows else None
     if archived_matched:
@@ -498,6 +527,14 @@ async def run_record_query(
 # What withholds "exact" without telling of a record that is not named: one speaks of a source in scope, the others of
 # records the answer counts as undecided.
 _NOT_EXACT_OF_NO_OTHER = frozenset({policy.COMMENTERS_NOT_ALL_READ, policy.ROLES_STILL_CHECKED, policy.ROLES_NOT_JUDGED})
+
+
+@functools.wraps(_run_record_query)
+async def run_record_query(*args: Any, **kwargs: Any) -> RecordQueryResult:  # noqa: ANN401
+    # One freshness bound for a page's labels for the whole query, so its evaluation, its store prune and its note
+    # read the same one (``page_labels.labels_read_since``).
+    with labels_read_since():
+        return await _run_record_query(*args, **kwargs)
 
 
 def _tells_of_rows_alone(query: RecordQuery) -> bool:

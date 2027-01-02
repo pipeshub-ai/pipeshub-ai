@@ -12,6 +12,11 @@ from typing import Any
 import pytest
 
 from app.config.constants.arangodb import Connectors
+from app.models.page_labels import (
+    PAGE_LABELS_FRESH_MS,
+    labels_fresh_after,
+    labels_read_since,
+)
 from app.modules.record_index.document import build_document
 from app.modules.retrieval import carried_fields
 from app.modules.retrieval.carried_fields import PAGE_LABEL_CONNECTORS, Carries, carries
@@ -24,11 +29,21 @@ from app.services.graph_db.postgres import record_query as pg
 from app.services.graph_db.postgres.kg.listing import Params
 
 CONFLUENCE = Connectors.CONFLUENCE.value
+NOW = 1_800_000_000_000
+DAY = 24 * 60 * 60 * 1000
+FRESH = NOW - DAY
+STALE = NOW - PAGE_LABELS_FRESH_MS - DAY
+
+
+@pytest.fixture(autouse=True)
+def _clock() -> Any:  # noqa: ANN401
+    with labels_read_since(NOW):
+        yield
 
 
 def _page(key: str, labels: Any = "absent", *, record_type: str = "CONFLUENCE_PAGE", connector: str = CONFLUENCE,  # noqa: ANN401
-          **parts: Any) -> dict[str, Any]:  # noqa: ANN401
-    webpage = None if labels == "absent" else {"labels": labels}
+          read_at: Any = FRESH, **parts: Any) -> dict[str, Any]:  # noqa: ANN401
+    webpage = None if labels == "absent" else {"labels": labels, "labelsReadAt": read_at}
     return {"_key": key, "recordType": record_type, "connectorName": connector, "ticket": None, "pullRequest": None,
             "webpage": webpage, **parts}
 
@@ -125,3 +140,49 @@ class TestAConnectorInTheSet:
     def test_an_index_document_holds_no_page_labels_yet(self) -> None:
         doc = build_document(ROWS[0], org_id="o", record_version=1, access={})
         assert not [v for v in doc.attr_kw if "ops" in v.lower()]
+
+
+STALE_ROWS = [
+    _page("fresh-ops", ["ops"]), _page("stale-ops", ["ops"], read_at=STALE), _page("stale-none", [], read_at=STALE),
+    _page("unstamped-ops", ["ops"], read_at=None), _page("edge-ops", ["ops"], read_at=NOW - PAGE_LABELS_FRESH_MS),
+]
+
+
+@pytest.mark.usefixtures("confluence_reads_labels")
+class TestAStoredListOlderThanThirtyDaysIsNotKnown:
+    """A label change moves no page version, so a list is only as fresh as the read that wrote it. Older than
+    ``PAGE_LABELS_FRESH_MS``, or with no read time, it neither matches nor is excluded: it joins the not-known count."""
+
+    def test_a_stale_list_neither_matches_nor_is_excluded(self) -> None:
+        assert _answer(QUERIES[0], STALE_ROWS) == (["edge-ops", "fresh-ops"], {"labels": 3})
+        assert _answer(QUERIES[4], STALE_ROWS) == ([], {"labels": 3})
+
+    def test_a_stale_empty_list_is_not_a_known_none(self) -> None:
+        assert _answer(QUERIES[2], STALE_ROWS) == ([], {"labels": 3})
+
+    def test_a_stale_list_groups_as_not_stored(self) -> None:
+        found, unassigned = _grouped(STALE_ROWS)
+        assert found == [("ops", 2)] and unassigned == [("unknown (labels not stored)", 3)]
+
+    def test_the_bound_is_the_product_clock_fixed_for_the_query(self) -> None:
+        with labels_read_since(NOW + 2 * DAY):
+            assert _answer(QUERIES[0], STALE_ROWS) == (["fresh-ops"], {"labels": 4})
+
+    def test_a_query_run_inside_another_keeps_the_outer_bound(self) -> None:
+        with labels_read_since():
+            assert labels_fresh_after() == NOW - PAGE_LABELS_FRESH_MS
+
+    def test_the_stores_prune_only_a_fresh_list(self) -> None:
+        params = Params(["org"])
+        text = pg._typed_misses(pushdown(RecordQuery.model_validate(QUERIES[0])), params)
+        assert text is not None and "labelsReadAt" in text
+        assert NOW - PAGE_LABELS_FRESH_MS in params.values
+
+    def test_the_answer_says_how_old_the_labels_it_read_are(self) -> None:
+        query = RecordQuery.model_validate(QUERIES[0])
+        assert engine.page_labels_read_note(query, STALE_ROWS) == "page labels as read on or after 2026-12-16"
+
+    def test_no_note_when_no_fresh_page_list_was_read_or_labels_are_not_asked(self) -> None:
+        assert engine.page_labels_read_note(RecordQuery.model_validate(QUERIES[0]), STALE_ROWS[1:4]) is None
+        other = RecordQuery.model_validate({"where": [{"field": "record_type", "in": ["CONFLUENCE_PAGE"]}]})
+        assert engine.page_labels_read_note(other, STALE_ROWS) is None
