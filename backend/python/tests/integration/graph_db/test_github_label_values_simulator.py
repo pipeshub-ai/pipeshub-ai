@@ -44,6 +44,7 @@ from app.models import entities
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.claims import SOURCE_ATTRIBUTES, decode_map
 from app.modules.attributes.coverage import INDEXED, CoverageStore
+from app.modules.attributes.definition import Visibility
 from app.services.graph_db import attr_rev
 from tests.integration.connector_sim.harness import (
     SIM,
@@ -187,13 +188,16 @@ class World:
             assert {ids[n] for n in names} == {str(x["id"]) for x in i["labels"]}, "a label's id is the listing's"
             self.truth[int(i["number"])] = {str(x["id"]) for x in i["labels"]}
 
-    async def connector(self) -> Any:  # noqa: ANN401
+    async def connector(self, *, team: bool = False) -> Any:  # noqa: ANN401
         from app.connectors.sources.github.connector import GithubConnector
+        from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
 
+        cls, name, scope = ((GitHubTeamsConnector, Connectors.GITHUB_TEAMS.value, "team") if team
+                            else (GithubConnector, Connectors.GITHUB.value, "personal"))
         return await self.org.add_connector(
-            GithubConnector, Connectors.GITHUB.value, "Github", auth={"authType": "API_TOKEN", "token": self.token},
+            cls, name, "Github", auth={"authType": "API_TOKEN", "token": self.token},
             sync={"repo_ids": {"operator": "in", "type": "select", "value": [f"{self.owner}/{self.name}"]}},
-            scope="personal", created_by=f"user-{self.org.user_key[self.email.lower()]}")
+            scope=scope, created_by=f"user-{self.org.user_key[self.email.lower()]}")
 
     async def run(self, connector: Any, what: str, *, full: bool) -> dict[str, Any]:  # noqa: ANN401
         """One sync, full as the platform runs one or an ordinary run, with its time and the simulator calls it made."""
@@ -240,8 +244,9 @@ class World:
     async def stored_values(self, connector_id: str, key: str) -> dict[int, set[str]]:
         return {n: set(m.get(key) or []) for n, m in (await self.stored_maps(connector_id)).items()}
 
-    async def ask(self, **args: Any) -> str:  # noqa: ANN401
-        """``find_records`` as the sync account's user, with the stored catalog and coverage."""
+    async def ask(self, *, refused: bool = False, **args: Any) -> str:  # noqa: ANN401
+        """``find_records`` as the sync account's user, with the stored catalog and coverage; ``refused``: the tool
+        must refuse the ask."""
         user_id = f"user-{self.org.user_key[self.email.lower()]}"
         context = await self.org.context(self.email)
         mp = self.monkeypatch
@@ -255,7 +260,7 @@ class World:
                      current_time="2027-01-01T10:00:00+00:00", timezone="UTC")
         with bind(OrgContext(self.org.org, user_id, "user", "jwt", "it")):
             ok, text = await op.execute_find_records(state, **args)
-        assert ok, text
+        assert ok is not refused, text
         return text
 
     async def check_exact(self, connector_id: str, what: str) -> None:
@@ -295,6 +300,27 @@ async def _existing_install(org: Org, monkeypatch: pytest.MonkeyPatch, issues: i
     assert run["issue_list_calls"] >= -(-issues // 100), "the repository was listed from its first issue"
     assert recorder.events == [], "re-listing unchanged issues sends no record event"
     await w.check_exact(connector.connector_id, "existing install")
+
+
+async def test_github_teams_writes_every_label_value_under_a_restricted_key(
+        org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The team connector runs the same label writer: one full sync stores every issue's values and the key reads
+    ``indexed``. The repository is private and its grants are mirrored, so the key is restricted: nobody can name it,
+    and asking for it answers as for a key that does not exist."""
+    assert entities.writes_claims(Connectors.GITHUB_TEAMS), "GitHub Teams is on the writers list"
+    w = World(org, monkeypatch)
+    await w.seed(SMALL)
+    connector = await w.connector(team=True)
+    run = await w.run(connector, "teams.full", full=True)
+    assert run["label_calls"] >= 1
+    key = await w.key(connector.connector_id)
+    (d,) = [d for d in await GenerationalCatalogStore(org.config).load(org.org) if d.key == key]
+    assert (d.connector_name, d.visibility) == (Connectors.GITHUB_TEAMS.value, Visibility.RESTRICTED)
+    assert (await CoverageStore(org.config).load(org.org, connector.connector_id)).get(key) == INDEXED
+    assert await w.stored_values(connector.connector_id, key) == w.truth
+    hidden = await w.ask(refused=True, where=[{"field": key, "in": ["bug"]}], limit=0)
+    missing = await w.ask(refused=True, where=[{"field": f"{connector.connector_id}/labels:0", "in": ["bug"]}], limit=0)
+    assert hidden.replace(key, "K") == missing.replace(f"{connector.connector_id}/labels:0", "K")
 
 
 async def test_github_new_install_gives_an_exact_total(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:

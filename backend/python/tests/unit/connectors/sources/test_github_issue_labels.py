@@ -30,13 +30,10 @@ from app.connectors.core.attributes.kit import (
 from app.connectors.core.attributes.visibility import hidden_from
 from app.connectors.core.base.content_cache.source_choice import AccountWindow
 from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
-from app.connectors.sources.github import connector as github_connector
 from app.connectors.sources.github import issue_labels, label_attributes
 from app.connectors.sources.github.connector import (
     GithubConnector,
-    GitHubPersonalIssuesSync,
     GitHubPersonalProjectsSync,
-    LabelValuesUnwrittenError,
 )
 from app.connectors.sources.github.declaration import GITHUB_DECLARATION
 from app.connectors.sources.github.issue_labels import (
@@ -49,9 +46,14 @@ from app.connectors.sources.github.issue_labels import (
     read_repository_labels,
     repository_definition,
 )
-from app.connectors.sources.github.label_attributes import LabelAttributes
+from app.connectors.sources.github.label_attributes import (
+    LabelAttributes,
+    LabelValuesIssuesSync,
+    LabelValuesUnwrittenError,
+)
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
 from app.connectors.sources.github_teams.git_sync import GitSync
+from app.connectors.sources.github_teams.projects import ProjectsSync
 from app.models import entities
 from app.models.entities import TicketRecord
 from app.modules.attributes import coverage as cov
@@ -334,6 +336,27 @@ async def test_every_other_connector_on_the_writers_list_leaves_github_labels_un
     assert not labels.values_owed(repo, {"labels": ["bug"]})
 
 
+async def test_the_team_connector_writes_label_values_under_restricted_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub Teams mirrors each repository's grants, so its catalog never names a repository or label to a reader who
+    cannot open it: every key is restricted, while each issue still stores its values for whoever can read it."""
+    c = _connector()
+    c.connector_name = Connectors.GITHUB_TEAMS.value
+    c.repo_scope.hides_by_grants = True
+    c.runtime.ds_call = _labels_by_repo({"api": ok_response([_label(11, "bug")])})
+    labels = LabelAttributes(c)
+    repo = make_repo(repo_id=901, name="api")
+    payload = {"labels": [_label(11, "bug")]}
+    await labels.load([repo], complete=True)
+
+    (d,) = await GenerationalCatalogStore(c.config_service).load("org-1")
+    assert (d.visibility, d.connector_name) == (Visibility.RESTRICTED, Connectors.GITHUB_TEAMS.value)
+    assert labels.values(repo, payload) == {f"{CONNECTOR}/{KIND}:901": ["11"]}
+    # Off the writers list the team connector writes nothing, whatever the personal one does.
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.GITHUB}))
+    assert labels.values(repo, payload) is None
+    assert not labels.values_owed(repo, {"labels": ["bug"]})
+
+
 @pytest.mark.parametrize(("hides_by_grants", "visibility"), [
     (False, Visibility.RECORD), (True, Visibility.RESTRICTED), (None, Visibility.RESTRICTED), ("no", Visibility.RESTRICTED),
 ])
@@ -434,7 +457,7 @@ async def test_the_first_issue_page_of_a_run_reads_the_labels_once(monkeypatch: 
     c.runtime.ds_call = _labels_by_repo({"api": ok_response([]), "web": ok_response([])})
     parent = AsyncMock(return_value=True)
     monkeypatch.setattr("app.connectors.sources.github_teams.issues.IssuesSync.fetch_issues_batched", parent)
-    sync = GitHubPersonalIssuesSync(c)
+    sync = LabelValuesIssuesSync(c)
 
     for repo in repos:
         assert await sync.fetch_issues_batched(repo) is True
@@ -455,7 +478,7 @@ async def test_a_label_pass_that_raises_does_not_stop_the_issues(monkeypatch: py
     monkeypatch.setattr("app.connectors.sources.github_teams.issues.IssuesSync.fetch_issues_batched",
                         AsyncMock(return_value=True))
 
-    assert await GitHubPersonalIssuesSync(c).fetch_issues_batched(make_repo(repo_id=901, name="api")) is True
+    assert await LabelValuesIssuesSync(c).fetch_issues_batched(make_repo(repo_id=901, name="api")) is True
     assert c.label_attributes.found is None
 
 
@@ -467,7 +490,7 @@ async def test_an_issue_record_carries_its_label_values_with_no_extra_request(mo
     c.label_attributes = LabelAttributes(c)
     await c.label_attributes.load([repo], complete=True)
     c.runtime.ds_call.reset_mock()
-    sync = GitHubPersonalIssuesSync(c)
+    sync = LabelValuesIssuesSync(c)
 
     update = await sync._process_issue_to_ticket(repo, _listed_issue(5, [_label(12, "P1")]))
 
@@ -491,29 +514,42 @@ async def test_without_a_pass_an_issue_keeps_what_it_holds(
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", clock)
     c = _connector()
     c.label_attributes = LabelAttributes(c)
-    update = await GitHubPersonalIssuesSync(c)._process_issue_to_ticket(
+    update = await LabelValuesIssuesSync(c)._process_issue_to_ticket(
         make_repo(repo_id=901, name="api"), _listed_issue(5, [_label(12, "P1")]))
     assert update.record.source_attributes == held
 
 
-async def test_the_personal_scope_is_kept_for_the_label_pass() -> None:
+@pytest.mark.parametrize("projects_class", [GitHubPersonalProjectsSync, ProjectsSync])
+async def test_the_scope_a_run_resolved_is_kept_for_the_label_pass(
+    monkeypatch: pytest.MonkeyPatch, projects_class: type,
+) -> None:
     c = make_mock_connector()
     c.sync_filters = None
+    c.label_attributes = LabelAttributes(c)
+    c.run_state.raise_if_rejected = MagicMock()
     repos = [make_repo(repo_id=1, name="a")]
-    c.runtime.ds_call.return_value = ok_response(repos)
-    sync = GitHubPersonalProjectsSync(c)
+    sync = projects_class(c)
+    c.projects = sync
+    monkeypatch.setattr(sync, "resolve_repo_scope", AsyncMock(return_value=(repos, False)))
+    monkeypatch.setattr(sync, "_sync_repo", AsyncMock(return_value=True))
 
-    assert await sync.resolve_repo_scope() == (repos, True)
-    assert sync.last_scope == (repos, True)
+    await sync.sync_all_repos()
+
+    assert sync.last_scope == (repos, False)
 
 
 def test_the_personal_connector_wires_the_label_sync() -> None:
     c = GithubConnector(MagicMock(), MagicMock(), MagicMock(), MagicMock(), CONNECTOR, "personal", "user-1")
-    assert isinstance(c.issues, GitHubPersonalIssuesSync)
+    assert isinstance(c.issues, LabelValuesIssuesSync)
     assert isinstance(c.label_attributes, LabelAttributes)
     assert c.connector_declaration() is GITHUB_DECLARATION
-    # The team connector is unchanged.
-    assert GitHubTeamsConnector.connector_declaration is not GithubConnector.connector_declaration
+
+
+def test_the_team_connector_wires_the_same_label_sync() -> None:
+    c = GitHubTeamsConnector(MagicMock(), MagicMock(), MagicMock(), MagicMock(), "t-1", "team", "user-1")
+    assert type(c.issues) is LabelValuesIssuesSync
+    assert isinstance(c.label_attributes, LabelAttributes)
+    assert c.label_attributes.kit().connector_name == Connectors.GITHUB_TEAMS.value
 
 
 # ---------------------------------------------------------------- the declaration
@@ -563,15 +599,13 @@ def test_the_github_guard_catches_a_planted_branch() -> None:
 
 
 @pytest.mark.parametrize(("subclass", "name"), [
-    (GitHubPersonalProjectsSync, "sync_all_repos"),
-    (GitHubPersonalIssuesSync, "fetch_issues_batched"),
-    (GitHubPersonalIssuesSync, "_process_issue_to_ticket"),
-    (GitHubPersonalIssuesSync, "_build_issue_records"),
-    (GitHubPersonalIssuesSync, "process_new_records"),
-    (GitHubPersonalIssuesSync, "_read_checkpoint"),
-    (GitHubPersonalIssuesSync, "_write_checkpoint"),
-    (GitHubPersonalIssuesSync, "check_and_fetch_updated_ticket_for_reindex"),
-    (GithubConnector, "reindex_records"),
+    (LabelValuesIssuesSync, "fetch_issues_batched"),
+    (LabelValuesIssuesSync, "_process_issue_to_ticket"),
+    (LabelValuesIssuesSync, "_build_issue_records"),
+    (LabelValuesIssuesSync, "process_new_records"),
+    (LabelValuesIssuesSync, "_read_checkpoint"),
+    (LabelValuesIssuesSync, "_write_checkpoint"),
+    (LabelValuesIssuesSync, "check_and_fetch_updated_ticket_for_reindex"),
     (GitHubPersonalProjectsSync, "resolve_repo_scope"),
 ])
 def test_each_override_still_overrides_a_base_method_of_the_same_shape(subclass: type, name: str) -> None:
@@ -591,7 +625,7 @@ async def test_the_base_issue_page_builds_its_tickets_through_the_override(monke
     c.comments.clean_github_content = AsyncMock(return_value=("", []))
     c.issues._issues_indexing_enabled = lambda: True
 
-    sync = GitHubPersonalIssuesSync(c)
+    sync = LabelValuesIssuesSync(c)
     sync._issues_indexing_enabled = lambda: True
     updates, _ = await sync._build_issue_records(repo, [_listed_issue(5, [_label(12, "P1")])])
 
@@ -616,12 +650,12 @@ async def test_a_run_reads_the_labels_of_the_scope_it_resolved_before_its_first_
     c.label_attributes.load = load
     parent = AsyncMock(return_value=True)
     monkeypatch.setattr("app.connectors.sources.github_teams.issues.IssuesSync.fetch_issues_batched", parent)
-    c.issues = GitHubPersonalIssuesSync(c)
+    c.issues = LabelValuesIssuesSync(c)
     c.repos.run = AsyncMock(return_value=True)
     c.pull_requests.fetch_prs_batched = AsyncMock(return_value=True)
     projects = GitHubPersonalProjectsSync(c)
     c.projects = projects
-    monkeypatch.setattr(projects, "_resolve_repo_scope", AsyncMock(return_value=(repos, True)))
+    monkeypatch.setattr(projects, "resolve_repo_scope", AsyncMock(return_value=(repos, True)))
     monkeypatch.setattr(projects, "_create_record_group_hierarchy", AsyncMock())
 
     await projects.sync_all_repos()
@@ -704,7 +738,7 @@ async def test_a_run_whose_scope_is_empty_replaces_the_catalog_only_when_the_sco
     c.run_state.raise_if_rejected = MagicMock()
     projects = GitHubPersonalProjectsSync(c)
     c.projects = projects
-    monkeypatch.setattr(projects, "_resolve_repo_scope", AsyncMock(return_value=([], complete)))
+    monkeypatch.setattr(projects, "resolve_repo_scope", AsyncMock(return_value=([], complete)))
 
     await projects.sync_all_repos()
 
@@ -724,7 +758,7 @@ async def test_the_label_pass_spends_no_call_while_values_are_not_written(monkey
     monkeypatch.setattr("app.connectors.sources.github_teams.issues.IssuesSync.fetch_issues_batched",
                         AsyncMock(return_value=True))
 
-    assert await GitHubPersonalIssuesSync(c).fetch_issues_batched(make_repo(repo_id=901, name="api")) is True
+    assert await LabelValuesIssuesSync(c).fetch_issues_batched(make_repo(repo_id=901, name="api")) is True
 
     c.runtime.ds_call.assert_not_awaited()
     assert c.label_attributes.attempted and c.label_attributes.found is None
@@ -746,7 +780,7 @@ async def test_the_label_pass_waits_when_the_account_cannot_pay_for_it_beside_wh
     monkeypatch.setattr("app.connectors.sources.github_teams.issues.IssuesSync.fetch_issues_batched",
                         AsyncMock(return_value=True))
 
-    await GitHubPersonalIssuesSync(c).fetch_issues_batched(repos[0])
+    await LabelValuesIssuesSync(c).fetch_issues_batched(repos[0])
 
     assert c.label_attributes.attempted
     assert (c.runtime.ds_call.await_count == 2) is runs
@@ -754,7 +788,7 @@ async def test_the_label_pass_waits_when_the_account_cannot_pay_for_it_beside_wh
 
 
 def _sweep(c: MagicMock, repo: Any, issues: list[Any], labels: Any, *, checkpoint: dict | None = None,  # noqa: ANN401
-           ) -> GitHubPersonalIssuesSync:
+           ) -> LabelValuesIssuesSync:
     """The base issue sweep of one repository, through the personal sync, against a listing and a labels page."""
     listing = ok_response(issues)
 
@@ -772,7 +806,7 @@ def _sweep(c: MagicMock, repo: Any, issues: list[Any], labels: Any, *, checkpoin
     c.indexing_filters = None
     c.issue_reconciler.source_total = AsyncMock(return_value=len(issues))
     c.issue_reconciler.reconcile = AsyncMock(return_value=(len(issues), max(i.number for i in issues)))
-    sync = GitHubPersonalIssuesSync(c)
+    sync = LabelValuesIssuesSync(c)
     sync._issues_indexing_enabled = lambda: True
     c.record_sync_point.read_sync_point = AsyncMock(return_value=dict(checkpoint or {}))
     c.record_sync_point.update_sync_point = AsyncMock()
@@ -780,7 +814,7 @@ def _sweep(c: MagicMock, repo: Any, issues: list[Any], labels: Any, *, checkpoin
     return sync
 
 
-def _watermark_moved(sync: GitHubPersonalIssuesSync) -> bool:
+def _watermark_moved(sync: LabelValuesIssuesSync) -> bool:
     return any("last_sync_time" in call.args[1] for call in sync.c.record_sync_point.update_sync_point.await_args_list)
 
 
@@ -970,7 +1004,6 @@ async def test_the_keys_are_indexed_only_after_every_fetched_repository_was_list
     checkpoint = dict(checkpoint)
     if checkpoint.pop("window", False):
         c.sync_filters = MagicMock()
-        monkeypatch.setattr(github_connector, "sync_window_start", lambda filters: filters)
         monkeypatch.setattr(label_attributes, "sync_window_start", lambda filters: filters)
     c.run_state.raise_if_rejected = MagicMock()
     repo = make_repo(repo_id=901, name="api", owner_type="User")
@@ -982,7 +1015,7 @@ async def test_the_keys_are_indexed_only_after_every_fetched_repository_was_list
     c.pull_requests.fetch_prs_batched = AsyncMock(return_value=True)
     projects = GitHubPersonalProjectsSync(c)
     c.projects = projects
-    monkeypatch.setattr(projects, "_resolve_repo_scope", AsyncMock(return_value=([repo], True)))
+    monkeypatch.setattr(projects, "resolve_repo_scope", AsyncMock(return_value=([repo], True)))
     monkeypatch.setattr(projects, "_create_record_group_hierarchy", AsyncMock())
     monkeypatch.setattr(projects, "_repo_permissions", AsyncMock(return_value=[]))
     c.issues = sync

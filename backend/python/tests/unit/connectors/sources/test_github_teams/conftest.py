@@ -60,6 +60,11 @@ def make_mock_connector() -> MagicMock:
     c.created_by = "test-user-1"
 
     c.logger = MagicMock()
+    # The label pass: a run that never reads the labels, and a reindex whose values are written.
+    c.label_attributes.attempted = True
+    c.label_attributes.record_coverage = AsyncMock()
+    c.label_attributes.take_reindexed = MagicMock(return_value=[])
+    c.label_attributes.write_claims = AsyncMock(return_value=True)
     c.repos.ref_of = AsyncMock(return_value="main")  # the ref the backfill reads dates at: the branch, or a pinned commit
     c.data_source = MagicMock()
     c.display_name = "GitHub"

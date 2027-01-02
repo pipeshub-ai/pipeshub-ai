@@ -23,6 +23,7 @@ from app.connectors.core.base.connector.failure_notices import (
     listed,
 )
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
+from app.connectors.sources.github.label_attributes import load_labels_once
 from app.ee.permission_sync.github_teams import GitHubTeamsPermissionsMixin
 from app.models.entities import RecordGroup, RecordGroupType
 from app.models.permission import Permission, PermissionType
@@ -59,12 +60,24 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
         # What could not be completed this sync (read by the connector to fail it).
         self.failures: list[str] = []
         self._uploads = UploadRepair(connector)
+        self.last_scope: tuple[list[GhObject], bool] | None = None
 
     # ------------------------------------------------------------------
     # Entry point
     # ------------------------------------------------------------------
 
     async def sync_all_repos(self) -> None:
+        """The run over the scope (``_sync_scope``) with its label pass: each run reads the labels again before its
+        first issue page, and records their coverage at the end."""
+        labels = self.c.label_attributes
+        labels.reset()
+        await self._sync_scope()
+        # No issue page ran (an empty scope, or every repository stopped first): a complete scope still replaces the
+        # catalog, so a repository that left it does not keep its labels.
+        await load_labels_once(self.c, self.logger)
+        await labels.record_coverage()
+
+    async def _sync_scope(self) -> None:
         """Discover repos, remove the ones that left the scope, and sync the rest.
 
         Every step that could not finish is recorded in ``self.failures``; the
@@ -85,6 +98,7 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
         c.repo_scope.hidden_names = set()  # a hide notice from an earlier run must not silence this one's
 
         repos, complete = await self.resolve_repo_scope()
+        self.last_scope = (repos, complete)  # the scope the label pass reads (``load_labels_once``)
         orgs_removable = complete
         if complete:
             try:

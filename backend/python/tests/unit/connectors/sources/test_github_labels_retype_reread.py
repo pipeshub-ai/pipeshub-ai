@@ -241,10 +241,7 @@ async def test_a_window_set_after_the_keys_were_indexed_takes_indexed_away_until
     under it counts for nothing, drops the listed-whole mark, and a key already ``indexed`` goes back to ``building``."""
     from datetime import datetime, timezone
 
-    from app.connectors.sources.github import connector as gh
-
     window = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr(gh, "sync_window_start", lambda _filters: window)
     monkeypatch.setattr(la, "sync_window_start", lambda _filters: window)
     c = _connector()
     key = f"{CONNECTOR}/{KIND}:901"
@@ -297,10 +294,8 @@ async def test_a_retype_sweep_under_a_modified_window_stays_out_of_coverage(
 ) -> None:
     from datetime import datetime, timezone
 
-    from app.connectors.sources.github import connector as gh
-
     window = datetime(2024, 1, 1, tzinfo=timezone.utc) if windowed else None
-    monkeypatch.setattr(gh, "sync_window_start", lambda _filters: window)
+    monkeypatch.setattr(la, "sync_window_start", lambda _filters: window)
     c = _connector()
     repo, sync, store = _owing_sweep(c, {"last_sync_time": 1_700_000_000_000, la.REREAD_OWED: True})
 
