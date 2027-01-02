@@ -26,6 +26,7 @@ from collections.abc import (
     Coroutine,
     Iterable,
 )
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from logging import Logger
 from typing import (
@@ -266,6 +267,13 @@ CONTENT_EXPAND_PARAMS = (
     "childTypes.comment,"
     + LISTING_RESTRICTION_EXPAND
 )
+
+
+@dataclass
+class PointsBudget:
+    """The quota points one sync's labels pass has left, shared by every space and type it reads."""
+
+    left: int
 
 
 def _listing_points(items: list[Any]) -> int:
@@ -3334,12 +3342,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 last = point.get("lastPassStartedAt")
                 units.append((last if isinstance(last, int) and not isinstance(last, bool) else 0,
                               space_key, record_type, key, point))
-        budget = await self._page_labels_points_budget()
+        budget = PointsBudget(await self._page_labels_points_budget())
         for _, space_key, record_type, key, point in sorted(units, key=lambda u: (u[0], u[1], u[2].value)):
-            if budget <= 0:
+            if budget.left <= 0:
                 break
             try:
-                budget -= await self._rotate_page_labels_of(space_key, record_type, key, point, budget)
+                # Charged as each request is answered, so a unit that fails part way has spent what it read.
+                await self._rotate_page_labels_of(space_key, record_type, key, point, budget)
             except AtlassianQuotaExhausted:
                 raise
             except Exception as e:
@@ -3361,12 +3370,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         return int(OAUTH_POINTS_PER_HOUR * elapsed / (60 * 60 * 1000) * PAGE_LABELS_SHARE_OF_QUOTA)
 
     async def _rotate_page_labels_of(
-        self, space_key: str, record_type: RecordType, key: str, point: dict[str, Any], budget: int,
-    ) -> int:
+        self, space_key: str, record_type: RecordType, key: str, point: dict[str, Any], budget: PointsBudget,
+    ) -> None:
         """One unit's part of ``_rotate_page_labels``: from its cursor, by creation, ``PAGE_LABELS_ROTATION_LIMIT`` items
-        a request, metadata only, until it has spent ``budget`` points. Stores each stored page's labels with the time the
-        request was sent. A page of the listing that is not read in full, or a failed write, keeps the cursor; a page whose
-        labels cannot be kept whole has its stored labels taken off. Returns the points spent (``_listing_points``)."""
+        a request, metadata only, while ``budget`` has points left, each request charged to it when it is answered
+        (``_listing_points``). Stores each stored page's labels with the time the request was sent. A page of the listing
+        that is not read in full, or a failed write, keeps the cursor; a page whose labels cannot be kept whole has its
+        stored labels taken off."""
         cursor: str | None = point.get("cursor") or None
         started = point.get("passStartedAt")
         if cursor is None or not isinstance(started, int) or isinstance(started, bool):
@@ -3374,7 +3384,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         datasource = await self._get_fresh_datasource()
         list_content = datasource.get_pages_v1 if record_type == RecordType.CONFLUENCE_PAGE else datasource.get_blogposts_v1
         written = requests = spent = 0
-        while spent < budget:
+        while budget.left > 0:
             # A next link names an offset or a cursor, and the listing sends a cursor in preference to an offset.
             start, cursor_token = self._split_pagination_token(cursor)
             # Before the request: a label changed while it is in flight is never taken as read after the change.
@@ -3385,7 +3395,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                                           expand=page_labels.PAGE_LABELS_EXPAND)
             data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
             listed = read_page(data, listed_item_id) if data is not None else None
-            spent += _listing_points(listed.results if listed is not None else [])
+            cost = _listing_points(listed.results if listed is not None else [])
+            spent += cost
+            budget.left -= cost
             if listed is None:
                 self._note_problem(f"Space {space_key}: couldn't read a page of the labels pass; the next sync goes on",
                                    unread=False)
@@ -3433,7 +3445,6 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         self.logger.debug("confluence.labels_rotation.read", extra={
             "space_key": space_key, "record_type": record_type.value, "written": written, "requests": requests,
             "points": spent})
-        return spent
 
     async def _save_batch_checkpoint(
         self, sync_point_key: str, items: list[dict[str, Any]], *, nothing_skipped: bool,
