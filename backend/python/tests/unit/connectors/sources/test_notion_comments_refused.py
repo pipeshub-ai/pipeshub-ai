@@ -7,6 +7,7 @@ the people who hold a grant on it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -165,15 +166,6 @@ class PeopleStore(FakeStore):
 
     async def queue_waiting_records(self, records: list[Record], _connector_id: str, **_: object) -> None:
         self._enqueue([r.external_record_id for r in records if r.indexing_status == ProgressStatus.NOT_STARTED.value])
-
-    async def compare_and_set_record_revisions(self, rows: list[tuple[str, str | None, str | None]]) -> list[str]:
-        """As ``GraphDataStore`` does: each revision is written only while it is still the one read."""
-        stored = {r.id: r for r in self.records.values()}
-        written = [key for key, expected, _ in rows if key in stored and stored[key].external_revision_id == expected]
-        for key, _, new in rows:
-            if key in written:
-                stored[key].external_revision_id = new
-        return written
 
     def _enqueue(self, external_ids: list[str]) -> None:
         for ext in external_ids:
@@ -571,16 +563,138 @@ async def test_what_one_person_may_not_read_costs_the_next_no_more_than_the_budg
     assert len(asked) <= 4, "the blocks of the pages new in this run, past the budget, wait for a later one"
 
 
-async def test_a_full_sync_keeps_the_comment_files_of_a_refused_page_linked_and_unlinks_what_is_gone() -> None:
+async def test_a_full_sync_keeps_the_comment_files_linked_and_still_unlinks_the_rest() -> None:
     notion = coverage._workspace()
     conn, store, before = await coverage._first_sync(notion)
     notion.edit("home")
     notion.failures["comments", "home"] = 403
+    notion.blocks["home"].clear()
     del notion.pages["gone-page"]
 
     unlinked = await coverage._full_sync(conn, store)
 
     assert conn.full_sync_coverage().complete is True
-    assert coverage._removed(store, notion, before, unlinked) == ([], ["gone-page"])
+    assert coverage._removed(store, notion, before, unlinked) == ([], ["blk-home", "gone-page"])
     assert conn.last_sync_summary["commentsUnread"] == 1
     assert [c.kwargs["title"] for c in conn.notify.await_args_list if "comments" in c.kwargs["title"]] != []
+
+
+async def test_comments_that_are_not_found_are_none_to_read() -> None:
+    notion = coverage._workspace()
+    conn, store = await coverage._synced_past_t1(notion)
+    notion.pages["home"]["last_edited_time"] = coverage.T3
+    notion.failures["comments", "home"] = 404
+
+    await coverage._next_sync(conn, store)
+
+    assert [r.external_record_id for r in store.deleted] == ["ca_c-home_home.pdf"]
+    assert conn.full_sync_coverage().read_failed is False
+    assert not conn._comments_forbidden
+
+
+NEWER = "2026-05-01T10:00:00.000Z"
+
+
+@pytest.mark.parametrize("people", [("ann",), ("ann", "bob")], ids=["nobody_reads_comments", "one_of_two_does"])
+async def test_a_file_taken_off_a_page_goes_while_its_comments_are_refused(people: tuple[str, ...]) -> None:
+    world = World(*people, pages=3)
+    world.notion.attachment(PAGE, "a-file")
+    for _ in range(2):
+        await world.sync()
+    assert "a-file" in world.store.records
+    world.notion.no_comments.add("ann")
+    world.notion.blocks[PAGE] = [b for b in world.notion.blocks[PAGE] if b["id"] != "a-file"]
+    world.notion.pages[PAGE]["last_edited_time"] = NEWER
+
+    await world.sync()
+
+    assert "a-file" not in world.store.records
+
+
+async def test_a_block_whose_comments_are_never_found_does_not_hide_the_others() -> None:
+    world = await _indexed_world("ann", pages=3)
+    world.notion.paragraph(PAGE, "a second paragraph")
+    world.notion.blocks[PAGE][-1]["id"] = "b-second"
+    world.notion.attachment(PAGE, "a-file")
+    read = world.notion.retrieve_comments
+
+    async def one_is_gone(block_id: str, **kwargs: object) -> _Response:
+        if block_id == "b-second":
+            return _Response({"object": "error", "code": "object_not_found"}, 404)
+        return await read(block_id, **kwargs)
+
+    world.notion.retrieve_comments = one_is_gone
+    world.notion.pages[PAGE]["last_edited_time"] = NEWER
+    await world.sync()
+    world.notion.say(f"b-{PAGE}", "c2", "added later")
+    for _ in range(2):
+        await world.sync()
+    assert world.search("ann", "added later") == [PAGE]
+    world.notion.comments[f"b-{PAGE}"] = []
+    world.notion.blocks[PAGE] = [b for b in world.notion.blocks[PAGE] if b["id"] != "a-file"]
+    for _ in range(2):
+        await world.sync()
+    assert world.search("ann", SAID) == world.search("ann", "added later") == []
+    assert "a-file" not in world.store.records
+    assert await world.sync() == []
+
+
+async def test_a_restart_in_the_owed_pass_keeps_what_was_read_and_saved() -> None:
+    world = World("ann", pages=20)
+    for i in range(20):
+        world.notion.say(f"b-p{i:02d}", f"x{i}", f"remark {i}")
+    world.conn._owed_request_budget = AsyncMock(return_value=0)
+    await world.sync()
+    del world.conn._owed_request_budget
+    world.conn._OWED_SAVE_PAGES = 5
+    read, asked = world.notion.retrieve_comments, [0]
+
+    async def stopped(block_id: str, **kwargs: object) -> _Response:
+        asked[0] += block_id.startswith("b-")
+        if asked[0] == 15:
+            raise asyncio.CancelledError
+        return await read(block_id, **kwargs)
+
+    world.notion.retrieve_comments = stopped
+    with pytest.raises(asyncio.CancelledError):
+        await world.sync()
+
+    owed = [ext for ext, r in world.store.records.items() if _owes_block_comments(r.external_revision_id)]
+    assert len(owed) == 21 - 10, "two batches of five are saved, the four read after them are read again"
+
+
+async def test_an_edit_without_comments_is_indexed_once_when_one_of_two_may_not_read_comments() -> None:
+    world = await _indexed_world("ann", "bob", pages=3)
+    world.notion.no_comments.add("ann")
+    world.notion.pages["p00"]["last_edited_time"] = NEWER
+    assert (await world.sync()).count("p00") == 1
+    assert world.search("bob", "text of p00") == ["p00"]
+    assert world.store.records["p00"].external_revision_id.endswith("|comments:none")
+
+
+async def test_a_refusal_indexing_stored_meanwhile_is_not_written_over() -> None:
+    world = World("ann", pages=3)
+    world.notion.say(PAGE, "own", "own remark")
+    world.notion.comments[f"b-{PAGE}"] = []
+    world.conn._owed_request_budget = AsyncMock(return_value=0)
+    await world.sync()
+    assert world.search("ann", "own remark") == [PAGE]
+    del world.conn._owed_request_budget
+    read, done = world.notion.retrieve_comments, []
+
+    async def raced(block_id: str, **kwargs: object) -> _Response:
+        answer = await read(block_id, **kwargs)
+        if block_id == f"b-{PAGE}" and not done:
+            done.append(1)  # while the owed pass reads, indexing streams the page and is refused
+            world.notion.no_comments.add("ann")
+            world.store.queue.append(PAGE)
+            await world.index()
+            assert "comments:refused" in world.store.records[PAGE].external_revision_id
+            world.notion.no_comments.clear()
+        return answer
+
+    world.notion.retrieve_comments = raced
+    for _ in range(3):
+        await world.sync()
+    assert done
+    assert world.search("ann", "own remark") == [PAGE]

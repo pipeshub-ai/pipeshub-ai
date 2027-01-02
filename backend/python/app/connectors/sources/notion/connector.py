@@ -742,6 +742,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     _COMMENT_RECHECK_UNTIMED_MS = 60 * 60 * 1000
     # Times a run tries one page, so a page one person cannot read may still be read as another.
     _COMMENT_RECHECK_TRIES_PER_RUN = 2
+    # Pages the owed pass reads between two saves: what a restart loses, and what it holds in memory.
+    _OWED_SAVE_PAGES = 25
     # The owed pages an owed read tried and that still owe them, kept in the re-check's point to read after the others.
     _OWED_FAILED_MAX = 1000
     # Notion's average limit per connection (https://developers.notion.com/reference/request-limits), as the
@@ -2827,6 +2829,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             self._comments_forbidden.update(i for i in todo if _COMMENTS_REFUSED in owed[i].split("|"))
             return
         batch: list[tuple[Record, list[Permission]]] = []
+        pages_in_batch = 0
         read = 0
         unread: list[Record] = []
         for n, obj_id in enumerate(todo):
@@ -2839,6 +2842,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             self._owed_budget -= self._requests - before
             if records:
                 batch.extend(records)
+                pages_in_batch += 1
+                if pages_in_batch >= self._OWED_SAVE_PAGES:
+                    if not await self._save_content_records(batch):
+                        self._mark_read_failed(_ROW_VALUES_UNSTORED)
+                    batch, pages_in_batch = [], 0
             if obj_id in self._comments_refused:
                 # Notion refused some of its comments: still owed (the read kept the mark), read by a later run after
                 # the others, as a failed one is.
@@ -4965,19 +4973,21 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             self._touch_tables_of(record, existing)  # not before the read: one that fails is not saved, so moves nothing
         # Comments do not move last_edited_time, so their state is part of the revision: a
         # rechecked page whose comments changed is indexed again, an unchanged one is not.
-        partly_read = bool(refused)
+        # A 404 is a block gone meanwhile: one that answers it every time must not keep the page's other comments, or a
+        # file taken off the page, from being seen. Only a 403 leaves comments unread.
         forbidden = any(refused.values())
         if forbidden:
             self._comments_forbidden.add(obj_id)
         else:
             self._comments_forbidden.discard(obj_id)
         # A read with a refusal did not read every block's comments: a page that owed them still does.
-        owed = owed or (partly_read and existing is not None and _owes_block_comments(existing.external_revision_id))
-        revision = (
-            (f"{_edit_part(record.external_revision_id)}|{_COMMENTS_REFUSED}" if forbidden
-             else _edit_part(record.external_revision_id)) if partly_read
-            else _with_comment_digest(_edit_part(record.external_revision_id), comments_by_block)
-        )
+        owed = owed or (forbidden and existing is not None and _owes_block_comments(existing.external_revision_id))
+        revision = _edit_part(record.external_revision_id)
+        if forbidden:
+            revision = f"{revision}|{_COMMENTS_REFUSED}"
+        elif comments_by_block or not refused:
+            revision = _with_comment_digest(revision, comments_by_block)
+        # else no comment part, never "none": a later stream, whose reader may be shown the 404's, asks again.
         revision = _with_block_comments_owed(revision) if owed else revision
         if forbidden and same_edit and _holds_comments(existing.external_revision_id) and (
             refused.get(obj_id) or not _reads_own_comments_only(existing.external_revision_id)
@@ -4998,9 +5008,14 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # read wrote that it found none, or one whose owed block comments turned out to be none. Not on one in our
         # trash: that write would skip the save's own rules for it.
         revision_only = (
-            recheck_comments and same_edit and is_live_record(existing) and not partly_read
+            recheck_comments and same_edit and is_live_record(existing) and not forbidden
             and existing.external_revision_id != record.external_revision_id
-            and _as_indexed(existing.external_revision_id) == _as_indexed(record.external_revision_id)
+            and (
+                _as_indexed(existing.external_revision_id) == _as_indexed(record.external_revision_id)
+                # Saved for one person who was refused its comments and not indexed yet, and this one finds there are none.
+                or (_COMMENTS_REFUSED in existing.external_revision_id.split("|") and not comments_by_block and not refused
+                    and existing.indexing_status in _WAITING_FOR_INDEXING)
+            )
         )
         if recheck_comments and same_edit and (
             existing.external_revision_id == record.external_revision_id or revision_only
@@ -5019,10 +5034,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 current = {f.external_record_id for f in files}
                 # Notion's edit time has minute precision, so a file removed within the minute
                 # leaves the revision as it was.
-                if partly_read:
-                    await self._note_stored_files_kept(obj_id)
-                else:
-                    await self._prune_removed_files(obj_id, current)
+                # Refused comments hide only their own attachments: the blocks were read, so a file missing there is gone.
+                await self._prune_removed_files(obj_id, current, block_comments_read=not forbidden)
                 kept = [existing.id, *(stored[i].id for i in current)]
                 # Before the write: a failed one still leaves the page stored and listed, so the unlink after a
                 # full sync must not strip it.
@@ -5043,7 +5056,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         will_stream = indexing_enabled and not (
             existing is not None and existing.external_revision_id == record.external_revision_id
         )
-        if will_stream and comments_by_block and not partly_read and len(self._sync_comments) < self._SYNC_COMMENTS_CACHE_MAX:
+        if will_stream and comments_by_block and not forbidden and len(self._sync_comments) < self._SYNC_COMMENTS_CACHE_MAX:
             self._sync_comments[obj_id] = (record.external_revision_id, comments_by_block)
         if will_stream and self._per_user:
             self._keep_row_properties(obj_data, record.external_revision_id)
@@ -5053,23 +5066,21 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 file_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
             out.append((file_record, []))
         # A refused comments read did not see those comments' attachments: they are not gone.
-        if existing is not None and partly_read:
-            await self._note_stored_files_kept(obj_id)
-        elif existing is not None:
+        if existing is not None:
             await self._prune_removed_files(
-                obj_id, {f.external_record_id for f in files}, block_comments_read=read_block_comments,
+                obj_id, {f.external_record_id for f in files}, block_comments_read=read_block_comments and not forbidden,
             )
         return out
 
     async def _write_revision_only(self, stored: Record, revision: str | None) -> bool:
-        """Write ``revision`` without saving the page again: saved, it would be indexed again for nothing. False when
-        the write failed; the stored revision stays, and a later re-check writes it."""
+        """Write ``revision`` without saving the page again: saved, it would be indexed again for nothing. Only while it
+        is still the one read: indexing may have stored meanwhile that it was refused the comments. False when nothing
+        was written; the stored revision stays, and a later re-check reads the page again."""
         try:
-            updated = await self.data_entities_processor.batch_update_nodes(
-                [{"_key": stored.id, "externalRevisionId": revision}], CollectionNames.RECORDS.value,
-            )
-            if updated is not True:
-                raise RuntimeError(f"batch_update_nodes returned {updated!r}")
+            if not await self.data_store_provider.compare_and_set_record_revisions(
+                [(stored.id, stored.external_revision_id, revision)]
+            ):
+                return False
         except ReindexSuperseded:
             raise
         except Exception as e:
@@ -5420,9 +5431,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         all_comments = await self._fetch_comments_for_blocks(
             page_id, all_block_ids if block_comments else [], refused=own,
         )
-        if own:
+        if any(own.values()):
             # The page's comments are unknown: the re-check does not count it read, and tries it again.
             self._comments_refused.add(page_id)
+        else:
+            self._comments_refused.discard(page_id)  # a 404 for the page's own
 
         # Group comments by block_id
         comments_by_block: Dict[str, List[Tuple[Dict[str, Any], str]]] = {}

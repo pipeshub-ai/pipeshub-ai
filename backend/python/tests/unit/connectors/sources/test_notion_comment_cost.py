@@ -172,18 +172,17 @@ async def test_a_page_not_read_in_full_streams_its_comments_live(revision: str |
 
 
 class _Records:
-    """Stored revisions, as ``batch_update_nodes`` writes them."""
+    """Stored revisions, as ``compare_and_set_record_revisions`` writes them one page at a time."""
 
     def __init__(self, fails: bool = False) -> None:
         self.revisions: dict[str, str] = {}
         self.fails = fails
 
-    async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool:
+    async def compare_and_set_record_revisions(self, rows: list) -> list[str]:
         if self.fails:
             raise RuntimeError("store down")
-        assert collection == "records"
-        self.revisions.update({n["_key"]: n["externalRevisionId"] for n in nodes})
-        return True
+        self.revisions.update({key: new for key, _read, new in rows})
+        return [key for key, *_ in rows]
 
 
 class _Store:
@@ -324,23 +323,26 @@ async def test_a_re_check_with_a_refused_read_does_not_count_the_page_read() -> 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("recheck", [False, True])
-async def test_a_refused_comments_read_removes_no_stored_file(recheck: bool) -> None:
-    """The attachments of comments a refused read did not see are not gone."""
+async def test_a_refused_comments_read_removes_no_stored_comment_file(recheck: bool) -> None:
+    """The attachments of comments a refused read did not see are not gone. The blocks were read, so a file that is not
+    among them is."""
     notion = _Notion(blocks=4)
     connector = _workspace(notion)
     notion.comment_status["b1"] = 403
-    pruned: list = []
-    connector._prune_removed_files = lambda page, current, **_: _append(pruned, page)
+    processor = connector.data_entities_processor
+    processor.get_records_by_parent.return_value = [_file("f-comment", "ca_c-b1-0_plan.pdf"), _file("f-body", "b9")]
+    processor.on_record_deleted = AsyncMock()
     # The re-check reads a page as stored; a sync reads one edited since.
     stored = SimpleNamespace(**{**vars(_stored(_EDITED if recheck else "2025-12-01T00:00:00.000Z")),
                                 "parent_external_record_id": None})
     connector.data_entities_processor.get_record_by_external_id.return_value = stored
     await connector._records_for_search_object(_page(), "page", recheck_comments=recheck)
     assert notion.requests["comments"] == 5
-    assert pruned == []
+    assert [call.args[0] for call in processor.on_record_deleted.await_args_list] == ["f-body"]
+    processor.on_record_deleted.reset_mock()
     notion.comment_status.clear()
     await connector._records_for_search_object(_page(), "page", recheck_comments=recheck)
-    assert pruned == [_PAGE]
+    assert [call.args[0] for call in processor.on_record_deleted.await_args_list] == ["f-comment", "f-body"]
 
 
 def _failing_comments(notion: _Notion, _connector: NotionConnector, status: int, block: str = "b1") -> None:
@@ -382,7 +384,7 @@ async def test_the_re_check_writes_that_a_page_has_none_without_indexing_it_agai
     connector = _workspace(notion)
     records = _Records()
     processor = connector.data_entities_processor
-    processor.batch_update_nodes = records.batch_update_nodes
+    connector.data_store_provider = records
     stored = SimpleNamespace(**{**vars(_stored(_EDITED)), "parent_external_record_id": None})
     processor.get_record_by_external_id.return_value = stored
     assert await connector._records_for_search_object(_page(), "page", recheck_comments=True) is None
@@ -547,7 +549,7 @@ async def test_an_owed_page_whose_blocks_carry_none_only_loses_its_mark(page_com
     records = _Records()
     processor = connector.data_entities_processor
     processor.get_record_by_external_id.return_value = stored
-    processor.batch_update_nodes = records.batch_update_nodes
+    connector.data_store_provider = records
     notion.requests.clear()
     assert await connector._records_for_search_object(_page(), "page", recheck_comments=True) is None
     assert notion.requests["comments"] == 11
@@ -562,7 +564,7 @@ async def test_an_owed_page_keeps_its_mark_when_clearing_it_fails() -> None:
     stored = _known(f"{_EDITED}|comments:none|bc:owed")
     processor = connector.data_entities_processor
     processor.get_record_by_external_id.return_value = stored
-    processor.batch_update_nodes = _Records(fails=True).batch_update_nodes
+    connector.data_store_provider = _Records(fails=True)
     processor.full_sync_running.return_value = True
     assert await connector._records_for_search_object(_page(), "page", recheck_comments=True) == []
     assert stored.external_revision_id == f"{_EDITED}|comments:none|bc:owed"
@@ -577,7 +579,7 @@ async def test_an_owed_page_a_refused_re_check_left_unknown_streams_the_comments
     notion = _Notion(blocks=4, comments={"b1": ["readable note"]})
     notion.comment_status["b2"] = 403
     connector = _workspace(notion)
-    connector.data_entities_processor.batch_update_nodes = _Records().batch_update_nodes
+    connector.data_store_provider = _Records()
     connector.data_entities_processor.get_record_by_external_id.return_value = _known(
         f"{_EDITED}|comments:none|bc:owed")
     rows = await connector._records_for_search_object(_page(), "page", recheck_comments=True)
@@ -640,7 +642,7 @@ async def test_a_re_check_with_a_refused_read_keeps_the_owed_mark(stored: str) -
     connector = _workspace(notion)
     notion.comment_status["b1"] = 403
     records = _Records()
-    connector.data_entities_processor.batch_update_nodes = records.batch_update_nodes
+    connector.data_store_provider = records
     page = SimpleNamespace(**{**vars(_stored(stored)), "parent_external_record_id": None})
     connector.data_entities_processor.get_record_by_external_id.return_value = page
     rows = await connector._records_for_search_object(_page(), "page", recheck_comments=True)

@@ -238,15 +238,15 @@ class FakeStore(DataSourceEntitiesProcessor):
         self.indexed.append(record.external_record_id)
         self._write(record)
 
-    async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool:
-        """A revision written alone, as the re-check writes one: no save, no indexing."""
+    async def compare_and_set_record_revisions(self, rows: list[tuple[str, str | None, str | None]]) -> list[str]:
+        """A revision written alone, as the re-check writes one: no save, no indexing. Each only while it is still the
+        one read."""
         by_id = self.by_id()
-        for node in nodes:
-            record = by_id.get(node["_key"])
-            if record is None:
-                return False
-            record.external_revision_id = node["externalRevisionId"]
-        return True
+        written = [key for key, read, _ in rows if key in by_id and by_id[key].external_revision_id == read]
+        for key, _, new in rows:
+            if key in written:
+                by_id[key].external_revision_id = new
+        return written
 
     async def on_record_deleted(self, record_id: str) -> None:
         for ext, record in list(self.records.items()):
@@ -316,6 +316,7 @@ def _data_store(store: FakeStore) -> MagicMock:
         yield FakeTx(store)
 
     provider.transaction = transaction
+    provider.compare_and_set_record_revisions = store.compare_and_set_record_revisions
     return provider
 
 
