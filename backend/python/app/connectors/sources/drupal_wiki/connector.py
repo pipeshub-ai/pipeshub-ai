@@ -5,8 +5,9 @@ Sync model, with the vendor's words where it documents a rule (all read 2026-11-
 * spaces become record groups and carry every permission; pages and attachments
   inherit from their home space (https://help.drupal-wiki.com/node/226: "Aus diesem
   Space werden die Zugriffsrechte auf den Inhalt abgeleitet.")
-* only content spaces are synced (``SYNCED_SPACE_TYPES``): not the trash, a personal
-  workspace, or the system and news-draft spaces, whose readers the API cannot name
+* every space the token lists is synced, whatever its type: content spaces, the system and
+  news-draft spaces, and also personal workspaces, desktops and the trash, which are never
+  read as open (``PRIVATE_SPACE_TYPES``)
 * an open space maps to one org-wide read (https://help.drupal-wiki.com/node/363:
   "'Offen' bedeutet, dass alle angemeldeten Nutzer des Wikis grundsätzlich Lesezugriff
   auf den Space haben."); a protected one is granted to its members, its enabled people
@@ -133,6 +134,7 @@ from app.connectors.sources.drupal_wiki.progress import SyncWatch, build
 from app.connectors.sources.drupal_wiki.vocabulary import (
     OPEN_SPACE_ACCESS_STATUSES,
     PAGE_SIZE,
+    SPACE_ACCESS_PRIVATE,
     DrupalWikiAuthError,
     DrupalWikiRefusedItemError,
     DrupalWikiSyncError,
@@ -339,13 +341,19 @@ TREE_UNREADABLE = SpaceProblem(
 # in all, rather than the sync's retries and timeouts.
 GRAPHQL_PROBE_TIMEOUT_S = 10.0
 
-# The space types whose readers the vendor documents: content spaces, open or protected.
-# Not the trash (https://help.drupal-wiki.com/node/460: "Auf den Papierkorb haben Nutzer mit
-# den Systemrollen 'System-Administrator' und 'Space & Content Supervisor' Zugriff."), not a
-# personal workspace (https://help.drupal-wiki.com/node/226: "Jeder Benutzer hat einen
-# persönlichen Arbeitsplatz, auf den kein anderer Benutzer Zugriff hat."), whose owner the
-# API does not name, and not the system or news-draft spaces, whose readers no page names.
-SYNCED_SPACE_TYPES = frozenset({"BASIC", "CONTAINER", "CORPORATEBLOG", "CORPORATENEWS"})
+# The spaces that are not for everyone, whatever access status the wiki gives them: a personal one
+# is its owner's (https://help.drupal-wiki.com/node/226: "Jeder Benutzer hat einen persönlichen
+# Arbeitsplatz, auf den kein anderer Benutzer Zugriff hat."), the trash its administrators'
+# (https://help.drupal-wiki.com/node/460: "Auf den Papierkorb haben Nutzer mit den Systemrollen
+# 'System-Administrator' und 'Space & Content Supervisor' Zugriff.").
+PRIVATE_SPACE_TYPES = frozenset({"USERSPACE", "DESKTOP", "TRASH"})
+# A warning and not a failed run: a token may list its user's own desktop without being allowed to
+# read the pages in it, and every sync would fail for good.
+PRIVATE_SPACE_PAGES_REFUSED = SpaceProblem(
+    "Drupal Wiki refused to list the pages of {spaces} (personal spaces or the trash) to this token, "
+    "so they are not synced.",
+    incomplete=False,
+)
 
 PAGE_STRUCTURE_REFUSED_ACTION_CODE = "drupal_wiki_page_structure_refused"
 PAGE_STRUCTURE_REFUSED_TITLE = "Drupal Wiki refuses the member and page structure queries"
@@ -384,10 +392,15 @@ def _filters_in_words(*collections: FilterCollection) -> str:
     ) or "none"
 
 
+def _is_private(space: dict[str, Any]) -> bool:
+    return (space.get("type") or "").upper() in PRIVATE_SPACE_TYPES
+
+
 def _space_in_log(space: dict[str, Any]) -> str:
-    """A space as the log names it. One that is no content space by its type instead of its name, which can be a person's."""
-    kind = (space.get("type") or "").upper()
-    return f"{space.get('id')} " + (f"'{space.get('name') or 'no name'}'" if kind in SYNCED_SPACE_TYPES else f"({kind.lower()})")
+    """A space as the log names it. A private one by its type instead of its name, which can be a person's."""
+    return f"{space.get('id')} " + (
+        f"({space['type'].lower()})" if _is_private(space) else f"'{space.get('name') or 'no name'}'"
+    )
 
 
 @asynccontextmanager
@@ -544,8 +557,8 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         self._failures: list[str] = []
         # The same failures as the log gives them, and what else keeps something out of PipesHub.
         self._problems = Problems()
-        # Spaces the wiki lists that are never synced (not ``SYNCED_SPACE_TYPES``).
-        self._other_spaces: list[int] = []
+        # The names of the private spaces the wiki lists, which the log must not hold
+        self._private_spaces: dict[int, str] = {}
         # Space names per kind of problem, reported one line per kind.
         self._space_problems: dict[SpaceProblem, list[str]] = {}
         # Whether the wiki refused a GraphQL query this run; None when none was answered
@@ -766,7 +779,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             ))
             self._failures = []
             self._problems = Problems()
-            self._other_spaces = []
+            self._private_spaces = {}
             self._space_problems = {}
             self._graphql_refused = None
             self._space_status = {}
@@ -1054,14 +1067,13 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
     # ------------------------------------------------------------------
 
     async def _sync_spaces(self) -> dict[int, dict[str, Any]]:
-        """Content spaces become record groups; their permissions are replaced every run.
+        """Every listed space becomes a record group; its permissions are replaced every run.
 
-        Only the space types whose readers the vendor documents are synced
-        (``SYNCED_SPACE_TYPES``). An open space is read by everyone; a protected one by its
-        members (``_protected_space_permissions``). Every synced space's grants are written
-        each run, which takes back what an earlier sync granted. A protected space whose
-        members this run could not read is left as it is, pages included. A stored space
-        this run does not sync (gone, of a type no longer synced, or left out by the space
+        An open space is read by everyone; a protected one, and every private one
+        (``PRIVATE_SPACE_TYPES``), by its members (``_protected_space_permissions``). Every
+        synced space's grants are written each run, which takes back what an earlier sync
+        granted. A protected space whose members this run could not read is left as it is,
+        pages included. A stored space this run does not sync (gone, or left out by the space
         filter) is removed with its pages, so no grant it carries is left behind.
         """
         allowed_ids, exclude_ids = self._get_space_id_filters()
@@ -1092,13 +1104,12 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 named.add(str(space_id))
                 self._watch.begin(f"space {space_id}")
                 self._space_labels[space_id] = _space_in_log(space)
-                if (space.get("type") or "").upper() not in SYNCED_SPACE_TYPES:
-                    self._other_spaces.append(space_id)
-                    continue
+                if private := _is_private(space):
+                    self._private_spaces[space_id] = space_name
                 if (allowed_ids and str(space_id) not in allowed_ids) or str(space_id) in exclude_ids:
                     left_out.append(self._space_labels[space_id])
                     continue
-                access_status = (space.get("accessStatus") or "").upper()
+                access_status = SPACE_ACCESS_PRIVATE if private else (space.get("accessStatus") or "").upper()
                 if not copies_access:
                     permissions = []
                 elif access_status in OPEN_SPACE_ACCESS_STATUSES:
@@ -1155,9 +1166,8 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         )
         self.logger.info("Synced %d Drupal Wiki space(s)", len(spaces))
         self.logger.info(
-            "Drupal Wiki lists %d space(s) to PipesHub%s. Left out by the Spaces filter: %s. Never synced, because they are no "
-            "content spaces: %s", len(named), "" if complete else ", and maybe more: the list could not be read in full",
-            _listed(left_out, 30) or "none", _listed([self._space_label(s) for s in self._other_spaces], 30) or "none",
+            "Drupal Wiki lists %d space(s) to PipesHub%s. Left out by the Spaces filter: %s", len(named),
+            "" if complete else ", and maybe more: the list could not be read in full", _listed(left_out, 30) or "none",
         )
         if complete and (unlisted := sorted(allowed_ids - named)):
             self._tell(
@@ -1170,10 +1180,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         """Remove each stored space this run did not sync, with its pages: deleting a space
         deletes everything in it (https://help.drupal-wiki.com/node/505: "Bei der Löschung
         eines Spaces werden der und alle enthaltenen Inhalte unwiederbringlich gelöscht!").
-        A space the token can no longer see, of a type no longer synced (the trash, a
-        personal space), or left out by the space filter goes too: its stored grants were
-        written under rules that may no longer hold. With ``named``, only a space the listing
-        named goes.
+        A space the token can no longer see, or left out by the space filter, goes too: its
+        stored grants were written under rules that may no longer hold. With ``named``, only a
+        space the listing named goes.
         """
         stored = await self.data_entities_processor.get_nodes_by_filters(
             CollectionNames.RECORD_GROUPS.value, {"connectorId": self.connector_id},
@@ -1184,10 +1193,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             if not external_id or external_id in synced or (named is not None and external_id not in named):
                 continue
             self._watch.begin(f"space {external_id}")
-            if label := self._space_labels.get(space_id := _as_int(external_id)):
+            if label := self._space_labels.get(_as_int(external_id)):
                 self.logger.info(
-                    "Removing the Drupal Wiki space %s with its pages from PipesHub: %s", label,
-                    "only content spaces are synced" if space_id in self._other_spaces else "the Spaces filter leaves it out",
+                    "Removing the Drupal Wiki space %s with its pages from PipesHub: the Spaces filter leaves it out", label
                 )
             else:
                 self.logger.warning(
@@ -1232,13 +1240,16 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 label = self._space_label(space_id)
                 self._watch.enter(f"the pages of the space {label} ({turn} of {len(order)})")
                 self.logger.info("Reading the Drupal Wiki space %s (%d of %d)", label, turn, len(order))
+                name = spaces[space_id].get("name") or f"space {space_id}"
+                private = _is_private(spaces[space_id])
                 try:
-                    await self._sync_space_pages(
-                        space_id, spaces[space_id].get("name") or f"space {space_id}", listing
-                    )
+                    await self._sync_space_pages(space_id, name, listing, private=private)
                 except DrupalWikiAuthError:
                     raise
                 except Exception as e:
+                    if private and isinstance(e, DrupalWikiRefusedItemError):
+                        self._report_space_problem(PRIVATE_SPACE_PAGES_REFUSED, f"'{name}'", str(e))
+                        continue
                     # A space that cannot be listed keeps its checkpoint, so the next run
                     # resumes it from where it was; the other spaces still sync. A timeout
                     # or dropped connection counts too: it says nothing about the others.
@@ -1261,8 +1272,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     len(listing.homeless), _listed([str(p) for p in sorted(listing.homeless)], 50),
                     _listed([
                         f"{self._space_label(s)} " + (
-                            "not open to the token's user" if s not in self._space_labels
-                            else "never synced" if s in self._other_spaces else "left out by the Spaces filter"
+                            "left out by the Spaces filter" if s in self._space_labels else "not open to the token's user"
                         ) for s in homes
                     ], 30),
                 )
@@ -1320,7 +1330,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         )
         return sorted(random.sample(list(spaces), len(spaces)), key=stored.__contains__)
 
-    async def _sync_space_pages(self, space_id: int, space_name: str, listing: PageListing) -> None:
+    async def _sync_space_pages(
+        self, space_id: int, space_name: str, listing: PageListing, *, private: bool = False
+    ) -> None:
         """List one space in full, write its pages that changed or are not stored under it,
         and advance only that space's checkpoint.
 
@@ -1373,7 +1385,13 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     continue
                 try:
                     async with _time_limit(PAGE_TIME_LIMIT_S):
-                        records = await self._build_page_records(page, parents, listing)
+                        tree = parents
+                        if private and page_id not in stored:
+                            # It may come from another space (into the trash: it was deleted). The page above it is
+                            # there, and its subpages may have stayed there.
+                            await self._detach_subpages(page_id, moved_to=space_id)
+                            tree = parents or {}
+                        records = await self._build_page_records(page, tree, listing)
                 except (DrupalWikiSyncError, DrupalWikiAuthError):
                     raise
                 except Exception as e:
@@ -1960,12 +1978,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         that copy is the page's current one."""
         record = await self._stored_page(page_id)
         if record is not None and record.external_record_group_id == str(space_id):
-            # The wiki keeps the subpages and does not change them. Under a page in the trash nobody could read them.
-            subpages = await self.data_entities_processor.get_records_by_parent(
-                self.connector_id, page_external_id(page_id), RecordType.WEBPAGE.value
-            )
-            if subpages:
-                await self.data_entities_processor.on_records_detached_from_parent([p.id for p in subpages])
+            await self._detach_subpages(page_id)
             await self.data_entities_processor.delete_record_by_external_id(
                 self.connector_id, page_external_id(page_id)
             )
@@ -1973,6 +1986,16 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             listing.deleted_pages.append(page_id)
         elif record is None:
             listing.removed.add(page_id)
+
+    async def _detach_subpages(self, page_id: int, *, moved_to: int | None = None) -> None:
+        """Hang the stored subpages of a page that goes, except those already stored in ``moved_to`` with it, under
+        the page above it, else at the top of their space. The wiki keeps them and does not change them. Under a
+        page in the trash nobody could read them."""
+        subpages = await self.data_entities_processor.get_records_by_parent(
+            self.connector_id, page_external_id(page_id), RecordType.WEBPAGE.value
+        )
+        if left := [p.id for p in subpages if moved_to is None or p.external_record_group_id != str(moved_to)]:
+            await self.data_entities_processor.on_records_detached_from_parent(left)
 
     async def _build_page_records(
         self,
@@ -2525,8 +2548,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         options = [
             FilterOption(id=str(space.get("id")), label=space.get("name") or str(space.get("id")))
             for space in payload.get("content") or []
-            # Only a space the sync can sync: chosen alone, any other would sync nothing.
-            if _as_int(space.get("id")) is not None and (space.get("type") or "").upper() in SYNCED_SPACE_TYPES
+            if _as_int(space.get("id")) is not None
         ]
         return FilterOptionsResponse(
             success=True,
@@ -2554,7 +2576,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
     def _fail(self, message: str) -> None:
         """Record a partial failure. The phase moves on; the run reports it at the end."""
         self._failures.append(message)
-        self._tell(message)
+        self._tell(self._for_log(message))
 
     def _skip(self, e: Exception, cause: str, failure: str) -> None:
         """Record a part of the wiki this run could not read: ``failure`` for the notice, ``cause`` for the log, so
@@ -2573,12 +2595,18 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         else:
             log_skipped_part(self.logger, e, "%s", text)
 
+    def _for_log(self, text: str) -> str:
+        """``text``, which names spaces as the notification does, with each private one as the log names it."""
+        for space_id, name in self._private_spaces.items():
+            text = text.replace(f"'{name}'", self._space_label(space_id))
+        return text
+
     def _log_the_end(self) -> None:
         """The last lines of a run that got to its end. They give each kind of problem again, with what to do about it,
         because a log often reaches support without the lines before them."""
         if self._watch.answers and (each := self._watch.answers_s / self._watch.answers) >= SLOW_ANSWER_S:
             self._tell(f"Drupal Wiki took {each:.0f} s for each answer on average, so this sync took long")
-        problems, limits = self._problems.lines(), self._space_problem_lines()
+        problems, limits = self._problems.lines(), [self._for_log(line) for line in self._space_problem_lines()]
         how = ", but could not read everything" if self._failures else ", with a problem named next" if problems else ""
         self.logger.log(
             logging.WARNING if problems or limits else logging.INFO,
@@ -2600,7 +2628,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         # Lasting, and the same for every space it hits: a warning once, and all of them together at the end of the run.
         level = logging.INFO if problem in self._space_problems else logging.WARNING
         self._space_problems.setdefault(problem, []).append(label)
-        text = explained(problem.message.format(spaces=label))
+        text = explained(self._for_log(problem.message.format(spaces=label)))
         self.logger.log(level, "Drupal Wiki: %s. The reason: %s", text, why)
 
     def _space_problem_lines(self) -> list[str]:
