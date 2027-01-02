@@ -1078,8 +1078,9 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   key, negated or not (`missing`, `in` and a range alike: the evaluator leaves
   it out as it does a field the record's type never carries, so a `not` does
   not turn the miss into a match), is not unknown, and is not counted as
-  empty: grouped by the key it is `(<key> does not apply)`,
-  never `(no <key>)`. Inside an `any_of`, a branch on a key the record is
+  empty: an aggregate of the key neither sums it nor counts it as missing,
+  and grouped by the key it is `(<key> does not apply)`, never `(no <key>)`
+  (`evaluate._outside_attribute`). Inside an `any_of`, a branch on a key the record is
   outside of is no match while another branch applies to it, so
   `not(any_of(...))` over two data sources' keys judges each row by its own
   data source's branch; a record outside every branch stays out. A custom source's key applies to every record of the
