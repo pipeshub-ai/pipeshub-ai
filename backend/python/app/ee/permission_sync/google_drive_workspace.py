@@ -1736,6 +1736,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             lost_groups.setdefault(lost_file, []).append(group_id)
         answered: set[str] = set()
         again: set[str] = set()
+        failed_grants: set[str] = set()  # they leave the list for one in ``again``, also when listed anew meanwhile
         for entry in dict.fromkeys([*items, *self._checks_to_list.values()]):
             file_id, _, rest = entry.partition(":")
             reader_email, _, kind = rest.partition(":")
@@ -1773,9 +1774,10 @@ class GoogleDriveWorkspacePermissionsMixin:
                 self.logger.warning(f"Still not known who can open item {file_id}: {_failure_summary(e)}")
                 # These only ever add a grant, so they need not wait for good: a read of the item's list gives it too.
                 if owed_to or isinstance(e, _LostGroupUndecided):
-                    answered.add(entry)
+                    (failed_grants if owed_to else answered).add(entry)
                     if runs + 1 < MAX_HELD_RUNS:
                         again.add(f"{file_id}:{OWED_GRANT}{runs + 1}{OWED_GRANT}{owed_to or ''}:moved")
+        answered |= failed_grants
         answered -= again  # what is owed anew in this run may be named as an entry it took off
         if answered:
             await self._change_owed_checks(owed=again, answered=answered)
@@ -1956,7 +1958,8 @@ class GoogleDriveWorkspacePermissionsMixin:
 
         try:
             await self._settle_stored_grants(
-                record, reader=reader, moved=True, owed_to=owed_to, lost_groups=lost_groups, before_losing=before_losing)
+                record, reader=reader, moved=True, owed_to=owed_to, lost_groups=lost_groups, before_losing=before_losing,
+                answered=answered)
         except ReindexSuperseded:
             raise
         except Exception:
@@ -1972,6 +1975,7 @@ class GoogleDriveWorkspacePermissionsMixin:
     async def _settle_stored_grants(
         self, record: Record, *, reader: str | None = None, moved: bool = False, owed_to: str | None = None,
         lost_groups: Collection[str] = (), before_losing: Callable[[Collection[str]], Awaitable[None]] | None = None,
+        answered: set[str] | None = None,
     ) -> bool:
         """Replace an item's stored grants by those Drive confirms now, by asking everyone they name or reach. Returns
         whether someone opens it (in the trash, nobody does, though its grants stay).
@@ -2056,9 +2060,14 @@ class GoogleDriveWorkspacePermissionsMixin:
 
         states: dict[str, str] = {}
 
-        def owed_grants(emails: Iterable[str]) -> set[str]:
-            """Their entries on the list; ``owed_to`` is listed already, with its failed runs."""
-            return {f"{record.external_record_id}:{OWED_GRANT}0{OWED_GRANT}{email}:moved" for email in emails if email != owed_to}
+        async def owe_grants(emails: Iterable[str]) -> None:
+            """List them; ``owed_to`` is listed already, with its failed runs."""
+            if owed := {
+                f"{record.external_record_id}:{OWED_GRANT}0{OWED_GRANT}{email}:moved" for email in emails if email != owed_to
+            }:
+                if answered:
+                    answered.difference_update(owed)
+                await self._change_owed_checks(owed=owed)
 
         async def give_read(keep: list[str]) -> None:
             try:
@@ -2069,8 +2078,7 @@ class GoogleDriveWorkspacePermissionsMixin:
             except ReindexSuperseded:
                 raise
             except Exception:
-                if owed := owed_grants(keep):  # one write for all of them
-                    await self._change_owed_checks(owed=owed)
+                await owe_grants(keep)  # one write for all of them
                 raise
 
         async def drop_answered() -> None:
@@ -2147,13 +2155,14 @@ class GoogleDriveWorkspacePermissionsMixin:
                          entity_type=EntityType.USER)
               for e in sorted(opened) if e in person_roles or e not in through_groups),
         ]
-        unanswered = unlisted or "unavailable" in {state for e, state in states.items() if e not in known_people}
+        # ``owed_to`` may still hold the grant that was to go: its removal failed in an earlier run.
+        unanswered = unlisted or "unavailable" in {
+            state for e, state in states.items() if e not in known_people or e == owed_to in person_roles}
         if before_losing and (lost_failure or unloaded or unanswered):
             # This raises below, and the next try finds what goes here stored no more.
             if going := group_roles.keys() - kept_groups:
                 await before_losing(going)
-            if refused := owed_grants(e for e in person_roles if states.get(e) == "unavailable"):
-                await self._change_owed_checks(owed=refused)
+            await owe_grants(e for e in person_roles if states.get(e) == "unavailable")
         try:
             await processor.replace_record_grants(record, confirmed)
         except ReindexSuperseded:
