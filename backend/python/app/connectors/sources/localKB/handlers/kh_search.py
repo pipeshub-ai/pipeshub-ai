@@ -456,7 +456,8 @@ async def _run(
             tasks = [group.create_task(run(app_id)) for app_id in targets]
     except ExceptionGroup as failures:
         # A connector too large to list (or busy) fails the page as itself, not as a group nobody maps to a message.
-        refused = failures.subgroup(lambda e: isinstance(e, (KnowledgeHubListingTooLarge, KnowledgeHubListingBusy, KnowledgeHubListingNotReady)))
+        # The types, not a test function: Python 3.12 takes only a plain Python function here and refuses a compiled one (Cython).
+        refused = failures.subgroup((KnowledgeHubListingTooLarge, KnowledgeHubListingBusy, KnowledgeHubListingNotReady))
         if refused is not None:
             raise refused.exceptions[0] from None
         raise
