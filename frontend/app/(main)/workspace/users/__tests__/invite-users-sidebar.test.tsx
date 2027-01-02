@@ -268,6 +268,24 @@ describe('sending invites', () => {
     expect(toasts()[0]).toMatchObject({ variant: 'error', description: message });
   });
 
+  it('ties the notice of a refused invite to the failed call, with its reason and reference', async () => {
+    const refusal = httpError(403, {
+      error: { code: 'HTTP_FORBIDDEN', message: 'Only admins can invite people.', requestId: 'ref-403' },
+    });
+    usersApi.inviteUsers.mockRejectedValue(refusal);
+    openPanel(tags(['a@example.com', true]));
+
+    fireEvent.click(sendButton());
+
+    await waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(toasts()[0]).toMatchObject({
+      variant: 'error',
+      title: 'Failed to send invite',
+      description: 'Only admins can invite people. Reference: ref-403',
+    });
+    expect(useUsersStore.getState().isInvitePanelOpen).toBe(true);
+  });
+
   it('tells a member nothing about an account being permanently deleted', async () => {
     signInAs('member');
     usersApi.inviteUsers.mockRejectedValue(
