@@ -722,6 +722,11 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         # Named as included only when every branch that matched did so on a missing value.
         included = frozenset().union(*(p.included for p in hits)) if decisive and all(p.included for p in hits) else frozenset()
         return Verdict(decisive, absent=absent, included=included)
+    outside = [p for p in parts if _outside_mark(p)]
+    if not decisive and outside:
+        # A part on a key the record is outside of cannot hold, so neither can the all_of: it is outside too, not
+        # unknown for its other parts, and an any_of above it drops it as it drops any outside branch.
+        return Verdict(None, frozenset().union(*(p.unknown_fields for p in outside)))
     if unknown:
         return Verdict(None, unknown)
     if decisive:

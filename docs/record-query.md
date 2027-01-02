@@ -1139,7 +1139,9 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   row by its own data source's branch alone (what it lacks, and what it
   matches on a missing value); a record outside every branch stays out. Inside
   an `all_of` such a part keeps the record out, as a condition that must hold
-  does and as the store's prune reads it.
+  does and as the store's prune reads it: the `all_of` is outside the key too,
+  so an `any_of` above it drops it rather than reading it as unknown for its
+  other parts.
   Inside that floor a definition
   may narrow further with stored applicability contexts
   (`AttributeDefinition.applicability`), judged against the row alone
@@ -1148,7 +1150,9 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   issue type, yet): a stored value decides; a context that rules the record
   out leaves it out as above; a dimension the row does not carry leaves a
   record with no value undecided (`attributes.UNDECIDED`): it lacks the key or
-  the key does not apply to it, and `evaluate.settle` judges the conditions
+  the key does not apply to it (a record read in a chunk older than its
+  last change is unknown instead, as on any record, since it may hold one
+  now), and `evaluate.settle` judges the conditions
   under both readings (past `_MAX_UNDECIDED_READINGS` such keys at once, each
   condition that must hold, or an `any_of` of them, under the readings of its
   own keys: every record a prune drops is still found a miss), so it is an exact miss where both leave it out (`in`, a

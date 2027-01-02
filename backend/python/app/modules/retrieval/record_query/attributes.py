@@ -422,14 +422,17 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
         if verdict is Applies.OUT:
             outside.append(key)
             continue
-        if verdict is Applies.UNKNOWN:
-            unknown.append(key)
-            undecided.append(key)
-            continue
         resolution = resolve(
             d, connector_value=source.get(key), connector_stale=connector_stale(row, d),
             extracted=claims, content_rev=content_rev,
         )
+        if verdict is Applies.UNKNOWN:
+            unknown.append(key)
+            # Undecided only where the record is known to hold no value: a stale chunk may hold one now, so it stays
+            # unknown for every condition, as on any record.
+            if resolution.state is ResolvedState.ABSENT:
+                undecided.append(key)
+            continue
         if resolution.state is ResolvedState.VALUE:
             values[key] = _row_value(resolution.value)
             if resolution.method is ClaimMethod.EXTRACTED:
