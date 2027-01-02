@@ -195,7 +195,7 @@ def test_the_spec_promises_the_success_answers_the_routes_give() -> None:
 def test_the_file_types_are_the_ones_that_can_be_indexed() -> None:
     internal = {ExtensionTypes.SQL_TABLE, ExtensionTypes.SQL_VIEW, ExtensionTypes.CODE, ExtensionTypes.BLOCKS}
     converted = {"doc", "ppt", "pptx", "xls", "rtf", "odt"}  # LibreOffice opens them to index or to preview
-    typeless = {"pyi", "pyx", "pxd", "mts", "cts", "gradle"}  # no type of their own to be stored as
+    typeless = {"pyi", "pyx", "pxd", "mts", "cts", "gradle", "pl", "pm", "ml", "mli", "adb", "ads"}  # no type of their own to be stored as
     not_indexed = {"heic", "heif"}
     assert sorted(contract.FILE_TYPES) == sorted(
         t.value for t in ExtensionTypes if t not in internal and t.value not in converted | typeless | not_indexed)
@@ -214,7 +214,7 @@ def test_the_accepted_types_are_these() -> None:
     assert sorted(contract.FILE_TYPES) == sorted((
         "pdf docx xlsx csv tsv txt md markdown mdx html htm png jpg jpeg webp svg gif bmp tiff tif epub json yaml yml "
         "msg eml xlsm docm dotx potx pptm log cfg py js jsx mjs cjs ts tsx java c h cpp cc cxx hpp hxx cs go rs rb php swift kt kts "
-        "dart scala groovy lua sh bash"
+        "dart scala groovy lua sh bash zsh sql"
     ).split())
     assert contract.TEXT_ENDINGS == {"text/plain": "txt", "text/markdown": "md", "text/html": "html"}
 
@@ -230,7 +230,8 @@ def test_the_guide_names_only_file_types_that_are_accepted() -> None:
     assert named - set(contract.FILE_TYPES) - optional == {"pptx"}  # "not .pptx"
     in_words = {"pdf", "markdown", "mdx", "htm", "jpeg", "tif", "yml"}  # "PDF", and other spellings of a named one
     program_files = set(
-        "cfg py js jsx mjs cjs ts tsx java c h cpp cc cxx hpp hxx cs go rs rb php swift kt kts dart scala groovy lua sh bash".split())
+        "cfg py js jsx mjs cjs ts tsx java c h cpp cc cxx hpp hxx cs go rs rb php swift kt kts dart scala groovy lua sh bash zsh sql"
+        .split())
     assert set(contract.FILE_TYPES) - named <= in_words | program_files, "a type the guide does not name"
     assert not_taken == {"doc", "xls", "ppt", "pptx"}
     assert not not_taken & set(contract.FILE_TYPES)
