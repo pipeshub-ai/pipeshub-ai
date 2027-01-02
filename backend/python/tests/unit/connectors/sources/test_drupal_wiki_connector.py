@@ -876,6 +876,24 @@ class TestChangedPages:
         assert [key for key, _ in page_checkpoint_writes(connector)] == ["WEBPAGE/space_pages/12"]
 
     @pytest.mark.asyncio
+    async def test_what_is_stored_of_a_private_space_stays_when_its_pages_are_refused(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        # The run does not fail for it, so a full sync goes on to remove whatever was not noted as seen or kept.
+        self.wiki_refusing_the_pages_of_13(connector)
+        processor.get_records_in_record_group = AsyncMock(side_effect=lambda _c, space, *_a, **_k: (
+            [stored_record(5, space_id=13), attachment_record(88, page_id=5), stored_record(6, space_id=13)]
+            if space == "13" else []
+        ))
+
+        await connector._sync_pages({12: {"id": 12, "type": "BASIC"}, 13: {"id": 13, "type": "DESKTOP"}})
+
+        assert [c.args for c in processor.note_kept_records.call_args_list] == [
+            ("conn-1", ["internal-5", "internal-att-88", "internal-6"]),
+        ]
+        processor.delete_record_by_external_id.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_content_space_whose_pages_are_refused_still_fails_the_run(
         self, connector: DrupalWikiConnector
     ) -> None:
@@ -1026,7 +1044,7 @@ class TestMovesAndDeletions:
         self, connector: DrupalWikiConnector, processor: MagicMock, tree_refused: bool
     ) -> None:
         # Page 2 hung under 1 and has the subpages 3, which stays in space 12, and 4, already in the trash with it. Left
-        # under a page in the trash, nobody could read 3.
+        # under it, 3 would hang in the trash.
         self.wiki(connector, processor, {12: [page_payload(1), page_payload(3)], 91: [page_payload(2, space_id=91)]},
                   {12: [1, 2, 3]})
         processor.get_record_by_external_id = AsyncMock(return_value=stored_record(2, parent="page:1"))
@@ -1322,6 +1340,49 @@ class TestMovesAndDeletions:
         await connector._sync_pages({13: {"id": 13}, 12: {"id": 12}})
 
         assert [c.args for c in processor.delete_record_by_external_id.await_args_list] == [("conn-1", "attachment:89")]
+
+    @pytest.mark.parametrize(("attachments", "owed_after"), [
+        (response(status=500), [2]),  # they come back when the next run gets the list
+        (response([]), []),  # the wiki leaves it out, though it still gives it by its id
+    ], ids=["list failed", "not in the list"])
+    @pytest.mark.asyncio
+    async def test_an_attachment_of_a_trashed_page_does_not_stay_in_the_space_the_page_was_in(
+        self, connector: DrupalWikiConnector, processor: MagicMock, attachments: MagicMock, owed_after: list
+    ) -> None:
+        # The readers of space 12 could go on reading 88 there. 90 is in the trash already.
+        self.wiki(connector, processor, {12: [], 91: [page_payload(2, space_id=91)]}, {12: [2]})
+        checkpoints = self.remembered(connector)
+        trashed = attachment_record(90, page_id=2)
+        trashed.external_record_group_id = "91"
+        processor.get_records_by_parent = AsyncMock(side_effect=lambda _c, parent, record_type=None, **_k: (
+            [attachment_record(88, page_id=2), trashed]
+            if (parent, record_type) == ("page:2", RecordType.FILE.value) else []
+        ))
+        connector.data_source.list_attachments = AsyncMock(return_value=attachments)
+        connector.data_source.get_attachment = AsyncMock(side_effect=lambda a: response({"id": a}))
+
+        await connector._sync_pages({12: {"id": 12, "type": "BASIC"}, 91: {"id": 91, "type": "TRASH"}})
+
+        assert [c.args for c in processor.delete_record_by_external_id.await_args_list] == [("conn-1", "attachment:88")]
+        assert checkpoints["owed/space/all"] == {"pages": owed_after}
+
+    @pytest.mark.asyncio
+    async def test_the_attachments_a_trashed_page_is_listed_with_go_along_with_it(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        self.wiki(connector, processor, {12: [], 91: [page_payload(2, space_id=91)]}, {12: [2]})
+        processor.get_records_by_parent = AsyncMock(side_effect=lambda _c, parent, record_type=None, **_k: (
+            [attachment_record(88, page_id=2)] if (parent, record_type) == ("page:2", RecordType.FILE.value) else []
+        ))
+        connector.data_source.list_attachments = AsyncMock(return_value=response([
+            {"id": 88, "fileName": "a.pdf", "lastModified": 1000},
+        ]))
+
+        await connector._sync_pages({12: {"id": 12, "type": "BASIC"}, 91: {"id": 91, "type": "TRASH"}})
+
+        written = [(r.external_record_id, r.external_record_group_id) for r, _ in processor.on_new_records.await_args.args[0]]
+        assert written == [("page:2", "91"), ("attachment:88", "91")]
+        processor.delete_record_by_external_id.assert_not_awaited()
 
     @pytest.mark.parametrize(("lookup", "owed_after"), [
         (response(status=500), [2]),  # not confirmed: still owed

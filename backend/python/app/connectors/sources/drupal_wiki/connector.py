@@ -1240,16 +1240,14 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 label = self._space_label(space_id)
                 self._watch.enter(f"the pages of the space {label} ({turn} of {len(order)})")
                 self.logger.info("Reading the Drupal Wiki space %s (%d of %d)", label, turn, len(order))
-                name = spaces[space_id].get("name") or f"space {space_id}"
-                private = _is_private(spaces[space_id])
                 try:
-                    await self._sync_space_pages(space_id, name, listing, private=private)
+                    await self._sync_space_pages(
+                        space_id, spaces[space_id].get("name") or f"space {space_id}", listing,
+                        private=_is_private(spaces[space_id]),
+                    )
                 except DrupalWikiAuthError:
                     raise
                 except Exception as e:
-                    if private and isinstance(e, DrupalWikiRefusedItemError):
-                        self._report_space_problem(PRIVATE_SPACE_PAGES_REFUSED, f"'{name}'", str(e))
-                        continue
                     # A space that cannot be listed keeps its checkpoint, so the next run
                     # resumes it from where it was; the other spaces still sync. A timeout
                     # or dropped connection counts too: it says nothing about the others.
@@ -1385,13 +1383,15 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     continue
                 try:
                     async with _time_limit(PAGE_TIME_LIMIT_S):
-                        tree = parents
-                        if private and page_id not in stored:
+                        tree, arrived = parents, private and page_id not in stored
+                        if arrived:
                             # It may come from another space (into the trash: it was deleted). The page above it is
                             # there, and its subpages may have stayed there.
                             await self._detach_subpages(page_id, moved_to=space_id)
                             tree = parents or {}
                         records = await self._build_page_records(page, tree, listing)
+                        if arrived:
+                            await self._remove_attachments_left_behind(page_id, space_id, listing)
                 except (DrupalWikiSyncError, DrupalWikiAuthError):
                     raise
                 except Exception as e:
@@ -1414,10 +1414,18 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 if len(batch) >= RECORD_BATCH_SIZE:
                     await self._save_pages(batch, batch_pages, listing)
                     batch, batch_pages = [], []
-        except DrupalWikiSyncError:
-            # Pages already read are still written; re-raising keeps this space's checkpoint where it was.
+        except DrupalWikiSyncError as e:
+            # Pages already read are still written; leaving here keeps this space's checkpoint where it was.
             await self._save_pages(batch, batch_pages, listing)
-            raise
+            if not (private and isinstance(e, DrupalWikiRefusedItemError)):
+                raise
+            # The run does not fail, so a full sync removes what it did not see. The refusal does not say that a page is
+            # gone: what is stored of the space stays.
+            self.data_entities_processor.note_kept_records(
+                self.connector_id, [record_id for ids in stored.values() for record_id in ids]
+            )
+            self._report_space_problem(PRIVATE_SPACE_PAGES_REFUSED, f"'{space_name}'", str(e))
+            return
 
         await self._save_pages(batch, batch_pages, listing)
         if space_id in listing.unidentified:
@@ -1990,12 +1998,26 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
     async def _detach_subpages(self, page_id: int, *, moved_to: int | None = None) -> None:
         """Hang the stored subpages of a page that goes, except those already stored in ``moved_to`` with it, under
         the page above it, else at the top of their space. The wiki keeps them and does not change them. Under a
-        page in the trash nobody could read them."""
+        deleted page nobody could read them; under one that moved they would hang in the space it went to."""
         subpages = await self.data_entities_processor.get_records_by_parent(
             self.connector_id, page_external_id(page_id), RecordType.WEBPAGE.value
         )
         if left := [p.id for p in subpages if moved_to is None or p.external_record_group_id != str(moved_to)]:
             await self.data_entities_processor.on_records_detached_from_parent(left)
+
+    async def _remove_attachments_left_behind(self, page_id: int, space_id: int, listing: PageListing) -> None:
+        """Remove the stored attachments of a page that came into the private space ``space_id`` which the wiki did not
+        list with it: they are still stored in the space the page came from, whose readers could go on reading them. A
+        page whose list of attachments failed is owed, so they come back with it."""
+        for attachment in await self.data_entities_processor.get_records_by_parent(
+            self.connector_id, page_external_id(page_id), RecordType.FILE.value
+        ):
+            external_id = attachment.external_record_id
+            if attachment.external_record_group_id == str(space_id) or external_id in listing.attachments_listed:
+                continue
+            await self.data_entities_processor.delete_record_by_external_id(self.connector_id, external_id)
+            if (attachment_id := source_id_from_external(external_id, ATTACHMENT_ID_PREFIX)) is not None:
+                listing.deleted_attachments.append(attachment_id)
 
     async def _build_page_records(
         self,
