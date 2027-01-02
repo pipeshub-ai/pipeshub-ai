@@ -50,6 +50,7 @@ from app.models.page_labels import (
     PAGE_LABELS_PROPERTY,
     PAGE_LABELS_READ_AT_PROPERTY,
     fresh_read_at,
+    labels_fresh_after,
     labels_read_since,
 )
 from app.modules.attributes.canonical import Case, keyword_set
@@ -160,6 +161,7 @@ from app.services.graph_db.common.record_query_rows import (
     classification_pending,
     has_searchable_text,
     never_has_text,
+    page_label_prune,
 )
 from app.services.graph_db.common.record_query_rows import (
     matches_nothing as matches_nothing_pushed,
@@ -263,9 +265,12 @@ def _attribute_connectors(query: RecordQuery, binding: attr.AttributeBinding | N
     return out
 
 
+def _labels_condition(query: RecordQuery) -> bool:
+    return any(isinstance(c, FieldCondition) and c.field == "labels" for c in walk_conditions(query.where))
+
+
 def _names_labels(query: RecordQuery) -> bool:
-    return (any(isinstance(c, FieldCondition) and c.field == "labels" for c in walk_conditions(query.where))
-            or _shows_labels(query))
+    return _labels_condition(query) or _shows_labels(query)
 
 
 def _shows_labels(query: RecordQuery) -> bool:
@@ -274,10 +279,17 @@ def _shows_labels(query: RecordQuery) -> bool:
 
 
 def page_labels_read_note(query: RecordQuery, rows: Iterable[Row]) -> str | None:
-    """``policy.PAGE_LABELS_READ_SINCE`` at the oldest read time among the page lists the answer took as exact, when the
-    query names ``labels``; None when it does not or took none (a stale or unstamped list is not taken: it is not known)."""
+    """``policy.PAGE_LABELS_READ_SINCE`` when the query names ``labels``, else None.
+
+    With a labels condition the store may drop pages on (``page_label_prune``), the answer rests on pages it never sees,
+    read at any time within the bound, and some may be records the asker cannot open: the day is the bound itself
+    (``labels_fresh_after``), said even when every page was dropped, never the oldest read among those. Otherwise every
+    page the answer rests on was admitted: the day is the oldest read among the lists it took as exact, and None when it
+    took none (a stale or unstamped list is not taken: it is not known)."""
     if not _names_labels(query):
         return None
+    if _labels_condition(query) and page_label_prune() is not None:
+        return policy.PAGE_LABELS_READ_SINCE.format(day=utc_day(labels_fresh_after()))
     stamps = [stamp for row in rows if carried_fields.reads_page_labels(row)
               and isinstance((row.get(PAGE_ROW_SECTION) or {}).get(PAGE_LABELS_PROPERTY), list)
               and (stamp := fresh_read_at((row.get(PAGE_ROW_SECTION) or {}).get(PAGE_LABELS_READ_AT_PROPERTY))) is not None]
@@ -292,7 +304,7 @@ def page_labels_not_known_note(query: RecordQuery, rows: Iterable[Row]) -> str |
     or a grouping by labels puts them under unknown (or a description of labels shows none of theirs). A page another
     condition rules out is a miss, not counted. None when
     the query does not name labels or no such page was read."""
-    in_where = any(isinstance(c, FieldCondition) and c.field == "labels" for c in walk_conditions(query.where))
+    in_where = _labels_condition(query)
     grouped = _shows_labels(query)
     if not (in_where or grouped):
         return None
