@@ -33,12 +33,13 @@ PRODUCT_FILES = (MAIN, COMPOSE_DIR / "docker-compose.prod-legacy.yml", COMPOSE_D
 REQUIRING_FILES = PRODUCT_FILES[1:]
 # The beta from-source presets: their MongoDB and Neo4j passwords are required and their ports are local by default.
 BETA_FILES = (COMPOSE_DIR / "beta" / "docker-compose.build.neo4j.slim.yml", COMPOSE_DIR / "beta" / "docker-compose.build.opensearch.neo4j.yml")
-# The stacks the test suites start on a developer's machine or a runner.
+# The stacks the test suites start on a developer's machine or a runner. Every integration file that publishes a port is
+# found, not listed: an overlay that replaces the ports of the file under it has to repeat the bind address.
 TEST_STACK_FILES = (
     REPO / "integration-tests" / "harness" / "fault" / "docker-compose.yml",
     REPO / "backend" / "python" / "tests" / "integration" / "graph_permissions" / "docker-compose.yml",
-    *(COMPOSE_DIR / "integration" / f"docker-compose.integration.{stack}.yml"
-      for stack in ("arango", "neo4j", "graph-db", "kv", "messaging", "redis-cluster", "vector-db")),
+    *sorted(path for path in (COMPOSE_DIR / "integration").glob("*.yml")
+            if re.search(r"^ +ports:", path.read_text(encoding="utf-8"), re.MULTILINE)),
 )
 # A store's credential the stores read from the environment on every start (none kept on a volume).
 REQUIRED = ("REDIS_PASSWORD", "QDRANT_API_KEY", "MONGO_PASSWORD", "KAFKA_PASSWORD")

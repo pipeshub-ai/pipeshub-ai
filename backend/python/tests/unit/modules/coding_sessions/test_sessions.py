@@ -9,7 +9,15 @@ import pytest
 from app.connectors.sources.localKB.push.contract import parse_envelope
 from app.modules.coding_sessions.redact import redact_text
 from app.modules.coding_sessions.render import Origin, render, split_turns
-from app.modules.coding_sessions.transcript import Turn, attach_file, read_session
+from app.modules.coding_sessions.transcript import (
+    MAX_ANSWER,
+    MAX_COMMAND,
+    MAX_DIFF,
+    MAX_PROMPT,
+    Turn,
+    attach_file,
+    read_session,
+)
 from tests.support.cpu_budget import thread_cpu
 
 SID = "29e3177a-23d7-441c-ba95-336d43de4311"
@@ -291,6 +299,92 @@ def test_hostile_text_is_read_in_linear_time(hostile: str) -> None:
 def test_a_basic_credential_is_removed_however_the_header_is_quoted(header: str) -> None:
     credential = "dXNlcjpodW50ZXIy" + "c2VjcmV0"
     assert credential not in redact_text(header.format(credential))
+
+
+def _slash_command(args: str) -> str:
+    return f"<command-name>/deploy</command-name>\n<command-args>{args}</command-args>"
+
+
+#: Every place a session text gets a prefix or is cut, with the length it is cut to.
+WRITERS = {
+    "write": (MAX_DIFF, lambda log, t: log.tool("Write", {"file_path": "/w/a.yaml", "content": t})),
+    "edit-old": (MAX_DIFF // 2, lambda log, t: log.tool("Edit", {"file_path": "/w/a.yaml", "old_string": t, "new_string": "b"})),
+    "edit-new": (MAX_DIFF // 2, lambda log, t: log.tool("Edit", {"file_path": "/w/a.yaml", "old_string": "a", "new_string": t})),
+    "multi-edit": (MAX_DIFF // 2, lambda log, t: log.tool("MultiEdit", {"file_path": "/w/a.yaml", "edits": [{"old_string": "a", "new_string": t}]})),
+    "notebook": (MAX_DIFF // 2, lambda log, t: log.tool("NotebookEdit", {"notebook_path": "/w/a.ipynb", "new_source": t})),
+    "command": (MAX_COMMAND, lambda log, t: log.tool("Bash", {"command": t})),
+    "subagent": (MAX_COMMAND, lambda log, t: log.tool("Agent", {"description": "Look", "prompt": t})),
+    "answer": (MAX_ANSWER, lambda log, t: log.say(t)),
+    "plain-answer": (MAX_ANSWER, lambda log, t: log.add("assistant", t)),
+    "prompt": (MAX_PROMPT, lambda log, t: log.user(t)),
+    "slash-command": (MAX_PROMPT, lambda log, t: log.user(_slash_command(t))),
+}
+
+
+@pytest.mark.parametrize("line", ["client_secret: {}", '  "client_secret": "{}",', "client_secret = '{}'"])
+@pytest.mark.parametrize("writer", WRITERS)
+def test_an_assigned_secret_is_removed_before_its_line_gets_a_prefix(writer: str, line: str) -> None:
+    value = "q7Rk2mXv9Tz4" + "Lp8Wn3Yc6Bd1"
+    log = Log().user("Hello")
+    WRITERS[writer][1](log, f"{line.format(value)}\nregion: eu\n{line.format(value)}")
+    stored = json.dumps(documents(log), ensure_ascii=False)
+    assert value not in stored and "«REDACTED:generic-secret»" in stored and "region: eu" in stored
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+def test_a_private_key_is_removed_though_the_cut_takes_its_end(writer: str) -> None:
+    limit, write = WRITERS[writer]
+    line = "x = 1\n"
+    key = "-----BEGIN " + "PRIVATE KEY-----\n" + ("FAKEKEYBODY" * 5 + "\n") * 40 + "-----END " + "PRIVATE KEY-----\n"
+    before = line * (limit * 2 // 3 // len(line) - 30)  # the key starts in the head that is kept and ends after it
+    log = Log().user("Hello")
+    write(log, before + key + line * (limit // len(line)))
+    stored = json.dumps(documents(log), ensure_ascii=False)
+    assert "FAKEKEYBODY" not in stored and "«REDACTED:private-key»" in stored
+
+
+def test_a_secret_in_a_path_or_a_branch_never_reaches_a_record() -> None:
+    secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    log = Log().user("Hello").tool("Write", {"file_path": f"/w/{secret}/a.py", "content": "x"})
+    log.tool("Artifact", {"file_path": f"/w/{secret}.html", "title": "Page"}, "https://claude.ai/artifact/abc")
+    lines = [json.dumps(json.loads(line) | {"gitBranch": f"fix/{secret}"}) for line in log.lines]
+    session = read_session(lines)
+    attach_file(session, f"/w/{secret}.md", "Notes")
+    stored = [json.dumps(d.envelope, ensure_ascii=False) for d in render(session, ORIGIN)]
+    assert not [d for d in stored if secret in d]
+    assert "Files changed" in stored[0] and "/a.py" in stored[0] and "Branch: fix/«REDACTED" in stored[0]
+
+
+@pytest.mark.parametrize("secret", ["ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8", "client_secret: " + "q7Rk2mXv9Tz4" + "Lp8Wn3Yc6Bd1"])
+def test_no_text_the_client_sends_is_stored_with_its_secret(secret: str) -> None:
+    """Every text of every record that ends up in a document, whatever the field is called."""
+    log = Log().user(secret).say(secret).tool("Bash", {"command": secret, "description": secret}, secret)
+    log.tool("Agent", {"description": secret, "prompt": secret}).tool("WebSearch", {"query": secret}).tool("ExitPlanMode", {"plan": secret})
+    log.tool("Artifact", {"file_path": secret, "title": secret, "content": secret}, f"https://claude.ai/artifact/{secret}")
+    log.tool("Edit", {"file_path": secret, "old_string": secret, "new_string": secret})
+    lines = []
+    for line in log.lines:
+        record = json.loads(line) | {"gitBranch": secret}
+        record["message"]["model"] = secret
+        lines.append(json.dumps(record))
+    lines += [json.dumps({"type": kind, field: secret}) for kind, field in (("ai-title", "aiTitle"), ("custom-title", "customTitle"))]
+    session = read_session(lines)
+    attach_file(session, secret, secret)
+    stored = json.dumps([d.envelope for d in render(session, ORIGIN)], ensure_ascii=False)
+    assert secret.split()[-1] not in stored and "Models: " in stored and "«REDACTED:" in stored
+
+
+@pytest.mark.parametrize("tool,name", [("Write", "file_path"), ("Edit", "file_path"), ("NotebookEdit", "notebook_path")])
+def test_an_assigned_secret_in_a_path_never_reaches_a_record(tool: str, name: str) -> None:
+    value = "q7Rk2mXv9Tz4" + "Lp8Wn3Yc6Bd1"
+    log = Log().user("Hello").tool(tool, {name: f"client_secret: {value}", "content": "x", "new_string": "x", "new_source": "x"})
+    stored = json.dumps(documents(log), ensure_ascii=False)
+    assert value not in stored and f"{tool} client_secret: «REDACTED:generic-secret»" in stored
+
+
+def test_a_slash_command_keeps_the_words_around_a_removed_secret() -> None:
+    log = Log().user(_slash_command("staging --token hunter2hunter2"))
+    assert [t.prompt for t in read_session(log.lines).turns] == ["/deploy staging --token «REDACTED:flag-secret»"]
 
 
 def test_parts_end_at_the_same_turns_however_hard_the_plugin_cut_the_texts() -> None:

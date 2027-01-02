@@ -13,7 +13,7 @@ longer the one the earlier commit left, so a combination added since is not take
 
 A job that passed still runs when a job that runs now cannot do without it: it reads that job's outputs or downloads
 files the workflow uploads, or GitHub would skip it together with that job. It also runs after one it needs that has not
-passed, so that a summary covers a job added since.
+passed, so that a summary covers a job added since. The jobs in EVERY_COMMIT never count as passed: each commit runs them.
 """
 
 from __future__ import annotations
@@ -30,6 +30,8 @@ from collections.abc import Callable, Iterable
 
 GATE = "rerun-gate"
 PASSED_STEP = "Already passed on #{}:"
+# Security checks in a workflow that asks the gate. A pass says nothing about the lock, install or image a later commit brings.
+EVERY_COMMIT = frozenset({"supply-chain"})
 _EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
 _MATRIX_VALUE = re.compile(r"\$\{\{ *matrix\.([\w-]+) *\}\}")
 _STATUS_CHECK = re.compile(r"\b(always|cancelled|failure)\(\)")
@@ -150,6 +152,7 @@ def _after_one_that_runs(jobs: dict[str, dict], results: dict[str, bool | None])
 
 
 def to_skip(jobs: dict[str, dict], results: dict[str, bool | None]) -> list[str]:
+    results = results | dict.fromkeys(EVERY_COMMIT & jobs.keys(), False)
     skip = {job_id for job_id, passed in results.items() if passed} - _after_one_that_runs(jobs, results)
     todo = [job_id for job_id in jobs if job_id not in skip]
     while todo:

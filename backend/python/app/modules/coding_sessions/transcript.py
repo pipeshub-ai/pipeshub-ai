@@ -180,28 +180,35 @@ def _content_text(content: object) -> str:
     return "\n".join(_str(b.get("text")) for b in content if isinstance(b, dict) and b.get("type") == "text")
 
 
+def _redacted(value: object, limit: int) -> str:
+    """Secrets out first, then the cut, and only then a prefix: the rules need a key's END line and a name at the line's start."""
+    return clip(redact_text(_str(value)), limit)
+
+
 def _prompt_text(raw: str) -> str:
-    """What the person typed: slash commands as typed, without what the harness wrapped around it."""
-    text = clip(strip_harness_tags(raw), MAX_PROMPT * 2)
+    """What the person typed: slash commands as typed, without what the harness wrapped around it, and without secrets."""
+    text = strip_harness_tags(raw)
     if text.lstrip().startswith("<command-"):
-        name, args = (between(text, f"<{tag}>", f"</{tag}>") for tag in ("command-name", "command-args"))
+        # Redacted once out of the tags: a rule could take the closing tag for a part of the value before it.
+        name, args = (redact_text(between(text, f"<{tag}>", f"</{tag}>")) for tag in ("command-name", "command-args"))
         return f"{name} {args}".strip()
-    return text.strip()
+    return redact_text(text).strip()
 
 
 def _diff(name: str, args: dict[str, Any]) -> str:
     if name == "Write":
-        return "+ " + clip(_str(args.get("content")), MAX_DIFF).replace("\n", "\n+ ")
+        return "+ " + _redacted(args.get("content"), MAX_DIFF).replace("\n", "\n+ ")
     edits = args.get("edits") if isinstance(args.get("edits"), list) else [args]
     out = []
     for edit in edits:
         if not isinstance(edit, dict):
             continue
-        old, new = _str(edit.get("old_string")), _str(edit.get("new_string") or edit.get("new_source"))
+        old = _redacted(edit.get("old_string"), MAX_DIFF // 2)
+        new = _redacted(edit.get("new_string") or edit.get("new_source"), MAX_DIFF // 2)
         if old:
-            out.append("- " + clip(old, MAX_DIFF // 2).replace("\n", "\n- "))
+            out.append("- " + old.replace("\n", "\n- "))
         if new:
-            out.append("+ " + clip(new, MAX_DIFF // 2).replace("\n", "\n+ "))
+            out.append("+ " + new.replace("\n", "\n+ "))
     return clip("\n".join(out), MAX_DIFF)
 
 
@@ -275,13 +282,13 @@ class _Reader:
             self.s.models.append(model)
         content = message.get("content")
         if isinstance(content, str):
-            self.add("answer", clip(content, MAX_ANSWER), at)
+            self.add("answer", _redacted(content, MAX_ANSWER), at)
             return
         for block in content if isinstance(content, list) else []:
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "text":
-                self.add("answer", clip(_str(block.get("text")), MAX_ANSWER), at)
+                self.add("answer", _redacted(block.get("text"), MAX_ANSWER), at)
             elif block.get("type") == "tool_use" and isinstance(block.get("input"), dict):
                 self.tool(_str(block.get("id")), _str(block.get("name")), block["input"], at)
 
@@ -291,15 +298,15 @@ class _Reader:
             path = _str(args.get("file_path") or args.get("notebook_path"))
             if path and path not in self.s.files:
                 self.s.files.append(path)
-            self.add("edit", f"{name} {path}\n{_diff(name, args)}", at)
+            self.add("edit", f"{name} {redact_text(path)}\n{_diff(name, args)}", at)
             if name == "Write" and is_plan_path(path):
                 self.plan(_str(args.get("content")), at, path)
         elif name == "ExitPlanMode":
             self.plan(_str(args.get("plan")), at)
         elif name in ("Agent", "Task"):
-            self.add("step", f"Started a subagent: {_str(args.get('description'))}\n{clip(_str(args.get('prompt')), MAX_COMMAND)}", at)
+            self.add("step", f"Started a subagent: {redact_text(_str(args.get('description')))}\n{_redacted(args.get('prompt'), MAX_COMMAND)}", at)
         elif name in ("WebSearch", "WebFetch"):
-            self.add("step", f"{name}: {_str(args.get('query') or args.get('url'))}", at)
+            self.add("step", f"{name}: {redact_text(_str(args.get('query') or args.get('url')))}", at)
 
     def result(self, block: dict[str, Any], at: int) -> None:
         call = self.calls.get(_str(block.get("tool_use_id")))
@@ -311,9 +318,9 @@ class _Reader:
         output = redact_text(strip_harness_tags(_content_text(block.get("content")))).strip()
         if name in ("Bash", "PowerShell"):
             command = _str(args.get("command"))
-            what = _str(args.get("description"))
+            what = redact_text(_str(args.get("description")))
             tail = clip(output, MAX_ERROR if failed else MAX_OUTPUT)
-            self.add("command", f"{'# ' + what + chr(10) if what else ''}$ {clip(command, MAX_COMMAND)}\n{'Failed: ' if failed else ''}{tail}", at)
+            self.add("command", f"{'# ' + what + chr(10) if what else ''}$ {_redacted(command, MAX_COMMAND)}\n{'Failed: ' if failed else ''}{tail}", at)
             if re.search(r"\b(?:gh pr|glab mr) create\b", command) and not failed:
                 for url in pull_request_urls(output):
                     self.pull_request(url)
@@ -395,4 +402,4 @@ def attach_file(session: Session, path: str, content: str) -> None:
     if not found and text.strip():
         key = short_hash("file:" + path)
         name = path.replace("\\", "/").rsplit("/", 1)[-1]
-        session.artifacts[key] = Artifact(key, "plan" if is_plan_path(path) else "file", name[:150], session.ended, path=path, text=text)
+        session.artifacts[key] = Artifact(key, "plan" if is_plan_path(path) else "file", redact_text(name)[:150], session.ended, path=path, text=text)

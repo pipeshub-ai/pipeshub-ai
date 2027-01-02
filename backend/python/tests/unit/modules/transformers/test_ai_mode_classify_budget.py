@@ -21,8 +21,9 @@ BLOCKS = [Block(index=i, type=BlockType.TEXT, format=DataFormat.TXT, data=f"word
 
 
 def _content_tokens(messages: list) -> int:
-    parts = messages[-1].content
-    return sum(module.count_tokens(p["text"]) for p in parts if p.get("type") == "text" and p["text"].startswith("word"))
+    # Each block is one line of the fenced text part.
+    lines = [line for p in messages[-1].content if p.get("type") == "text" for line in p["text"].split("\n")]
+    return sum(module.count_tokens(line) for line in lines if line.startswith("word"))
 
 
 async def _classify(mode: str | None, *, structured_answers: bool = True) -> tuple[AsyncMock, AsyncMock]:
@@ -61,3 +62,14 @@ async def test_cloud_classification_request_is_unchanged(mode: str | None) -> No
     assert _content_tokens(structured.await_args.args[1]) > STARTING_BUDGETS["gpu_small"].max_prompt_tokens
     assert "call_timeout" not in structured.await_args.kwargs
     assert "timeout" not in fallback.await_args.kwargs
+
+
+@pytest.mark.parametrize("row", ["7", "Item 7, 12.50, EUR"])
+def test_the_fenced_text_of_many_short_rows_stays_in_the_budget(row: str) -> None:
+    rows = [Block(index=i, type=BlockType.TABLE_ROW, format=DataFormat.JSON, data={"row_natural_language_text": row}) for i in range(3000)]
+    extraction = module.DocumentExtraction(MagicMock(), MagicMock(), MagicMock())
+    content = extraction._prepare_content(rows, is_multimodal_llm=False, context_length=2000, allow_remote_image_uri=False)
+    (fenced,) = module._fence_text_parts(content)
+    budget = int(2000 * module.CONTENT_TOKEN_RATIO)
+    fence = module.count_tokens("<file_content>\n\n</file_content>")
+    assert budget * 0.9 < module.count_tokens(fenced["text"]) <= budget + fence

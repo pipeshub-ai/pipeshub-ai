@@ -133,7 +133,15 @@ PY
   trap down EXIT
   tier_rc=0
   "${compose[@]}" up -d pipeshub-ai fake-ai || tier_rc=1
-  base="http://localhost:$port"
+  # The address Compose published the app on (APP_BIND_ADDRESS may come from its .env file); all interfaces means localhost.
+  host=$("${compose[@]}" port pipeshub-ai 3000 2>/dev/null | head -n 1) || host=""
+  host=${host%:*}
+  case "$host" in
+    ""|127.0.0.1|0.0.0.0|::|"[::]") host=localhost ;;
+    "["*) ;;
+    *:*) host="[$host]" ;;
+  esac
+  base="http://$host:$port"
   deadline=$((SECONDS + 600))
   if [ "$tier_rc" = 0 ]; then
     until curl -sf "$base/api/v1/health/services" | grep -q '"status":"healthy"'; do

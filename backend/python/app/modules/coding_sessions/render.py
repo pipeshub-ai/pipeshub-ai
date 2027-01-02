@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from .redact import redact_text
+
 if TYPE_CHECKING:
     from .transcript import Artifact, Session, Turn
 
@@ -104,7 +106,7 @@ class _Blocks:
 def _context(s: Session, origin: Origin) -> str:
     facts = [
         ("Claude Code session", s.title), ("Subagent", origin.agent_name), ("Project", origin.project), ("Repository", origin.repo),
-        ("Branch", s.branch), ("Date", _day(s.started)),
+        ("Branch", redact_text(s.branch)), ("Date", _day(s.started)),
     ]
     return "\n".join(f"{k}: {v}" for k, v in facts if v)
 
@@ -152,7 +154,7 @@ def _conversation(s: Session, origin: Origin, number: int, turns: list[Turn]) ->
 def _summary(s: Session, origin: Origin) -> Document:
     blocks = _Blocks()
     blocks.add(s.title, "heading")
-    blocks.add(_context(s, origin) + (f"\nModels: {', '.join(s.models)}" if s.models else ""))
+    blocks.add(_context(s, origin) + (f"\nModels: {', '.join(map(redact_text, s.models))}" if s.models else ""))
     prompts = [t.prompt for t in s.turns if t.prompt]
     if prompts:
         blocks.add("What was asked:\n" + "\n".join(f"- {' '.join(p.split())[:300]}" for p in prompts[:MAX_LISTED]))
@@ -165,7 +167,7 @@ def _summary(s: Session, origin: Origin) -> Document:
     ):
         if values:
             more = f"\n- and {len(values) - MAX_LISTED} more" if len(values) > MAX_LISTED else ""
-            blocks.add(f"{heading}:\n" + "\n".join(f"- {v}" for v in values[:MAX_LISTED]) + more)
+            blocks.add(f"{heading}:\n" + "\n".join(f"- {redact_text(v)}" for v in values[:MAX_LISTED]) + more)
     return _document(origin, "summary", _name(origin.agent_name or s.title, " - summary"), s.ended, blocks)
 
 
@@ -176,8 +178,8 @@ def _artifact(s: Session, origin: Origin, a: Artifact) -> Document:
     blocks = _Blocks()
     kind = _KIND_NAMES[a.kind]
     blocks.add(a.title, "heading")
-    link = f"\nLink: {a.url}" if a.url else ""
-    path = f"\nFile: {a.path}" if a.path else ""
+    link = f"\nLink: {redact_text(a.url)}" if a.url else ""
+    path = f"\nFile: {redact_text(a.path)}" if a.path else ""
     blocks.add(f"{kind} made in a Claude Code session\n{_context(s, origin)}{link}{path}")
     blocks.add(a.text)
     return _document(origin, f"artifact:{a.key}", _name(a.title, default=kind), a.at or s.ended, blocks)
