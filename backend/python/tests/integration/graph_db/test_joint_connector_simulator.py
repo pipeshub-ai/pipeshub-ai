@@ -345,7 +345,9 @@ async def test_jira_custom_field_values_filter_with_text(org: Org, monkeypatch: 
     others = [i for i in served if (v := value_of("userpicker", i["fields"].get(person_field["id"]))) and v != account]
     assert named
     result = await ask([{"field": key(person_field["id"]), "in": [email_of[account]]}])
-    assert set(result.matched_ids) == {ids[str(i["id"])] for i in named}, (len(result.matched_ids), len(named))
+    linked = await org.p.get_connector_accounts(org.org, connector.connector_id, source_ids=[account])
+    assert set(result.matched_ids) == {ids[str(i["id"])] for i in named}, (
+        len(result.matched_ids), len(named), result.unknown, getattr(result, "notes", None), linked)
     assert result.total == len(named)
     assert result.unknown.get(key(person_field["id"]), 0) == len(others), (result.unknown, len(others))
 
