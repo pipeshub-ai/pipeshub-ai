@@ -65,7 +65,8 @@ KEYS_CONNECTOR_WIDE: Mapping[str, str] = MappingProxyType({
         "a custom field id is the site's; the projects and issue types it is used in are its field contexts",
     ),
     Connectors.ZENDESK.value: "a ticket field id is the account's; the forms that show it are not in the key",
-    Connectors.LINEAR.value: "a label group id is the workspace's; a team's group names its team only in the catalog",
+    Connectors.LINEAR.value: "a label group id is the workspace's and a team's group names its team only in the catalog; an issue "
+                               "property is every issue's",
     Connectors.CUSTOM_SOURCE.value: "an item holds the fields its sender gave it, whatever its type",
 })
 #: Connectors to the record types they write ``source_attributes`` on. A record of another type holds none of the

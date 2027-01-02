@@ -216,9 +216,10 @@ LINEAR_CONFIG_PATH = "/services/connectors/{connector_id}/config"
 # Renamed when projects stopped being shared into their non-lead teams, and again when archived
 # projects joined the listing: a key with no checkpoint re-lists every project once.
 PROJECTS_CHECKPOINT_KEY = "projects-with-archived"
-# Renamed when listings included archived issues, and again when an issue came to name its cycle and link to its
-# project: Linear does not advance an issue's updatedAt for that, so a key with no checkpoint re-lists each team once.
-TEAM_ISSUES_CHECKPOINT_PREFIX = "team_issues_v3_"
+# Renamed when listings included archived issues, again when an issue came to name its cycle and link to its
+# project (Linear does not advance an issue's updatedAt for that), and again when its properties became attributes,
+# which every stored issue lacks: a key with no checkpoint re-lists each team once.
+TEAM_ISSUES_CHECKPOINT_PREFIX = "team_issues_v4_"
 # Sync point set while label groups should have stopped answering and that could not be stored
 LABEL_GROUPS_UNRETIRED = "label_groups_unretired"
 # Projects whose records are being written, or whose write failed part way (see ``_write_project_records``).
@@ -2437,7 +2438,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     groups = label_groups.issue_groups(label_ids, self._group_of_label)
         ticket.source_version = ticket.source_updated_at
         if groups is not None:
-            ticket.source_attributes = self._label_group_kit().values(groups, self._label_groups.fetched)
+            ticket.source_attributes = self._label_group_kit().values(
+                {**groups, **label_groups.issue_builtin_values(issue_data)}, self._label_groups.fetched)
             if entities.writes_claims(self.connector_name):
                 # Only the claim writer takes it back, after the upsert.
                 self._values_read_under[ticket.external_record_id] = self._label_groups
