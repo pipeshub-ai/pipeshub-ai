@@ -4069,9 +4069,9 @@ class RetrievalService:
         """This org's chunks in the collections its search reads, or None when a
         store cannot count them. Only this org's points are counted: a collection
         shared with other orgs must not let their volume decide how this org's
-        search runs (and so what it says). The count reads every chunk of the org
-        and only tells a small store from a large one, so it is kept
-        for a minute. A provider that cannot be asked raises."""
+        search runs (and so what it says). It only tells a small store from a
+        large one, so an estimate does (an exact count reads every chunk of the
+        org), and it is kept for a minute. A provider that cannot be asked raises."""
         collections = await self._resolve_search_collections(org_id, user_id)
         key = (org_id, *sorted(collections))
         kept = self._store_chunks.get(key)
@@ -4080,7 +4080,7 @@ class RetrievalService:
         org_filter = await self.vector_db_service.filter_collection(must={"orgId": org_id})
         try:
             counts = await asyncio.gather(
-                *(self.vector_db_service.count_points(name, org_filter) for name in collections),
+                *(self.vector_db_service.estimate_points(name, org_filter) for name in collections),
             )
         except NotImplementedError:
             return None

@@ -70,6 +70,7 @@ Changes merged to `main` since the last release: [`v1.0.0...HEAD`](https://githu
 - Creating the first organisation needs a setup token, so nobody else can claim a new instance (see the upgrade note above).
 
 ### Performance & reliability
+- **Search on a large Qdrant collection reads far less from disk.** Full-precision re-scoring now runs once for the collection instead of once per segment (collections with the default TurboQuant 2-bit copy or an int8 one). In a test with 1M chunks and little memory, a new query took 0.16 s instead of 0.53 s, and eight searches at once 8.7 s each instead of 24 s, with the same results; searches over a small part of the records take as long as before. Takes effect on the next search; nothing is re-indexed ([Tuning Qdrant search accuracy](docs/deployment/qdrant-search-tuning.md)).
 - **Qdrant: segment cap and on-disk keyword indexes for new collections, so indexing holds up at 4 GiB.** Merges no longer re-read their vectors from disk over and over, and a new collection's keyword indexes leave process memory. See the upgrade note above.
 
 

@@ -55,6 +55,37 @@ under a tight memory limit it means a few more disk reads per search (see
 [sizing the vector database](vector-db-sizing.md)). Set `QDRANT_OVERSAMPLING=1`
 to turn it off.
 
+### One re-score for the collection
+
+Qdrant re-scores inside each segment: with 12 segments and a depth of 102 at an
+oversampling of 2, one search reads about 2,450 full-precision vectors at random.
+Segments are capped (below), so these reads grow with the collection, and once
+the vectors no longer fit the page cache a search waits for the disk.
+
+In a collection with an int8 or a TurboQuant `bits2` copy (the default) and more
+than a few segments, the dense leg is therefore sent in two steps of one request:
+the quantized copy picks a single pool over all segments, and only that pool is
+scored at full precision. The pool is four times what one segment re-scored, and
+at least 400. The filter applies to both steps. `QDRANT_OVERSAMPLING` still scales
+the pool.
+
+The second step costs about 2 ms of CPU, so it is used only where it saves disk
+reads: when the filter admits about 150,000 points or more, told by Qdrant's own
+estimate (under a millisecond, kept for five minutes per filter), or lists 5,000
+records or more. Narrower searches, and any whose size cannot be told, are sent
+as before.
+
+Measured on 1M synthetic 1536-dimensional points in 12 segments, Qdrant 1.20.2
+with 4 CPUs and 2 GiB: a query not seen before took 0.16 s instead of 0.53 s, a
+search sent as four phrasings 0.87 s instead of 2.5 s, and with eight such
+searches at once 8.7 s instead of 24 s. Searches over 2% or 0.2% of the points
+took as long as before. Recall against exact search was the same, and 200 of 200
+result lists were identical. On 200,000 vectors built to be nearly tied,
+recall@102 was 0.927 against 0.928 (`bits2`) and 0.940 against 0.940 (int8).
+
+Binary copies and the coarser TurboQuant ones keep the re-score per segment: on
+the nearly tied vectors a 1-bit copy lost 16 to 22 points of recall with one pool.
+
 ### Filtered searches (ACORN)
 
 On Qdrant 1.16 or later the dense leg asks for ACORN (`max_selectivity` 0.7, a

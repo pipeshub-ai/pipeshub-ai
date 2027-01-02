@@ -290,7 +290,7 @@ class TestStoreSize:
     def _counting(points: dict[tuple[str, str], int]) -> Any:  # noqa: ANN401
         db = _vector_db(sparse=False, text=True, batches=[])
         db.filter_collection = AsyncMock(side_effect=lambda must=None, **_kw: {"must": dict(must or {})})
-        db.count_points = AsyncMock(side_effect=lambda name, flt: points.get((name, flt["must"].get("orgId")), 0))
+        db.estimate_points = AsyncMock(side_effect=lambda name, flt: points.get((name, flt["must"].get("orgId")), 0))
         return db
 
     @pytest.mark.asyncio
@@ -300,7 +300,7 @@ class TestStoreSize:
         svc.collection_registry.resolve_for_query = AsyncMock(return_value=["col-1", "col-2"])
 
         assert await svc.lexical_store_chunks("o1", "u1") == 150
-        for call in db.count_points.await_args_list:
+        for call in db.estimate_points.await_args_list:
             assert call.args[1]["must"] == {"orgId": "o1"}
 
     @pytest.mark.asyncio
@@ -321,7 +321,7 @@ class TestStoreSize:
         svc.collection_registry.resolve_for_query = AsyncMock(return_value=["col-1"])
 
         assert [await svc.lexical_store_chunks(o, "u1") for o in ("o1", "o1", "o2")] == [120, 120, 7]
-        assert db.count_points.await_count == 2
+        assert db.estimate_points.await_count == 2
         points[("col-1", "o1")] = 500
         monkeypatch.setattr(mod, "_STORE_CHUNKS_TTL_SECONDS", 0)
         assert await svc.lexical_store_chunks("o1", "u1") == 500
@@ -330,7 +330,7 @@ class TestStoreSize:
     async def test_a_store_that_cannot_count_makes_the_size_unknown(self) -> None:
         db = _vector_db(sparse=False, text=True, batches=[])
         db.filter_collection = AsyncMock(return_value={})
-        db.count_points = AsyncMock(side_effect=NotImplementedError)
+        db.estimate_points = AsyncMock(side_effect=NotImplementedError)
         svc = _service(db, _graph(), containers_on=False)
         svc.collection_registry.resolve_for_query = AsyncMock(return_value=["col-1", "col-2"])
 

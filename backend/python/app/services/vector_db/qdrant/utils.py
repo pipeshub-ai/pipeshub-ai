@@ -19,6 +19,7 @@ from qdrant_client.http.models import (  # type: ignore
     MinShould,
     NearestQuery,
     PayloadField,
+    Prefetch,
     QuantizationSearchParams,
     QueryRequest,
     Range,
@@ -74,6 +75,15 @@ ACORN_MAX_SELECTIVITY = 0.7
 # The first release that counts a term's document frequency over a filter's points instead of the whole collection.
 SCOPED_IDF_MIN_SERVER = (1, 19, 0)
 
+# The pool ``rescored_once`` re-scores for the collection: this many times what Qdrant would re-score in one segment, and
+# never fewer points than the floor. On 200k nearly tied vectors in 17 segments, 1x lost 7-11 points of recall and 2x up to
+# 2.6; 4x stayed within 0.1 at depth 102, and a depth of 22 needed about 350 points for the same.
+RESCORE_POOL_FACTOR = 4
+MIN_RESCORE_POOL = 400
+# (kind, encoding) of the copies that order candidates well enough for one pool. A 1-bit binary copy does not: on the same
+# vectors one pool of 4x lost 16-22 points of recall, so binary and the coarser TurboQuant copies keep a pool per segment.
+ONE_POOL_QUANTIZATIONS = frozenset({("turbo", "bits2"), ("scalar", None)})
+
 
 def env_number(name: str, default: float, minimum: float, maximum: float, cast: type) -> float:
     """Read a finite number in [minimum, maximum] from the environment, else warn and use ``default``."""
@@ -125,6 +135,45 @@ def default_rescore(quantization: Optional[DenseQuantization]) -> tuple[Optional
 # Every admitted point scored on its full-precision vector: ``ignore`` skips the quantized pass, so no oversampling decides which
 # points reach the rescore.
 EXACT_SEARCH_PARAMS = SearchParams(exact=True, quantization=QuantizationSearchParams(ignore=True))
+
+
+def rescore_pool(leg: QueryRequest, quantization: DenseQuantization | None, segments: int | None) -> int | None:
+    """How many points one re-score for the collection reads per shard for this leg (``segments``: per shard); None where ``rescored_once`` leaves the leg alone."""
+    quantized = leg.params.quantization if leg.params is not None else None
+    if not segments or quantized is None or not quantized.rescore or not quantized.oversampling:
+        return None
+    if quantization is None or (quantization.kind.value, quantization.encoding) not in ONE_POOL_QUANTIZATIONS:
+        return None
+    per_segment = math.ceil(leg.limit * quantized.oversampling)
+    pool = max(per_segment * RESCORE_POOL_FACTOR, MIN_RESCORE_POOL)
+    return pool if pool < per_segment * segments else None
+
+
+def rescored_once(leg: QueryRequest, quantization: DenseQuantization | None, segments: int | None) -> QueryRequest:
+    """A dense leg whose full-precision re-score reads one pool for the whole collection instead of one per segment.
+
+    Asked to re-score, Qdrant reads the originals of ``limit * oversampling`` candidates in **every segment** before it
+    merges them. Segments are capped, so those random reads grow with the collection: over 2,400 per query for 1M points
+    in 12 segments, and a search in a collection larger than the page cache waited for the disk. Here the quantized copy
+    picks one pool over all segments (the prefetch) and only that pool is scored on the originals. Both steps are one
+    request, and Qdrant applies the leg's filter to both.
+
+    Returned as it is: a leg that does not re-score, one of a quantization too coarse for a single pool
+    (``ONE_POOL_QUANTIZATIONS``) or not known, and one in a collection of so few segments (or of an unknown number) that
+    this would not read less.
+    """
+    pool = rescore_pool(leg, quantization, segments)
+    if pool is None:
+        return leg
+    return leg.model_copy(update={
+        "prefetch": [Prefetch(
+            query=leg.query,
+            using=leg.using,
+            limit=pool,
+            params=leg.params.model_copy(update={"quantization": QuantizationSearchParams(rescore=False)}),
+        )],
+        "params": EXACT_SEARCH_PARAMS,  # every point of the pool is scored, never an approximate walk over them
+    })
 
 
 def dense_search_params(quantization: Optional[DenseQuantization] = None, *, acorn: bool = False) -> SearchParams:

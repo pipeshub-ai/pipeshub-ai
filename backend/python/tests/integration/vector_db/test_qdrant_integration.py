@@ -6,6 +6,8 @@ Run: pytest tests/integration/vector_db/test_qdrant_integration.py -m integratio
 """
 
 import asyncio
+from unittest.mock import AsyncMock
+
 import pytest
 
 from app.services.vector_db.models import (
@@ -284,3 +286,44 @@ class TestQdrantMutations:
             # No assertion — just verify it doesn't raise
         finally:
             await qdrant_service.delete_collection(col)
+
+
+# ---------------------------------------------------------------------------
+# One re-score for the collection (rescored_once)
+# ---------------------------------------------------------------------------
+
+class TestOneRescoreForTheCollection:
+    async def test_the_pool_keeps_the_access_filter_and_the_exact_ranking(self, qdrant_service, monkeypatch) -> None:
+        """Qdrant applies the request's filter to the pool as well: no other org's point, and no point outside the reader's
+        records, takes a place in it, however much nearer it is."""
+        from app.services.vector_db.qdrant import qdrant as provider
+
+        col = make_collection("qdrant")
+        near, far = [1.0] + [0.0] * (DIM - 1), [0.0, 1.0] + [0.0] * (DIM - 2)
+
+        def vector(i: int) -> list[float]:
+            return [a + b * (0.2 + i / 500) for a, b in zip(near, far, strict=True)]
+
+        def points(org: str, first: int, vectors) -> list[VectorPoint]:
+            return [
+                VectorPoint(id=point_id(f"{org}-{i}"), dense_vector=v, payload={"metadata": {"orgId": org, "virtualRecordId": f"v{i % 2}"}})
+                for i, v in enumerate(vectors, first)
+            ]
+
+        sent = []
+        monkeypatch.setattr(provider, "rescored_once", lambda leg, q, n, _real=provider.rescored_once: sent.append(_real(leg, q, n)) or sent[-1])
+        try:
+            await qdrant_service.create_collection(col, make_collection_config())
+            # 1,500 points of another org nearer than anything the reader may see: a pool picked without the filter holds only those.
+            await qdrant_service.upsert_points(col, points("other", 0, [near] * 1500))
+            await qdrant_service.upsert_points(col, points("org1", 0, [vector(i) for i in range(400)]))
+            flt = await qdrant_service.filter_collection(must={"orgId": "org1", "virtualRecordId": "v1"})
+            request = HybridSearchRequest(dense_query=near, filter=flt, limit=60)
+            await qdrant_service._dense_quantization(col)
+            qdrant_service._collection_sizes()[col] = (40, 1_000_000, frozenset())  # as a large collection has
+            monkeypatch.setattr(qdrant_service, "_admits_many", AsyncMock(return_value=True))
+            [found] = await qdrant_service.query_nearest_points(col, [request])
+        finally:
+            await qdrant_service.delete_collection(col)
+        assert sent and sent[-1].prefetch
+        assert [hit.id for hit in found] == [point_id(f"org1-{i}") for i in range(1, 121, 2)]
