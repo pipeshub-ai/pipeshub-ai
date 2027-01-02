@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.connection_limit import refuse_any_connection_limit
 from app.api.middlewares.auth import require_scopes
@@ -307,6 +308,43 @@ async def delete_artifact(
     for name, readers in told.items():
         await sharing.notify_deleted(actor, name, readers)
     return Response(status_code=HttpStatusCode.NO_CONTENT.value)
+
+
+# A person's pins, and the file being pinned beside them: the Node API's MAX_KEPT_PINS is one less.
+MAX_PINNED_ASKED = 201
+
+
+class PinnedArtifactsRequest(BaseModel):
+    """Names no organization and no person: both are the token's."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    # None too: the Node API asks for a person without a pin as well.
+    artifactIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(max_length=MAX_PINNED_ASKED)
+
+
+@artifacts_router.post(
+    "/api/v1/artifacts/open",
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ)), Depends(refuse_any_connection_limit)],
+)
+async def list_open_artifacts(
+    request: Request,
+    body: PinnedArtifactsRequest,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+) -> dict:
+    """Those of these artifacts that the caller can open, by the check of ``GET /api/v1/artifacts/{artifact_id}``.
+
+    Called by the Node API with the person's own token, for the files they pinned. An artifact that is not in the answer is closed to
+    them, missing or could not be decided, and nothing tells which."""
+    actor = _actor_from_request(request)
+    try:
+        opened = await ArtifactGalleryService(graph_provider).open_among(actor, body.artifactIds)
+    except ArtifactNotFoundError:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="User not found") from None
+    except PermissionVerificationUnavailableError as e:
+        raise _access_unknown() from e
+    shown = {"artifact_id", "name", "artifact_type", "mime_type"}
+    return {"open": [item.model_dump(by_alias=True, include=shown) for item in opened]}
 
 
 MAX_COPY_ARTIFACTS = 50

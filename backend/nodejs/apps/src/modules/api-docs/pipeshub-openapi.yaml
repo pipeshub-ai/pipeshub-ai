@@ -317,6 +317,7 @@ tags:
   - name: Dashboards
     description: |
       Numbers, charts and lists of records that a person keeps, counted each time for whoever is looking, from what they can open.
+      With them, what a person has pinned: dashboards and files.
       Not offered yet: these addresses answer `404` until a release turns them on.
   - name: Prompt Library
     description: |
@@ -26742,6 +26743,41 @@ components:
         timezoneOf:
           type: string
           enum: [viewer, dashboard]
+    PinnedItem:
+      type: object
+      additionalProperties: false
+      required: [kind, id, title, pinnedAt]
+      properties:
+        kind:
+          type: string
+          enum: [dashboard, artifact]
+        id:
+          type: string
+          description: As its own API names it. Do not build or read one.
+        title:
+          type: string
+        artifactType:
+          type: string
+          description: Of a file, such as `IMAGE`.
+        mimeType:
+          type: string
+          description: Of a file.
+        pinnedAt:
+          type: string
+          format: date-time
+    PinnedItemList:
+      type: object
+      additionalProperties: false
+      required: [items, incomplete]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/PinnedItem'
+        incomplete:
+          type: boolean
+          description: Something could not be read just now, so an item may be missing. It is still pinned.
     # -------------------- Prompt Library Schemas --------------------
     LibraryPrompt:
       type: object
@@ -41652,7 +41688,8 @@ paths:
               ("The identity this application acts as no longer exists", "... is disabled"). While the
               identity is being restored the grant answers `503` instead.
 
-            A refusal is never `server_error`: that code is only PipesHub's own failure, answered `500`.
+            A refusal is never `server_error`: that code is only PipesHub's own failure, answered `500`
+            (a token exchange answers `503` `temporarily_unavailable` instead).
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -41684,7 +41721,8 @@ paths:
                 $ref: '#/components/schemas/OAuthErrorResponse'
         '500':
           description: |
-            PipesHub could not complete the request (for example, its store did not answer, or a stored
+            PipesHub could not complete the request, other than a token exchange, which answers `503`
+            (for example, its store did not answer, or a stored
             client secret no longer decrypts): the flat OAuth body `{ "error": "server_error",
             "error_description": "The authorization server could not complete the request" }`. The
             description is always that text; the cause is in PipesHub's log. Retry later.
@@ -41710,6 +41748,9 @@ paths:
             used. The client was not refused: keep the code or refresh token, and retry with a newly
             signed `client_assertion` (a new `jti`): the one sent may already be recorded as used. The
             `error_description` is then "The authorization server could not complete the request".
+
+            Also any failure on PipesHub's side during a token exchange (for example, its store did not
+            answer): keep the `subject_token` and retry.
 
             Any other failure on PipesHub's side is the `500`.
           content:
@@ -60132,11 +60173,11 @@ paths:
         person never waits on an upload that is then refused.
 
         **Query:** `kind` is `files` (default; a knowledge base upload: embedding model and file storage chosen,
-        and a chat model when a named file is a spreadsheet or an image, or when no `name` is given, since the
-        file may then be either) or `attachment` (a chat attachment: file storage chosen). `name` may repeat,
-        one per file already chosen; it is read only for its extension.
+        and a chat model when a named file is an image) or `attachment` (a chat attachment: file storage
+        chosen). `name` may repeat, one per file already chosen; it is read only for its extension. Without a
+        `name`, only what every file needs is checked, so an image may still be refused: ask again with its name.
 
-        **Answer:** `200` with `ready: true` when the upload would pass. Otherwise `424` `SETUP_REQUIRED`
+        **Answer:** `200` with `ready: true` when an upload of the named files would pass. Otherwise `424` `SETUP_REQUIRED`
         naming everything that is missing at once. A setting that cannot be read counts as ready, as it
         does on the upload routes. Nothing is stored. Any signed-in member may ask.
       operationId: getUploadReadiness
@@ -90797,6 +90838,143 @@ paths:
 
         '424':
           $ref: '#/components/responses/SetupRequired'
+  # -------------------- Pins --------------------
+  /pins:
+    get:
+      tags:
+        - Dashboards
+      summary: List what you have pinned
+      description: >-
+        The dashboards and files you have pinned and can open now, the latest first. One that you cannot open is left out, and is back when it opens again.
+      operationId: listPins
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Your pinned items
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PinnedItemList'
+        '401':
+          description: >-
+            No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app has pins: a token of any other kind is refused (`APP_SESSION_REQUIRED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /pins/{kind}/{id}:
+    parameters:
+      - name: kind
+        in: path
+        required: true
+        description: "`dashboard` or `artifact`."
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      tags:
+        - Dashboards
+      summary: Pin an item
+      description: >-
+        Pins a dashboard or a file that you can open now. Nobody else can tell. One that is pinned already stays as it was.
+      operationId: pinItem
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The pinned item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PinnedItem'
+        '400':
+          description: The body is something else than an empty object (`VALIDATION_ERROR`). None is needed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: >-
+            No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app has pins: a token of any other kind is refused (`APP_SESSION_REQUIRED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            Nothing here that you can pin. The same answer for an item you cannot open, for one that does not exist and for a kind that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            You see as many pinned items as one person can have. Unpin some to pin another (`error.reasonCode` `too_many_pins`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          description: >-
+            Whether you can open the item could not be read now. Try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      tags:
+        - Dashboards
+      summary: Unpin an item
+      description: >-
+        Takes the item off your list. The answer is the same when it was not on it.
+      operationId: unpinItem
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: It is not pinned
+        '401':
+          description: >-
+            No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app has pins: a token of any other kind is refused (`APP_SESSION_REQUIRED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
   # -------------------- Skills --------------------
   /api-toolsets/validate:
     post:

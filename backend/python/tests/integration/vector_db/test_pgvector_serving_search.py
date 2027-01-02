@@ -206,7 +206,7 @@ async def test_the_record_id_path_does_not_carry_the_filter(store) -> None:
     assert {r["metadata"]["virtualRecordId"] for r in out.results} <= Viewer().admitted()
 
 
-async def test_a_filter_that_hides_many_rows_does_not_make_the_lexical_leg_report_degraded(store) -> None:
+async def test_a_filter_that_hides_many_rows_does_not_make_the_lexical_leg_report_degraded(store, env) -> None:  # noqa: F811
     """More rows match the query than the leg can ask for, and the stamps hide nearly all of them: the unchanged request reports nothing for the rows
     the access check will drop, and the served one must not report them as a degraded search.
 
@@ -223,6 +223,10 @@ async def test_a_filter_that_hides_many_rows_does_not_make_the_lexical_leg_repor
     for s in range(0, len(hidden), 500):
         await store.upsert_points("records", hidden[s:s + 500])
     await store.upsert_points("records", visible)
+    admin = await env.admin()
+    # As autovacuum would: without statistics the leg's statements are planned 20 times slower, and on a busy host they pass its one second.
+    await admin.execute("ANALYZE retrieval.points, retrieval.group_members, retrieval.postings")
+    await admin.close()
     flt = ScopeFilter(current=frozenset({"c1"}), readable_groups=frozenset({"g1"}), version=SCOPE_FIELDS_VERSION, generation=GENERATION, defer=True)
     arms = FilterExpression(must=[FieldCondition(key="metadata.orgId", value=A)], should=[FieldCondition(key="recordGroupIds", values=["g1", "g2"])])
     for scope in (None, flt):

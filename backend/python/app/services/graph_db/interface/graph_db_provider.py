@@ -5532,6 +5532,22 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    async def get_artifact_details(self, user_id: str, org_id: str, artifact_ids: Sequence[str]) -> list[dict]:
+        """``get_artifact_detail`` for each of ``artifact_ids``, in no order, one that it hides left out. Neo4j and
+        PostgreSQL read them in one statement, however many there are, and of two edges of the user give the OWNER's row.
+        ArangoDB keeps this body, a read for each. A failed read raises."""
+        found = [await self.get_artifact_detail(user_id, org_id, artifact_id) for artifact_id in dict.fromkeys(artifact_ids)]
+        return [row for row in found if row]
+
+    async def get_record_grants(self, record_ids: Sequence[str], transaction: str | None = None) -> dict[str, list[dict]]:
+        """The permission edges onto each of these records, as ``get_edges_to_node`` gives them; a record without any may be
+        left out. In one statement on Neo4j and PostgreSQL; ArangoDB keeps this body, a read for each. A failed read raises."""
+        return {
+            record_id: await self.get_edges_to_node(
+                f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.PERMISSION.value, transaction, raise_on_error=True)
+            for record_id in dict.fromkeys(record_ids)
+        }
+
     # ==================== Group Operations ====================
 
     @abstractmethod
@@ -5708,6 +5724,26 @@ class IGraphDBProvider(ABC):
     async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
         """The persons of ``org_id`` stored under one of ``source_keys`` (exact keys), in the row shape of
         :meth:`get_people_by_source_key_range`. A failed read raises."""
+        pass
+
+    @abstractmethod
+    async def get_connector_accounts(
+        self, org_id: str, connector_id: str, *, node_ids: list[str] | None = None,
+        source_ids: list[str] | None = None, source_keys: list[str] | None = None,
+    ) -> list[dict[str, str]]:
+        """The accounts of ``connector_id`` that people of ``org_id`` hold, matched by the person or by the account:
+
+        - a membership: each ``userAppRelation`` to the connector's app that carries a ``sourceUserId``, from a user of
+          the org (as :meth:`get_user_by_source_id` reads one) or from a person of the org (an external collaborator,
+          as :meth:`ensure_app_membership` writes one), for a node in ``node_ids`` or a ``sourceUserId`` in
+          ``source_ids``: ``{"collection": "users" or "person", "id", "sourceUserId"}``;
+        - an outsider's key: each person of the org in ``node_ids``, or stored under one of ``source_keys`` (exact
+          keys), with its ``sourceKey``: ``{"collection": "person", "id", "sourceKey"}``. Which keys are this
+          connector's is the caller's to say (``connectors.core.interfaces.connector.identity``).
+
+        Bounded by what is asked: one read of each side, never one per id. Nothing asked reads nothing. A failed read
+        raises: an account read as "nobody" would turn a record that names the person into a miss.
+        """
         pass
 
     @abstractmethod

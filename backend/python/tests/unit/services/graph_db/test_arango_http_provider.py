@@ -226,6 +226,26 @@ class TestConnect:
         assert mock_http_client.typed_guards["messages"] is guard
 
     @pytest.mark.asyncio
+    async def test_connect_guards_the_webpages_schema_by_its_own_generation(self, provider, mock_config_service) -> None:
+        """An older start put the webpages rule back without the labels; a guard that knows the generation widens it."""
+        from app.schema.arango.documents import (
+            WEBPAGE_SCHEMA_GENERATION,
+            webpage_record_schema,
+        )
+
+        with patch("app.services.graph_db.arango.arango_http_provider.ArangoHTTPClient") as mock_http_cls:
+            mock_http_client = AsyncMock()
+            mock_http_client.connect.return_value = True
+            mock_http_client.database_exists.return_value = True
+            mock_http_cls.return_value = mock_http_client
+            assert await provider.connect() is True
+        guard = provider._typed_schema_guards["webpages"]
+        assert (guard._collection, guard.generation, guard._schema) == (
+            "webpages", WEBPAGE_SCHEMA_GENERATION, webpage_record_schema,
+        )
+        assert mock_http_client.typed_guards["webpages"] is guard
+
+    @pytest.mark.asyncio
     async def test_connect_db_not_exists_creates(self, provider, mock_config_service):
         with patch(
             "app.services.graph_db.arango.arango_http_provider.ArangoHTTPClient"

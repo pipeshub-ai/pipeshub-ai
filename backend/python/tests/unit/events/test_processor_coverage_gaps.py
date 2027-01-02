@@ -1283,7 +1283,7 @@ class TestNoLanguageModelConfigured:
 
         with pytest.raises(DocumentProcessingError) as exc:
             await _collect(
-                proc.process_excel_document("a.xlsx", "r1", 1, "UPLOAD", "o1", b"PK", "vr1")
+                proc.process_image("r1", b"png", "vr1")  # a picture cannot be read without a model
             )
 
         # Stored as the record's failure reason as-is, with no "Failed to process document" prefix.

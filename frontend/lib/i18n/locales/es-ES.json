@@ -222,6 +222,7 @@
     "uploadFailedDefault": "Error al subir",
     "uploadIncomplete": "Subida incompleta",
     "serverError": "Error al subir en el servidor",
+    "pictureNeedsModel": "Las imágenes necesitan un modelo de IA para poder leerse. Cuando haya uno conectado, vuelve a subir esta imagen.",
     "skippedFolderFailed": "Omitido: error al crear la carpeta",
     "genericFailureHint": "Error al subir. Inténtelo de nuevo o use un tipo de archivo admitido.",
     "ariaFailed": "{{name}}, error al subir",
@@ -511,6 +512,20 @@
       "label": "Fuente eliminada",
       "hint": "Su contenido se eliminó porque se eliminó una fuente de la que procedía. Vuelve a ejecutar el chat para crearlo de nuevo."
     }
+  },
+  "pins": {
+    "title": "Archivos y paneles fijados",
+    "seeAll": "Ver todo",
+    "pin": "Fijar",
+    "unpin": "Desfijar",
+    "pinNamed": "Fijar {{name}}",
+    "unpinNamed": "Desfijar {{name}}",
+    "pinFailed": "No se pudo fijar",
+    "unpinFailed": "No se pudo desfijar",
+    "incomplete": "No se pudieron cargar algunos elementos fijados. Siguen fijados.",
+    "loadFailed": "No se pudieron cargar sus elementos fijados",
+    "dashboard": "Panel",
+    "file": "Archivo"
   },
   "notifications": {
     "title": "Notificaciones",
@@ -4707,6 +4722,8 @@
         "title": "El conector está actualmente habilitado",
         "message": "{{name}} está actualmente habilitado. Para {{action}}, se deshabilitará automáticamente primero. ¿Desea continuar?",
         "messageNoName": "Este conector está actualmente habilitado. Para {{action}}, se deshabilitará automáticamente primero. ¿Desea continuar?",
+        "restartMessage": "{{name}} está activado. Para guardar los cambios, PipesHub lo desactiva un momento y lo vuelve a activar, lo que inicia una sincronización con la nueva configuración.",
+        "restartProceed": "Guardar y reiniciar",
         "removeMessage": "{{name}} se deshabilitará y se eliminará con todos sus registros. Esta acción no se puede deshacer.",
         "proceed": "Deshabilitar y continuar",
         "proceeding": "Deshabilitando...",
@@ -12786,7 +12803,11 @@
     },
     "member": {
       "title": "La configuración del espacio de trabajo no está terminada",
-      "body": "Pide al administrador del espacio de trabajo que termine de configurarlo."
+      "body": "Pide al administrador del espacio de trabajo que termine de configurarlo.",
+      "llm": {
+        "title": "Aún no hay ningún modelo de IA configurado",
+        "body": "Pide al administrador del espacio de trabajo que conecte uno. Podrás hacer tu pregunta aquí en cuanto esté listo."
+      }
     },
     "askAgain": "Preguntar ahora",
     "dismiss": "Descartar"

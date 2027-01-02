@@ -132,8 +132,12 @@ interface ConnectorsState {
   connectorTypeInfo: Connector | null;
   /** Show configuration success dialog */
   showConfigSuccessDialog: boolean;
+  /** The connector a save switched off, which the success dialog is turning back on by itself. */
+  autoStartingId: string | null;
   /** Newly created connector ID (for success dialog) */
   newlyConfiguredConnectorId: string | null;
+  /** That connector's type: its dialog shows on that type's page only. */
+  newlyConfiguredConnectorType: string | null;
   /** Bumped after connector list should refetch (create/save/delete). */
   catalogRefreshToken: number;
   /** IDs of instances we've optimistically removed; filtered out of list updates until the backend stops returning them. */
@@ -250,7 +254,8 @@ interface ConnectorsState {
   setInstancePanelTab: (tab: InstancePanelTab) => void;
   setConnectorTypeInfo: (connector: Connector | null) => void;
   setShowConfigSuccessDialog: (show: boolean) => void;
-  setNewlyConfiguredConnectorId: (id: string | null) => void;
+  setAutoStartingId: (id: string | null) => void;
+  setNewlyConfiguredConnectorId: (id: string | null, type?: string) => void;
   /** Update the name of a connector instance in all relevant store slices. */
   renameConnectorInstance: (connectorId: string, newName: string) => void;
 }
@@ -342,7 +347,9 @@ const initialState = {
   instancePanelTab: 'overview' as InstancePanelTab,
   connectorTypeInfo: null as Connector | null,
   showConfigSuccessDialog: false,
+  autoStartingId: null as string | null,
   newlyConfiguredConnectorId: null as string | null,
+  newlyConfiguredConnectorType: null as string | null,
   catalogRefreshToken: 0,
   deletedInstanceIds: [] as string[],
   removingInstanceIds: [] as string[],
@@ -1004,11 +1011,18 @@ export const useConnectorsStore = create<ConnectorsState>()(
       setShowConfigSuccessDialog: (show) =>
         set((s) => {
           s.showConfigSuccessDialog = show;
+          if (!show) s.autoStartingId = null;
         }),
 
-      setNewlyConfiguredConnectorId: (id) =>
+      setAutoStartingId: (id) =>
+        set((s) => {
+          s.autoStartingId = id;
+        }),
+
+      setNewlyConfiguredConnectorId: (id, type) =>
         set((s) => {
           s.newlyConfiguredConnectorId = id;
+          s.newlyConfiguredConnectorType = type ?? null;
         }),
 
       renameConnectorInstance: (connectorId, newName) =>

@@ -65,7 +65,8 @@ const { ProjectConversationsSidebar } = await import('../project-conversations-s
 const { SIDEBAR_LISTS_STALE_MS } = await import('../../constants');
 const { holdTitle, resetHeldTitlesForTests } = await import('@/chat/utils/held-titles');
 
-const row = (id: string) => ({
+// The rail puts the latest activity first: one time for a whole list, or a tick of the clock between two rows swaps them.
+const row = (id: string, at = Date.now()) => ({
   _id: id,
   title: `Chat ${id}`,
   sessionType: 'chat',
@@ -74,13 +75,13 @@ const row = (id: string) => ({
   isShared: false,
   isArchived: false,
   status: 'complete',
-  lastActivityAt: Date.now(),
+  lastActivityAt: at,
   createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z',
 });
 
-const listed = (ids: string[]) => ({
-  conversations: ids.map(row),
+const listed = (ids: string[], at = Date.now()) => ({
+  conversations: ids.map((id) => row(id, at)),
   pagination: { page: 1, limit: 10, totalCount: ids.length, totalPages: 1 },
 });
 

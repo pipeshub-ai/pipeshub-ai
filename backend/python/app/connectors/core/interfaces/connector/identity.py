@@ -57,6 +57,30 @@ def person_source_key(connector_name: object, connector_id: str, source_id: str,
     return f"{namespace}:{source_id}" if account_id else local_source_key(connector_id, source_id)
 
 
+def person_source_keys(connector_name: object, connector_id: str, source_id: str) -> tuple[str, ...]:
+    """Every key a person the connector names by ``source_id`` may be stored under: its key now, the connector's own key
+    from before it joined a namespace (until the people merge job re-keys it), and the per-connector key of an id read
+    from another field."""
+    return tuple(dict.fromkeys((
+        person_source_key(connector_name, connector_id, source_id),
+        legacy_source_key(connector_id, source_id),
+        local_source_key(connector_id, source_id),
+    )))
+
+
+def source_id_of_key(connector_name: object, connector_id: str, source_key: str) -> str | None:
+    """The source id a person's key stores for this connector (``person_source_keys`` read back); None for a key of
+    another connector, or of a person the merge job has folded."""
+    namespace = identity_namespace(connector_name)
+    prefixes = [local_source_key(connector_id, ""), legacy_source_key(connector_id, "")]
+    if namespace is not None:
+        prefixes.append(f"{namespace}:")
+    for prefix in prefixes:
+        if source_key.startswith(prefix) and len(source_key) > len(prefix):
+            return source_key[len(prefix):]
+    return None
+
+
 def connectors_in(namespace: str) -> frozenset[str]:
     """The connector types of ``namespace``."""
     return IDENTITY_NAMESPACES[namespace]

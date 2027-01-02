@@ -159,6 +159,7 @@ from app.schema.arango.documents import (
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
     USER_SCHEMA_GENERATION,
+    WEBPAGE_SCHEMA_GENERATION,
     agent_schema,
     agent_skill_candidates_schema,
     agent_skill_versions_schema,
@@ -621,6 +622,7 @@ MAX_REINDEX_DEPTH = 100  # Maximum depth for reindexing records (unlimited depth
 TYPED_SCHEMA_GUARDS: tuple[tuple[str, dict[str, Any], int], ...] = (
     (CollectionNames.MAILS.value, mail_record_schema, MAIL_SCHEMA_GENERATION),
     (CollectionNames.MESSAGES.value, message_record_schema, MESSAGE_SCHEMA_GENERATION),
+    (CollectionNames.WEBPAGES.value, webpage_record_schema, WEBPAGE_SCHEMA_GENERATION),
 )
 
 # Collection definitions with their schemas
@@ -863,7 +865,7 @@ def _aql_log_removed(collection: str, old: str = "OLD", *, suffix: str = "") -> 
 
 #: The field of a ``recordValues`` tombstone (the Unix time in seconds its record was deleted), and how long the TTL index
 #: keeps it: far longer than one write of resolved values (at most ``attr_rev.FEED_PAGE_MAX`` rows) takes.
-_RECORD_VALUES_GONE_AT = "goneAt"
+RECORD_VALUES_GONE_AT = "goneAt"
 RECORD_VALUES_TOMBSTONE_TTL_S = 600
 
 
@@ -881,7 +883,7 @@ def _aql_remove_record_values(collection: str, old: str = "OLD", *, suffix: str 
         return ""
     return f"""
         LET valuesRemoved{suffix} = (FOR gone IN ({old} == null ? [] : [{old}])
-            LET tombstone = {{orgId: gone.orgId, connectorId: gone.connectorId, {_RECORD_VALUES_GONE_AT}: DATE_NOW() / 1000}}
+            LET tombstone = {{orgId: gone.orgId, connectorId: gone.connectorId, {RECORD_VALUES_GONE_AT}: DATE_NOW() / 1000}}
             UPSERT {{_key: gone._key}} INSERT MERGE(tombstone, {{_key: gone._key}}) REPLACE tombstone IN {attr_rev.RECORD_VALUES})"""
 
 
@@ -3361,7 +3363,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         if not await self.http_client.ensure_persistent_index(attr_rev.RECORD_VALUES, ["orgId", "connectorId"],
                                                               name="record_values_org_connector"):
             raise RuntimeError("the record values index could not be created")
-        await self.http_client.ensure_ttl_index(attr_rev.RECORD_VALUES, _RECORD_VALUES_GONE_AT, RECORD_VALUES_TOMBSTONE_TTL_S,
+        await self.http_client.ensure_ttl_index(attr_rev.RECORD_VALUES, RECORD_VALUES_GONE_AT, RECORD_VALUES_TOMBSTONE_TTL_S,
                                                 name="record_values_tombstone_ttl")
         self.__dict__["_record_values_ready"] = True
 
@@ -12491,6 +12493,60 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         )
         return [dict(r) for r in rows or []]
 
+    async def get_connector_accounts(
+        self, org_id: str, connector_id: str, *, node_ids: list[str] | None = None,
+        source_ids: list[str] | None = None, source_keys: list[str] | None = None,
+    ) -> list[dict[str, str]]:
+        """See :meth:`IGraphDBProvider.get_connector_accounts`: a user's or a person's links by the edge index on
+        ``_from``, or by the account over the app's links (``_to``), as ``get_user_by_source_id`` reads one; an
+        outsider's key by document key or by ``(orgId, sourceKey)``."""
+        ids = sorted({str(i) for i in node_ids or () if i})
+        accounts = sorted({str(i) for i in source_ids or () if i})
+        keys = sorted({str(k) for k in source_keys or () if k})
+        if not org_id or not connector_id or not (ids or accounts or keys):
+            return []
+        users, people = CollectionNames.USERS.value, CollectionNames.PEOPLE.value
+        links = CollectionNames.USER_APP_RELATION.value
+        rows = await self.http_client.execute_aql(
+            f"""
+            LET app = CONCAT("{CollectionNames.APPS.value}/", @connector_id)
+            LET by_user = (
+                FOR coll IN ["{users}", "{people}"]
+                    FOR uid IN @ids
+                        LET u = DOCUMENT(CONCAT(coll, "/", uid))
+                        FILTER u != null AND u.orgId == @org_id
+                        FOR e IN {links}
+                            FILTER e._from == u._id AND e._to == app AND e.sourceUserId != null
+                            RETURN {{collection: coll, id: u._key, sourceUserId: e.sourceUserId}}
+            )
+            LET by_account = LENGTH(@accounts) == 0 ? [] : (
+                FOR e IN {links}
+                    FILTER e._to == app AND e.sourceUserId IN @accounts
+                    LET coll = PARSE_IDENTIFIER(e._from).collection
+                    FILTER coll IN ["{users}", "{people}"]
+                    LET u = DOCUMENT(e._from)
+                    FILTER u != null AND u.orgId == @org_id
+                    RETURN {{collection: coll, id: u._key, sourceUserId: e.sourceUserId}}
+            )
+            LET by_person = (
+                FOR pid IN @ids
+                    LET p = DOCUMENT(CONCAT("{people}/", pid))
+                    FILTER p != null AND p.orgId == @org_id AND p.sourceKey != null
+                    RETURN {{collection: "{people}", id: p._key, sourceKey: p.sourceKey}}
+            )
+            LET by_key = LENGTH(@keys) == 0 ? [] : (
+                FOR p IN {people}
+                    FILTER p.orgId == @org_id AND p.sourceKey IN @keys
+                    RETURN {{collection: "{people}", id: p._key, sourceKey: p.sourceKey}}
+            )
+            FOR row IN UNION_DISTINCT(by_user, by_account, by_person, by_key)
+                SORT row.collection, row.id, row.sourceUserId, row.sourceKey
+                RETURN row
+            """,
+            bind_vars={"org_id": org_id, "connector_id": connector_id, "ids": ids, "accounts": accounts, "keys": keys},
+        )
+        return [{k: str(v) for k, v in dict(r).items() if v is not None} for r in rows or []]
+
     @staticmethod
     def _has_edges(var: str, collections: Iterable[str]) -> str:
         """An AQL expression: whether the vertex id ``var`` has an edge in one of ``collections``."""
@@ -17309,7 +17365,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 RETURN row.k
             """,
             {"@records": CollectionNames.RECORDS.value, "@values": attr_rev.RECORD_VALUES, "org_id": org_id,
-             "gone_at": _RECORD_VALUES_GONE_AT,
+             "gone_at": RECORD_VALUES_GONE_AT,
              "rows": [{"k": row.key, "c": row.connector_id, "n": row.attr_rev, "v": row.stored()} for row in ordered]},
         )
         return list(written or [])
