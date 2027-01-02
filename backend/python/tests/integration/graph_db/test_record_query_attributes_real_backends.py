@@ -34,6 +34,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.sources.atlassian.jira import custom_attributes as jira_attributes
 from app.connectors.sources.github.issue_labels import (
     attribute_kit_for as github_kit_for,
 )
@@ -139,6 +140,9 @@ class Graph:
     def key(self, field_id: str) -> str:
         return f"{self.apps['jira']}/{field_id}"
 
+    def account(self, who: str) -> str:
+        return f"{self.org}-acc-{who}"
+
     def stored(self, spec: Spec) -> dict[str, Any]:
         """The stored claim fields of a record, in the claim writer's encoding: keys are scoped to the Jira site."""
         values = {self.key(k): v for k, v in (spec.values or {}).items()}
@@ -217,8 +221,10 @@ async def _seed(g: Graph) -> None:
     ann = f"{g.org}-ann"
     await graph.batch_upsert_nodes([{"id": ann, "userId": ann, "orgId": g.org, "email": f"ann@{g.org}.test",
                                      "fullName": "Ann", "isActive": True}], C.USERS.value)
+    # Ann's Jira account id, as the user sync links it: what a user picker value names her by.
     await graph.batch_create_edges([_edge(ann, C.USERS.value, key, C.APPS.value, syncState="COMPLETED",
-                                          lastSyncUpdate=1) for key in g.apps.values()], C.USER_APP_RELATION.value)
+                                          lastSyncUpdate=1, **({"sourceUserId": g.account("ann")} if name == "jira" else {}))
+                                    for name, key in g.apps.items()], C.USER_APP_RELATION.value)
     await _add(g, SPECS)
 
 
@@ -774,3 +780,43 @@ async def test_a_jira_file_or_comment_neither_holds_nor_lacks_a_jira_key(seeded:
     lines = {u.label: u.count for u in grouped.unassigned}
     assert lines[f"({g.key(SEV)} does not apply)"] == 2
     assert lines[f"(no {g.key(SEV)})"] == 1
+
+
+APPROVER, REVIEWERS = "customfield_10091", "customfield_10092"
+_CT = "com.atlassian.jira.plugin.system.customfieldtypes:"
+
+
+async def test_a_jira_user_picker_answers_who_it_names_over_readable_issues_only(seeded: Graph) -> None:
+    """Values as the Jira adapter reads them from an issue: Ann approves a (readable) and e (not readable to her), Bob
+    approves c, b names an account with no usable id. "Approver is me" finds a alone and never counts e. c names someone
+    else, but Jira keeps no list of the accounts it could not name, so it is unknown rather than a miss, as is b."""
+    g = seeded
+    site = [{"id": APPROVER, "name": "Approver", "custom": True, "schema": {"type": "user", "custom": _CT + "userpicker"}},
+            {"id": REVIEWERS, "name": "Reviewers", "custom": True,
+             "schema": {"type": "array", "items": "user", "custom": _CT + "multiuserpicker"}}]
+    defs, _ = jira_attributes.catalog_definitions(site, connector_id=g.apps["jira"], connector_name="JIRA")
+    by_field = {d.key.rpartition("/")[2]: d for d in defs}
+    issues = {
+        "a": {APPROVER: {"accountId": g.account("ann")}, REVIEWERS: [{"accountId": g.account("bob")}]},
+        "b": {APPROVER: {"accountType": "app"}},
+        "c": {APPROVER: {"accountId": g.account("bob")}, REVIEWERS: [{"accountId": g.account("ann")}]},
+        "e": {APPROVER: {"accountId": g.account("ann")}},
+    }
+    for name, issue in issues.items():
+        values = jira_attributes.issue_attributes(issue, by_field)
+        await _set_claims(g, g.rid(name), {"sourceAttributes": encode_map(values)})
+    binding = attr.AttributeBinding({d.key: d for d in defs}, frozenset(d.key for d in defs))
+
+    async def ask(field_id: str) -> Any:  # noqa: ANN401
+        query = RecordQuery.model_validate({"where": [{"field": g.key(field_id), "in": ["me"]}], "limit": 50})
+        return await run_record_query(g.graph, _context(g), query, attributes=binding, anchor=TimeAnchor(NOW),
+                                      window=3, people_and_companies=True)
+
+    approver = await ask(APPROVER)
+    assert {r["record_id"] for r in approver.rows} == {g.rid("a")}
+    assert approver.total == 1
+    # b (an unreadable value), c (an account nobody is known for), and d and h (values not read at their version).
+    assert approver.unknown == {g.key(APPROVER): 4}
+    reviewers = await ask(REVIEWERS)
+    assert {r["record_id"] for r in reviewers.rows} == {g.rid("c")}
+    assert reviewers.unknown == {g.key(REVIEWERS): 3}  # a's Bob, d and h

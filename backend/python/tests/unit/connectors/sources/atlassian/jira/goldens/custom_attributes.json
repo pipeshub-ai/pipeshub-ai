@@ -68,7 +68,7 @@
    },
    {}
   ],
-  "left_out": 9
+  "left_out": 15
  },
  "unbounded": {
   "definitions": [
@@ -159,8 +159,41 @@
     "connectorId": "jira-site-1",
     "connectorName": "JIRA",
     "description": "",
+    "key": "jira-site-1/customfield_10055",
+    "label": "Approver",
+    "origin": "connector",
+    "type": "person",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10056",
+    "label": "Reviewers",
+    "origin": "connector",
+    "type": "person",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
     "key": "jira-site-1/customfield_10057",
     "label": "Code",
+    "origin": "connector",
+    "type": "keyword",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10058",
+    "label": "Fix in",
     "origin": "connector",
     "type": "keyword",
     "visibility": "record"
@@ -185,7 +218,7 @@
     "label": "Has spaces in id?",
     "origin": "connector",
     "type": "number",
-    "visibility": "record"
+    "visibility": "restricted"
    },
    {
     "aliases": [
@@ -197,6 +230,39 @@
     "description": "",
     "key": "jira-site-1/customfield_10064",
     "label": "Customer tier",
+    "origin": "connector",
+    "type": "keyword",
+    "visibility": "restricted"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10065",
+    "label": "Risk score",
+    "origin": "connector",
+    "type": "number",
+    "visibility": "restricted"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10066",
+    "label": "Owning group",
+    "origin": "connector",
+    "type": "keyword",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10067",
+    "label": "Found in",
     "origin": "connector",
     "type": "keyword",
     "visibility": "record"
@@ -223,7 +289,7 @@
     "label": "Odd id",
     "origin": "connector",
     "type": "number",
-    "visibility": "record"
+    "visibility": "restricted"
    }
   ],
   "fetched": [
@@ -234,10 +300,16 @@
    "customfield_10051",
    "customfield_10052",
    "customfield_10053",
+   "customfield_10055",
+   "customfield_10056",
    "customfield_10057",
+   "customfield_10058",
    "customfield_10060",
    "customfield_10063",
    "customfield_10064",
+   "customfield_10065",
+   "customfield_10066",
+   "customfield_10067",
    "customfield_10300",
    "customfield_x"
   ],
@@ -256,14 +328,32 @@
      "beta"
     ],
     "jira-site-1/customfield_10053": "EMEA / France",
+    "jira-site-1/customfield_10055": "u:abc",
+    "jira-site-1/customfield_10056": [
+     "u:r1",
+     "u:r2"
+    ],
+    "jira-site-1/customfield_10058": [
+     "2.0",
+     "2.1"
+    ],
     "jira-site-1/customfield_10060": "CC-7",
     "jira-site-1/customfield_10064": "Platinum",
+    "jira-site-1/customfield_10065": 7,
+    "jira-site-1/customfield_10066": "platform-team",
+    "jira-site-1/customfield_10067": "1.9",
     "jira-site-1/customfield_10300": "Q3"
    },
    {
     "jira-site-1/customfield_10016": 0,
     "jira-site-1/customfield_10050": "Silver",
     "jira-site-1/customfield_10053": "APAC",
+    "jira-site-1/customfield_10055": {
+     "$unreadable": "read_failed"
+    },
+    "jira-site-1/customfield_10056": {
+     "$unreadable": "read_failed"
+    },
     "jira-site-1/customfield_10057": "X-1"
    },
    {

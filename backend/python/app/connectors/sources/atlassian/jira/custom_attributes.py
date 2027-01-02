@@ -1,14 +1,22 @@
 """Jira custom fields as attribute catalog entries and record attribute values.
 
 Jira's field list (``/rest/api/3/field``, ``/rest/api/2/field``) says each custom
-field's id, name and type. A field becomes a catalog attribute when its values
-can be filtered and counted: numbers, dates, single and multi selects, cascading
-selects, labels-like string lists and short text. Long text belongs to text
-search, and people to the person roles, so neither is an attribute.
+field's id, name and type (``schema.type``, ``schema.items`` for a list, ``schema.custom``
+for the custom type). A field becomes a catalog attribute when its values can be
+filtered and counted: numbers, dates, single and multi selects, cascading selects,
+labels-like string lists, short text and URLs, version and group pickers, the Team
+field, and user pickers. Long text belongs to text search. A user picker's value is a person
+(``u:<accountId>``, the id the user sync stores), resolved at plan time like any
+PERSON attribute; the issue's own assignee, reporter and creator stay person roles.
+A project picker is left out: it may name a project the reader cannot open.
+Sprints and story points are read as the ticket's iterations and points
+(``work_fields.py``), so they are not attributes here.
 
-Jira has no per-user field security (a field configuration hides a field for a
-project, not for a person), so every attribute here is visible to whoever may
-read the issue.
+Jira has no per-user field security of its own (a field configuration hides a field
+for a project, not for a person), so a field of one of Jira's own types is visible to
+whoever may read the issue. A type an app defines (a Forge or Connect field) may
+be hidden by that app from some readers, which the field list does not say: such a
+field is RESTRICTED.
 
 ``JiraAttributeSource`` is Jira's adapter for the shared kit
 (``app.connectors.core.attributes``); the functions below keep the names the
@@ -23,6 +31,7 @@ from typing import Any
 from app.connectors.core.attributes import kit as attribute_kit
 from app.connectors.core.attributes.kit import AttributeKit
 from app.connectors.core.attributes.source import AttributeSource, FieldSpec, Unreadable
+from app.modules.attributes import source_refs
 from app.modules.attributes.definition import Cardinality
 from app.modules.record_index.catalog import (
     AttributeDefinition,
@@ -39,18 +48,58 @@ MAX_FETCHED_ATTRIBUTES = attribute_kit.MAX_FETCHED_FIELDS
 #: Whoever may read an issue: Jira shows a field to every reader of the issue or to none of them.
 ISSUE_READER = "issue_reader"
 
+_BUILT_IN = "com.atlassian.jira.plugin.system.customfieldtypes:"
+#: Jira's built-in custom field types, by the type keys ``POST /rest/api/3/field`` lists (``CustomFieldDefinitionJsonBean``
+#: in the REST v3 spec), each with its attribute type and whether it holds one value or several (the spec's default
+#: value kinds: ``user.single`` / ``multi.user.select``, ``version.single`` / ``version.multiple``,
+#: ``grouppicker.single`` / ``grouppicker.multiple``, ``option.single`` / ``option.multiple``). A user picker's, version
+#: picker's and group picker's type is taken only from here, never from ``schema.type``.
+_BUILT_IN_TYPES: dict[str, tuple[AttributeType, Cardinality]] = {
+    **{_BUILT_IN + k: v for k, v in {
+        "select": (AttributeType.KEYWORD, Cardinality.ONE),
+        "radiobuttons": (AttributeType.KEYWORD, Cardinality.ONE),
+        "multiselect": (AttributeType.KEYWORD, Cardinality.MANY),
+        "multicheckboxes": (AttributeType.KEYWORD, Cardinality.MANY),
+        "cascadingselect": (AttributeType.KEYWORD, Cardinality.ONE),
+        "datepicker": (AttributeType.DATE, Cardinality.ONE),
+        "datetime": (AttributeType.DATE, Cardinality.ONE),
+        "float": (AttributeType.NUMBER, Cardinality.ONE),
+        "importid": (AttributeType.NUMBER, Cardinality.ONE),
+        "labels": (AttributeType.KEYWORD, Cardinality.MANY),
+        "textfield": (AttributeType.KEYWORD, Cardinality.ONE),
+        "url": (AttributeType.KEYWORD, Cardinality.ONE),
+        "readonlyfield": (AttributeType.KEYWORD, Cardinality.ONE),
+        "userpicker": (AttributeType.PERSON, Cardinality.ONE),
+        "multiuserpicker": (AttributeType.PERSON, Cardinality.MANY),
+        "version": (AttributeType.KEYWORD, Cardinality.ONE),
+        "multiversion": (AttributeType.KEYWORD, Cardinality.MANY),
+        "grouppicker": (AttributeType.KEYWORD, Cardinality.ONE),
+        "multigrouppicker": (AttributeType.KEYWORD, Cardinality.MANY),
+    }.items()},
+    # The Team field: its schema type is ``any``; its value is a team by ``name``
+    # (https://developer.atlassian.com/platform/teams/components/team-field-in-jira-rest-api).
+    "com.atlassian.teams:rm-teams-custom-field-team": (AttributeType.KEYWORD, Cardinality.ONE),
+}
+#: Any other custom type (Jira Software's, an app's) is typed by ``schema.type``, and only as a number, a date, an option
+#: or a string: never a person, a version or a group. These are the types a Forge custom field declares
+#: (https://developer.atlassian.com/platform/forge/manifest-reference/modules/jira-custom-field/) plus ``option``, which
+#: the REST v3 spec's field examples show; ``option-with-child`` has no official source, so such a field is left out.
 _SCALAR_TYPES: dict[str, AttributeType] = {
     "number": AttributeType.NUMBER,
     "date": AttributeType.DATE,
     "datetime": AttributeType.DATE,
     "string": AttributeType.KEYWORD,
     "option": AttributeType.KEYWORD,
-    "option-with-child": AttributeType.KEYWORD,
 }
 _ARRAY_ITEMS: dict[str, AttributeType] = {"option": AttributeType.KEYWORD, "string": AttributeType.KEYWORD}
-#: Custom types whose string values are long text or machinery, not values to filter on.
+#: Custom type namespaces of Jira's own fields: the built-in types, Jira Software's and the Team field. Jira shows their
+#: values to every reader of the issue. Any other type is an app's, whose values the app may hide from some readers: a
+#: Connect app's type is keyed under a ``com.atlassian.`` plugin namespace too, so no broader prefix is open.
+_JIRA_OWN_TYPE_PREFIXES = (_BUILT_IN, "com.pyxis.greenhopper.jira:", "com.atlassian.teams:")
+#: Custom types whose values are long text, a project the reader may not open, or machinery, not values to filter on.
 _SKIPPED_CUSTOM = frozenset({
-    "com.atlassian.jira.plugin.system.customfieldtypes:textarea",
+    _BUILT_IN + "textarea",
+    _BUILT_IN + "project",
     "com.pyxis.greenhopper.jira:gh-lexo-rank",
     "com.pyxis.greenhopper.jira:gh-epic-color",
     "com.pyxis.greenhopper.jira:gh-sprint",
@@ -58,9 +107,20 @@ _SKIPPED_CUSTOM = frozenset({
 })
 
 
+def _custom(field_def: Mapping[str, Any]) -> str:
+    schema = field_def.get("schema") or {}
+    return str(schema.get("custom") or "") if isinstance(schema, Mapping) else ""
+
+
 def attribute_type(field_def: Mapping[str, Any]) -> AttributeType | None:
     schema = field_def.get("schema") or {}
-    if not isinstance(schema, Mapping) or str(schema.get("custom") or "") in _SKIPPED_CUSTOM:
+    custom = _custom(field_def)
+    if not isinstance(schema, Mapping) or custom in _SKIPPED_CUSTOM:
+        return None
+    if custom in _BUILT_IN_TYPES:
+        return _BUILT_IN_TYPES[custom][0]
+    if custom.startswith(_BUILT_IN):
+        # A built-in type the spec does not list: not typed from a guess.
         return None
     kind = str(schema.get("type") or "")
     if kind == "array":
@@ -68,9 +128,26 @@ def attribute_type(field_def: Mapping[str, Any]) -> AttributeType | None:
     return _SCALAR_TYPES.get(kind)
 
 
-def _is_array(field_def: Mapping[str, Any]) -> bool:
+def _cardinality(field_def: Mapping[str, Any]) -> Cardinality:
+    custom = _custom(field_def)
+    if custom in _BUILT_IN_TYPES:
+        return _BUILT_IN_TYPES[custom][1]
     schema = field_def.get("schema") or {}
-    return isinstance(schema, Mapping) and str(schema.get("type") or "") == "array"
+    return Cardinality.MANY if isinstance(schema, Mapping) and str(schema.get("type") or "") == "array" else Cardinality.ONE
+
+
+def _audiences(field_def: Mapping[str, Any]) -> frozenset[str] | None:
+    """Every issue reader for a field of Jira's own type; None (not said, so restricted) for an app's."""
+    return JiraAttributeSource.record_audiences if _custom(field_def).startswith(_JIRA_OWN_TYPE_PREFIXES) else None
+
+
+def _person(user: Mapping[str, Any]) -> Any:  # noqa: ANN401
+    """A user picker's value in the stored PERSON form; a user with no usable account id is a value we cannot read,
+    never an empty one."""
+    try:
+        return source_refs.account(user.get("accountId"))
+    except source_refs.InvalidRef:
+        return Unreadable.READ_FAILED
 
 
 def _field_order(field_id: str) -> tuple[int, str]:
@@ -91,18 +168,23 @@ class JiraAttributeSource(AttributeSource):
         if attr_type is None or not field_id or not name:
             return None
         return FieldSpec(
-            field_id=field_id, label=name, type=attr_type, audiences=self.record_audiences,
+            field_id=field_id, label=name, type=attr_type, audiences=_audiences(raw),
             aliases=tuple(str(c) for c in raw.get("clauseNames") or () if str(c) != field_id and "[" not in str(c)),
             # A multi select or a labels-like list holds several values: each is matched and grouped on its own.
-            cardinality=Cardinality.MANY if _is_array(raw) else Cardinality.ONE,
+            cardinality=_cardinality(raw),
         )
 
     def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
         if isinstance(raw, Mapping):
+            if "accountId" in raw or "accountType" in raw:
+                return _person(raw)
             if "value" in raw:
                 child = raw.get("child")
                 child_value = child.get("value") if isinstance(child, Mapping) else None
                 return f"{raw['value']} / {child_value}" if child_value else raw["value"]
+            if raw.get("isVisible") is False:
+                # A team the connector's account may not see is named for it alone: not a value every reader sees.
+                return Unreadable.READ_FAILED
             if raw.get("name") is not None:
                 return raw["name"]
             # An option given by id alone (no value, no name): the source holds a value we cannot read.
