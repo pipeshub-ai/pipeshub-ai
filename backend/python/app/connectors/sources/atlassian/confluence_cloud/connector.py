@@ -51,6 +51,7 @@ from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
+    ReaderWrittenInitError,
 )
 from app.connectors.core.base.connector.failure_notices import (
     ReconnectRequiredError,
@@ -1107,7 +1108,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             raise
         except Exception as e:
             self.logger.error(f"Connection test failed: {e}", exc_info=True)
-            raise ConnectorInitError(
+            raise ReaderWrittenInitError(
                 f"Couldn't reach Confluence at {self._site_url_for_messages()}. "
                 "Check the site URL and that it can be reached from PipesHub."
             ) from e
@@ -1116,9 +1117,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         if status == HttpStatusCode.SUCCESS.value:
             self.logger.info("✅ Confluence connector connection test passed")
             return True
-        self.logger.error(f"Connection test failed with status: {status if status else 'No response'}")
+        self.logger.warning(f"Confluence connection test failed with status: {status if status else 'No response'}")
         message = await self._connection_error_message(status, response)
-        raise ConnectorInitError(message) from ApiCallError(message, status_code=status)
+        raise ReaderWrittenInitError(message) from ApiCallError(message, status_code=status)
 
     def _site_url_for_messages(self) -> str:
         """The site this connector talks to, for error messages."""
@@ -2311,7 +2312,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             elif last_sync_time:
                 self.logger.debug(f"🔄 Incremental sync: Fetching folders modified after {modified_after}")
             else:
-                self.logger.debug(f"🆕 Full sync: Fetching all folders (first time)")
+                self.logger.debug("🆕 Full sync: Fetching all folders (first time)")
 
             # Pagination variables — v1 content/search may use start (offset) or cursor
             batch_size = 50

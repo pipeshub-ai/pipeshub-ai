@@ -92,6 +92,11 @@ class ConnectorInitError(Exception):
     as a failure, so raising it there is safe."""
 
 
+class ReaderWrittenInitError(ConnectorInitError):
+    """A ``ConnectorInitError`` whose text we wrote ourselves: it names the app and the next step, and quotes nothing from the
+    app's answer or from the network. Only such a text is shown when the app is down (``outage_status_for``)."""
+
+
 def oauth_app_not_linked_error() -> ConnectorInitError:
     """The error for a sign-in connector whose saved settings name no OAuth app.
 

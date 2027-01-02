@@ -53,7 +53,7 @@ async def _call(runtime: RuntimeHelper, *answers: GitHubResponse, service: objec
 
 
 def _logged(c: MagicMock) -> str:
-    return " ".join(str(call.args) for call in c.logger.error.call_args_list)
+    return " ".join(str(call.args) for call in (*c.logger.error.call_args_list, *c.logger.warning.call_args_list))
 
 
 @pytest.mark.parametrize("config", [

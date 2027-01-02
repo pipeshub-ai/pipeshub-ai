@@ -216,7 +216,8 @@ const transientError = (
   // A 503 or 504 is about the service, so only a line we know a person wrote
   // survives; anything else would be our topology on someone's screen.
   const keepDetail =
-    detail.length > 0 && (statusCode === 429 || isReaderWritten(detail));
+    detail.length > 0 &&
+    (statusCode === 429 || isReaderWritten(detail) || namesFailedSource(error));
   const message = keepDetail
     ? detail
     : `${TRANSIENT_FALLBACK[statusCode]} ${retryHint(retry)}`;
@@ -544,6 +545,16 @@ const upstreamFailure = (
     { status },
   );
 
+/**
+ * The connector service marks a 502 or 504 whose words name the connected app
+ * that failed (Confluence, Jira), written for the person who set it up. Without
+ * the mark a 5xx body describes our own internals.
+ */
+const SOURCE_OUTAGE_HEADER = 'x-source-outage';
+const namesFailedSource = (
+  answer: { headers?: Record<string, unknown> } | undefined,
+): boolean => answer?.headers?.[SOURCE_OUTAGE_HEADER] === '1';
+
 const errorForStatus = (
   statusCode: number,
   errorDetail: string,
@@ -599,6 +610,16 @@ const errorForStatus = (
       break;
   }
   const integer = Number.isInteger(statusCode);
+  if (
+    statusCode === 502 &&
+    namesFailedSource(source) &&
+    detailText(bodyDetail)
+  ) {
+    // The connected app failed, not a service of ours: the connector's sentence says which app and what to do.
+    return withCause(markClientSafe(new BadGatewayError(errorDetail, coded)), {
+      status: statusCode,
+    });
+  }
   if (integer && statusCode >= 500 && statusCode <= 599) {
     // The service's own words describe its internals, so the reader gets the
     // plain sentence. A 502's code (an MCP server it could not list, a runner

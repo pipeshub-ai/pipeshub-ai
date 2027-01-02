@@ -144,9 +144,9 @@ CONNECTORS: dict[str, Factory] = {
         ConfluenceDataCenterPersonalConnector, external_client=MagicMock(),
         _get_fresh_datasource=_ds(get_spaces_v1=fail)), None),
     "jira_cloud": lambda fail: (_bare(
-        JiraConnector, data_source=MagicMock(), _get_fresh_datasource=_ds(get_current_user=fail)), None),
+        JiraConnector, site_url="https://acme.atlassian.net", data_source=MagicMock(), _get_fresh_datasource=_ds(get_current_user=fail)), None),
     "jira_data_center": lambda fail: (_bare(
-        JiraDataCenterConnector, data_source=MagicMock(), _get_fresh_datasource=_ds(get_current_user_v2=fail)), None),
+        JiraDataCenterConnector, site_url="https://jira.example", data_source=MagicMock(), _get_fresh_datasource=_ds(get_current_user_v2=fail)), None),
     "azure_files": lambda fail: (_bare(AzureFilesConnector, data_source=MagicMock(), _access_problem=fail), None),
     "bookstack": lambda fail: (_bare(BookStackConnector, data_source=MagicMock(
         list_books=fail, list_users=AsyncMock(), list_roles=AsyncMock(), list_audit_log=AsyncMock())), None),

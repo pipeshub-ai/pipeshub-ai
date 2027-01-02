@@ -33,6 +33,11 @@ Use these instead of writing a new one.
 
 A request to an address the deployment refuses raises `AddressNotAllowedError` (`app/sources/client/http/address_guard.py`) before anything is sent. Its message names the address and the rule, so show it. It is not an `httpx.HTTPError`, and an `except httpx.HTTPError` does not catch it. In `test_connection_and_access`, raise `ConnectorInitError(str(e))` from it. In `stream_record`, `to_stream_error` turns it into a 409 that carries the message.
 
+When a connector cannot start (`init()`, `test_connection_and_access()`), say which kind of failure it is:
+
+- **Something the admin has to fix** (a refused key, a missing grant): `ConnectorInitError(text)`. It answers 400 with your text.
+- **The source is down, slow or limiting:** `raise ReaderWrittenInitError(text) from cause`. The status (429, 502 or 504) is read from the cause, so it is required: an `ApiCallError` with the status, or a `ConnectionError` when nothing answered. Use this type only for a sentence you wrote yourself that names the app and the next step; never put the source's answer or a network error in it. The gateway hides the text of a plain `ConnectorInitError` raised from an outage behind a 502 or 504, because it may quote a host or an address. Do not rely on that: turning a connector on answers a 502 as a 400 with the text, so leave network details out of it. Without words of your own, let the error through: the route maps it. The exceptions of `exception.py` are the exception: they are `HTTPException`s, which the route passes on unchanged, so raise an `ApiCallError` with their status instead.
+
 If your vendor's errors have a stable shape, write one small function in the connector package that turns a vendor exception or response into `"<code>: <message> (HTTP <status>)"`, the way `sanitize_graph_error` does, and use it at every log site. That keeps the format the same across the connector and keeps secrets out in one place.
 
 ## Examples

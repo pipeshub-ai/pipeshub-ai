@@ -196,7 +196,11 @@ async def test_connection_and_access_status_branches(configure_mock, expect_ok: 
     ds.get_current_user_v2 = AsyncMock(return_value=resp)
 
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
-        assert await conn.test_connection_and_access() is expect_ok
+        if expect_ok:
+            assert await conn.test_connection_and_access() is True
+        else:
+            with pytest.raises(ConnectorInitError, match="HTTP 403"):
+                await conn.test_connection_and_access()
 
 
 @pytest.mark.asyncio

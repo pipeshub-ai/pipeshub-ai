@@ -8,6 +8,7 @@ actually builds the instance.
 """
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -17,6 +18,7 @@ from app.connectors.core.base.connector.connector_service import ConnectorInitEr
 from app.connectors.sources.github_teams import connector as connector_mod
 from app.connectors.sources.github_teams.common.apps import GitHubTeamsApp
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
+from app.utils.api_call import ApiCallError
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -241,6 +243,18 @@ class TestConnectionAndAccess:
 
         with pytest.raises(ConnectorInitError, match="GitHub gave no time to wait"):
             await GitHubTeamsConnector.test_connection_and_access(c)
+
+    @pytest.mark.parametrize(("dropped", "answered"), [("ConnectError", 502), ("ReadTimeout", 504)])
+    async def test_a_dropped_connection_is_an_outage_and_not_wrong_credentials(self, dropped: str, answered: int) -> None:
+        c = make_mock_connector()
+        res = failed_response("connection failed")
+        res.exception_type = dropped
+        c.runtime.ds_call = AsyncMock(return_value=res)
+
+        with pytest.raises(ApiCallError) as err:
+            await GitHubTeamsConnector.test_connection_and_access(c)
+        assert err.value.status_code == answered
+        assert c.logger.log.call_args.args[0] == logging.WARNING
 
     async def test_exception_returns_false(self) -> None:
         c = make_mock_connector()

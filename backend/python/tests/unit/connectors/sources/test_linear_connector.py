@@ -246,6 +246,8 @@ class TestLinearConnectorInit:
         failed_response = MagicMock()
         failed_response.success = False
         failed_response.message = "Unauthorized"
+        failed_response.status_code = 400
+        failed_response.errors = None
         mock_ds.organization = AsyncMock(return_value=failed_response)
 
         with patch(

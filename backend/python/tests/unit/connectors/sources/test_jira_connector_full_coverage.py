@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes, ProgressStatus, RecordRelations
 from app.connectors.sources.atlassian.jira_cloud.connector import (
     BATCH_PROCESSING_SIZE,
@@ -1273,8 +1274,8 @@ class TestTestConnectionAndAccess:
         mock_ds.get_current_user = AsyncMock(return_value=_make_mock_response(401))
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
-        result = await connector.test_connection_and_access()
-        assert result is False
+        with pytest.raises(ConnectorInitError, match=r"rejected the credentials \(HTTP 401\)"):
+            await connector.test_connection_and_access()
 
     @pytest.mark.asyncio
     async def test_exception(self):

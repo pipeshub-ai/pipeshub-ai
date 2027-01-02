@@ -309,6 +309,22 @@ describe('what this module writes reaches the client', () => {
     expect(sent.message).to.not.include('10.0.0.4')
   })
 
+  for (const status of [502, 504]) {
+    it(`a ${status} the connector service marks as the connected app's own keeps the connector's words`, () => {
+      const words = 'Confluence at https://acme.atlassian.net did not answer the connection test (HTTP 503). Try again in a few minutes.'
+      const marked = sendThroughMiddleware(
+        handleBackendError({ statusCode: status, data: { detail: words }, headers: { 'x-source-outage': '1' } }, 'Get filter field options'),
+      )
+      expect(marked.status).to.equal(status)
+      expect(marked.message).to.equal(words)
+      const unmarked = sendThroughMiddleware(
+        handleBackendError({ statusCode: status, data: { detail: words } }, 'Get filter field options'),
+      )
+      expect(unmarked.status).to.equal(status)
+      expect(unmarked.message).to.not.include('Confluence')
+    })
+  }
+
   it('RL-9: no reasonCode from metadata that is not a machine code, nor on infrastructure failures', () => {
     expect(sendThroughMiddleware(new BadRequestError('no', { reasonCode: 'Not A Code' })).error).to.not.have.property('reasonCode')
     expect(sendThroughMiddleware(new BadRequestError('no', { reasonCode: 7 })).error).to.not.have.property('reasonCode')

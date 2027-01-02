@@ -186,7 +186,7 @@ class TestLinearInit:
             mock_ds = MagicMock()
             mock_ds.organization = AsyncMock(return_value=_mock_response(success=False, message="fail"))
             with patch("app.connectors.sources.linear.connector.LinearDataSource", return_value=mock_ds):
-                with pytest.raises(ConnectorInitError, match="fail"):
+                with pytest.raises(ConnectorInitError, match="Linear did not answer"):
                     await connector.init()
 
     @pytest.mark.asyncio
@@ -218,6 +218,7 @@ class TestLinearInit:
         mock_ds.organization = AsyncMock(side_effect=list(responses))
         with patch("app.connectors.sources.linear.connector.LinearClient") as mock_client_cls, \
                 patch("app.connectors.sources.linear.connector.LinearDataSource", return_value=mock_ds), \
+                patch("app.connectors.sources.linear.connector.renew_access_token", new=AsyncMock(return_value="it is not renewed")), \
                 patch("app.connectors.sources.linear.connector.asyncio.sleep", new=AsyncMock()):
             mock_client_cls.build_from_services = AsyncMock(return_value=MagicMock())
             return connector, mock_ds, await connector.init()

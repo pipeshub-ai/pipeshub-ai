@@ -41,6 +41,7 @@ from app.connectors.core.attributes.type_gen_floor import type_gen_floor
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
+    ReaderWrittenInitError,
 )
 from app.connectors.core.base.connector.failure_notices import (
     note_token_accepted,
@@ -207,6 +208,7 @@ from app.sources.client.linear.upload_urls import (
 )
 from app.sources.external.linear.linear import LinearDataSource
 from app.utils import error_class
+from app.utils.api_call import ApiCallError
 from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -699,7 +701,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if not org_response.success:
                 if isinstance(rejected := classify(org_response), LinearAuthError):
                     raise rejected
-                raise Exception(f"Failed to connect to Linear: {org_response.message}")
+                ours = isinstance(rejected, (LinearRateLimited, LinearTransientError))
+                failure = ReaderWrittenInitError if ours else ConnectorInitError
+                raise failure(self._start_failure_message(rejected, org_response.message)) from self._start_failure_cause(rejected)
 
             org_data = org_response.data.get("organization", {}) if org_response.data else {}
             if not org_data:
@@ -713,8 +717,32 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return True
 
         except Exception as e:
+            if isinstance(e, ConnectorInitError):
+                raise  # it says why, with the failure as its cause; the caller logs both
             self.logger.error(f"❌ Failed to initialize Linear client: {e}")
             raise ConnectorInitError(str(e)) from e
+
+    @staticmethod
+    def _start_failure_cause(error: LinearApiError | None) -> Exception | None:
+        """The error the answer's status is read from. Linear can say in the body of a 200 or 400 that it is limiting or
+        failing, so what it said decides, not the HTTP status."""
+        if isinstance(error, LinearRateLimited):
+            cause: Exception = ApiCallError(str(error), status_code=HttpStatusCode.TOO_MANY_REQUESTS.value)
+        elif isinstance(error, LinearTransientError) and (error.status or 0) < HttpStatusCode.INTERNAL_SERVER_ERROR.value:
+            cause = ConnectionError("no answer from Linear")
+        else:
+            return error
+        cause.__cause__ = error  # what Linear said, for the log
+        return cause
+
+    @staticmethod
+    def _start_failure_message(error: Exception | None, answer: str | None) -> str:
+        """What an answer that is not about the credentials means for the person who set the connector up."""
+        if isinstance(error, LinearRateLimited):
+            return "Linear is limiting this account's requests right now. Try again in a few minutes."
+        if isinstance(error, LinearTransientError):
+            return "Linear did not answer the connection test. Try again in a few minutes."
+        return f"Failed to connect to Linear: {answer}"
 
     async def _organization_with_renewed_token(self, refused: GraphQLResponse) -> GraphQLResponse:
         """The organization, asked again after renewing the token Linear refused at start-up. Renewing goes
@@ -723,7 +751,10 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             why = await renew_access_token(self)
         except Exception as e:
             # A renewal that may work next time is no reason to ask the owner to reconnect.
-            raise Exception(f"Linear refused the stored token ({refused.message}), and it could not be renewed now: {e}") from e
+            raise ReaderWrittenInitError(
+                "Linear no longer accepts this connector's sign-in, and it could not be renewed just now. Try again in a few "
+                "minutes; if it keeps failing, reconnect Linear in the connector's settings."
+            ) from e
         if why is not None:
             raise LinearAuthError(
                 f"Linear refused the stored token ({refused.message}), and {why}", HttpStatusCode.UNAUTHORIZED.value
@@ -6406,6 +6437,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             else:
                 self.logger.error(f"❌ Connection test failed: {response.message if hasattr(response, 'message') else 'Unknown error'}")
                 return False
+        except ConnectorInitError:
+            raise  # it says why Linear could not be started
         except Exception as e:
             if is_source_outage(e):
                 raise

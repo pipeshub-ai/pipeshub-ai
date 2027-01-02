@@ -16,9 +16,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.connectors.core.base.connector.failure_notices import SyncRunState
-from app.connectors.core.base.token_service.oauth_service import RefreshTokenInvalidError
+from app.connectors.core.base.token_service.oauth_service import (
+    RefreshTokenInvalidError,
+)
 from app.connectors.sources.github_teams.runtime import RefreshOutcome, RuntimeHelper
 from app.sources.client.github.github import GitHubResponse
+from tests.support.log_capture import assert_not_logged_mock
 from tests.unit.connectors.sources.test_github_teams.conftest import make_mock_connector
 
 pytestmark = pytest.mark.anyio
@@ -472,13 +475,14 @@ class TestRejectedCredentials:
             return await runtime.ds_call(AsyncMock(return_value=self._refused()))
 
     async def test_no_refresh_token_is_logged_with_the_reason_and_counted(self) -> None:
-        c, runtime = self._runtime({"access_token": "tok"})
+        c, runtime = self._runtime({"access_token": "tok-sent-7f3a"})
+        c.external_client.get_client.return_value.get_token.return_value = "tok-sent-7f3a"
         res = await self._call(runtime, MagicMock())
         assert res.status_code == 401
         assert "no refresh token" in str(c.run_state.rejected)
-        assert c.run_state.unrefreshable_token == "tok"
-        logged = " ".join(str(a) for call in c.logger.warning.call_args_list for a in call.args)
-        assert "Bad credentials" in logged and "tok" not in logged.replace("token", "")
+        assert c.run_state.unrefreshable_token == "tok-sent-7f3a"
+        assert "Bad credentials" in " ".join(str(a) for call in c.logger.warning.call_args_list for a in call.args)
+        assert_not_logged_mock(c.logger, "tok-sent-7f3a")
 
     async def test_an_access_token_is_rejected_but_never_counted(self) -> None:
         c, runtime = self._runtime({}, auth_type="API_TOKEN")
