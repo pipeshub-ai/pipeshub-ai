@@ -328,3 +328,26 @@ async def test_the_pages_whose_owed_reads_failed_take_turns_oldest_failure_first
             del stored["b"]  # read: it no longer owes them
     assert reads == ["a", "b", "a"]
     assert connector.pages_sync_point.point["owed_failed"] == ["a"]
+
+
+@pytest.mark.asyncio
+async def test_the_pages_notion_refuses_every_run_take_turns_too() -> None:
+    """Refused, a page stays owed like a failed one. Newest first among them, the newer one would spend every run's
+    budget and the older one would never be read."""
+    connector = _bare()
+    reads: list[str] = []
+
+    async def refused(obj: dict, _type: str, *, recheck_comments: bool = False) -> None:
+        reads.append(obj["id"])
+        connector._requests += 100
+        connector._comments_refused.add(obj["id"])
+
+    connector._records_for_search_object = refused
+    stored = {i: SimpleNamespace(id=f"r-{i}", external_record_id=i, external_revision_id=f"{edited}|bc:owed")
+              for i, edited in (("newer", "2026-03-01T00:00:00.000Z"), ("older", "2026-01-01T00:00:00.000Z"))}
+    for _ in range(3):
+        connector._forget_last_run()
+        connector._owed_budget = 100
+        await connector._read_owed_block_comments({i: {"id": i} for i in stored}, stored)
+    assert reads == ["newer", "older", "newer"]
+    assert connector.pages_sync_point.point["owed_failed"] == ["older", "newer"]
