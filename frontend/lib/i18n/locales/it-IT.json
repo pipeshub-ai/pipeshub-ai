@@ -4847,6 +4847,8 @@
         "title": "Il connettore è attualmente attivo",
         "message": "{{name}} è attualmente attivo. Per {{action}}, verrà prima disattivato automaticamente. Vuoi procedere?",
         "messageNoName": "Questo connettore è attualmente attivo. Per {{action}}, verrà prima disattivato automaticamente. Vuoi procedere?",
+        "restartMessage": "{{name}} è attivo. Per salvare le modifiche, PipesHub lo disattiva per un momento e poi lo riattiva, avviando una sincronizzazione con le nuove impostazioni.",
+        "restartProceed": "Salva e riavvia",
         "removeMessage": "{{name}} verrà disattivato ed eliminato con tutti i suoi record. L'operazione non può essere annullata.",
         "proceed": "Disattiva e procedi",
         "proceeding": "Disattivazione...",

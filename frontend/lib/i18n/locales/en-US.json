@@ -4780,6 +4780,8 @@
         "message": "{{name}} is currently enabled. To {{action}}, it will be automatically disabled first. Do you want to proceed?",
         "messageNoName": "This connector is currently enabled. To {{action}}, it will be automatically disabled first. Do you want to proceed?",
         "removeMessage": "This turns off {{name}} and deletes it with all its records. This cannot be undone.",
+        "restartMessage": "{{name}} is on. To save your changes, PipesHub turns it off for a moment and then on again, which starts a sync with the new settings.",
+        "restartProceed": "Save and restart",
         "proceed": "Disable & proceed",
         "proceeding": "Disabling...",
         "cancel": "Cancel",

@@ -4721,6 +4721,8 @@
         "title": "El conector está actualmente habilitado",
         "message": "{{name}} está actualmente habilitado. Para {{action}}, se deshabilitará automáticamente primero. ¿Desea continuar?",
         "messageNoName": "Este conector está actualmente habilitado. Para {{action}}, se deshabilitará automáticamente primero. ¿Desea continuar?",
+        "restartMessage": "{{name}} está activado. Para guardar los cambios, PipesHub lo desactiva un momento y lo vuelve a activar, lo que inicia una sincronización con la nueva configuración.",
+        "restartProceed": "Guardar y reiniciar",
         "removeMessage": "{{name}} se deshabilitará y se eliminará con todos sus registros. Esta acción no se puede deshacer.",
         "proceed": "Deshabilitar y continuar",
         "proceeding": "Deshabilitando...",

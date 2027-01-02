@@ -4740,6 +4740,8 @@
         "message": "{{name}} 目前已启用。若要{{action}}，系统会先自动将其禁用。是否继续？",
         "messageNoName": "此连接器目前已启用。若要{{action}}，系统会先自动将其禁用。是否继续？",
         "removeMessage": "{{name}} 将被禁用，并连同其所有记录一起删除。此操作无法撤销。",
+        "restartMessage": "{{name}} 已启用。为保存更改，PipesHub 会暂时将其停用，然后重新启用，并使用新设置开始同步。",
+        "restartProceed": "保存并重新启动",
         "proceed": "禁用并继续",
         "proceeding": "正在禁用...",
         "cancel": "取消",
