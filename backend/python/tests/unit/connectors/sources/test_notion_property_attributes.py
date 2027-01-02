@@ -370,7 +370,8 @@ async def test_an_unauthorized_walk_raises_for_the_token_refresh(writing: None) 
         await connector._load_property_definitions()
 
 
-async def test_nothing_is_read_while_values_are_not_written() -> None:
+async def test_nothing_is_read_while_values_are_not_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
     connector, _ = _connector([])
     await connector._load_property_definitions()
     connector._get_fresh_datasource.assert_not_awaited()
