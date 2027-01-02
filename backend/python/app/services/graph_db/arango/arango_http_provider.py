@@ -28539,14 +28539,16 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "message": mg == null ? null : {{inThread: mg.inThread, hasAttachments: mg.hasAttachments,
                                                          hasLinks: mg.hasLinks, hasEdits: mg.hasEdits,
                                                          writerKind: mg.writerKind, appIds: mg.appIds,
-                                                         appNames: mg.appNames}},
+                                                         appNames: mg.appNames, startTs: mg.startTs, endTs: mg.endTs,
+                                                         threadId: mg.threadId}},
                         "webpage": wp == null ? null : {{labels: wp.labels, labelsReadAt: wp.labelsReadAt}},
                         // A ternary, not AND: AQL runs a subquery under AND for every row, and the false branch is lazy from 3.12.1.
                         "attachedFile": (r.recordType IN @attached_file_types) ? LENGTH(FOR af, ae IN 1..1 OUTBOUND r {CollectionNames.NODE_RELATIONS.value}
                             FILTER ae.relationshipType IN @attached_relations AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", af)
                                 AND af.orgId == @org_id AND {aql_live_record("af")}
                             LIMIT 1 RETURN 1) > 0 : false,
-                        "channel": cg == null ? null : {{channelType: cg.channelType, channelSharing: cg.channelSharing}},
+                        "channel": cg == null ? null : {{channelType: cg.channelType, channelSharing: cg.channelSharing,
+                                                         pinnedMessages: cg.pinnedMessages, pinsReadAt: cg.pinsReadAt}},
                         "people": people, "organizations": organizations, "links": links,
                         "extractionStatus": r.extractionStatus, "indexingStatus": r.indexingStatus,
                         "hasIndexedCopy": r.hasIndexedCopy,

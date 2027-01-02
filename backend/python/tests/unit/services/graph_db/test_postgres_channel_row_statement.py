@@ -16,4 +16,5 @@ def test_every_row_read_takes_the_channel_of_the_record_by_its_root_group_key() 
         assert "(SELECT r.doc->>'rootRecordGroupId' AS id OFFSET 0) k" in sql, sql
         assert "sn.org_id = $1 AND sn.coll = (SELECT 'recordGroups'::text) AND sn.id = k.id" in sql, sql
         assert "'channelType', g.doc->'channelType'" in sql and "'channelSharing', g.doc->'channelSharing'" in sql
+        assert "'pinnedMessages', g.doc->'pinnedMessages'" in sql and "'pinsReadAt', g.doc->'pinsReadAt'" in sql
         assert ") AS channel" in sql

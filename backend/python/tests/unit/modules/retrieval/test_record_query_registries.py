@@ -131,11 +131,13 @@ def _stored_fields() -> list[str]:
 
 # Read from more than one stored property, or not as stored (``evaluate._COMPOSED_MAIL``); tested with the mail fields.
 _COMPOSED = frozenset({"recipient_address", "has_attachment", "thread"})
+# Read from the channel's pins beside the record's range, never from a property of its own (test_record_query_chat_pinned).
+_FROM_CHANNEL_PINS = frozenset({"pinned"})
 # A flag read inverted: is_folder is TRUE where the file node stores isFile false.
 _INVERTED = frozenset({"is_folder"})
 
 
-@pytest.mark.parametrize("name", [n for n in _stored_fields() if n not in _COMPOSED])
+@pytest.mark.parametrize("name", [n for n in _stored_fields() if n not in _COMPOSED | _FROM_CHANNEL_PINS])
 def test_field_value_reads_the_row_where_the_registry_says(name: str) -> None:
     spec = FIELDS.get(name) or INTERNAL_FIELDS[name]
     # A flag reads only a stored boolean, as TRUE or FALSE.
@@ -172,7 +174,7 @@ def test_a_field_no_row_part_holds_is_a_key_error(name: str) -> None:
 
 
 @pytest.mark.parametrize("provider", _PROVIDERS, ids=lambda p: p.name)
-@pytest.mark.parametrize("name", _stored_fields())
+@pytest.mark.parametrize("name", [n for n in _stored_fields() if n not in _FROM_CHANNEL_PINS])
 def test_providers_build_the_row_key_the_registry_names(provider: Path, name: str) -> None:
     # The registry is the only map from field to row key, so a provider that renamed a key would read as no value.
     spec = FIELDS.get(name) or INTERNAL_FIELDS[name]

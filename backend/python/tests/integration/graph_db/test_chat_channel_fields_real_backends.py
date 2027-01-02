@@ -20,9 +20,12 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.models.chat_pins import CHANNEL_PINS_PROPERTY, CHANNEL_PINS_READ_AT_PROPERTY
 from app.models.entities import MessageRecord, RecordGroup, RecordGroupType, RecordType
 from app.modules.retrieval.entity_permissions import AdmittedIds
+from app.modules.retrieval.record_query.evaluate import field_value
 from app.modules.retrieval.record_query.pushdown import Pushdown
+from app.utils.clock import use_clock
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
@@ -81,6 +84,11 @@ def _message(org: str, run: str, name: str, channel: str | None) -> MessageRecor
                          record_group_id=channel, root_record_group_id=channel)
 
 
+def _kind_and_sharing(row: dict[str, Any]) -> dict[str, Any]:
+    channel = row.get("channel") or {}
+    return {k: channel.get(k) for k in ("channelType", "channelSharing")}
+
+
 async def test_a_chat_row_carries_its_channels_kind_and_sharing(store: tuple[Any, str, str, dict]) -> None:
     graph, org, run, made = store
     shared = _channel(org, run, "partners", channel_type="PUBLIC", channel_sharing="EXTERNAL")
@@ -94,7 +102,7 @@ async def test_a_chat_row_carries_its_channels_kind_and_sharing(store: tuple[Any
 
     rows = {r["_key"]: r for r in await graph.get_record_query_rows(
         org, admitted=AdmittedIds.for_system_job(org, [r.id for r in records]), pushdown=Pushdown())}
-    assert (rows[f"{run}-in-shared"].get("channel") or {}) == {"channelType": "PUBLIC", "channelSharing": "EXTERNAL"}
+    assert _kind_and_sharing(rows[f"{run}-in-shared"]) == {"channelType": "PUBLIC", "channelSharing": "EXTERNAL"}
     # A channel stored before the kind and sharing were: both unread, never a value.
     assert not any((rows[f"{run}-in-older"].get("channel") or {}).values())
     assert not any((rows[f"{run}-no-channel"].get("channel") or {}).values())
@@ -110,4 +118,41 @@ async def test_a_save_that_did_not_read_the_kind_and_sharing_keeps_them(store: t
     await graph.batch_upsert_records([record])
     made[C.RECORDS.value] = {record.id}
     rows = await graph.get_record_query_rows(org, admitted=AdmittedIds.for_system_job(org, [record.id]), pushdown=Pushdown())
-    assert rows[0]["channel"] == {"channelType": "DM", "channelSharing": "NONE"}
+    assert _kind_and_sharing(rows[0]) == {"channelType": "DM", "channelSharing": "NONE"}
+
+
+NOW = 1_767_225_600_000
+PARENT, REPLY, LATER = "1767200000.000100", "1767200050.000200", "1767200090.000300"
+
+
+async def test_a_chat_row_carries_its_channels_pins_and_its_own_range(store: tuple[Any, str, str, dict]) -> None:
+    """The pair is written to the channel group as the connector writes it (``batch_update_nodes``), a later listing of the
+    channel keeps it, and each record's pinned follows from the row alone."""
+    graph, org, run, made = store
+    channel, unread = _channel(org, run, "general", channel_type="PUBLIC"), _channel(org, run, "unread")
+    await graph.batch_upsert_record_groups([channel, unread])
+    made[C.RECORD_GROUPS.value] = {channel.id, unread.id}
+    await graph.batch_update_nodes([{"id": channel.id, CHANNEL_PINS_PROPERTY: [f"{PARENT}:{REPLY}"],
+                                     CHANNEL_PINS_READ_AT_PROPERTY: NOW - 60_000}], C.RECORD_GROUPS.value)
+    await graph.batch_upsert_record_groups([_channel(org, run, "general", channel_type="PUBLIC")])
+
+    def record(name: str, group: str, start: str, end: str, *, thread: str | None = None) -> MessageRecord:
+        r = _message(org, run, name, group)
+        r.start_ts, r.end_ts, r.in_thread, r.thread_id = start, end, thread is not None, thread
+        return r
+
+    records = [record("channel", channel.id, PARENT, LATER), record("thread", channel.id, PARENT, LATER, thread=PARENT),
+               record("other-thread", channel.id, PARENT, LATER, thread=LATER), record("elsewhere", unread.id, PARENT, LATER)]
+    await graph.batch_upsert_records(records)
+    made[C.RECORDS.value] = {r.id for r in records}
+    rows = {r["_key"]: r for r in await graph.get_record_query_rows(
+        org, admitted=AdmittedIds.for_system_job(org, [r.id for r in records]), pushdown=Pushdown())}
+    shown = rows[f"{run}-thread"]
+    assert (shown["channel"][CHANNEL_PINS_PROPERTY], shown["channel"][CHANNEL_PINS_READ_AT_PROPERTY]) == (
+        [f"{PARENT}:{REPLY}"], NOW - 60_000)
+    assert ((shown["message"]["startTs"], shown["message"]["endTs"], shown["message"]["threadId"])
+            == (PARENT, LATER, PARENT))
+    assert _kind_and_sharing(shown)["channelType"] == "PUBLIC"
+    with use_clock(lambda: NOW):
+        got = {name: field_value(rows[f"{run}-{name}"], "pinned") for name in ("channel", "thread", "other-thread", "elsewhere")}
+    assert got == {"channel": "FALSE", "thread": "TRUE", "other-thread": "FALSE", "elsewhere": None}

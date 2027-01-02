@@ -102,6 +102,7 @@ RECORD_GROUPS_PINNED = {
     4: "7748e9c7d68b5c7e8db83c7d18ef1208ed57f7458307d139ef1929ea778ccf65",  # 3 + sourceAttributes, attrRev, changedAt (group subjects)
     5: "f071595bd793614ba9c9800663995b4e92e172ff1f1cf5421a506bb91c2af301",  # + CONTAINER groupType, CUSTOM SOURCE connectorName
     6: "912ca3920d4140ed4f953d65dd4e90e92cc34a64feae08d3207a55138db8200e",  # + channelType, channelSharing
+    7: "d6176cf9601352943f573ee15b87daa226d8f46bb389feb8bf78fa9435d11740",  # + pinnedMessages, pinsReadAt (together)
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {

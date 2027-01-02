@@ -11,6 +11,12 @@ from app.config.constants.arangodb import (
     PermissionModel,
     ProgressStatus,
 )
+from app.models.chat_pins import (
+    CHANNEL_PIN_MAX_LENGTH,
+    CHANNEL_PINS_PROPERTY,
+    CHANNEL_PINS_READ_AT_PROPERTY,
+    CHANNEL_PINS_STORED_MAX,
+)
 from app.models.entities import RecordGroupType, RecordType
 from app.models.mail_state import (
     MAIL_ATTACHMENT_NAME_MAX_LENGTH,
@@ -1504,6 +1510,8 @@ deal_record_schema = {
     "message": "Document does not match the deal record schema.",
 }
 
+_CHANNEL_PINS_TOGETHER = (CHANNEL_PINS_PROPERTY, CHANNEL_PINS_READ_AT_PROPERTY)
+
 record_group_schema = {
     "rule": {
         "type": "object",
@@ -1556,6 +1564,15 @@ record_group_schema = {
             # channel listing; absent is unknown. Plain strings, so a later value is not refused by an older schema.
             "channelType": {"type": "string"},
             "channelSharing": {"type": "string"},
+            # A chat channel's pinned messages and when they were read (app.models.chat_pins). Absent is unknown and []
+            # is none, so never null.
+            CHANNEL_PINS_PROPERTY: {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": CHANNEL_PIN_MAX_LENGTH},
+                "maxItems": CHANNEL_PINS_STORED_MAX,
+                "uniqueItems": True,
+            },
+            CHANNEL_PINS_READ_AT_PROPERTY: {"type": "integer", "minimum": 0},
             "createdBy":{"type": ["string", "null"]},
             "deletedByUserId":{"type": ["string", "null"]},
             "createdAtTimestamp": {"type": "number"},
@@ -1579,6 +1596,12 @@ record_group_schema = {
             "connectorName",
             "createdAtTimestamp"
         ],
+        # Written and removed together, so no stored list has an unknown age: both or neither, said as the webpages
+        # rule says its labels pair.
+        "anyOf": [
+            {"required": list(_CHANNEL_PINS_TOGETHER)},
+            {"not": {"anyOf": [{"required": [name]} for name in _CHANNEL_PINS_TOGETHER]}},
+        ],
         "additionalProperties": False,
     },
     "level": "strict",
@@ -1587,7 +1610,7 @@ record_group_schema = {
 
 # Raised by one with every change to ``record_group_schema``'s rule; applied as ``APP_SCHEMA_GENERATION`` is, so an older start cannot put a
 # narrower schema back for good (the newer process's poll widens it again). tests/unit/schema/test_record_schema_generation.py pins its hash.
-RECORD_GROUP_SCHEMA_GENERATION = 6
+RECORD_GROUP_SCHEMA_GENERATION = 7
 record_group_schema["rule"]["$comment"] = f"pipeshub-record-group-schema gen={RECORD_GROUP_SCHEMA_GENERATION}"
 
 named_entity_schema = {
