@@ -273,16 +273,18 @@ async def test_reindex_reads_comments_live() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unchanged_recheck_is_not_cached_and_each_sync_starts_empty() -> None:
+async def test_unchanged_recheck_is_not_cached_and_a_sync_keeps_the_last_ones_comments() -> None:
     conn = _connector_with(MagicMock())
     conn.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=_stored("p1"))
     await conn._records_for_search_object(_page("p1"), "page", recheck_comments=True)
     assert conn._sync_comments == {}
 
+    # A page the last sync read may be indexed after this one begins: without its slot, its stream
+    # would read every block's comments again.
     conn._sync_comments = {"old": ("rev", {})}
     conn._get_fresh_datasource = AsyncMock(return_value=MagicMock(search=AsyncMock(return_value=_search([]))))
     await conn._sync_objects_by_type("data_source")
-    assert conn._sync_comments == {}
+    assert conn._sync_comments == {"old": ("rev", {})}
 
 
 # ---- 7. the comment recheck slice ----------------------------------------------------------------------------

@@ -51,11 +51,11 @@ NOT_SELECTED: dict[str, str] = {
     "test_deletion_log_real_backends.py::test_the_logged_collections_are_the_subjects_of_the_record_index": _OFFLINE,
     "test_stored_row_equality.py::test_the_scenarios_cover_the_states_the_classifier_distinguishes": _OFFLINE,
     "test_linear_label_groups_real_backends.py[postgres]": _NO_JOB,
-    "test_confluence_cloud_recreated_account_real_backends.py": "no job yet: neither its ids nor its name say neo4j",
     "test_graph_memory_limit_real_neo4j.py": "by hand, on a server started at the small memory preset",
     "test_replace_edges_to_memory_real_neo4j.py": "by hand, on a server started at the small memory preset",
-    "test_merge_people_real_backends.py::test_a_batch_of_moves_reads_no_further_than_its_limit": "no job yet: its id does not name the store",
     "test_people_lookup_real_backends.py::test_broad_prefix_at_scale": "a stress case, by hand",
+    "test_commenters_simulator_gate.py": "by hand, against the connectors simulator (rtest-remote.sh --sim), which no job serves",
+    "test_joint_connector_simulator.py": "by hand, against the connectors simulator (rtest-remote.sh --sim), which no job serves",
 }
 
 

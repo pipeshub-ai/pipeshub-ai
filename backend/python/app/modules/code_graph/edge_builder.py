@@ -69,7 +69,7 @@ from app.utils.env_config import env_int
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Container, Iterable, Iterator
 
-    from app.modules.code_graph.facts_source import CodeFactsSource
+    from app.modules.code_graph.facts_source import CodeFactsSource, RecordFacts
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 __all__ = ["CODE_GRAPH_SOURCE", "EdgeBuildAbortedError", "EdgeBuildResult", "build_code_graph_edges"]
@@ -761,6 +761,7 @@ class _Builder:
         self._named_memo: dict[tuple[str, str | None], list[str]] = {}
         self._named_from_memo: dict[tuple[str, str | None, str | None], str | None] = {}
         self._top_level_memo: dict[tuple[str, str], str | None] = {}
+        self._go_function_memo: dict[tuple[str, str], str | None] = {}
         self._bases_memo: dict[str, list[str]] = {}
         # Ruby: type -> (base, how it is reached: "inherit", "include" or "extend"), beside `_bases_memo`.
         self._base_vias: dict[str, list[tuple[str, str]]] = {}
@@ -1014,6 +1015,11 @@ class _Builder:
             if not target_file:
                 # A bare specifier (`react`, `os`) resolves to no repo file.
                 self.result.external_refs += 1
+                if family == "go" and not local and relation == RecordRelations.IMPORTS_FROM.value:
+                    # `. "example.org/q"` (the parse does not tell it from `_`): an outside package may define a bare
+                    # callee, which `_go_call_result` then cannot tell from the package's own.
+                    self.module_bindings.setdefault(from_file or "", {})["."] = self._unplaced(
+                        specifier, from_file or "", family)
                 continue
             if family == "go":
                 # A Go import names a package, a folder of files: an edge to each of its non-test files.
@@ -1375,12 +1381,14 @@ class _Builder:
                 confidence=confidence, line=fact.get("line"), resolution=resolution,
                 context=fact.get("context"),
             )
-            key = (source, self._block_key(target), heritage)
-            if fact.get("context") != SINGLETON_MIXIN:
-                self._instance_heritage.add(key)
-                self.singleton_mixins.discard(key)
-            elif key not in self._instance_heritage:
-                self.singleton_mixins.add(key)
+            # Only a Ruby heritage edge can be an `extend` (the overrides pass reads no other): kept for no other edge.
+            if heritage in _TYPE_RELATIONS and rules_for(family).modules_are_mixins:
+                key = (source, self._block_key(target), heritage)
+                if fact.get("context") != SINGLETON_MIXIN:
+                    self._instance_heritage.add(key)
+                    self.singleton_mixins.discard(key)
+                elif key not in self._instance_heritage:
+                    self.singleton_mixins.add(key)
             if source != self._source_key(block_id, fact):
                 # Written from an owner's point of view: any other file's impl of the same type may write this very edge, so
                 # which fact's data it keeps depends on the order the files are resolved in (see ``claim_owner_edges``).
@@ -1950,6 +1958,8 @@ class _Builder:
         rules = rules_for(family)
         if not receiver_type and receiver and not scoped and not chained_call and rules.file_wide_receiver_types:
             receiver_type = self._types(record_id).get(receiver)
+        if receiver_type and receiver_type.startswith("=") and family == "go":
+            return self._go_call_result(receiver_type[1:], name, record_id)
         if receiver_type and receiver_type.startswith("=") and rules.typed_receiver_chains:
             state = self._chain_type(receiver_type[1:], record_id, self._enclosing_type(block_id), family)
             if state:   # a known value: its method or none (`self.f.take()` on an `Option<Foo>` field is Option's)
@@ -2776,6 +2786,51 @@ class _Builder:
             return None, CONFIDENCE_INFERRED, None
         # INFERRED as for every language: the type table is per file, not per scope.
         return self._promoted_method(owner, name), CONFIDENCE_INFERRED, RESOLUTION_TYPE
+
+    def _go_call_result(self, call: str, name: str, record_id: str,
+                        ) -> tuple[str | None, str, str | ExternalRef | None]:
+        """`x := F(); x.m()` (the parser's `=F()`, `=pkg.F()`, `=F()#k` for result k): m on F's declared result,
+        read and resolved in F's own file. A callee outside the repo, ambiguous or without a recorded result leaves
+        no edge: never the file table's guess by the receiver's name, which is another function's variable."""
+        if not call:   # `=`: a local the parser saw bound but could not type; never the package of that name
+            return None, CONFIDENCE_INFERRED, None
+        call_file = self.index.file_by_record[record_id] or ""
+        call, _, position = call.partition("#")
+        qualifier, _, function = call.removesuffix("()").rpartition(".")
+        package = self.module_bindings.get(call_file, {}).get(qualifier) if qualifier else call_file
+        files = self.imports.go_package_files(package) if package and not _is_external(package) else []
+        if not qualifier and call_file not in files:
+            # A _test.go file sees its own names and its package's other test files' helpers too.
+            folder = call_file.rpartition("/")[0]
+            bound = {v.rpartition("/")[0] for v in self.module_bindings.get(call_file, {}).values() if isinstance(v, str)}
+            if "." in self.module_bindings.get(call_file, {}) or any(
+                    f.rpartition("/")[0] not in bound and self._go_function_in_file(f, function)
+                    for f in self.module_imports.get(call_file, ())):
+                # A package imported with no name (`. "q"`) that defines F: in a `package p_test` file F is q's, and
+                # the builder does not know the package clause, so neither p's F nor q's is taken.
+                files = []
+            files = [call_file, *files, *sorted({
+                f for cid in self.index.candidates(function) if (f := self.index.file_by_block[cid] or "") != call_file
+                and f.endswith("_test.go") and f.rpartition("/")[0] == folder})]
+        hits = [hit for f in files if (hit := self._go_function_in_file(f, function))]
+        row = self.index.rows[hits[0]] if len(hits) == 1 else None
+        key = f"{function}()" + (f"#{position}" if position else "")
+        returned = self._types(row.record_id).get(key) if row is not None else None
+        if not returned:
+            return None, CONFIDENCE_INFERRED, None
+        return self._resolve_go_method(returned, name, row.record_id)
+
+    def _go_function_in_file(self, file_path: str, name: str) -> str | None:
+        """The top-level function *name* of a Go file. A method is top-level in Go too (`func (t *T) Make()`), and may
+        come first: only functions are callees here."""
+        key = (file_path, name)
+        if key not in self._go_function_memo:
+            record = self.index.record_by_file[file_path]
+            self._go_function_memo[key] = next(
+                (candidate for candidate in (self.index.blocks_by_record[record] or ())
+                 if (row := self.index.rows[candidate]) and row.name == name and self._kind(candidate) == "function"
+                 and self._at_module_scope(row) and candidate not in self.index.shadowed), None)
+        return self._go_function_memo[key]
 
     def _promoted_method(self, owner: str, name: str) -> str | None:
         """Go: `m` on a struct, else on what it embeds, depth by depth. The shallowest single
@@ -3658,12 +3713,14 @@ async def build_code_graph_edges(
     # other syncs, no lease renewal, and Kafka sessions timing out.
     index = await _index_blocks(graph_provider, org_id, record_group_id, files, **scan_guard)
     guard("blocks indexed")
-    ts_configs = await _load_ts_configs(facts_source, org_id, files.paths)
+    ts_configs, ts_held = await _load_ts_configs(facts_source, org_id, files.paths)
     builder = await _off_loop(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs, generation=generation)
     builder.result.ts_configs_unread = len(ts_configs.unread)
     # Voted over the whole repo's imports, not over the files this build resolves (an incremental build's touched
     # files would otherwise vote alone and bind a Go import the whole build does not).
     repo_globals = await take_repo_globals(index, builder.imports, org_id, facts_source)
+    if held_files := ts_held | repo_globals.held:
+        facts_source = _Withheld(facts_source, held_files, repo_globals.exempt)
     repo_globals.apply(builder.imports)
     builder.result.blocks = len(index.rows)
     builder.result.files_total = len(index.blocks_by_record)
@@ -3683,7 +3740,7 @@ async def build_code_graph_edges(
         dropped = await _type_imports_dropped(graph_provider, index, builder.imports, touched_record_ids)
         reresolve = await _off_loop(
             _with_impl_partners, index, reresolve, touched_record_ids, changed_names, dropped)
-        reresolve |= _under_changed_ts_configs(ts_configs, files.paths, touched_record_ids, deleted_names)
+        reresolve |= _under_changed_ts_configs(ts_configs, files.paths, touched_record_ids, deleted_names, ts_held)
         # A retry: the edges the selection was taken from may be partly deleted by the build that died, so it also
         # resolves what that build chose and what an earlier one could not build.
         reresolve |= set(prior_selection or ()) | set(prior_skipped)
@@ -3731,8 +3788,7 @@ async def build_code_graph_edges(
         # an emptied file still loses its old edges.
         with_blocks = {r for r in reresolve if (index.blocks_by_record[r] is not None)}
         unknown = await _load_facts(facts_source, index, org_id, with_blocks, builder.result, log, guard=guard)
-        if unknown and len(unknown) >= _MIN_MISSING_FACTS_TO_ABORT \
-                and len(unknown) > _MAX_MISSING_FACTS_SHARE * len(with_blocks):
+        if _store_presumed_down(unknown, len(with_blocks), facts_source):
             raise EdgeBuildAbortedError(
                 f"stored facts unreadable for {len(unknown)} of {len(with_blocks)} files; "
                 "keeping the existing edges"
@@ -3885,8 +3941,7 @@ async def _build_full_in_chunks(
 
         unknown = await _load_facts(
             facts_source, index, org_id, set(with_blocks), result, log, guard=guard, park=park, order=with_blocks)
-        if unknown and len(unknown) >= _MIN_MISSING_FACTS_TO_ABORT \
-                and len(unknown) > _MAX_MISSING_FACTS_SHARE * len(with_blocks):
+        if _store_presumed_down(unknown, len(with_blocks), facts_source):
             raise EdgeBuildAbortedError(
                 f"stored facts unreadable for {len(unknown)} of {len(with_blocks)} files; "
                 "keeping the existing edges"
@@ -4088,6 +4143,8 @@ async def _load_facts(
     not fit is found out while loading, not after.
     """
     unknown: set[str] = set()
+    # A withheld file is counted in its config's or the Go vote's one summary line, not once per file and batch.
+    withheld = source.held if isinstance(source, _Withheld) else frozenset()
     ordered = order if order is not None else sorted(record_ids)
     if guard is not None:
         guard("facts begin")
@@ -4105,10 +4162,11 @@ async def _load_facts(
             if facts is None or not facts.recognised:
                 result.facts_missing += 1
                 unknown.add(record_id)
-                log.warning(
-                    "No usable stored facts for record %s; keeping its existing edges",
-                    record_id,
-                )
+                if record_id not in withheld:
+                    log.warning(
+                        "No usable stored facts for record %s; keeping its existing edges",
+                        record_id,
+                    )
                 continue
             result.facts_loaded += 1
             # A spilled index holds the unit's facts beside its rows (``pin``, dropped by ``unpin_all`` when the unit ends),
@@ -4139,23 +4197,57 @@ async def _load_facts(
     return unknown
 
 
-async def _load_ts_configs(source: CodeFactsSource | None, org_id: str, paths: dict[str, str]) -> TsConfigs:
+async def _load_ts_configs(source: CodeFactsSource | None, org_id: str,
+                           paths: dict[str, str]) -> tuple[TsConfigs, set[str]]:
     """The repo's tsconfig/jsconfig settings, read from their stored JSON parse or, for a repository connector, their
-    stored lines."""
+    stored lines; and the JS/TS files under a config whose read failed, which keep the edges they have."""
     configs = {record_id: path for record_id, path in paths.items() if is_ts_config(path)}
     if source is None or not configs:
-        return TsConfigs({})
+        return TsConfigs({}), set()
     loaded = await source.load(org_id, set(configs))
     # No blob (the JSON did not parse) or no fields in it: unread. Parsing stored lines and merging `extends` chains is
     # repo-controlled work: off the loop.
-    return await _off_loop(lambda: TsConfigs({
+    ts_configs = await _off_loop(lambda: TsConfigs({
         path: (loaded[record_id].data_fields() or None) if record_id in loaded else None
         for record_id, path in configs.items()}))
+    # A read that failed is not a repo without the config: resolving its folders by default rules would remove right edges.
+    if not (failed := {record_id for record_id, facts in loaded.items() if facts.read_failed}):
+        return ts_configs, set()
+    # Only JS/TS resolution reads a tsconfig, and only the one nearest the file (with what it extends): a file of another
+    # language, or under another config (a jsconfig beside a tsconfig is never selected), is built as usual.
+    failed_paths = {configs[record_id] for record_id in failed if record_id in configs}
+    held = {record_id for record_id, path in paths.items()
+            if lang_family(None, path) in ("js", None) and ts_configs.nearest_reads(path, failed_paths)}
+    logger.warning("%d tsconfig(s) unreadable; keeping the edges of %d file(s) under them", len(failed), len(held))
+    return ts_configs, held
+
+
+class _Withheld:
+    """``source`` with ``held`` read as failed: every build path then keeps their edges and owes them, as for an unreadable blob.
+    ``exempt`` (of ``held``) were held by choice, not unreadable: they are no sign the store is down (``_store_presumed_down``)."""
+
+    def __init__(self, source: CodeFactsSource, held: set[str], exempt: frozenset[str] = frozenset()) -> None:
+        self._source, self.held, self.exempt = source, held, exempt
+
+    async def load(self, org_id: str, record_ids: set[str]) -> dict[str, RecordFacts]:
+        from app.modules.code_graph.facts_source import RecordFacts
+        out = await self._source.load(org_id, set(record_ids) - self.held)
+        out.update({record_id: RecordFacts(recognised=False, read_failed=True) for record_id in record_ids & self.held})
+        return out
+
+
+def _store_presumed_down(unknown: set[str], files: int, source: CodeFactsSource | None) -> bool:
+    """Whether so many of ``files`` were unreadable that the store is presumed down and the build aborts before any write."""
+    counted = len(unknown - source.exempt) if isinstance(source, _Withheld) else len(unknown)
+    return counted >= _MIN_MISSING_FACTS_TO_ABORT and counted > _MAX_MISSING_FACTS_SHARE * files
 
 
 def _under_changed_ts_configs(configs: TsConfigs, paths: dict[str, str], touched: set[str],
-                              deleted_names: set[str]) -> set[str]:
+                              deleted_names: set[str], held: set[str] = frozenset()) -> set[str]:
     """Every file under a folder whose tsconfig settings an added, edited or deleted config may have changed.
+
+    ``held`` (the files under a config whose read failed) join when any config changed: the unread config may extend
+    the changed one, so they are owed a rebuild and stay selected (and skipped) until it reads.
 
     A deleted config is known by the ``module:<path>`` its sync point keeps (``deleted_files``). That
     list holds every suffix of the path too; a suffix naming a live file is not the deleted one.
@@ -4166,9 +4258,11 @@ def _under_changed_ts_configs(configs: TsConfigs, paths: dict[str, str], touched
     deleted = {name[len(MODULE_PREFIX):] for name in deleted_names if name.startswith(MODULE_PREFIX)}
     changed = {paths[r] for r in touched if r in paths and is_ts_config(paths[r])} \
         | {path for path in deleted - set(paths.values()) if is_ts_config(path)}
-    folders = configs.folders_reading(changed) if changed else set()
+    if not changed:
+        return set()
+    folders = configs.folders_reading(changed)
     return {record_id for record_id, path in paths.items()
-            if any(not folder or path.startswith(f"{folder}/") for folder in folders)}
+            if any(not folder or path.startswith(f"{folder}/") for folder in folders)} | held
 
 
 async def _load_type_tables(source: CodeFactsSource, index: SymbolIndex, org_id: str,

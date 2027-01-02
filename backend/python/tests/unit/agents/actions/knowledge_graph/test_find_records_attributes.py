@@ -16,6 +16,8 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_attributes as ra
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.config.constants.arangodb import Connectors
+from app.models import entities
 from app.modules.agents.privacy.ledger import UNNAMED_STATE_KEY
 from app.modules.attributes import catalog_store as catalog_store_module
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
@@ -59,6 +61,13 @@ from tests.unit.modules.retrieval.test_record_query_attributes import (
     _definition,
     _row,
 )
+
+
+@pytest.fixture(autouse=True)
+def _jira_writes_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These questions ask about a Jira connector whose values are written: its keys answer only while it is listed."""
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
+
 
 RESTRICTED = _definition(f"{JIRA}/customfield_1", "Salary band", AttributeType.KEYWORD, visibility=Visibility.RESTRICTED)
 HIDDEN = _definition("hidden/customfield_2", "Codename", AttributeType.KEYWORD)
@@ -1291,8 +1300,9 @@ async def test_a_group_whose_aggregate_leaves_out_an_unreadable_value_is_not_exa
     assert low == "- Low: 1, sum 8 (exact)", low
 
 
-async def test_records_whose_value_is_not_known_are_told_from_those_without_one_by_their_own_types(world: dict[str, Any]) -> None:
-    """Grouped by the key: each line without a group counts, types and values its own records, and the two add up."""
+async def test_records_whose_value_is_not_known_are_told_from_those_outside_the_key_by_their_own_types(world: dict[str, Any]) -> None:
+    """Grouped by the key: each line without a group counts, types and values its own records. A Jira file holds no
+    Jira field, whatever its stored claims say: it is outside the key, summed and lacking nothing, never ``(no <key>)``."""
     rows = world["provider"].rows
     rows[4]["recordType"] = rows[6]["recordType"] = "FILE"
     rows[4]["sourceAttributes"] = encode_map({SEVERITY: unreadable(Unreadable.READ_FAILED), POINTS: 13})
@@ -1300,12 +1310,13 @@ async def test_records_whose_value_is_not_known_are_told_from_those_without_one_
     rows[6]["sourceAttributes"] = encode_map({POINTS: 2})
     ok, text = await _find(world, group_by={"field": SEVERITY}, limit=0)
     lines = text.splitlines()
-    assert ok and f"- (no {SEVERITY}): 1 (exact): 1 FILE" in lines, text
-    assert f"- unknown ({SEVERITY} not read): 2 (exact): 1 FILE, 1 TICKET" in lines
+    assert ok and f"- ({SEVERITY} does not apply): 2 (exact): 2 FILE" in lines, text
+    assert f"- unknown ({SEVERITY} not read): 1 (exact): 1 TICKET" in lines
+    assert not any(line.startswith(f"- (no {SEVERITY})") for line in lines)
     ok, text = await _find(world, aggregate={"op": "sum", "field": POINTS}, group_by={"field": SEVERITY}, limit=0)
     lines = text.splitlines()
-    assert ok and f"- (no {SEVERITY}): 1, sum 2 (exact): 1 FILE" in lines, text
-    assert f"- unknown ({SEVERITY} not read): 2, sum 13, 1 with Story points not known (not exact): 1 FILE, 1 TICKET" in lines
+    assert ok and f"- ({SEVERITY} does not apply): 2 (exact): 2 FILE" in lines, text
+    assert f"- unknown ({SEVERITY} not read): 1, 1 with Story points not known (not exact): 1 TICKET" in lines
 
 
 async def test_an_unknown_value_of_a_key_that_answers_never_names_one_cause_or_promises_a_later_answer(
@@ -1316,3 +1327,31 @@ async def test_an_unknown_value_of_a_key_that_answers_never_names_one_cause_or_p
     line = f"Not counted: 1 records whose Story points is not known ({op.UNKNOWN_ATTRIBUTE_VALUE}): neither a match nor a miss."
     assert ok and line in text.splitlines(), text
     assert "not known yet" not in text and "read_failed" not in text and "$unreadable" not in text
+
+
+async def test_a_pruned_key_condition_says_records_outside_the_key_are_not_counted(world: dict[str, Any]) -> None:
+    """A value condition lets the store skip every record whose stored claims lack the key, so the Jira files it does not
+    apply to are never read: the answer says they are not counted rather than giving a short count or none. ``missing:
+    true`` prunes nothing, and counts them."""
+    rows = world["provider"].rows
+    rows[4]["recordType"] = rows[6]["recordType"] = "FILE"
+    ok, text = await _find(world, where=[{"field": SEVERITY, "in": ["High"]}], limit=0)
+    assert ok and "Not counted: records an attribute does not apply to (their type, or where they are filed), for " \
+                  "Severity; only records whose stored values name it were read." in text, text
+    assert "does not apply to the record" not in text
+    ok, text = await _find(world, where=[{"field": SEVERITY, "missing": True}], limit=0)
+    assert ok and "Not matched, because the attribute does not apply to the record (its type, or where it is filed): " \
+                  "2 records for Severity." in text, text
+    assert "Not counted: records an attribute does not apply to" not in text
+
+
+async def test_after_one_keys_prune_no_other_keys_not_applicable_count_is_given_as_whole(world: dict[str, Any]) -> None:
+    """``Severity in High`` prunes records without Severity; the Jira files Story points does not apply to go with them,
+    so a Story points count beside it would be short: both keys are said to be not counted."""
+    rows = world["provider"].rows
+    rows[4]["recordType"] = rows[6]["recordType"] = "FILE"
+    ok, text = await _find(world, where=[{"field": SEVERITY, "in": ["High"]}, {"field": POINTS, "missing": True}],
+                           limit=0)
+    assert ok and "Not counted: records an attribute does not apply to (their type, or where they are filed), for " \
+                  "Story points, Severity; only records whose stored values name it were read." in text, text
+    assert "does not apply to the record" not in text

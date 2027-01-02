@@ -238,10 +238,11 @@ async def _switched_off_after_rejection(connector: "BaseConnector", state: SyncR
         return False
 
 
-async def renew_access_token(connector: "BaseConnector") -> str | None:
-    """After a 401: renew the stored sign-in. None when it was renewed, else why it cannot be.
-    Raises when the refresh failed for a reason that may pass."""
+async def renew_access_token(connector: "BaseConnector", refused: str | None = None) -> str | None:
+    """After a 401: renew the stored sign-in. None when it was renewed, else why it cannot be. Not renewed again when another
+    access token than the ``refused`` one is stored by then. Raises when the refresh failed for a reason that may pass."""
     from app.connectors.core.base.token_service.startup_service import startup_service
+    from app.connectors.core.base.token_service.token_refresh_service import replacing
 
     config = await connector.config_service.get_config(f"/services/connectors/{connector.connector_id}/config") or {}
     credentials = config.get("credentials") or {}
@@ -254,7 +255,8 @@ async def renew_access_token(connector: "BaseConnector") -> str | None:
         raise RuntimeError("the token refresh service is not available")
     name = getattr(connector.connector_name, "value", None) or str(connector.connector_name)
     try:
-        await service.refresh_now(connector.connector_id, name, credentials["refresh_token"])
+        with replacing(refused):
+            await service.refresh_now(connector.connector_id, name, credentials["refresh_token"])
     except RefreshTokenInvalidError as e:
         log_refresh_failure(connector.logger, EVENT_CHECK_FAILED, e)
         return "the refresh token was also rejected"

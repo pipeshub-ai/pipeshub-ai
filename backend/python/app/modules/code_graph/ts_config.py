@@ -134,13 +134,22 @@ class TsConfigs:
         return out
 
     def _nearest(self, file_path: str) -> _Settings | None:
+        folder = self._nearest_folder(file_path)
+        return None if folder is None else self._by_folder[folder]
+
+    def _nearest_folder(self, file_path: str) -> str | None:
         folder = posixpath.dirname(file_path)
         while True:
             if folder in self._by_folder:
-                return self._by_folder[folder]
+                return folder
             if not folder:
                 return None
             folder = posixpath.dirname(folder)
+
+    def nearest_reads(self, file_path: str, paths: set[str]) -> bool:
+        """Whether the config *file_path* resolves under (the nearest selected one), or what it extends, is one of *paths*."""
+        folder = self._nearest_folder(file_path)
+        return folder is not None and bool(self._chains[folder] & paths)
 
     def folders_reading(self, paths: Iterable[str]) -> set[str]:
         """Folders whose settings *paths* (configs added, edited or deleted) may have changed."""

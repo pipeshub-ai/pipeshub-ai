@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 # The connectors whose records are written with commenters. It was empty in the release whose stores first keep the
 # edges and the count, so a process of the previous release never meets one it would drop. Each connector joins in its
 # own reviewed change, once its comment reader is proven to read only what every reader of the record sees: Jira Cloud
-# reads them at sync and Confluence Cloud on the indexing stream, each from the comments its text shows.
-COMMENTER_WRITERS: frozenset[Connectors] = frozenset({Connectors.JIRA, Connectors.CONFLUENCE})
+# and Linear read them at sync and Confluence Cloud on the indexing stream, each from the comments its text shows.
+COMMENTER_WRITERS: frozenset[Connectors] = frozenset({Connectors.JIRA, Connectors.CONFLUENCE, Connectors.LINEAR})
 
 # Commenter edges per record, below ``record_people.MAX_LINKED_PEOPLE``: a ticket with hundreds of commenters keeps the
 # first ones and its count says the rest exist.
@@ -40,7 +40,9 @@ COMMENTER_EDGES_ROW_KEY = "commenterEdges"
 # The connector node property a connector's commenter backfill writes when it has passed every stored record, and the
 # version it holds. Until it is there, records stored before the connector wrote commenters may lack theirs.
 COMMENTERS_BACKFILLED_FIELD = "commentersBackfilled"
-COMMENTERS_BACKFILL_VERSION = 1
+# 2: the pass also settles each record's ``commentersPartial``, so a stamp at 2 says every record stored at the pass has
+# its mark.
+COMMENTERS_BACKFILL_VERSION = 2
 
 _TICKET = frozenset({RecordType.TICKET.value})
 _PAGES = frozenset({RecordType.CONFLUENCE_PAGE.value, RecordType.CONFLUENCE_BLOGPOST.value})
@@ -54,7 +56,9 @@ COMMENT_RECORD_TYPES: Mapping[str, frozenset[str]] = MappingProxyType({
                      Connectors.JIRA_DATA_CENTER.value, Connectors.JIRA_DATA_CENTER_PERSONAL.value), _TICKET),
     **dict.fromkeys((Connectors.CONFLUENCE.value, Connectors.CONFLUENCE_DATA_CENTER.value,
                      Connectors.CONFLUENCE_DATA_CENTER_PERSONAL.value), _PAGES),
-    Connectors.LINEAR.value: _TICKET,
+    # A Linear project's text shows its comments and its updates' comments; only its issues' commenters are written, so a
+    # project's count stays absent and a commenter question on it is unknown.
+    Connectors.LINEAR.value: frozenset({RecordType.TICKET.value, RecordType.PROJECT.value}),
     **dict.fromkeys((Connectors.GITHUB.value, Connectors.GITHUB_TEAMS.value),
                     frozenset({RecordType.TICKET.value, RecordType.PULL_REQUEST.value})),
     Connectors.ZENDESK.value: _TICKET,

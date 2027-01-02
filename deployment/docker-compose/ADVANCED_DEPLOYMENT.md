@@ -1425,6 +1425,9 @@ To erase the data, set `JANITOR_ORG_PURGE_DRY_RUN=false` in `.env` and run `dock
 hour and erases every organization that was deleted longer ago than the waiting period, including ones deleted before you
 set this. What it erased cannot be restored.
 
+To be sure that nothing is erased, set it to `true`. Left blank, the task follows the switch stored in the app (`orgPurge`
+in `dataRetention`, see below).
+
 The waiting period is 30 days and also applies to other deleted items. To change it (1 to 3650 days), read the settings
 with `GET /api/v1/configurationManager/platform/settings`, change `softDeleteGraceDays` in `dataRetention`, and send the
 whole `dataRetention` back with `POST` to the same path: a value you leave out of it goes back to its default.
@@ -1492,6 +1495,18 @@ MCP server and the web app's code tools before they stop waiting at 60 s. The
 web app's repository list (`/repos`) stops waiting at 15 s, so with a setting above
 that (the default included) it shows its own timeout error instead of the 503.
 Compose does not pass it on: set it in the query service's `environment:`.
+
+The graph explorer (`/api/v1/graph/*`) answers the same way after
+`GRAPH_VIEW_DEADLINE_SECONDS` (20 by default, `0` turns it off), with its own
+503 "Graph unavailable." and `Retry-After: 5`. A hung PostgreSQL can again add
+about 5 s. Keep the setting at most 24 s, so the 503 reaches the gateway's
+explorer relay before it stops waiting at 30 s. The local-repos reads
+(`GET /api/v1/local-repos` and `GET /api/v1/local-repos/{key}`, in the
+connectors service) use `CODE_GRAPH_DEADLINE_SECONDS` and answer their
+`graph_unavailable` 503; their writes are never cut. As above, Compose passes
+neither on: set them in the query and connectors services' `environment:`.
+A value above 300 is read as 300 (logged once): larger store-side limits
+overflow the PostgreSQL and Neo4j drivers and every read would fail.
 
 `/mcp` accepts OAuth access tokens and personal access tokens, not web session
 tokens. A client that sends the RFC 8707 `resource` parameter (this instance's

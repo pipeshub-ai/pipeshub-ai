@@ -6,6 +6,8 @@ Read this before you change `/dashboards/`: the list, an open dashboard, its til
 
 `page.tsx` checks the switch, then whether the server can serve dashboards. `components/dashboards-list.tsx` is the second view of All artifacts (`app/components/library-views.tsx`). `use-open-dashboard.ts` opens one dashboard and gives it a `TileRefresher` (`refresh.ts`), a plain class that asks for tiles and holds what they show. `tile-words.ts` turns an answer into what a tile says. Charts are ours: `app/components/charts/`, one `ChartTile` for all kinds. Every request goes through `api.ts`.
 
+The card an answer shows for a suggested dashboard (`chat/components/message-area/dashboard-card.tsx`) is the same tiles over a definition nobody has saved (`use-draft.ts`). New tiles have no id there: their place in the list stands for them.
+
 ## Rules
 
 - **Results live in component memory only.** No store, no SWR, no web storage, no address. They go when the page is left, at sign-out (`onSessionEnd`), and at once on a 401, 403 or 404, with the dashboard's title. Any other failure keeps values for five minutes, marked with their time.
@@ -16,6 +18,7 @@ Read this before you change `/dashboards/`: the list, an open dashboard, its til
 - **Nothing of a dashboard is logged.** Titles, filter values, results and the server's refusals (they can quote a query's name) reach no console, toast or error report. A search stays out of the address.
 - **The server groups the requests.** Send one request per entry of `description.requests`. At most two `keyed` groups run at once, and they never get the follow-up for slow tiles.
 - **Everything drawn has words.** A chart has a one-sentence name and a table view. Colours are roles (`--chart-mark`, `--text-secondary`), never scale steps.
+- **The card in the chat is a suggestion, not a dashboard.** Its numbers are the looking person's own request and stay on it: not in the chat's store, not in the save. It asks once for the newest answer and otherwise only when the person asks. Save stands beside the server's sentence for each tile, never without it (`allDescribed` decides, and the card says why it is not offered), and sends the definition word for word with the suggestion's id as `Idempotency-Key`. Whether it was saved before is the server's word (`repeated`). The card is drawn on the reader's own answer only, whatever the server sent.
 - **A dashboard opens although nothing can be counted.** With `descriptionReason` the server says that it cannot describe the tiles now: the titles show, each tile says that it could not be read, and the dashboard is opened again when the person asks, or by itself after half a minute, then after twice as long each time, up to about five minutes (`UnreadTiles`). No tile is asked for meanwhile.
 - **Off means absent.** With `ENABLE_DASHBOARDS` off, unknown or unreadable, the page is the not-found page and asks nothing.
 

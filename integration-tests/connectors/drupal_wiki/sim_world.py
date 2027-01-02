@@ -11,13 +11,14 @@ API on the published port (``DRUPAL_WIKI_SIM_URL``).
 
 Each test puts the seed wiki back, creates a connector for it, syncs, changes the wiki, syncs again. After a sync the
 simulator's oracle (``/_sim/drupalwiki/expected``: Drupal Wiki's own read rules, computed from its tables) says which
-spaces, pages and attachments a correct sync holds and who may read each. Every person of the wiki has a PipesHub
+spaces, pages and attachments a correct sync holds and who may read each. It knows content spaces only; the suite adds
+the others (``OtherSpace``), which a sync holds too. Every person of the wiki has a PipesHub
 account with the same email, and PipesHub's own permission query (``filter_accessible_record_ids``, what search relies
 on) is asked, for each of them, which records of the connector they may read. The differences:
 
   MISSING        a page or attachment in the sync's scope has no live record
-  STALE          a record, still linked to its space, of something gone, or outside the sync's scope (a deleted page, a trashed one, a
-                 personal workspace, a space the filter leaves out); LEAK:stale-record when anyone can still read it
+  STALE          a record, still linked to its space, of something gone, or outside the sync's scope (a deleted page, a space
+                 the filter leaves out); LEAK:stale-record when anyone can still read it
   DUPLICATE      two live records for one thing
   PARENT         a record not under the space, page or attachment's page Drupal Wiki files it under
   MISSING-GROUP / STALE-GROUP   a space that should (not) be a record group
@@ -44,7 +45,15 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import pytest_asyncio
 import requests
-from connectors.drupal_wiki.sim_instances import PEOPLE, TOKEN
+from connectors.drupal_wiki.sim_instances import (
+    DESKTOP_SPACE,
+    NEWS_DRAFTS_SPACE,
+    PEOPLE,
+    SYSTEM_SPACE,
+    TOKEN,
+    TRASH_SPACE,
+    USER_SPACE,
+)
 from helper.graph_provider_utils import async_poll_until, wait_for_records_indexed
 from helper.indexing_wait import indexed_so_far
 from helper.pipeshub_users import ensure_pipeshub_user_exists
@@ -200,6 +209,51 @@ def scope_of(filters: dict[str, Any] | None, **overrides: Any) -> Scope:
     return scope
 
 
+# ---- the spaces the oracle leaves out ------------------------------------------------------------------------------
+
+# Read by the members the wiki names alone, whatever access status it reports (handbook nodes 226 and 460).
+PRIVATE_TYPES = frozenset({"USERSPACE", "DESKTOP", "TRASH"})
+
+
+@dataclass
+class OtherSpace:
+    """A space that is not a content space. A sync holds it like any other, and the simulator's oracle leaves it out, so
+    the suite says what is in it."""
+
+    name: str
+    type: str
+    access: str
+    members: set[int] = field(default_factory=set)                   # wiki user ids
+    pages: dict[int, dict[int, str]] = field(default_factory=dict)   # page, all at the top -> its attachments' names
+
+
+def seed_other_spaces() -> dict[int, OtherSpace]:
+    """The seed wiki's: no page in any, and no member."""
+    return {
+        USER_SPACE: OtherSpace("Alice's workspace", "USERSPACE", "PRIVATE"),
+        TRASH_SPACE: OtherSpace("Trash", "TRASH", "PRIVATE"),
+        SYSTEM_SPACE: OtherSpace("System", "SYSTEMSPACE", "AUTHENTICATED"),
+        NEWS_DRAFTS_SPACE: OtherSpace("News drafts", "CORPORATENEWSDRAFTS", "AUTHENTICATED"),
+        DESKTOP_SPACE: OtherSpace("Desktop", "DESKTOP", "PRIVATE"),
+    }
+
+
+def with_other_spaces(expected: dict[str, Any], others: dict[int, OtherSpace], scope: Scope) -> dict[str, Any]:
+    """The oracle's answer with the spaces it leaves out, as far as the space filter keeps them."""
+    enabled = {u["id"] for u in expected["users"] if u["status"] == "ENABLED"}
+    for space_id, space in others.items():
+        if space_id in scope.exclude or (scope.include and space_id not in scope.include):
+            continue
+        is_open = space.access != "PRIVATE" and space.type not in PRIVATE_TYPES
+        readers = sorted(enabled if is_open else space.members & enabled)
+        expected["spaces"][str(space_id)] = {"name": space.name, "type": space.type, "accessStatus": space.access,
+                                             "readers": readers}
+        for page_id, files in space.pages.items():
+            expected["pages"][str(page_id)] = {"space": space_id, "parent": None, "readers": readers, "shared_into": []}
+            expected["attachments"].update({str(a): {"page": page_id, "fileName": name} for a, name in files.items()})
+    return expected
+
+
 # ---- the comparison (pure: the oracle and PipesHub's answer in, the differences out) ----------------------------
 
 
@@ -309,6 +363,7 @@ class DrupalSim:
         self.http = requests.Session()
         # The simulator closes an idle connection after a few seconds; a reused one fails with RemoteDisconnected.
         self.http.headers["Connection"] = "close"
+        self.other_spaces = seed_other_spaces()
 
     def call(self, method: str, path: str, body: object = None) -> Any:
         resp = self.http.request(method, f"{self.base_url}{path}", json=body, timeout=self.timeout)
@@ -320,6 +375,7 @@ class DrupalSim:
         """The seed wiki again, with its default knobs, no faults, no triggers and no recorded requests."""
         self.call("DELETE", "/_sim/faults")
         self.call("POST", "/_sim/reset")
+        self.other_spaces = seed_other_spaces()
         self.call("DELETE", "/_sim/drupalwiki/triggers")
         self.call("DELETE", "/_sim/drupalwiki/gaps")
         if knobs:
@@ -332,7 +388,8 @@ class DrupalSim:
             query.append("include=" + ",".join(str(i) for i in scope.include))
         if scope and scope.exclude:
             query.append("exclude=" + ",".join(str(i) for i in scope.exclude))
-        return self.call("GET", "/_sim/drupalwiki/expected" + (f"?{'&'.join(query)}" if query else ""))
+        oracle = self.call("GET", "/_sim/drupalwiki/expected" + (f"?{'&'.join(query)}" if query else ""))
+        return with_other_spaces(oracle, self.other_spaces, scope or Scope())
 
     def calls(self) -> dict[str, Any]:
         return self.call("GET", "/_sim/calls")
@@ -540,13 +597,17 @@ class DrupalWorld:
         return out
 
     async def assert_kept_not_overshared(self, before: dict[str, set[str]], label: str,
-                                         withdrawn: dict[str, set[str]] | None = None) -> dict[str, set[str]]:
+                                         withdrawn: dict[str, set[str]] | None = None,
+                                         deleted: frozenset[str] = frozenset()) -> dict[str, set[str]]:
         """After a run that could not read everything: nothing held before was removed, and no one gained a read the
         wiki does not give them now (a part of a change the run did read is not a gain). ``withdrawn``: the reads the
-        run must have taken away, exactly, because the wiki refused to say who has them. Returns what is held now."""
+        run must have taken away, exactly, because the wiki refused to say who has them. ``deleted``: records the wiki
+        deleted before the run, which may be kept or be gone, but for everybody at once. Returns what is held now."""
         after = await self.holdings()
         allowed = self.oracle_holdings()
-        lost = {who: sorted(before[who] - after.get(who, set())) for who in before if before[who] - after.get(who, set())}
+        gone = deleted - after["records"]
+        lost = {who: sorted(before[who] - after.get(who, set()) - gone) for who in before
+                if before[who] - after.get(who, set()) - gone}
         over = {who: sorted(after[who] - before[who] - allowed.get(who, set())) for who in before
                 if who != "records" and after.get(who, set()) - before[who] - allowed.get(who, set())}
         want_lost = {who: sorted(reads) for who, reads in (withdrawn or {}).items() if reads}

@@ -52,6 +52,7 @@ import { TeamVisibilityWarningDialog } from '../components/team-visibility-warni
 import { TEAM_CONNECTOR_VISIBILITY_WARNINGS } from '@/config';
 import { getConnectorDocumentationUrl } from '../utils/connector-metadata';
 import { normalizeConnectorTypeKey, useResolvedConnectorTypeParam } from '../utils/resolve-connector-type-param';
+import { useSuccessDialogForPage } from '../utils/use-success-dialog-for-page';
 import type { Connector, ConnectorInstance, TeamFilterTab } from '../types';
 import { CreateSourceDialog, CustomSourcePage, CUSTOM_SOURCE_TYPE, customSourceHref } from '../components/custom-source';
 import { showCustomSources } from '../components/custom-source/catalog';
@@ -82,6 +83,7 @@ function TeamConnectorsAccessGate() {
 function TeamConnectorsPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const showConfigSuccessDialog = useSuccessDialogForPage(searchParams.get('connectorType'));
   const addToast = useToastStore((s) => s.addToast);
   const isAdmin = useUserStore(selectIsAdmin);
   const { t } = useTranslation();
@@ -100,7 +102,6 @@ function TeamConnectorsPageContent() {
     teamFilterTab,
     instances,
     connectorTypeInfo,
-    showConfigSuccessDialog,
     newlyConfiguredConnectorId,
     instanceConfigs,
     setRegistryConnectors,
@@ -543,6 +544,10 @@ function TeamConnectorsPageContent() {
 
   // Why the dialog's last start failed, kept with the connector it was for.
   const [startSyncError, setStartSyncError] = useState<{ id: string; message: string } | null>(null);
+  // The reason goes with the dialog, however it closes: the next save of that connector starts without it.
+  useEffect(() => {
+    if (!showConfigSuccessDialog) setStartSyncError(null);
+  }, [showConfigSuccessDialog]);
 
   // The dialog stays open (and closable) while the sync starts; the card shows it either way.
   const handleStartSyncingFromDialog = useCallback(async () => {
@@ -580,6 +585,11 @@ function TeamConnectorsPageContent() {
         return 'done';
       },
     });
+    const store = useConnectorsStore.getState();
+    if ((result === 'failed' || result === 'skipped') && store.autoStartingId === instanceId) {
+      // Not started: from here on it is an ordinary dialog, open until the person answers it.
+      store.setAutoStartingId(null);
+    }
     if (result === 'failed') {
       // Stay open so the person can try again from the button they pressed.
       await refreshConnectorRowQuiet(instanceId).catch(() => {});

@@ -53,6 +53,12 @@ function fieldPath(name: string): string {
   return `fields.${name}`;
 }
 
+/** States `audit_records_by_run`'s partial filter (a string `runId`): without it MongoDB does not use the index. */
+const recordsOfRuns = (
+  runIds: readonly string[],
+): { $in: string[]; $type: 'string' } =>
+  idOperator({ $in: [...runIds], $type: 'string' as const });
+
 function kindFilter(
   orgId: string,
   query: Pick<
@@ -82,7 +88,7 @@ function kindFilter(
     filter['sessionId'] = { $in: [...query.sessionIds] };
   }
   if (query.runIds !== undefined) {
-    filter['runId'] = { $in: [...query.runIds] };
+    filter['runId'] = recordsOfRuns(query.runIds);
   }
   for (const [name, values] of Object.entries(query.fields ?? {})) {
     filter[fieldPath(name)] = { $in: [...values] };
@@ -90,7 +96,7 @@ function kindFilter(
   if (query.anyOf !== undefined) {
     const parts: Record<string, unknown>[] = [];
     if (query.anyOf.runIds !== undefined && query.anyOf.runIds.length > 0) {
-      parts.push({ runId: { $in: [...query.anyOf.runIds] } });
+      parts.push({ runId: recordsOfRuns(query.anyOf.runIds) });
     }
     for (const [name, values] of Object.entries(query.anyOf.fields ?? {})) {
       if (values.length > 0)

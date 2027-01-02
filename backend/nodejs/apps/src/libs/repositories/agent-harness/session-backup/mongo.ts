@@ -119,6 +119,8 @@ const SELECTORS: ReadonlyArray<[string, (s: Selection) => Filter<Document>]> = [
     'agentJournalPayloads',
     (s) => ({
       orgId: s.orgId,
+      // `owner` exists: the partial filter of the owner index.
+      owner: { $exists: true },
       'owner.sessionId': { $in: spellingsOf(s.sessionId) },
     }),
   ],

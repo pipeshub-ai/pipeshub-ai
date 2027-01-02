@@ -1,0 +1,98 @@
+/** What the journeys of dashboards share: the two people and their tickets (deployment/e2e/seed_dashboards.py), and their sessions. */
+import { randomBytes } from 'node:crypto';
+import { expect, request as playwrightRequest, type APIRequestContext, type Page } from '@playwright/test';
+import { apiBaseURL } from '../../fixtures/api-context.fixture';
+import { test } from '../../fixtures/base.fixture';
+import { loginViaUI, SIGN_IN_RETRIES } from '../../helpers/login.helper';
+
+export interface Expected {
+  all: number;
+  mine: number;
+  points: number;
+  byPriority: Record<string, number>;
+  byMonth: Record<string, number>;
+  myTitles: string[];
+  inOneProject: number | null;
+  underOneTicket: number | null;
+}
+
+export interface Seed {
+  definition: { title: string; queries: Record<string, unknown>; tiles: { title: string }[] } & Record<string, unknown>;
+  /** The name of the project the admin cannot open; its tickets' titles begin with it. */
+  hidden: string;
+  /** The collection both can open. */
+  shared: string;
+  expected: Record<'admin' | 'member', Expected>;
+}
+
+function fromLane<T>(name: string): T {
+  const value = process.env[name];
+  // A skip on this lane would read as a pass.
+  if (!value) throw new Error(`not on a stack with dashboards (run.sh harness): ${name} unset`);
+  return JSON.parse(value) as T;
+}
+
+export interface Person {
+  id?: string;
+  email: string;
+  password: string;
+}
+
+// Read when asked, not as a file loads: on a stack without dashboards their tests fail, and no other file with them.
+export const lanesSeed = (): Seed => fromLane('E2E_DASHBOARDS_SEED');
+export const lanesMember = (): Person => fromLane('E2E_DASHBOARDS_MEMBER');
+export const ADMIN: Person = { email: process.env.TEST_USER_EMAIL ?? '', password: process.env.TEST_USER_PASSWORD ?? '' };
+export const ROUTES = '/api/v1/dashboards';
+/** A dashboard that names something hidden opens after three seconds by design, and its tiles are counted after that. */
+export const COUNTED = { timeout: 30_000 };
+
+/** What the browser was given, address by address. */
+export function answersOf(page: Page): { url: string; body: string }[] {
+  const got: { url: string; body: string }[] = [];
+  page.on('response', (response) => {
+    if (!response.url().includes('/api/')) return;
+    void response.text().then((body) => got.push({ url: response.url(), body }), () => undefined);
+  });
+  return got;
+}
+
+/** The longest a sign-in lasts: all its tries, and a minute for the pages around them on a slow machine. */
+const SIGN_IN = SIGN_IN_RETRIES + 60_000;
+
+/** The person's own session, for what the page has no button for yet. */
+export async function signedIn(page: Page, who: Person): Promise<APIRequestContext> {
+  // A new workspace shows its administrator a tour over the page: closed as a person would close it.
+  await page.addLocatorHandler(page.getByRole('button', { name: 'Look around first' }), (button) => button.click());
+  // A journey keeps its own time for what it does once signed in. 0 is no limit, as under the debugger.
+  const { timeout } = test.info();
+  if (timeout) test.info().setTimeout(timeout + SIGN_IN);
+  const [request] = await Promise.all([
+    page.waitForRequest((r) => /^Bearer /.test(r.headers().authorization ?? ''), { timeout: SIGN_IN }),
+    loginViaUI(page, who.email, who.password),
+  ]);
+  const { authorization } = request.headers();
+  return playwrightRequest.newContext({ baseURL: apiBaseURL(), extraHTTPHeaders: { Authorization: authorization! } });
+}
+
+/** A title nobody used before: a journey looks for its own dashboards and leaves alone what a person keeps on the same stack. */
+export const ownTitle = (title: string): string => `${title} ${randomBytes(3).toString('hex')}`;
+
+/** The person's dashboards with this title. */
+export async function titled(api: APIRequestContext, title: string): Promise<{ id: string; title: string }[]> {
+  const listed = await api.get(ROUTES, { params: { search: title } });
+  expect(listed.status(), await listed.text()).toBe(200);
+  return ((await listed.json()) as { items: { id: string; title: string }[] }).items;
+}
+
+export async function make(api: APIRequestContext, definition: unknown): Promise<string> {
+  const made = await api.post(ROUTES, { data: { definition } });
+  expect(made.status(), await made.text()).toBe(201);
+  return ((await made.json()) as { id: string }).id;
+}
+
+/** Takes away what a journey made under its own title, also after it failed. */
+export async function takeAway(api: APIRequestContext, title: string): Promise<void> {
+  for (const { id } of await titled(api, title)) expect((await api.delete(`${ROUTES}/${id}`)).status()).toBe(204);
+}
+
+export const tile = (page: Page, title: string) => page.getByRole('region', { name: title, exact: true });

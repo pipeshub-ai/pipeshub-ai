@@ -83,6 +83,7 @@ from connectors.notion.constants import (  # noqa: E402
     NOTION_AUTH_TYPE,
     NOTION_CONNECTOR_TYPE,
     NOTION_SCOPE,
+    NOTION_WORKSPACE_SYNC,
     TITLE_FALLBACK_TITLE,
     TITLE_PREFIX,
     TITLE_STANDARD_TITLE,
@@ -507,7 +508,7 @@ class TestNotionFullSync:
                 connector_type=NOTION_CONNECTOR_TYPE,
                 instance_name=f"notion-badtoken-{uuid.uuid4().hex[:8]}",
                 scope=NOTION_SCOPE,
-                config={"auth": {"authType": NOTION_AUTH_TYPE, "apiToken": "ntn_invalid_token"}},
+                config={"auth": {"authType": NOTION_AUTH_TYPE, "apiToken": "ntn_invalid_token"}, "sync": NOTION_WORKSPACE_SYNC},
                 auth_type=NOTION_AUTH_TYPE,
             )
             bad_connector_id = instance.connector_id

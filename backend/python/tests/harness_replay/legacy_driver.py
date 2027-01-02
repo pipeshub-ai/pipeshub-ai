@@ -469,6 +469,7 @@ async def drive(spec: DriveSpec) -> DriveResult:
                 chunks = [seen(chunk) async for chunk in response.body_iterator]
             else:
                 query_info: dict[str, Any] = {
+                    "nodeFeatures": ["dashboard_proposals"],  # as Node says with every chat stream
                     "query": spec.query,
                     "chatMode": spec.chat_mode,
                     "runId": RUN_ID,

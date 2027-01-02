@@ -55,7 +55,14 @@ export function connectRequested(raw: unknown): SSEApprovalRequestedEvent | null
   const afterTurns = whole(value['afterTurns']);
   const displayName = text(value['displayName']);
   const stepId = text(value['stepId']);
+  // A sub-agent's wait (the run's stream says it for the child): decided on the child's run, and named as its.
+  const childRunId = text(value['childRunId']);
+  const childRole = text(value['childRole']);
+  const childEngine = text(value['childEngine']);
   return {
+    ...(childRunId ? { childRunId } : {}),
+    ...(childRole ? { childRole } : {}),
+    ...(childEngine ? { childEngine } : {}),
     interactionId,
     toolCallId: text(value['toolCallId']) ?? interactionId,
     toolName: text(value['toolName']) ?? '',
@@ -87,7 +94,9 @@ export function connectResolved(raw: unknown): SSEApprovalResolvedEvent | null {
   const interactionId = text(value['interactionId']);
   const decision = DECISION_OF[value['status'] as RunConnectStatus];
   if (!interactionId?.startsWith(CONNECT_PREFIX) || !decision) return null;
-  return { interactionId, decision };
+  // Two sub-agents' waits can share an interaction id: the run that asked tells them apart.
+  const childRunId = text(value['childRunId']);
+  return { interactionId, decision, ...(childRunId ? { childRunId } : {}) };
 }
 
 /** A reload's pending connect waits (the stream will not send their `connect_requested` again). */

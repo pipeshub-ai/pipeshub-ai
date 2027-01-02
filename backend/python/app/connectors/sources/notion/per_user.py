@@ -53,6 +53,7 @@ CONNECTOR_TYPE = "Notion"
 
 _UNAUTHORIZED = 401
 _BAD_REQUEST = 400
+_FORBIDDEN = 403
 _NOT_FOUND = 404
 
 # The connection whose credential the current task runs with. A context variable, not a
@@ -149,6 +150,13 @@ async def verify_token(
             raise RuntimeError(f"Notion could not be asked who the token belongs to: {me.error}")
         body = me.data.json()
         identity = parse_identity(body)
+
+        # A personal access token is made with chosen capabilities, and /users/me answers whichever they are.
+        readable = await NotionDataSource(user_client).search(request_body={"page_size": 1})
+        if readable.status_code == _FORBIDDEN:
+            raise NotionAccessError(
+                "This token cannot read Notion pages. Create one with the Notion API capability and try again."
+            )
 
         admin_me = await NotionDataSource(admin_client).retrieve_bot_user()
         admin_bot = ((admin_me.data.json() or {}).get("bot") or {}) if admin_me.success and admin_me.data else {}

@@ -64,5 +64,8 @@ def test_a_process_killed_before_the_durability_point_leaves_no_committed_row(tm
     repo.commit()  # the next commit publishes the five and removes what no staged row names
     assert sorted(p.name for p in repo.current_tree().iterdir()) == [f"f{i}.py" for i in range(5)]
     assert {sha(f"{i}\n") for i in range(5)} <= {p.name for p in repo.objects.rglob("*") if p.is_file()}  # the committed files keep their objects
+    # commit() returns once the files are published, before its worker lets go of the build lock; a janitor that finds it held leaves the sweep to its next pass
+    if (build := store._builds.get(str(repo.dir))) is not None:
+        assert build.done.wait(20)
     repo.janitor()  # the commit does not scan the object folders; the slow sweep removes what no row names
     assert {p.name for p in repo.objects.rglob("*") if p.is_file()} == {sha(f"{i}\n") for i in range(5)}

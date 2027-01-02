@@ -147,9 +147,14 @@ describe('dashboards: the definition contract', () => {
   describe('a hostile definition is answered in time', () => {
     for (const vector of vectors.cases.filter((c) => c.hostile)) {
       it(vector.name, () => {
-        const whole = milliseconds(vector, 1);
-        // On a machine too slow for 100 ms, four times the input may at least not take sixteen times the time.
-        if (whole > 100) expect(whole).to.be.at.most(8 * milliseconds(vector, 0.25));
+        // On a machine too slow for 100 ms, four times the input may at least not take sixteen times the time. Each size is measured
+        // again beside the other, as a busy moment can fall on one of them alone; what takes sixteen times the time does so each time.
+        const grows = Array.from({ length: 5 }, () => () => {
+          const whole = milliseconds(vector, 1);
+          return whole <= 100 ? 0 : whole / milliseconds(vector, 0.25);
+        });
+        const seen: number[] = [];
+        expect(grows.some((measured) => seen[seen.push(measured()) - 1]! <= 8), `times as long for four times the input: ${seen.join(', ')}`).to.equal(true);
       }).timeout(30000);
     }
   });

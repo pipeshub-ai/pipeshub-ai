@@ -144,11 +144,16 @@ from app.connectors.core.base.data_processor.chat_authors import (
     CHAT_AUTHORS_CLAIM_FIELD,
     CHAT_AUTHORS_CLAIM_TTL_MS,
     CHAT_AUTHORS_CLAIM_UNTIL_FIELD,
-    CHAT_AUTHORS_VERSION,
+    CHAT_AUTHORS_COPIED_VERSION,
+    CHAT_AUTHORS_COPIED_VERSIONS,
     CHAT_AUTHORS_VERSION_FIELD,
 )
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
+)
+from app.connectors.core.base.data_processor.partial_marks import (
+    AUTHORS_PARTIAL_FIELD,
+    partial_mark,
 )
 from app.core.org_context import (
     MissingOrgContext,
@@ -232,6 +237,7 @@ from app.modules.named_entities.graph_ops import (
 )
 from app.modules.pipeline import parser_identity
 from app.modules.retrieval.record_fields import (
+    CHAT_TYPES,
     MAIL_FIELDS_NOT_ANSWERED,
     MAIL_LIST_CUT_AT,
     recipients_partial_stored,
@@ -264,7 +270,11 @@ from app.services.graph_db.common.cascade_retry import (
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.connector_delete import Emptied
-from app.services.graph_db.common.containment import containment_param, walk_containment
+from app.services.graph_db.common.containment import (
+    attachment_param,
+    containment_param,
+    walk_containment,
+)
 from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import (
@@ -304,6 +314,7 @@ from app.services.graph_db.common.record_query_rows import (
     classified_entities,
     mail_lists_guarded,
     matches_nothing,
+    page_label_prune_for,
     pushed_list_property,
     pushed_mail_held,
     pushed_mail_properties,
@@ -376,6 +387,7 @@ from app.services.graph_db.common.utils import (
     linked_people_args,
     merge_same_id_record_docs,
     new_incarnation_id,
+    one_row_each,
     people_param,
     person_query_ref,
     record_created_at_insert_only,
@@ -6017,6 +6029,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
+        after_key: str | None = None,
     ) -> list[dict[str, Any]]:
         if not prefixes:
             return []
@@ -6027,6 +6040,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         MATCH (b:{label})
         WHERE b.orgId = $orgId AND b.connectorId = $connectorId
           AND ($groups IS NULL OR b.recordGroupId IN $groups)
+          AND ($after IS NULL OR b.id > $after)
           AND any(r IN coalesce(b.externalRefs, []) WHERE any(p IN $prefixes WHERE r STARTS WITH p))
         RETURN b
         ORDER BY b.id
@@ -6036,7 +6050,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             rows = await self.client.execute_query(
                 query,
                 parameters={"orgId": org_id, "connectorId": connector_id, "prefixes": prefixes,
-                            "limit": limit, "groups": record_group_ids},
+                            "limit": limit, "groups": record_group_ids, "after": after_key},
                 txn_id=transaction,
             )
             return [self._neo4j_to_arango_node(dict(row["b"]), CollectionNames.BLOCKS.value)
@@ -6353,43 +6367,42 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 txn_id=transaction
             )
 
-            edges = []
-            for record in results:
-                # properties(r) returns a dict directly; handed out less what the backend keeps for itself
-                edge = record.get("r", {})
-                edge = _owned(edge) if isinstance(edge, dict) else {}
-                from_id = record.get("from_id", "")
-                to_id = record.get("to_id", "")
-                from_labels = record.get("from_labels", [])
-                to_labels = record.get("to_labels", [])
-
-                # Find collection name from label (reverse lookup)
-                from_collection = ""
-                to_collection = ""
-                for coll, lbl in COLLECTION_TO_LABEL.items():
-                    if lbl in from_labels:
-                        from_collection = coll
-                        break
-
-                for coll, lbl in COLLECTION_TO_LABEL.items():
-                    if lbl in to_labels:
-                        to_collection = coll
-                        break
-
-                # Return in generic format only
-                edge["from_id"] = from_id
-                edge["from_collection"] = from_collection
-                edge["to_id"] = to_id
-                edge["to_collection"] = to_collection
-                edges.append(edge)
-
-            return edges
+            return [self._incoming_edge(record) for record in results]
 
         except Exception as e:
             if raise_on_error:
                 raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_edges_to_node")
             return []
+
+    @staticmethod
+    def _incoming_edge(record: dict[str, Any]) -> dict[str, Any]:
+        """An edge read as ``r, from_id, from_labels, to_id, to_labels``, in the generic form."""
+        def collection_of(labels: list[str]) -> str:
+            return next((coll for coll, label in COLLECTION_TO_LABEL.items() if label in labels), "")
+
+        edge = record.get("r", {})
+        return {
+            # less what the backend keeps for itself
+            **(_owned(edge) if isinstance(edge, dict) else {}),
+            "from_id": record.get("from_id", ""), "from_collection": collection_of(record.get("from_labels", [])),
+            "to_id": record.get("to_id", ""), "to_collection": collection_of(record.get("to_labels", [])),
+        }
+
+    async def get_record_grants(self, record_ids: Sequence[str], transaction: str | None = None) -> dict[str, list[dict]]:
+        """See :meth:`IGraphDBProvider.get_record_grants`."""
+        rows = await self.client.execute_query(
+            """
+            UNWIND $record_ids AS key
+            MATCH (from)-[r:PERMISSION]->(n:Record {id: key})
+            RETURN properties(r) AS r, from.id AS from_id, labels(from) AS from_labels, n.id AS to_id, labels(n) AS to_labels
+            """,
+            parameters={"record_ids": list(dict.fromkeys(record_ids))}, txn_id=transaction,
+        )
+        grants: dict[str, list[dict]] = {}
+        for row in rows or []:
+            grants.setdefault(str(row["to_id"]), []).append(self._incoming_edge(row))
+        return grants
 
     async def get_neighbors_by_relationship_types(
         self,
@@ -12196,7 +12209,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
               // then a limited one for whom its limit admits.
               AND __APP_OF_ORG__ AND __TEAM_APP_IN_ORG__
               AND ((__UNLIMITED__) OR __LIMIT_ADMITS__)
-            RETURN collect(app {{.id, .name, .type, .permissionModel, .accessLimit}}) AS apps
+            RETURN collect(app {{.id, .name, .type, .permissionModel, .accessLimit, .appMessagesSkipped}}) AS apps
         }}
 
         WITH u, principals, apps,
@@ -22657,35 +22670,17 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         except Exception:
             raise
 
-    async def get_artifact_detail(
-        self,
-        user_id: str,
-        org_id: str,
-        artifact_id: str,
-    ) -> dict | None:
+    async def get_artifact_detail(self, user_id: str, org_id: str, artifact_id: str) -> dict | None:
         """Permission-first single-artifact fetch. ``user_id`` is the graph user key."""
-        try:
-            query = (
-                self._artifact_gallery_match()
-                + """
-              AND rec.id = $artifact_id
-            """
-                + self._artifact_gallery_return()
-            )
-            results = await self.client.execute_query(
-                query,
-                parameters={
-                    "user_id": user_id,
-                    "org_id": org_id,
-                    "artifact_id": artifact_id,
-                },
-            )
-            if not results:
-                return None
-            row = results[0]
-            return row.get("result", row)
-        except Exception:
-            raise
+        return next(iter(await self.get_artifact_details(user_id, org_id, [artifact_id])), None)
+
+    async def get_artifact_details(self, user_id: str, org_id: str, artifact_ids: Sequence[str]) -> list[dict]:
+        """See :meth:`IGraphDBProvider.get_artifact_details`."""
+        rows = await self.client.execute_query(
+            f"{self._artifact_gallery_match()}\n              AND rec.id IN $artifact_ids\n{self._artifact_gallery_return()}",
+            parameters={"user_id": user_id, "org_id": org_id, "artifact_ids": list(dict.fromkeys(artifact_ids))},
+        )
+        return one_row_each([row.get("result", row) for row in rows or []])
 
     async def get_kb_children(
         self,
@@ -23523,6 +23518,58 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             parameters={"org_id": org_id, "keys": keys},
         )
         return [dict(r) for r in rows or []]
+
+    async def get_connector_accounts(
+        self, org_id: str, connector_id: str, *, node_ids: list[str] | None = None,
+        source_ids: list[str] | None = None, source_keys: list[str] | None = None,
+    ) -> list[dict[str, str]]:
+        """See :meth:`IGraphDBProvider.get_connector_accounts`: memberships by the user's or person's id (an index seek
+        each) or by the account id over the app's links, as ``get_user_by_source_id`` reads one; outsiders' keys by id
+        or by the ``(orgId, sourceKey)`` index."""
+        ids = sorted({str(i) for i in node_ids or () if i})
+        accounts = sorted({str(i) for i in source_ids or () if i})
+        keys = sorted({str(k) for k in source_keys or () if k})
+        if not org_id or not connector_id or not (ids or accounts or keys):
+            return []
+        user = collection_to_label(CollectionNames.USERS.value)
+        person = collection_to_label(CollectionNames.PEOPLE.value)
+        app = collection_to_label(CollectionNames.APPS.value)
+        link = edge_collection_to_relationship(CollectionNames.USER_APP_RELATION.value)
+        rows = await self._run_or_plan_behind(
+            f"""
+            CALL {{
+              UNWIND $ids AS uid
+              MATCH (u:{user} {{id: uid}})-[r:{link}]->(:{app} {{id: $connector_id}})
+              WHERE u.orgId = $org_id AND r.sourceUserId IS NOT NULL
+              RETURN $users AS collection, u.id AS id, r.sourceUserId AS sourceUserId, null AS sourceKey
+              UNION
+              UNWIND $ids AS pid
+              MATCH (u:{person} {{id: pid}})-[r:{link}]->(:{app} {{id: $connector_id}})
+              WHERE u.orgId = $org_id AND r.sourceUserId IS NOT NULL
+              RETURN $people AS collection, u.id AS id, r.sourceUserId AS sourceUserId, null AS sourceKey
+              UNION
+              UNWIND CASE WHEN size($accounts) > 0 THEN [1] ELSE [] END AS asked
+              MATCH (u)-[r:{link}]->(:{app} {{id: $connector_id}})
+              WHERE r.sourceUserId IN $accounts AND u.orgId = $org_id AND (u:{user} OR u:{person})
+              RETURN CASE WHEN u:{user} THEN $users ELSE $people END AS collection, u.id AS id,
+                     r.sourceUserId AS sourceUserId, null AS sourceKey
+              UNION
+              UNWIND $ids AS pid
+              MATCH (p:{person} {{id: pid}}) WHERE p.orgId = $org_id AND p.sourceKey IS NOT NULL
+              RETURN $people AS collection, p.id AS id, null AS sourceUserId, p.sourceKey AS sourceKey
+              UNION
+              UNWIND $keys AS key
+              MATCH (p:{person} {{orgId: $org_id, sourceKey: key}})
+              RETURN $people AS collection, p.id AS id, null AS sourceUserId, p.sourceKey AS sourceKey
+            }}
+            RETURN collection, id, sourceUserId, sourceKey ORDER BY collection, id, sourceUserId, sourceKey
+            """,
+            {
+                "org_id": org_id, "connector_id": connector_id, "ids": ids, "accounts": accounts, "keys": keys,
+                "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
+            },
+        )
+        return [{k: str(v) for k, v in dict(r).items() if v is not None} for r in rows or []]
 
     async def mark_people_merged(
         self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None,
@@ -24841,7 +24888,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     async def get_record_parent_info(
         self,
         record_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict | None:
         """Return ``{id, type}`` of the record's parent, or None at the root.
 
@@ -24868,6 +24917,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             )
             return results[0].get("parent_info") if results else None
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_record_parent_info")
             return None
@@ -31154,7 +31205,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         def keyset(coll: str) -> str:
             return f"($ac IS NULL OR $ac < ${coll} OR ($ac = ${coll} AND n.id > $aid))"
 
-        rows = await self.client.execute_query(
+        rows = await self._run_or_plan_behind(
             f"""
             CALL {{
                 MATCH (n:User) WHERE {match} AND {keyset("users")}
@@ -31169,7 +31220,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                    n.lastName AS lastName, n.email AS email
             ORDER BY collection, id LIMIT $limit
             """,
-            parameters={
+            {
                 "org_id": org_id, "emails": wanted, "limit": max(1, EMAIL_NODES_MAX if limit is None else limit),
                 "ac": after[0] if after else None, "aid": after[1] if after else None,
                 "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
@@ -31678,6 +31729,15 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return None
         return done and bool(written[0]["forward"])
 
+    async def chat_records_unmarked(self, org_id: str, app_id: str) -> bool:
+        """See :meth:`IGraphDBProvider.chat_records_unmarked`."""
+        rows = await self.client.execute_query(
+            f"MATCH (r:Record) WHERE r.orgId = $org_id AND r.connectorId = $app_id AND r.recordType = $message "
+            f"AND r.{AUTHORS_PARTIAL_FIELD} IS NULL RETURN r.id AS id LIMIT 1",
+            parameters={"org_id": org_id, "app_id": app_id, "message": RecordType.MESSAGE.value},
+        )
+        return bool(rows)
+
     async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
         """See :meth:`IGraphDBProvider.get_chat_author_stamps`."""
         if not app_ids:
@@ -31694,14 +31754,15 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         statement, so it is one transaction whatever the client's transaction setting."""
         limit = max(1, int(limit))
         params = {"app_id": app_id, "org_id": org_id, "owner": self._role_carrier_owner,
-                  "version": CHAT_AUTHORS_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS}
+                  "version": CHAT_AUTHORS_COPIED_VERSION, "copied": list(CHAT_AUTHORS_COPIED_VERSIONS),
+                  "ttl": CHAT_AUTHORS_CLAIM_TTL_MS}
         # The node's write lock first, so two processes claiming at once cannot both read the claim as free.
         claim = f"""
             MATCH (a:App {{id: $app_id}}) WHERE {self._APP_OF_ORG}
             SET a._LOCK_ = true
             REMOVE a._LOCK_
             WITH a, timestamp() AS now
-            WITH a, now, coalesce(a.{CHAT_AUTHORS_VERSION_FIELD} = $version, false) AS done,
+            WITH a, now, coalesce(a.{CHAT_AUTHORS_VERSION_FIELD} IN $copied, false) AS done,
                  (a.{CHAT_AUTHORS_CLAIM_FIELD} IS NULL OR a.{CHAT_AUTHORS_CLAIM_FIELD} = $owner
                   OR coalesce(a.{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}, 0) <= now) AS free
             FOREACH (_ IN CASE WHEN free AND NOT done THEN [1] ELSE [] END |
@@ -31728,7 +31789,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             }}
             FOREACH (r IN [x IN page WHERE x.recordType = $message] | SET r.orgId = r.orgId)
             WITH a, mine, page,
-                 [r IN page WHERE r.recordType = $message
+                 [r IN page WHERE r.recordType = $message AND coalesce(r.{mark}, true) <> false
                     AND NOT EXISTS {{ MATCH (r)-[x:{rel}]->(:User|Person) WHERE x.edgeType = $authored }}
                     AND EXISTS {{ MATCH (m:User)-[i:{rel}]->(r) WHERE i.edgeType = $involved AND {person_m} }}] AS bare
             SET a._LOCK_ = true
@@ -31761,7 +31822,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return None
         rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         rows = await self.client.execute_query(
-            page.format(rel=rel, app_of_org=self._APP_OF_ORG, carrier=carrier, hint=_CONNECTOR_KEY_HINT,
+            page.format(rel=rel, app_of_org=self._APP_OF_ORG, carrier=carrier, hint=_CONNECTOR_KEY_HINT, mark=AUTHORS_PARTIAL_FIELD,
                         person_m=cypher_not_a_service_account("m"), person_u=cypher_not_a_service_account("u")),
             parameters={**params, "limit": limit, "message": RecordType.MESSAGE.value,
                         "authored": EntityRelations.AUTHORED_BY.value, "involved": EntityRelations.INVOLVED_IN.value,
@@ -31823,6 +31884,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
 
     def _record_query_row(self, facts: PushedFacts, params: dict[str, Any]) -> str:
         """The map read for row ``rec``; the edges in ``facts`` are read whole, so the cap never hides one a condition or a group decides on."""
+        params["attached_relations"] = attachment_param()
+        params["attached_file_types"] = sorted(CHAT_TYPES)
         people_decide = []
         if facts.get("people"):
             params["fact_people"] = list(facts["people"])
@@ -31861,7 +31924,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         return f"""_key: rec.id, externalRecordId: rec.externalRecordId,
                   recordName: rec.recordName, recordType: rec.recordType,
                   connectorName: rec.connectorName, connectorId: rec.connectorId,
-                  recordGroupId: rec.recordGroupId, webUrl: rec.webUrl,
+                  recordGroupId: rec.recordGroupId, externalParentId: rec.externalParentId,
+                  externalGroupId: rec.externalGroupId, webUrl: rec.webUrl,
                   createdAt: rec.sourceCreatedAtTimestamp, updatedAt: rec.sourceLastModifiedTimestamp,
                   version: rec.version, sourceAttributes: rec.sourceAttributes,
                   extractedAttributes: rec.extractedAttributes, valuesAsOf: rec.valuesAsOf,
@@ -31903,6 +31967,21 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                     MATCH (rec)-[:IS_OF_TYPE]->(fl:File)
                     RETURN {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}} LIMIT 1
                   }}),
+                  message: head(COLLECT {{
+                    MATCH (rec)-[:IS_OF_TYPE]->(mg:Message)
+                    RETURN {{inThread: mg.inThread, hasAttachments: mg.hasAttachments, hasLinks: mg.hasLinks,
+                            hasEdits: mg.hasEdits, writerKind: mg.writerKind, appIds: mg.appIds,
+                            appNames: mg.appNames}} LIMIT 1
+                  }}),
+                  webpage: head(COLLECT {{
+                    MATCH (rec)-[:IS_OF_TYPE]->(wp:Webpage)
+                    RETURN {{labels: wp.labels, labelsReadAt: wp.labelsReadAt}} LIMIT 1
+                  }}),
+                  attachedFile: CASE WHEN rec.recordType IN $attached_file_types THEN EXISTS {{
+                    MATCH (rec)-[af:NODE_RELATION]->(f:Record)
+                    WHERE af.relationshipType IN $attached_relations AND f.orgId = $org_id
+                      AND {cypher_live_record("f")}
+                  }} ELSE false END,
                   channel: head(COLLECT {{
                     MATCH (cg:RecordGroup {{id: rec.rootRecordGroupId}}) WHERE cg.orgId = $org_id
                     RETURN {{channelType: cg.channelType, channelSharing: cg.channelSharing}} LIMIT 1
@@ -31914,7 +31993,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   hasIndexedCopy: rec.hasIndexedCopy,
                   virtualRecordId: rec.virtualRecordId, contentRev: rec.contentRev, mimeType: rec.mimeType,
                   sizeInBytes: rec.sizeInBytes,
-                  commenterCount: rec.commenterCount,
+                  commenterCount: rec.commenterCount, authorsPartial: rec.authorsPartial,
                   assigneeStated: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(at:Ticket|Prs)
                     RETURN CASE WHEN at:Prs
@@ -32015,6 +32094,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         for i, edges in enumerate(pushed.get("role_missing", [])):
             params[f"role_missing_{i}"] = list(edges)
             where.append(fragments_for(Dialect.CYPHER).role_missing("rec", f"role_missing_{i}", "org_id"))
+        if pushed.get("partial_mark"):
+            # Not false: an absent mark reads as true.
+            where.append(f"coalesce(rec.{partial_mark(pushed['partial_mark'])}, true) = true")
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             params[f"orgs_{i}"] = list(org_ids)
             # A record not classified yet lacks the MENTIONS edges classification
@@ -32052,12 +32134,21 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(w) WHERE (w:Ticket OR w:Project OR w:Prs) "
                 f"AND w.stateCategory IS NOT NULL AND NOT w.stateCategory IN $state_categories_{i} }}"
             )
-        for i, entry in enumerate(pushed.get("lists", [])):
+        lists = pushed.get("lists", [])
+        page = ""
+        if (pages := page_label_prune_for(pushed)) is not None:
+            # A page's labels, where its connector stores them and it has no ticket or pull request node (whose labels win).
+            params["page_label_connectors"], params["page_label_types"], params["page_labels_fresh_after"] = pages
+            page = (" OR (t:Webpage AND rec.connectorName IN $page_label_connectors AND rec.recordType IN $page_label_types"
+                    " AND t.labelsReadAt >= $page_labels_fresh_after"
+                    " AND NOT EXISTS { MATCH (rec)-[:IS_OF_TYPE]->(:Ticket|Prs) })")
+        for i, entry in enumerate(lists):
             prop = pushed_list_property(entry)
             params[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
+            held = page if prop == "labels" else ""
             where.append(
                 # A pull request's list only where the record has no ticket: the evaluator reads a ticket's first.
-                f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t) WHERE (t:Ticket OR (t:Prs AND NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(:Ticket) }})) "
+                f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t) WHERE (t:Ticket OR (t:Prs AND NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(:Ticket) }}){held}) "
                 f"AND t.{prop} IS NOT NULL "
                 f"AND none(v IN t.{prop} WHERE NOT toString(v) =~ '[ -~]*' "
                 f"OR toUpper(trim(toString(v))) IN $lists_{i}) }}"
@@ -32775,7 +32866,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         transaction: str | None = None,
         *,
         keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> frozenset[str]:
         """See :meth:`IGraphDBProvider.replace_record_entity_relations`."""
         if not record_id or not to_collections or not origin:
             raise ValueError("replacing a record's entity relations needs a record, collections and an origin")
@@ -32827,11 +32918,13 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             parameters=parameters,
             txn_id=transaction,
         )
-        if people and (gone := people - set(result[0]["people"])):
+        gone = people - set(result[0]["people"]) if people else set()
+        if gone:
             # Where each statement commits alone, the callers do not run again.
             if transaction and self.client.opens_explicit_transaction(None) and look_up_again({(record_id, p) for p in gone}):
                 raise LinkedPersonGone("a person to link was removed meanwhile")
             self.logger.warning("%d people to link are missing; the record is saved without them", len(gone))
+        return frozenset(f"{CollectionNames.PEOPLE.value}/{p}" for p in gone)
 
     async def get_organization_record_reach(
         self,

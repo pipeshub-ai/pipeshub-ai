@@ -162,3 +162,31 @@ export interface DashboardCapabilities {
   available: boolean;
   reasons: string[];
 }
+
+/** A tile of a draft: its id or, for a new one, its place in the list. */
+export type DraftTile = string | number;
+
+export interface DraftDescription {
+  tiles: (Omit<TileDescription, 'tile'> & { tile: DraftTile })[];
+  requests: { tiles: DraftTile[]; keyed: boolean }[];
+}
+
+export type DraftRequest = Omit<ResultsRequest, 'version' | 'tiles' | 'pageMarks'> & {
+  definition: unknown;
+  tiles: DraftTile[];
+  pageMarks?: { tile: DraftTile; mark: string }[];
+};
+
+export type DraftResults = Omit<ResultsAnswer, 'tiles'> & { tiles: (Omit<TileResult, 'tile'> & { tile: DraftTile })[] };
+
+export interface SaveRequest {
+  definition: unknown;
+  /** The answer that suggested it, for the audit log. */
+  suggestedIn?: { conversationId: string; messageId: string; proposalId: string };
+}
+
+export interface SavedDashboard {
+  dashboard: { id: string; version: number };
+  /** The same suggestion was saved earlier. */
+  savedBefore: boolean;
+}

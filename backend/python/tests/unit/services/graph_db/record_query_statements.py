@@ -53,6 +53,8 @@ _STARTS = (
     EVERY, Pushdown(), Pushdown(record_types=["TICKET"]), Pushdown(records=[["r"]]), Pushdown(containers=[["group"]]), Pushdown(people=[PushedPeople(edges=["ASSIGNED_TO"], ids=["ann"])]),
     Pushdown(links=[PushedLinks(ids=["other"], relation=None)]), Pushdown(organizations=[["acme"]]), *(Pushdown(entities=[{"type": t, "id": t}]) for t in ENTITIES),
     Pushdown(walk={"ids": ["root"], "record_types": ["TICKET"], "link_relations": ["BLOCKS"], "link_direction": "any", "depth": 2}),
+    Pushdown(partial_mark="commentersPartial", record_types=["TICKET"]),
+    Pushdown(partial_mark="authorsPartial", record_types=["MESSAGE"]),
 )
 
 
@@ -92,6 +94,8 @@ async def _send() -> dict[str, str]:
             with patch.object(pg, "records_after", AsyncMock(return_value=["record"])):
                 await store.backfill_chat_authors(ORG, "app", limit=1)
             await store.get_chat_author_stamps(ORG, ["app"])
+            with patch.object(pg, "records_after", AsyncMock(return_value=["record"])):
+                await store.chat_records_unmarked(ORG, "app")
     return sent
 
 

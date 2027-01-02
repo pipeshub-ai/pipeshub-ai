@@ -354,7 +354,8 @@ class TestRequests:
         connector._sync_comments.clear()
         notion.requests.clear()
         await _stream(connector, revision)
-        assert notion.requests == {"page": 1, "blocks": 1, "comments": 1}  # the page's comments, as before
+        # The sync read the page's comments and found none: its revision says so, and the stream reads none.
+        assert notion.requests == {"page": 1, "blocks": 1}
 
     async def test_an_ordinary_page_costs_nothing_extra(self) -> None:
         notion = _Notion(_page(parent="page_id"))
@@ -451,7 +452,7 @@ class TestAChangeIsIndexedAgain:
         del other["Account"]
         first, second = _Notion(), _Notion(_page(other))
         revisions = [await _saved_revision(_connector(n), n.page) for n in (first, second)]
-        assert revisions[0] == revisions[1] == f"{_EDITED}|view:{ROW_FORMAT}"
+        assert revisions[0] == revisions[1] == f"{_EDITED}|view:{ROW_FORMAT}|comments:none|bc:owed"  # a first read
         second.page["last_edited_time"] = "2026-02-01T00:00:00.000Z"
         assert await _saved_revision(_connector(second), second.page) != revisions[0]
 
@@ -460,8 +461,9 @@ class TestAChangeIsIndexedAgain:
         connector = _connector(notion)
         connector._fetch_page_attachments_and_comments = AsyncMock(
             return_value=([], {_PAGE_ID: [({"id": "c1", "last_edited_time": _EDITED}, _PAGE_ID)]}))
-        edited, view, comments = (await _saved_revision(connector, notion.page)).split("|")
+        edited, view, comments, owed = (await _saved_revision(connector, notion.page)).split("|")
         assert edited == _EDITED and view.startswith("view:") and comments.startswith("comments:")
+        assert owed == "bc:owed"  # a first read: its blocks' comments are read by the re-check
 
 
 class TestRecordsAlreadyIndexed:
@@ -526,7 +528,7 @@ class TestTheMark:
         reconcile = TestRecordsAlreadyIndexed()._reconcile
 
         saved = dict(await reconcile(notion, stored, listed))
-        assert saved == {_PAGE_ID: f"{_EDITED}|view:next", _DS_ID: f"{_EDITED}|view:next"}
+        assert saved == {_PAGE_ID: f"{_EDITED}|view:next|comments:none", _DS_ID: f"{_EDITED}|view:next"}
 
         current = [_stored(saved[_PAGE_ID]), _stored(saved[_DS_ID], RecordType.DATASOURCE, _DS_ID, "r-3")]
         assert await reconcile(notion, current, listed) == []
@@ -545,9 +547,12 @@ class TestTheMark:
         connector = _connector(notion)
         marked = f"{_EDITED}|view:{ROW_FORMAT}"
         connector.data_entities_processor.get_record_by_external_id.return_value = _stored(marked)
+        # The re-check writes only that its comments are none: a failed write would read as not read.
+        connector.data_entities_processor.batch_update_nodes = AsyncMock(return_value=True)
         assert await connector._records_for_search_object(notion.page, "page", recheck_comments=True) is None
         rows = await connector._records_for_search_object(notion.page, "page")
-        assert rows[0][0].external_revision_id == marked
+        # The mark stays, beside what the re-check wrote of its comments.
+        assert rows[0][0].external_revision_id == f"{marked}|comments:none"
 
     async def test_nor_is_its_blocks_walked_again_on_every_pass(self) -> None:
         notion = _Notion(_page(parent="page_id"))

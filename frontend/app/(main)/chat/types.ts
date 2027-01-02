@@ -1670,7 +1670,10 @@ export interface MessagePart {
    * engine run as its timeline shows it, made in the chat from the `engine_task` frames, never saved (CTL-4);
    * `engine_file`: one file it created, changed or deleted, made the same way (`file`).
    */
-  type: "text" | "reasoning" | "tool_call" | "sub_agent" | "user_input" | "engine_task" | "approval" | "plan" | "notice" | "engine_command" | "engine_file" | "slash_command" | "mcp_sign_in" | "context_compacted" | "engine_repo";
+  type: "text" | "reasoning" | "tool_call" | "sub_agent" | "user_input" | "engine_task" | "approval" | "plan" | "notice" | "engine_command" | "engine_file" | "slash_command" | "mcp_sign_in" | "context_compacted" | "engine_repo" | "dashboard_proposal";
+  /** `dashboard_proposal`: a dashboard suggested to the asker, who alone is given it. Drawn as a card under the answer. */
+  proposalId?: string;
+  definition?: Record<string, unknown>;
   /** `engine_repo`: an engine run's repository work in plain words (WP-26), made like `engine_command`. */
   repo?: RepoActivity;
   /** `engine_file`: the file and its diff, when the run saved one. */

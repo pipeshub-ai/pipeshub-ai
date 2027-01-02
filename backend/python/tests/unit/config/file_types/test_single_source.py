@@ -30,7 +30,7 @@ _PINNED = "a registration list the pinned and invariant tests check against the 
 
 ALLOWED: dict[str, tuple[int, str]] = {
     "agents/actions/artifacts/artifacts.py": (1, _AGENT_TOOLS),
-    "agents/actions/code_graph/code_graph.py": (4, _CODE_GRAPH),
+    "agents/actions/code_graph/code_graph.py": (2, _CODE_GRAPH),
     "agents/actions/google/drive/drive.py": (1, _AGENT_TOOLS),
     "agents/actions/util/parse_file.py": (4, _AGENT_TOOLS),
     "agents/agent_loop/evals/decomposition_scorer.py": (1, _AGENT_TOOLS),

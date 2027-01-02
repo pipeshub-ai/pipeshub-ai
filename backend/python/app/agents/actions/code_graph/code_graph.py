@@ -139,11 +139,20 @@ _SITES_SCANNED = 5000
 _SITE_OUTLINES = 4
 # How far up an override's chain of bases its callers are gathered from.
 _DISPATCH_BASES = 3
-# Extensions whose files can call a definition in a file of this one (a `.tsx` view
-# calls a `.ts` helper); any other extension is searched alone.
+# Extensions whose files can call a definition in a file of this one, its own first (a `.tsx` view calls a `.ts`
+# helper, a `.ts` file a `.js` one, a `.py` file what a `.pyi` stub declares); any other extension is searched alone.
+_TS_EXTENSIONS, _JS_EXTENSIONS = ("ts", "tsx", "mts", "cts"), ("js", "jsx", "mjs", "cjs")
 _CALLER_EXTENSIONS = {
-    **dict.fromkeys(("ts", "tsx", "mts", "cts"), ("ts", "tsx", "mts", "cts")),
-    **dict.fromkeys(("js", "jsx", "mjs", "cjs"), ("js", "jsx", "mjs", "cjs")),
+    **dict.fromkeys(_TS_EXTENSIONS, _TS_EXTENSIONS + _JS_EXTENSIONS),
+    **dict.fromkeys(_JS_EXTENSIONS, _JS_EXTENSIONS + _TS_EXTENSIONS),
+    "pyi": ("pyi", "py"),
+}
+# What `Thing(` runs, where the language says: a Python `constructor` or `Thing` method is an ordinary one. Other files keep
+# every spelling (`Thing.Thing` in Java, C#, C++).
+_CONSTRUCTOR_NAMES = {
+    **dict.fromkeys(("py", "pyi"), ("__init__", "__new__")),
+    **dict.fromkeys(_TS_EXTENSIONS + _JS_EXTENSIONS, ("constructor",)),
+    "php": ("__construct",),
 }
 
 # A path search that found nothing names at most this many calls the first symbol makes,
@@ -359,24 +368,46 @@ class CodeGraph:
     async def _with_unlinked_sites(
         self, result: dict[str, Any], connector_id: str, repo: str | None, qualified_name: str | None,
         known: set[tuple[str, int]], *, include_tests: bool, target_path: str | None = None,
+        language_path: str | None = None,
     ) -> dict[str, Any]:
         """Add the lines that call a function or method of this name but are not in the
         graph's answer: a call on an untyped value, or another definition of the name."""
         if not isinstance(result, dict) or result.get("error") or not qualified_name:
             return result
         qualified = qualified_name.rsplit(":", 1)[-1]
-        name = qualified.rsplit(".", 1)[-1]
-        if not name.isidentifier() or name.startswith("__"):
-            return result
-        # A method is called on something; a function by its bare name.
-        call = rf"\.{name}\s*\(" if "." in qualified else rf"(?<![\w.]){name}\s*\("
-        # A call in another language never reaches this definition (a JS `.set(` is not a
-        # Python `set`), so only the target's own files are read: others would use up the cap.
-        file_name = (target_path or "").rsplit("/", 1)[-1]
+        parent, _, name = qualified.rpartition(".")
+        cls = parent.rpartition(".")[2]
+        # `language_path` decides constructors only: a name-only walk still reads every file (a TS line can call a JS one).
+        file_name = (target_path or language_path or "").rsplit("/", 1)[-1]
         ext = file_name.rpartition(".")[2] if "." in file_name else ""
-        globs = [f"*.{e}" for e in _CALLER_EXTENSIONS.get(ext, (ext,))] if ext.isalnum() else ["**"]
+        own = _CONSTRUCTOR_NAMES.get(ext)
+        ctor = cls.isidentifier() and (name in own if own else
+                                       (name in ("__init__", "__new__", "constructor", "__construct") or name == cls))
+        if ctor:
+            # A constructor is called by its class name (`Foo(`, `new Foo(`, `mod.Foo(`, `new Foo<T>(`), and the
+            # graph links that call to the class, so the scan looks for the class name.
+            name = cls
+        if not name.isidentifier() or (name.startswith("__") and name.endswith("__")):
+            # Other dunders run by syntax (`==`, `[]`), a non-identifier cannot be a call's text: an unsearched
+            # name must not read as one with no unlinked calls. A mangled `__x` is scanned as `.__x(`.
+            result["unlinked_call_sites"] = {
+                "note": f"Calls to {name} were not searched as text, so calls the graph could not link are "
+                        "unknown. Search the call text before answering who calls it.",
+                "count": 0, "sites": [], "truncated": True,
+            }
+            return result
+        if ctor:
+            call = rf"(?<![\w$]){name}(?:\s*<[^()]*>)?\s*\("  # one optional space run each, so no backtracking blow-up
+        elif "." in qualified:
+            call = rf"\.{name}\s*\("  # a method is called on something
+        else:
+            # A function by its name, bare or through a module (`mod.run(`); never as a method of self or this.
+            call = rf"(?<![\w$])(?<!self\.)(?<!this\.)(?<!cls\.){name}\s*\("
+        # A call in another language never reaches this definition (a JS `.set(` is not a
+        # Python `set`), so only the files that can call the target's are read: others would use up the cap.
+        globs = [f"*.{e}" for e in _CALLER_EXTENSIONS.get(ext, (ext,))] if target_path and ext.isalnum() else ["**"]
         matches: list[dict[str, Any]] = []
-        incomplete = False
+        incomplete = failed = False
         try:
             for glob in globs:
                 found = await search_code_impl(
@@ -388,14 +419,18 @@ class CodeGraph:
                 matches += found.get("matches") or []
                 # A sibling extension with no file (a repo without `.mts`) selects nothing: no call is missed.
                 no_file = str(found.get("error") or "").startswith(NO_FILE_UNDER) and not found.get("truncated")
+                failed = failed or bool(found.get("error") and not no_file)
                 # A capped scan, an unreadable file or a scan that failed: there may be calls this did not see.
-                incomplete = incomplete or bool(found.get("truncated") or found.get("files_unreadable")
-                                                or (found.get("error") and not no_file))
+                incomplete = incomplete or failed or bool(found.get("truncated") or found.get("files_unreadable"))
         except Exception:
             # An outage is not an absence: what was found stays, marked as a floor.
             self._log.warning("codegraph: unlinked call sites unavailable", exc_info=True)
-            incomplete = True
-        definition = re.compile(rf"^\s*(async\s+)?(def|class|function)\s+{name}\b")
+            incomplete = failed = True
+        definition = re.compile(rf"^\s*(async\s+)?(def|class|function)\s+{name}\b" + (
+            # A constructor's own declaration (`public Foo(`, `Foo::Foo(`) names the class too; a bare `Foo(` at
+            # the start of a line is a call (a package-private Java declaration is listed, for the reader to drop).
+            rf"|^\s*(?:(?:public|protected|private|internal|static|explicit|inline)\s+)+{name}\s*\(|{name}::{name}\s*\("
+            if ctor else ""))
         sites = [m for m in matches
                  if (m.get("file_path"), m.get("line")) not in known and not definition.match(m.get("text") or "")]
         if sites or incomplete:
@@ -415,6 +450,13 @@ class CodeGraph:
             }
             await self._name_site_callers(result["unlinked_call_sites"]["sites"], connector_id, repo,
                                           include_tests=include_tests)
+            if failed:
+                # Said with sites or without: impact_of_diff's merge names the failed symbols from this note.
+                gap = "more calls may be missing" if sites else "calls the graph could not link are unknown"
+                failure = (f"The search for text calls to {name} failed, so {gap}. Search the call text "
+                           "before answering who calls it.")
+                note = result["unlinked_call_sites"]["note"]
+                result["unlinked_call_sites"]["note"] = f"{note} {failure}" if sites else failure
             if any("in" in s for s in result["unlinked_call_sites"]["sites"]):
                 result["unlinked_call_sites"]["note"] += " `in` names the definition each line sits in."
             if incomplete or len(sites) > _SITES_SHOWN:
@@ -786,8 +828,13 @@ class CodeGraph:
         )
         if direction in ("inbound", "any") and (not edge_types or "CALLS" in edge_types) and depth == 1:
             known = {(n.get("file_path"), n.get("line")) for n in result.get("neighbors") or []}
-            result = await self._with_unlinked_sites(result, connector_id, repo, qualified_name, known,
-                                                     include_tests=include_tests, target_path=path)
+            # The name as stored (`Notify` resolves to `notify`); a name-only call has no `path`, so the
+            # resolved symbol's file gives the language that decides constructors.
+            symbol = result.get("symbol") if isinstance(result.get("symbol"), dict) else {}
+            result = await self._with_unlinked_sites(result, connector_id, repo,
+                                                     symbol.get("qualified_name") or qualified_name, known,
+                                                     include_tests=include_tests, target_path=path,
+                                                     language_path=symbol.get("file_path"))
             result = await self._with_dispatch(result, connector_id, path, repo, qualified_name,
                                                include_tests=include_tests)
         return self._to_output(result)
@@ -1486,10 +1533,19 @@ class CodeGraph:
         # Round-robin by symbol, so the first symbol's sites cannot crowd out the others'.
         sites = [s for row in zip_longest(*([{**site, "of": c["qualified_name"]} for site in u["sites"]]
                                             for c, u in found)) for s in row if s]
+        # The scans' own notes say which were skipped or failed; the merged note must still name them.
+        unsearched = [c["qualified_name"] for c, u in found if "were not searched" in (u.get("note") or "")]
+        unsearched += [c["qualified_name"] for c in symbols[len(scanned):]]
+        failed = [c["qualified_name"] for c, u in found if "The search for text calls to" in (u.get("note") or "")]
+        note = ("Lines that call something named like a changed symbol (`of`), linked or not. The graph "
+                "links a call only when it can tell the receiver's type, so one missing from "
+                "`impacted_files` may still reach the change. Read the ones that may be it before answering.")
+        for label, names in (("Not searched as text", unsearched), ("The search failed for", failed)):
+            if names:
+                more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+                note += f" {label}: {', '.join(names[:5])}{more}; search their call text yourself."
         merged: dict[str, Any] = {
-            "note": ("Lines that call something named like a changed symbol (`of`), linked or not. The graph "
-                     "links a call only when it can tell the receiver's type, so one missing from "
-                     "`impacted_files` may still reach the change. Read the ones that may be it before answering."),
+            "note": note,
             "count": sum(u["count"] for _c, u in found),
             "sites": sites[:_SITES_SHOWN],
         }

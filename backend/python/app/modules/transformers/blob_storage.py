@@ -3068,7 +3068,7 @@ class BlobStorage(Transformer):
                 return str(doc["_id"])
         return None
 
-    async def get_document_id_by_virtual_record_id(self, virtual_record_id: str) -> dict | None:
+    async def get_document_id_by_virtual_record_id(self, virtual_record_id: str, *, strict: bool = False) -> dict | None:
         """
         Get the document ID(s) and file size by virtual record ID from ArangoDB.
 
@@ -3087,15 +3087,18 @@ class BlobStorage(Transformer):
             # f"{vrid}_{documentId}", one node per upload, reachable only by the
             # field; a metadata write since may have left a keyed node with no
             # document id beside them.
+            # ``strict``: a failed graph read raises instead of reading as no mapping.
             doc = await self.graph_provider.get_document(
                 virtual_record_id,
-                collection_name
+                collection_name,
+                **({"raise_on_error": True} if strict else {}),
             )
             if doc and self._mapped_document_id(doc):
                 return self._shape_document_lookup(doc)
             nodes = await self.graph_provider.get_nodes_by_filters(
                 collection_name,
-                {"virtualRecordId": virtual_record_id}
+                {"virtualRecordId": virtual_record_id},
+                **({"raise_on_error": True} if strict else {}),
             ) or []
             node = self._current_mapping([doc, *nodes] if doc else nodes)
             if node:
@@ -3446,8 +3449,13 @@ class BlobStorage(Transformer):
                     "not_found" if isinstance(first_error, StorageDocumentNotFoundError)
                     else "ranged" if first_error.ranged else "signed_url"
                 )
-                fresh = await self._relookup_after_failed_read(virtual_record_id, document_id, trigger)
+                gone = isinstance(first_error, SignedUrlReadError) and first_error.http_status == 404
+                fresh = await self._relookup_after_failed_read(virtual_record_id, document_id, trigger, after_404=gone)
                 if fresh is None:
+                    if gone:
+                        # The object is gone under the mapped document (a cloud store's 404): the answer local storage gives.
+                        raise StorageDocumentNotFoundError(
+                            f"Stored document {document_id} has no object in storage") from first_error
                     raise
                 try:
                     # No sizing: this record belongs to the replacement mapping, so it
@@ -3471,20 +3479,22 @@ class BlobStorage(Transformer):
             raise
 
     async def _relookup_after_failed_read(
-        self, virtual_record_id: str, failed_document_id: str, trigger: str
+        self, virtual_record_id: str, failed_document_id: str, trigger: str, *, after_404: bool = False
     ) -> dict[str, Any] | None:
         """The mapping's current document when it is not *failed_document_id*, else None.
 
-        None means the caller re-raises the original error: an S3 403 can also be
-        an expired or skewed signature, and a 404 on the mapped document is real.
+        None means the caller re-raises the original error (a signed-URL 404 as
+        StorageDocumentNotFoundError): an S3 403 can also be an expired or skewed
+        signature, and a 404 on the mapped document is real.
         A lookup that failed after a 404 raises StorageLookupUnavailableError: the
         document may have been replaced, so the 404 does not show it is gone.
         """
         try:
-            fresh = await self.get_document_id_by_virtual_record_id(virtual_record_id)
+            # Strict: an outage must not read as "no mapping", which after a 404 says the object is gone.
+            fresh = await self.get_document_id_by_virtual_record_id(virtual_record_id, strict=True)
         except Exception as e:
             platform_events.emit("record.reader.relooked_up", outcome="lookup_failed", trigger=trigger)
-            if trigger == "not_found":
+            if trigger == "not_found" or after_404:
                 # Every caller reads StorageDocumentNotFoundError as "no content"; an outage must not pass for that.
                 raise StorageLookupUnavailableError("the record's document mapping could not be re-read after a 404") from e
             self.logger.warning(

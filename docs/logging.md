@@ -1242,11 +1242,30 @@ saved changes get no line here; the team service's own log has them.
 
 ## Dashboard audit events (Node)
 
-The same mechanism, for the dashboards people save. Never a title, a definition, a filter value or a number of theirs.
+The same mechanism, for the dashboards people save (`/api/v1/dashboards`). `target` is the dashboard's id unless a row says otherwise,
+and `version` the version a change made. `origin` is `proposal` when an answer had suggested this very dashboard to the same
+person, else `page`. Never a title, a definition, a filter value or a number of theirs.
 
 | Event | Outcome | `reason` | Notes |
 | --- | --- | --- | --- |
+| `dashboard.create` | `success` | | `version`, `origin`; none for a request sent again with its `Idempotency-Key`, which makes nothing |
+| `dashboard.save` | `success`, `failure` | failure: `not_found` | `version` and `origin` on success; a save that lost against another one (409) writes none |
+| `dashboard.delete` | `success`, `failure` | failure: `not_found` | |
+| `dashboard.open` | `failure` | `not_found` | opening it, or asking for its results |
 | `dashboard.hand_over`, `dashboard.give_back` | `success` | | a delete gave a person's dashboards to an admin, a restore gave them back; `target` is the person, `count` how many; none is written for none |
+
+`not_found` is one reason for a dashboard of another person, of another organisation and for none, as the answer is; an id that is no
+id is `invalid_id`. A refused definition is a 400 whose log line holds the code of the refusal and not its path, which can hold the
+author's own words.
+
+A request whose answer depends on a person, a container or a parent that a dashboard names writes `http.request.end` and
+`upstream.call.end` without `duration_ms` (`leaveTimeOutOfLogs`): how long it took could tell whether that person found something.
+
+## Pins (Node)
+
+`pins.source_failed` (WARNING): a store that a person's list of pins depends on could not be read; the list is answered without it.
+`kind` is `dashboard` or `artifact`, and `error_class` the class of the failure. For files it comes beside the `upstream.call.end` of the
+call. Never which item, nor how many are hidden: that would tell of items the person may not know of. Pinning is no audit event.
 
 ## Configuration audit events (Node)
 
@@ -1468,7 +1487,7 @@ run. Each says why it failed on the request's lines:
   temporarily_unavailable` with Retry-After and the limiter's `Rate limit exceeded` line. Anything else is ours, whatever its status (a
   stored secret that no longer decrypts, a lock timeout's 409, a driver error): one `oauth.request.failed` at
   `levelFor(classifyRequestError(error, 500))` with the error, the access line marked with that class, and the answer
-  `500 server_error` (`/revoke`, `/introspect`, the bearer check and `/userinfo`'s account read: `503 temporarily_unavailable`, so the client keeps
+  `500 server_error` (`/revoke`, `/introspect`, the token-exchange grant of `/token`, the bearer check and `/userinfo`'s account read: `503 temporarily_unavailable`, so the client keeps
   the token and retries; a `ServiceUnavailableError`, such as an identity being restored, also `503`, with its own sentence; `/authorize`: a
   `server_error` redirect) with a fixed description.
   `server_error` is never a refusal's code. A change that succeeds (an OAuth app, a personal access token, a code or token

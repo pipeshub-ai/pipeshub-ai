@@ -4,6 +4,7 @@ import { importConnectorsConfigDocs } from '../../../src/libs/repositories/conne
 import { importDashboardDocs } from '../../../src/libs/repositories/dashboard/pg-import'
 import { importDelegationDocs } from '../../../src/libs/repositories/delegation/pg-import'
 import { documentRow, importDocumentDocs } from '../../../src/libs/repositories/document/pg-import'
+import { importItemPinDocs } from '../../../src/libs/repositories/item-pin/pg-import'
 import { importMailDocs } from '../../../src/libs/repositories/mail-log/pg-import'
 import { importNotificationDocs } from '../../../src/libs/repositories/notification/pg-import'
 import { importOAuthAppDocs } from '../../../src/libs/repositories/oauth-app/pg-import'
@@ -80,6 +81,16 @@ describe('content importers: documents become rows', () => {
     let err: Error | undefined
     await importDashboardDocs(tx, 'other', []).catch((e: Error) => (err = e))
     expect(err?.message).to.contain("does not import 'other'")
+  })
+
+  it('item pin: a row for each, and one that the table would refuse is skipped instead of stopping the batch', async () => {
+    const { tx, writes } = capture()
+    const pin = { _id: I, orgId: O, userId: U, kind: 'artifact', itemId: 'f-1', pinnedAt: T, place: 3 }
+    const wrong = [{ kind: 'prompt' }, { itemId: '' }, { itemId: 'x'.repeat(129) }, { itemId: 7 }, { place: 0 }, { place: undefined }, { userId: undefined }]
+    const st = await importItemPinDocs(tx, 'item_pins', [pin, ...wrong.map((w) => ({ ...pin, ...w }))])
+    expect(writes['dashboards.item_pins']).to.deep.equal([{ org_id: O, id: I, user_id: U, kind: 'artifact', item_id: 'f-1', pinned_at: T, place: 3 }])
+    expect(st.skipped).to.have.length(wrong.length)
+    expect(await importItemPinDocs(tx, 'other', []).catch((e: Error) => e.message)).to.contain("does not import 'other'")
   })
 
   it('delegation: a grant, an event, and a refused collection name', async () => {

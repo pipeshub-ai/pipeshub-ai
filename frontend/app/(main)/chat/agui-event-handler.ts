@@ -412,6 +412,20 @@ class LivePartsBuilder {
     });
   }
 
+  /** A dashboard the run suggests to its person (`dashboard_proposed` frame), once. Kept as it came: a save sends it back. */
+  handleDashboardProposed(data: AGUIEventEnvelope): void {
+    const { proposalId, definition } = (data.value ?? {}) as { proposalId?: unknown; definition?: unknown };
+    if (typeof proposalId !== 'string' || !proposalId || !definition || typeof definition !== 'object') return;
+    if (this.seenIds.has(`dashboard_proposal ${proposalId}`)) return;
+    this.seenIds.add(`dashboard_proposal ${proposalId}`);
+    this.parts.push({
+      type: 'dashboard_proposal',
+      proposalId,
+      definition: definition as Record<string, unknown>,
+      ...(typeof data.runId === 'string' ? { runId: data.runId } : {}),
+    });
+  }
+
   /** Something the run tells the person beside its steps (CTL-5b `notice` frame), shown once. */
   handleNotice(data: AGUIEventEnvelope): void {
     const { code, item, kind, engine, reason, instance, tools, writeBy, finishBy, occurrence } = (data.value ?? {}) as {
@@ -1184,6 +1198,12 @@ export function createAGUIEventHandler(
         } else if (name === 'notice' && data) {
           partsBuilder.handleNotice(data);
           emitParts();
+        } else if (name === 'dashboard_proposed' && data) {
+          // One that comes late has no place under an answer that was taken back.
+          if (!isTakenBack) {
+            partsBuilder.handleDashboardProposed(data);
+            emitParts();
+          }
         } else if (name === 'context_compacted' && data) {
           if (partsBuilder.isRootRun(data.runId as string | undefined)) {
             partsBuilder.handleContextCompacted(data);

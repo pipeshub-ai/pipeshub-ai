@@ -220,6 +220,7 @@
     "uploadFailedDefault": "Upload fehlgeschlagen",
     "uploadIncomplete": "Upload unvollständig",
     "serverError": "Upload auf dem Server fehlgeschlagen",
+    "pictureNeedsModel": "Bilder können nur mit einem KI-Modell gelesen werden. Laden Sie dieses Bild erneut hoch, sobald eines verbunden ist.",
     "skippedFolderFailed": "Übersprungen: Ordnererstellung fehlgeschlagen",
     "genericFailureHint": "Upload fehlgeschlagen. Versuchen Sie es erneut oder verwenden Sie einen unterstützten Dateityp.",
     "ariaFailed": "{{name}}, Upload fehlgeschlagen",
@@ -501,6 +502,20 @@
       "label": "Quelle gelöscht",
       "hint": "Der Inhalt wurde entfernt, weil eine Quelle, aus der er stammt, gelöscht wurde. Führe den Chat erneut aus, um ihn neu zu erstellen."
     }
+  },
+  "pins": {
+    "title": "Angeheftete Dateien und Dashboards",
+    "seeAll": "Alle anzeigen",
+    "pin": "Anheften",
+    "unpin": "Lösen",
+    "pinNamed": "{{name}} anheften",
+    "unpinNamed": "{{name}} lösen",
+    "pinFailed": "Konnte nicht angeheftet werden",
+    "unpinFailed": "Konnte nicht gelöst werden",
+    "incomplete": "Einige angeheftete Elemente konnten nicht geladen werden. Sie sind weiterhin angeheftet.",
+    "loadFailed": "Ihre angehefteten Elemente konnten nicht geladen werden",
+    "dashboard": "Dashboard",
+    "file": "Datei"
   },
   "notifications": {
     "title": "Benachrichtigungen",
@@ -2575,6 +2590,17 @@
         "description": "PipesHub wurde aus einem Backup wiederhergestellt. Diese Quelle bleibt für Leser geschlossen, bis Ihr Programm alles erneut gesendet hat. Bitten Sie dann die Person, die Ihren PipesHub-Server betreibt, sie wieder zu öffnen.",
         "closedTitle": "Quelle geschlossen",
         "closedDescription": "Diese Quelle bleibt für Leser geschlossen, bis Ihr Programm alles erneut gesendet hat. Bitten Sie dann die Person, die Ihren PipesHub-Server betreibt, sie wieder zu öffnen."
+      },
+      "details": {
+        "title": "Details",
+        "type": "Typ",
+        "typeValue": "Ihr Programm sendet den Inhalt"
+      },
+      "card": {
+        "noCredential": "Keine Zugangsdaten. Erstellen Sie welche, damit Ihr Programm Inhalte senden kann.",
+        "failed": "Nicht indexierbare Datensätze: {{count}}",
+        "open": "{{name}} verwalten",
+        "records": "{{total}} insgesamt, {{indexed}} indexiert, {{waiting}} wartend, {{failed}} fehlgeschlagen"
       }
     },
     "users": {
@@ -4652,6 +4678,8 @@
         "message": "{{name}} ist derzeit aktiviert. Um {{action}}, wird er zunächst automatisch deaktiviert. Möchten Sie fortfahren?",
         "messageNoName": "Dieser Konnektor ist derzeit aktiviert. Um {{action}}, wird er zunächst automatisch deaktiviert. Möchten Sie fortfahren?",
         "removeMessage": "{{name}} wird deaktiviert und mit allen Datensätzen gelöscht. Dies kann nicht rückgängig gemacht werden.",
+        "restartMessage": "{{name}} ist eingeschaltet. Um Ihre Änderungen zu speichern, schaltet PipesHub ihn kurz aus und dann wieder ein. Dadurch startet eine Synchronisierung mit den neuen Einstellungen.",
+        "restartProceed": "Speichern und neu starten",
         "proceed": "Deaktivieren & Fortfahren",
         "proceeding": "Wird deaktiviert...",
         "cancel": "Abbrechen",
@@ -5365,7 +5393,19 @@
           "byType": "Nach Typ",
           "showDetails": "Details anzeigen",
           "hideDetails": "Details ausblenden",
-          "onHold": "Warten: Indizierung pausiert"
+          "onHold": "Warten: Indizierung pausiert",
+          "inProgress": {
+            "title": "Wird gerade indiziert",
+            "row": "Werden gerade indiziert"
+          },
+          "queued": {
+            "title": "In der Warteschlange",
+            "row": "Warten darauf, indiziert zu werden"
+          },
+          "notSupported": "Nicht unterstützt",
+          "infoLabel": "Was „{{cell}}“ umfasst",
+          "indexed": "Indiziert",
+          "indexingFailed": "Indizierung fehlgeschlagen"
         },
         "actions": {
           "syncNow": "Jetzt synchronisieren",
@@ -5376,9 +5416,6 @@
           "showAll": "Alle {{n, number}} anzeigen",
           "showFewer": "Weniger anzeigen"
         },
-        "notIndexed": {
-          "title": "Nicht indiziert – wegen Einstellungen oder der Art des Inhalts"
-        },
         "status": {
           "FAILED": "Konnte nicht indiziert werden",
           "ENABLE_MULTIMODAL_MODELS": "Benötigt ein KI-Modell, das Bilder lesen kann",
@@ -5387,7 +5424,8 @@
           "EMPTY": "Leer",
           "SKIPPED": "Übersprungen",
           "PAUSED": "Pausiert",
-          "PASSWORD_PROTECTED": "Passwortgeschützt"
+          "PASSWORD_PROTECTED": "Passwortgeschützt",
+          "NOT_STARTED": "Nicht begonnen"
         },
         "history": {
           "title": "Letzte Synchronisierungen",
@@ -5605,10 +5643,16 @@
           "title": "Ihr Konto mit {{name}} verbinden",
           "description": "Fügen Sie ein persönliches Zugriffstoken aus Ihrem eigenen {{source}}-Konto ein. PipesHub zeigt Ihnen nur die Seiten, die Ihr Konto öffnen kann.",
           "howTo": "So erstellen Sie ein persönliches Zugriffstoken",
+          "stepOpen": "Öffnen Sie Ihre Token-Seite in {{source}}",
+          "stepCreate": "Wählen Sie „New token“, die Berechtigung „Notion API“ und eine Gültigkeit von höchstens einem Jahr und erstellen Sie das Token.",
+          "stepPaste": "Kopieren Sie das Token und fügen Sie es unten ein.",
+          "cannotCreate": "Sie können kein Token erstellen? In manchen {{source}}-Arbeitsbereichen dürfen das nur Inhaber. Sie können sich stattdessen anmelden.",
+          "signInInstead": "Stattdessen mit {{source}} anmelden",
+          "useToken": "Stattdessen ein Token verwenden",
+          "useTokenHint": "Sie sehen nur die Seiten, die Sie in {{source}} ausgewählt haben. Mit einem persönlichen Zugriffstoken sehen Sie jede Seite, die Sie öffnen können.",
           "tokenLabel": "Persönliches Zugriffstoken",
           "submitting": "Wird verbunden…",
           "errorFallback": "Ihr Konto konnte nicht verbunden werden. Versuchen Sie es erneut.",
-          "signInHint": "{{source}} listet nur Seiten auf, auf die Sie vollen Zugriff haben. Unterseiten einer ausgewählten Seite sind enthalten, auch neue. Um später weitere Seiten hinzuzufügen, melden Sie sich erneut an.",
           "signingIn": "Warten auf {{source}}…",
           "signInFailed": "Die Anmeldung wurde nicht abgeschlossen. Versuchen Sie es erneut.",
           "popupBlocked": "Ihr Browser hat das Anmeldefenster blockiert. Erlauben Sie Pop-ups für diese Website und versuchen Sie es erneut.",
@@ -5668,14 +5712,13 @@
         "link": {
           "title": "Verbinden Sie Ihr {{source}}-Konto",
           "forEmail": "für {{email}}",
-          "continue": "Weiter zu {{source}}",
           "loading": "Link wird geprüft…",
           "alreadyConnected": "Ihr {{source}}-Konto ist bereits verbunden.",
           "openApp": "PipesHub öffnen",
           "expired": "Dieser Link ist abgelaufen oder wurde bereits verwendet. Bitten Sie Ihren Admin um einen neuen oder verbinden Sie sich in PipesHub unter „Ihre persönlichen Konnektoren“.",
           "optedOut": "Sie erhalten keine weiteren Erinnerungen für diesen Connector.",
           "error": "Etwas ist schiefgelaufen. Versuchen Sie es in einer Minute erneut.",
-          "noSignIn": "Dieser Connector verwendet persönliche Zugriffstoken. Öffnen Sie PipesHub und wählen Sie in der Benachrichtigung „Verbinden“, um Ihres einzufügen.",
+          "noSignIn": "Dieser Connector verwendet persönliche Zugriffstoken. Öffnen Sie PipesHub und wählen Sie „Verbinden“, um Ihres einzufügen.",
           "done": "{{name}} ist verbunden. Ihre Seiten erscheinen in wenigen Minuten in der PipesHub-Suche.",
           "doneUnnamed": "Ihr Konto ist verbunden. Ihre Seiten erscheinen in wenigen Minuten in der PipesHub-Suche.",
           "failedTitle": "Verbindung fehlgeschlagen",
@@ -5689,12 +5732,8 @@
         "workspace": {
           "noun": "Arbeitsbereich",
           "connectorNoun": "Konnektor",
-          "chooseNamed": "Wählen Sie {{workspace}} aus, wenn {{source}} danach fragt.",
-          "askNamed": "{{source}} fragt eventuell, welchen Arbeitsbereich Sie wählen möchten. Ihr Administrator kann Ihnen sagen, welchen {{name}} verwendet.",
           "tokenChooseNamed": "Erstellen Sie das Token in {{workspace}}.",
           "tokenAskNamed": "Ihr Administrator kann Ihnen sagen, welchen {{source}}-Arbeitsbereich {{name}} verwendet.",
-          "choose": "Wählen Sie den Arbeitsbereich {{workspace}} aus, wenn {{source}} danach fragt.",
-          "ask": "{{source}} fragt eventuell, welchen Arbeitsbereich Sie wählen möchten. Ihr Administrator kann Ihnen sagen, welchen der Konnektor {{name}} verwendet.",
           "tokenChoose": "Erstellen Sie das Token im Arbeitsbereich {{workspace}}.",
           "tokenAsk": "Ihr Administrator kann Ihnen sagen, welchen {{source}}-Arbeitsbereich der Konnektor {{name}} verwendet."
         },
@@ -5708,7 +5747,6 @@
         "disconnectDialog": {
           "title": "Ihr Konto von {{name}} trennen?",
           "message": "Sie sehen keine Ergebnisse dieses Konnektors mehr, bis Sie sich erneut verbinden.",
-          "pickAgain": "Um sich erneut zu verbinden, melden Sie sich bei {{source}} an und wählen Ihre Seiten neu aus.",
           "confirming": "Wird getrennt…"
         },
         "disconnected": "Von {{name}} getrennt"
@@ -12569,7 +12607,11 @@
     },
     "member": {
       "title": "Die Einrichtung des Workspace ist noch nicht abgeschlossen",
-      "body": "Bitten Sie Ihren Workspace-Admin, die Einrichtung des Workspace abzuschließen."
+      "body": "Bitten Sie Ihren Workspace-Admin, die Einrichtung des Workspace abzuschließen.",
+      "llm": {
+        "title": "Es ist noch kein KI-Modell eingerichtet",
+        "body": "Bitten Sie den Administrator Ihres Arbeitsbereichs, eines zu verbinden. Sobald es bereit ist, können Sie Ihre Frage hier stellen."
+      }
     },
     "askAgain": "Jetzt fragen",
     "dismiss": "Schließen"
@@ -12859,6 +12901,18 @@
       "switchedOff": "Exakte Datensatzabfragen sind in Labs ausgeschaltet.",
       "store": "Der Speicher des Wissensgraphen kann keine Datensatzabfragen beantworten."
     },
+    "card": {
+      "untitled": "Vorgeschlagenes Dashboard",
+      "show": "Zahlen anzeigen",
+      "save": "Dashboard speichern",
+      "saved": "Gespeichert. Nur Sie können es sehen.",
+      "savedBefore": "Sie haben dies bereits gespeichert.",
+      "open": "Dashboard öffnen",
+      "failed": "Das Dashboard konnte nicht gespeichert werden. Versuchen Sie es erneut.",
+      "changed": "Dieser Vorschlag kann nicht mehr verwendet werden. Fragen Sie erneut danach.",
+      "tooMany": "Sie haben so viele Dashboards, wie eine Person behalten kann. Löschen Sie eines, um ein weiteres zu speichern.",
+      "gone": "Dieser Vorschlag wurde entfernt, weil etwas, das er nannte, gelöscht wurde. Fragen Sie erneut danach."
+    },
     "page": {
       "back": "Alle Dashboards",
       "options": "Optionen für dieses Dashboard",
@@ -12883,6 +12937,7 @@
       "options": "Optionen für {{title}}",
       "counts": "Was hier gezählt wird",
       "hideCounts": "Ausblenden, was hier gezählt wird",
+      "notDescribed": "Speichern ist möglich, sobald jede Kachel angibt, was sie zählt.",
       "asTable": "Als Tabelle anzeigen",
       "asChart": "Als Diagramm anzeigen",
       "asNumber": "Als Zahl anzeigen",

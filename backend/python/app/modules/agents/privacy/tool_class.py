@@ -65,6 +65,10 @@ _PATHS: Final[Mapping[str, tuple[str, LabelClass]]] = {
     # A tool result this run compacted, or one of an earlier run, which the
     # artifact registry names as that run's.
     "/tools/data/retrieve_artifact_content": ("retrieve_artifact_content", LabelClass.RECORDS),
+    # They name the records they counted, and tell what no record stands for: a zero, the words of the dashboard. So
+    # the answer is the asker's.
+    "/tools/dashboards/preview": ("dashboards__preview", LabelClass.PERSONAL),
+    "/tools/dashboards/propose": ("dashboards__propose", LabelClass.PERSONAL),
     # A new, empty database, filled and queried by the model's own statements.
     "/tools/database_sandbox/execute_sqlite": ("database_sandbox__execute_sqlite", LabelClass.NONE),
     # A database the deployment keeps between runs: nothing names who wrote its

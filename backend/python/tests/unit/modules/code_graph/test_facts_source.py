@@ -170,15 +170,16 @@ class TestBlobCodeFactsSource:
 
         assert list(loaded) == ["r1"]
         assert sum(len(f) for f in loaded["r1"].pending_edges.values()) == 1
-        blob.get_document_ids_by_virtual_record_ids.assert_awaited_once_with(["v1"])
+        blob.get_document_ids_by_virtual_record_ids.assert_awaited_once_with(["v1"], raise_on_error=True)
 
     @pytest.mark.asyncio
-    async def test_unreadable_records_are_left_out_not_raised(self) -> None:
+    async def test_a_failed_read_is_read_failed_and_a_missing_blob_is_left_out(self) -> None:
         source, _ = self._source(
             {"v1": None, "v2": RuntimeError("storage down")},
             {"r1": "v1", "r2": "v2"},  # r3 has no virtual id at all
         )
-        assert await source.load(ORG_ID, {"r1", "r2", "r3"}) == {}
+        loaded = await source.load(ORG_ID, {"r1", "r2", "r3"})
+        assert list(loaded) == ["r2"] and loaded["r2"].read_failed and not loaded["r2"].recognised
 
     @pytest.mark.asyncio
     async def test_empty_request_touches_nothing(self) -> None:

@@ -69,6 +69,7 @@ class Store(str, Enum):
     DERIVED = "derived"  # computed from other fields, never stored
     # The record's root record group (a chat record's channel), found by the record's rootRecordGroupId.
     CHANNEL = "channel"
+    MESSAGE = "message"  # the Message node the record IS_OF_TYPE
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,8 @@ class RecordField:
     unknown_values: tuple[str, ...] = ()
     # Every record of the field's types has a value at its source, so one stored with none is not known, not "none".
     missing_is_unknown: bool = False
+    # A boolean stored on the node, offered as TRUE or FALSE (``FLAG_VALUES``); anything else stored is no value.
+    flag: bool = False
     # The field that holds the same in the source's own words (by record type where there are two), named when one of those
     # words is asked of this field.
     own_words_in: str | None = None
@@ -118,12 +121,23 @@ NO_SUBJECT = frozenset({"", "no subject", "(no subject)"})
 # The connectors whose records answer no mail field yet: each one is unknown for them, never a value and never "none".
 # A connector leaves this set in its own reviewed change.
 MAIL_FIELDS_NOT_ANSWERED = frozenset({Connectors.GOOGLE_MAIL.value, Connectors.GOOGLE_MAIL_WORKSPACE.value})
+# Values an older build of a connector stored for "the source has none", by field and connector (as stored on the
+# record). Read as not known, neither the value nor none: the stored value no longer says which it was, and a record
+# keeps it until its connector reads it again. Zendesk wrote UNKNOWN for a ticket without a priority; it now writes
+# none, so every UNKNOWN a Zendesk ticket holds is that older form.
+OLDER_NO_VALUE_FORMS: dict[str, dict[str, frozenset[str]]] = {
+    "priority": {Connectors.ZENDESK.value: frozenset({Priority.UNKNOWN.value})},
+}
 # The records whose labels, milestone and resolved date are read: tickets and pull requests. A pull request's status is
 # not among them: GitLab stores its own words there, so its state is ``state_category``.
 TICKET_OR_PULL_REQUEST_TYPES = TICKET_TYPES | PULL_REQUEST_TYPES
 CHAT_TYPES = frozenset({"MESSAGE"})
 CHANNEL_TYPES = ("PUBLIC", "PRIVATE", "DM", "GROUP_DM")
 CHANNEL_SHARINGS = ("EXTERNAL", "ORG", "NONE")
+FLAG_VALUES = ("TRUE", "FALSE")
+WRITER_KINDS = ("HUMAN", "APP", "MIXED")
+# The posting apps' names, beside their keys in the row's message part: a posting_app condition matches either.
+POSTING_APP_NAMES_ROW_KEY = "appNames"
 
 def by_name(fields: tuple[RecordField, ...]) -> dict[str, RecordField]:
     """The registry, keyed by name. A taken name raises: a dict built from the tuple would keep the later field and
@@ -226,7 +240,8 @@ FIELDS: dict[str, RecordField] = by_name((
     RecordField("has_attachment", FieldKind.VALUE, Store.MAIL, "hasAttachments", MAIL_TYPES, ("TRUE", "FALSE"),
                 missing_is_unknown=True, lazy=True,
                 description="whether a mail has a real attachment (inline pictures are not); TRUE can hold with no "
-                            "file record (an attached mail or link) and FALSE with one (a logo)"),
+                            "file record (an attached mail or link) and FALSE with one (a logo); a chat record's file is "
+                            "has_file"),
     # Composed at read from the mailbox and the source's thread id, so the key never mixes two mailboxes' threads.
     RecordField("thread", FieldKind.VALUE, Store.MAIL, "threadId", MAIL_TYPES, missing_is_unknown=True, lazy=True,
                 description="a mail's thread, as the key a result shows (pass it back as it is); name a thread to a "
@@ -247,6 +262,14 @@ FIELDS: dict[str, RecordField] = by_name((
                 description="a file's size as a whole number of bytes, as its source reports it; convert the user's "
                             "unit (1 KB = 1,000 bytes, 1 MB = 1,000,000 bytes, unless they say KiB or MiB); a folder "
                             "has none, and a stored 0 is not known (many sources give no size)"),
+    # A folder is a FILE record whose file node stores isFile false: no other field tells it from a file, so a count
+    # of files by record type alone counts its subfolders too. Read as TRUE for a folder; a file record with no
+    # boolean stored (no file node read) is not known, never FALSE.
+    RecordField("is_folder", FieldKind.VALUE, Store.FILE, "isFile", FILE_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True, lazy=True,
+                description="TRUE for a folder, FALSE for a file; a count or list of files (in a folder too) adds "
+                            "is_folder in [FALSE] so the folders are left out; not known for a file record whose "
+                            "file node is not stored"),
     RecordField("mime_type", FieldKind.VALUE, Store.RECORD, "mimeType", FILE_TYPES,
                 unknown_values=(MimeTypes.UNKNOWN.value,), missing_is_unknown=True,
                 description="a file's media type as its source reports it, lower case: application/pdf, image/png, "
@@ -262,6 +285,32 @@ FIELDS: dict[str, RecordField] = by_name((
                 description="whether a message's chat conversation is shared: EXTERNAL (with another organisation), "
                             "ORG (across workspaces of one organisation) or NONE; not known for a channel stored before "
                             "it was read"),
+    # Every chat record is in a thread or not at its source: a message node saved before inThread was written is not known.
+    RecordField("in_thread", FieldKind.VALUE, Store.MESSAGE, "inThread", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
+                description="TRUE for a chat record that is part of a thread (its replies, and the thread's copy of "
+                            "the message that started it), FALSE for one posted in the channel itself"),
+    RecordField("has_file", FieldKind.VALUE, Store.MESSAGE, "hasAttachments", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
+                description="TRUE for a chat record any of whose messages carries a file, FALSE for one none of whose "
+                            "messages does; not known for most records saved before it was read; a mail's attachment is "
+                            "has_attachment"),
+    RecordField("has_link", FieldKind.VALUE, Store.MESSAGE, "hasLinks", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
+                description="TRUE for a chat record any of whose messages links a web address (not a mention, a "
+                            "channel or a mail address); not known for records saved before it was read"),
+    RecordField("edited", FieldKind.VALUE, Store.MESSAGE, "hasEdits", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
+                description="TRUE for a chat record any of whose messages was edited after it was posted; not known "
+                            "for records saved before it was read"),
+    RecordField("writer_kind", FieldKind.VALUE, Store.MESSAGE, "writerKind", CHAT_TYPES, WRITER_KINDS,
+                missing_is_unknown=True,
+                description="who posted a chat record's messages: HUMAN (people only), APP (apps only) or MIXED (both); "
+                            "leave app noise out with in [HUMAN, MIXED]; not known for records saved before it was read"),
+    RecordField("posting_app", FieldKind.VALUE, Store.MESSAGE, "appIds", CHAT_TYPES, multi=True, missing_is_unknown=True,
+                description="an app that posted in a chat record, by the name it posts under or the group value a "
+                            "breakdown gives (app:<key>); a name matches records stored under that name, a group value "
+                            "follows that one app across a rename; none for records people alone wrote"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
@@ -285,7 +334,7 @@ if _shared := set(FIELDS) & set(INTERNAL_FIELDS):
     raise ValueError(f"record fields {sorted(_shared)!r} are both offered and internal")
 
 # A file's own facts: a question on one is about files, so it scans FILE records only (``pushdown``).
-FILE_FIELDS: frozenset[str] = frozenset({"extension", "size_bytes", "mime_type"})
+FILE_FIELDS: frozenset[str] = frozenset({"extension", "size_bytes", "mime_type", "is_folder"})
 
 # The record types whose own fields are found by describing the type (``describe=["MAIL"]``), not listed in the tool.
 LAZY_TYPES: frozenset[str] = frozenset(
@@ -324,9 +373,9 @@ THREAD_KEY_SEPARATOR = ":"
 
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
 ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.FILE: "file", Store.MAIL: "mail",
-                                  Store.CHANNEL: "channel"}
-# A chat record's channel fields: a question on one is about chat messages, so it scans MESSAGE records only (``pushdown``).
-CHANNEL_FIELDS: frozenset[str] = frozenset({"channel_type", "shared_channel"})
+                                  Store.CHANNEL: "channel", Store.MESSAGE: "message"}
+# A chat record's own fields: a question on one is about chat messages, so it scans MESSAGE records only (``pushdown``).
+CHAT_FIELDS: frozenset[str] = frozenset(f.name for f in FIELDS.values() if f.store in (Store.CHANNEL, Store.MESSAGE))
 
 # Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
 # aliases (``app.modules.record_index.packs``); these always win over them.
@@ -351,8 +400,10 @@ RECORD_TYPE_ALIASES: dict[str, str] = {"ISSUE": "TICKET"}
 # A word many trackers use for a value of a field with fixed values, and the value the connectors store for it.
 VALUE_ALIASES: dict[str, dict[str, str]] = {"priority": {"URGENT": Priority.HIGHEST.value}}
 # The list fields of a ticket or pull request node, which the carried-fields table and the list prune answer for. A
-# mail's recipient lists are multi too, but its Mail node says itself whether they are stored (absent is unknown).
-LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values() if f.multi and f.store is not Store.MAIL)
+# mail's recipient lists and a chat record's posting apps are multi too, but their own node says whether they are
+# stored (absent is unknown).
+LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values()
+                                     if f.multi and f.store not in (Store.MAIL, Store.MESSAGE))
 
 # A role a question names, and the one edge type that holds it. The one list
 # of person roles, in the order find_records_by_person offers them: the record
@@ -429,7 +480,8 @@ def canonical_field(name: str) -> str:
 # Where the fields only one record type has are found; said wherever the fields are listed without them. It names only
 # fields the registry has, so a model is never sent after one that does not exist.
 LAZY_FIELDS_POINTER = 'Fields that only one record type has are not listed: pass describe=["MAIL"] (a record type) for ' \
-    "mail's sender, recipient, subject, attachment and thread fields."
+    "mail's sender, recipient, subject, attachment and thread fields, and describe=[\"FILE\"] for is_folder. Folders " \
+    'are FILE records too: a count or list of files adds {"field": "is_folder", "in": ["FALSE"]}.'
 
 
 def field(name: str) -> RecordField:
@@ -484,6 +536,13 @@ def answers_mail_fields(connector_name: object) -> bool:
     return str(connector_name or "") not in MAIL_FIELDS_NOT_ANSWERED
 
 
+def older_no_value_form(name: str, connector_name: object, value: object) -> bool:
+    """Whether ``value``, stored for the field ``name`` by ``connector_name``, is a form an older build of that connector
+    wrote for no value (``OLDER_NO_VALUE_FORMS``)."""
+    forms = OLDER_NO_VALUE_FORMS.get(name, {}).get(str(connector_name or ""))
+    return bool(forms) and isinstance(value, str) and value in forms
+
+
 def mail_query_value(name: str, value: str) -> str | None:
     """A question's value of the mail field ``name`` in the form the field stores: an address or a domain in the one
     stored form (``app.utils.mail_address``), a thread key as given; None when ``value`` is not one."""
@@ -516,6 +575,7 @@ __all__ = [
     "DEAL_OUTCOMES",
     "EDGES_FROM_PERSON",
     "FIELDS",
+    "FLAG_VALUES",
     "FIELD_ALIASES",
     "FILE_FIELDS",
     "HIERARCHY_WORDS",
@@ -527,6 +587,7 @@ __all__ = [
     "MAIL_DOMAIN_FIELDS",
     "MAIL_EXACT_FIELDS",
     "MAIL_FIELDS_NOT_ANSWERED",
+    "OLDER_NO_VALUE_FORMS",
     "MAIL_LIST_CUT_AT",
     "MAIL_RECIPIENT_LISTS",
     "MAIL_RECIPIENT_PROPERTIES",
@@ -547,7 +608,7 @@ __all__ = [
     "ROLE_OF_EDGE",
     "ROW_SECTIONS",
     "TICKET_OR_PULL_REQUEST_TYPES",
-    "CHANNEL_FIELDS",
+    "CHAT_FIELDS",
     "CHAT_TYPES",
     "VALUE_ALIASES",
     "FieldKind",
@@ -560,6 +621,7 @@ __all__ = [
     "field",
     "holds_one_person_in_role",
     "mail_query_value",
+    "older_no_value_form",
     "split_thread_key",
     "thread_key",
     "writers_may_lack_edges",

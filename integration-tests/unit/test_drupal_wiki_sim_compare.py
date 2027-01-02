@@ -7,10 +7,13 @@ reader of each space, a disabled user, a user with no email, and an attachment o
 
 from __future__ import annotations
 
+from copy import deepcopy
+
 import pytest
 from connectors.drupal_wiki.sim_world import (
     DrupalWorld,
     Gap,
+    OtherSpace,
     Scope,
     apply_known,
     gap,
@@ -20,6 +23,7 @@ from connectors.drupal_wiki.sim_world import (
     scope_of,
     space_filter,
     wanted_records,
+    with_other_spaces,
 )
 
 ADMIN, ANN, BEN, GONE, NOMAIL = 1, 2, 3, 4, 5
@@ -194,6 +198,25 @@ def test_spaces_missing_or_extra_as_record_groups_are_reported(names: list[str],
 # ---- known gaps are narrowed to the exact case they stand for --------------------------------------------------
 
 
+@pytest.mark.parametrize(("kind", "access", "readers"), [
+    ("SYSTEMSPACE", "AUTHENTICATED", {ADMIN, ANN, BEN, NOMAIL}), ("CORPORATENEWSDRAFTS", "PRIVATE", {ANN}),
+    ("USERSPACE", "AUTHENTICATED", {ANN}), ("DESKTOP", "ANONYMOUS", {ANN}), ("TRASH", "AUTHENTICATED", {ANN}),
+])
+def test_a_space_the_oracle_leaves_out_is_expected_with_its_pages_and_readers(
+        kind: str, access: str, readers: set[int]) -> None:
+    others = {30: OtherSpace("Other", kind, access, members={ANN, GONE}, pages={9: {70: "kept.txt"}})}
+    wanted = wanted_records(with_other_spaces(deepcopy(ORACLE), others, Scope()), Scope())
+    assert {ext: (want.group, want.parent, want.readers) for ext, want in wanted.items() if want.group == "30"} == {
+        "page:9": ("30", None, readers), "attachment:70": ("30", "page:9", readers)}
+    assert set(wanted_records(ORACLE, Scope())) < set(wanted), "the oracle's own pages must stay"
+
+
+@pytest.mark.parametrize("scope", [Scope(exclude=[30]), Scope(include=[10])])
+def test_the_space_filter_leaves_such_a_space_out(scope: Scope) -> None:
+    others = {30: OtherSpace("Other", "SYSTEMSPACE", "AUTHENTICATED", pages={9: {}})}
+    assert with_other_spaces(deepcopy(ORACLE), others, scope) == ORACLE
+
+
 def _over_share(scope: Scope, *, user: str, ext: str) -> list[dict]:
     readable = _faithful(scope)
     readable[user].add(f"r{ext}")
@@ -270,3 +293,19 @@ async def test_the_reads_a_refusal_takes_away_are_exactly_those(ann: set[str], b
         return
     with pytest.raises(AssertionError):
         await world.assert_kept_not_overshared(before, "refused", withdrawn={"ann": {"page:1"}, "ben": set()})
+
+
+@pytest.mark.parametrize(("records", "ann", "ok"), [
+    ({"page:1", "page:2"}, {"page:1", "page:2"}, True),     # the deleted page is not noticed yet
+    ({"page:2"}, {"page:2"}, True),                         # it is gone, for everybody
+    ({"page:1", "page:2"}, {"page:2"}, False),              # it is still stored, and someone lost it
+    ({"page:1"}, {"page:1"}, False),                        # another page went
+])
+async def test_a_page_the_wiki_deleted_may_go_and_no_other(records: set[str], ann: set[str], ok: bool) -> None:
+    before = {"records": {"page:1", "page:2"}, "ann": {"page:1", "page:2"}}
+    world = _Held({"records": records, "ann": ann}, {"ann": {"page:2"}})
+    if ok:
+        await world.assert_kept_not_overshared(before, "failed midway", deleted=frozenset({"page:1"}))
+        return
+    with pytest.raises(AssertionError):
+        await world.assert_kept_not_overshared(before, "failed midway", deleted=frozenset({"page:1"}))

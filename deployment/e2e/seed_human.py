@@ -26,10 +26,19 @@ import urllib.request
 from typing import Any
 
 from human_pages import KNOWLEDGE
-from seed import API, MCP_NAME, SeedError, call, load_state, save_state, sign_in
+from seed import (
+    API,
+    MCP_NAME,
+    MEMBER_EMAIL,
+    SeedError,
+    call,
+    create_member,
+    load_state,
+    save_state,
+    sign_in,
+)
 
 MEMBER_FILE = os.environ["E2E_MEMBER_FILE"]
-MEMBER_EMAIL = "member@acme-demo.example"
 SKILL_NAME = "release-checklist"
 ASK_TOOL = "create_ticket"
 MCP_TOOLS = ("lookup_note", "create_ticket")
@@ -46,19 +55,7 @@ SYSTEM_PROMPT = ("You help the team. Use the knowledge bases for policy question
 
 
 def member(token: str, state: dict[str, Any]) -> None:
-    if os.path.exists(MEMBER_FILE) and state.get("memberId"):
-        return
-    password = f"Member-{secrets.token_hex(6)}!1a"
-    answer, _ = call("POST", "/api/v1/users", {"fullName": "Morgan Member", "email": MEMBER_EMAIL, "role": "member",
-                                               "password": password}, token=token)
-    user = (answer or {}).get("user") or answer or {}
-    state["memberId"] = str(user.get("_id") or user.get("id") or "")
-    if not state["memberId"]:
-        raise SeedError(f"the member create returned no id: {json.dumps(answer)[:300]}")
-    fd = os.open(MEMBER_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as handle:
-        json.dump({"email": MEMBER_EMAIL, "password": password, "id": state["memberId"]}, handle)
-    save_state(state)
+    create_member(token, state, "Morgan Member", MEMBER_EMAIL, MEMBER_FILE)
 
 
 def multipart(token: str, method: str, path: str, field: str, filename: str, text: str) -> str:

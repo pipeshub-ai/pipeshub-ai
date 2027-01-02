@@ -7,7 +7,7 @@
  * Mongoose does not cast a pipeline: ids are given as ObjectIds, and everything a person wrote is a `$literal`, or a title
  * that starts with a dollar sign would be read as a field.
  */
-import mongoose from 'mongoose';
+import mongoose, { type PipelineStage } from 'mongoose';
 import { canonicalSha256 } from '../../utils/canonical-json';
 import { escapeRegExp } from '../../../utils/escape-regexp';
 import {
@@ -32,6 +32,7 @@ import {
   type DashboardSummary,
   type ExpectedState,
   type HandedOver,
+  type MadeDashboard,
   type NewDashboard,
   type ShareChange,
   type VersionSummary,
@@ -146,10 +147,45 @@ const READERS = {
   },
 };
 
+const ownedBy = (
+  orgId: string,
+  userId: string,
+): { orgId: StoredId; ownerUserId: StoredId } => ({
+  orgId: oid(orgId),
+  ownerUserId: oid(userId),
+});
+
+/** The dashboards that match, without their definitions. */
+async function summaries(
+  filter: Record<string, unknown>,
+  then: PipelineStage[] = [],
+): Promise<DashboardSummary[]> {
+  const rows = await Dashboard.aggregate<
+    Omit<DashboardSummary, '_id' | 'title'> & { _id: StoredId; title?: unknown }
+  >([
+    { $match: filter },
+    ...then,
+    {
+      $project: {
+        title: '$definition.title',
+        version: 1,
+        readers: { $size: READERS },
+        savedAt: 1,
+        createdAt: 1,
+      },
+    },
+  ]);
+  return rows.map((r) => ({
+    ...r,
+    _id: String(r._id),
+    title: titleOf(r.title),
+  }));
+}
+
 export class MongoDashboardRepository implements DashboardRepository {
   async create(
     input: NewDashboard,
-  ): Promise<DashboardDto | 'key-reused' | 'too-many'> {
+  ): Promise<MadeDashboard | 'key-reused' | 'too-many'> {
     const { orgId, userId } = input.owner;
     if (!allValid(orgId, userId))
       throw new Error('the owner of a dashboard must be a valid user id');
@@ -160,7 +196,7 @@ export class MongoDashboardRepository implements DashboardRepository {
         ? undefined
         : { repeatKey: input.repeatKey, repeatDigest: canonicalSha256(data) };
     const madeBefore = async (): Promise<
-      DashboardDto | 'key-reused' | null
+      MadeDashboard | 'key-reused' | null
     > => {
       const first =
         key &&
@@ -170,7 +206,7 @@ export class MongoDashboardRepository implements DashboardRepository {
         ).lean<Row>());
       if (!first) return null;
       return first.repeatDigest === key.repeatDigest
-        ? dto(first)
+        ? { ...dto(first), repeated: true }
         : 'key-reused';
     };
     for (let left = CREATE_TRIES; left > 0; left -= 1) {
@@ -211,8 +247,7 @@ export class MongoDashboardRepository implements DashboardRepository {
   ): Promise<{ rows: DashboardSummary[]; total: number }> {
     if (!allValid(orgId, userId)) return { rows: [], total: 0 };
     const filter = {
-      orgId: oid(orgId),
-      ownerUserId: oid(userId),
+      ...ownedBy(orgId, userId),
       ...(query.search && {
         'definition.title': {
           $regex: escapeRegExp(query.search),
@@ -221,38 +256,25 @@ export class MongoDashboardRepository implements DashboardRepository {
       }),
     };
     const [rows, total] = await Promise.all([
-      Dashboard.aggregate<{
-        _id: StoredId;
-        title?: unknown;
-        version: number;
-        readers: number;
-        savedAt: Date;
-        createdAt: Date;
-      }>([
-        { $match: filter },
+      summaries(filter, [
         { $sort: { savedAt: -1, _id: -1 } },
         { $skip: query.skip },
         { $limit: query.limit },
-        {
-          $project: {
-            title: '$definition.title',
-            version: 1,
-            readers: { $size: READERS },
-            savedAt: 1,
-            createdAt: 1,
-          },
-        },
       ]),
       Dashboard.countDocuments(filter),
     ]);
-    return {
-      rows: rows.map((r) => ({
-        ...r,
-        _id: String(r._id),
-        title: titleOf(r.title),
-      })),
-      total,
-    };
+    return { rows, total };
+  }
+
+  async findOpenableSummaries(
+    { orgId, userId }: DashboardPerson,
+    ids: readonly string[],
+  ): Promise<DashboardSummary[]> {
+    if (!allValid(orgId, userId)) return [];
+    return summaries({
+      ...ownedBy(orgId, userId),
+      _id: { $in: ids.filter((id) => allValid(id)).map(oid) },
+    });
   }
 
   async findOpenable(

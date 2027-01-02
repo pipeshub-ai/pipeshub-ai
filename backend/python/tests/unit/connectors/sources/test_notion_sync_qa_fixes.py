@@ -61,7 +61,7 @@ def test_comment_digest_follows_the_comments_and_keeps_the_edit_part() -> None:
     one = _with_comment_digest(OLD, {"p": [(_comment("c1"), "p")]})
     edited = _with_comment_digest(OLD, {"p": [(_comment("c1", "2026-01-02T00:00:00.000Z"), "p")]})
     two = _with_comment_digest(OLD, {"p": [(_comment("c1"), "p")], "b": [(_comment("c2"), "b")]})
-    assert plain == OLD
+    assert plain == f"{OLD}|comments:none"  # a read that found none says so: no part says nothing
     assert len({one, edited, two}) == 3 and all(_edit_part(r) == OLD for r in (one, edited, two))
 
 
@@ -91,7 +91,7 @@ async def test_recheck_picks_up_a_new_comment_and_prunes_a_deleted_one() -> None
     conn.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[old_attachment])
     conn._fetch_page_attachments_and_comments = AsyncMock(return_value=([], {}))
     records = await conn._records_for_search_object(_page("p1"), "page", recheck_comments=True)
-    assert records[0][0].external_revision_id == OLD
+    assert records[0][0].external_revision_id == f"{OLD}|comments:none"
     conn.data_entities_processor.on_record_deleted.assert_awaited_once_with("rid-ca_c1_file")
 
 
@@ -113,7 +113,7 @@ async def test_recheck_leaves_a_page_whose_comments_did_not_change_unsaved() -> 
     conn._fetch_page_attachments_and_comments = AsyncMock(return_value=([], {}))
     conn._forget_last_run()  # the next run
     await conn._recheck_page_comments({"p1": _page("p1")}, {"p1"})
-    assert [r.external_revision_id for r in _saved(conn)] == [OLD]
+    assert [r.external_revision_id for r in _saved(conn)] == [f"{OLD}|comments:none"]
 
 
 @pytest.mark.asyncio
@@ -411,7 +411,7 @@ async def test_stream_reuses_the_comments_the_sync_read_for_that_revision() -> N
                                        revision=revision)
     conn._fetch_comments_for_blocks.assert_not_awaited()
     await conn._attach_stream_comments(BlocksContainer(blocks=[], block_groups=[]), "p1", None, MagicMock(),
-                                       revision="another")
+                                       revision="another|comments:0123456789abcdef")
     conn._fetch_comments_for_blocks.assert_awaited_once()
 
 

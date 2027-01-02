@@ -70,7 +70,7 @@ from app.modules.retrieval.filter_schema import ENTITY_FILTERS_KEY
 from app.utils.time_conversion import build_llm_time_context
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from app.agent_loop_lib.agent.spec import AgentSpec
     from app.agent_loop_lib.core.types import Goal, Todo
@@ -848,7 +848,7 @@ def _build_code_execution_section(*, composed: bool, networked: bool) -> str:
     )
 
 
-def _build_code_navigation_section() -> str:
+def _build_code_navigation_section(callable_names: Iterable[str] = ()) -> str:
     """The order to use the codegraph toolset in, for turns where it is callable.
 
     Opens with an inventory-vs-how fork so catalog asks (available connectors,
@@ -865,15 +865,30 @@ def _build_code_navigation_section() -> str:
     arguments" reference. A model that needs a copied address before it can walk
     therefore re-searches forever; one that can start from a name it thought of
     never enters that loop.
+
+    The call-text search is named only where the server already ran it, and the
+    model is sent to search again only when the result says that search was cut:
+    an unconditional "confirm by search" repeated it on every answer. Tools are
+    named only when ``callable_names`` holds them.
     """
+    names = set(callable_names)
+    impact = f"{CODE_GRAPH_TOOLSET}__impact" in names
+    confirm = (
+        "`codegraph__search_code`" if f"{CODE_GRAPH_TOOLSET}__search_code" in names
+        else "`knowledgegraph__search`"
+    )
     return (
         "\n## Navigating Code\n\n"
         "Code questions are answered by walking the graph first. Use "
-        "`knowledgegraph__search` for the `Connector ID`, and afterwards to confirm what "
-        "the graph cannot show: a walk returns only edges the parser could prove, so a "
-        "missing caller is not proof of none. When a result carries `coverage`, its note "
-        "names the edges that file's language lacks — answer what they would show from "
-        "search and `codegraph__read_code`, and say the graph could not confirm it. Search with "
+        "`knowledgegraph__search` for the `Connector ID`. A walk returns only edges the parser "
+        "could prove, so a missing caller is not proof of none: an inbound depth-1 "
+        "`codegraph__get_neighbour`" + (" or `codegraph__impact`" if impact else "") + " also "
+        "searches call text and lists unlinked calls in `unlinked_call_sites`; read them. Search "
+        "again with " + confirm + " only when that list is `truncated`, the symbol is passed as "
+        "a value (a callback: the scan finds calls only), or a result carries `coverage` (its note names the edges that file's language lacks: answer what they "
+        "would show from search and `codegraph__read_code`, and say the graph could not confirm "
+        "it); for a caller further up, an inbound `codegraph__get_neighbour` on it searches its "
+        "own. Search with "
         "the exact identifier; rewording a query that already missed returns another "
         "sample of the same thing.\n\n"
         "**1. A set (what / which / all X) walks a factory, registry, or base type — "
@@ -887,7 +902,9 @@ def _build_code_navigation_section() -> str:
         "whenever tempted to search again. No address needed: a bare `qualified_name` "
         "resolves across the repo, walking the one match or returning ranked `candidates`. A "
         "search hit's `record_id` (with `qualified_name` omitted) walks every symbol in that "
-        "file. Omit `edge_types` either way. Outbound = dependencies, inbound = dependents — "
+        "file. Omit `edge_types` either way. "
+        + ("For who calls X, `codegraph__impact` is one call, not a walk per level. " if impact else "")
+        + "Outbound = dependencies, inbound = dependents — "
         "callers exist only as inbound edges; a member a subclass never overrode lives on the "
         "base, so walk heritage to the definition first. Each neighbour is the next address: "
         "one hop is not a traversal.\n\n"
@@ -1151,7 +1168,7 @@ class PipesHubPromptBuilder:
         # Gated on the walk tool specifically: without it the rest of the
         # section describes a traversal the model cannot perform.
         tpl.set("code_navigation", (
-            _build_code_navigation_section()
+            _build_code_navigation_section(callable_names)
             if _CODE_WALK_TOOL in callable_names else None
         ))
 
