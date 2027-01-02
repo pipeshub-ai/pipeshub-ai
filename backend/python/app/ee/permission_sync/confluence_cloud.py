@@ -517,6 +517,9 @@ class ConfluenceCloudPermissionsMixin:
                     )
                     if record_type == RecordType.FILE:
                         stored = [r for r in stored if _is_folder(r)]
+                    # The stored read holds the trash too. Only the content sync takes an item out of it: it knows the
+                    # filters and the space, and a save here would restore one the same sync just removed.
+                    stored = [r for r in stored if not in_connector_trash(r)]
                 except Exception as e:
                     self.logger.warning(f"Could not read the stored records of space {space.short_name}: {error_text(e)}")
                     complete = False
