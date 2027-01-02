@@ -7,12 +7,15 @@ import { useTranslation } from 'react-i18next';
 import { PaginationFooter } from '@/app/components/data-display/pagination-footer';
 import { ListRowsSkeleton } from '@/app/components/data-display/page-skeletons';
 import { LibraryViews } from '@/app/components/library-views';
+import { PinnedGroup } from '@/app/components/pins';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ItemActionMenu } from '@/knowledge-base/components/item-action-menu';
 import { useDebouncedSearch } from '@/knowledge-base/hooks/use-debounced-search';
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { formatRelativeTime } from '@/lib/utils/formatters';
 import { DashboardsApi } from '../api';
+import { formatNumber } from '../format';
+import { sharedBy } from '../sharing-words';
 import type { DashboardList } from '../types';
 import { DeleteDialog, type ToDelete } from './delete-dialog';
 import { Page, PageHeader } from './page-header';
@@ -114,13 +117,20 @@ export function DashboardsList() {
                     >
                       {item.title}
                     </Link>
+                    {item.relation === 'reader' || item.readers ? (
+                      <Text as="p" size="1" style={{ margin: 0, color: 'var(--text-secondary)', overflowWrap: 'anywhere' }}>
+                        {item.relation === 'reader' ? sharedBy(item.owner?.name, t) : t('dashboards.list.readers', { value: formatNumber(item.readers ?? 0) })}
+                      </Text>
+                    ) : null}
                   </Table.RowHeaderCell>
                   <Table.Cell><Text style={{ color: 'var(--text-secondary)' }}>{formatRelativeTime(Date.parse(item.savedAt))}</Text></Table.Cell>
                   <Table.Cell>
-                    <ItemActionMenu
-                      triggerLabel={t('artifacts.moreActionsFor', { name: item.title })}
-                      actions={[{ icon: 'delete', label: t('action.delete'), color: 'red', onClick: () => setToDelete({ id: item.id, title: item.title }) }]}
-                    />
+                    {item.relation === 'owner' ? (
+                      <ItemActionMenu
+                        triggerLabel={t('artifacts.moreActionsFor', { name: item.title })}
+                        actions={[{ icon: 'delete', label: t('action.delete'), color: 'red', onClick: () => setToDelete({ id: item.id, title: item.title }) }]}
+                      />
+                    ) : null}
                   </Table.Cell>
                 </Table.Row>
               ))}
@@ -136,6 +146,7 @@ export function DashboardsList() {
     <Page>
       <PageHeader title={t('nav.allArtifacts')} />
       <LibraryViews current="dashboards" />
+      <PinnedGroup onEmptied={() => listRef.current?.focus()} />
       <Flex px="4" py="2" style={{ flexShrink: 0 }}>
         <TextField.Root
           value={input}

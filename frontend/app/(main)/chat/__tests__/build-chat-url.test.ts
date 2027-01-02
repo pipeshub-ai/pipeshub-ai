@@ -79,6 +79,13 @@ describe('buildChatHref', () => {
     );
   });
 
+  it('adds the dashboard of a new chat with the assistant, and of no other', () => {
+    expect(buildChatHref({ dashboardId: 'd 1' })).toBe('/chat/?dashboardId=d+1');
+    expect(buildChatHref({ projectId: 'p1', dashboardId: 'd1' })).toBe('/chat/?projectId=p1&dashboardId=d1');
+    expect(buildChatHref({ agentId: 'a1', dashboardId: 'd1' })).toBe('/chat/?agentId=a1');
+    expect(buildChatHref({ conversationId: 'c1', dashboardId: 'd1' })).toBe('/chat/?conversationId=c1');
+  });
+
   it('ignores falsy/empty values', () => {
     expect(buildChatHref({ agentId: null, projectId: '', conversationId: undefined })).toBe('/chat/');
   });
@@ -103,6 +110,10 @@ describe('chatHrefWithProject', () => {
 
   it('never puts a project beside an agent', () => {
     expect(chatHrefWithProject('?agentId=a1&conversationId=c1', 'p1')).toBe('/chat/?agentId=a1&conversationId=c1');
+  });
+
+  it('keeps the dashboard of a new chat, once', () => {
+    expect(chatHrefWithProject('?dashboardId=d1', 'p1')).toBe('/chat/?projectId=p1&dashboardId=d1');
   });
 });
 

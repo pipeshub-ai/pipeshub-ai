@@ -9,6 +9,7 @@ import { go } from './navigation';
 import { renderPage, switchOn } from './setup-page';
 
 vi.mock('next/navigation', async () => (await import('./navigation')).navigation);
+vi.mock('@/app/components/pins/api', async () => (await import('./pins')).pinsModule);
 
 const api = vi.hoisted(() => ({ capabilities: vi.fn(), list: vi.fn(), open: vi.fn(), results: vi.fn(), remove: vi.fn() }));
 vi.mock('../api', () => ({ DashboardsApi: api }));
@@ -424,6 +425,18 @@ describe('what narrows the numbers', () => {
     for (const words of ['Days are counted in the time zone Asia/Tokyo.', 'A limit on the app you are signed in through narrows these numbers.', 'More apps: 4']) {
       expect(screen.getByText(words)).toBeTruthy();
     }
+  });
+
+  it('is said why numbers are not there yet while the server takes no more questions, and no longer once they are', async () => {
+    api.results.mockRejectedValueOnce(failure(429, { originalError: { response: { headers: { 'retry-after': '40' } } } }));
+    renderPage();
+    await settle();
+    await settle();
+    const why = () => screen.queryByText('Many numbers were just counted for you. The next ones can take up to a minute.');
+    expect(why()?.getAttribute('role')).toBe('status');
+    await pass(MINUTE);
+    expect(screen.getByText('4,321')).toBeTruthy();
+    expect(why()).toBeNull();
   });
 
   it('shows no dashboard that answers after the session ended', async () => {

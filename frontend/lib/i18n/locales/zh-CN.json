@@ -518,6 +518,20 @@
       "hint": "由于其来源已被删除，内容已移除。重新运行聊天即可重新生成。"
     }
   },
+  "pins": {
+    "title": "置顶的文件和仪表板",
+    "seeAll": "查看全部",
+    "pin": "置顶",
+    "unpin": "取消置顶",
+    "pinNamed": "置顶 {{name}}",
+    "unpinNamed": "取消置顶 {{name}}",
+    "pinFailed": "无法置顶",
+    "unpinFailed": "无法取消置顶",
+    "incomplete": "部分置顶项目无法加载，它们仍处于置顶状态。",
+    "loadFailed": "无法加载您的置顶项目",
+    "dashboard": "仪表板",
+    "file": "文件"
+  },
   "notifications": {
     "title": "通知",
     "close": "关闭通知",
@@ -12727,7 +12741,81 @@
       "noMatches": "没有仪表板符合您的搜索",
       "noMatchesHint": "请尝试其他词语。",
       "loadFailed": "无法加载您的仪表板",
-      "loadFailedHint": "请检查您的网络连接，然后重试。"
+      "loadFailedHint": "请检查您的网络连接，然后重试。",
+      "readers": "可以阅读的人数：{{value}}"
+    },
+    "edit": {
+      "heading": "编辑仪表板",
+      "tileTitle": "图块标题",
+      "tiles": "图块",
+      "earlier": "将“{{title}}”前移",
+      "later": "将“{{title}}”后移",
+      "place": "“{{title}}”，第 {{place}} 位，共 {{count}} 个",
+      "width": "“{{title}}”的宽度",
+      "widths": {
+        "third": "三分之一",
+        "half": "一半",
+        "full": "全宽"
+      },
+      "remove": "移除“{{title}}”",
+      "removed": "已移除“{{title}}”。",
+      "needsTitle": "需要标题。",
+      "hint": "要更改图块统计的内容，请在聊天中提出。",
+      "saved": "仪表板已保存",
+      "failed": "无法保存您的更改。请重试。",
+      "changedMeanwhile": "您打开此仪表板后它又被保存过，因此无法保存您的更改。请加载后重新修改。",
+      "load": "加载",
+      "discardTitle": "放弃更改？",
+      "discardMessage": "您在此处的更改尚未保存。",
+      "discard": "放弃",
+      "keepEditing": "继续编辑"
+    },
+    "consent": {
+      "title": "要让能阅读的人看到这些内容吗？",
+      "hint": "以下内容对他们来说是新的：",
+      "removed": "此图块将被移除。",
+      "notSaid": "此图块没有说明统计内容。",
+      "confirm": "保存"
+    },
+    "chat": {
+      "dashboard": "仪表板",
+      "changes": "此聊天会更改仪表板“{{title}}”",
+      "remove": "不再在此聊天中更改“{{title}}”",
+      "gone": "此仪表板已无法打开。请在此处将其移除后继续。",
+      "newer": "此仪表板由较新版本的 PipesHub 保存，因此无法在此处更改。",
+      "hidden": "此仪表板引用了您无法打开的内容。请先在其页面上移除该内容。",
+      "later": "目前无法核对此仪表板提到的内容。请稍后重试。"
+    },
+    "change": {
+      "heading": "更改内容",
+      "renamed": "“{{from}}”重命名为“{{to}}”",
+      "added": "新图块：“{{title}}”",
+      "removed": "移除“{{title}}”",
+      "counts": "“{{title}}”统计的内容有变",
+      "shown": "“{{title}}”的显示方式有变",
+      "width": "“{{title}}”的宽度有变",
+      "order": "图块顺序有变",
+      "settings": "时区或刷新频率",
+      "save": "保存更改",
+      "saved": "这些更改已在您的仪表板中。",
+      "changedSince": "提出此建议后，该仪表板又被保存过。请再次提出更改。",
+      "gone": "此建议所针对的仪表板已无法打开。",
+      "keepAsNew": "保存为新仪表板",
+      "notNow": "暂时无法读取其图块统计的内容，因此无法保存。请稍后重试。"
+    },
+    "history": {
+      "title": "版本历史",
+      "hint": "会保留此版本之前的 50 个版本。恢复某个版本会生成新版本，因此您随时可以返回。",
+      "version": "版本 {{value}} · {{when}}",
+      "now": "当前",
+      "restore": "恢复",
+      "restoreOne": "恢复版本 {{value}}",
+      "restored": "已恢复版本 {{value}}",
+      "loadFailed": "无法加载版本。",
+      "changedMeanwhile": "您打开此仪表板后它又被保存过。请加载后重新选择。",
+      "gone": "此版本已无法恢复。",
+      "failed": "无法恢复该版本。请重试。",
+      "close": "关闭"
     },
     "delete": {
       "title": "删除仪表板？",
@@ -12758,6 +12846,11 @@
       "options": "此仪表板的选项",
       "whose": "显示您可以打开的内容",
       "checked": "检查时间：{{when}}",
+      "print": "打印",
+      "printTitle": "正在准备打印页面",
+      "printHint": "会先读取尚未显示的行，最多半分钟。",
+      "printRows": "{{shown}} / {{total}} 行",
+      "printNow": "不含其余行直接打印",
       "auto": "自动刷新",
       "every": "每 {{value}} 分钟",
       "off": "仅在我刷新时",
@@ -12768,6 +12861,12 @@
       "moreSources": "更多应用：{{value}}",
       "timezone": "日期按 {{zone}} 时区计算。",
       "narrowed": "您登录所用应用的限制缩小了这些数字的范围。",
+      "busy": "刚刚为您统计了许多数字。接下来的数字最多可能需要一分钟。",
+      "usesHidden": "此仪表板使用了您无法打开的内容。",
+      "editInChat": "在聊天中编辑",
+      "takeOutHint": "要编辑它，请先将该内容移除。使用该内容的图块之后不会统计任何内容。",
+      "takeOut": "移除该内容",
+      "takeOutFailed": "无法移除该内容。请重试。",
       "denied": "您无法再打开此内容。",
       "loadFailed": "无法加载此仪表板",
       "newer": "此仪表板需要更新版本的 {{productName}}。"
@@ -12803,6 +12902,7 @@
       "collectionAndFolder": "此处将集合与文件夹、项目或空间组合在一起，无法一起统计。",
       "newer": "此图块需要更新版本的 {{productName}}。",
       "hiddenPart": "此图块使用了您无法打开的内容。",
+      "needsRepair": "此图块统计所依据的人员或位置已被移除。修复筛选条件之前，它不会统计任何内容。",
       "stale": "无法刷新。数值来自 {{time}}。",
       "withoutNumber": "{{field}} 没有值：{{total}} 条中的 {{value}} 条",
       "lacking": "未统计，{{field}} 没有值：{{value}}",
@@ -12815,6 +12915,7 @@
       "older": "更早月份：{{value}}",
       "someRows": "这只是其中一部分，没有特定顺序。",
       "rowsShown": "{{shown}} / {{total}}",
+      "rowsOnPaper": "此打印件上只有 {{total}} 行中的 {{shown}} 行。",
       "showMore": "显示更多",
       "moreFailed": "无法读取后面的行。请重试。",
       "noValue": "没有值",
@@ -12889,6 +12990,30 @@
       "blocker": "阻塞",
       "won": "赢单",
       "lost": "输单"
+    },
+    "share": {
+      "title": "分享仪表板",
+      "words": "他们将读到的内容",
+      "notice": "每个人看到的都是自己的数字。统计“分配给我”的图块统计的是对方的工单，而不是您的；任何人都不会因此打开原来无法打开的记录。他们可以复制这些文字，副本会留在他们那里。",
+      "changed": "您打开之后，此仪表板已发生变化。请先阅读现在的内容，再分享。",
+      "tooMany": "一个仪表板最多可与 100 人分享。",
+      "unread": "暂时无法读取图块统计的内容，因此未添加任何人。请稍后重试。",
+      "notDescribed": "未添加任何人。每个图块都说明统计内容后才能分享。",
+      "notMembers": "其中一人已不再是成员。请重新选择。",
+      "left": "已离开的人"
+    },
+    "shared": {
+      "by": "由 {{name}} 分享",
+      "bySomebody": "已与您分享",
+      "nowOwnedBy": "现在归 {{name}} 所有",
+      "ownNumbers": "每个人看到的都是自己的数字",
+      "copy": "创建我自己的副本",
+      "copied": "您的副本已保存。只有您能看到它。",
+      "copyChanged": "您打开之后，此仪表板已发生变化。请先阅读现在的内容，再复制。",
+      "copyTooMany": "您的仪表板数量已达到每人上限。请删除一个后再保存。",
+      "copyFailed": "无法创建副本。请重试。",
+      "stoppedBy": "{{name}} 已停止分享（{{when}}）。现在只有您能打开。",
+      "stopped": "管理员已停止分享（{{when}}）。现在只有您能打开。"
     }
   }
 }

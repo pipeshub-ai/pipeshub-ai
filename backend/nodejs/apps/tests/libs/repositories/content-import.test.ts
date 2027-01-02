@@ -4,6 +4,7 @@ import { importConnectorsConfigDocs } from '../../../src/libs/repositories/conne
 import { importDashboardDocs } from '../../../src/libs/repositories/dashboard/pg-import'
 import { importDelegationDocs } from '../../../src/libs/repositories/delegation/pg-import'
 import { documentRow, importDocumentDocs } from '../../../src/libs/repositories/document/pg-import'
+import { importItemPinDocs } from '../../../src/libs/repositories/item-pin/pg-import'
 import { importMailDocs } from '../../../src/libs/repositories/mail-log/pg-import'
 import { importNotificationDocs } from '../../../src/libs/repositories/notification/pg-import'
 import { importOAuthAppDocs } from '../../../src/libs/repositories/oauth-app/pg-import'
@@ -66,20 +67,33 @@ describe('content importers: documents become rows', () => {
       shares: [{ principalType: 'user', principalId: O, sharedBy: null, sharedAt: T }, { principalType: 'user', principalId: U, sharedBy: U, sharedAt: T }],
       handOvers: [{ userId: O, at: T }, { userId: U, at: T }],
     }
-    const plain = { ...d, _id: U, versions: undefined, shares: undefined, handOvers: undefined, repeatKey: 'k', repeatDigest: 'x', place: 7 }
-    const st = await importDashboardDocs(tx, 'dashboards', [d, plain, { ...d, ownerUserId: undefined }, { ...d, definition: ['no'] }])
+    const plain = { ...d, _id: U, versions: undefined, shares: undefined, handOvers: undefined, repeatKey: 'k', repeatDigest: 'x', place: 7, sharesChangedAt: T, sharingStoppedBy: O, sharingStoppedAt: T }
+    const st = await importDashboardDocs(tx, 'dashboards', [d, plain, { ...d, ownerUserId: undefined }, { ...d, definition: ['no'] }, { ...plain, pendingUntil: T }])
     const at = { org_id: O, dashboard_id: I }
     expect(writes['dashboards.dashboards']).to.deep.equal([
-      { org_id: O, id: I, owner_user_id: U, version: 2, share_revision: 3, next_tile: 4, definition, saved_by: null, saved_at: T, repeat_key: null, repeat_digest: null, place: null, created_at: T },
-      { org_id: O, id: U, owner_user_id: U, version: 2, share_revision: 3, next_tile: 4, definition, saved_by: null, saved_at: T, repeat_key: 'k', repeat_digest: 'x', place: 7, created_at: T },
+      { org_id: O, id: I, owner_user_id: U, version: 2, share_revision: 3, next_tile: 4, definition, saved_by: null, saved_at: T, repeat_key: null, repeat_digest: null, place: null, created_at: T, shares_changed_at: null, sharing_stopped_by: null, sharing_stopped_at: null },
+      { org_id: O, id: U, owner_user_id: U, version: 2, share_revision: 3, next_tile: 4, definition, saved_by: null, saved_at: T, repeat_key: 'k', repeat_digest: 'x', place: 7, created_at: T, shares_changed_at: T, sharing_stopped_by: O, sharing_stopped_at: T },
     ])
     expect(writes['dashboards.dashboard_versions']).to.deep.equal([{ ...at, version: 1, definition: { title: 'old' }, saved_by: U, saved_at: T }])
     expect(writes['dashboards.dashboard_shares']!.map((r) => [r.pos, r.principal_id, r.shared_by])).to.deep.equal([[1, O, null], [2, U, U]])
     expect(writes['dashboards.dashboard_hand_overs']!.map((r) => [r.pos, r.user_id])).to.deep.equal([[1, O], [2, U]])
-    expect(st.skipped).to.have.length(2)
+    expect(st.skipped).to.have.length(3)
+    expect(st.skipped[2], 'nobody was shown it').to.deep.equal({ id: U, reason: 'dashboard whose making was not finished' })
+    expect(MAPPINGS.find((m) => m.collection === 'dashboards')!.skip!({ ...plain, pendingUntil: T })).to.equal('dashboard whose making was not finished')
+    expect(MAPPINGS.find((m) => m.collection === 'dashboards')!.skip!(plain)).to.equal(null)
     let err: Error | undefined
     await importDashboardDocs(tx, 'other', []).catch((e: Error) => (err = e))
     expect(err?.message).to.contain("does not import 'other'")
+  })
+
+  it('item pin: a row for each, and one that the table would refuse is skipped instead of stopping the batch', async () => {
+    const { tx, writes } = capture()
+    const pin = { _id: I, orgId: O, userId: U, kind: 'artifact', itemId: 'f-1', pinnedAt: T, place: 3 }
+    const wrong = [{ kind: 'prompt' }, { itemId: '' }, { itemId: 'x'.repeat(129) }, { itemId: 7 }, { place: 0 }, { place: undefined }, { userId: undefined }]
+    const st = await importItemPinDocs(tx, 'item_pins', [pin, ...wrong.map((w) => ({ ...pin, ...w }))])
+    expect(writes['dashboards.item_pins']).to.deep.equal([{ org_id: O, id: I, user_id: U, kind: 'artifact', item_id: 'f-1', pinned_at: T, place: 3 }])
+    expect(st.skipped).to.have.length(wrong.length)
+    expect(await importItemPinDocs(tx, 'other', []).catch((e: Error) => e.message)).to.contain("does not import 'other'")
   })
 
   it('delegation: a grant, an event, and a refused collection name', async () => {

@@ -2,13 +2,19 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { setDashboardRepository } from '../../../src/libs/repositories/dashboard';
-import { getUserRepository } from '../../../src/libs/repositories/user';
+import { setItemPinRepository } from '../../../src/libs/repositories/item-pin';
 import { checkStored } from '../../../src/modules/dashboards/contract/reader';
 import { PROBE } from '../../../src/modules/dashboards/controller/dashboards.controller';
 import { DashboardsFeature } from '../../../src/modules/dashboards/feature';
 import { DESCRIBE_WAIT_MS, TILE_WAIT_MS } from '../../../src/modules/dashboards/services/tile-service';
+import { MemoryPins } from '../pins/support/memory-pins';
 import { DashboardsHttp, OPERATIONS, RawBody, refusalOf, type Answer, type Json, type TileAnswer } from './support/dashboards-http';
-import { ADA, as, DASHBOARD, dashboard, oneDashboard, ORG, twoTiles } from './support/fake-dashboards';
+import { ADA, as, DASHBOARD, dashboard, oneDashboard, ORG, twoTiles, stubPeople, WORDS } from './support/fake-dashboards';
+
+/** What draws the tiles, for whoever cannot be shown the keys. */
+const withoutQueries = Object.fromEntries(
+  Object.entries({ ...twoTiles(), tiles: (twoTiles().tiles as Json[]).map((t) => Object.fromEntries(Object.entries(t).filter(([part]) => part !== 'query'))) }).filter(([part]) => part !== 'queries'),
+);
 
 describe('dashboards API: what is counted', () => {
   const api = new DashboardsHttp();
@@ -16,7 +22,7 @@ describe('dashboards API: what is counted', () => {
   after(() => api.stop());
   beforeEach(() => {
     sinon.stub(DashboardsFeature, 'isOn').resolves(true);
-    sinon.stub(getUserRepository(), 'getAuthSnapshot').resolves({ role: 'member' } as never);
+    stubPeople();
     setDashboardRepository(oneDashboard());
     api.asked.length = 0;
     api.answer = () => ({ body: { tiles: [] } });
@@ -72,6 +78,37 @@ describe('dashboards API: what is counted', () => {
     expect(list.args.map(([, query]) => (query as { search: string }).search)).to.deep.equal(words);
   });
 
+  it('a save that changes what readers read asks first, with the new words and how many they are', async () => {
+    const saveVersion = sinon.stub();
+    setDashboardRepository({ ...oneDashboard(), saveVersion } as never);
+    const [first, second] = twoTiles().tiles as Json[];
+    const definition = { ...twoTiles('New title'), tiles: [{ ...first, title: 'Late' }, { ...second, id: undefined, title: 'Added' }] };
+    const save = (more: Json = {}): Promise<Answer> => api.call('PUT', `/${DASHBOARD}`, as(), { version: 3, shareRevision: 7, definition, ...more });
+    saveVersion.resolves({ unconfirmed: [{ tile: null, parts: ['title'] }, { tile: 't1', parts: ['title'] }, { tile: 't9', parts: ['added'] }, { tile: 't2', parts: ['removed'] }], readers: 3 });
+    api.answer = ({ body }) => ({ body: { tiles: body.definition.tiles.map((t: Json, place: number) => ({ tile: t.id ?? place, status: 'ok', sentence: [{ text: `words of ${String(t.title)}`, kind: 'plain' }] })) } });
+    const got = refusalOf(await save());
+    expect(got).to.include({ status: 409, reasonCode: 'readers_see_changes' });
+    expect(got.details).to.deep.equal({
+      readers: 3,
+      shareRevision: 7,
+      changes: [
+        { tile: null, parts: ['title'], title: 'New title' },
+        { tile: 't1', parts: ['title'], title: 'Late', sentence: [{ text: 'words of Late', kind: 'plain' }] },
+        { tile: 1, parts: ['added'], title: 'Added', sentence: [{ text: 'words of Added', kind: 'plain' }] },
+        { tile: 't2', parts: ['removed'] },
+      ],
+    });
+    expect(api.asked[0]?.body).to.include({ draft: true });
+    api.answer = () => ({ status: 503, body: { detail: 'x', details: { reasonCode: 'unavailable' } } });
+    const without = refusalOf(await save());
+    expect(without, 'asked all the same when nobody can say the words').to.include({ status: 409, reasonCode: 'readers_see_changes' });
+    expect(without.details.changes[1]).to.deep.equal({ tile: 't1', parts: ['title'], title: 'Late' });
+    // the yes counts only for the readers it was given for
+    saveVersion.resolves(dashboard());
+    for (const confirmAudience of [undefined, 6, 7]) await save(confirmAudience === undefined ? {} : { confirmAudience });
+    expect(saveVersion.args.slice(-3).map((a) => a[4])).to.deep.equal([false, false, true]);
+  });
+
   it('says that a person has as many dashboards as they can', async () => {
     setDashboardRepository({ ...oneDashboard(), create: async () => 'too-many' } as never);
     const got = refusalOf(await api.call('POST', '', as(), { definition: twoTiles() }));
@@ -89,11 +126,11 @@ describe('dashboards API: what is counted', () => {
   });
 
   it('opens a dashboard with what its tiles count in words', async () => {
-    const description = { tiles: [{ tile: 't1', status: 'ok' }], requests: [{ tiles: ['t1'], keyed: false }] };
+    const description = { tiles: [{ tile: 't1', status: 'ok' }], requests: [{ tiles: ['t1'], keyed: false }], names: [{ kind: 'container', id: WORDS.container, name: 'Launch' }] };
     api.answer = () => ({ body: description });
     const got = await api.call('GET', `/${DASHBOARD}?timezone=Europe/Berlin`, as());
     expect(got.body).to.deep.equal({
-      id: DASHBOARD, version: 3, shareRevision: 0, definition: twoTiles(), description,
+      id: DASHBOARD, relation: 'owner', version: 3, shareRevision: 0, definition: twoTiles(), withheld: null, description, readers: [], sharingStopped: null, ownedSince: null,
       savedAt: '2026-05-01T10:00:00.000Z', createdAt: '2026-04-01T10:00:00.000Z',
     });
     expect(api.asked[0]).to.deep.include({ path: '/api/v1/dashboard-tiles/describe', body: { definition: twoTiles(), timezone: 'Europe/Berlin' } });
@@ -117,7 +154,8 @@ describe('dashboards API: what is counted', () => {
     for (const [answer, reason] of away) {
       api.answer = () => answer;
       const got = await open();
-      expect([got.status, got.body.definition, got.body.description, got.body.descriptionReason], JSON.stringify(answer)).to.deep.equal([200, twoTiles(), null, reason]);
+      expect([got.status, got.body.definition, got.body.description, got.body.descriptionReason], JSON.stringify(answer)).to.deep.equal([200, withoutQueries, null, reason]);
+      expect(got.body.withheld, 'nobody could say what they see').to.equal('unknown');
       expect(got.text).to.not.contain('secret host');
     }
     expect(api.asked, 'asked once each').to.have.length(away.length);
@@ -239,7 +277,7 @@ describe('dashboards API: what is counted', () => {
       expect(waited.splice(0)).to.deep.equal([TILE_WAIT_MS, TILE_WAIT_MS]);
       expect(TILE_WAIT_MS).to.be.at.least(21_000).and.at.most(60_000);
       const opened = await api.call('GET', `/${DASHBOARD}?timezone=UTC`, as());
-      expect([opened.status, opened.body.definition, opened.body.descriptionReason]).to.deep.equal([200, twoTiles(), 'unavailable']);
+      expect([opened.status, opened.body.definition, opened.body.descriptionReason]).to.deep.equal([200, withoutQueries, 'unavailable']);
       expect((await api.call('GET', '/capabilities', as())).status).to.equal(504);
       expect((await api.call('POST', '/preview', as(), draft)).status).to.equal(504);
       expect(waited).to.deep.equal([DESCRIBE_WAIT_MS, DESCRIBE_WAIT_MS, DESCRIBE_WAIT_MS]);
@@ -254,6 +292,15 @@ describe('dashboards API: what is counted', () => {
         const got = await api.call(method, path, headers, body);
         expect(got.headers['cache-control'], `${method} ${path} ${String(got.status)}`).to.equal('no-store');
       }
+  });
+
+  it("deleting one changes nobody's pins: a gap in a list would tell the others that it was deleted, not closed to them", async () => {
+    const pins = new MemoryPins();
+    setItemPinRepository(pins);
+    for (const userId of [ADA, '64f0c0ffee0000000000000c']) await pins.pin({ orgId: ORG, userId }, { kind: 'dashboard', id: DASHBOARD }, { hidden: [], unread: [] });
+    expect((await api.call('DELETE', `/${DASHBOARD}`, as())).status).to.equal(204);
+    expect(pins.rows.map((r) => r.id)).to.deep.equal([DASHBOARD, DASHBOARD]);
+    setItemPinRepository();
   });
 
   it('nor the refusal of a body that cannot be read, which comes before the routes', async () => {

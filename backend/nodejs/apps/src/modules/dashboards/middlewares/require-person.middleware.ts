@@ -23,6 +23,23 @@ export const personOf = (req: AuthenticatedUserRequest): DashboardPerson => {
   return { orgId, userId };
 };
 
+/** `personOf`, once they are known to be a live member now; refuses as `requirePerson` does. */
+export async function livePersonOf(
+  req: AuthenticatedUserRequest,
+): Promise<DashboardPerson> {
+  const person = personOf(req);
+  if (req.user?.isOAuth === true && req.user.principalKind !== 'human')
+    throw new ForbiddenError(FOR_PEOPLE_ONLY);
+  const account = await getUserRepository().getAuthSnapshot(
+    person.orgId,
+    person.userId,
+  );
+  if (!account || account.isDisabled)
+    throw new UnauthorizedError('Authentication required');
+  if (account.kind === 'service') throw new ForbiddenError(FOR_PEOPLE_ONLY);
+  return person;
+}
+
 /**
  * Admits a person who is a member of the token's organisation now, read at every request: a session names an organisation, and
  * its own check asks only whether the account lives. An app's own token and a service account stand for nobody: they keep no
@@ -34,13 +51,7 @@ export async function requirePerson(
   next: NextFunction,
 ): Promise<void> {
   try {
-    const { orgId, userId } = personOf(req);
-    if (req.user?.isOAuth === true && req.user.principalKind !== 'human')
-      throw new ForbiddenError(FOR_PEOPLE_ONLY);
-    const account = await getUserRepository().getAuthSnapshot(orgId, userId);
-    if (!account || account.isDisabled)
-      throw new UnauthorizedError('Authentication required');
-    if (account.kind === 'service') throw new ForbiddenError(FOR_PEOPLE_ONLY);
+    await livePersonOf(req);
     next();
   } catch (error) {
     next(error);

@@ -6,7 +6,10 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import { PgUnitOfWork } from '../../src/libs/repositories/pg';
-import type { DashboardDto } from '../../src/libs/repositories/dashboard';
+import type {
+  DashboardDto,
+  Unconfirmed,
+} from '../../src/libs/repositories/dashboard';
 import { PgDashboardRepository } from '../../src/libs/repositories/dashboard/pg';
 import { getUserRepository } from '../../src/libs/repositories/user';
 import {
@@ -15,7 +18,16 @@ import {
   type DashboardFixture,
 } from './contract/dashboard.contract';
 import { describeDashboardModel } from './contract/dashboard.model';
-import { describeDashboardLeaving } from './contract/dashboard-leaving.contract';
+import { describeDashboardLives } from './contract/dashboard-lives.contract';
+import { describeDashboardPairs } from './contract/dashboard-pairs.contract';
+import {
+  describeDashboardLeaving,
+  type LeavingFixture,
+} from './contract/dashboard-leaving.contract';
+import {
+  describeDashboardSharing,
+  describeSharingWithPeople,
+} from './contract/dashboard-sharing.contract';
 import { IdentityWorld } from './pg-identity-harness';
 import {
   OrgLedger,
@@ -55,6 +67,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     const world = new IdentityWorld(undefined as never, new OrgLedger());
     const repo = scoped(new PgDashboardRepository(), new OrgLedger(), {
       unshareAll: 0,
+      listShared: 0,
       readersOf: 0,
       handOver: 0,
       giveBack: 0,
@@ -131,7 +144,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         return [...all.values()];
       });
 
-    describeDashboardLeaving(() => ({
+    const people = (): LeavingFixture => ({
       rsAvailable: false,
       newOrg: () => world.newOrg(),
       account: async (orgId, role) => {
@@ -153,17 +166,29 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           );
           expect(rowCount).to.equal(1);
         }),
+      become: (orgId, userId, state) =>
+        stack.admin(async (c) => {
+          const { rowCount } = await c.query(
+            `UPDATE identity.users SET ${state === 'disabled' ? 'is_disabled = true' : "kind = 'service'"} WHERE org_id = $1 AND id = $2`,
+            [orgId, userId],
+          );
+          expect(rowCount).to.equal(1);
+        }),
       as: async (orgId, fn) => inOrg(orgId, fn, await world.adminOf(orgId)),
       stored,
-    }));
+    });
+    describeDashboardLeaving(people);
+    describeSharingWithPeople(people, 'everywhere');
+    describeDashboardLives(people);
 
     const fixture = (): DashboardFixture => ({
       repo,
       newId,
+      // pins have a repository and a contract of their own: pg-item-pin.itest.ts
       columns: () =>
         stack.admin(async (c) => {
           const { rows } = await c.query<{ t: string; c: string }>(
-            "SELECT table_name AS t, column_name AS c FROM information_schema.columns WHERE table_schema = 'dashboards'",
+            "SELECT table_name AS t, column_name AS c FROM information_schema.columns WHERE table_schema = 'dashboards' AND table_name <> 'item_pins'",
           );
           return rows
             .filter((r) => r.t === 'dashboards' || !TIES.has(r.c))
@@ -212,6 +237,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     });
     describeDashboardContract(fixture);
     describeDashboardModel(fixture);
+    describeDashboardSharing(fixture);
+    describeDashboardPairs(fixture);
 
     it('an erase that waited for a change of the dashboard also finds what the change wrote', async () => {
       const real = new PgDashboardRepository();
@@ -220,8 +247,11 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         { orgId, userId: a },
         { orgId, userId: h },
       ];
-      const kept = (d: DashboardDto | string | null): DashboardDto => {
-        if (d === null || typeof d === 'string') throw new Error(String(d));
+      const kept = (
+        d: DashboardDto | Unconfirmed | string | null,
+      ): DashboardDto => {
+        if (d === null || typeof d === 'string' || 'unconfirmed' in d)
+          throw new Error(JSON.stringify(d));
         return d;
       };
       // `a` had it for a while: once it is given back, only what they saved names them.

@@ -1086,6 +1086,8 @@ export class FakeSSEResponse extends EventEmitter {
   jsonBody: unknown
   writesAfterEnd = 0
   readonly headers: Record<string, string> = {}
+  /** What a middleware leaves for the handler, as Express gives every response. */
+  readonly locals: Record<string, unknown> = {}
   private resolveEnded: () => void = () => undefined
   readonly ended: Promise<void> = new Promise((resolve) => {
     this.resolveEnded = resolve

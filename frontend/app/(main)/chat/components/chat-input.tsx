@@ -141,6 +141,7 @@ import { getUserIdFromToken } from '@/lib/utils/jwt';
 import { useComposerDraft } from '@/chat/hooks/use-composer-draft';
 import { buildDraftKey, onLines } from '@/chat/utils/composer-draft';
 import { useChatSpeechRecognition } from '@/lib/hooks/use-chat-speech-recognition';
+import { AttachedDashboardChip } from '@/chat/components/attached-dashboard-chip';
 import { PastedTextChip } from '@/chat/components/pasted-text-chip';
 import { PendingEngineChip } from '@/chat/components/chat-panel/pending-engine-chip';
 import { RepositoryChip, useRepositoryChipShown } from '@/chat/components/chat-panel/repository-chip';
@@ -3377,6 +3378,8 @@ export function ChatInput({
           </Box>
         </Flex>
       )}
+
+      {!isAgentChat && !isRegenerateMode && !inlinePanelOpen && <AttachedDashboardChip onRemoved={() => composerRef.current?.focus()} />}
 
       {/* Attachments ride inside the bar as the first row of the text column, 12px above the text: the selected
           sources and pastes on one rail. */}

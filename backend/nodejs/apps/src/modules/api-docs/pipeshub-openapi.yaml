@@ -317,6 +317,7 @@ tags:
   - name: Dashboards
     description: |
       Numbers, charts and lists of records that a person keeps, counted each time for whoever is looking, from what they can open.
+      With them, what a person has pinned: dashboards and files.
       Not offered yet: these addresses answer `404` until a release turns them on.
   - name: Prompt Library
     description: |
@@ -15383,6 +15384,8 @@ components:
                 - web_search
               default: agent
               description: Execution mode. Omitted, the turn runs in `agent` mode.
+            dashboardId:
+              $ref: '#/components/schemas/TurnDashboardId'
             compareTurn:
               type: boolean
               description: |
@@ -16051,6 +16054,25 @@ components:
                 - web_search
             harness:
               $ref: '#/components/schemas/AssistantHarness'
+            dashboardId:
+              $ref: '#/components/schemas/TurnDashboardId'
+
+    TurnDashboardId:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: |
+        The caller's own dashboard this turn is about to change. The server reads what it says as the
+        caller and gives that to the model; a dashboard suggested in the answer then names this one
+        (`dashboardId`, `baseVersion`), so that saving it makes its next version. Send it with every
+        turn that is about the dashboard. Only a person signed in to the web app may send it (`403`
+        otherwise), only on the assistant's stream routes and its regenerate (`400` elsewhere), and
+        the classic chat answers the turn.
+
+        Refused before the turn is stored: `404` with `error.reasonCode` `dashboard_not_found` for a
+        dashboard that is not the caller's, one only shared with them included, and where dashboards are off; `409` with `error.reasonCode`
+        `not_all_visible` when it names something the caller can't see, or `newer_version` when a newer
+        version of PipesHub saved it; `503` with `unavailable` when that can't be told now.
 
     AssistantHarness:
       type: string
@@ -16306,6 +16328,8 @@ components:
                 - web_search
               default: agent
               description: Execution mode. Omitted, the turn runs in `agent` mode.
+            dashboardId:
+              $ref: '#/components/schemas/TurnDashboardId'
             compareTurn:
               type: boolean
               description: |
@@ -26484,6 +26508,15 @@ components:
               savedAt:
                 type: string
                 format: date-time
+              relation:
+                type: string
+                enum: [owner, reader]
+                description: "`reader`: somebody else's, shared with you."
+              readers:
+                type: integer
+                description: How many people read it besides you. Only on your own.
+              owner:
+                $ref: '#/components/schemas/DashboardOwner'
         pagination:
           type: object
           additionalProperties: false
@@ -26499,10 +26532,13 @@ components:
               type: integer
     Dashboard:
       type: object
-      required: [id, version, shareRevision, definition, savedAt, createdAt]
+      required: [id, relation, version, shareRevision, definition, withheld, savedAt, createdAt]
       properties:
         id:
           type: string
+        relation:
+          type: string
+          enum: [owner]
         version:
           type: integer
           description: Goes up by one with every save.
@@ -26513,13 +26549,62 @@ components:
           type: object
           nullable: true
           additionalProperties: true
-          description: As `DashboardDefinition`. Null when a newer version of PipesHub saved it.
+          description: |
+            As `DashboardDefinition`. Null when a newer version of PipesHub saved it. Beside `withheld` it is what draws the tiles,
+            without `queries`, and tiles without `query`: a definition is sent whole only to somebody who can see everything it names
+            by its key.
+        withheld:
+          type: string
+          nullable: true
+          enum: [not_visible, unknown, null]
+          description: |
+            Why the definition is not whole. `not_visible`: it names something you can't open; take that out to edit it. `unknown`:
+            this answer did not look, or nobody could say; open the dashboard to see. Null when it is whole.
         savedAt:
           type: string
           format: date-time
         createdAt:
           type: string
           format: date-time
+        readers:
+          type: array
+          description: Who can read it besides you. There when it is opened, and after a change of the readers.
+          items:
+            type: object
+            additionalProperties: false
+            required: [type, id, name, since]
+            properties:
+              type:
+                type: string
+                enum: [user]
+              id:
+                type: string
+              name:
+                type: string
+                nullable: true
+                description: Null for somebody who is no member any more.
+              since:
+                type: string
+                format: date-time
+        sharingStopped:
+          type: object
+          nullable: true
+          additionalProperties: false
+          description: An administrator took every reader off. Null once you share it again.
+          required: [by, at]
+          properties:
+            by:
+              type: string
+              nullable: true
+              description: Their name; null when they are no member any more.
+            at:
+              type: string
+              format: date-time
+        ownedSince:
+          type: string
+          format: date-time
+          nullable: true
+          description: When you took it over from somebody who left. Null for one you made.
     OpenedDashboard:
       allOf:
         - $ref: '#/components/schemas/Dashboard'
@@ -26539,6 +26624,145 @@ components:
               type: string
               enum: [unavailable, too_many_requests]
               description: Why there is no description now, though there will be one later. The dashboard opens all the same; its tiles cannot be counted until then.
+    DashboardOwner:
+      type: object
+      additionalProperties: false
+      description: Whose dashboard it is, for somebody it is shared with.
+      required: [name]
+      properties:
+        name:
+          type: string
+          nullable: true
+        since:
+          type: string
+          format: date-time
+          nullable: true
+          description: When they took it over from somebody who left.
+    SharedDashboard:
+      type: object
+      additionalProperties: false
+      description: |
+        A dashboard that somebody shared with you. The definition holds what is needed to draw the tiles, not what they ask for:
+        what each counts is said in words, and something you can't open is said to be that. Its numbers are your own.
+      required: [id, relation, version, owner, definition, description, savedAt]
+      properties:
+        id:
+          type: string
+        relation:
+          type: string
+          enum: [reader]
+        version:
+          type: integer
+        owner:
+          $ref: '#/components/schemas/DashboardOwner'
+        definition:
+          type: object
+          nullable: true
+          description: Without `queries`, and tiles without `query`. Null when a newer version of PipesHub saved it.
+        description:
+          type: object
+          nullable: true
+          description: Null for a token that may not read records, beside a definition that is null, and with `descriptionReason`.
+          oneOf:
+            - $ref: '#/components/schemas/DashboardDescription'
+            # OAS 3.0 has no null type and nullable needs a sibling type: admits only null.
+            - { type: object, nullable: true, enum: [null] }
+        descriptionReason:
+          type: string
+          enum: [unavailable, too_many_requests]
+          description: Why there is no description now, though there will be one later. The dashboard opens all the same; its tiles cannot be counted until then.
+        savedAt:
+          type: string
+          format: date-time
+    DashboardCopyRequest:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: The version whose words you were shown.
+    DashboardTakeOutRequest:
+      type: object
+      additionalProperties: false
+      required: [version, shareRevision]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        shareRevision:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        confirmAudience:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: As for a save. The `shareRevision` of the refusal whose new words you said yes to.
+    DashboardPeopleRequest:
+      type: object
+      additionalProperties: false
+      required: [version, shareRevision, people]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: The version whose words you were shown.
+        shareRevision:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        people:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { type: string, minLength: 1, maxLength: 64 }
+          description: Ids of members of your organization.
+    SharedDashboardList:
+      type: object
+      additionalProperties: false
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            description: That somebody shares, never what. The title is left out on purpose.
+            required: [id, owner, readers, changedAt]
+            properties:
+              id:
+                type: string
+              owner:
+                type: object
+                additionalProperties: false
+                required: [id]
+                properties:
+                  id:
+                    type: string
+              readers:
+                type: integer
+              changedAt:
+                type: string
+                format: date-time
+                description: When the list of readers last changed.
+        pagination:
+          type: object
+          additionalProperties: false
+          required: [page, limit, totalCount, totalPages]
+          properties:
+            page:
+              type: integer
+            limit:
+              type: integer
+            totalCount:
+              type: integer
+            totalPages:
+              type: integer
     DashboardSuggestedIn:
       type: object
       additionalProperties: false
@@ -26574,8 +26798,55 @@ components:
           maximum: 2147483647
         definition:
           $ref: '#/components/schemas/DashboardDefinition'
+        confirmAudience:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: |
+            Your yes to a change that others read: the `shareRevision` of the readers you were told of. Not needed when nobody
+            else reads the dashboard, or when only the order, a width or the refresh time changes.
         suggestedIn:
           $ref: '#/components/schemas/DashboardSuggestedIn'
+    DashboardRestoreRequest:
+      type: object
+      additionalProperties: false
+      required: [version, shareRevision, restore]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        shareRevision:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        restore:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: The version to bring back.
+        confirmAudience:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: As for a save. The `shareRevision` of the refusal whose new words you said yes to.
+    DashboardVersions:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [version, title, savedAt]
+            properties:
+              version:
+                type: integer
+              title:
+                type: string
+              savedAt:
+                type: string
+                format: date-time
     DashboardResultsRequest:
       type: object
       additionalProperties: false
@@ -26742,6 +27013,41 @@ components:
         timezoneOf:
           type: string
           enum: [viewer, dashboard]
+    PinnedItem:
+      type: object
+      additionalProperties: false
+      required: [kind, id, title, pinnedAt]
+      properties:
+        kind:
+          type: string
+          enum: [dashboard, artifact]
+        id:
+          type: string
+          description: As its own API names it. Do not build or read one.
+        title:
+          type: string
+        artifactType:
+          type: string
+          description: Of a file, such as `IMAGE`.
+        mimeType:
+          type: string
+          description: Of a file.
+        pinnedAt:
+          type: string
+          format: date-time
+    PinnedItemList:
+      type: object
+      additionalProperties: false
+      required: [items, incomplete]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/PinnedItem'
+        incomplete:
+          type: boolean
+          description: Something could not be read just now, so an item may be missing. It is still pinned.
     # -------------------- Prompt Library Schemas --------------------
     LibraryPrompt:
       type: object
@@ -62911,7 +63217,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: The `projectId` names a project that does not exist or that the caller cannot see (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
+          description: The `projectId` names a project that does not exist or that the caller cannot see, or `dashboardId` a dashboard that is not theirs (`HTTP_NOT_FOUND`, `error.reasonCode` `dashboard_not_found`). Returned before the SSE stream opens.
           content:
             application/json:
               schema:
@@ -62920,6 +63226,7 @@ paths:
           description: |
             The `projectId` names an archived project (`HTTP_CONFLICT`); unarchive it to start chats in it. Returned before the SSE stream opens.
             Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+            Also when the dashboard `dashboardId` names can't be given to the turn (`error.reasonCode`, see the field).
           content:
             application/json:
               schema:
@@ -62941,6 +63248,7 @@ paths:
           description: |
             The server is shutting down and starts no new answers. Retry after the
             `Retry-After` seconds; another server takes the request.
+            Also when nobody can tell now whether the caller sees all `dashboardId` names (`error.reasonCode` `unavailable`).
           headers:
             Retry-After:
               schema:
@@ -65849,13 +66157,16 @@ paths:
           description: |
             Answered before the stream opens when the conversation does not
             exist, is deleted, belongs to another user or is an agent
-            conversation (`CONVERSATION_NOT_FOUND`, "Conversation not found").
+            conversation (`CONVERSATION_NOT_FOUND`, "Conversation not found"), or when `dashboardId`
+            names a dashboard that is not the caller's (`HTTP_NOT_FOUND`, `error.reasonCode` `dashboard_not_found`).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          description: |
+            Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+            Also when the dashboard `dashboardId` names can't be given to the turn (`error.reasonCode`, see the field).
           content:
             application/json:
               schema:
@@ -65897,6 +66208,7 @@ paths:
           description: |
             The server is shutting down and starts no new answers. Retry after the
             `Retry-After` seconds; another server takes the request.
+            Also when nobody can tell now whether the caller sees all `dashboardId` names (`error.reasonCode` `unavailable`).
           headers:
             Retry-After:
               schema:
@@ -67166,7 +67478,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Conversation or message not found
+          description: Conversation or message not found, or `dashboardId` names a dashboard that is not the caller's
           content:
             application/json:
               schema:
@@ -67178,6 +67490,7 @@ paths:
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
             Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+            Also when the dashboard `dashboardId` names can't be given to the turn (`error.reasonCode`, see the field).
           content:
             application/json:
               schema:
@@ -67199,6 +67512,7 @@ paths:
           description: |
             The server is shutting down and starts no new answers. Retry after the
             `Retry-After` seconds; another server takes the request.
+            Also when nobody can tell now whether the caller sees all `dashboardId` names (`error.reasonCode` `unavailable`).
           headers:
             Retry-After:
               schema:
@@ -90797,6 +91111,143 @@ paths:
 
         '424':
           $ref: '#/components/responses/SetupRequired'
+  # -------------------- Pins --------------------
+  /pins:
+    get:
+      tags:
+        - Dashboards
+      summary: List what you have pinned
+      description: >-
+        The dashboards and files you have pinned and can open now, the latest first. One that you cannot open is left out, and is back when it opens again.
+      operationId: listPins
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Your pinned items
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PinnedItemList'
+        '401':
+          description: >-
+            No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app has pins: a token of any other kind is refused (`APP_SESSION_REQUIRED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /pins/{kind}/{id}:
+    parameters:
+      - name: kind
+        in: path
+        required: true
+        description: "`dashboard` or `artifact`."
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      tags:
+        - Dashboards
+      summary: Pin an item
+      description: >-
+        Pins a dashboard or a file that you can open now. Nobody else can tell. One that is pinned already stays as it was.
+      operationId: pinItem
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The pinned item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PinnedItem'
+        '400':
+          description: The body is something else than an empty object (`VALIDATION_ERROR`). None is needed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: >-
+            No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app has pins: a token of any other kind is refused (`APP_SESSION_REQUIRED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            Nothing here that you can pin. The same answer for an item you cannot open, for one that does not exist and for a kind that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            You see as many pinned items as one person can have. Unpin some to pin another (`error.reasonCode` `too_many_pins`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '503':
+          description: >-
+            Whether you can open the item could not be read now. Try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      tags:
+        - Dashboards
+      summary: Unpin an item
+      description: >-
+        Takes the item off your list. The answer is the same when it was not on it.
+      operationId: unpinItem
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: It is not pinned
+        '401':
+          description: >-
+            No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app has pins: a token of any other kind is refused (`APP_SESSION_REQUIRED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
   # -------------------- Skills --------------------
   /api-toolsets/validate:
     post:
@@ -92062,7 +92513,7 @@ paths:
         - Dashboards
       summary: Open a dashboard
       description: >-
-        The definition, and what each of its tiles counts in words. No numbers: ask for those at `/results`.
+        Yours, or one that is shared with you. The definition, and what each of its tiles counts in words. No numbers: ask for those at `/results`.
       operationId: getDashboard
       x-pipeshub-sdk: false
       security:
@@ -92082,7 +92533,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OpenedDashboard'
+                oneOf:
+                  - $ref: '#/components/schemas/OpenedDashboard'
+                  - $ref: '#/components/schemas/SharedDashboard'
         '400':
           description: >-
             `timezone` is missing or not known.
@@ -92165,7 +92618,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: >-
-            It has changed since `version` and `shareRevision` (`error.reasonCode` `version_changed`). Open it again.
+            It has changed since `version` and `shareRevision` (`error.reasonCode` `version_changed`): open it again. Or others read it and this change is new to them (`readers_see_changes`): `error.details` holds how many they are and the new words. Send it again with `confirmAudience` when that is meant.
           content:
             application/json:
               schema:
@@ -92208,6 +92661,627 @@ paths:
         '404':
           description: >-
             No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /dashboards/{dashboardId}/copy:
+    parameters:
+      - name: dashboardId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags:
+        - Dashboards
+      summary: Copy a dashboard
+      description: >-
+        Makes one of your own from a dashboard you can open: yours, or one that is shared with you. What it names and you can't open is taken out and marked, and a tile that asked for it counts nothing until you repair it. Later changes of the other one do not reach yours.
+      operationId: copyDashboard
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/DashboardIdempotencyKey'
+      requestBody:
+        description: The version you saw.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardCopyRequest'
+      responses:
+        '201':
+          description: Your dashboard
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Dashboard'
+                  - type: object
+                    properties:
+                      repeated:
+                        type: boolean
+                        enum: [true]
+                        description: There when this key had made it before; nothing new was made.
+        '400':
+          description: >-
+            The request is not one, or the copy would be larger than a dashboard can be (`error.reasonCode` `definition_refused`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            It has changed since `version` (`error.reasonCode` `version_changed`), a newer version of PipesHub saved a part of it (`newer_version`), or you have as many dashboards as one person can have (`too_many_dashboards`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: >-
+            The `Idempotency-Key` was used for another request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: >-
+            The body is too large.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: >-
+            This person has too many questions about tiles open, or asked too many in a minute (`error.reasonCode` `too_many_requests`). `Retry-After` says when to ask again.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '502':
+          description: >-
+            The query service failed. Nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >-
+            What the dashboard names could not be read now (`error.reasonCode` `unavailable`). Nothing was changed; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: >-
+            No answer came in time. Nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /dashboards/{dashboardId}/take-out-unseen:
+    parameters:
+      - name: dashboardId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags:
+        - Dashboards
+      summary: Take out what you can't open
+      description: >-
+        For your own dashboard whose definition was withheld (`withheld`): takes out what it names and you can't open, and marks the place. A tile that asked for it counts nothing for anybody until it is repaired. Makes the next version; saves nothing when you can open everything.
+      operationId: takeOutUnseen
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      requestBody:
+        description: The state you saw.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardTakeOutRequest'
+      responses:
+        '200':
+          description: The dashboard after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+        '400':
+          description: >-
+            The request is not one, or the dashboard would be larger than one can be (`error.reasonCode` `definition_refused`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            As for a save: `version_changed`, or `readers_see_changes` when others read it. Or a newer version of PipesHub saved a part of it (`newer_version`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: >-
+            The body is too large.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: >-
+            This person has too many questions about tiles open, or asked too many in a minute (`error.reasonCode` `too_many_requests`). `Retry-After` says when to ask again.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '502':
+          description: >-
+            The query service failed. Nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >-
+            What the dashboard names could not be read now (`error.reasonCode` `unavailable`). Nothing was changed; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: >-
+            No answer came in time. Nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /dashboards/{dashboardId}/share:
+    parameters:
+      - name: dashboardId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags:
+        - Dashboards
+      summary: Share a dashboard
+      description: >-
+        Lets more members of your organization read it. Each of them sees their own numbers. Copies they make stay with them.
+      operationId: shareDashboard
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      requestBody:
+        description: The people, and the state you saw.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardPeopleRequest'
+      responses:
+        '200':
+          description: The dashboard after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+        '400':
+          description: >-
+            The request is not one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            It has changed since `version` and `shareRevision` (`error.reasonCode` `version_changed`), more than 100 people would read it (`too_many_readers`), or a newer version of PipesHub saved it (`newer_version`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: >-
+            The body is too large.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: >-
+            One of the people is no member of your organization (`error.reasonCode` `not_members`). Nobody was added.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /dashboards/{dashboardId}/unshare:
+    parameters:
+      - name: dashboardId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags:
+        - Dashboards
+      summary: Stop sharing a dashboard with people
+      description: >-
+        They can not open it from their next request on.
+      operationId: unshareDashboard
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      requestBody:
+        description: The people, and the state you saw.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardPeopleRequest'
+      responses:
+        '200':
+          description: The dashboard after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+        '400':
+          description: >-
+            The request is not one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            It has changed since `version` and `shareRevision` (`error.reasonCode` `version_changed`). Open it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: >-
+            The body is too large.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /dashboards/{dashboardId}/admin-unshare:
+    parameters:
+      - name: dashboardId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags:
+        - Dashboards
+      summary: Stop all sharing of a dashboard
+      description: >-
+        For an administrator: takes every reader off somebody's dashboard and changes nothing else. The owner is told who did it.
+      operationId: adminUnshareDashboard
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Nobody reads it any more
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, readersRemoved]
+                properties:
+                  id:
+                    type: string
+                  readersRemoved:
+                    type: integer
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account. It takes an administrator of the organization.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            Nobody else reads a dashboard of this id here: there is none, it is private, or it is of another organisation (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /dashboards/admin/shared:
+    get:
+      tags:
+        - Dashboards
+      summary: List the dashboards a person shares
+      description: >-
+        For an administrator: which dashboards of a member are read by others, by how many and since when. Never a title or a reader.
+      operationId: listSharedDashboards
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: owner
+          in: query
+          required: true
+          description: The id of the member.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10000
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: The latest change first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SharedDashboardList'
+        '400':
+          description: >-
+            The request is not one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account. It takes an administrator of the organization.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /dashboards/{dashboardId}/versions:
+    parameters:
+      - name: dashboardId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags:
+        - Dashboards
+      summary: List the versions of a dashboard
+      description: >-
+        The version of now first, then up to 50 before it; older ones are gone. For the owner alone.
+      operationId: listDashboardVersions
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The versions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardVersions'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            The token may not read dashboards, or stands for no person (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /dashboards/{dashboardId}/restore:
+    parameters:
+      - name: dashboardId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags:
+        - Dashboards
+      summary: Bring a version back
+      description: >-
+        Saves an earlier version once more, as the next one. The version of now is kept like every other.
+      operationId: restoreDashboardVersion
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      requestBody:
+        description: The version to bring back, and the state it was chosen from.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardRestoreRequest'
+      responses:
+        '200':
+          description: The dashboard after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+        '400':
+          description: >-
+            The body is not as described.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            It has changed since `version` and `shareRevision` (`error.reasonCode` `version_changed`), the version asked for is not kept (`version_not_kept`), or a newer PipesHub saved it (`newer_version`). Or others read the dashboard and what comes back is new to them (`readers_see_changes`), as for a save.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: >-
+            The body is too large.
           content:
             application/json:
               schema:

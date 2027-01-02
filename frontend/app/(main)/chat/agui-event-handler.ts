@@ -414,7 +414,9 @@ class LivePartsBuilder {
 
   /** A dashboard the run suggests to its person (`dashboard_proposed` frame), once. Kept as it came: a save sends it back. */
   handleDashboardProposed(data: AGUIEventEnvelope): void {
-    const { proposalId, definition } = (data.value ?? {}) as { proposalId?: unknown; definition?: unknown };
+    const { proposalId, definition, dashboardId, baseVersion } = (data.value ?? {}) as {
+      proposalId?: unknown; definition?: unknown; dashboardId?: unknown; baseVersion?: unknown;
+    };
     if (typeof proposalId !== 'string' || !proposalId || !definition || typeof definition !== 'object') return;
     if (this.seenIds.has(`dashboard_proposal ${proposalId}`)) return;
     this.seenIds.add(`dashboard_proposal ${proposalId}`);
@@ -422,6 +424,7 @@ class LivePartsBuilder {
       type: 'dashboard_proposal',
       proposalId,
       definition: definition as Record<string, unknown>,
+      ...(typeof dashboardId === 'string' && typeof baseVersion === 'number' ? { dashboardId, baseVersion } : {}),
       ...(typeof data.runId === 'string' ? { runId: data.runId } : {}),
     });
   }

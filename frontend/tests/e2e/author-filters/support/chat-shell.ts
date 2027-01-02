@@ -6,7 +6,7 @@
 import type { Page, Route } from '@playwright/test';
 
 export const ME = { userId: 'u-mei', orgId: 'org-a' };
-const MODEL = { modelKey: 'm1', modelName: 'Model One', modelFriendlyName: 'Model One', chatMode: 'quick' };
+export const MODEL = { modelKey: 'm1', modelName: 'Model One', modelFriendlyName: 'Model One', chatMode: 'quick' };
 
 export const json = (route: Route, body: unknown, status = 200) =>
   route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });

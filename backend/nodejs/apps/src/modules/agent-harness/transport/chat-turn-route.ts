@@ -157,6 +157,8 @@ export const LEGACY_ONLY_FIELDS: Readonly<Record<string, string>> = {
     "an answer to today's loop's parked approval card; a durable run's approvals resume through its interaction",
   codeVectorScope:
     "an experiment read only by today's loop's semantic search (which of a code file's points it may return); a durable run does not carry it",
+  dashboardId:
+    "the person's own dashboard this turn is about to change; only today's loop is handed what it says and has the card that saves it",
   noSources:
     "a project question with every project source off searches only the project's own files; only today's loop applies that to the project's scope, and a durable run would search the whole project",
 };

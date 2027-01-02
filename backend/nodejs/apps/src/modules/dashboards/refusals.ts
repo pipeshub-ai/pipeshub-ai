@@ -1,6 +1,12 @@
 import type { NextFunction, Request, Response } from 'express';
 import { withLogMessage } from '../../libs/errors/base.error';
-import { BadRequestError } from '../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  ConflictError,
+  HttpError,
+  NotFoundError,
+  ServiceUnavailableError,
+} from '../../libs/errors/http.errors';
 import { ValidationError } from '../../libs/errors/validation.error';
 import type { Refusal } from './contract/reader';
 
@@ -19,6 +25,36 @@ export function forTheClientOnly<E extends Error>(
         Object.defineProperty(said, name, { enumerable: false });
   return withLogMessage(error, logMessage);
 }
+
+/**
+ * For somebody a dashboard is shared with: a refusal of the query service can quote the definition, such as the name of a query,
+ * which no reader is told. They get its status, its code and when to ask again.
+ */
+export function codeAlone(error: unknown): unknown {
+  if (!(error instanceof HttpError)) return error;
+  const { metadata } = error as { metadata?: Record<string, unknown> };
+  delete metadata?.relayedDetails;
+  delete metadata?.fieldErrors;
+  error.message = 'This dashboard could not be read just now.';
+  return error;
+}
+
+/** The same for a dashboard of somebody else, of another organisation, for none and for an id that is no id. */
+export const dashboardNotFound = (): NotFoundError =>
+  new NotFoundError('Dashboard not found');
+
+export const newerVersion = (): ConflictError =>
+  new ConflictError(
+    'This dashboard was saved by a newer version of PipesHub.',
+    { reasonCode: 'newer_version' },
+  );
+
+/** Nobody could say whether this person can see what it names. */
+export const namesUnread = (): ServiceUnavailableError =>
+  new ServiceUnavailableError(
+    'What this dashboard names could not be read now. Try again in a minute.',
+    { reasonCode: 'unavailable' },
+  );
 
 export const refusedDefinition = (refusal: Refusal): BadRequestError =>
   forTheClientOnly(

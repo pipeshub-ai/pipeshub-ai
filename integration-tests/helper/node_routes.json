@@ -3667,6 +3667,7 @@
     "<anonymous>",
     "<anonymous>",
     "<anonymous>",
+    "<anonymous>",
     "refuseNonOwnerTurn",
     "<anonymous>",
     "authorize",
@@ -3695,6 +3696,7 @@
     "<anonymous>",
     "validateRequest",
     "refuseNonOwnerTurn",
+    "<anonymous>",
     "keepChatScopeForMcp",
     "<anonymous>",
     "<anonymous>",
@@ -4486,6 +4488,7 @@
     "<anonymous>",
     "validateRequest",
     "<anonymous>",
+    "<anonymous>",
     "caller",
     "<anonymous>",
     "<anonymous>"
@@ -4619,6 +4622,40 @@
   },
   {
    "method": "POST",
+   "path": "/api/v1/dashboards/:dashboardId/admin-unshare",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/dashboards/:dashboardId/copy",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/dashboards/:dashboardId/restore",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
    "path": "/api/v1/dashboards/:dashboardId/results",
    "middleware": [
     "noStore",
@@ -4626,6 +4663,61 @@
     "requirePerson",
     "requireScopes",
     "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/dashboards/:dashboardId/share",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/dashboards/:dashboardId/take-out-unseen",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/dashboards/:dashboardId/unshare",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/dashboards/:dashboardId/versions",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requirePerson",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/dashboards/admin/shared",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson",
+    "userAdminCheck",
     "validateRequest"
    ]
   },
@@ -6848,6 +6940,37 @@
     "requireSessionAuth",
     "<anonymous>",
     "refuseServiceAccountCaller"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/pins",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/pins/:kind/:id",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/pins/:kind/:id",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireAppSession",
+    "requirePerson",
+    "validateRequest"
    ]
   },
   {

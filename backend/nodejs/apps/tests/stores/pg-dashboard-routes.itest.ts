@@ -9,7 +9,9 @@ import { setOAuthAppRepository } from '../../src/libs/repositories/oauth-app';
 import { setOrgRepository } from '../../src/libs/repositories/org';
 import { setSessionFamilyRepository } from '../../src/libs/repositories/session-family';
 import { setUserRepository } from '../../src/libs/repositories/user';
+import { describeEditInChat } from './contract/dashboard-edit-in-chat.contract';
 import { describeDashboardRoutes, type RoutesWorld } from './contract/dashboard-routes.contract';
+import { describeSharingRoutes } from './contract/dashboard-sharing-routes.contract';
 import { IdentityWorld } from './pg-identity-harness';
 import { haveStack, inOrg, newId, OrgLedger, PG_BINS, type PgStack, startPgStack } from './pg-store-harness';
 
@@ -45,16 +47,19 @@ const worldOn = (bin: string): RoutesWorld => {
     },
     newId,
     newOrg: () => identity.newOrg(),
-    newPerson: async (orgId) => {
+    newPerson: async (orgId, role = 'member', name = 'Person') => {
       const userId = newId();
-      await sql(`INSERT INTO identity.users (org_id, id, slug, full_name, email, role, created_at, updated_at) VALUES ($1, $2, $3, 'Person', $4, 'member', now(), now())`, [
+      await sql(`INSERT INTO identity.users (org_id, id, slug, full_name, email, role, created_at, updated_at) VALUES ($1, $2, $3, $6, $4, $5, now(), now())`, [
         orgId,
         userId,
         `user-${userId}`,
         `${randomUUID()}@example.com`,
+        role,
+        name,
       ]);
       return { orgId, userId };
     },
+    demote: (p) => user(p, "role = 'member'"),
     appOf: async ({ orgId, userId }) => {
       await sql('DELETE FROM oauth.apps');
       await sql(
@@ -77,5 +82,10 @@ const worldOn = (bin: string): RoutesWorld => {
   };
 };
 
-if (haveStack) for (const bin of PG_BINS) describeDashboardRoutes(worldOn(bin));
+if (haveStack)
+  for (const bin of PG_BINS) {
+    describeDashboardRoutes(worldOn(bin));
+    describeSharingRoutes(worldOn(bin));
+    describeEditInChat(worldOn(bin));
+  }
 else describe.skip('who may do what with a dashboard, on a real PostgreSQL', () => undefined);

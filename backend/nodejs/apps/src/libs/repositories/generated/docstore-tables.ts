@@ -313,6 +313,19 @@ export interface DashboardsDashboards {
   repeat_digest: string | null;
   place: number | null;
   created_at: Date;
+  shares_changed_at: Date | null;
+  sharing_stopped_by: string | null;
+  sharing_stopped_at: Date | null;
+}
+
+export interface DashboardsItemPins {
+  org_id: string;
+  id: string;
+  user_id: string;
+  kind: string;
+  item_id: string;
+  pinned_at: Date;
+  place: number;
 }
 
 export interface IdentityOrgAuthConfig {
@@ -825,6 +838,7 @@ export interface DB {
   'dashboards.dashboard_shares': DashboardsDashboardShares;
   'dashboards.dashboard_versions': DashboardsDashboardVersions;
   'dashboards.dashboards': DashboardsDashboards;
+  'dashboards.item_pins': DashboardsItemPins;
   'identity.org_auth_config': IdentityOrgAuthConfig;
   'identity.org_logos': IdentityOrgLogos;
   'identity.org_slugs': IdentityOrgSlugs;

@@ -519,6 +519,20 @@
       "hint": "Its content was removed because a source it came from was deleted. Run the chat again to make it again."
     }
   },
+  "pins": {
+    "title": "Pinned files and dashboards",
+    "seeAll": "See all",
+    "pin": "Pin",
+    "unpin": "Unpin",
+    "pinNamed": "Pin {{name}}",
+    "unpinNamed": "Unpin {{name}}",
+    "pinFailed": "Couldn't pin this",
+    "unpinFailed": "Couldn't unpin this",
+    "incomplete": "Some pinned items could not be loaded. They are still pinned.",
+    "loadFailed": "Couldn't load your pinned items",
+    "dashboard": "Dashboard",
+    "file": "File"
+  },
   "notifications": {
     "title": "Notifications",
     "close": "Close notifications",
@@ -12845,7 +12859,81 @@
       "noMatches": "No dashboards match your search",
       "noMatchesHint": "Try other words.",
       "loadFailed": "Couldn't load your dashboards",
-      "loadFailedHint": "Check your connection and try again."
+      "loadFailedHint": "Check your connection and try again.",
+      "readers": "People who can read it: {{value}}"
+    },
+    "edit": {
+      "heading": "Edit dashboard",
+      "tileTitle": "Title of the tile",
+      "tiles": "Tiles",
+      "earlier": "Move \"{{title}}\" earlier",
+      "later": "Move \"{{title}}\" later",
+      "place": "\"{{title}}\", place {{place}} of {{count}}",
+      "width": "Width of \"{{title}}\"",
+      "widths": {
+        "third": "A third",
+        "half": "Half",
+        "full": "Full width"
+      },
+      "remove": "Remove \"{{title}}\"",
+      "removed": "\"{{title}}\" removed.",
+      "needsTitle": "A title is needed.",
+      "hint": "To change what a tile counts, ask for it in a chat.",
+      "saved": "Dashboard saved",
+      "failed": "Your changes could not be saved. Try again.",
+      "changedMeanwhile": "This dashboard was saved again after you opened it, so your changes can't be saved. Load it and make them once more.",
+      "load": "Load it",
+      "discardTitle": "Discard your changes?",
+      "discardMessage": "What you changed here has not been saved.",
+      "discard": "Discard",
+      "keepEditing": "Keep editing"
+    },
+    "consent": {
+      "title": "Show this to the people who read it?",
+      "hint": "This will be new to them:",
+      "removed": "This tile goes away.",
+      "notSaid": "This tile does not say what it counts.",
+      "confirm": "Save"
+    },
+    "chat": {
+      "dashboard": "Dashboard",
+      "changes": "This chat changes the dashboard \"{{title}}\"",
+      "remove": "Stop changing \"{{title}}\" in this chat",
+      "gone": "This dashboard can't be opened any more. Remove it here to go on.",
+      "newer": "This dashboard was saved by a newer version of PipesHub, so it can't be changed here.",
+      "hidden": "This dashboard names something you can't open. Take that out on its page first.",
+      "later": "What this dashboard names can't be checked just now. Try again in a minute."
+    },
+    "change": {
+      "heading": "What changes",
+      "renamed": "\"{{from}}\" is renamed \"{{to}}\"",
+      "added": "New tile: \"{{title}}\"",
+      "removed": "\"{{title}}\" is removed",
+      "counts": "\"{{title}}\" counts something else",
+      "shown": "\"{{title}}\" shows it in another way",
+      "width": "\"{{title}}\" gets another width",
+      "order": "The tiles are in another order",
+      "settings": "The time zone or how often it refreshes",
+      "save": "Save changes",
+      "saved": "These changes are in your dashboard.",
+      "changedSince": "This dashboard was saved again after this was suggested. Ask for the change once more.",
+      "gone": "The dashboard this was made for can't be opened any more.",
+      "keepAsNew": "Keep it as a new dashboard",
+      "notNow": "What its tiles count can't be read just now, so it can't be saved. Try again later."
+    },
+    "history": {
+      "title": "Version history",
+      "hint": "The 50 versions before this one are kept. Restoring one makes a new version, so you can always go back.",
+      "version": "Version {{value}} · {{when}}",
+      "now": "Current",
+      "restore": "Restore",
+      "restoreOne": "Restore version {{value}}",
+      "restored": "Version {{value}} is back",
+      "loadFailed": "The versions could not be loaded.",
+      "changedMeanwhile": "This dashboard was saved again after you opened it. Load it and choose once more.",
+      "gone": "This version can no longer be restored.",
+      "failed": "The version could not be restored. Try again.",
+      "close": "Close"
     },
     "delete": {
       "title": "Delete dashboard?",
@@ -12876,6 +12964,11 @@
       "options": "Options for this dashboard",
       "whose": "Showing what you can open",
       "checked": "Checked {{when}}",
+      "print": "Print",
+      "printTitle": "Getting the page ready for paper",
+      "printHint": "The rows that are not shown yet are read first, for half a minute at most.",
+      "printRows": "{{shown}} of {{total}} rows",
+      "printNow": "Print without the rest",
       "auto": "Automatic refresh",
       "every": "Every {{value}} min",
       "off": "Only when I refresh",
@@ -12886,6 +12979,12 @@
       "moreSources": "More apps: {{value}}",
       "timezone": "Days are counted in the time zone {{zone}}.",
       "narrowed": "A limit on the app you are signed in through narrows these numbers.",
+      "busy": "Many numbers were just counted for you. The next ones can take up to a minute.",
+      "usesHidden": "This dashboard uses something you can't open.",
+      "editInChat": "Edit in chat",
+      "takeOutHint": "To edit it, take that out first. A tile that asked for it then counts nothing.",
+      "takeOut": "Take it out",
+      "takeOutFailed": "It could not be taken out. Try again.",
       "denied": "You can't open this any more.",
       "loadFailed": "Couldn't load this dashboard",
       "newer": "This dashboard needs a newer version of {{productName}}."
@@ -12921,6 +13020,7 @@
       "collectionAndFolder": "This combines a collection with a folder, project or space. They can't be counted together.",
       "newer": "This tile needs a newer version of {{productName}}.",
       "hiddenPart": "This tile uses something you can't open.",
+      "needsRepair": "A person or place this counted by was taken out. It counts nothing until its filter is repaired.",
       "stale": "Could not refresh. Values from {{time}}.",
       "withoutNumber": "No value for {{field}}: {{value}} of {{total}}",
       "lacking": "Not counted, without a value for {{field}}: {{value}}",
@@ -12933,6 +13033,7 @@
       "older": "In earlier months: {{value}}",
       "someRows": "These are some of them, in no particular order.",
       "rowsShown": "{{shown}} of {{total}}",
+      "rowsOnPaper": "Only {{shown}} of {{total}} rows are on this paper.",
       "showMore": "Show more",
       "moreFailed": "The next rows could not be read. Try again.",
       "noValue": "No value",
@@ -13007,6 +13108,30 @@
       "blocker": "Blocker",
       "won": "Won",
       "lost": "Lost"
+    },
+    "share": {
+      "title": "Share dashboard",
+      "words": "What they will read",
+      "notice": "Each person sees their own numbers. A tile that counts \"assigned to me\" counts their tickets, not yours, and nobody gets to open a record they could not open before. They can copy these words, and copies stay with them.",
+      "changed": "This dashboard has changed since you opened it. Read what it says now, then share it.",
+      "tooMany": "A dashboard can be shared with 100 people at most.",
+      "unread": "What your tiles count could not be read just now, so nobody was added. Try again in a minute.",
+      "notDescribed": "Nobody was added. Every tile has to say what it counts before this can be shared.",
+      "notMembers": "One of these people is no longer a member. Choose them again.",
+      "left": "Somebody who has left"
+    },
+    "shared": {
+      "by": "Shared by {{name}}",
+      "bySomebody": "Shared with you",
+      "nowOwnedBy": "Now owned by {{name}}",
+      "ownNumbers": "Everybody sees their own numbers",
+      "copy": "Make my own copy",
+      "copied": "Your copy is saved. Only you can see it.",
+      "copyChanged": "This dashboard has changed since you opened it. Read what it says now, then copy it.",
+      "copyTooMany": "You have as many dashboards as one person can keep. Delete one to save another.",
+      "copyFailed": "The copy could not be made. Try again.",
+      "stoppedBy": "{{name}} stopped the sharing {{when}}. Only you can open this now.",
+      "stopped": "An administrator stopped the sharing {{when}}. Only you can open this now."
     }
   }
 }

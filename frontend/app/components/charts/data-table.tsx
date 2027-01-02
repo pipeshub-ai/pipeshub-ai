@@ -44,7 +44,7 @@ export function DataTable({ name, columns, rows }: { name: string; columns: Data
                 return i === 0 ? (
                   <th key={column.key} scope="row" style={style}>{row.cells[column.key]}</th>
                 ) : (
-                  <td key={column.key} style={style}>{row.cells[column.key]}</td>
+                  <td key={column.key} data-numeric={column.numeric || undefined} style={style}>{row.cells[column.key]}</td>
                 );
               })}
             </tr>

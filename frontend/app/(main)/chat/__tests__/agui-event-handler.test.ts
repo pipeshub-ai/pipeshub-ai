@@ -48,6 +48,20 @@ describe('createAGUIEventHandler', () => {
     });
   });
 
+  it.each([
+    [{ dashboardId: 'd-1', baseVersion: 3 }, { dashboardId: 'd-1', baseVersion: 3 }],
+    [{ dashboardId: 'd-1' }, {}],
+    [{ baseVersion: 3 }, {}],
+    [{}, {}],
+  ])('a suggestion that arrives names the dashboard it changes with its version, or not at all: %j', (sent, kept) => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+    handle(frame('RUN_STARTED', { runId: 'r' }));
+    handle(frame('CUSTOM', { runId: 'r', name: 'dashboard_proposed', value: { proposalId: 'dpr_1', definition: { title: 'A' }, ...sent } }));
+    const [part] = spies.onParts.mock.lastCall![0].filter((one: { type: string }) => one.type === 'dashboard_proposal');
+    expect(part).toEqual({ type: 'dashboard_proposal', proposalId: 'dpr_1', definition: { title: 'A' }, runId: 'r', ...kept });
+  });
+
   it('resets the text buffer on a new TEXT_MESSAGE_START', () => {
     const { callbacks, spies } = makeCallbacks();
     const handle = createAGUIEventHandler(callbacks);

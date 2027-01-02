@@ -8,12 +8,13 @@ import { address, go, router } from './navigation';
 import { renderPage, switchOn } from './setup-page';
 
 vi.mock('next/navigation', async () => (await import('./navigation')).navigation);
+vi.mock('@/app/components/pins/api', async () => (await import('./pins')).pinsModule);
 
 const api = vi.hoisted(() => ({ capabilities: vi.fn(), list: vi.fn(), open: vi.fn(), results: vi.fn(), remove: vi.fn() }));
 vi.mock('../api', () => ({ DashboardsApi: api }));
 
 const listed = (...titles: string[]): DashboardList => ({
-  items: titles.map((title) => ({ id: `id-${title}`, title, savedAt: new Date().toISOString() })),
+  items: titles.map((title) => ({ id: `id-${title}`, title, savedAt: new Date().toISOString(), relation: 'owner' as const })),
   pagination: { page: 1, limit: 25, totalCount: titles.length, totalPages: 1 },
 });
 

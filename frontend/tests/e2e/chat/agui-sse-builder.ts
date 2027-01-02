@@ -28,6 +28,8 @@ export interface AguiConversationOptions {
   requestId?: string;
   /** The filters the server stored on the question (`appliedFilters` on the user_query). */
   appliedFilters?: Record<string, unknown>;
+  /** The steps stored with the answer (`parts` on the bot_response). */
+  answerParts?: Record<string, unknown>[];
 }
 
 /**
@@ -73,6 +75,7 @@ export function buildAguiConversation(
       followUpQuestions: [],
       referenceData: [],
       modelInfo,
+      ...(opts.answerParts ? { parts: opts.answerParts } : {}),
       createdAt: now,
       updatedAt: now,
       feedback: [],

@@ -1286,7 +1286,7 @@ run_durable_specs() {
   return $status
 }
 
-DASHBOARD_SPECS=(harness/dashboards-two-people.spec.ts harness/dashboards-from-chat.spec.ts)
+DASHBOARD_SPECS=(harness/dashboards-two-people.spec.ts harness/dashboards-from-chat.spec.ts harness/dashboards-shared.spec.ts)
 
 # One worker: the specs share one org, its approval policy and its Labs flags, so they run one at a time.
 run_harness_specs() {

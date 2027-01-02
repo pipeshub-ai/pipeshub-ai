@@ -289,6 +289,8 @@ class ChatState(TypedDict):
     schedule_firing: dict[str, Any] | None
     # What the Node that sent the turn shows of its stream (`agent_loop.node_features`).
     node_features: list[str]
+    # The person's own dashboard the turn is about to change (`app.agents.actions.dashboards.attached`).
+    attached_dashboard: dict[str, Any] | None
     # The request's own Authorization, for a tool that acts in Node as this person (`schedule_create`). Taken out
     # of the state by `AgentContext.from_chat_state`, so it is never kept with it.
     node_authorization: str | None
@@ -886,6 +888,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "tool_approval": chat_query.get("toolApproval"),
         "schedule_firing": chat_query.get("scheduleFiring"),
         "node_features": chat_query.get("nodeFeatures") or [],
+        "attached_dashboard": chat_query.get("dashboard"),
         "node_authorization": chat_query.get("nodeAuthorization"),
         "can_write_skills": chat_query.get("canWriteSkills", True) is not False,
     }

@@ -512,6 +512,20 @@
       "hint": "Su contenido se eliminó porque se eliminó una fuente de la que procedía. Vuelve a ejecutar el chat para crearlo de nuevo."
     }
   },
+  "pins": {
+    "title": "Archivos y paneles fijados",
+    "seeAll": "Ver todo",
+    "pin": "Fijar",
+    "unpin": "Desfijar",
+    "pinNamed": "Fijar {{name}}",
+    "unpinNamed": "Desfijar {{name}}",
+    "pinFailed": "No se pudo fijar",
+    "unpinFailed": "No se pudo desfijar",
+    "incomplete": "No se pudieron cargar algunos elementos fijados. Siguen fijados.",
+    "loadFailed": "No se pudieron cargar sus elementos fijados",
+    "dashboard": "Panel",
+    "file": "Archivo"
+  },
   "notifications": {
     "title": "Notificaciones",
     "close": "Cerrar notificaciones",
@@ -13062,7 +13076,81 @@
       "noMatches": "Ningún panel coincide con su búsqueda",
       "noMatchesHint": "Pruebe con otras palabras.",
       "loadFailed": "No se pudieron cargar sus paneles",
-      "loadFailedHint": "Compruebe su conexión e inténtelo de nuevo."
+      "loadFailedHint": "Compruebe su conexión e inténtelo de nuevo.",
+      "readers": "Personas que pueden leerlo: {{value}}"
+    },
+    "edit": {
+      "heading": "Editar panel",
+      "tileTitle": "Título del recuadro",
+      "tiles": "Recuadros",
+      "earlier": "Mover «{{title}}» antes",
+      "later": "Mover «{{title}}» después",
+      "place": "«{{title}}», posición {{place}} de {{count}}",
+      "width": "Ancho de «{{title}}»",
+      "widths": {
+        "third": "Un tercio",
+        "half": "La mitad",
+        "full": "Ancho completo"
+      },
+      "remove": "Quitar «{{title}}»",
+      "removed": "«{{title}}» quitado.",
+      "needsTitle": "Hace falta un título.",
+      "hint": "Para cambiar lo que cuenta un recuadro, pídalo en un chat.",
+      "saved": "Panel guardado",
+      "failed": "No se pudieron guardar sus cambios. Inténtelo de nuevo.",
+      "changedMeanwhile": "Este panel se guardó de nuevo después de que usted lo abriera, así que sus cambios no se pueden guardar. Cárguelo y hágalos otra vez.",
+      "load": "Cargarlo",
+      "discardTitle": "¿Descartar sus cambios?",
+      "discardMessage": "Lo que ha cambiado aquí no está guardado.",
+      "discard": "Descartar",
+      "keepEditing": "Seguir editando"
+    },
+    "consent": {
+      "title": "¿Mostrar esto a las personas que lo leen?",
+      "hint": "Esto será nuevo para ellas:",
+      "removed": "Este recuadro desaparece.",
+      "notSaid": "Este recuadro no indica qué cuenta.",
+      "confirm": "Guardar"
+    },
+    "chat": {
+      "dashboard": "Panel",
+      "changes": "Este chat cambia el panel «{{title}}»",
+      "remove": "Dejar de cambiar «{{title}}» en este chat",
+      "gone": "Este panel ya no se puede abrir. Quítelo aquí para continuar.",
+      "newer": "Este panel se guardó con una versión más reciente de PipesHub, así que no se puede cambiar aquí.",
+      "hidden": "Este panel nombra algo que usted no puede abrir. Quítelo primero en su página.",
+      "later": "Ahora mismo no se puede comprobar lo que nombra este panel. Inténtelo de nuevo en un minuto."
+    },
+    "change": {
+      "heading": "Qué cambia",
+      "renamed": "«{{from}}» pasa a llamarse «{{to}}»",
+      "added": "Recuadro nuevo: «{{title}}»",
+      "removed": "Se quita «{{title}}»",
+      "counts": "«{{title}}» cuenta otra cosa",
+      "shown": "«{{title}}» lo muestra de otra forma",
+      "width": "«{{title}}» cambia de ancho",
+      "order": "Los recuadros cambian de orden",
+      "settings": "La zona horaria o cada cuánto se actualiza",
+      "save": "Guardar cambios",
+      "saved": "Estos cambios están en su panel.",
+      "changedSince": "Este panel se volvió a guardar después de esta sugerencia. Pida el cambio otra vez.",
+      "gone": "El panel para el que se hizo esto ya no se puede abrir.",
+      "keepAsNew": "Conservarlo como panel nuevo",
+      "notNow": "Ahora no se puede leer qué cuentan sus recuadros, así que no se puede guardar. Inténtelo más tarde."
+    },
+    "history": {
+      "title": "Historial de versiones",
+      "hint": "Se conservan las 50 versiones anteriores a esta. Al restaurar una se crea una versión nueva, así que siempre puede volver.",
+      "version": "Versión {{value}} · {{when}}",
+      "now": "Actual",
+      "restore": "Restaurar",
+      "restoreOne": "Restaurar la versión {{value}}",
+      "restored": "Versión {{value}} restaurada",
+      "loadFailed": "No se pudieron cargar las versiones.",
+      "changedMeanwhile": "Este panel se guardó de nuevo después de que usted lo abriera. Cárguelo y elija otra vez.",
+      "gone": "Esta versión ya no se puede restaurar.",
+      "failed": "No se pudo restaurar la versión. Inténtelo de nuevo.",
+      "close": "Cerrar"
     },
     "delete": {
       "title": "¿Eliminar el panel?",
@@ -13093,6 +13181,11 @@
       "options": "Opciones de este panel",
       "whose": "Se muestra lo que usted puede abrir",
       "checked": "Comprobado {{when}}",
+      "print": "Imprimir",
+      "printTitle": "Preparando la página para imprimir",
+      "printHint": "Primero se leen las filas que aún no se muestran, durante medio minuto como máximo.",
+      "printRows": "{{shown}} de {{total}} filas",
+      "printNow": "Imprimir sin el resto",
       "auto": "Actualización automática",
       "every": "Cada {{value}} min",
       "off": "Solo cuando yo actualice",
@@ -13103,6 +13196,12 @@
       "moreSources": "Más aplicaciones: {{value}}",
       "timezone": "Los días se cuentan en la zona horaria {{zone}}.",
       "narrowed": "Un límite de la aplicación con la que ha iniciado sesión reduce estas cifras.",
+      "busy": "Se acaban de contar muchas cifras para usted. Las siguientes pueden tardar hasta un minuto.",
+      "usesHidden": "Este panel usa algo que usted no puede abrir.",
+      "editInChat": "Editar en el chat",
+      "takeOutHint": "Para editarlo, primero hay que quitar eso. Un recuadro que lo pedía no contará nada.",
+      "takeOut": "Quitarlo",
+      "takeOutFailed": "No se pudo quitar. Inténtelo de nuevo.",
       "denied": "Ya no puede abrir esto.",
       "loadFailed": "No se pudo cargar este panel",
       "newer": "Este panel necesita una versión más reciente de {{productName}}."
@@ -13138,6 +13237,7 @@
       "collectionAndFolder": "Esto combina una colección con una carpeta, un proyecto o un espacio. No se pueden contar juntos.",
       "newer": "Este recuadro necesita una versión más reciente de {{productName}}.",
       "hiddenPart": "Este recuadro usa algo que usted no puede abrir.",
+      "needsRepair": "Se quitó una persona o un lugar que este recuadro usaba para contar. No cuenta nada hasta que se repare su filtro.",
       "stale": "No se pudo actualizar. Valores de las {{time}}.",
       "withoutNumber": "Sin valor para {{field}}: {{value}} de {{total}}",
       "lacking": "No contados, sin valor para {{field}}: {{value}}",
@@ -13150,6 +13250,7 @@
       "older": "En meses anteriores: {{value}}",
       "someRows": "Estos son algunos de ellos, sin un orden concreto.",
       "rowsShown": "{{shown}} de {{total}}",
+      "rowsOnPaper": "En este papel solo hay {{shown}} de {{total}} filas.",
       "showMore": "Mostrar más",
       "moreFailed": "No se pudieron leer las filas siguientes. Inténtelo de nuevo.",
       "noValue": "Sin valor",
@@ -13224,6 +13325,30 @@
       "blocker": "Bloqueante",
       "won": "Ganado",
       "lost": "Perdido"
+    },
+    "share": {
+      "title": "Compartir panel",
+      "words": "Lo que leerán",
+      "notice": "Cada persona ve sus propias cifras. Un recuadro que cuenta «asignado a mí» cuenta los tickets de esa persona, no los de usted, y nadie podrá abrir un registro que antes no podía abrir. Pueden copiar estas palabras, y las copias se quedan con ellas.",
+      "changed": "Este panel ha cambiado desde que lo abrió. Lea lo que dice ahora y luego compártalo.",
+      "tooMany": "Un panel se puede compartir con 100 personas como máximo.",
+      "unread": "No se pudo leer ahora qué cuentan sus recuadros, así que no se añadió a nadie. Inténtelo de nuevo en un minuto.",
+      "notDescribed": "No se añadió a nadie. Cada recuadro debe indicar qué cuenta antes de poder compartir esto.",
+      "notMembers": "Una de estas personas ya no es miembro. Vuelva a elegirlas.",
+      "left": "Alguien que ya no está"
+    },
+    "shared": {
+      "by": "Compartido por {{name}}",
+      "bySomebody": "Compartido con usted",
+      "nowOwnedBy": "Ahora es de {{name}}",
+      "ownNumbers": "Cada persona ve sus propias cifras",
+      "copy": "Crear mi propia copia",
+      "copied": "Su copia está guardada. Solo usted puede verla.",
+      "copyChanged": "Este panel ha cambiado desde que lo abrió. Lea lo que dice ahora y luego cópielo.",
+      "copyTooMany": "Tiene tantos paneles como puede conservar una persona. Elimine uno para guardar otro.",
+      "copyFailed": "No se pudo crear la copia. Inténtelo de nuevo.",
+      "stoppedBy": "{{name}} dejó de compartirlo ({{when}}). Ahora solo usted puede abrirlo.",
+      "stopped": "Un administrador dejó de compartirlo ({{when}}). Ahora solo usted puede abrirlo."
     }
   }
 }

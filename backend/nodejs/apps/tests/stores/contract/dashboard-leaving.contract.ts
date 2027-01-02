@@ -6,6 +6,7 @@ import { expect } from 'chai';
 import { setActivityRepository } from '../../../src/libs/repositories/activity';
 import { setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { getDashboardRepository, setDashboardRepository, STEP_SIZE, type DashboardDto } from '../../../src/libs/repositories/dashboard';
+import { getItemPinRepository, setItemPinRepository, type PinnedItem } from '../../../src/libs/repositories/item-pin';
 import { setOAuthTokenRepository } from '../../../src/libs/repositories/oauth-token';
 import { setPictureRepository } from '../../../src/libs/repositories/picture';
 import { setProjectRepository } from '../../../src/libs/repositories/project';
@@ -31,6 +32,8 @@ export interface LeavingFixture {
   /** A live account; its id. */
   account(orgId: string, role: 'admin' | 'member'): Promise<string>;
   setRole(orgId: string, userId: string, role: 'admin' | 'member'): Promise<void>;
+  /** Changes the account in the store alone. */
+  become(orgId: string, userId: string, state: 'disabled' | 'a service account'): Promise<void>;
   /** Runs `fn` as a request of the organisation. */
   as<T>(orgId: string, fn: () => Promise<T>): Promise<T>;
   /** Every stored dashboard of the organisation, read past the repository. */
@@ -40,7 +43,7 @@ export interface LeavingFixture {
 /** What the steps reach, picked again for the store under test: another suite of the same run may have used the other one. */
 const pickAgain = (): void => {
   for (const reset of [
-    setActivityRepository, setConversationRepository, setDashboardRepository, setOAuthTokenRepository, setPictureRepository, setProjectRepository,
+    setActivityRepository, setConversationRepository, setDashboardRepository, setItemPinRepository, setOAuthTokenRepository, setPictureRepository, setProjectRepository,
     setResetLinkRepository, setSemanticSearchRepository, setSessionFamilyRepository, setSlackUserLinkRepository, setUserRepository,
   ])
     reset();
@@ -100,7 +103,8 @@ export function describeDashboardLeaving(fx: () => LeavingFixture): void {
       const removed = await removeAccount(ada);
       expect(await handOver(removed)).to.equal(2);
       expect([await titles(ada), await titles(admin)]).to.deep.equal([[], ['Private', 'Shared']]);
-      const now = await as(() => getDashboardRepository().findOpenable({ orgId, userId: admin }, shared._id));
+      const found = await as(() => getDashboardRepository().findOpenable({ orgId, userId: admin }, shared._id));
+      const now = found?.relation === 'owner' ? found.dashboard : undefined;
       expect(now?.shares.map((s) => s.principal.id)).to.deep.equal([bob]);
       const before = await fx().stored(orgId);
       expect(await handOver(removed)).to.equal(0);
@@ -169,6 +173,19 @@ export function describeDashboardLeaving(fx: () => LeavingFixture): void {
       const before = await fx().stored(orgId);
       await erase(removed, purge);
       expect(await fx().stored(orgId)).to.deep.equal(before);
+    });
+
+    it("take no pin along: the person's own wait for a restore and go with the erase, those of others stay", async () => {
+      const made = await make(ada, 'Pinned');
+      const [hers, file]: PinnedItem[] = [{ kind: 'dashboard', id: made._id }, { kind: 'artifact', id: 'a-file' }];
+      const pinsOf = (userId: string): Promise<PinnedItem[]> =>
+        as(async () => (await getItemPinRepository().list({ orgId, userId })).map(({ kind, id }) => ({ kind, id })));
+      for (const [userId, item] of [[ada, hers!], [bob, file!]] as const) await as(() => getItemPinRepository().pin({ orgId, userId }, item, { hidden: [], unread: [] }));
+      const removed = await removeAccount(ada);
+      await handOver(removed);
+      expect([await pinsOf(ada), await pinsOf(admin)]).to.deep.equal([[hers], []]);
+      await erase(removed, { heirUserId: admin, requestedAt: 1 });
+      expect([await pinsOf(ada), await pinsOf(bob), await titles(admin)]).to.deep.equal([[], [file], ['Pinned']]);
     });
 
     it('do not go on for a reader who has left: with the data to be deleted, they are deleted with the private ones', async () => {

@@ -167,7 +167,7 @@ export async function streamHttpError(
   const code = extractApiErrorCode(body);
   const details = extractApiErrorDetails(body);
   const reasonCode = reasonCodeOf(body);
-  const fail = (kind: StreamErrorKind) => new StreamError(messages[kind], status, code, { details, kind, body });
+  const fail = (kind: StreamErrorKind) => new StreamError(messages[kind], status, code, { details, reasonCode, kind, body });
   if (status === 401) return fail('sessionExpired');
   const keepsServerText = (status >= 400 && status < 500) || (status >= 500 && code !== undefined);
   const readable = keepsServerText ? readableServerMessage(body) : null;

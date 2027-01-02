@@ -15,7 +15,7 @@ import { captureLogRecords, newRequestId } from '../../helpers/log-capture';
 import { DashboardsHttp, OPERATIONS, RawBody, refusalOf, type Answer } from '../../modules/dashboards/support/dashboards-http';
 import { definition } from './dashboard.contract';
 
-const SECRET = 'dashboards-access-matrix-secret-0123456789';
+export const SECRET = 'dashboards-access-matrix-secret-0123456789';
 const seconds = (): number => Math.floor(Date.now() / 1000);
 
 export interface Person {
@@ -29,7 +29,9 @@ export interface RoutesWorld {
   stop(): Promise<void>;
   newId(): string;
   newOrg(): Promise<string>;
-  newPerson(orgId: string): Promise<Person>;
+  newPerson(orgId: string, role?: 'member' | 'admin', name?: string): Promise<Person>;
+  /** Takes the role of an administrator away, in the store alone. */
+  demote(person: Person): Promise<unknown>;
   /** Makes the app whose own token acts as this person. */
   appOf(person: Person): Promise<void>;
   /** What can become of an account. */
@@ -42,7 +44,7 @@ export interface RoutesWorld {
   as<T>(person: Person, fn: () => Promise<T>): Promise<T>;
 }
 
-const session = ({ orgId, userId }: Person, extra: object = { tokenClass: 'session' }): string =>
+export const session = ({ orgId, userId }: Person, extra: object = { tokenClass: 'session' }): string =>
   jwt.sign({ userId, orgId, email: `${userId}@example.com`, role: 'member', iat: seconds() - 60, sst: (seconds() - 60) * 1000, ...extra }, SECRET, { expiresIn: '1h' });
 const oauth = ({ orgId, userId }: Person, scope: string, clientId = 'client-1', user = userId): string =>
   jwt.sign({ userId: user, orgId, iss: 'https://issuer.invalid', iat: seconds() - 60, exp: seconds() + 3600, jti: randomUUID(), scope, client_id: clientId, tokenType: 'oauth' }, SECRET);
@@ -62,7 +64,7 @@ const TOKENS: Record<string, { of: (p: Person) => Record<string, string>; may: M
   "an app's own token": { of: (p) => bearer(oauth(p, BOTH, 'client-1', 'client-1')), may: 'nothing' },
   "a service account's token": { of: (p) => bearer(`phsvc_${oauth(p, BOTH, 'svc-system:1')}`), may: 'nothing' },
 };
-const bearer = (token: string): Record<string, string> => ({ authorization: `Bearer ${token}` });
+export const bearer = (token: string): Record<string, string> => ({ authorization: `Bearer ${token}` });
 
 export function describeDashboardRoutes(world: RoutesWorld): void {
   describe(`who may do what with a dashboard, on a real ${world.store}`, function () {
@@ -74,6 +76,8 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
         if (typeof made === 'string') throw new Error(made);
         return made._id;
       });
+    const share = (owner: Person, id: string, shareRevision: number, ...readers: Person[]): Promise<unknown> =>
+      world.as(owner, () => getDashboardRepository().setShares(owner, id, { version: 1, shareRevision }, { add: readers.map((r) => ({ type: 'user', id: r.userId })) }));
 
     before(async () => {
       await world.start();
@@ -102,16 +106,18 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
         it(`${name}: ${may}`, async () => {
           const person = await world.newPerson(await world.newOrg());
           await world.appOf(person);
-          for (const { method, path, body, write, records } of OPERATIONS(await make(person, 'Mine'), definition('New'))) {
+          for (const { method, path, body, appOnly, records, sharing } of OPERATIONS(await make(person, 'Mine'), definition('New'))) {
             const before = await world.stored();
             const got = await api.call(method, path, of(person), body);
             const where = `${method} ${path}: ${got.text}`;
-            const allowed = may === 'all' || (may !== 'nothing' && !write && !(records && may === 'reads without records'));
-            expect(ok(got), where).to.equal(allowed);
+            const allowed = may === 'all' || (may !== 'nothing' && !appOnly && !(records && may === 'reads without records'));
+            // What sharing answers depends on who else is there: the next table. Here only that the token is let through.
+            if (allowed && sharing) expect(got.body.error?.code, where).to.not.equal('APP_SESSION_REQUIRED');
+            else expect(ok(got), where).to.equal(allowed);
             if (allowed) continue;
             const known = !world.unknownTokens?.includes(name);
             expect(got.status, where).to.equal(known ? 403 : 401);
-            if (write && known) expect(got.body.error.code, where).to.equal('APP_SESSION_REQUIRED');
+            if (appOnly && known) expect(got.body.error.code, where).to.equal('APP_SESSION_REQUIRED');
             expect(await world.stored(), where).to.deep.equal(before);
           }
           if (may === 'nothing') expect(api.asked, 'nothing was counted').to.deep.equal([]);
@@ -163,16 +169,91 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
       });
     });
 
-    it('a dashboard of somebody else, of another organisation, shared with the asker, missing, and no id: one answer, nothing changed or counted', async () => {
+    describe('a shared dashboard, asked for in the app', () => {
+      /** What each may do; the order is that of OPERATIONS. 409: allowed, but not from the state that was sent. */
+      const COLUMNS = ['capabilities', 'list', 'create', 'preview', 'open', 'results', 'copy', 'take-out-unseen', 'versions', 'save', 'restore', 'share', 'unshare', 'admin-unshare', 'admin/shared', 'delete'];
+      const RELATIONS: Record<string, number[]> = {
+        'its owner': [200, 200, 201, 200, 200, 200, 201, 409, 200, 409, 409, 409, 409, 403, 403, 204],
+        'a reader': [200, 200, 201, 200, 200, 200, 201, 404, 404, 404, 404, 404, 404, 403, 403, 404],
+        'somebody it was shared with before': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
+        'a colleague': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
+        'an administrator': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 200, 200, 404],
+        'an administrator who was demoted since signing in': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
+        'an administrator of another organisation': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 200, 404],
+        'an administrator who is its owner': [200, 200, 201, 200, 200, 200, 201, 409, 200, 409, 409, 409, 409, 200, 200, 204],
+      };
+      for (const [relation, wanted] of Object.entries(RELATIONS))
+        it(`${relation}: ${COLUMNS.map((c, i) => `${c} ${String(wanted[i])}`).join(', ')}`, async () => {
+          const got: number[] = [];
+          for (let n = 0; n < COLUMNS.length; n += 1) {
+            // a new world for each cell, so that no operation meets what the one before it left
+            const orgId = await world.newOrg();
+            const [reader, former, colleague] = [await world.newPerson(orgId), await world.newPerson(orgId), await world.newPerson(orgId)];
+            const owner = await world.newPerson(orgId, relation.endsWith('its owner') && relation !== 'its owner' ? 'admin' : 'member');
+            const id = await make(owner, 'Shared');
+            await share(owner, id, 0, reader, former);
+            await world.as(owner, () => getDashboardRepository().setShares(owner, id, { version: 1, shareRevision: 1 }, { remove: [{ type: 'user', id: former.userId }] }));
+            const demoted = await world.newPerson(orgId, 'admin');
+            await world.demote(demoted);
+            const who: Record<string, Person> = {
+              'its owner': owner, 'a reader': reader, 'somebody it was shared with before': former, 'a colleague': colleague,
+              'an administrator': await world.newPerson(orgId, 'admin'), 'an administrator who was demoted since signing in': demoted,
+              'an administrator of another organisation': await world.newPerson(await world.newOrg(), 'admin'), 'an administrator who is its owner': owner,
+            };
+            const before = await world.stored();
+            const { method, path, body } = OPERATIONS(id, definition('New'), colleague.userId)[n]!;
+            const answer = await api.call(method, path, bearer(session(who[relation]!)), body);
+            got.push(answer.status);
+            if (answer.status >= 400) expect(await world.stored(), `${method} ${path}`).to.deep.equal(before);
+            if (path.startsWith('/admin/')) expect(answer.text).to.not.contain('Shared"');
+          }
+          expect(Object.fromEntries(COLUMNS.map((c, i) => [c, got[i]]))).to.deep.equal(Object.fromEntries(COLUMNS.map((c, i) => [c, wanted[i]])));
+        });
+
+      it('shares, asks before new words, unshares; an administrator stops it, and the owner is told who did', async () => {
+        const orgId = await world.newOrg();
+        const [ada, bob, admin] = [await world.newPerson(orgId), await world.newPerson(orgId), await world.newPerson(orgId, 'admin')];
+        const id = await make(ada, 'Agreed');
+        const as = (p: Person) => bearer(session(p));
+        const post = (p: Person, act: string, body?: object): Promise<Answer> => api.call('POST', `/${id}/${act}`, as(p), body);
+        const shared = await post(ada, 'share', { version: 1, shareRevision: 0, people: [bob.userId] });
+        expect([shared.status, shared.body.readers.map((r: { id: string; name: string }) => [r.id, r.name])], shared.text).to.deep.equal([200, [[bob.userId, 'Person']]]);
+        const read = async (): Promise<Answer> => api.call('GET', `/${id}?timezone=UTC`, as(bob));
+        expect((await read()).body.definition.title).to.equal('Agreed');
+        const save = (more: object = {}): Promise<Answer> => api.call('PUT', `/${id}`, as(ada), { version: 1, shareRevision: 1, definition: definition('New words'), ...more });
+        expect(refusalOf(await save())).to.include({ status: 409, reasonCode: 'readers_see_changes' });
+        expect((await read()).body.definition.title).to.equal('Agreed');
+        expect((await save({ confirmAudience: 1 })).status).to.equal(200);
+        expect((await read()).body.definition.title).to.equal('New words');
+        expect((await api.call('GET', '', as(bob))).body.items.map((i: Record<string, unknown>) => [i.id, i.relation, i.owner, i.readers])).to.deep.equal([[id, 'reader', { name: 'Person' }, undefined]]);
+        const seen = await api.call('GET', `/admin/shared?owner=${ada.userId}`, as(admin));
+        expect(seen.body.items.map((i: Record<string, unknown>) => [i.id, i.readers])).to.deep.equal([[id, 1]]);
+        expect(seen.text).to.not.contain('New words').and.not.contain(bob.userId);
+        const stopped = await post(admin, 'admin-unshare');
+        expect([stopped.status, stopped.body]).to.deep.equal([200, { id, readersRemoved: 1 }]);
+        expect((await read()).status).to.equal(404);
+        expect((await post(admin, 'admin-unshare')).status, 'nobody reads it any more').to.equal(404);
+        const own = (await api.call('GET', `/${id}?timezone=UTC`, as(ada))).body;
+        expect([own.sharingStopped.by, own.readers]).to.deep.equal(['Person', []]);
+        const again = await post(ada, 'share', { version: 2, shareRevision: own.shareRevision, people: [bob.userId] });
+        expect([again.status, again.body.sharingStopped]).to.deep.equal([200, null]);
+        const none = await post(ada, 'share', { version: 2, shareRevision: again.body.shareRevision, people: [world.newId()] });
+        expect(refusalOf(none)).to.include({ status: 422, reasonCode: 'not_members' });
+        expect((await post(ada, 'unshare', { version: 2, shareRevision: again.body.shareRevision, people: [bob.userId] })).body.readers).to.deep.equal([]);
+      });
+    });
+
+    it('a dashboard of somebody else, of another organisation, no longer shared, missing, and no id: one answer, nothing changed or counted', async () => {
       const orgId = await world.newOrg();
       const [ada, bob, eve] = [await world.newPerson(orgId), await world.newPerson(orgId), await world.newPerson(await world.newOrg())];
       const shared = await make(bob, 'Shared by Bob');
-      await world.as(bob, () => getDashboardRepository().setShares(bob, shared, { version: 1, shareRevision: 0 }, { add: [{ type: 'user', id: ada.userId }] }));
+      await share(bob, shared, 0, ada);
+      await world.as(bob, () => getDashboardRepository().setShares(bob, shared, { version: 1, shareRevision: 1 }, { remove: [{ type: 'user', id: ada.userId }] }));
       const theirs = await make(bob, 'Of Bob');
       const ids = {
         "somebody else's": theirs,
         "another organisation's": await make(eve, 'Of Eve'),
-        'shared with the asker': shared,
+        'no longer shared with the asker': shared,
         missing: world.newId(),
         'no id': 'not-an-id',
         'twelve letters': 'abcdefghijkl',
@@ -186,13 +267,13 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
       const before = await world.stored();
       const answers = new Map<string, Set<string>>();
       for (const [which, id] of Object.entries(ids))
-        for (const { method, path, body } of OPERATIONS(id, definition('New')).filter((o) => o.path.startsWith(`/${id}`))) {
+        for (const { method, path, body } of OPERATIONS(id, definition('New'), bob.userId).filter((o) => o.path.startsWith(`/${id}`) && o.sharing !== 'admin')) {
           const got = await api.call(method, path, bearer(session(ada)), body);
           expect(got.status, `${which}: ${got.text}`).to.equal(404);
           const operation = `${method} ${path.replace(id, ':id')}`;
           answers.set(operation, (answers.get(operation) ?? new Set()).add(JSON.stringify(refusalOf(got))));
         }
-      expect(answers.size).to.equal(4);
+      expect(answers.size).to.equal(10);
       for (const [operation, said] of answers) expect([...said], operation).to.have.length(1);
       expect(new Set([...answers.values()].flatMap((said) => [...said])).size, 'the same for every operation').to.equal(1);
       expect(await world.stored()).to.deep.equal(before);
@@ -211,7 +292,7 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
       expect((await api.call('POST', '', { ...headers, 'idempotency-key': 'k-1' }, { definition: definition('Other') })).status).to.equal(422);
       const listed = await api.call('GET', '?search=B%20%26&page=1&limit=5', headers);
       expect(listed.body).to.deep.equal({
-        items: [{ id, title: words, savedAt: made.body.savedAt }],
+        items: [{ id, title: words, savedAt: made.body.savedAt, relation: 'owner', readers: 0 }],
         pagination: { page: 1, limit: 5, totalCount: 1, totalPages: 1 },
       });
       const next = { ...made.body.definition, title: 'Second' };
@@ -227,6 +308,46 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
       expect((await api.call('DELETE', `/${id}`, headers)).status).to.equal(204);
       expect((await api.call('DELETE', `/${id}`, headers)).status).to.equal(404);
       expect(await world.as(ada, () => getDashboardRepository().findOpenable(ada, id))).to.equal(null);
+    });
+
+    it('brings a version back only after a yes when others read it, and keeps its versions from them', async () => {
+      const orgId = await world.newOrg();
+      const [ada, bob] = [await world.newPerson(orgId), await world.newPerson(orgId)];
+      const id = await make(ada, 'Agreed');
+      const as = (p: Person) => bearer(session(p));
+      expect((await api.call('PUT', `/${id}`, as(ada), { version: 1, shareRevision: 0, definition: definition('New words') })).status).to.equal(200);
+      expect((await api.call('POST', `/${id}/share`, as(ada), { version: 2, shareRevision: 0, people: [bob.userId] })).status).to.equal(200);
+      const read = async (): Promise<unknown> => (await api.call('GET', `/${id}?timezone=UTC`, as(bob))).body.definition.title;
+      const back = (more: object = {}): Promise<Answer> => api.call('POST', `/${id}/restore`, as(ada), { version: 2, shareRevision: 1, restore: 1, ...more });
+      for (const more of [{}, { confirmAudience: 0 }]) expect(refusalOf(await back(more))).to.include({ status: 409, reasonCode: 'readers_see_changes' });
+      expect(await read()).to.equal('New words');
+      expect((await back({ confirmAudience: 1 })).status).to.equal(200);
+      expect(await read()).to.equal('Agreed');
+      expect((await api.call('GET', `/${id}/versions`, as(bob))).status).to.equal(404);
+    });
+
+    it('says what its versions were, and brings one back as the next one', async () => {
+      const ada = await world.newPerson(await world.newOrg());
+      const headers = bearer(session(ada));
+      const { body: made } = await api.call('POST', '', headers, { definition: definition('First') });
+      const path = `/${String(made.id)}`;
+      const { body: second } = await api.call('PUT', path, headers, { version: 1, shareRevision: 0, definition: { ...made.definition, title: 'Second' } });
+      const versions = async (): Promise<unknown> => (await api.call('GET', `${path}/versions`, headers)).body;
+      expect(await versions()).to.deep.equal({
+        items: [
+          { version: 2, title: 'Second', savedAt: second.savedAt },
+          { version: 1, title: 'First', savedAt: made.savedAt },
+        ],
+      });
+      const restore = (body: object): Promise<Answer> => api.call('POST', `${path}/restore`, headers, body);
+      expect(refusalOf(await restore({ version: 1, shareRevision: 0, restore: 1 })), 'seen before the last save').to.deep.include({ status: 409, reasonCode: 'version_changed' });
+      for (const never of [0, 3, 999]) expect(refusalOf(await restore({ version: 2, shareRevision: 0, restore: never })), String(never)).to.deep.include({ status: 409, reasonCode: 'version_not_kept' });
+      for (const wrong of [-1, 1.5, '1', null, undefined]) expect((await restore({ version: 2, shareRevision: 0, restore: wrong })).status, String(wrong)).to.equal(400);
+      const back = await restore({ version: 2, shareRevision: 0, restore: 1 });
+      expect([back.status, back.body.version, back.body.definition]).to.deep.equal([200, 3, made.definition]);
+      expect(((await versions()) as { items: { version: number; title: string }[] }).items.map((v) => [v.version, v.title])).to.deep.equal([[3, 'First'], [2, 'Second'], [1, 'First']]);
+      const both = await Promise.all([restore({ version: 3, shareRevision: 0, restore: 2 }), restore({ version: 3, shareRevision: 0, restore: 2 })]);
+      expect(both.map((a) => a.status).sort(), 'two at once: one wins').to.deep.equal([200, 409]);
     });
 
     describe('at once', () => {

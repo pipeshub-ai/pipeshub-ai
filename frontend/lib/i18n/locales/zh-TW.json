@@ -518,6 +518,20 @@
       "hint": "由於其來源已被刪除，內容已移除。重新執行聊天即可重新產生。"
     }
   },
+  "pins": {
+    "title": "置頂的檔案和儀表板",
+    "seeAll": "查看全部",
+    "pin": "置頂",
+    "unpin": "取消置頂",
+    "pinNamed": "置頂 {{name}}",
+    "unpinNamed": "取消置頂 {{name}}",
+    "pinFailed": "無法置頂",
+    "unpinFailed": "無法取消置頂",
+    "incomplete": "部分置頂項目無法載入，它們仍處於置頂狀態。",
+    "loadFailed": "無法載入您的置頂項目",
+    "dashboard": "儀表板",
+    "file": "檔案"
+  },
   "notifications": {
     "title": "通知",
     "close": "關閉通知",
@@ -12727,7 +12741,81 @@
       "noMatches": "沒有儀表板符合您的搜尋",
       "noMatchesHint": "請嘗試其他字詞。",
       "loadFailed": "無法載入您的儀表板",
-      "loadFailedHint": "請檢查您的網路連線，然後重試。"
+      "loadFailedHint": "請檢查您的網路連線，然後重試。",
+      "readers": "可以閱讀的人數：{{value}}"
+    },
+    "edit": {
+      "heading": "編輯儀表板",
+      "tileTitle": "圖塊標題",
+      "tiles": "圖塊",
+      "earlier": "將「{{title}}」往前移",
+      "later": "將「{{title}}」往後移",
+      "place": "「{{title}}」，第 {{place}} 位，共 {{count}} 個",
+      "width": "「{{title}}」的寬度",
+      "widths": {
+        "third": "三分之一",
+        "half": "一半",
+        "full": "全寬"
+      },
+      "remove": "移除「{{title}}」",
+      "removed": "已移除「{{title}}」。",
+      "needsTitle": "需要標題。",
+      "hint": "若要變更圖塊統計的內容，請在聊天中提出。",
+      "saved": "儀表板已儲存",
+      "failed": "無法儲存您的變更。請再試一次。",
+      "changedMeanwhile": "您開啟此儀表板後它又被儲存過，因此無法儲存您的變更。請載入後重新修改。",
+      "load": "載入",
+      "discardTitle": "捨棄變更？",
+      "discardMessage": "您在此處的變更尚未儲存。",
+      "discard": "捨棄",
+      "keepEditing": "繼續編輯"
+    },
+    "consent": {
+      "title": "要讓能閱讀的人看到這些內容嗎？",
+      "hint": "以下內容對他們來說是新的：",
+      "removed": "此圖塊將被移除。",
+      "notSaid": "此圖塊沒有說明統計內容。",
+      "confirm": "儲存"
+    },
+    "chat": {
+      "dashboard": "儀表板",
+      "changes": "此聊天會變更儀表板「{{title}}」",
+      "remove": "不再在此聊天中變更「{{title}}」",
+      "gone": "此儀表板已無法開啟。請在此處將其移除後繼續。",
+      "newer": "此儀表板由較新版本的 PipesHub 儲存，因此無法在此處變更。",
+      "hidden": "此儀表板引用了您無法開啟的內容。請先在其頁面上移除該內容。",
+      "later": "目前無法核對此儀表板提到的內容。請稍後再試。"
+    },
+    "change": {
+      "heading": "變更內容",
+      "renamed": "「{{from}}」重新命名為「{{to}}」",
+      "added": "新圖塊：「{{title}}」",
+      "removed": "移除「{{title}}」",
+      "counts": "「{{title}}」統計的內容有變",
+      "shown": "「{{title}}」的顯示方式有變",
+      "width": "「{{title}}」的寬度有變",
+      "order": "圖塊順序有變",
+      "settings": "時區或重新整理頻率",
+      "save": "儲存變更",
+      "saved": "這些變更已在您的儀表板中。",
+      "changedSince": "提出此建議後，該儀表板又被儲存過。請再次提出變更。",
+      "gone": "此建議所針對的儀表板已無法開啟。",
+      "keepAsNew": "儲存為新儀表板",
+      "notNow": "暫時無法讀取其圖塊統計的內容，因此無法儲存。請稍後再試。"
+    },
+    "history": {
+      "title": "版本記錄",
+      "hint": "會保留此版本之前的 50 個版本。還原某個版本會產生新版本，因此您隨時可以返回。",
+      "version": "版本 {{value}} · {{when}}",
+      "now": "目前",
+      "restore": "還原",
+      "restoreOne": "還原版本 {{value}}",
+      "restored": "已還原版本 {{value}}",
+      "loadFailed": "無法載入版本。",
+      "changedMeanwhile": "您開啟此儀表板後它又被儲存過。請載入後重新選擇。",
+      "gone": "此版本已無法還原。",
+      "failed": "無法還原該版本。請再試一次。",
+      "close": "關閉"
     },
     "delete": {
       "title": "刪除儀表板？",
@@ -12758,6 +12846,11 @@
       "options": "此儀表板的選項",
       "whose": "顯示您可以開啟的內容",
       "checked": "檢查時間：{{when}}",
+      "print": "列印",
+      "printTitle": "正在準備列印頁面",
+      "printHint": "會先讀取尚未顯示的列，最多半分鐘。",
+      "printRows": "{{shown}} / {{total}} 列",
+      "printNow": "不含其餘列直接列印",
       "auto": "自動重新整理",
       "every": "每 {{value}} 分鐘",
       "off": "僅在我重新整理時",
@@ -12768,6 +12861,12 @@
       "moreSources": "更多應用程式：{{value}}",
       "timezone": "日期以 {{zone}} 時區計算。",
       "narrowed": "您登入所用應用程式的限制縮小了這些數字的範圍。",
+      "busy": "剛剛為您統計了許多數字。接下來的數字最多可能需要一分鐘。",
+      "usesHidden": "這個儀表板使用了您無法開啟的內容。",
+      "editInChat": "在聊天中編輯",
+      "takeOutHint": "若要編輯，請先將該內容移除。使用該內容的圖塊之後不會統計任何內容。",
+      "takeOut": "移除該內容",
+      "takeOutFailed": "無法移除該內容。請再試一次。",
       "denied": "您無法再開啟此內容。",
       "loadFailed": "無法載入此儀表板",
       "newer": "此儀表板需要較新版本的 {{productName}}。"
@@ -12803,6 +12902,7 @@
       "collectionAndFolder": "此處將集合與資料夾、專案或空間組合在一起，無法一起統計。",
       "newer": "此圖塊需要較新版本的 {{productName}}。",
       "hiddenPart": "此圖塊使用了您無法開啟的內容。",
+      "needsRepair": "此圖塊統計所依據的人員或位置已被移除。修復篩選條件之前，它不會統計任何內容。",
       "stale": "無法重新整理。數值來自 {{time}}。",
       "withoutNumber": "{{field}} 沒有值：{{total}} 筆中的 {{value}} 筆",
       "lacking": "未統計，{{field}} 沒有值：{{value}}",
@@ -12815,6 +12915,7 @@
       "older": "更早月份：{{value}}",
       "someRows": "這只是其中一部分，沒有特定順序。",
       "rowsShown": "{{shown}} / {{total}}",
+      "rowsOnPaper": "此列印件上只有 {{total}} 列中的 {{shown}} 列。",
       "showMore": "顯示更多",
       "moreFailed": "無法讀取後面的列。請重試。",
       "noValue": "沒有值",
@@ -12889,6 +12990,30 @@
       "blocker": "阻礙",
       "won": "成交",
       "lost": "未成交"
+    },
+    "share": {
+      "title": "分享儀表板",
+      "words": "他們會讀到的內容",
+      "notice": "每個人看到的都是自己的數字。計算「指派給我」的圖塊計算的是對方的工單，而不是您的；任何人都不會因此開啟原本無法開啟的記錄。他們可以複製這些文字，副本會留在他們那裡。",
+      "changed": "您開啟之後，這個儀表板已經變更。請先閱讀現在的內容，再分享。",
+      "tooMany": "一個儀表板最多可與 100 人分享。",
+      "unread": "暫時無法讀取圖塊統計的內容，因此未新增任何人。請稍後再試。",
+      "notDescribed": "未新增任何人。每個圖塊都說明統計內容後才能分享。",
+      "notMembers": "其中一人已不再是成員。請重新選擇。",
+      "left": "已離開的人"
+    },
+    "shared": {
+      "by": "由 {{name}} 分享",
+      "bySomebody": "已與您分享",
+      "nowOwnedBy": "現在由 {{name}} 擁有",
+      "ownNumbers": "每個人看到的都是自己的數字",
+      "copy": "建立我自己的副本",
+      "copied": "您的副本已儲存。只有您能看到它。",
+      "copyChanged": "您開啟之後，這個儀表板已經變更。請先閱讀現在的內容，再複製。",
+      "copyTooMany": "您的儀表板數量已達到每人上限。請刪除一個後再儲存。",
+      "copyFailed": "無法建立副本。請重試。",
+      "stoppedBy": "{{name}} 已停止分享（{{when}}）。現在只有您能開啟。",
+      "stopped": "管理員已停止分享（{{when}}）。現在只有您能開啟。"
     }
   }
 }

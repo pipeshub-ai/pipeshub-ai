@@ -35,6 +35,7 @@ on:
       - 'backend/nodejs/apps/src/modules/dashboards/**'
       - 'backend/nodejs/apps/src/libs/repositories/dashboard/**'
       - 'backend/python/app/modules/dashboards/**'
+      - 'backend/python/app/agents/actions/dashboards/**'
       - 'backend/python/app/api/routes/dashboard_tiles.py'
       - 'contracts/dashboards/**'
       - 'frontend/tests/e2e/**'

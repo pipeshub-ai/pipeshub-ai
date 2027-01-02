@@ -90,6 +90,8 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'findMessage',
   'findOpen',
   'findOpenable',
+  'findOpenableSummaries',
+  'listShared',
   'findOpeningMessage',
   'findOwned',
   'findOwnedByInitiator',
@@ -266,6 +268,7 @@ export const COMPARE_VIEW: Record<string, (v: unknown) => unknown> = {
   groupsOfUser: unordered,
   memberIdsOfTypes: unordered,
   summariesForUsers: unordered,
+  'dashboard.findOpenableSummaries': unordered,
   'dashboard.readersOf': unordered,
   // these have no `_id`
   findHolders: (v) =>

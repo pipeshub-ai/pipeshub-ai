@@ -143,14 +143,38 @@ export const refusalOf = ({ status, body }: Answer): Json => {
   return { status, ...Object.fromEntries(error) };
 };
 
-/** Every operation of the API. `write`: it changes what is stored, so only a person in the app may ask. */
-export const OPERATIONS = (id: string, definition: unknown): Array<{ method: string; path: string; body?: unknown; write?: true; records?: true }> => [
-  { method: 'GET', path: '/capabilities', records: true },
-  { method: 'GET', path: '' },
-  { method: 'POST', path: '', body: { definition }, write: true },
-  { method: 'POST', path: '/preview', body: { definition, timezone: 'UTC' }, records: true },
-  { method: 'GET', path: `/${id}?timezone=UTC` },
-  { method: 'POST', path: `/${id}/results`, body: { version: 1, timezone: 'UTC', tiles: ['t1'] }, records: true },
-  { method: 'PUT', path: `/${id}`, body: { version: 1, shareRevision: 0, definition }, write: true },
-  { method: 'DELETE', path: `/${id}`, write: true },
-];
+export interface Operation {
+  method: string;
+  path: string;
+  body?: unknown;
+  /** Only a person in the app may ask. */
+  appOnly?: true;
+  /** It counts, or says what is counted. */
+  records?: true;
+  /** About who reads it: for the owner, or with `admin` for an administrator. */
+  sharing?: 'owner' | 'admin';
+}
+
+/** Every operation of the API on one dashboard; `person` is somebody it can be shared with. */
+export const OPERATIONS = (id: string, definition: unknown, person = id): Operation[] => {
+  const people = { version: 1, shareRevision: 0, people: [person] };
+  return [
+    { method: 'GET', path: '/capabilities', records: true },
+    { method: 'GET', path: '' },
+    { method: 'POST', path: '', body: { definition }, appOnly: true },
+    { method: 'POST', path: '/preview', body: { definition, timezone: 'UTC' }, records: true },
+    { method: 'GET', path: `/${id}?timezone=UTC` },
+    { method: 'POST', path: `/${id}/results`, body: { version: 1, timezone: 'UTC', tiles: ['t1'] }, records: true },
+    { method: 'POST', path: `/${id}/copy`, body: { version: 1 }, appOnly: true },
+    { method: 'POST', path: `/${id}/take-out-unseen`, body: { version: 1, shareRevision: 0 }, appOnly: true },
+    { method: 'GET', path: `/${id}/versions` },
+    { method: 'PUT', path: `/${id}`, body: { version: 1, shareRevision: 0, definition }, appOnly: true },
+    // Saved by the line before, where the asker may save.
+    { method: 'POST', path: `/${id}/restore`, body: { version: 2, shareRevision: 0, restore: 1 }, appOnly: true },
+    { method: 'POST', path: `/${id}/share`, body: people, appOnly: true, sharing: 'owner' },
+    { method: 'POST', path: `/${id}/unshare`, body: people, appOnly: true, sharing: 'owner' },
+    { method: 'POST', path: `/${id}/admin-unshare`, appOnly: true, sharing: 'admin' },
+    { method: 'GET', path: `/admin/shared?owner=${person}`, appOnly: true, sharing: 'admin' },
+    { method: 'DELETE', path: `/${id}`, appOnly: true },
+  ];
+};
