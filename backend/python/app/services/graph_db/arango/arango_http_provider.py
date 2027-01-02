@@ -159,6 +159,7 @@ from app.schema.arango.documents import (
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
     USER_SCHEMA_GENERATION,
+    WEBPAGE_SCHEMA_GENERATION,
     agent_schema,
     agent_skill_candidates_schema,
     agent_skill_versions_schema,
@@ -345,6 +346,7 @@ from app.services.graph_db.common.record_query_rows import (
     classified_entities,
     mail_lists_guarded,
     matches_nothing,
+    page_label_prune_for,
     pushed_list_property,
     pushed_mail_held,
     pushed_mail_properties,
@@ -621,6 +623,7 @@ MAX_REINDEX_DEPTH = 100  # Maximum depth for reindexing records (unlimited depth
 TYPED_SCHEMA_GUARDS: tuple[tuple[str, dict[str, Any], int], ...] = (
     (CollectionNames.MAILS.value, mail_record_schema, MAIL_SCHEMA_GENERATION),
     (CollectionNames.MESSAGES.value, message_record_schema, MESSAGE_SCHEMA_GENERATION),
+    (CollectionNames.WEBPAGES.value, webpage_record_schema, WEBPAGE_SCHEMA_GENERATION),
 )
 
 # Collection definitions with their schemas
@@ -863,7 +866,7 @@ def _aql_log_removed(collection: str, old: str = "OLD", *, suffix: str = "") -> 
 
 #: The field of a ``recordValues`` tombstone (the Unix time in seconds its record was deleted), and how long the TTL index
 #: keeps it: far longer than one write of resolved values (at most ``attr_rev.FEED_PAGE_MAX`` rows) takes.
-_RECORD_VALUES_GONE_AT = "goneAt"
+RECORD_VALUES_GONE_AT = "goneAt"
 RECORD_VALUES_TOMBSTONE_TTL_S = 600
 
 
@@ -881,7 +884,7 @@ def _aql_remove_record_values(collection: str, old: str = "OLD", *, suffix: str 
         return ""
     return f"""
         LET valuesRemoved{suffix} = (FOR gone IN ({old} == null ? [] : [{old}])
-            LET tombstone = {{orgId: gone.orgId, connectorId: gone.connectorId, {_RECORD_VALUES_GONE_AT}: DATE_NOW() / 1000}}
+            LET tombstone = {{orgId: gone.orgId, connectorId: gone.connectorId, {RECORD_VALUES_GONE_AT}: DATE_NOW() / 1000}}
             UPSERT {{_key: gone._key}} INSERT MERGE(tombstone, {{_key: gone._key}}) REPLACE tombstone IN {attr_rev.RECORD_VALUES})"""
 
 
@@ -3361,7 +3364,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         if not await self.http_client.ensure_persistent_index(attr_rev.RECORD_VALUES, ["orgId", "connectorId"],
                                                               name="record_values_org_connector"):
             raise RuntimeError("the record values index could not be created")
-        await self.http_client.ensure_ttl_index(attr_rev.RECORD_VALUES, _RECORD_VALUES_GONE_AT, RECORD_VALUES_TOMBSTONE_TTL_S,
+        await self.http_client.ensure_ttl_index(attr_rev.RECORD_VALUES, RECORD_VALUES_GONE_AT, RECORD_VALUES_TOMBSTONE_TTL_S,
                                                 name="record_values_tombstone_ttl")
         self.__dict__["_record_values_ready"] = True
 
@@ -7877,6 +7880,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
+        after_key: str | None = None,
     ) -> list[dict[str, Any]]:
         if not prefixes:
             return []
@@ -7885,6 +7889,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         FOR b IN {CollectionNames.BLOCKS.value}
             FILTER b.orgId == @orgId AND b.connectorId == @connectorId
             FILTER @groups == null OR b.recordGroupId IN @groups
+            FILTER @after == null OR b._key > @after
             FILTER LENGTH(
                 FOR r IN (b.externalRefs || [])
                     FOR p IN @prefixes
@@ -7900,7 +7905,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             return await self.http_client.execute_aql(
                 query,
                 bind_vars={"orgId": org_id, "connectorId": connector_id, "prefixes": prefixes, "limit": limit,
-                           "groups": record_group_ids},
+                           "groups": record_group_ids, "after": after_key},
                 txn_id=transaction,
             ) or []
         except Exception as e:
@@ -12490,6 +12495,60 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             bind_vars={"org_id": org_id, "keys": keys},
         )
         return [dict(r) for r in rows or []]
+
+    async def get_connector_accounts(
+        self, org_id: str, connector_id: str, *, node_ids: list[str] | None = None,
+        source_ids: list[str] | None = None, source_keys: list[str] | None = None,
+    ) -> list[dict[str, str]]:
+        """See :meth:`IGraphDBProvider.get_connector_accounts`: a user's or a person's links by the edge index on
+        ``_from``, or by the account over the app's links (``_to``), as ``get_user_by_source_id`` reads one; an
+        outsider's key by document key or by ``(orgId, sourceKey)``."""
+        ids = sorted({str(i) for i in node_ids or () if i})
+        accounts = sorted({str(i) for i in source_ids or () if i})
+        keys = sorted({str(k) for k in source_keys or () if k})
+        if not org_id or not connector_id or not (ids or accounts or keys):
+            return []
+        users, people = CollectionNames.USERS.value, CollectionNames.PEOPLE.value
+        links = CollectionNames.USER_APP_RELATION.value
+        rows = await self.http_client.execute_aql(
+            f"""
+            LET app = CONCAT("{CollectionNames.APPS.value}/", @connector_id)
+            LET by_user = (
+                FOR coll IN ["{users}", "{people}"]
+                    FOR uid IN @ids
+                        LET u = DOCUMENT(CONCAT(coll, "/", uid))
+                        FILTER u != null AND u.orgId == @org_id
+                        FOR e IN {links}
+                            FILTER e._from == u._id AND e._to == app AND e.sourceUserId != null
+                            RETURN {{collection: coll, id: u._key, sourceUserId: e.sourceUserId}}
+            )
+            LET by_account = LENGTH(@accounts) == 0 ? [] : (
+                FOR e IN {links}
+                    FILTER e._to == app AND e.sourceUserId IN @accounts
+                    LET coll = PARSE_IDENTIFIER(e._from).collection
+                    FILTER coll IN ["{users}", "{people}"]
+                    LET u = DOCUMENT(e._from)
+                    FILTER u != null AND u.orgId == @org_id
+                    RETURN {{collection: coll, id: u._key, sourceUserId: e.sourceUserId}}
+            )
+            LET by_person = (
+                FOR pid IN @ids
+                    LET p = DOCUMENT(CONCAT("{people}/", pid))
+                    FILTER p != null AND p.orgId == @org_id AND p.sourceKey != null
+                    RETURN {{collection: "{people}", id: p._key, sourceKey: p.sourceKey}}
+            )
+            LET by_key = LENGTH(@keys) == 0 ? [] : (
+                FOR p IN {people}
+                    FILTER p.orgId == @org_id AND p.sourceKey IN @keys
+                    RETURN {{collection: "{people}", id: p._key, sourceKey: p.sourceKey}}
+            )
+            FOR row IN UNION_DISTINCT(by_user, by_account, by_person, by_key)
+                SORT row.collection, row.id, row.sourceUserId, row.sourceKey
+                RETURN row
+            """,
+            bind_vars={"org_id": org_id, "connector_id": connector_id, "ids": ids, "accounts": accounts, "keys": keys},
+        )
+        return [{k: str(v) for k, v in dict(r).items() if v is not None} for r in rows or []]
 
     @staticmethod
     def _has_edges(var: str, collections: Iterable[str]) -> str:
@@ -17309,7 +17368,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 RETURN row.k
             """,
             {"@records": CollectionNames.RECORDS.value, "@values": attr_rev.RECORD_VALUES, "org_id": org_id,
-             "gone_at": _RECORD_VALUES_GONE_AT,
+             "gone_at": RECORD_VALUES_GONE_AT,
              "rows": [{"k": row.key, "c": row.connector_id, "n": row.attr_rev, "v": row.stored()} for row in ordered]},
         )
         return list(written or [])
@@ -28423,6 +28482,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         FILTER IS_SAME_COLLECTION("{CollectionNames.FILES.value}", v) LIMIT 1 RETURN v)
                     LET mg = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                         FILTER IS_SAME_COLLECTION("{CollectionNames.MESSAGES.value}", v) LIMIT 1 RETURN v)
+                    LET wp = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
+                        FILTER IS_SAME_COLLECTION("{CollectionNames.WEBPAGES.value}", v) LIMIT 1 RETURN v)
                     LET cg = r.rootRecordGroupId == null ? null
                         : FIRST(FOR g IN {CollectionNames.RECORD_GROUPS.value} FILTER g._key == r.rootRecordGroupId AND g.orgId == @org_id
                                 LIMIT 1 RETURN g)
@@ -28440,7 +28501,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "_key": r._key, "externalRecordId": r.externalRecordId,
                         "recordName": r.recordName, "recordType": r.recordType,
                         "connectorName": r.connectorName, "connectorId": r.connectorId,
-                        "recordGroupId": r.recordGroupId, "webUrl": r.webUrl,
+                        "recordGroupId": r.recordGroupId, "externalParentId": r.externalParentId,
+                        "externalGroupId": r.externalGroupId, "webUrl": r.webUrl,
                         "createdAt": r.sourceCreatedAtTimestamp, "updatedAt": r.sourceLastModifiedTimestamp,
                         "version": r.version, "sourceAttributes": r.sourceAttributes,
                         "extractedAttributes": r.extractedAttributes, "valuesAsOf": r.valuesAsOf,
@@ -28478,6 +28540,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                                                          hasLinks: mg.hasLinks, hasEdits: mg.hasEdits,
                                                          writerKind: mg.writerKind, appIds: mg.appIds,
                                                          appNames: mg.appNames}},
+                        "webpage": wp == null ? null : {{labels: wp.labels, labelsReadAt: wp.labelsReadAt}},
                         // A ternary, not AND: AQL runs a subquery under AND for every row, and the false branch is lazy from 3.12.1.
                         "attachedFile": (r.recordType IN @attached_file_types) ? LENGTH(FOR af, ae IN 1..1 OUTBOUND r {CollectionNames.NODE_RELATIONS.value}
                             FILTER ae.relationshipType IN @attached_relations AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", af)
@@ -28680,14 +28743,27 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                                 OR IS_SAME_COLLECTION("{pulls}", w))
                             AND w.stateCategory != null AND w.stateCategory NOT IN @state_categories_{i}
                         LIMIT 1 RETURN 1) == 0""")
-        for i, entry in enumerate(pushed.get("lists", [])):
+        lists = pushed.get("lists", [])
+        page = ""
+        if (pages := page_label_prune_for(pushed)) is not None:
+            # A page's labels, where its connector stores them and it has no ticket or pull request node (whose labels win).
+            bind_vars["page_label_connectors"], bind_vars["page_label_types"], bind_vars["page_labels_fresh_after"] = pages
+            page = f"""
+                                OR (IS_SAME_COLLECTION("{CollectionNames.WEBPAGES.value}", t)
+                                    AND rec.connectorName IN @page_label_connectors AND rec.recordType IN @page_label_types
+                                    AND IS_NUMBER(t.labelsReadAt) AND t.labelsReadAt >= @page_labels_fresh_after
+                                    AND LENGTH(FOR k IN 1..1 OUTBOUND rec {is_of_type}
+                                        FILTER IS_SAME_COLLECTION("{tickets}", k) OR IS_SAME_COLLECTION("{pulls}", k)
+                                        LIMIT 1 RETURN 1) == 0)"""
+        for i, entry in enumerate(lists):
             prop = pushed_list_property(entry)
             bind_vars[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
+            held = page if prop == "labels" else ""
             # A pull request's list only where the record has no ticket: the evaluator reads a ticket's first.
             where.append(f"""LENGTH(FOR t IN 1..1 OUTBOUND rec {is_of_type}
                         FILTER (IS_SAME_COLLECTION("{tickets}", t) OR (IS_SAME_COLLECTION("{pulls}", t)
                                 AND LENGTH(FOR k IN 1..1 OUTBOUND rec {is_of_type} FILTER IS_SAME_COLLECTION("{tickets}", k)
-                                    LIMIT 1 RETURN 1) == 0))
+                                    LIMIT 1 RETURN 1) == 0){held})
                             AND IS_ARRAY(t.{prop})
                             AND LENGTH(t.{prop}[* FILTER NOT REGEX_TEST(TO_STRING(CURRENT), "^[ -~]*$")
                                 OR UPPER(TRIM(TO_STRING(CURRENT))) IN @lists_{i}]) == 0

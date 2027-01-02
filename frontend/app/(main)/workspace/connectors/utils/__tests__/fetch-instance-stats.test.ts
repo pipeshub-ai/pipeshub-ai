@@ -7,10 +7,10 @@ const stats = (indexingStatus: Record<string, number>, extra: Partial<Stats> = {
   ({ total: 0, indexingStatus, ...extra }) as unknown as Stats;
 
 describe('statsInFlight', () => {
-  it('keeps the panel reading while anything it shows as being indexed is left', () => {
+  it('keeps the panel reading while any record still to index is left', () => {
     expect(statsInFlight(stats({ QUEUED: 1 }))).toBe(true);
     expect(statsInFlight(stats({ IN_PROGRESS: 1 }))).toBe(true);
-    // Stored this way until the event is acknowledged, and counted in "Being indexed" all the while.
+    // Stored this way until the event is acknowledged; the Overview counts it as "Not indexed", but it still gets indexed.
     expect(statsInFlight(stats({ NOT_STARTED: 100 }))).toBe(true);
     expect(statsInFlight(stats({ PAUSED: 3 }))).toBe(true);
   });

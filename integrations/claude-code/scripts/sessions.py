@@ -444,7 +444,11 @@ def address_problem(server: str) -> str:
     with contextlib.suppress(ValueError):
         if ipaddress.ip_address(host).is_loopback:
             return ""
-    return "the PipesHub address must start with https:// (http:// is only for a PipesHub on this computer)"
+    # The MCP entry in plugin.json takes the same address, and nothing checks it there.
+    return (
+        "the PipesHub address must start with https:// (http:// is only for a PipesHub on this computer). Uploads are stopped, "
+        "but Claude's search connection does not check this and can send your token unencrypted until you change the address"
+    )
 
 
 # ---- commands -----------------------------------------------------------------------------------

@@ -21,7 +21,12 @@ from app.connectors.sources.microsoft.outlook_individual.connector import (
     OutlookIndividualConnector,
 )
 from app.connectors.sources.notion.connector import NotionConnector
+from app.connectors.sources.salesforce.api_errors import (
+    SIGN_IN_NOT_RENEWED,
+    RequestUnanswered,
+)
 from app.connectors.sources.salesforce.connector import SalesforceConnector
+from app.connectors.sources.salesforce.session import SalesforceSession, SignIn
 from app.connectors.sources.servicenow.servicenow.connector import (
     AuthType,
     ServiceNowConnector,
@@ -111,12 +116,11 @@ async def _servicenow(error: BaseException) -> object:
 
 
 async def _salesforce(error: BaseException) -> object:
-    c = _bare(SalesforceConnector)
-    c.data_source = MagicMock(limits=AsyncMock(return_value=MagicMock(success=False, status_code=401)))
-    c._get_api_version = AsyncMock(return_value="59.0")
-    with patch("app.connectors.sources.salesforce.connector.startup_service") as startup:
+    session = SalesforceSession(MagicMock(), _bare(SalesforceConnector), SignIn("at-held"))
+    with patch(LAZY_STARTUP) as startup, pytest.raises(RequestUnanswered) as raised:
         startup.get_token_refresh_service.return_value = _refresh_service(error)
-        return await c._reinitialize_token_if_needed()
+        await session.instead_of("at-held")
+    return raised.value.code
 
 
 async def _runtime(cls: type, error: BaseException) -> object:
@@ -145,7 +149,7 @@ SITES: dict[str, tuple[Callable[[BaseException], Awaitable[object]], object]] = 
     "slack": (_slack, None),
     "gitlab": (lambda e: _runtime(GitLabRuntime, e), False),
     "servicenow": (_servicenow, False),
-    "salesforce": (_salesforce, False),
+    "salesforce": (_salesforce, SIGN_IN_NOT_RENEWED),
 }
 
 

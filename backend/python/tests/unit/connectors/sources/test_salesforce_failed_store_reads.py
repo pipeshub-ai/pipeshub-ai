@@ -15,7 +15,12 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from app.connectors.core.base.connector.connector_service import IncompleteSyncError
-from app.connectors.sources.salesforce import connector, deletions, file_links
+from app.connectors.sources.salesforce import (
+    connector,
+    deletions,
+    file_links,
+    sight,
+)
 from app.ee.permission_sync import salesforce as permissions
 from tests.support.trash_store import LIVE, TrashStore
 from tests.unit.connectors.sources import test_salesforce_field_security as fields
@@ -206,7 +211,7 @@ async def test_a_field_hidden_now_goes_though_the_store_was_away_for_a_while(
     assert first > 6
 
 
-@pytest.mark.parametrize("module", [connector, deletions, file_links, permissions], ids=lambda m: m.__name__.rpartition(".")[2])
+@pytest.mark.parametrize("module", [connector, deletions, file_links, permissions, sight], ids=lambda m: m.__name__.rpartition(".")[2])
 def test_every_lookup_that_can_fail_quietly_is_told_to_raise(module: ModuleType) -> None:
     quiet = {*QUIET, "get_edges_to_node", "get_edges_from_node_with_target_name", "get_nodes_by_filters", "get_all_app_users"}
     lookups = [

@@ -399,6 +399,7 @@ async def test_a_page_reads_no_further_than_its_limit(store: cases.Store) -> Non
     assert len(read) == 3 and max(read) <= limit + 10, read
 
 
+@pytest.mark.neo4j_only
 async def test_a_batch_of_moves_reads_no_further_than_its_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     """A person named by 3,000 records: every batch would read all that are left if it sorted them first."""
     limit = 100

@@ -3,12 +3,15 @@
 In the fake graph `src/b.py` holds `function:target` (lines 1-5), `class:Thing` (10-30) with `method:run` (12-20);
 `src/a.py`'s `function:caller` calls target, and target inherits Thing.
 """
+import json
+
 import pytest
 
 from app.agents.actions.code_graph import diff_impact
 from app.agents.actions.code_graph.diff_impact import impact_of_diff_impl
 from app.agents.actions.code_graph.results import without_marker
 
+from . import test_impact_importers as imp
 from .conftest import CONN, ORG, USER, QueryGraphProvider, _block
 
 pytestmark = pytest.mark.asyncio
@@ -231,3 +234,184 @@ async def test_an_import_change_beside_a_symbol_is_not_a_whole_file_change() -> 
     out = await _impact(_patch("src/b.py", "@@ -2,6 +2,6 @@", "-a\n+b\n" + " x\n" * 4 + "-import os\n+import re\n"),
                         _with_filler(_graph()))
     assert _changed(out) == [("src/b.py", "function:target")]
+
+
+# Several repos in one connector (an agent call names no repo): each direct caller is checked in its own repo.
+def _diff(*paths: str) -> str:
+    return "".join(_patch(p, "@@ -1 +1 @@", "-a\n+b\n") for p in paths)
+
+
+def _in_group(g: QueryGraphProvider, group: str, name: str, *rid_keys: tuple[str, str]) -> None:
+    g.record_groups[group] = {"_key": group, "orgId": ORG, "connectorId": CONN, "groupName": name}
+    for rid, key in rid_keys:
+        g.records[rid]["recordGroupId"] = group
+        g.blocks[key]["recordGroupId"] = group
+
+
+def _two_repos(**kwargs) -> QueryGraphProvider:
+    """acme/shop: Database, called by OrderService.save (untested). acme/lib: util, called by use (untested)."""
+    g = imp.graph(**kwargs)
+    imp.add_file(g, "rec-lib", "lib/util.py", ("k_util", "function", "util"))
+    imp.add_file(g, "rec-libc", "lib/use.py", ("k_use", "function", "use"))
+    _in_group(g, "repo-2", "acme/lib", ("rec-lib", "k_util"), ("rec-libc", "k_use"))
+    g.edges.append(imp.edge("k_use", "k_util", "CALLS"))
+    return g
+
+
+def _dup_caller(g: QueryGraphProvider, group: str, name: str) -> None:
+    """A second src/orders/service.py#OrderService.save in another repo, calling nothing in the diff."""
+    imp.add_file(g, "rec-dup", imp.CALLER, ("k_dup", "method", "OrderService.save"))
+    _in_group(g, group, name, ("rec-dup", "k_dup"))
+
+
+def _untested(out: dict) -> set[tuple[str, str, str | None]]:
+    rows = out["untested_callers"]
+    assert all(r["repo"] for r in rows if "repo" in r), out  # never `repo: null`
+    return {(r["file_path"], r["qualified_name"], r.get("repo")) for r in rows}
+
+
+SAVE = (imp.CALLER, "method:OrderService.save")
+
+
+async def test_a_two_repo_diff_names_each_untested_callers_repo() -> None:
+    out = await _impact(_diff(imp.DB, "lib/util.py"), _two_repos())
+    assert _untested(out) == {(*SAVE, "acme/shop"), ("lib/use.py", "function:use", "acme/lib")}, out
+
+
+async def test_one_caller_path_and_name_in_two_repos_is_two_rows_each_checked_in_its_repo() -> None:
+    g = _two_repos()
+    imp.add_file(g, "rec-caller2", imp.CALLER, ("k_save2", "method", "OrderService.save"))
+    _in_group(g, "repo-2", "acme/lib", ("rec-caller2", "k_save2"))
+    g.edges.append(imp.edge("k_save2", "k_util", "CALLS"))
+    out = await _impact(_diff(imp.DB, "lib/util.py"), g)
+    assert _untested(out) == {(*SAVE, "acme/shop"), (*SAVE, "acme/lib"), ("lib/use.py", "function:use", "acme/lib")}
+    assert "untested_unchecked" not in out, out
+
+
+async def test_callers_all_in_one_repo_carry_no_row_repo() -> None:
+    g = imp.graph()
+    imp.add_file(g, "rec-c2", "src/c2.py", ("k_c2", "function", "c2"))
+    g.edges.append(imp.edge("k_c2", "k_db", "CALLS"))
+    out = await _impact(_diff(imp.DB), g)
+    assert out["untested_callers"] == [{"file_path": "src/c2.py", "qualified_name": "function:c2"},
+                                       {"file_path": imp.CALLER, "qualified_name": SAVE[1]}], out
+
+
+async def test_a_checked_caller_names_its_repo_when_callers_past_the_cap_are_in_another(monkeypatch) -> None:
+    """The callers span two repos even when the cap checks only one: the answer is multi-repo, so rows say theirs."""
+    monkeypatch.setattr(diff_impact, "_MAX_UNTESTED_CHECKS", 1)
+    out = await _impact(_diff(imp.DB, "lib/util.py"), _two_repos())
+    assert _untested(out) == {(*SAVE, "acme/shop")} and out["untested_unchecked"] == 1, out
+
+
+async def test_a_caller_in_no_repo_has_no_repo_key_beside_rows_that_have_one() -> None:
+    g = _two_repos()
+    imp.add_file(g, "rec-loose", "loose.py", ("k_loose", "function", "loose"))
+    g.records["rec-loose"].pop("recordGroupId")
+    g.edges.append(imp.edge("k_loose", "k_util", "CALLS"))
+    out = await _impact(_diff(imp.DB, "lib/util.py"), g)
+    assert ("loose.py", "function:loose", None) in _untested(out), out
+
+
+async def test_an_unreadable_repos_caller_and_name_never_show() -> None:
+    g = _two_repos(deny=("rec-sec",))
+    imp.add_file(g, "rec-sec", "sec/x.py", ("k_sec", "function", "x"))
+    _in_group(g, "repo-3", "acme/secret", ("rec-sec", "k_sec"))
+    g.edges.append(imp.edge("k_sec", "k_db", "CALLS"))
+    text = json.dumps(await _impact(_diff(imp.DB, "lib/util.py"), g))
+    assert "acme/secret" not in text and "sec/x.py" not in text, text
+
+
+async def test_a_caller_tested_from_the_other_repo_is_not_untested() -> None:
+    g = _two_repos(roles={"rec-libt": "test"})
+    imp.add_file(g, "rec-libt", "tests/test_save.py", ("k_tsave", "function", "test_save"))
+    _in_group(g, "repo-2", "acme/lib", ("rec-libt", "k_tsave"))
+    g.edges.append(imp.edge("k_tsave", "k_save", "CALLS"))
+    out = await _impact(_diff(imp.DB, "lib/util.py"), g)
+    assert _untested(out) == {("lib/use.py", "function:use", "acme/lib")}, out
+
+
+async def test_a_one_repo_diff_with_its_caller_copied_in_another_repo_does_not_fail() -> None:
+    """The copy's path and name match the caller's: an unscoped check could not choose and failed the whole call."""
+    g = imp.graph()
+    _dup_caller(g, "repo-2", "acme/lib")
+    out = await _impact(_diff(imp.DB), g)
+    assert "error" not in out, out
+    assert out["untested_callers"] == [{"file_path": imp.CALLER, "qualified_name": SAVE[1]}], out
+
+
+async def test_a_copy_in_an_unreadable_repo_neither_fails_nor_shows() -> None:
+    g = imp.graph(deny=("rec-dup",))
+    _dup_caller(g, "repo-3", "acme/secret")
+    out = await _impact(_diff(imp.DB), g)
+    assert "error" not in out and "acme/secret" not in json.dumps(out), out
+
+
+async def test_a_check_still_ambiguous_by_repo_name_is_unchecked_not_a_failed_call() -> None:
+    """`x/acme/shop` also matches the name `acme/shop` (suffix rule): the caller is unknown, never untested."""
+    g = imp.graph()
+    _dup_caller(g, "repo-4", "x/acme/shop")
+    out = await _impact(_diff(imp.DB), g)
+    assert "error" not in out, out
+    assert out["untested_callers"] == [] and out.get("untested_unchecked") == 1, out
+
+
+async def test_a_duplicated_caller_is_judged_by_its_own_repos_check() -> None:
+    g = imp.graph(roles={"rec-t": "test"})
+    _dup_caller(g, "repo-2", "acme/lib")
+    imp.add_file(g, "rec-t", "tests/test_save.py", ("k_t", "function", "test_save"))
+    g.edges.append(imp.edge("k_t", "k_save", "CALLS"))
+    out = await _impact(_diff(imp.DB), g)
+    assert "error" not in out and out["untested_callers"] == [], out
+
+
+async def test_a_call_scoped_by_group_id_keeps_that_scope_for_its_checks() -> None:
+    """The route passes a group id; the caller's repo *name* is looser (it also matches `x/acme/shop`)."""
+    g = imp.graph()
+    _dup_caller(g, "repo-4", "x/acme/shop")
+    out = await _impact(_diff(imp.DB), g, repo="repo-1")
+    assert "error" not in out and "untested_unchecked" not in out, out
+    assert out["untested_callers"] == [{"file_path": imp.CALLER, "qualified_name": SAVE[1]}], out
+
+
+
+def _save_also_calls_util() -> QueryGraphProvider:
+    """OrderService.save (acme/shop) calls Database and util; util's callers span repos, so its walk names none."""
+    g = _two_repos()
+    g.edges.append(imp.edge("k_save", "k_util", "CALLS"))
+    return g
+
+
+async def test_a_caller_reached_by_a_one_repo_walk_and_a_multi_repo_walk_is_checked_once() -> None:
+    out = await _impact(_diff(imp.DB, "lib/util.py"), _save_also_calls_util())
+    assert sorted(_untested(out)) == [("lib/use.py", "function:use", None), (*SAVE, "acme/shop")], out
+    assert "untested_unchecked" not in out, out
+
+
+async def test_the_repeated_caller_does_not_take_a_distinct_callers_check(monkeypatch) -> None:
+    """Three checks for save, use and z: the repeat of save, last, is past the cap. Unchecked, it cannot be shown
+    to be save again, so it is counted as unchecked rather than dropped."""
+    monkeypatch.setattr(diff_impact, "_MAX_UNTESTED_CHECKS", 3)
+    g = _save_also_calls_util()
+    imp.add_file(g, "rec-t", "src/t.py", ("k_t", "function", "t"))
+    imp.add_file(g, "rec-z", "src/z.py", ("k_z", "function", "z"))
+    g.edges.append(imp.edge("k_z", "k_t", "CALLS"))
+    out = await _impact(_diff(imp.DB, "lib/util.py", "src/t.py"), g)
+    assert sorted(_untested(out)) == [("lib/use.py", "function:use", None), (*SAVE, "acme/shop"),
+                                      ("src/z.py", "function:z", "acme/shop")], out
+    assert out.get("untested_unchecked") == 1 and out["truncated"] is True, out
+
+
+@pytest.mark.parametrize("cap", [10, 3])
+async def test_a_repeat_whose_check_is_ambiguous_stays_unchecked(monkeypatch, cap) -> None:
+    """save is in both repos; the multi-repo walk of util cannot say which copy calls it: unknown, not dropped,
+    whether its check runs and is ambiguous (cap 10) or the cap cuts it, and only it, before it is checked (cap 3)."""
+    monkeypatch.setattr(diff_impact, "_MAX_UNTESTED_CHECKS", cap)
+    g = _two_repos()
+    imp.add_file(g, "rec-caller2", imp.CALLER, ("k_save2", "method", "OrderService.save"))
+    _in_group(g, "repo-2", "acme/lib", ("rec-caller2", "k_save2"))
+    imp.add_file(g, "rec-loose", "loose.py", ("k_loose", "function", "loose"))
+    g.records["rec-loose"].pop("recordGroupId")
+    g.edges += [imp.edge("k_save2", "k_util", "CALLS"), imp.edge("k_loose", "k_util", "CALLS")]
+    out = await _impact(_diff(imp.DB, "lib/util.py"), g)
+    assert (*SAVE, "acme/shop") in _untested(out) and out.get("untested_unchecked") == 1, out

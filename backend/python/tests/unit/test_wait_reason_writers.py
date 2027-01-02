@@ -121,8 +121,14 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/notion/connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync left part of Notion unread; never a record's
     ('connectors/sources/s3/base_connector.py', 'keyword', '_skip_reason(code)'): 1,  # a log field: why init skipped a bucket
     ('connectors/sources/s3/base_connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
+    ('connectors/sources/salesforce/api_errors.py', 'keyword', 'reason'): 1,  # why Salesforce gave no content, told to whoever opens the record; the record handler writes it to one that failed, or that waits with a time
     ('connectors/sources/salesforce/connector.py', 'keyword', "'describe_malformed'"): 2,  # a log field: why a sync registered no custom field; never a record's
     ('connectors/sources/salesforce/connector.py', 'keyword', "'describe_unread'"): 1,  # a log field, as above
+    # Why a file has no content (Salesforce refuses it to the connected user): shown on the FAILED record and to whoever opens it,
+    # hidden while it is queued. The sync stores it with FAILED, or the indexer does from the refused download's detail.
+    ('connectors/sources/salesforce/connector.py', 'attribute', 'FILE_REFUSED'): 1,
+    ('connectors/sources/salesforce/connector.py', 'keyword', 'FILE_REFUSED'): 1,
+    ('connectors/sources/salesforce/connector.py', 'keyword', 'refusal'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'failed_page_reason(site_status)'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason or failed_page_reason(status_code)'): 1,

@@ -13,7 +13,7 @@ export default defineConfig({
   workers: 2,
   timeout: 60_000,
   reporter: [['list']],
-  use: { baseURL: `http://localhost:${port}`, ...devices['Desktop Chrome'] },
+  use: { baseURL: `http://localhost:${port}`, ...devices['Desktop Chrome'], timezoneId: 'UTC' },
   webServer: {
     command: `npx next start -p ${port}`,
     url: `http://localhost:${port}/login/`,

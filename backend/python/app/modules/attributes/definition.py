@@ -125,6 +125,25 @@ _VALUE_CLASS = {AttributeType.ENUM: ValueClass.CLOSED, AttributeType.BOOL: Value
                 AttributeType.KEYWORD: ValueClass.OPEN}
 
 
+class Applies(str, Enum):
+    """Whether a definition applies to a subject: three-valued, since a subject may not carry what a context names."""
+
+    IN = "in"
+    OUT = "out"
+    #: A dimension a context names that the subject does not carry: neither in nor out.
+    UNKNOWN = "unknown"
+
+
+#: Contexts one definition may hold. Judging a key reads its definition's contexts for every record, so the cost of a
+#: question stays bounded by its bound keys; a writer with more contexts than this stores none and leaves the key
+#: unanswered.
+MAX_APPLICABILITY_CONTEXTS = 256
+#: The stored row form of each dimension (``ApplicabilityContext.to_row``).
+_ROW_KEYS = {"connector": "connector", "record_group": "recordGroup", "record_type": "recordType", "form": "form",
+             "object_type": "objectType"}
+_FROM_ROW_KEYS = {row_key: name for name, row_key in _ROW_KEYS.items()}
+
+
 @dataclass(frozen=True)
 class ApplicabilityContext:
     """Where a definition applies: a conjunction over these dimensions; None means any."""
@@ -136,19 +155,40 @@ class ApplicabilityContext:
     object_type: str | None = None
 
     def __post_init__(self) -> None:
-        for name in ("connector", "record_group", "record_type", "form", "object_type"):
+        for name in _ROW_KEYS:
             value = getattr(self, name)
             if value is not None and (not isinstance(value, str) or not value):
                 raise InvalidAttribute(f"applicability {name} must be a non-empty id")
 
-    def matches(self, subject: ApplicabilityContext) -> bool:
-        """Whether a subject in ``subject``'s context lies inside this one. A dimension this context names that the
-        subject does not carry is not a match: the field cannot be shown to apply."""
-        return all(mine is None or mine == getattr(subject, name)
-                   for name, mine in vars(self).items())
+    def matches(self, subject: ApplicabilityContext) -> Applies:
+        """Whether a subject in ``subject``'s context lies inside this one: out when a dimension this context names
+        differs from the subject's, else unknown when the subject does not carry one it names (the field can be shown
+        neither to apply nor not to), else in."""
+        verdict = Applies.IN
+        for name in _ROW_KEYS:
+            mine = getattr(self, name)
+            if mine is None:
+                continue
+            theirs = getattr(subject, name)
+            if theirs is None:
+                verdict = Applies.UNKNOWN
+            elif theirs != mine:
+                return Applies.OUT
+        return verdict
 
     def to_row(self) -> dict[str, str]:
-        return {k: v for k, v in vars(self).items() if v is not None}
+        return {_ROW_KEYS[name]: value for name in _ROW_KEYS if (value := getattr(self, name)) is not None}
+
+    @classmethod
+    def from_row(cls, row: object) -> ApplicabilityContext:
+        """The context ``to_row`` stored. A row that is not an object, or names a dimension this release does not know,
+        is refused: read as "any", it would widen where the definition applies."""
+        if not isinstance(row, dict):
+            raise InvalidAttribute("an applicability context is not an object")
+        unknown = set(row) - set(_FROM_ROW_KEYS)
+        if unknown:
+            raise InvalidAttribute("an applicability context names a dimension this release does not know")
+        return cls(**{_FROM_ROW_KEYS[k]: v for k, v in row.items()})
 
 
 def _parse_origin(origin: str) -> tuple[DefinitionOrigin, str]:
@@ -246,6 +286,8 @@ class AttributeDefinition:
             raise InvalidAttribute(f"{self.key!r}: a correction applies only to an extracted key")
         if self.values_chunk < 0:
             raise InvalidAttribute(f"{self.key!r}: values_chunk is not negative")
+        if len(self.applicability) > MAX_APPLICABILITY_CONTEXTS:
+            raise InvalidAttribute(f"{self.key!r}: more than {MAX_APPLICABILITY_CONTEXTS} applicability contexts")
 
     @property
     def field_id(self) -> str:
@@ -284,8 +326,12 @@ class AttributeDefinition:
         """Kept on the record and given back to the source, and copied nowhere else: into no index and no shared content."""
         return self.connector_name in CONNECTORS_WITH_STORED_ONLY_ATTRIBUTES
 
-    def applies_to(self, context: ApplicabilityContext) -> bool:
-        return not self.applicability or any(c.matches(context) for c in self.applicability)
+    def applies_to(self, context: ApplicabilityContext) -> Applies:
+        """In when no context is stored or one holds ``context``; else unknown when one may; else out."""
+        if not self.applicability:
+            return Applies.IN
+        verdicts = {c.matches(context) for c in self.applicability}
+        return Applies.IN if Applies.IN in verdicts else Applies.UNKNOWN if Applies.UNKNOWN in verdicts else Applies.OUT
 
     def enum_label(self, option_id: str) -> str | None:
         """The label of the option ``option_id`` names, compared in the canonical form the resolver stores a value in:

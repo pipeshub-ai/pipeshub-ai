@@ -163,6 +163,7 @@ from app.connectors.core.base.user_access import (
     delete_invite,
     delete_user_links,
     get_invite,
+    get_members,
     list_invites,
     save_connection,
     save_invite,
@@ -1484,7 +1485,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             await self._withdraw_stale_connections()
             raise
         connected: list[tuple[UserConnection, User]] = []
-        for connection in await list_connections(self.config_service, self.connector_id):
+        connections = await list_connections(self.config_service, self.connector_id)
+        for connection in connections:
             user = await self.data_entities_processor.get_user_by_user_id(
                 connection.user_id, raise_on_error=True, org_id=self.data_entities_processor.org_id
             )
@@ -1511,7 +1513,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self._mark_incomplete("Updating a connected person's Notion access failed.")
                 self._log_user_pass(connection.user_id, complete=False, skipped="update_failed")
 
-        await self._link_connected_users(connected)
+        try:
+            others = await self._link_members_without_an_account({c.source_user_id for c in connections})
+        except Exception:
+            await self._withdraw_stale_connections()  # as above: no pass runs this time
+            raise
+        await self._link_connected_users(connected, also_keep=others)
         await self._send_due_reminders({connection.user_id for connection, _ in connected})
         if not connected:
             self.logger.info("Notion per-user sync: nobody has connected a Notion account yet")
@@ -1707,8 +1714,44 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             org_id=self.data_entities_processor.org_id, logger=self.logger,
         )
 
-    async def _link_connected_users(self, connected: list[tuple[UserConnection, User]]) -> None:
-        """Link connected users to the connector and unlink everyone else (the connector gate)."""
+    async def _link_members_without_an_account(self, connected_accounts: Collection[str]) -> set[str]:
+        """Store the workspace members nobody can sign in to PipesHub as, as workspace mode does, with no grant. A member
+        with a PipesHub account in use is left out: the link is the connector's gate, and theirs only once they connect.
+        Returns the addresses whose link stays. A failed read raises: taken for "no members", it would unlink them all."""
+        # The last list read whole, so one cut short unlinks nobody.
+        members, _ = await get_members(self.config_service, self.connector_id)
+        if not members:
+            return set()
+        can_sign_in = {
+            u.email.lower() for u in await self.data_entities_processor.get_all_active_users(raise_on_error=True) if u.email
+        }
+        others = [
+            m for m in members
+            if m["email"].lower() not in can_sign_in and m["sourceUserId"] not in connected_accounts
+        ]
+        try:
+            if others:
+                await self.data_entities_processor.on_new_app_users([
+                    AppUser(
+                        app_name=self.connector_name,
+                        connector_id=self.connector_id,
+                        source_user_id=m["sourceUserId"],
+                        org_id=self.data_entities_processor.org_id,
+                        email=m["email"],
+                        full_name=m.get("name") or m["email"],
+                    )
+                    for m in others
+                ])
+        except Exception as e:
+            # They hold no access: the people who connected must still sync.
+            self.logger.warning("Notion per-user sync: could not store the members without an account: %s", e)
+        return {m["email"].lower() for m in others}
+
+    async def _link_connected_users(
+        self, connected: list[tuple[UserConnection, User]], *, also_keep: Collection[str] = (),
+    ) -> None:
+        """Link connected users to the connector and unlink everyone else (the connector gate), but for the
+        addresses in ``also_keep`` (``_link_members_without_an_account``)."""
         if connected:
             await self.data_entities_processor.on_new_app_users([
                 AppUser(
@@ -1723,7 +1766,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 for connection, user in connected
             ])
         keep = {user.id for _, user in connected}
-        leavers = [u for u in await self.data_entities_processor.get_all_app_users(self.connector_id) if u.id not in keep]
+        leavers = [
+            u for u in await self.data_entities_processor.get_all_app_users(self.connector_id)
+            if u.id not in keep and not (also_keep and u.email.lower() in also_keep)
+        ]
         if leavers:
             # Their grants too: a connected user's next listing writes them again, a removed one has none coming.
             await self.data_entities_processor.withdraw_app_user_access(self.connector_id, leavers, drop_grants=True)
@@ -1810,13 +1856,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     async def _ask_to_connect(self, user_id: str, email: str, *, reconnect: bool) -> bool:
         """An in-app notification and an email asking the user to connect. True when either went."""
         try:
-            # The loaded client, not a config read: a failed one would give an OAuth connector the token wording.
-            client = self.notion_client.get_client() if self.notion_client else None
             notified, emailed = await send_connect_request(
                 ConnectRequest(
                     org_id=str(self.data_entities_processor.org_id), connector_id=self.connector_id,
                     connector_name=self.display_name, source_name="Notion", user_id=user_id, email=email,
-                    reconnect=reconnect, sign_in=isinstance(client, NotionRESTClientViaOAuth),
+                    reconnect=reconnect,
                 ),
                 config_service=self.config_service, notification_service=self._notification_service,
                 logger=self.logger, now_ms=get_epoch_timestamp_in_ms(),
@@ -7113,7 +7157,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 source_user_id=user_id,
                 org_id=self.data_entities_processor.org_id,
                 email=email,
-                full_name=name,
+                full_name=name or email,
             )
 
         except Exception as e:

@@ -170,7 +170,7 @@ def test_a_block_is_stamped_by_its_stored_language(monkeypatch: pytest.MonkeyPat
     monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "lua", "2099.01.01")
     ctx = BlockProjectionContext(org_id="o", record_id="r", record_group_id="g", connector_id="c",
                                  file_path="a.lua", language="lua")
-    for meta, stamp in ((None, PARSER_VERSION), (CodeMetadata(language="python"), PARSER_VERSION),
+    for meta, stamp in ((None, PARSER_VERSION), (CodeMetadata(language="dart"), PARSER_VERSION),
                         (CodeMetadata(language="lua"), "2099.01.01")):
         block = Block(index=0, type=BlockType.TEXT, format=DataFormat.TXT, data="x", code_metadata=meta)
         doc = serialize_block_for_graph(block, ctx, block_id="b", is_block_group=False, parent_block_id=None)

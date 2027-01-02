@@ -346,6 +346,20 @@ def _value_needles(values: list[str]) -> list[str]:
     return sorted({*needles, UNREADABLE_NEEDLE})
 
 
+def _pushed_values(cond: FieldCondition) -> list[str]:
+    """The values a record must hold to stay: a PERSON or REFERENCE key's are its resolved stored values, with the
+    accounts no person is known for (the evaluator counts those unknown); none (the key alone) when any other value may
+    be unknown."""
+    if cond.in_ is None:
+        return []
+    refs = cond.refs
+    if refs is None:
+        return _value_needles(cond.in_)
+    if refs.unknown is None:
+        return []
+    return _value_needles(sorted(refs.matches | refs.unknown))
+
+
 def _push_attribute(
     cond: FieldCondition, out: dict[str, Any], attributes: AttributeBinding | None, *, holders_only: bool = False,
 ) -> None:
@@ -363,7 +377,7 @@ def _push_attribute(
         # which only the evaluator can tell (``values_pass.connector_stale``). Its stored text proves no miss.
         return
     out.setdefault("attributes", []).append(PushedAttribute(
-        needle=f'"{cond.field}":', values=_value_needles(cond.in_) if cond.in_ is not None else [],
+        needle=f'"{cond.field}":', values=_pushed_values(cond),
         chunk=attributes.chunk(cond.field) if ClaimMethod.CONNECTOR in d.claim_methods else None,
     ))
 
@@ -514,4 +528,12 @@ def is_selective(pushed: Pushdown) -> bool:
                                         "records", "entities", "walk"))
 
 
-__all__ = ["PushedAttribute", "PushedFacts", "PushedLinks", "PushedList", "PushedMail", "PushedPeople", "PushedWalk", "Pushdown", "is_selective", "pushdown"]
+def pruned_keys(pushed: Pushdown) -> list[str]:
+    """The attribute keys whose condition lets a store drop every record whose stored claims lack the key: no such
+    record is read, so the evaluator can tell of none of them (neither a miss nor one the key does not apply to)."""
+    needles = [a["needle"] for a in pushed.get("attributes", [])]
+    needles += [a["needle"] for branch in pushed.get("any_attributes", []) for a in branch]
+    return sorted({n[1:-2] for n in needles if n.startswith('"') and n.endswith('":')})
+
+
+__all__ = ["pruned_keys", "PushedAttribute", "PushedFacts", "PushedLinks", "PushedList", "PushedMail", "PushedPeople", "PushedWalk", "Pushdown", "is_selective", "pushdown"]

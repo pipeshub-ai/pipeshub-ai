@@ -9,7 +9,7 @@ import re
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from logging import Logger
-from typing import Any, AsyncContextManager, Optional, TypeVar
+from typing import Any, AsyncContextManager, Optional, TypeVar, override
 
 # Import Neo4j exceptions with fallback for compatibility
 try:
@@ -935,6 +935,14 @@ class GraphTransactionStore(TransactionStore):
         return await self.graph_provider.get_document(
             key, CollectionNames.RECORDS.value, transaction=self.txn, raise_on_error=raise_on_error
         )
+
+    @override
+    async def get_code_file_role(self, record_id: str) -> str | None:
+        """The stored ``codeFiles.fileRole`` of a code file record; a failed read raises (an outage is not an absence)."""
+        doc = await self.graph_provider.get_document(
+            record_id, CollectionNames.CODE_FILES.value, transaction=self.txn, raise_on_error=True,
+        )
+        return (doc or {}).get("fileRole")
 
     async def get_app_by_id(self, connector_id: str, *, raise_on_error: bool = False) -> Optional[AppMetadata]:
         """Get app metadata by connector ID."""
