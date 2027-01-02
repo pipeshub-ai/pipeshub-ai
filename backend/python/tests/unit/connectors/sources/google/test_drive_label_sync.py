@@ -109,8 +109,8 @@ async def test_a_consent_without_a_labels_scope_reads_no_labels_and_says_so_once
 
 @pytest.mark.usefixtures("writes")
 @pytest.mark.parametrize(("error", "reason"), [
-    (_http_403("insufficientPermissions"), "not_granted"),
-    (_http_403("accessNotConfigured"), "api_disabled"),
+    (_http_403("insufficientPermissions"), "forbidden"),
+    (_http_403("accessNotConfigured"), "forbidden"),
     (RefreshError("unauthorized_client"), "not_delegated"),
 ])
 async def test_a_labels_call_the_credential_may_not_make_is_a_missing_scope(error: Exception, reason: str,

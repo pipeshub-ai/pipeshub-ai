@@ -59,19 +59,11 @@ _FILE_CALLS = frozenset({"files_list", "files_get", "changes_list"})
 
 
 class LabelsScopeMissing(Exception):
-    """The credential may not read labels: the scope was not granted (403) or the delegation grant lacks it."""
+    """The credential may not read labels: the Labels API refused it (403: no labels scope granted, or the API is off) or the delegation grant lacks it."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
-
-
-def _http_reasons(e: HttpError) -> set[str]:
-    try:
-        details = e.error_details or []
-    except Exception:  # a body we cannot read has no reasons
-        return set()
-    return {str(d.get("reason")) for d in details if isinstance(d, dict) and d.get("reason")}
 
 
 async def list_labels(service: Any) -> list[dict[str, Any]]:  # noqa: ANN401
@@ -85,13 +77,15 @@ async def list_labels(service: Any) -> list[dict[str, Any]]:  # noqa: ANN401
         try:
             body = await asyncio.to_thread(request.execute)
         except HttpError as e:
+            # A 403 is a refusal, not a transient failure: the Labels API answers exceeded quota with 429
+            # (https://developers.google.com/workspace/drive/labels/limits, read 2027-01-02). The error reasons that
+            # would tell an ungranted scope from a disabled API are not in the API's reference, so none is read.
             if getattr(e.resp, "status", None) == 403:
-                reasons = _http_reasons(e)
-                raise LabelsScopeMissing("api_disabled" if "accessNotConfigured" in reasons
-                                         or "SERVICE_DISABLED" in reasons else "not_granted") from e
+                raise LabelsScopeMissing("forbidden") from e
             raise
         except RefreshError as e:
-            # A delegated token asking for a scope the admin's grant lacks is refused at the token request.
+            # A delegated token asking for a scope the admin's grant lacks is refused at the token request
+            # (access_denied, https://developers.google.com/identity/protocols/oauth2/service-account, read 2027-01-02).
             raise LabelsScopeMissing("not_delegated") from e
         if not isinstance(body, dict):
             raise DefinitionsUnreadable("labels.list answered no object")
