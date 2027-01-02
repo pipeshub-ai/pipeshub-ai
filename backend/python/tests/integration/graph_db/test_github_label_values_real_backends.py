@@ -312,15 +312,15 @@ def _lines(caplog: pytest.LogCaptureFixture, *, replace: dict[str, str]) -> list
     return out
 
 
-#: The engine's DEBUG scan line counts the candidates the store found before the access check
-#: (``record_query/engine.py``), so a key a hidden record holds counts one more than a key nobody holds. The line goes to
-#: operators only and names no record or value; below WARNING the two keys are compared with that count stood in for.
-_PRE_ACCESS_COUNT = re.compile(r"\bcandidates=\d+")
+#: The engine's scan lines (DEBUG ``candidates=``, INFO ``scanned=``) count what the store found before the access check
+#: (``record_query/engine.py``), so a key a hidden record holds counts one more than a key nobody holds. Those lines go
+#: to operators only and name no record or value; below WARNING the two keys are compared with the counts stood in for.
+_PRE_ACCESS_COUNT = re.compile(r"\b(candidates|scanned)=\d+")
 
 
 def _below_warning_counts_masked(answer: tuple[Any, ...]) -> tuple[Any, ...]:
     ok, text, lines = answer
-    return ok, text, [(n, lv, _PRE_ACCESS_COUNT.sub("candidates=<n>", m) if lv < logging.WARNING else m, f)
+    return ok, text, [(n, lv, _PRE_ACCESS_COUNT.sub(r"\1=<n>", m) if lv < logging.WARNING else m, f)
                       for n, lv, m, f in lines]
 
 
