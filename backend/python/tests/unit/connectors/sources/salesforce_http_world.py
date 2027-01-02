@@ -103,6 +103,14 @@ _CHILD_ROWS = re.compile(r"\(\s*SELECT [^()]*\)\s*,?\s*(?=[^()]* FROM )")
 _IS = re.compile(r"(\w+) ?= ?'(\w+)'")
 
 
+# What Salesforce says to somebody without View All Data who lists posts, or the answers to them.
+NO_POSTS_LISTED = {
+    "FeedItem": "Implementation restriction: FeedItem requires a filter by Id",
+    "FeedComment": "Implementation restriction: directly querying FeedComment is only supported for admin users in version "
+                   "23.0 and higher.",
+}
+
+
 @dataclass
 class Asked:
     """A request Salesforce got, and the status it answered with (None: no answer)."""
@@ -299,7 +307,7 @@ class Salesforce(_OrgWithMarks):
         rights, unreadable = self.rights.get(self._account, frozenset()), set(self.may_not_read[self._account])
         posts = re.search(r"\bFROM (FeedItem|FeedComment)\b(?! WHERE Id )", q)
         if posts and "ViewAllData" not in rights:
-            return self._no("MALFORMED_QUERY", f"Implementation restriction: {posts.group(1)} requires a filter by Id", q)
+            return self._no("MALFORMED_QUERY", NO_POSTS_LISTED[posts.group(1)], q)
         missing = [(objects, fields) for right, (objects, fields) in ONLY_WITH.items() if right not in rights]
         unreadable |= set().union(*(objects for objects, _ in missing))
         for field in self.hidden_fields.union(*(fields for _, fields in missing)):

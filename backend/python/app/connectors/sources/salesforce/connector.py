@@ -5163,8 +5163,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 if "FROM FeedItem" in q:
                     self._posts_listed = None
                 return
-            if answer is not None and answer.error_code == "MALFORMED_QUERY" and (
-                "View All Data" in answer.detail or "filter by Id" in answer.detail
+            if answer is not None and answer.error_code == "MALFORMED_QUERY" and any(
+                said in answer.detail for said in ("View All Data", "filter by Id", "only supported for admin users")
             ):
                 self.logger.warning("Chatter posts cannot be listed by the connected user: %s", answer)
                 self._problems.note(CHATTER_NEEDS_VIEW_ALL)
