@@ -244,9 +244,10 @@ class _LostGroupUndecided(_RemovalUndecided):
 
 
 def _may_never_answer(error: Exception) -> bool:
-    """A 403 of an unknown reason, or one that turns Drive off: it may clear, but asking again may as well answer the same."""
-    return isinstance(error, HttpError) and (
-        is_unrecognised_403(error) or bool(drive_error_reasons(error) & APP_WIDE_403_REASONS))
+    """A 403 of an unknown reason, or one that turns Drive off: it may clear, but asking again may as well answer the same.
+    One that names a rate limit as well is a rate limit."""
+    return isinstance(error, HttpError) and (is_unrecognised_403(error) or bool(
+        (reasons := drive_error_reasons(error)) & APP_WIDE_403_REASONS and not reasons & QUOTA_403_REASONS))
 
 
 def _email_domain(email: str | None) -> str:

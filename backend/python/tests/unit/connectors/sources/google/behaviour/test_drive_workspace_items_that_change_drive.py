@@ -624,7 +624,7 @@ async def test_a_lost_group_waits_while_its_people_or_an_answer_are_not_known(
     assert (DAVE in _people(ws, "f")) == (unknown != "the group is deleted") and not _owed(ws)
 
 
-@pytest.mark.parametrize("answer", ["none", "one that may last", "the group cannot be listed any more"])
+@pytest.mark.parametrize("answer", ["none", "one that may last", "one that may last, and a rate limit", "the group cannot be listed any more"])
 async def test_what_is_known_about_a_moved_item_is_stored_while_an_answer_about_a_lost_group_is_missing(
     drives: Workspace, monkeypatch: pytest.MonkeyPatch, answer: str,
 ) -> None:
@@ -654,16 +654,18 @@ async def test_what_is_known_about_a_moved_item_is_stored_while_an_answer_about_
 
     monkeypatch.setattr(type(ws.connector), "_synced_group_members", some_unread)
     monkeypatch.setattr(ws.records, "get_user_group_by_external_id", AsyncMock(return_value=Mock()), raising=False)
-    ws.http.fail("GET", "/drive/v3/files/f", *((403, "domainPolicy") if answer == "one that may last" else (500, "backendError")),
-                 when=lambda r: r.identity == DAVE)
+    waits = answer in ("none", "one that may last, and a rate limit")
+    ws.http.fail("GET", "/drive/v3/files/f", *{
+        "one that may last": (403, "domainPolicy"), "one that may last, and a rate limit": (403, ["domainPolicy", "rateLimitExceeded"]),
+    }.get(answer, (500, "backendError")), when=lambda r: r.identity == DAVE)
     for run in range(1, MAX_HELD_RUNS + 2):
         await ws.sync()
         assert not {TEAM, other} & set(_groups(ws, "f")) and not {CAROL, DAVE, PARTNER} & _people(ws, "f")
-        assert _owed(ws) or (run >= MAX_HELD_RUNS and answer != "none")
+        assert _owed(ws) or (run >= MAX_HELD_RUNS and not waits)
         if answer == "the group cannot be listed any more":
             unread.add(TEAM)
-    assert bool(_owed(ws)) == (answer == "none")
-    if answer == "none":
+    assert bool(_owed(ws)) == waits
+    if waits:
         ws.http.clear_faults()
         await ws.sync()
         assert DAVE in _people(ws, "f") and not _owed(ws)
@@ -671,6 +673,7 @@ async def test_what_is_known_about_a_moved_item_is_stored_while_an_answer_about_
 
 @pytest.mark.parametrize(("answer", "lasts"), [
     ("the list fails", False), ("the list is refused for a reason not known", True), ("the group cannot be looked up", False),
+    ("the list is refused for all, and at a rate limit", False),
 ])
 async def test_what_is_known_about_a_moved_item_is_stored_while_a_lost_group_cannot_be_listed(
     drives: Workspace, monkeypatch: pytest.MonkeyPatch, answer: str, lasts: bool,
@@ -697,7 +700,8 @@ async def test_what_is_known_about_a_moved_item_is_stored_while_a_lost_group_can
     ws.http.clear_faults()
     ws.http.fail("GET", members.format(other), 403, "forbidden")
     ws.http.fail("GET", members.format(TEAM), *{
-        "the list fails": (500, "backendError"), "the group cannot be looked up": (403, "forbidden")}.get(answer, (403, "somethingNew")))
+        "the list fails": (500, "backendError"), "the group cannot be looked up": (403, "forbidden"),
+        "the list is refused for all, and at a rate limit": (403, ["domainPolicy", "rateLimitExceeded"])}.get(answer, (403, "somethingNew")))
     look_up = AsyncMock(return_value=Mock())
     if answer == "the group cannot be looked up":
         look_up.side_effect = RuntimeError("database unavailable")
