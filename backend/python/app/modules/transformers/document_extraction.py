@@ -550,11 +550,15 @@ def _structured_timeout(budget: "EndpointBudget") -> dict[str, float]:
     return {"call_timeout": budget.call_timeout_s} if budget.call_timeout_s is not None else {}
 
 
+#: What the line break after each text part costs (_fence_text_parts joins them): one more token per row of a long table.
+_LINE_BREAK_TOKENS = 1
+
+
 def _fence_text_parts(content: list[dict]) -> list[dict]:
     """*content* with its text inside ``<file_content>`` fences; image parts stay as they are, in place.
 
-    Neighbouring text parts share one fence: a fence per part would add tokens to every table row that the
-    content budget does not count, and a closing tag split over two parts would not be seen.
+    Neighbouring text parts share one fence: a fence per part would cost several tokens for every table
+    row, and a closing tag split over two parts would not be seen.
     """
     fenced: list[dict] = []
     for kind, parts in groupby(content, key=lambda part: part["type"]):
@@ -621,7 +625,7 @@ class DocumentExtraction(Transformer):
                         "type": "text",
                         "text": block.data if block.data else ""
                     }
-                    increment = count_tokens(candidate["text"])
+                    increment = count_tokens(candidate["text"]) + _LINE_BREAK_TOKENS
                     if total_tokens + increment > MAX_TOKENS:
                         self.logger.debug("Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
                         break
@@ -689,7 +693,7 @@ class DocumentExtraction(Transformer):
                         "type": "text",
                         "text": table_row_text if table_row_text else ""
                     }
-                    increment = count_tokens(candidate["text"])
+                    increment = count_tokens(candidate["text"]) + _LINE_BREAK_TOKENS
                     if total_tokens + increment > MAX_TOKENS:
                         self.logger.debug("Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
                         break
@@ -703,7 +707,7 @@ class DocumentExtraction(Transformer):
                         "type": "text",
                         "text": code_text,
                     }
-                    increment = count_tokens(code_text)
+                    increment = count_tokens(code_text) + _LINE_BREAK_TOKENS
                     if total_tokens + increment > MAX_TOKENS:
                         self.logger.debug("Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
                         break
