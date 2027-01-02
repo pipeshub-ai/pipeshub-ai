@@ -31,6 +31,7 @@ import {
   type SyncRun,
 } from '../../utils/connector-progress';
 import type { ConnectorInstance, ConnectorStatsResponse } from '../../types';
+import { BEING_INDEXED, NOT_INDEXED } from '../../utils/records-link';
 
 const K = 'workspace.connectors.progress';
 
@@ -38,10 +39,6 @@ const K = 'workspace.connectors.progress';
 const NEEDS_ATTENTION = new Set(['FAILED', 'ENABLE_MULTIMODAL_MODELS']);
 // The four Records cells split every status between them, so they add up to the total and each click
 // opens exactly the records its number counts.
-const BEING_INDEXED: IndexingStatus[] = ['NOT_STARTED', 'QUEUED', 'PAUSED', 'IN_PROGRESS'];
-const NOT_INDEXED: IndexingStatus[] = [
-  'EMPTY', 'FILE_TYPE_NOT_SUPPORTED', 'PASSWORD_PROTECTED', 'AUTO_INDEX_OFF', 'SKIPPED', 'ENABLE_MULTIMODAL_MODELS',
-];
 // Long lists start short: the biggest few, the rest on request.
 const ROWS_SHOWN = 3;
 
@@ -88,7 +85,8 @@ function SubLabel({ children }: { children: React.ReactNode }) {
   return <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>{children}</Text>;
 }
 
-function Stat({
+/** A figure of a records or run grid; with `onClick` it opens what it counts. */
+export function Stat({
   label,
   value,
   sub,

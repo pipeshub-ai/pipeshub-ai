@@ -2591,6 +2591,17 @@
         "description": "PipesHub 已從備份還原。在您的程式重新傳送全部內容之前，此來源對讀者保持關閉。之後請讓執行您的 PipesHub 伺服器的人員重新開放它。",
         "closedTitle": "來源已關閉",
         "closedDescription": "在您的程式重新傳送全部內容之前，此來源對讀者保持關閉。之後請讓執行您的 PipesHub 伺服器的人員重新開放它。"
+      },
+      "details": {
+        "title": "詳細資訊",
+        "type": "類型",
+        "typeValue": "內容由您的程式傳送"
+      },
+      "card": {
+        "noCredential": "沒有憑證。請建立一組，讓您的程式能傳送內容。",
+        "failed": "無法建立索引的紀錄：{{count}}",
+        "open": "管理 {{name}}",
+        "records": "共 {{total}}，已索引 {{indexed}}，等待中 {{waiting}}，失敗 {{failed}}"
       }
     },
     "users": {
