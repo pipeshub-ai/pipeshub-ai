@@ -340,8 +340,8 @@ def _revision_parts(revision: str | None) -> tuple[str, list[str]]:
     """A page's revision read apart: the part last_edited_time sets, then the parts after it (the comment part, the
     block-comments and unread marks, the row mark), in their stored order. Every reader of the format goes through
     here."""
-    head, *parts = (revision or "").split("|")
-    return head, parts
+    parts = (revision or "").split("|")
+    return parts[0], parts[1:]
 
 
 def _edit_part(revision: str | None) -> str | None:
