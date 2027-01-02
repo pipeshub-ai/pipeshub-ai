@@ -15,6 +15,7 @@ from app.exceptions.indexing_exceptions import DocumentProcessingError, Processi
 from app.modules.pipeline.connector_gate import ConnectorBeingDeleted
 from app.modules.pipeline.models import (
     Priority,
+    StageFailure,
     StageFingerprint,
     StageJob,
     StageOutcome,
@@ -38,6 +39,7 @@ from app.services.model_identity.errors import (
 )
 from app.utils.user_errors import ENRICHMENT_FAILED, ENRICHMENT_TOO_LARGE
 from tests.support import stage_worker_harness as _harness
+from tests.support.log_capture import assert_text_free
 from tests.unit.modules.pipeline.fakes import ClassifyStage, StubIO
 
 _BudgetHarness = _harness.BudgetHarness
@@ -1501,6 +1503,67 @@ class TestStageOutcomeOnEndLine:
         h.stage.result = result
         end = await self._end(h, job, caplog)
         assert (end.stage_outcome, end.stage_attempt) == (outcome, 1)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("failure", "code"), [
+        (StageFailure.TOO_LARGE, "too_large"),
+        (None, "unspecified"),
+    ])
+    async def test_a_failed_run_says_why_by_a_code_and_never_by_its_text(self, caplog, failure, code) -> None:
+        h, job = _Harness(), _job()
+        h.seed(job)
+        h.stage.result = StageResult(outcome=StageOutcome.FAILED, reason="quotes Quarterly-Secret-Plan", failure=failure)
+        end = await self._end(h, job, caplog)
+        assert (end.stage_outcome, end.stage_failure) == ("failed", code)
+        assert_text_free([end], "Quarterly-Secret-Plan")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("attempt", "sends", "waited_h", "code"), [
+        (1, 3, 0, "sends_spent"),
+        (1, 0, 25, "wait_limit"),
+        (0, 3, 0, "identical_content_failed"),
+    ])
+    async def test_a_job_refused_for_its_spent_budget_says_which_limit(
+        self, caplog, fleet: FleetRedis, attempt, sends, waited_h, code
+    ) -> None:
+        h, job = _BudgetHarness(fleet), _job()
+        h.seed(job, attempt=attempt)
+        await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), sends=sends))
+        h.clock.advance(waited_h * 3_600_000)
+        end = await self._end(h, job, caplog)
+        assert (end.stage_outcome, end.stage_failure) == ("failed", code)
+        assert h.stage.runs == 0
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_uses_the_last_send_says_so(self, caplog, fleet: FleetRedis) -> None:
+        h, job = _BudgetHarness(fleet), _job()
+        h.seed(job)
+        await h.store.put(job.budget_key, PauseState(since_ms=h.clock(), sends=2))
+        h.stage.result = _charged_pause(chargeable=False)
+        end = await self._end(h, job, caplog)
+        assert (end.stage_outcome, end.stage_failure, h.stage.runs) == ("failed", "sends_spent", 1)
+
+    @pytest.mark.asyncio
+    async def test_a_refused_model_access_is_named(self, caplog) -> None:
+        h, job = _Harness(), _job()
+        h.seed(job)
+        _refusing_run(h, StageResult(outcome=StageOutcome.RETRY, reason="403"), GatewayPolicyKind.MODEL_ACCESS)
+        end = await self._end(h, job, caplog)
+        assert (end.stage_outcome, end.stage_failure) == ("failed", "model_access_refused")
+
+    @pytest.mark.asyncio
+    async def test_a_job_for_a_stage_that_does_not_run_here_is_named(self, caplog) -> None:
+        end = await self._end(_Harness(), _job(stage="entities"), caplog)
+        assert end.stage_failure == "unknown_stage"
+        assert not hasattr(end, "stage_outcome")
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_retries_has_no_failure_code(self, caplog) -> None:
+        h, job = _Harness(), _job()
+        h.seed(job)
+        h.stage.result = StageResult(outcome=StageOutcome.RETRY, reason="model produced nothing")
+        end = await self._end(h, job, caplog)
+        assert not hasattr(end, "stage_failure")
 
     @pytest.mark.asyncio
     async def test_a_run_past_its_budget_says_so(self, caplog) -> None:

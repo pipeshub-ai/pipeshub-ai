@@ -34,6 +34,7 @@ from app.modules.pipeline.models import (
     MODEL_BUDGET,
     ForeignStatus,
     HeadlineField,
+    StageFailure,
     StageJob,
     StageOutcome,
     StageResult,
@@ -196,7 +197,16 @@ def _fail_refused_model_access(result: StageResult, refusals: Sequence[GatewayPo
     """A model-access refusal comes back the same on every attempt until an admin changes the key's access."""
     if result.outcome is not StageOutcome.RETRY or not any(r.kind is GatewayPolicyKind.MODEL_ACCESS for r in refusals):
         return result
-    return StageResult(outcome=StageOutcome.FAILED, reason=f"{MODEL_ACCESS_REFUSED} ({result.reason})" if result.reason else MODEL_ACCESS_REFUSED)
+    return StageResult(
+        outcome=StageOutcome.FAILED,
+        reason=f"{MODEL_ACCESS_REFUSED} ({result.reason})" if result.reason else MODEL_ACCESS_REFUSED,
+        failure=StageFailure.MODEL_ACCESS_REFUSED,
+    )
+
+
+def _budget_failure(verdict: Verdict) -> StageFailure:
+    """Which limit of the pause budget a failing verdict stands for."""
+    return StageFailure.WAIT_LIMIT if verdict is Verdict.FAIL_WALL else StageFailure.SENDS_SPENT
 
 
 class StageJobHandler:
@@ -312,8 +322,10 @@ class StageJobHandler:
         try:
             job = StageJob.model_validate(message.payload)
         except ValidationError as exc:
+            note(stage_failure=StageFailure.INVALID_JOB.value)
             raise StageFailed(f"invalid stage job: {exc}") from exc
         if not self._registry.has(job.stage):
+            note(stage_failure=StageFailure.UNKNOWN_STAGE.value)
             raise StageFailed(f"no stage named {job.stage!r} runs here", record_id=job.job_id)
         return job, self._registry.get(job.stage)
 
@@ -432,8 +444,10 @@ class StageJobHandler:
                 mode_refusal = await self._refused_by_ai_mode(job)
                 last = f" Last status: {state.reason}" if state.reason else ""
                 # A record that never ran here is refused for the content's sake (the budget is shared by identical content).
+                never_ran = state.attempt == 0
                 result = mode_refusal or StageResult(
-                    outcome=StageOutcome.FAILED, reason=shared_refusal_reason() if state.attempt == 0 else f"{refusal[1]}{last}"
+                    outcome=StageOutcome.FAILED, reason=shared_refusal_reason() if never_ran else f"{refusal[1]}{last}",
+                    failure=StageFailure.IDENTICAL_CONTENT_FAILED if never_ran else _budget_failure(refusal[0]),
                 )
             else:
                 with llm_job(job.state_key, allowance=allowance) as trace, watch_refusals() as refusals:
@@ -525,7 +539,7 @@ class StageJobHandler:
             # Nothing was sent: the job waits for the settings like for any dependency, without spending an attempt.
             return StageResult(outcome=StageOutcome.PAUSED, reason=str(exc), sent=False, waited_for="AI settings")
         except AiModeNotUnderstoodError as exc:
-            return StageResult(outcome=StageOutcome.FAILED, reason=str(exc))
+            return StageResult(outcome=StageOutcome.FAILED, reason=str(exc), failure=StageFailure.AI_MODE_NOT_UNDERSTOOD)
         if policy.off_by_ai_mode(job.stage):
             note(ai_mode_skipped=job.stage)
             return StageResult(outcome=StageOutcome.SKIPPED, reason=policy.skip_reason(job.stage), record_view=job.view)
@@ -675,7 +689,7 @@ class StageJobHandler:
                 # The budget is spent: a poison document, a lone job at the send cap, or the wall.
                 reason = judgement.decision.reason or f"stage {job.stage} failed"
                 await self._pause.finalize(job, judgement.scope, attempt=attempt, gen=judgement.decision.state.gen)
-                await self._fail(job, stage, reason, attempt=attempt)
+                await self._fail(job, stage, reason, attempt=attempt, failure=_budget_failure(judgement.decision.verdict))
                 return
             verdict = judgement.decision.verdict if judgement is not None else None
             reason = result.reason
@@ -716,15 +730,16 @@ class StageJobHandler:
             )
         else:
             reason = result.reason or f"stage {job.stage} failed"
-            await self._fail(job, stage, reason, attempt=attempt)
+            await self._fail(job, stage, reason, attempt=attempt, failure=result.failure or StageFailure.UNSPECIFIED)
 
-    async def _fail(self, job: StageJob, stage: Stage[Any], reason: str, *, attempt: int) -> None:
+    async def _fail(self, job: StageJob, stage: Stage[Any], reason: str, *, attempt: int, failure: StageFailure) -> None:
         # A failure always says why: an empty or blank reason (an exception with no message) would leave a record FAILED
         # with nothing to read.
         reason = reason.strip() or f"stage {job.stage} failed (no further detail was reported)"
         if not await self._settle(job, ProgressStatus.FAILED, attempt=attempt, reason=reason):
             return
-        note(stage_outcome="failed")
+        # The reason can quote the document, so the end line leaves it out: the code is what says why there.
+        note(stage_outcome="failed", stage_failure=failure.value)
         followed_up = True
         if stage.headline is not None:
             updated = await self._headlines.set_headline(

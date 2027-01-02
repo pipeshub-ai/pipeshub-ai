@@ -10,7 +10,12 @@ from app.modules.named_entities.domain.models import (
     NamedEntityExtraction,
 )
 from app.modules.pipeline.leases import RecordBusy, RevisionSuperseded
-from app.modules.pipeline.models import Priority, StageJob, StageOutcome
+from app.modules.pipeline.models import (
+    Priority,
+    StageFailure,
+    StageJob,
+    StageOutcome,
+)
 from app.modules.pipeline.policy import DEFAULT_POLICY, PipelinePolicy
 from app.modules.pipeline.stage import Deadline
 from app.modules.pipeline.stages.entities import EntitiesStage
@@ -127,6 +132,7 @@ async def test_a_document_over_the_size_limit_is_settled_and_not_retried() -> No
     io.extraction = NamedEntityExtraction(status="FAILED", termination_reason="too_large")
     result = await EntitiesStage().run(_job(), io)
     assert result.outcome is StageOutcome.FAILED and "too large" in (result.reason or "")
+    assert result.failure is StageFailure.TOO_LARGE
     assert io.saved == []
 
 

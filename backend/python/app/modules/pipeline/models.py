@@ -115,6 +115,28 @@ class StageOutcome(StrEnum):
     FAILED = "failed"
 
 
+class StageFailure(StrEnum):
+    """Why a stage job ended for good, as ``stage_failure`` on its ``index.end`` line (docs/logging.md, "Indexing").
+
+    The failure's own text can quote the document, so it stays in the stage state; these fixed codes are safe to log."""
+
+    # The pause budget (``pause_budget``): its failed sends are used up, or the job waited as long as it may.
+    SENDS_SPENT = "sends_spent"
+    WAIT_LIMIT = "wait_limit"
+    # Refused before its first run: the budget is shared by identical content, which already used it up.
+    IDENTICAL_CONTENT_FAILED = "identical_content_failed"
+    MODEL_ACCESS_REFUSED = "model_access_refused"
+    CONTENT_FILTERED = "content_filtered"
+    TOO_LARGE = "too_large"
+    EXTRACTION_SERVICE_REFUSED = "extraction_service_refused"
+    AI_MODE_NOT_UNDERSTOOD = "ai_mode_not_understood"
+    # The message is not a stage job, or names a stage this process does not run: nothing was claimed.
+    INVALID_JOB = "invalid_job"
+    UNKNOWN_STAGE = "unknown_stage"
+    # The stage failed without naming one of the above.
+    UNSPECIFIED = "unspecified"
+
+
 def stage_state_key(virtual_record_id: str, rev: str, stage: str) -> str:
     return f"{virtual_record_id}:{rev}:{stage}"
 
@@ -274,6 +296,8 @@ class StageResult(BaseModel):
     # Blocks embedded, entities found, and so on.
     items: int = Field(default=0, ge=0)
     reason: str | None = None
+    # Why a FAILED outcome failed, for the job's end line. Not stored.
+    failure: StageFailure | None = None
     retry_after_s: float | None = Field(default=None, ge=0)
     record_view: RecordView | None = None
     # Kept with the stage's state on COMPLETED (see StageState.output), and with the pause budget on PAUSED (or, when the
