@@ -48,6 +48,40 @@ MAX_FETCHED_ATTRIBUTES = attribute_kit.MAX_FETCHED_FIELDS
 #: Whoever may read an issue: Jira shows a field to every reader of the issue or to none of them.
 ISSUE_READER = "issue_reader"
 
+_BUILT_IN = "com.atlassian.jira.plugin.system.customfieldtypes:"
+#: Jira's built-in custom field types, by the type keys ``POST /rest/api/3/field`` lists (``CustomFieldDefinitionJsonBean``
+#: in the REST v3 spec), each with its attribute type and whether it holds one value or several (the spec's default
+#: value kinds: ``user.single`` / ``multi.user.select``, ``version.single`` / ``version.multiple``,
+#: ``grouppicker.single`` / ``grouppicker.multiple``, ``option.single`` / ``option.multiple``). A user picker's, version
+#: picker's and group picker's type is taken only from here, never from ``schema.type``.
+_BUILT_IN_TYPES: dict[str, tuple[AttributeType, Cardinality]] = {
+    **{_BUILT_IN + k: v for k, v in {
+        "select": (AttributeType.KEYWORD, Cardinality.ONE),
+        "radiobuttons": (AttributeType.KEYWORD, Cardinality.ONE),
+        "multiselect": (AttributeType.KEYWORD, Cardinality.MANY),
+        "multicheckboxes": (AttributeType.KEYWORD, Cardinality.MANY),
+        "cascadingselect": (AttributeType.KEYWORD, Cardinality.ONE),
+        "datepicker": (AttributeType.DATE, Cardinality.ONE),
+        "datetime": (AttributeType.DATE, Cardinality.ONE),
+        "float": (AttributeType.NUMBER, Cardinality.ONE),
+        "importid": (AttributeType.NUMBER, Cardinality.ONE),
+        "labels": (AttributeType.KEYWORD, Cardinality.MANY),
+        "textfield": (AttributeType.KEYWORD, Cardinality.ONE),
+        "url": (AttributeType.KEYWORD, Cardinality.ONE),
+        "readonlyfield": (AttributeType.KEYWORD, Cardinality.ONE),
+        "userpicker": (AttributeType.PERSON, Cardinality.ONE),
+        "multiuserpicker": (AttributeType.PERSON, Cardinality.MANY),
+        "version": (AttributeType.KEYWORD, Cardinality.ONE),
+        "multiversion": (AttributeType.KEYWORD, Cardinality.MANY),
+        "grouppicker": (AttributeType.KEYWORD, Cardinality.ONE),
+        "multigrouppicker": (AttributeType.KEYWORD, Cardinality.MANY),
+    }.items()},
+    # The Team field: its schema type is ``any``; its value is a team by ``name``
+    # (https://developer.atlassian.com/platform/teams/components/team-field-in-jira-rest-api).
+    "com.atlassian.teams:rm-teams-custom-field-team": (AttributeType.KEYWORD, Cardinality.ONE),
+}
+#: Any other custom type (Jira Software's, an app's) is typed by ``schema.type`` as before, and only as a number, a
+#: date, an option or a string: never a person, a version or a group.
 _SCALAR_TYPES: dict[str, AttributeType] = {
     "number": AttributeType.NUMBER,
     "date": AttributeType.DATE,
@@ -55,23 +89,15 @@ _SCALAR_TYPES: dict[str, AttributeType] = {
     "string": AttributeType.KEYWORD,
     "option": AttributeType.KEYWORD,
     "option-with-child": AttributeType.KEYWORD,
-    "user": AttributeType.PERSON,
-    "version": AttributeType.KEYWORD,
-    "group": AttributeType.KEYWORD,
 }
-_ARRAY_ITEMS: dict[str, AttributeType] = {
-    "option": AttributeType.KEYWORD,
-    "string": AttributeType.KEYWORD,
-    "user": AttributeType.PERSON,
-    "version": AttributeType.KEYWORD,
-    "group": AttributeType.KEYWORD,
-}
+_ARRAY_ITEMS: dict[str, AttributeType] = {"option": AttributeType.KEYWORD, "string": AttributeType.KEYWORD}
 #: Custom type prefixes of Jira's own fields (and Jira Software's and Service Management's): Jira shows their values to
 #: every reader of the issue. Any other type is an app's, whose values the app may hide from some readers.
 _JIRA_OWN_TYPE_PREFIXES = ("com.atlassian.", "com.pyxis.greenhopper.jira:")
-#: Custom types whose string values are long text or machinery, not values to filter on.
+#: Custom types whose values are long text, a project the reader may not open, or machinery, not values to filter on.
 _SKIPPED_CUSTOM = frozenset({
-    "com.atlassian.jira.plugin.system.customfieldtypes:textarea",
+    _BUILT_IN + "textarea",
+    _BUILT_IN + "project",
     "com.pyxis.greenhopper.jira:gh-lexo-rank",
     "com.pyxis.greenhopper.jira:gh-epic-color",
     "com.pyxis.greenhopper.jira:gh-sprint",
@@ -79,36 +105,38 @@ _SKIPPED_CUSTOM = frozenset({
 })
 
 
-#: The Team field, by its custom type: its schema type is ``any``, so the type says nothing. Its value is a team by
-#: ``name`` (https://developer.atlassian.com/platform/teams/components/team-field-in-jira-rest-api).
-_TEAM_CUSTOM = frozenset({
-    "com.atlassian.teams:rm-teams-custom-field-team",
-    "com.atlassian.jira.plugin.system.customfieldtypes:atlassian-team",
-})
+def _custom(field_def: Mapping[str, Any]) -> str:
+    schema = field_def.get("schema") or {}
+    return str(schema.get("custom") or "") if isinstance(schema, Mapping) else ""
 
 
 def attribute_type(field_def: Mapping[str, Any]) -> AttributeType | None:
     schema = field_def.get("schema") or {}
-    if not isinstance(schema, Mapping) or str(schema.get("custom") or "") in _SKIPPED_CUSTOM:
+    custom = _custom(field_def)
+    if not isinstance(schema, Mapping) or custom in _SKIPPED_CUSTOM:
         return None
-    if str(schema.get("custom") or "") in _TEAM_CUSTOM:
-        return AttributeType.KEYWORD
+    if custom in _BUILT_IN_TYPES:
+        return _BUILT_IN_TYPES[custom][0]
+    if custom.startswith(_BUILT_IN):
+        # A built-in type the spec does not list: not typed from a guess.
+        return None
     kind = str(schema.get("type") or "")
     if kind == "array":
         return _ARRAY_ITEMS.get(str(schema.get("items") or ""))
     return _SCALAR_TYPES.get(kind)
 
 
-def _is_array(field_def: Mapping[str, Any]) -> bool:
+def _cardinality(field_def: Mapping[str, Any]) -> Cardinality:
+    custom = _custom(field_def)
+    if custom in _BUILT_IN_TYPES:
+        return _BUILT_IN_TYPES[custom][1]
     schema = field_def.get("schema") or {}
-    return isinstance(schema, Mapping) and str(schema.get("type") or "") == "array"
+    return Cardinality.MANY if isinstance(schema, Mapping) and str(schema.get("type") or "") == "array" else Cardinality.ONE
 
 
 def _audiences(field_def: Mapping[str, Any]) -> frozenset[str] | None:
     """Every issue reader for a field of Jira's own type; None (not said, so restricted) for an app's."""
-    schema = field_def.get("schema") or {}
-    custom = str(schema.get("custom") or "") if isinstance(schema, Mapping) else ""
-    return JiraAttributeSource.record_audiences if custom.startswith(_JIRA_OWN_TYPE_PREFIXES) else None
+    return JiraAttributeSource.record_audiences if _custom(field_def).startswith(_JIRA_OWN_TYPE_PREFIXES) else None
 
 
 def _person(user: Mapping[str, Any]) -> Any:  # noqa: ANN401
@@ -141,7 +169,7 @@ class JiraAttributeSource(AttributeSource):
             field_id=field_id, label=name, type=attr_type, audiences=_audiences(raw),
             aliases=tuple(str(c) for c in raw.get("clauseNames") or () if str(c) != field_id and "[" not in str(c)),
             # A multi select or a labels-like list holds several values: each is matched and grouped on its own.
-            cardinality=Cardinality.MANY if _is_array(raw) else Cardinality.ONE,
+            cardinality=_cardinality(raw),
         )
 
     def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
