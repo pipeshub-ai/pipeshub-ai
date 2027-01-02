@@ -492,8 +492,9 @@ def canonical_field(name: str) -> str:
 # Where the fields only one record type has are found; said wherever the fields are listed without them. It names only
 # fields the registry has, so a model is never sent after one that does not exist.
 LAZY_FIELDS_POINTER = 'Fields that only one record type has are not listed: pass describe=["MAIL"] (a record type) for ' \
-    "mail's sender, recipient, subject, attachment and thread fields, and describe=[\"FILE\"] for is_folder. Folders " \
-    'are FILE records too: a count or list of files adds {"field": "is_folder", "in": ["FALSE"]}.'
+    "mail's sender, recipient, subject, attachment and thread fields, describe=[\"FILE\"] for is_folder, and " \
+    'describe=["PULL_REQUEST"] for draft and requested_team. Folders are FILE records too: a count or list of files ' \
+    'adds {"field": "is_folder", "in": ["FALSE"]}.'
 
 
 def field(name: str) -> RecordField:

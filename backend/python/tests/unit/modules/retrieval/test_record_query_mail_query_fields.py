@@ -644,14 +644,15 @@ def test_the_base_text_lists_no_lazy_field_and_points_to_describe_mail() -> None
         assert not re.search(rf"\b{name}\b", base), name
         assert not re.search(rf"\b{name}\b", work_guide()), name
     assert LAZY_FIELDS_POINTER == ('Fields that only one record type has are not listed: pass describe=["MAIL"] (a record '
-                                   "type) for mail's sender, recipient, subject, attachment and thread fields, and "
-                                   'describe=["FILE"] for is_folder. Folders are FILE records too: a count or list of '
-                                   'files adds {"field": "is_folder", "in": ["FALSE"]}.')
-    assert LAZY_TYPES == MAIL_TYPES | {"FILE"}
+                                   "type) for mail's sender, recipient, subject, attachment and thread fields, "
+                                   'describe=["FILE"] for is_folder, and describe=["PULL_REQUEST"] for draft and '
+                                   'requested_team. Folders are FILE records too: a count or list of files adds '
+                                   '{"field": "is_folder", "in": ["FALSE"]}.')
+    assert LAZY_TYPES == MAIL_TYPES | {"FILE", "PULL_REQUEST"}
 
 
 def test_the_pointer_promises_only_fields_describe_mail_lists() -> None:
-    named = re.search(r"for mail's (.+) fields, and", LAZY_FIELDS_POINTER).group(1).replace(" and ", ", ").split(", ")
+    named = re.search(r"for mail's (.+) fields, describe", LAZY_FIELDS_POINTER).group(1).replace(" and ", ", ").split(", ")
     lazy = [n for n, f in FIELDS.items() if f.lazy and f.record_types and f.record_types <= MAIL_TYPES]
     # Every other lazy field is named in the pointer by its own name.
     assert all(n in LAZY_FIELDS_POINTER for n, f in FIELDS.items() if f.lazy and n not in lazy)
