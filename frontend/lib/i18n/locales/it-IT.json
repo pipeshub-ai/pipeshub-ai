@@ -4597,7 +4597,7 @@
         "saved": "Salvato.",
         "saveError": "Impossibile salvare la conservazione delle chat.",
         "confirmTitle": "Eliminare le chat vecchie?",
-        "confirmMessage": "Le chat non usate da {{days}} giorni verranno eliminate per tutti nell'organizzazione. Le chat eliminate non si possono ripristinare dall'app.",
+        "confirmMessage": "Le chat non usate da {{days}} giorni verranno eliminate per tutti nell'organizzazione. Le chat eliminate non si possono ripristinare dall'app. Le chat fissate, archiviate e temporanee vengono mantenute.",
         "confirmButton": "Attiva l'eliminazione",
         "confirmPreviewTitle": "Attivare l'anteprima?",
         "confirmPreviewMessage": "L'anteprima conta soltanto le chat non usate da {{days}} giorni e registra il numero sul server. Non viene eliminato nulla finché non disattivi l'anteprima.",

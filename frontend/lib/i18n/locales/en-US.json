@@ -4601,7 +4601,7 @@
         "saved": "Saved.",
         "saveError": "Couldn't save chat retention.",
         "confirmTitle": "Delete old chats?",
-        "confirmMessage": "Chats not used for {{days}} days will be deleted for everyone in the organization. Deleted chats can't be brought back from the app.",
+        "confirmMessage": "Chats not used for {{days}} days will be deleted for everyone in the organization. Deleted chats can't be brought back from the app. Pinned, archived and temporary chats are kept.",
         "confirmButton": "Turn on deletion",
         "confirmPreviewTitle": "Turn on the preview?",
         "confirmPreviewMessage": "The preview only counts the chats not used for {{days}} days and logs the number on the server. Nothing is deleted until you turn the preview off.",

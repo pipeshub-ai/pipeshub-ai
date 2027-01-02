@@ -4487,7 +4487,7 @@
         "saved": "Gespeichert.",
         "saveError": "Die Chat-Aufbewahrung konnte nicht gespeichert werden.",
         "confirmTitle": "Alte Chats löschen?",
-        "confirmMessage": "Chats, die {{days}} Tage nicht genutzt wurden, werden für alle in der Organisation gelöscht. Gelöschte Chats lassen sich in der App nicht wiederherstellen.",
+        "confirmMessage": "Chats, die {{days}} Tage nicht genutzt wurden, werden für alle in der Organisation gelöscht. Gelöschte Chats lassen sich in der App nicht wiederherstellen. Angeheftete, archivierte und temporäre Chats bleiben erhalten.",
         "confirmButton": "Löschen aktivieren",
         "confirmPreviewTitle": "Vorschau aktivieren?",
         "confirmPreviewMessage": "Die Vorschau zählt nur die Chats, die {{days}} Tage nicht genutzt wurden, und protokolliert die Zahl auf dem Server. Es wird nichts gelöscht, bis Sie die Vorschau ausschalten.",

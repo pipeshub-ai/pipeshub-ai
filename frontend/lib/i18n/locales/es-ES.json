@@ -4542,7 +4542,7 @@
         "saved": "Guardado.",
         "saveError": "No se pudo guardar la retención de chats.",
         "confirmTitle": "¿Eliminar chats antiguos?",
-        "confirmMessage": "Los chats sin uso durante {{days}} días se eliminarán para todos en la organización. Los chats eliminados no se pueden recuperar desde la aplicación.",
+        "confirmMessage": "Los chats sin uso durante {{days}} días se eliminarán para todos en la organización. Los chats eliminados no se pueden recuperar desde la aplicación. Los chats fijados, archivados y temporales se conservan.",
         "confirmButton": "Activar la eliminación",
         "confirmPreviewTitle": "¿Activar la vista previa?",
         "confirmPreviewMessage": "La vista previa solo cuenta los chats sin uso durante {{days}} días y registra el número en el servidor. No se elimina nada hasta que desactives la vista previa.",

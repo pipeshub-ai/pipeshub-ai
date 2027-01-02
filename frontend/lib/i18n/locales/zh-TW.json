@@ -4562,7 +4562,7 @@
         "saved": "已儲存。",
         "saveError": "無法儲存聊天保留設定。",
         "confirmTitle": "刪除舊聊天？",
-        "confirmMessage": "超過 {{days}} 天未使用的聊天將為組織中的所有人刪除。已刪除的聊天無法在應用程式中復原。",
+        "confirmMessage": "超過 {{days}} 天未使用的聊天將為組織中的所有人刪除。已刪除的聊天無法在應用程式中復原。已釘選、已封存和暫時的聊天會保留。",
         "confirmButton": "開啟刪除",
         "confirmPreviewTitle": "開啟預覽？",
         "confirmPreviewMessage": "預覽只會統計超過 {{days}} 天未使用的聊天數量，並將數量記錄在伺服器上。在你關閉預覽之前不會刪除任何內容。",

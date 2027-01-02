@@ -4735,7 +4735,7 @@
         "saved": "Uloženo.",
         "saveError": "Uchování chatů se nepodařilo uložit.",
         "confirmTitle": "Smazat staré chaty?",
-        "confirmMessage": "Chaty nepoužité {{days}} dní se smažou pro všechny v organizaci. Smazané chaty nelze z aplikace obnovit.",
+        "confirmMessage": "Chaty nepoužité {{days}} dní se smažou pro všechny v organizaci. Smazané chaty nelze z aplikace obnovit. Připnuté, archivované a dočasné chaty zůstanou.",
         "confirmButton": "Zapnout mazání",
         "confirmPreviewTitle": "Zapnout náhled?",
         "confirmPreviewMessage": "Náhled jen spočítá chaty nepoužité {{days}} dní a počet zapíše do protokolu serveru. Nic se nemaže, dokud náhled nevypnete.",
