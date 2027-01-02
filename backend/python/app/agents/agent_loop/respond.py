@@ -87,6 +87,7 @@ from app.agents.agent_loop.reasoning_persistence import (
 from app.agents.agent_loop.tool_approvals import PENDING_MESSAGE, RESUMING
 from app.models.citation_source import count_live_citations
 from app.modules.agents.qna.helpers import _tool_names_and_results_from_state
+from app.modules.retrieval.retrieved_review import review_notice_due, with_review_notice
 from app.utils.email_domain import domain_from_email
 from app.utils.citations import normalize_citations_and_chunks
 from app.utils.diff_blocks import repair_diff_blocks
@@ -421,7 +422,8 @@ class AnswerFinalizer:
 
         if not agent_output or not agent_output.strip():
             log.warning("AnswerFinalizer: empty response, using fallback")
-            answer_text = _EMPTY_ANSWER_FALLBACK
+            # A strict request whose review failed says so here too: the model wrote nothing to carry it.
+            answer_text = with_review_notice(_EMPTY_ANSWER_FALLBACK, state)
             fallback_response = {
                 "answer": answer_text,
                 "citations": [],
@@ -477,6 +479,10 @@ class AnswerFinalizer:
         ended_on_it = awaiting_approval and clean_output.strip() == str(pending_message).strip()
         if awaiting_approval and not ended_on_it:
             clean_output = f"{clean_output.rstrip()}\n\n{pending_message}"
+        # A strict request whose review failed: the answer says so, once.
+        notice_added = review_notice_due(state)
+        if notice_added:
+            clean_output = with_review_notice(clean_output, state)
         self._attach_parts(completion_data, final_text=clean_output, append=ended_on_it)
 
         parts = completion_data.get("parts")
@@ -559,7 +565,7 @@ class AnswerFinalizer:
         # and leave `---\nConfidence: High` on screen (see agui-event-handler).
         for evt in self._context.formatter.answer_delta(
             self._context,
-            chunk=normalized if streamed_answer.strip() != agent_output.strip() else "",
+            chunk=normalized if notice_added or streamed_answer.strip() != agent_output.strip() else "",
             accumulated=normalized, citations=citations, confidence=confidence,
             raw_length=len(agent_output),
         ):

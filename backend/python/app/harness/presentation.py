@@ -718,6 +718,11 @@ class PipesHubPresenter:
         for key in ("answerMatchType", "errorCode"):
             if completion.get(key):
                 data[key] = str(completion[key])
+        if prose is not None:
+            from app.modules.retrieval.retrieved_review import with_review_notice
+
+            # The finalizer added the notice of a strict request whose review failed to its own text; this replaces it.
+            prose = with_review_notice(prose, context.tool_state)
         if prose is not None and prose != data["answer"]:
             said = data["answer"]
             data["answer"] = prose

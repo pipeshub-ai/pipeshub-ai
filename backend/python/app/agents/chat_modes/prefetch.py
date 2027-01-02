@@ -13,6 +13,7 @@ numbering stays on one `CitationRefMapper` across both.
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -33,6 +34,22 @@ from app.modules.retrieval.context.targeted import (
     targeted_retrieval_enabled,
 )
 from app.modules.retrieval.context.units import unit_children
+from app.modules.retrieval.retrieved_review import (
+    REVIEW_STRICT_STATE_KEY,
+    RetrievedResults,
+    ReviewAdmission,
+    keep_items,
+    merge_requeried,
+    record_id_of,
+    requery_chosen,
+    review_call,
+    review_clock,
+    review_deadline,
+    reviewing,
+    vrids_of,
+    with_cited_docs,
+    withheld_by,
+)
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget, is_base64_image
 from app.utils.encryption.encryption_service import SecretUnavailable
@@ -40,6 +57,7 @@ from app.utils.error_class import failure_reason, log_failure
 
 if TYPE_CHECKING:
     import logging
+    from collections.abc import Mapping
 
     from app.modules.retrieval.context.hit_choice import HitChoice
     from app.modules.transformers.blob_storage import BlobStorage
@@ -52,6 +70,7 @@ __all__ = [
     "PrefetchResult",
     "filter_notice_constraint",
     "prefetch_retrieval",
+    "review_notice_constraint",
     "search_failure_constraint",
     "search_incomplete_constraint",
 ]
@@ -116,6 +135,9 @@ class PrefetchResult:
     failure_notice: str | None = field(default=None)
     # The search ran, but part of the index did not answer.
     incomplete_notice: str | None = field(default=None)
+    # Why what the review chose is not all of the context (a chosen record's passages could not be added, or the
+    # whole result was dropped); the answer must say so.
+    review_notice: str | None = field(default=None)
     # What a choice among the matches says of itself (``HitChoice.note``).
     chosen_note: str = field(default="")
 
@@ -149,6 +171,7 @@ async def prefetch_retrieval(
     can_fetch: bool = True,
     time_range: dict[str, int] | None = None,
     code_vector_scope: str | None = None,
+    review_context: Mapping[str, Any] | None = None,
     admit_ids: "AdmitIds | None" = None,
     choice: "HitChoice | None" = None,
 ) -> PrefetchResult | None:
@@ -170,6 +193,10 @@ async def prefetch_retrieval(
     orphan refs those tools already registered. See `chat_modes/setup.py`'s
     `_produce()` for the call site this matters for.
 
+    `review_context`, when given, is the request's chat state: the search's results are reviewed
+    (`modules/retrieval/retrieved_review`) before anything is built from them, so the context, the record map and the
+    tool records hold only the records the review keeps.
+
     `image_admission`, when given, is the request's arbiter: images prefetch
     attaches count against the model's cap, and a later search sees them as
     already sent.
@@ -189,6 +216,10 @@ async def prefetch_retrieval(
         return None
 
     ref_mapper = ref_mapper if ref_mapper is not None else CitationRefMapper()
+    review_admissions: list[Any] | None = (
+        [] if review_context is not None and reviewing(review_context) else None
+    )
+    sink = {} if review_admissions is None else {"admission_sink": review_admissions}
     try:
         result = await retrieval_service.search_with_filters(
             queries=[query],
@@ -200,8 +231,11 @@ async def prefetch_retrieval(
             caller_user_id=caller_user_id,
             # Only when set, so a turn without the option makes the call it always made.
             **({"code_vector_scope": code_vector_scope} if code_vector_scope else {}),
+            **sink,
             evidence_for=query,
         )
+        # The search's results are known now: their review answers by this moment plus its budget.
+        known_at = review_clock()
     except (ConfigStoreUnavailable, SecretUnavailable):
         # The settings the search needs cannot be reached or read: the turn fails now (503), instead of answering
         # without the knowledge it was asked to search, or retrying a search that cannot run.
@@ -252,6 +286,52 @@ async def prefetch_retrieval(
     incomplete_notice = result.get("searchIncomplete") or None
     search_results = result.get("searchResults", [])
     virtual_to_record_map = result.get("virtual_to_record_map", {})
+    review_notice: str | None = None
+    not_kept: set[str] = set()
+    # A strict request reviews an empty search too, so a review that cannot run is told, not read as nothing found.
+    if review_admissions is not None and review_context is not None and (
+        search_results or review_context.get(REVIEW_STRICT_STATE_KEY)
+    ):
+        call_id = uuid.uuid4().hex
+        cited = {vrid: rid for vrid, record in virtual_to_record_map.items() if (rid := record_id_of(record))}
+        review = await review_call(
+            review_context, call_id,
+            RetrievedResults(
+                ranked=vrids_of(search_results), admission=ReviewAdmission(review_admissions, cited), cited=cited,
+            ),
+            review_deadline(review_context, known_at),
+            records=virtual_to_record_map,
+        )
+        if review.dropped:
+            return PrefetchResult(
+                formatted_context="",
+                final_results=[],
+                virtual_record_id_to_result={},
+                tool_records=[],
+                citation_ref_mapper=ref_mapper,
+                is_empty=True,
+                review_notice=review.notice,
+            )
+        if review.keep is not None or review.cite_docs or review.requery_vrids:
+
+            async def _requery(vrids: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                again = await retrieval_service.search_with_filters(
+                    queries=[query], org_id=org_id, user_id=user_id, limit=limit, filter_groups=filters,
+                    caller_user_id=caller_user_id, virtual_record_ids_from_tool=vrids, time_range=time_range,
+                    **({"code_vector_scope": code_vector_scope} if code_vector_scope else {}), **sink,
+                )
+                if again.get("status_code", 200) in _RETRIEVAL_ERROR_STATUS_CODES | {_FILTER_REFUSED_STATUS_CODE}:
+                    raise RuntimeError("the narrowed search failed")
+                return again.get("searchResults", []), again.get("virtual_to_record_map", {})
+
+            again = await requery_chosen(review_context, call_id, review, _requery, narrowing=None)
+            # A dropped hit the second review accepted is shown after all; one it rejected is withheld too.
+            not_kept = set(withheld_by(review, vrids_of(search_results), again))
+            search_results, virtual_to_record_map = merge_requeried(
+                keep_items(review, search_results), with_cited_docs(review, virtual_to_record_map), again,
+            )
+            review_notice = again.notice
+    # After the review: what the review kept or re-searched passes the choice like any match.
     if choice is not None:
         search_results = await choice.matches(search_results, hit_records(virtual_to_record_map))
 
@@ -269,9 +349,13 @@ async def prefetch_retrieval(
         virtual_to_record_map,
         is_multimodal_llm=is_multimodal_llm,
         include_fk_children=True,
+        # A table the review left out must not come back as one a kept table names by its keys.
+        withheld=not_kept,
         evidence=result.get("evidencePlan"),
     )
-    virtual_record_id_to_result = knowledge.virtual_record_id_to_result
+    virtual_record_id_to_result = {
+        vrid: record for vrid, record in knowledge.virtual_record_id_to_result.items() if vrid not in not_kept
+    } if not_kept else knowledge.virtual_record_id_to_result
     if knowledge.storage_incomplete and not incomplete_notice:
         # A record of the page could not be read for the answer: the model is told, as for a partial page.
         incomplete_notice = degraded_notice.STORAGE_INCOMPLETE_MESSAGE
@@ -285,6 +369,7 @@ async def prefetch_retrieval(
             is_empty=True,
             # Nothing found in the part that answered is no finding at all.
             failure_notice=incomplete_notice,
+            review_notice=review_notice,
             chosen_note=choice_note(choice),
         )
 
@@ -355,6 +440,7 @@ async def prefetch_retrieval(
         ranked_results=rendered.ranked,
         incomplete_notice=incomplete_notice,
         failure_notice=None if formatted_context.strip() else incomplete_notice,
+        review_notice=review_notice,
         chosen_note=choice_note(choice),
     )
 
@@ -381,6 +467,11 @@ def filter_notice_constraint(notice: str) -> str:
         f"The filter on this question could not be applied: {notice} Tell the user this, "
         "and how to narrow the filter. Do not answer as if no documents matched."
     )
+
+
+def review_notice_constraint(notice: str) -> str:
+    """What the model is told when a record the person chose could not be fully loaded."""
+    return f"{notice} Tell the user this. Do not answer as if that document had been read in full."
 
 
 def search_failure_constraint(notice: str, *, can_search: bool) -> str:

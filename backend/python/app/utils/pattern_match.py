@@ -2384,6 +2384,7 @@ async def merge_pattern_match_results(
     coverage: PatternMatchCoverage | None = None,
     caller_user_id: str | None = None,
     publications: "PublicationReads | None" = None,
+    cite_as: Mapping[str, str] | None = None,
 ) -> list[dict]:
     """Dedup → permission check → time-range filter → fetch blob → flatten.
 
@@ -2400,6 +2401,11 @@ async def merge_pattern_match_results(
 
     With a *caller_user_id* other than *user_id* (an agent searching for its
     caller) the read gate decides each hit for both, before the cap.
+
+    *cite_as* (a virtual record id to a record id) is the copy a review of the
+    call chose to cite, admitted for that id by the call's own searches: a hit
+    this check admits cites that copy, which then goes through every check
+    below as the copy it would have picked does.
     """
     scope = requested_scope_ids(filters)
     # Strict with no app named means nothing, unless a selection below app level
@@ -2464,6 +2470,9 @@ async def merge_pattern_match_results(
             "Pattern match: %d records checked, none accessible", len(new_records)
         )
         return []
+
+    if cite_as:
+        accessible_vrids = {vrid: cite_as.get(vrid, rid) for vrid, rid in accessible_vrids.items()}
 
     accessible_records = [
         r for r in new_records if r.get("virtual_record_id") in accessible_vrids
