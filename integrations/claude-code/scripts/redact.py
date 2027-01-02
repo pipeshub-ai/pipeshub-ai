@@ -33,13 +33,17 @@ _COLON = re.compile(
 )
 # A curl command up to its line's end, lines continued with a backslash included. `-u` means other things elsewhere
 # (`docker run -u 1000:1000`), so its value is looked for only in here.
-_CURL = re.compile(r"\bcurl\b(?:[^\\\n]+|\\(?:\r\n|[\s\S]))*")
-# `-u user:password`, also as `-sSu`, `-uuser:password`, `--user=`, for a proxy, quoted, or as items of a list. A quoted
-# password ends at its quote, any other at a space or the end of the shell word.
+_CURL = re.compile(r"(?i)\bcurl\b(?:[^\\\n]+|\\(?:\r\n|[\s\S]))*")
+# `-u user:password`, also as `-sSu`, `-uuser:password`, `--user=`, for a proxy, quoted, or as items of a list. The
+# password's three forms, in order: opened by `\"` (a command inside a string), it ends at the next `\"`, and `\\\"` is
+# part of it; opened by a plain quote, it ends at the next plain one, and `\"` and `'\''` are part of it; unquoted, it
+# ends at a space or the end of the shell word, and `\"` is part of it only when a word character follows.
 _CURL_USER = re.compile(
     r"""((?<![^\s"',\[])(?:--(?:proxy-)?user(?![\w\-])|-[#0-46afgijklnpqsvBGIJLNORSZ]{0,12}[uU])"""
-    r"""(?:\\?["'],)?[\s=\\,]{0,40}(["'])?[^\s"':]{0,200}:)(?!//|[\s$<`«])"""
-    r"""(?(2)(?:(?!\\?\2)[^\n])+|(?:\\[^\s"']|[^\s"'\\`;|&)])+)"""
+    r"""(?:\\?["'],)?[\s=\\,]{0,40}(?:(?<=\\)(["'])|(?<!\\)(["']))?[^\s"':]{0,200}:)(?!//|[\s$<`«])"""
+    r"""(?(2)(?:\\\\(?:\\[^\n])?|\\(?!\2)|(?!\2)[^\n\\])+"""
+    r"""|(?(3)(?:\3\\\3\3|\\[^\n]?|(?!\3)[^\n\\])+"""
+    r"""|(?:\\[^\s"']|\\["'](?=\w)|[^\s"'\\`;|&)])+))"""
 )
 
 
@@ -68,6 +72,6 @@ def redact_text(text: str) -> str:
         text = _FLAG.sub(_value("flag-secret", 3), text)
     if ":" in text:
         text = _COLON.sub(_value("named-secret", 2), text)
-        if "curl" in text:
+        if "curl" in lowered:
             text = _CURL.sub(lambda c: _CURL_USER.sub(lambda m: m.group(1) + _MARK.format("curl-password"), c.group(0)), text)
     return text

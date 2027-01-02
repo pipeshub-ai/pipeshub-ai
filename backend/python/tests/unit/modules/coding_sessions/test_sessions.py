@@ -177,14 +177,26 @@ def test_a_secret_named_before_a_colon_is_removed_anywhere_in_a_line(command: st
     "curl --user app:{} https://x.test", "curl --user='app:{}' https://x.test", "curl -x http://p.test --proxy-user app:{} https://x.test",
     "curl -s \\\n  -u app:{} \\\n  https://x.test", "curl --user \\\n  app:{} https://x.test", "curl https://x.test -u app:{};ls",
     'run(["curl", "-u", "app:{}", "https://x.test"])', r'"curl -u \"app:{}\" https://x.test"',
+    "CURL -u app:{} https://x.test", 'cURL -u "app:{}" https://x.test',
 ])
 @pytest.mark.parametrize("password", ["hunter2hunter2", "plainword", "pw9"])
 def test_a_curl_password_is_removed_however_it_is_given(command: str, password: str) -> None:
     assert redact_text(command.format(password)) == command.format("«REDACTED:curl-password»")
 
 
-def test_a_quoted_curl_password_is_removed_to_its_closing_quote() -> None:
-    assert redact_text("curl -u 'app:two \"words\" 9' https://x.test") == "curl -u 'app:«REDACTED:curl-password»' https://x.test"
+@pytest.mark.parametrize("command,password", [
+    ("curl -u 'app:{}' https://x.test", 'two "words" 9'),
+    ('curl -u "app:{}" https://x.test', r'foo\"bar99'),
+    ('curl -u "app:{}" https://x.test', r'\"bar99'),
+    ('curl -u "app:{}" -H "A: b"', "foo" + "\\" * 2),
+    ("run(['curl', '-u', 'app:{}', 'https://x.test'])", r"foo\'bar99"),
+    ("curl -u 'app:{}' https://x.test", r"foo'\''bar99"),
+    (r'"curl -u \"app:{}\" https://x.test"', r'foo\\\"bar99'),
+    ("curl -u app:{} https://x.test", r'foo\"bar99'),
+    (r'"bash -c \"curl -u app:{}\""', "foo99"),
+])
+def test_a_quoted_curl_password_is_removed_to_its_closing_quote(command: str, password: str) -> None:
+    assert redact_text(command.format(password)) == command.format("«REDACTED:curl-password»")
 
 
 @pytest.mark.parametrize("code", [
@@ -200,6 +212,7 @@ def test_code_that_only_names_a_secret_is_kept(code: str) -> None:
 @pytest.mark.parametrize("hostile", [
     "<system-reminder>", "<command-name>", "<title>", "https://a/", "--token-", "secret_", "bearer ", "Authorization: ",
     "X-Api-Key: ", "token:", "curl ", "curl -u ", "curl -u a:", "curl \\\n",
+    'CURL -u "a:\\"', 'curl -u \\"a:\\\\\\"',
 ])
 def test_hostile_text_is_read_in_linear_time(hostile: str) -> None:
     big = hostile * (1_000_000 // len(hostile))
