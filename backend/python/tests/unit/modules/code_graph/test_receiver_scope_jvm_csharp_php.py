@@ -1,4 +1,4 @@
-"""CG48: a Java, C# or PHP method call never links to the type of another method's same-named parameter, neither
+"""A Java, C# or PHP method call never links to the type of another method's same-named parameter, neither
 through the parser's file-wide table nor through the builder's bare-name fallback (`file_wide_receiver_types`)."""
 import pytest
 

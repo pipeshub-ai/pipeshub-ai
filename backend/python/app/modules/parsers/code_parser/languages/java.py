@@ -1,4 +1,4 @@
-"""Java receiver types from the binding that reaches the call (CG48).
+"""Java receiver types from the binding that reaches the call.
 
 A receiver `r` in `r.get()` is typed by the latest binding of `r` before the call whose scope holds it: a local of
 its block (or `for`, try resource, catch clause, pattern), a parameter of its method, constructor or lambda, then

@@ -416,7 +416,7 @@ _PY_SUPER = re.compile(r"super\(\s*([A-Za-z_]\w*)\s*,.*\)", re.S)
 _PY_BUILTIN_METHODS = frozenset(
     name for kind in (dict, list, str, set, bytes, tuple, int, float) for name in dir(kind)
 ) | {"read", "readline", "readlines", "write", "close", "seek", "flush", "group", "groups", "groupdict", "span"}
-# Families whose parser types a call-result receiver as `=this.F()` / `=T.F()` / `=f()` (CG48), evaluated by
+# Families whose parser types a call-result receiver as `=this.F()` / `=T.F()` / `=f()`, evaluated by
 # `_call_result` alone: no file-table fallback, which would hand out another method's same-named variable.
 _CALL_TYPED_FAMILIES = frozenset({"jvm", "csharp", "php"})
 _CLASS_ARG_CALLS = frozenset({"createInstance", "get"})

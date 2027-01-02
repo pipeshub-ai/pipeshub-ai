@@ -1,4 +1,4 @@
-"""CG48: a Java, C# or PHP receiver is typed by the binding that reaches the call, never by another method's
+"""A Java, C# or PHP receiver is typed by the binding that reaches the call, never by another method's
 same-named parameter or local (`void f(Request r)` says nothing of `var r = Router.make()` in `g`). A `var x = new T()`
 / `$x = new T()` local is T; a call result is `=this.F()` / `=T.F()` / `=f()` for the builder to type from F's declared
 return type; any other untyped binding (a lambda or foreach variable) shadows and leaves the call untyped. A name no
@@ -84,7 +84,7 @@ def test_php(source: bytes, expected: list) -> None:
     assert _types(source, "php") == expected
 
 
-# Cases from the plan review (fixes/CG48/PLAN-REVIEW.md): forms the plan listed, plus C# top-level statements.
+# Further cases: forms the plan listed, plus C# top-level statements.
 def _t(source: bytes, language: str, name: str) -> list[str | None]:
     return [f.receiver_type for f in parse_code(source, language).pending
             if f.relation == CALLS and f.is_member_call and f.to_name == name]

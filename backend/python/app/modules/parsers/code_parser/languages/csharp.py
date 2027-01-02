@@ -148,7 +148,7 @@ def type_table(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfi
     _returns(root, src, table, cfg)
 
 
-# Receiver types from the binding that reaches the call (CG48): Java's scheme (languages/java.py) on C#'s grammar.
+# Receiver types from the binding that reaches the call: Java's scheme (languages/java.py) on C#'s grammar.
 # A local of its block (`for`, `using`, `foreach`, `catch`, a pattern, `out T x`), a parameter of its method, local
 # function, accessor or lambda, then the enclosing type's fields and properties (and primary-constructor parameters),
 # type by type outward; then a same-file type's member, if every one so named agrees. Never another member's

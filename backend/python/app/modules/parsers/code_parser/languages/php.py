@@ -123,7 +123,7 @@ def type_table(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfi
     _returns(root, src, table, cfg)
 
 
-# Receiver types from the bindings that reach the call (CG48). PHP scopes are functions: a `$r` in `$r->get()` is
+# Receiver types from the bindings that reach the call. PHP scopes are functions: a `$r` in `$r->get()` is
 # typed by its function's (method's, closure's, arrow fn's) bindings before the call, when they agree on one type:
 # a typed parameter, `$r = new T()`, `catch (T $r)`, a copy `$r = $y` (what `$y` is there), and `$r = $this->f()` /
 # `self::f()` / `static::f()` / `T::f()` / `$y->f()` (`$y` typed T) / `$this->p->f()` (property p typed T) / `f()`,
