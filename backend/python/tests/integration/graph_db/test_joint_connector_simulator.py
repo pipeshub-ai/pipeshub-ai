@@ -686,7 +686,7 @@ async def test_box_extension_and_size_filter_with_text(org: Org, monkeypatch: py
         auth={"authType": "API_TOKEN", "clientId": BOX_CLIENT["client_id"], "clientSecret": BOX_CLIENT["client_secret"],
               "enterpriseId": BOX_ENTERPRISE})
     await org.full_sync(connector)
-    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "FILE" and d.get("isFile") is not False]
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "FILE"]
     ids = _by_external(docs)
     assert set(files) <= set(ids), (sorted(set(files) - set(ids)), sorted(ids))
     await org.index(connector, kinds={"FILE"})
@@ -741,7 +741,7 @@ async def test_dropbox_extension_and_size_filter_with_text(org: Org, monkeypatch
         credentials={"access_token": "", "refresh_token": DROPBOX_REFRESH, "token_type": "bearer", "isTeam": True},
         created_by=f"user-{org.user_key[alice.lower()]}")
     await org.full_sync(connector)
-    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "FILE" and d.get("isFile") is not False]
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "FILE"]
     ids = _by_external(docs)
     assert set(key_id.values()) <= set(ids), (sorted(key_id.values()), sorted(ids))
     await org.index(connector, kinds={"FILE"})
@@ -939,6 +939,9 @@ async def test_outlook_mail_fields_with_text(org: Org, monkeypatch: pytest.Monke
     from azure.core.credentials import AccessToken
 
     import app.sources.client.microsoft.microsoft as microsoft_client
+    from app.connectors.sources.microsoft.common.outlook_folders import (
+        IMMUTABLE_ID_TYPE,
+    )
     from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
 
     class Credential:
@@ -972,31 +975,49 @@ async def test_outlook_mail_fields_with_text(org: Org, monkeypatch: pytest.Monke
     def to(*who: str) -> list[dict[str, Any]]:
         return [{"emailAddress": {"address": a}} for a in who]
 
+    # The simulator keeps what a write sent for its whole life, so the other store's run left its mail there too.
+    tag = f"Joint mail {uuid.uuid4().hex[:8]}"
     phrase_body, plain_body = f"Seen near the dock: {PHRASE}.", "Nothing of note."
     note = {"@odata.type": "#microsoft.graph.fileAttachment", "name": "joint-notes.txt", "contentType": "text/plain",
             "contentBytes": base64.b64encode(b"notes").decode()}
     # Sent as alice, as Graph takes a mail to send (https://learn.microsoft.com/en-us/graph/api/user-sendmail, 202;
     # a copy is saved to Sent Items by default), and one draft left in her Drafts.
-    sends = [({"subject": "Joint mail 0", "toRecipients": to(bob["email"]), "attachments": [note]}, phrase_body),
-             ({"subject": "Joint mail 1", "toRecipients": to(bob["email"]), "ccRecipients": to(carol["email"])},
+    sends = [({"subject": f"{tag} 0", "toRecipients": to(bob["email"]), "attachments": [note]}, phrase_body),
+             ({"subject": f"{tag} 1", "toRecipients": to(bob["email"]), "ccRecipients": to(carol["email"])},
               phrase_body),
-             ({"subject": "Joint mail 2", "toRecipients": to(carol["email"], partner)}, plain_body)]
+             ({"subject": f"{tag} 2", "toRecipients": to(carol["email"], partner)}, plain_body)]
     for message, body in sends:
         await sim.call("POST", f"/v1.0/users/{alice['oid']}/sendMail", {
             "message": {**message, "body": {"contentType": "Text", "content": body}}}, ok=(202,))
     await sim.call("POST", f"/v1.0/users/{alice['oid']}/messages", {
-        "subject": "Joint draft", "toRecipients": to(partner), "body": {"contentType": "Text", "content": phrase_body}},
+        "subject": f"{tag} draft", "toRecipients": to(partner), "body": {"contentType": "Text", "content": phrase_body}},
         ok=(201,))
 
-    async def mailbox(person: dict[str, Any]) -> list[dict[str, Any]]:
+    # The id type the connector stores (outlook_folders.prefer_immutable_ids), so served ids match stored ones.
+    immutable = {"Prefer": f'IdType="{IMMUTABLE_ID_TYPE}"'}
+
+    async def pages(path: str) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        path = (f"/v1.0/users/{person['oid']}/messages?$top=1000&$select=id,subject,from,toRecipients,ccRecipients,"
-                "hasAttachments,isDraft,body")
         while path:
-            page = await sim.call("GET", path)
+            page = await sim.call("GET", path, headers=immutable)
             out += page["value"]
             path = (page.get("@odata.nextLink") or "").replace("https://graph.microsoft.com", "")
         return out
+
+    async def mailbox(person: dict[str, Any]) -> list[dict[str, Any]]:
+        """The mail the connector syncs by default, read folder by folder as it walks them: the folder tree listed
+        without includeHiddenFolders, so no hidden folder or any below one, and without Deleted Items and what is
+        below it (OutlookFolders.DEFAULT_EXCLUDED)."""
+        user = f"/v1.0/users/{person['oid']}"
+        deleted = (await sim.call("GET", f"{user}/mailFolders/deleteditems", headers=immutable))["id"]
+        folders = [f["id"] for f in await pages(f"{user}/mailFolders?$top=100") if f["id"] != deleted]
+        for folder in folders:
+            folders += [c["id"] for c in await pages(f"{user}/mailFolders/{folder}/childFolders?$top=100")]
+        served: list[dict[str, Any]] = []
+        for folder in folders:
+            served += await pages(f"{user}/mailFolders/{folder}/messages?$top=1000&$select=id,subject,from,"
+                                  "toRecipients,ccRecipients,hasAttachments,isDraft,body")
+        return list({m["id"]: m for m in served}.values())
 
     connector = await org.add_connector(
         OutlookConnector, Connectors.OUTLOOK.value, "Microsoft",
@@ -1008,7 +1029,7 @@ async def test_outlook_mail_fields_with_text(org: Org, monkeypatch: pytest.Monke
     for email, served in boxes.items():
         missing = {m["id"] for m in served} - set(ids)
         assert not missing, (email, len(missing), sorted(missing)[:3])
-    joint = {m["id"] for served in boxes.values() for m in served if str(m.get("subject", "")).startswith("Joint")}
+    joint = {m["id"] for served in boxes.values() for m in served if str(m.get("subject", "")).startswith(tag)}
     assert len(joint) == 3 + 2 + 2 + 1, len(joint)  # alice's 3 sent and 1 draft, bob's 2, carol's 2
     await org.index(connector, kinds={"MAIL"}, skip=set(ids) - joint)
     apps = [connector.connector_id]

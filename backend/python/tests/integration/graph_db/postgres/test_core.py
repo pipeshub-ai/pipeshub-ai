@@ -212,6 +212,7 @@ CALLS = [
     ("batch_create_edges", ([_EDGE], "belongsTo"), {}),
     ("get_edge", ("x", "things", "y", "things", "belongsTo"), {}),
     ("get_edges_to_node", ("things/y", "belongsTo"), {}),
+    ("get_record_grants", (["k"],), {}),
     ("get_edges_from_node", ("things/x", "belongsTo"), {}),
     ("batch_delete_edges", ([_EDGE], "belongsTo"), {}),
     ("delete_edge", ("x", "things", "y", "things", "belongsTo"), {}),

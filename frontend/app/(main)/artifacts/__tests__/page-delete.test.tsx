@@ -8,6 +8,7 @@ import { ErrorType } from '@/lib/api';
 import { useToastStore } from '@/lib/store/toast-store';
 import type { ArtifactListItem } from '../types';
 import { useArtifactsStore } from '../store';
+import { usePinsStore } from '@/app/components/pins';
 import ArtifactsPage from '../page';
 
 // jsdom has no matchMedia; the artifacts header uses it for the mobile layout.
@@ -143,6 +144,15 @@ function toastTitles() {
 }
 
 describe('deleting an artifact from the gallery', () => {
+  it('takes a pinned file out of the pinned group as well', async () => {
+    usePinsStore.setState({ items: [{ kind: 'artifact', id: OWNED.artifactId, title: OWNED.name, pinnedAt: '2026-05-01T00:00:00.000Z' }] });
+    api.delete.mockResolvedValue(undefined);
+    await renderPage();
+    const dialog = await openDeleteDialog();
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: /delete/i })); });
+    await waitFor(() => expect(usePinsStore.getState().items).toEqual([]));
+  });
+
   it('names the file and its versions in the confirmation', async () => {
     await renderPage();
 

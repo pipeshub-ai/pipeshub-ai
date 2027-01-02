@@ -166,7 +166,9 @@ def make_org(address: str, mail: str, smtp_host: str, smtp_port: int = 1025,
         raise NotOurOrg(f"no new org can be made at {address}: {made.status_code} {made.text[:300]}")
     org = Org(address, made.json()["_id"], mark, Mail(mail.rstrip("/")), admin, {})
     keep(org)  # before anything that can fail: its password must not get lost
-    org.change("POST", "/api/v1/configurationManager/smtpConfig", {"host": smtp_host, "port": smtp_port, "fromEmail": admin.email})
+    # The test mail server offers no encryption, which an install may ask to have said; one that does not know the field drops it.
+    org.change("POST", "/api/v1/configurationManager/smtpConfig",
+               {"host": smtp_host, "port": smtp_port, "fromEmail": admin.email, "allowUnencrypted": True})
     return org
 
 

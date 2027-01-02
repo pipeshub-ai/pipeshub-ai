@@ -146,6 +146,11 @@ export const contentDocs = (): Record<string, unknown[]> => ({
       createdAt: at('2026-03-01T10:00:00.000Z'),
     },
   ],
+  item_pins: [
+    { _id: oid(), orgId: ORG_A, userId: USER_1, kind: 'dashboard', itemId: String(oid()), pinnedAt: at('2026-03-05T10:00:00.123Z'), place: 1 },
+    { _id: oid(), orgId: ORG_A, userId: USER_1, kind: 'artifact', itemId: '0b6f7d0e-5d0c-4f1c-9a53-1f2f3c4d5e6f', pinnedAt: at('2026-03-05T10:00:00.124Z'), place: 2 },
+    { _id: oid(), orgId: ORG_B, userId: USER_2, kind: 'artifact', itemId: '0b6f7d0e-5d0c-4f1c-9a53-1f2f3c4d5e6f', pinnedAt: at('2026-03-05T10:00:00.000Z'), place: 1 },
+  ],
   projects: [
     {
       _id: oid(),

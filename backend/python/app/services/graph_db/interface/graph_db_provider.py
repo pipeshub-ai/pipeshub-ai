@@ -5393,8 +5393,11 @@ class IGraphDBProvider(ABC):
         self,
         record_id: str,
         transaction: str | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict | None:
-        """Get parent folder/kb info for a record."""
+        """Get parent folder/kb info for a record; None at the root. A failed read answers None too, unless
+        ``raise_on_error``."""
         pass
 
     @abstractmethod
@@ -5528,6 +5531,22 @@ class IGraphDBProvider(ABC):
         store and query failures must propagate rather than return ``None``.
         """
         pass
+
+    async def get_artifact_details(self, user_id: str, org_id: str, artifact_ids: Sequence[str]) -> list[dict]:
+        """``get_artifact_detail`` for each of ``artifact_ids``, in no order, one that it hides left out. Neo4j and
+        PostgreSQL read them in one statement, however many there are, and of two edges of the user give the OWNER's row.
+        ArangoDB keeps this body, a read for each. A failed read raises."""
+        found = [await self.get_artifact_detail(user_id, org_id, artifact_id) for artifact_id in dict.fromkeys(artifact_ids)]
+        return [row for row in found if row]
+
+    async def get_record_grants(self, record_ids: Sequence[str], transaction: str | None = None) -> dict[str, list[dict]]:
+        """The permission edges onto each of these records, as ``get_edges_to_node`` gives them; a record without any may be
+        left out. In one statement on Neo4j and PostgreSQL; ArangoDB keeps this body, a read for each. A failed read raises."""
+        return {
+            record_id: await self.get_edges_to_node(
+                f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.PERMISSION.value, transaction, raise_on_error=True)
+            for record_id in dict.fromkeys(record_ids)
+        }
 
     # ==================== Group Operations ====================
 

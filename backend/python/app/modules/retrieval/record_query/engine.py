@@ -71,6 +71,7 @@ from app.modules.retrieval.record_fields import (
     ROLE_EDGES,
     FieldKind,
     Store,
+    older_no_value_form,
     role_edges,
 )
 from app.modules.retrieval.record_fields import field as field_spec
@@ -1723,6 +1724,15 @@ def _read_by(query: RecordQuery) -> list[str]:
     return [n for n in names if n in FIELDS and FIELDS[n].kind in (FieldKind.DATE, FieldKind.NUMBER)]
 
 
+def _priority_view(row: Row, project: Mapping[str, Any]) -> Any:  # noqa: ANN401 - as stored
+    """The priority a row shows: its own, else its project's. A form an older build stored for no priority
+    (``OLDER_NO_VALUE_FORMS``) shows nothing, as the query reads it, and never falls back to the project's."""
+    own = stored_value(row, FIELDS["priority"])
+    if older_no_value_form("priority", stored_value(row, FIELDS["source"]), own):
+        return None
+    return own or project.get("priority")
+
+
 def row_view(row: Row, app_names: Mapping[str, str] | None = None, query: RecordQuery | None = None) -> dict[str, Any]:
     """A row as the agent reads it: names, not ids, first; empty values left
     out. ``app_names`` (connector id to the app's name) names the source in a state category. ``query``: the row also
@@ -1742,7 +1752,7 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None, query: Record
         "source": stored("source"),
         "status": stored("source_status") or stored("status") or stored("project_status"),
         # A project's priority and lead are shown but are not fields a query filters on.
-        "state_category": _state_category_view(row, app_names or {}), "priority": stored("priority") or project.get("priority"),
+        "state_category": _state_category_view(row, app_names or {}), "priority": _priority_view(row, project),
         # One the view holds anyway is overwritten below by the view's own form of it.
         **{n: _day(v) if FIELDS[n].kind is FieldKind.DATE else v for n, v in read_by.items()},
         "created": _day(stored("created")), "updated": _day(stored("updated")),
