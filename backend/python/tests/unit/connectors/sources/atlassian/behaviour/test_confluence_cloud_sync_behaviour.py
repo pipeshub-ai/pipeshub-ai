@@ -4215,7 +4215,7 @@ class TestPageLabels:
 
         with clock.use_clock(3_000):
             await connector._rotate_page_labels(["ENG"])
-        assert [q.get("cursor") for q in self._rotation_reads(search)] == [None, "c1", None], "the next pass"
+        assert [q.get("cursor") for q in self._rotation_reads(search)] == [None, "c1", None, "c1"], "the next pass"
         assert checkpoints.nodes["webpages"][ids["20"]]["labelsReadAt"] == 3_000
 
     @pytest.mark.usefixtures("writing")
@@ -4242,7 +4242,7 @@ class TestPageLabels:
             assert len(self._rotation_reads(search, kind)) == 1, older
 
     async def test_the_budget_is_half_the_quota_in_the_time_since_the_pass_last_ran_up_to_an_hour(
-        self, db, checkpoints,
+        self, api, db, checkpoints,
     ) -> None:
         """Atlassian's OAuth quota is 65,000 points an hour; the pass takes at most half of what the time since it last ran
         allows, so the rest of the sync keeps the other half."""
@@ -4273,6 +4273,8 @@ class TestPageLabels:
         await connector._sync_spaces_content([ENG])
 
         search.queries.clear()
+        # The time since the last pass would allow nothing this soon after it.
+        connector._page_labels_points_budget = _points(1000)  # type: ignore[method-assign]
         await connector._rotate_page_labels(["ENG"])
         assert [q.get("cursor") for q in self._rotation_reads(search)] == ["c1"]
         assert checkpoints.nodes["webpages"][db.records["20"].id]["labels"] == ["ops"]
@@ -4294,8 +4296,11 @@ class TestPageLabels:
         async def outage(*_: object, **__: object) -> dict:
             raise RuntimeError("graph unavailable")
         db.get_records_by_external_ids = outage  # type: ignore[method-assign]
+        # The time since the last pass would allow nothing this soon after it.
+        connector._page_labels_points_budget = _points(1000)  # type: ignore[method-assign]
         await connector._rotate_page_labels(["ENG"])
 
+        assert [q.get("cursor") for q in self._rotation_reads(search)][-1] == "c1", "read, then held"
         assert checkpoints.sync_points[key] == {"cursor": "c1", "passStartedAt": 5}
 
     @pytest.mark.usefixtures("writing")
@@ -4314,7 +4319,10 @@ class TestPageLabels:
         async def refused(nodes: list, collection: str) -> bool:
             return False
         checkpoints.batch_upsert_nodes = refused  # type: ignore[method-assign]
+        # The time since the last pass would allow nothing this soon after it.
+        connector._page_labels_points_budget = _points(1000)  # type: ignore[method-assign]
         await connector._rotate_page_labels(["ENG"])
+        assert [q.get("cursor") for q in self._rotation_reads(search)][-1] == "c1", "read, then held"
         assert checkpoints.sync_points[key] == {"cursor": "c1", "passStartedAt": 5}
 
     @pytest.mark.usefixtures("writing")
