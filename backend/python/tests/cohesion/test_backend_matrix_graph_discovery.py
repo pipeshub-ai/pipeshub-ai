@@ -31,7 +31,8 @@ GRAPH_MIGRATE = INTEGRATION / "graph_to_pg"
 GRAPH_PERMISSIONS = INTEGRATION / "graph_permissions"
 PERMISSION_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "permission-conformance.yml"
 # The graph jobs' own exclusion (``GRAPH_NOT`` in scripts/graph_shards.py).
-GRAPH_JOB_EXCLUDES = re.compile(r"ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET")
+SIMULATOR_URL = re.compile(r"\b[A-Z][A-Z0-9_]*SIM_URL\b")
+GRAPH_JOB_EXCLUDES = re.compile(r"ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET|" + SIMULATOR_URL.pattern)
 # The graph endpoints of it_backends.BACKENDS that backend-matrix serves (the permission harness has its own lane).
 GRAPH_VARIABLES = {
     "neo4j": ("NEO4J_IT_URI", "NEO4J_TEST_URI"),
@@ -137,9 +138,13 @@ def test_the_permission_folder_runs_whole_in_its_own_job() -> None:
 
 
 def test_the_local_store_lane_finds_what_ci_finds() -> None:
-    from tests.integration.store_lane import DISCOVER
+    """The lane runs CI's graph files, exclusions included: a simulator suite it picked up could only skip there, and a
+    skip fails the lane."""
+    from tests.integration.store_lane import discovered
 
-    assert DISCOVER.pattern == _graph_shards().GRAPH_NEEDS
+    lane = discovered()
+    assert lane == sorted(_graph_shards().discovered())
+    assert not [p for p in lane if SIMULATOR_URL.search(_source(PYTHON_ROOT / p))]
 
 
 def test_a_suite_that_skips_one_backend_is_not_a_graph_suite_job_failure() -> None:
@@ -160,3 +165,15 @@ def test_each_graph_job_sets_every_endpoint_its_suites_read() -> None:
     for job in _graph_jobs():
         assert job["select"] in GRAPH_VARIABLES, job
         assert f"{job['select']}-graph-it" in job["services"].split(), job
+
+
+def test_the_graph_jobs_leave_out_a_suite_that_needs_a_simulator() -> None:
+    """A graph job serves no simulator, so a suite that needs one (its URL: CONNSIM_URL, SLACK_SIM_URL, any later
+    ``<NAME>SIM_URL``) could only skip there, and a skip fails the job. The rule is the name, so a new simulator suite
+    is left out without an edit."""
+    needs_simulator = sorted(str(p.relative_to(PYTHON_ROOT)) for p in INTEGRATION.rglob("test_*.py")
+                             if SIMULATOR_URL.search(_source(p)))
+    named = {m for p in INTEGRATION.rglob("test_*.py") for m in SIMULATOR_URL.findall(_source(p))}
+    assert {"CONNSIM_URL", "SLACK_SIM_URL"} <= named
+    assert _graph_shards().GRAPH_NOT.endswith(SIMULATOR_URL.pattern)
+    assert not set(needs_simulator) & set(_graph_shards().discovered())

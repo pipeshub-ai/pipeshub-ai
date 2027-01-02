@@ -68,7 +68,7 @@ def test_the_type_is_registered_with_record_level_access_and_nothing_to_sync() -
     assert metadata["supportedAuthTypes"] == ["NONE"]
     config = metadata["config"]
     assert config["permissionModel"] == PermissionModel.RECORD_LEVEL.value
-    assert config["supportsSync"] is False and config["hideConnector"] is True
+    assert config["supportsSync"] is False and config["hideConnector"] is False
     assert not issubclass(CustomSourceConnector, KnowledgeBaseConnector)
 
 

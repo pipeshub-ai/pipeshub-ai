@@ -1771,9 +1771,10 @@ export const ChatApi = {
    * other org settings it carries.
    * Endpoint: GET /api/v1/configurationManager/ai-models/available/llm
    */
-  async fetchOrgLlmCatalog(): Promise<{ models: AvailableLlmModel[]; response: unknown }> {
+  async fetchOrgLlmCatalog(options?: { suppressErrorToast?: boolean }): Promise<{ models: AvailableLlmModel[]; response: unknown }> {
     const { data } = await apiClient.get<{ status: string; models: AvailableLlmModel[]; message: string }>(
-      '/api/v1/configurationManager/ai-models/available/llm'
+      '/api/v1/configurationManager/ai-models/available/llm',
+      ...(options ? [options] : [])
     );
     // `data` itself can be null/undefined (e.g. an empty response body), and
     // `?? []` alone wouldn't guard a malformed non-array `models` value — both

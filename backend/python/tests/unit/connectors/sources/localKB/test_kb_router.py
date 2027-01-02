@@ -588,7 +588,7 @@ def test_without_a_user_only_the_owner_is_given_access(change, status) -> None:
     ({"apps": ["kb1"], "recordGroups": [], "records": []}, 200), ({"apps": ["kb2"]}, 403), ({"apps": "kb1"}, 403), ({}, 403),
     (None, 200), ("missing", 401), ("kb1", 401), ([], 401)])
 def test_a_projects_grant_keeps_the_limit_of_the_token_that_asked_for_it(monkeypatch, limit, status) -> None:
-    async def outside(_graph, _user, _org, ids, limited) -> set[str]:
+    async def outside(_graph, _user, _org, ids, limited, **_) -> set[str]:
         return set() if limited is None else set(ids) - set(limited["apps"])
 
     monkeypatch.setattr("app.api.connection_limit.outside_connection", outside)
@@ -608,7 +608,7 @@ def test_a_projects_grant_keeps_the_limit_of_the_token_that_asked_for_it(monkeyp
 
 def test_a_token_limited_to_other_collections_does_not_read_who_has_access(monkeypatch) -> None:
     """A project reads that with its caller's own token before it sends a grant."""
-    monkeypatch.setattr("app.api.connection_limit.ids_outside_connection", AsyncMock(side_effect=lambda *a: set(a[-1])))
+    monkeypatch.setattr("app.api.connection_limit.ids_outside_connection", AsyncMock(side_effect=lambda *a, **_: set(a[-1])))
     app, kb_svc, _k = _make_app(user=_oauth("project:write", "kb:read"))
     assert TestClient(app).get("/api/v1/kb/kb1/permissions").status_code == 403
     kb_svc.list_kb_permissions.assert_not_awaited()

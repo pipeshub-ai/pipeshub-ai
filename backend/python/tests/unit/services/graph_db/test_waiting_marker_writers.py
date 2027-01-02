@@ -36,17 +36,29 @@ def test_every_neo4j_statement_that_sets_a_records_status_keeps_the_waiting_labe
     assert not missing, f"these set a record's status without keeping its waiting label: {missing}"
 
 
-def test_the_kh_state_fragment_every_other_neo4j_record_write_carries_keeps_the_label_too() -> None:
+def _bumped(fragment: str) -> str:
+    """``fragment`` of a Record write followed by the store-clock bump every Record write carries while that switch is on."""
+    from app.services.graph_db.neo4j.neo4j_provider import _cypher_attr_bump
+
+    return "\n            ".join(p for p in (fragment, _cypher_attr_bump("n")) if p)
+
+
+@pytest.mark.parametrize("clock", [False, True], ids=["clock_off", "clock_on"])
+def test_the_kh_state_fragment_every_other_neo4j_record_write_carries_keeps_the_label_too(
+    monkeypatch: pytest.MonkeyPatch, clock: bool,
+) -> None:
+    from app.services.graph_db import attr_rev
     from app.services.graph_db.neo4j.neo4j_provider import (
         _cypher_kh_node_state,
         _cypher_kh_state_for,
         _cypher_waiting_state,
     )
 
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", clock)
     assert "RecordWaiting" in _cypher_waiting_state("n") and _cypher_waiting_state("n") in _cypher_kh_node_state("n")
-    assert _cypher_kh_state_for("n", "Record", {"indexingStatus"}) == _cypher_waiting_state("n")      # a status write alone: the label, not the whole state
+    assert _cypher_kh_state_for("n", "Record", {"indexingStatus"}) == _bumped(_cypher_waiting_state("n"))      # a status write alone: the label, not the whole state
     assert _cypher_kh_state_for("n", "Record", {"recordName"}) == _cypher_kh_node_state("n")
-    assert _cypher_kh_state_for("n", "Record", {"mimeType2"}) == ""
+    assert _cypher_kh_state_for("n", "Record", {"mimeType2"}) == _bumped("")
     assert _cypher_kh_state_for("n", "File", {"indexingStatus"}) == ""
 
 
@@ -105,18 +117,24 @@ def test_every_arango_function_whose_statement_writes_the_status_marks_or_is_lis
     assert writers - marks == set(STATUS_TEXT_WITHOUT_MARKING), f"unmarked writers of the status: {sorted(writers - marks - set(STATUS_TEXT_WITHOUT_MARKING))}; stale entries: {sorted(set(STATUS_TEXT_WITHOUT_MARKING) - (writers - marks))}"
 
 
-def test_a_statement_that_knows_the_status_it_writes_sets_or_removes_the_label_directly() -> None:
+@pytest.mark.parametrize("clock", [False, True], ids=["clock_off", "clock_on"])
+def test_a_statement_that_knows_the_status_it_writes_sets_or_removes_the_label_directly(
+    monkeypatch: pytest.MonkeyPatch, clock: bool,
+) -> None:
     """One operation, no test of the node and no loop: a label set on a node that has it, or removed from one that has not, writes nothing."""
+    from app.services.graph_db import attr_rev
     from app.services.graph_db.neo4j.neo4j_provider import (
         _cypher_kh_state_for,
         _cypher_waiting_state,
     )
 
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", clock)
+
     assert _cypher_waiting_state("n", "QUEUED") == "SET n:RecordWaiting"
     assert _cypher_waiting_state("n", "NOT_STARTED") == "SET n:RecordWaiting"
     assert _cypher_waiting_state("n", "COMPLETED") == "REMOVE n:RecordWaiting"
     assert "FOREACH" in _cypher_waiting_state("n") and "FOREACH" in _cypher_waiting_state("n", None)             # rows of several statuses: derived from the node
-    assert _cypher_kh_state_for("n", "Record", {"indexingStatus": "IN_PROGRESS"}) == "REMOVE n:RecordWaiting"       # fields given: the status they carry
+    assert _cypher_kh_state_for("n", "Record", {"indexingStatus": "IN_PROGRESS"}) == _bumped("REMOVE n:RecordWaiting")       # fields given: the status they carry
     assert "FOREACH" in _cypher_kh_state_for("n", "Record", {"indexingStatus"})                                        # only the names of the keys: derived
 
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
+from app.modules.record_index import projector
+
 if TYPE_CHECKING:
     from app.migrations.graph_to_pg.model import Row
 
@@ -12,9 +14,14 @@ class UnknownShape(RuntimeError):
     """The source holds a collection, label or relationship type the copy has no mapping for: the run stops (fail closed)."""
 
 
-def refuse_rows_not_copied(rows: dict[str, int]) -> None:
-    """Raises for a kind of row the application writes only while ``attr_rev.ATTR_REV_WRITE`` is on (the deletion log, the records' resolved
-    values) and the source already holds. shortcut: they are not copied, and are empty while the switch is off; copy them before it is turned on."""
+def refuse_rows_not_copied(rows: dict[str, int], *, deletion_log: str) -> None:
+    """Raises for a kind of row the copy does not carry and the source already holds: the records' resolved values, which only the
+    record index projector writes, and the deletion log (``deletion_log`` names it) once that projector is on. The projector is the
+    log's only reader. While it is off it has never read a row nor kept a watermark, so it starts from a full pass whenever it is
+    turned on, and the rows every delete writes since ``attr_rev.ATTR_REV_WRITE`` went on are left out. shortcut: copy them before the
+    projector is turned on."""
+    if not projector.switched_on():
+        rows = {name: n for name, n in rows.items() if name != deletion_log}
     if held := {name: n for name, n in rows.items() if n}:
         raise UnknownShape(f"rows the copy does not carry to the PostgreSQL graph: {held}")
 

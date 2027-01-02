@@ -215,6 +215,15 @@ export const MEMORY_PACKET_ANSWERS_FEATURE = 'memory_packet_answers';
  */
 export const MEMORY_STANDING_FEATURE = 'memory_standing';
 
+/**
+ * `x.pipeshub.dashboard.proposed`, a dashboard suggested to the run's person. Named because this Node gives it to nobody
+ * else, live or stored (`dashboard-proposals.ts`): a worker offers the tool that proposes only under a Node that names it.
+ */
+export const DASHBOARD_PROPOSALS_FEATURE = 'dashboard_proposals';
+
+/** What this Node shows of a classic chat's stream and keeps from other readers; the query service is told with each. */
+export const CHAT_FEATURES: readonly string[] = [DASHBOARD_PROPOSALS_FEATURE];
+
 export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
   harnessMajor: 2 as const,
   features: [
@@ -256,6 +265,7 @@ export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
     LABEL_UNNAMED_READS_FEATURE,
     ANSWER_SOURCES_FEATURE,
     MEMORY_UNAVAILABLE_NOTICE_FEATURE,
+    DASHBOARD_PROPOSALS_FEATURE,
   ],
 });
 

@@ -76,6 +76,7 @@ import {
 import { extendMcpServer } from '../../../edition';
 import { mcpLinkRouting } from '../public-links';
 import { withSection } from '../instructions';
+import { serverIcons } from '../server-icons';
 
 const logger = Logger.getInstance({
   service: 'MCPController',
@@ -438,6 +439,16 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
             }),
         }),
       );
+
+      // shortcut: @pipeshub-ai/mcp takes no icons and the SDK has no setter; pass them there once it does.
+      const identity = mcpServer.server as unknown as
+        { _serverInfo?: Record<string, unknown> } | undefined;
+      if (identity?._serverInfo) {
+        identity._serverInfo = {
+          ...identity._serverInfo,
+          icons: serverIcons(appConfig.oauthIssuer),
+        };
+      }
 
       const codeDeps = {
         aiBackend: appConfig.aiBackend,

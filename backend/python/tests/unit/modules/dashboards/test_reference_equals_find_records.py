@@ -34,9 +34,9 @@ SEED = int(os.environ.get("DASHBOARD_SEED") or 0)
 CHUNKS = [(at, min(at + CHUNK, SEED + WORLDS)) for at in range(SEED, SEED + WORLDS, CHUNK)]
 # Worlds in which the two once differed, compared in every run: 365, a container of an app that is left out; 410, how a zero
 # is worded for a named record of such an app; 690, a named record above that is below another named one; 70010516, files
-# under bars of labels; 406, files under bars of another kind.
+# under bars of labels; 406, files under bars of another kind; 947, a state category an any_of sibling decides.
 # Choose them again when the worlds behind a seed change.
-SAVED = (365, 406, 410, 690, 70_010_516)
+SAVED = (365, 406, 410, 690, 947, 70_010_516)
 
 
 @contextlib.contextmanager
@@ -77,10 +77,54 @@ async def _compare(case: t.Case, monkeypatch: pytest.MonkeyPatch) -> None:
         # Told under each condition they are open for: a record may be under several, and is under one at least.
         by_condition = result.unknown.values()
         assert max(by_condition, default=0) <= len(undecided) <= sum(by_condition), where
-        # Of a ticket only the state category can be unsaid, when its status maps to none.
-        assert ("No state category: " in text) == any(r.kind == "TICKET" for r in undecided), f"{where}\n{text}"
+        # Of a ticket only the state category (when its status maps to none) and the due date (its source is not known to
+        # store one on every ticket) can be unsaid; only the first is told by status.
+        state_unsaid = any(r.kind == "TICKET" and r.category is None
+                           and "state_category" in _left_open(case, request, r) for r in undecided)
+        assert ("No state category: " in text) == state_unsaid, f"{where}\n{text}"
         assert f"Total: {result.total} matching records you can open (" in text, f"{where}\n{text}"
         assert ("(not a confirmed zero" in text) == (not found.settled), f"{where}\n{text}"
+
+
+def _left_open(case: t.Case, request: t.Request, r: w.Record) -> set[str]:
+    """The fields whose unsaid value leaves ``r`` undecided under the tile, as find_records tells them: under an
+    ``all_of`` every part still open when none rules the record out, under an ``any_of`` every branch still open when
+    none matches. A condition decided by a sibling tells nothing."""
+    parent = w.readable_parent(case.records, r, request.asker)
+
+    def said(tree: dict[str, Any]) -> bool | str | None:
+        return w.holds(tree, r, parent, asker=request.asker, zone=request.zone)
+
+    def open_in(tree: dict[str, Any]) -> set[str]:
+        for joined, closes in (("all_of", (False, w.OUTSIDE)), ("any_of", (True,))):
+            if joined in tree:
+                found = [(part, said(part)) for part in tree[joined]]
+                if any(v in closes for _, v in found):
+                    return set()
+                return set().union(*(open_in(part) for part, v in found if v is None))
+        if "not" in tree:
+            return open_in(tree["not"])
+        return {str(tree.get("field") or "person")} if said(tree) is None else set()
+
+    plain = [c for c in case.tile.where if c.get("field") != "container" and c is not _hierarchy_of(case.tile.where)]
+    return open_in({"all_of": plain})
+
+
+def _hierarchy_of(where: Any) -> Any:  # noqa: ANN401
+    return next((c for c in where if "inside" in c or (c.get("field") == "parent" and "in" in c)), None)
+
+
+async def test_a_state_category_decided_by_its_sibling_is_not_told(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ticket whose status maps to no state category, held undecided only by its due date: the state category sits in
+    an ``any_of`` whose other branch holds, so find_records tells no state category, and the reference expects none."""
+    (ticket,) = worlds.tickets("item", 1)
+    ticket.status, ticket.category, ticket.due, ticket.points = w.UNMAPPED_STATUS, None, None, 3
+    tile = t.Tile(t.NUMBER, ({"field": "due", "from": "today"},
+                             {"any_of": [{"field": "points", "missing": False}, {"field": "state_category", "in": ["open"]}]}))
+    case, request = t.Case(0, [ticket], tile, (t.Request(w.ADMIN),)), t.Request(w.ADMIN)
+    assert t.count(case.records, tile, request).undecided == (ticket,)
+    assert _left_open(case, request, ticket) == {"due"}
+    await _compare(case, monkeypatch)
 
 
 def test_some_worlds_are_compared() -> None:

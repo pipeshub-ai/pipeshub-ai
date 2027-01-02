@@ -19,6 +19,12 @@ from app.models.mail_state import (
     MAIL_IMPORTANCES,
     MAIL_LIST_ID_MAX_LENGTH,
 )
+from app.models.page_labels import (
+    PAGE_LABEL_MAX_LENGTH,
+    PAGE_LABELS_PROPERTY,
+    PAGE_LABELS_READ_AT_PROPERTY,
+    PAGE_LABELS_STORED_MAX,
+)
 from app.utils.mail_address import MAIL_RECIPIENTS_STORED_MAX
 
 
@@ -348,6 +354,7 @@ app_schema = {
             "scopeProjectionClosed": {"type": ["number", "null"]},
             "scopeProjectionOpenWrites": {"type": ["string", "null"]},  # {token: {deadline, roots}} of the writes counted as opened (see open_write)
             "scopeSweepState": {"type": ["string", "null"]},  # {failures, error, retry time} of the sweep of this connector (see scope_sweep)
+            "scopeCurrentAt": {"type": ["number", "null"]},  # when a sweep last found the connector current (see scope_sweep.CURRENT_KEY)
             "scopeRewriteLease": {"type": ["string", "null"]},  # {holder, deadline} of the rewriter that holds the connector (see permissions.rewrite_lease)
             "aclFilterMode": {"type": ["string", "null"]},  # the admin's permission filter mode for this connector (see permissions.currency.MODE_KEY)
             # app.services.vector_db.scope_backfill: the checkpoint of the permission scope-field back-fill
@@ -453,6 +460,13 @@ app_schema = {
             # The commenter backfill's version once it has passed every record of the connector
             # (data_processor/commenters.py, COMMENTERS_BACKFILL_VERSION).
             "commentersBackfilled": {"type": ["integer", "null"], "minimum": 1},
+            # True once a sync ran with app messages left out (Slack's bot-message filter off): records posted only by
+            # apps are then missing, so an answer on who posted is not exact. A later sync with the filter on clears it
+            # only when it reads every message from before appMessagesSkippedFrom.
+            "appMessagesSkipped": {"type": ["boolean", "null"]},
+            # Epoch ms: the earliest conversation start (the thread's first message, else the message itself) of an
+            # app-only message a sync left with no record. Cleared together with appMessagesSkipped.
+            "appMessagesSkippedFrom": {"type": ["integer", "null"], "minimum": 1},
         },
         "required": [
             "name",
@@ -468,9 +482,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom; 19: + accessLimitKept; 20: + accessLimitHeldBy; 21: + accessLimit NONE and the custom source's fields; 22: + commentersBackfilled; 23: + chatAuthorsCursor, chatAuthorsClaim, chatAuthorsClaimUntil, chatAuthorsVersion; 24: + permissionWarnings); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom; 19: + accessLimitKept; 20: + accessLimitHeldBy; 21: + accessLimit NONE and the custom source's fields; 22: + commentersBackfilled; 23: + chatAuthorsCursor, chatAuthorsClaim, chatAuthorsClaimUntil, chatAuthorsVersion; 24: + permissionWarnings; 25: + scopeCurrentAt; 26: + appMessagesSkipped; 27: + appMessagesSkippedFrom); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 24
+APP_SCHEMA_GENERATION = 27
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -751,6 +765,14 @@ record_schema = {
             # How many people wrote a comment on the record that every reader of it can see, linked or not
             # (data_processor/commenters.py). Absent until the connector reads them; never written as null.
             "commenterCount": {"type": "integer", "minimum": 0},
+            # True while the record may have a commenter every reader can see and no COMMENTED_BY edge names (past the
+            # per-record cap, shown without a name, or not written); false once its commenters were written whole
+            # (data_processor/commenters.py). Never written as null.
+            "commentersPartial": {"type": "boolean"},
+            # True while a chat record may have a human writer of this org with no AUTHORED_BY edge (past the per-record
+            # limits, shown without an id or email, a person that could not be written, an edge the store refused);
+            # false once every such writer was linked (data_processor/partial_marks.py). Never written as null.
+            "authorsPartial": {"type": "boolean"},
         },
         "required": [
             "recordName",
@@ -769,7 +791,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 27
+RECORD_SCHEMA_GENERATION = 29
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
@@ -1012,18 +1034,44 @@ mail_record_schema = {
 MAIL_SCHEMA_GENERATION = 2
 mail_record_schema["rule"]["$comment"] = f"pipeshub-mail-schema gen={MAIL_SCHEMA_GENERATION}"
 
+_PAGE_LABELS_TOGETHER = (PAGE_LABELS_PROPERTY, PAGE_LABELS_READ_AT_PROPERTY)
+
 webpage_record_schema = {
     "rule": {
         "type": "object",
         "properties": {
             "orgId": {"type": "string"},
             "domain": {"type": ["string", "null"]},
+            # Absent is unknown and [] is none, so never null (app.models.page_labels).
+            PAGE_LABELS_PROPERTY: {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": PAGE_LABEL_MAX_LENGTH},
+                "maxItems": PAGE_LABELS_STORED_MAX,
+                "uniqueItems": True,
+            },
+            # When the request that read the labels was sent (epoch ms): how old the stored list is.
+            PAGE_LABELS_READ_AT_PROPERTY: {"type": "integer", "minimum": 0},
         },
+        # Written and removed together, so no stored list has an unknown age: both or neither. Said with ``anyOf``,
+        # ``required`` and ``not``, which ArangoDB's draft-4 and the other stores' validator read alike
+        # (``dependencies`` and ``dependentRequired`` each mean something to only one of them).
+        "anyOf": [
+            {"required": list(_PAGE_LABELS_TOGETHER)},
+            {"not": {"anyOf": [{"required": [name]} for name in _PAGE_LABELS_TOGETHER]}},
+        ],
         "additionalProperties": False,
     },
     "level": "strict",
     "message": "Document does not match the webpage record schema.",
 }
+
+# Raised by one with every change to ``webpage_record_schema``'s rule (the bounds of app.models.page_labels are part of
+# it); applied as ``RECORD_SCHEMA_GENERATION`` is (a row of ``TYPED_SCHEMA_GUARDS`` in the ArangoDB provider). Before it,
+# the rule had no generation and the last process to start put its own back. Generation 1 adds a page's labels and the
+# time they were read.
+# tests/unit/schema/test_record_schema_generation.py pins each hash.
+WEBPAGE_SCHEMA_GENERATION = 1
+webpage_record_schema["rule"]["$comment"] = f"pipeshub-webpage-schema gen={WEBPAGE_SCHEMA_GENERATION}"
 
 comment_record_schema = {
     "rule": {
@@ -1144,6 +1192,9 @@ meeting_record_schema = {
     "message": "Document does not match the meeting record schema.",
 }
 
+# The most apps one chat record names in appIds and appNames; a record with more stores neither (unknown).
+MESSAGE_APPS_STORED_MAX = 20
+
 message_record_schema = {
     "rule": {
         "type": "object",
@@ -1161,6 +1212,16 @@ message_record_schema = {
             "hasLinks": {"type": "boolean"},
             "hasEdits": {"type": "boolean"},
             "inThread": {"type": "boolean"},
+            # Who posted the record's messages: people only, apps only, or both; absent is unknown. appIds holds each
+            # posting app's key (its app id, else its bot id) and appNames its name at the same index ("" for none),
+            # [] for a record people wrote. Absent or null is not known: a save that read the messages writes null where
+            # it cannot tell (an app that names no key, more apps than the bound), so no earlier save's value stays.
+            "writerKind": {"type": ["string", "null"], "enum": ["HUMAN", "APP", "MIXED", None]},
+            "appIds": {
+                "type": ["array", "null"], "items": {"type": "string", "minLength": 1},
+                "maxItems": MESSAGE_APPS_STORED_MAX,
+            },
+            "appNames": {"type": ["array", "null"], "items": {"type": "string"}, "maxItems": MESSAGE_APPS_STORED_MAX},
             "authorId": {"type": ["string", "null"]},
             "authorEmail": {"type": ["string", "null"]},
             # Burst / thread range timestamps (Slack ts strings)
@@ -1175,8 +1236,10 @@ message_record_schema = {
 }
 
 # Raised by one with every change to ``message_record_schema``'s rule (1: + hasAttachments, hasLinks, hasEdits,
-# inThread); applied as ``RECORD_SCHEMA_GENERATION`` is. tests/unit/schema/test_record_schema_generation.py pins its hash.
-MESSAGE_SCHEMA_GENERATION = 1
+# inThread; 2: + writerKind, appIds, appNames; 3: writerKind, appIds, appNames may be null); applied as
+# ``RECORD_SCHEMA_GENERATION`` is.
+# tests/unit/schema/test_record_schema_generation.py pins its hash.
+MESSAGE_SCHEMA_GENERATION = 3
 message_record_schema["rule"]["$comment"] = f"pipeshub-message-schema gen={MESSAGE_SCHEMA_GENERATION}"
 
 pull_request_record_schema = {

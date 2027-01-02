@@ -83,9 +83,9 @@ def _keep(store: MagicMock) -> list[str]:
     return list(store.replace_record_entity_relations.await_args.kwargs["keep_edge_types"])
 
 
-def test_jira_cloud_and_confluence_cloud_write_commenters() -> None:
+def test_jira_cloud_confluence_cloud_and_linear_write_commenters() -> None:
     # Each joins in its own reviewed change; Data Center and the personal connectors are not approved yet.
-    assert COMMENTER_WRITERS == frozenset({Connectors.JIRA, Connectors.CONFLUENCE})
+    assert COMMENTER_WRITERS == frozenset({Connectors.JIRA, Connectors.CONFLUENCE, Connectors.LINEAR})
 
 
 def test_commented_by_is_a_new_edge_type() -> None:
@@ -95,7 +95,7 @@ def test_commented_by_is_a_new_edge_type() -> None:
 
 async def test_a_connector_that_does_not_write_commenters_keeps_the_stored_edges_and_count() -> None:
     store = _store()
-    record = _ticket([Commenter(source_id="src-ann")], connector_name=Connectors.LINEAR)
+    record = _ticket([Commenter(source_id="src-ann")], connector_name=Connectors.ZENDESK)
     await link_record_people(record, store, logging.getLogger("t"))
     assert COMMENTED_BY in _keep(store)
     assert _commenter_edges(store) == []
@@ -195,13 +195,19 @@ async def test_a_store_that_refuses_the_new_type_leaves_the_count_unknown_never_
 async def test_a_store_that_refuses_the_count_logs_it_and_keeps_the_edges(writes_jira: None,
                                                                           caplog: pytest.LogCaptureFixture) -> None:
     store = _store()
-    store.batch_update_nodes = AsyncMock(side_effect=SchemaValidationError("records", "schema"))
+
+    async def refuse(*_args: object) -> None:
+        raise SchemaValidationError("records", "schema")
+
+    store.batch_update_nodes = AsyncMock(side_effect=refuse)
     with caplog.at_level(logging.WARNING):
         await link_record_people(_ticket([Commenter(source_id="src-ann")]), store, logging.getLogger("t"))
     assert [e["_to"] for e in _commenter_edges(store)] == ["users/u-ann"]
-    fields = failure_line(caplog.records, "record_people.commenter_count_not_written",
-                          classify_error(SchemaValidationError("records", "schema")), logging.WARNING)
-    assert fields["record_id"] == "rec-1"
+    # The mark before the edges and the count after them are each refused, and each logged once.
+    for event in ("record_people.partial_mark_not_written", "record_people.commenter_count_not_written"):
+        fields = failure_line(caplog.records, event, classify_error(SchemaValidationError("records", "schema")),
+                              logging.WARNING)
+        assert fields["record_id"] == "rec-1"
     assert_text_free(caplog.records, "Schema validation failed")
 
 

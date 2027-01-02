@@ -20,10 +20,10 @@
  *   name an object that is not there, which a restore reads as state gone and a carry skips, and the object they
  *   named is deleted (`droppedObjects`). What the run presented
  *   goes too: its streamed text and reasoning, its calls' arguments (what an approval card shows), an engine's
- *   progress lines and unknown native messages, its plan's step titles, and the output file it published (an artifact
- *   intent's workspace object, deleted as an engine's state is). `model.request` and `tool.intent` hold
- *   digests only and `loop.state_saved` ids, so they stay; no writer journals `session.snapshot`. The person's own
- *   words (their messages, inputs and answers) stay.
+ *   progress lines and unknown native messages, its plan's step titles, the words of a dashboard it suggested, and the
+ *   output file it published (an artifact intent's workspace object, deleted as an engine's state is).
+ *   `model.request` and `tool.intent` hold digests only and `loop.state_saved` ids, so they stay; no writer journals
+ *   `session.snapshot`. The person's own words (their messages, inputs and answers) stay.
  */
 import { isChatCitation } from '../../../libs/repositories/conversation/citation-fields';
 import {
@@ -31,6 +31,7 @@ import {
   withoutNotes,
 } from '../../../libs/repositories/conversation/record-redaction';
 import { canonicalJsonBytes } from '../contracts/canonical-json';
+import { DASHBOARD_PROPOSED } from './dashboard-proposals';
 import { inlineContentRef, parseContentRef } from './run-content';
 
 type Json = Record<string, unknown>;
@@ -93,6 +94,7 @@ export const RUN_TEXT_EVENTS: ReadonlySet<string> = new Set([
   TASK_CREATED,
   TASK_UPDATED,
   ARTIFACT_PUBLISH_INTENT,
+  DASHBOARD_PROPOSED,
 ]);
 
 /** The object an engine checkpoint or a sandbox snapshot names once redacted: none is stored under it. */
@@ -446,6 +448,11 @@ function redactRunText(
       if (ref !== '') objects.push(ref);
       return { ...data, contentRef: noContentRef(REDACTED_OBJECT_ID) };
     }
+    case DASHBOARD_PROPOSED:
+      return isObject(data.definition) &&
+        Object.keys(data.definition).length === 0
+        ? null
+        : { ...data, definition: {} };
     case TASK_CREATED:
     case TASK_UPDATED:
       return data.title === REDACTED_TITLE

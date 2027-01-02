@@ -183,6 +183,13 @@ services:
       # true hides members' emails from other users, in the API (Node) and in agent answers (Python).
       - HIDE_EMAIL=${HIDE_EMAIL:-}
 
+      # Data of deleted organizations: "false" erases it for good after the waiting period, "true" only logs it. Blank follows
+      # the switch stored in the app, which only logs it unless someone changed it.
+      - JANITOR_ORG_PURGE_DRY_RUN=${JANITOR_ORG_PURGE_DRY_RUN:-}
+      # Answers citing a record deleted before deletes cleaned conversations: "false" empties them for good, "true" makes the
+      # clean-up report only. Blank follows the switch stored in the app, so they are emptied if that one says so.
+      - JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN=${JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN:-}
+
       # MCP OAuth scopes
       - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
       - MCP_SCOPES_VERSION=${MCP_SCOPES_VERSION:-}
@@ -668,6 +675,9 @@ services:
         hard: 60000
     restart: always
     environment:
+      # Neo4j's usage report and Neo4j Browser's usage analytics, both on by default.
+      - NEO4J_dbms_usage__report_enabled=false
+      - NEO4J_client_allow__telemetry=false
       - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD (SEC-D-06)}
       - NEO4J_PLUGINS=["apoc"]
       - NEO4J_dbms_security_procedures_unrestricted=apoc.*
@@ -965,6 +975,8 @@ services:
       - qdrant-storage-guard
       - ./entrypoint.sh
     environment:
+      # Qdrant reports anonymous usage to telemetry.qdrant.io unless this is set.
+      - QDRANT__TELEMETRY_DISABLED=true
       - PIPESHUB_QDRANT_STORAGE_VERSION=${PIPESHUB_QDRANT_STORAGE_VERSION:-}
       - QDRANT__SERVICE__API_KEY=${QDRANT_API_KEY:?set QDRANT_API_KEY to a random value, e.g. openssl rand -hex 24 (SEC-D-06)}
       # Performance optimizations

@@ -466,7 +466,8 @@ class Priority(str, Enum):
     BLOCKER = "BLOCKER"
     # The source holds a priority that maps to none of the above. An item whose source sets no priority stores no value,
     # so the record query counts it as missing; but the shared mapper still maps a "none" / "no priority" / "0" / "p0"
-    # value to UNKNOWN (GitHub's "No priority" option, Zendesk's ticket without one).
+    # value to UNKNOWN (GitHub's "No priority" option). Zendesk stored it for a ticket without a priority before it stored
+    # no value; the record query reads that older form as not known (``record_fields.OLDER_NO_VALUE_FORMS``).
     UNKNOWN = "UNKNOWN"
 
 
@@ -601,22 +602,45 @@ class Commenter(SourcePerson):
     last_commented_at: int | None = None
 
 
-#: Whether records are written with ``sourceAttributes``. Off in the release whose record schema first accepts the field:
-#: a schema change is expand-then-contract, so a process of the previous release, which validates what it writes against a
-#: schema without the field, never meets one it would reject. The next release turns it on.
-SOURCE_ATTRIBUTES_WRITE = False
+#: The connectors whose records are written with ``sourceAttributes`` values, and whose values answer a query: one
+#: connector joins at a time, in a reviewed one-line change. Empty in the release whose record schema first accepts the
+#: field: a schema change is expand-then-contract, so a process of the previous release, which validates what it writes
+#: against a schema without the field, never meets one it would reject. A connector joins in a later release. Taking one
+#: off stops its writes and its answers together (``writes_values`` is read by both sides), so a stored value that is no
+#: longer refreshed reads as unknown, never as a current one. Read only through ``writes_values``.
+SOURCE_ATTRIBUTE_WRITERS: frozenset[Connectors] = frozenset()
+
+
+def writes_values(connector: object) -> bool:
+    """Whether ``connector`` (a ``Connectors`` member or its value) writes its records' source attribute values, and
+    whether a query may read them as answered. A name that is no connector writes none."""
+    if not isinstance(connector, Connectors):
+        try:
+            connector = Connectors(getattr(connector, "value", connector))
+        except ValueError:
+            return False
+    return connector in SOURCE_ATTRIBUTE_WRITERS
+
+
+def stores_values(connector: object) -> bool:
+    """Whether ``connector``'s records store source attribute values that are kept current: a listed connector
+    (``writes_values``), or a custom source, which writes its own whatever the list holds. The writer and every reader
+    that decides whether a value answers ask this one question, so they never disagree."""
+    return writes_values(connector) or getattr(connector, "value", connector) == Connectors.CUSTOM_SOURCE.value
 
 #: The connectors whose values reach ``sourceAttributes`` through the claim writer once ``attr_rev.ATTR_REV_WRITE`` is on: their
 #: upsert records only the source version, and the claim writer merges the values after it commits. Any other connector's upsert
 #: keeps writing the map itself, so turning the switch on loses none of its values.
 CLAIM_WRITING_CONNECTORS = frozenset({
-    Connectors.JIRA, Connectors.LINEAR, Connectors.NOTION, Connectors.ZENDESK, Connectors.GITHUB,
+    Connectors.JIRA, Connectors.LINEAR, Connectors.NOTION, Connectors.NOTION_PERSONAL, Connectors.ZENDESK,
+    Connectors.GITHUB,
 })
 
 
 def writes_claims(connector: object) -> bool:
-    """Whether ``connector``'s values go through the claim writer (both switches on and the connector listed)."""
-    return SOURCE_ATTRIBUTES_WRITE and attr_rev.ATTR_REV_WRITE and connector in CLAIM_WRITING_CONNECTORS
+    """Whether ``connector``'s values go through the claim writer (it writes values, the store-wide change marker is
+    on, and the connector is listed)."""
+    return writes_values(connector) and attr_rev.ATTR_REV_WRITE and connector in CLAIM_WRITING_CONNECTORS
 
 
 def parse_source_attributes(raw: object) -> dict[str, Any] | None:
@@ -1069,7 +1093,7 @@ class Record(StampedOnce):
         # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
         # A custom source writes them already: its records name a connector the previous release's schema refuses
         # anyway, so the field adds no new way for a rolled-back release to fail on them.
-        if (SOURCE_ATTRIBUTES_WRITE or self.connector_name == Connectors.CUSTOM_SOURCE) and self.source_attributes is not None:
+        if stores_values(self.connector_name) and self.source_attributes is not None:
             if writes_claims(self.connector_name):
                 # The claim writer owns the map: it merges the values after this upsert commits, so a write here would
                 # replace the keys of every other chunk. The upsert records the version its fields were read at.
@@ -1428,6 +1452,9 @@ class MessageRecord(Record):
     thread_id: str | None = None
     has_replies: bool = False
     is_reply: bool = False
+    # Whether the record is part of a thread at its source; None when this save did not read it, and then not written.
+    # Kept apart from is_reply, which older records hold as a False they never read.
+    in_thread: bool | None = None
     mentioned_user_ids: list[str] = Field(default_factory=list)
     mentioned_group_ids: list[str] = Field(default_factory=list)
     is_edited: bool = False
@@ -1442,6 +1469,19 @@ class MessageRecord(Record):
     # Who wrote the messages the record holds (a burst holds several writers), linked as AUTHORED_BY. None when
     # this save did not read them, so the stored author edges stay. Not stored on the record.
     authors: list[SourcePerson] | None = None
+    # Whether any message the record holds carries a file, a web link, or an edit. None when this save did not decide it:
+    # left out of the stored document, so a record saved before the flags existed reads as not known.
+    has_attachments: bool | None = None
+    has_links: bool | None = None
+    has_edits: bool | None = None
+    # Who posted the messages (HUMAN, APP or MIXED), and the posting apps' keys with their names at the same index;
+    # [] for a record people wrote. Once read (``writers_read``, or a kind is set) all three are written, a None as
+    # null: a burst re-saved with an app that names no key must not keep the apps an earlier save stored. Not read:
+    # none is written and the stored ones stay.
+    writer_kind: str | None = None
+    app_ids: list[str] | None = None
+    app_names: list[str] | None = None
+    writers_read: bool = False
 
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         """Returns formatted message-specific metadata for LLM context"""
@@ -1477,6 +1517,7 @@ class MessageRecord(Record):
             "threadId": self.thread_id,
             "hasReplies": self.has_replies,
             "isReply": self.is_reply,
+            **({"inThread": self.in_thread} if self.in_thread is not None else {}),
             "isEdited": self.is_edited,
             "authorId": self.author_id,
             "authorEmail": self.author_email,
@@ -1484,6 +1525,13 @@ class MessageRecord(Record):
             "startTs": self.start_ts,
             "endTs": self.end_ts,
             # "involvedUserSourceIds": self.involved_user_source_ids,
+            # Written only when read: a save that could not tell keeps the stored flag.
+            **({"hasAttachments": self.has_attachments} if self.has_attachments is not None else {}),
+            **({"hasLinks": self.has_links} if self.has_links is not None else {}),
+            **({"hasEdits": self.has_edits} if self.has_edits is not None else {}),
+            **({"writerKind": self.writer_kind, "appIds": self.app_ids if self.app_names is not None else None,
+                "appNames": self.app_names if self.app_ids is not None else None}
+               if self.writers_read or self.writer_kind is not None else {}),
         }
 
     @staticmethod
@@ -1533,6 +1581,13 @@ class MessageRecord(Record):
                 "hasReplies", message_doc.get("isThreadParent", False)
             ),
             is_reply=message_doc.get("isReply", False),
+            has_attachments=message_doc.get("hasAttachments"),
+            has_links=message_doc.get("hasLinks"),
+            has_edits=message_doc.get("hasEdits"),
+            writer_kind=message_doc.get("writerKind"),
+            app_ids=message_doc.get("appIds"),
+            app_names=message_doc.get("appNames"),
+            in_thread=message_doc.get("inThread"),
             is_edited=message_doc.get("isEdited", False),
             author_id=message_doc.get("authorId"),
             author_email=message_doc.get("authorEmail"),
@@ -3688,6 +3743,9 @@ class ArtifactType(str, Enum):
     # `app/services/artifact_registry/`.
     CODE = "CODE"
     TOOL_RESULT = "TOOL_RESULT"
+    # What the tiles of a dashboard showed its maker at one moment (`app/modules/dashboards/report.py`). It has one
+    # version, is never copied, and is shared only with people who can open every record in it.
+    DASHBOARD_SNAPSHOT = "DASHBOARD_SNAPSHOT"
     OTHER = "OTHER"
 
 
@@ -3910,6 +3968,10 @@ class RecordGroup(StampedOnce):
     web_url: str | None = Field(default=None, description="Web URL of the record group")
     # None leaves hideWeburl out of the stored group: a store whose record-group schema predates it refuses a group that carries it.
     hide_weburl: bool | None = Field(default=None, description="Flag indicating if web URL should be hidden; None when the group does not set it")
+    # A chat conversation's kind (PUBLIC, PRIVATE, DM, GROUP_DM) and sharing (EXTERNAL, ORG, NONE); None when the source
+    # did not say, so a save that did not read them keeps what an earlier one stored.
+    channel_type: str | None = Field(default=None, description="A chat conversation's kind; None when not read")
+    channel_sharing: str | None = Field(default=None, description="A chat conversation's sharing; None when not read")
     group_type: RecordGroupType | None = Field(description="Type of the record group")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group creation")
     updated_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group update")
@@ -3963,6 +4025,8 @@ class RecordGroup(StampedOnce):
             "permissionModel": (self.permission_model.value if self.permission_model else None),
             "webUrl": self.web_url,
             **({"hideWeburl": self.hide_weburl} if self.hide_weburl is not None else {}),
+            **({"channelType": self.channel_type} if self.channel_type is not None else {}),
+            **({"channelSharing": self.channel_sharing} if self.channel_sharing is not None else {}),
             "createdAtTimestamp": self.created_at,
             "updatedAtTimestamp": self.updated_at,
             "sourceCreatedAtTimestamp": self.source_created_at,
@@ -3996,6 +4060,8 @@ class RecordGroup(StampedOnce):
             group_type=arango_base_record_group.get("groupType", RecordGroupType.KB),
             web_url=arango_base_record_group.get("webUrl"),
             hide_weburl=None if (hide := arango_base_record_group.get("hideWeburl")) is None else bool(hide),
+            channel_type=arango_base_record_group.get("channelType"),
+            channel_sharing=arango_base_record_group.get("channelSharing"),
             created_at=arango_base_record_group.get("createdAtTimestamp", get_epoch_timestamp_in_ms()),
             updated_at=arango_base_record_group.get("updatedAtTimestamp", get_epoch_timestamp_in_ms()),
             source_created_at=arango_base_record_group.get("sourceCreatedAtTimestamp"),

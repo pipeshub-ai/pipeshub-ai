@@ -81,6 +81,9 @@ export interface VersionSummary {
   savedAt: Date;
 }
 
+/** What a create gives: `repeated` when the key had made this one before, and nothing was made now. */
+export type MadeDashboard = DashboardDto & { repeated?: true };
+
 export interface NewDashboard {
   owner: DashboardPerson;
   /** As `checkStored` takes it, but for the tile ids: a new dashboard has given out none, so no tile may name one. */
@@ -113,7 +116,7 @@ export interface DashboardRepository {
    */
   create(
     input: NewDashboard,
-  ): Promise<DashboardDto | 'key-reused' | 'too-many'>;
+  ): Promise<MadeDashboard | 'key-reused' | 'too-many'>;
 
   /** The viewer's own, last saved first, and the count of all of them; `search`: only those with this text in the title. */
   list(
@@ -126,6 +129,12 @@ export interface DashboardRepository {
     viewer: DashboardPerson,
     id: string,
   ): Promise<DashboardDto | null>;
+
+  /** Those of `ids` that `findOpenable` would open, in no order. */
+  findOpenableSummaries(
+    viewer: DashboardPerson,
+    ids: readonly string[],
+  ): Promise<DashboardSummary[]>;
 
   /**
    * The next version. A tile without an id gets the next free one; an id this dashboard never gave out is refused

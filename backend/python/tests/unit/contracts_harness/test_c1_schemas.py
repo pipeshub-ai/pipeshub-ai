@@ -207,6 +207,7 @@ def test_ext_event_catalog() -> None:
         "x.pipeshub.context.compacted": {"worker"},
         "x.pipeshub.message.presented": {"worker"},
         "x.pipeshub.question.asked": {"worker"},
+        "x.pipeshub.dashboard.proposed": {"worker"},
         "x.pipeshub.tool.call_presented": {"worker"},
         "x.pipeshub.tool.result_presented": {"worker"},
         "x.pipeshub.tool.unavailable": {"worker"},

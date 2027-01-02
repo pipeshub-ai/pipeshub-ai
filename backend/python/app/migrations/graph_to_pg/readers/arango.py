@@ -31,6 +31,7 @@ from app.migrations.graph_to_pg.ports import (
 from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
     NODE_COLLECTIONS,
+    RECORD_VALUES_GONE_AT,
 )
 from app.services.graph_db.arango.connector_delete import DELETE_NOTES
 from app.services.graph_db.attr_rev import RECORD_VALUES
@@ -44,7 +45,7 @@ if TYPE_CHECKING:
 # every node collection ensure_schema creates: memory's own are graph data too (PostgreSQL keeps them in graph.nodes)
 _NODES = frozenset([*(n for n, _ in NODE_COLLECTIONS), *extra_node_collections(), *MEMORY_NODE_COLLECTIONS])
 _EDGES = frozenset(n for n, _ in EDGE_COLLECTIONS)
-_NOT_COPIED = frozenset({DELETION_LOG, RECORD_VALUES})      # created on every install, empty until their release switch is on
+_NOT_COPIED = frozenset({DELETION_LOG, RECORD_VALUES})      # created on every install; ``refuse_rows_not_copied`` says when rows stop the copy
 # The provider's own collections, not graph data: never copied. Preflight refuses a copy while a custom source exists (stage.py).
 NOT_GRAPH = frozenset(INGEST_COLLECTIONS)
 _PAGE = "FOR d IN @@c FILTER d._key > @after SORT d._key LIMIT @k RETURN d"
@@ -76,8 +77,17 @@ class ArangoReader:
         unknown = sorted(n for n in names if n not in _NODES and n not in _EDGES and n not in _NOT_COPIED)
         if unknown:
             raise UnknownShape(f"collections with no mapping to the PostgreSQL graph: {unknown}")
-        refuse_rows_not_copied({n: (await self._aql("RETURN LENGTH(@@c)", {"@c": n}))[0] for n in sorted(_NOT_COPIED.intersection(names))})
+        refuse_rows_not_copied({n: await self._rows_not_copied(n) for n in sorted(_NOT_COPIED.intersection(names))},
+                               deletion_log=DELETION_LOG)
         return [Stream(NODE if n in _NODES else EDGE, n) for n in sorted(names) if n not in _NOT_COPIED]
+
+    async def _rows_not_copied(self, coll: str) -> int:
+        """The rows of ``coll`` that hold something the copy would lose. A delete leaves a ``recordValues`` tombstone (no values,
+        only ``goneAt``) that the TTL index removes minutes later: counting it would refuse every copy soon after any delete."""
+        if coll == RECORD_VALUES:
+            return (await self._aql("RETURN COUNT(FOR v IN @@c FILTER v.@gone == null RETURN 1)",
+                                    {"@c": coll, "gone": RECORD_VALUES_GONE_AT}))[0]
+        return (await self._aql("RETURN LENGTH(@@c)", {"@c": coll}))[0]
 
     async def page(self, stream: Stream, after: str | None, limit: int) -> Page:
         docs = await self._aql(_PAGE, {"@c": stream.coll, "after": after or "", "k": limit}, batch=limit)

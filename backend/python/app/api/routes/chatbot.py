@@ -29,6 +29,7 @@ from app.agents.agent_loop.cancellation.registry import (
 )
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
+from app.agents.agent_loop.node_features import chat_features
 from app.agents.agent_loop.prompt_cache.principal import cache_principal
 from app.agents.agent_loop.protocol import AGUIEventType, frame, resolve_protocol
 from app.agents.agent_loop.protocol.stream_collector import collect_stream_outcome
@@ -3198,6 +3199,7 @@ async def _stream_chat_via_agent_loop(
         "cache_principal_id": cache_principal(user, query_info.callerEmail),
         "resolvedFlowRules": resolved.flow if resolved is not None else None,
         "scheduleFiring": scheduled_turn(request.headers),
+        "nodeFeatures": chat_features(request.headers),
         "nodeAuthorization": request.headers.get("authorization"),
         "canWriteSkills": not token_lacks_scope(user, OAuthScopes.SKILL_WRITE),
     }

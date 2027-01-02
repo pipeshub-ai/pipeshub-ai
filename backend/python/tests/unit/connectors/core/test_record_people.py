@@ -49,6 +49,8 @@ def _store() -> MagicMock:
         side_effect=lambda sid, connector_id, **_: SimpleNamespace(id=SOURCE_MEMBERS[sid]) if sid in SOURCE_MEMBERS else None,
     )
     store.replace_record_entity_relations = AsyncMock()
+    # A chat record's authorsPartial is written beside its author edges.
+    store.batch_update_nodes = AsyncMock(return_value=True)
     return store
 
 
@@ -849,6 +851,22 @@ class TestChatMessageAuthors:
         store = _store()
         authors = message_authors([{"user": "src-ann", "text": "hi"}], {}, {})
         await link_record_people(_message(authors=authors), store, logging.getLogger("t"), may_have_edges=True)
+        assert _edges(store) == {("users/u-ann", "AUTHORED_BY")}
+
+    @pytest.mark.parametrize("connector", [Connectors.SLACK, Connectors.SLACK_WORKSPACE])
+    async def test_both_slack_connectors_link_every_writer(self, connector: Connectors) -> None:
+        store = _store()
+        message = _message(connector_name=connector, authors=[SourcePerson(source_id="src-ann"),
+                                                              SourcePerson(source_id="src-dan")])
+        await link_record_people(message, store, logging.getLogger("t"))
+        assert _edges(store) == {("users/u-ann", "AUTHORED_BY"), ("users/u-dan", "AUTHORED_BY")}
+
+    async def test_another_sources_message_keeps_one_author(self) -> None:
+        # A custom source pushes one message per record: it names one author, as every other record does.
+        store = _store()
+        message = _message(connector_name=Connectors.CUSTOM_SOURCE, authors=[SourcePerson(source_id="src-ann"),
+                                                                            SourcePerson(source_id="src-dan")])
+        await link_record_people(message, store, logging.getLogger("t"))
         assert _edges(store) == {("users/u-ann", "AUTHORED_BY")}
 
     async def test_an_app_or_bot_writer_is_never_linked(self) -> None:

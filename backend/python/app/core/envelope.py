@@ -52,8 +52,8 @@ DEFAULT_ADMITTED_MAX_AGE_SECONDS = 86400  # how long an admission of a delivery 
 # running such an event late, or twice, changes nothing that running it on time would not.
 # newRecord, updateRecord, reindexRecord: index a record from the content its source holds when they run, never from
 # content the event carries, and do nothing for a record that is gone or in the trash. A newRecord or an unforced
-# reindexRecord of an indexed record is acknowledged, an updateRecord of a record indexed from the same bytes is
-# skipped, and a forced reindex does again what was asked for.
+# reindexRecord of a record indexed at its current revision is acknowledged, an updateRecord of a record indexed from
+# the same bytes is skipped, and a forced reindex does again what was asked for.
 # stageJob, followerJob: name one content revision and one stage of the pipeline, and act on its stage state, claimed
 # by compare-and-set. A stage job whose revision moved on, whose records are gone or in the trash, or whose output is
 # current does nothing (a forced one runs once for the claim that asked, however many copies of it arrive); a follower

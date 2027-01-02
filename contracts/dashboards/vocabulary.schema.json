@@ -240,7 +240,15 @@
         "recipient_address",
         "recipient_domain",
         "has_attachment",
-        "thread"
+        "thread",
+        "channel_type",
+        "shared_channel",
+        "in_thread",
+        "has_file",
+        "has_link",
+        "edited",
+        "writer_kind",
+        "posting_app"
       ]
     },
     "Alias": {

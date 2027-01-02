@@ -1,7 +1,7 @@
 """The kind setup script never hands Helm a credential that is shorter than it asked for.
 
-Without OpenSSL the script reads /dev/urandom through `tr | head` with pipefail off, so a `tr` that fails part-way
-looks like success. Helm would store the fragment, and every later run would reuse it.
+Without OpenSSL the script reads /dev/urandom through `head | od | tr`. If one of them fails part-way, Helm would store
+the fragment, and every later run would reuse it.
 
 Run: python3 -m unittest discover -s deployment/helm/tests -p 'test_*.py'
 """
@@ -19,9 +19,9 @@ FUNCTION = re.search(r"^generate_hex\(\) \{\n.*?^\}\n", SCRIPT.read_text(), re.S
 
 
 def generate(length: int, **stubs: str) -> subprocess.CompletedProcess[str]:
-    """Runs the script's own function under its own options, with only the stubs and `head` and `tr` on PATH."""
+    """Runs the script's own function under its own options, with only the stubs, `head`, `od` and `tr` on PATH."""
     with tempfile.TemporaryDirectory() as d:
-        for name in ("head", "tr"):
+        for name in ("head", "od", "tr"):
             Path(d, name).symlink_to(shutil.which(name))
         for name, body in stubs.items():
             Path(d, name).unlink(missing_ok=True)

@@ -291,13 +291,13 @@ class BudgetTest(unittest.TestCase):
 
     def test_new_cases_that_could_push_their_own_shard_over_fail(self) -> None:
         open_shards = shards.SHARDS - 1                                                       # the base shard takes only the pinned files
-        # every open shard 30 s under the budget, in heavy cases; a thousand small ones keep the folder's p90 (a new case's estimate) near nothing
+        # every open shard 30 s under the budget, in heavy cases; many small ones keep the folder's p90 (a new case's estimate) near nothing
         per = (shards.BUDGET_SECONDS - 30) / 12
         # a shard that also runs other suites (SHARD_EXTRA_SECONDS) has that much less room
         room = sum(int((shards.BUDGET_SECONDS - 30 - shards.SHARD_EXTRA_SECONDS.get(k, 0)) // per)
                    for k in range(shards.BASE_SHARD + 1, shards.SHARDS + 1))
         heavy = [f"{G}/test_h{n:03d}.py::test_a" for n in range(room)]
-        small = [f"{G}/test_s{n:04d}.py::test_a" for n in range(1500)]
+        small = [f"{G}/test_s{n:04d}.py::test_a" for n in range(20 * room)]
         measured = {**dict.fromkeys(heavy, per), **dict.fromkeys(small, 0.01)}
         ids = [*heavy, *small]
         self.assertEqual(shards.problems(ids, measured), [])

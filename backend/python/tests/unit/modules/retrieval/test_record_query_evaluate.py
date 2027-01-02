@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from app.modules.retrieval.record_fields import holds_one_person_in_role
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.evaluate import (
     NO_VALUE,
@@ -99,8 +100,10 @@ def test_a_grouping_by_a_source_field_tells_every_record_of_every_source() -> No
     rows = [one, two, absent, unread, elsewhere]
     query = q(group_by={"field": key})
     assert sorted((g.label, g.count) for g in groups(query, rows)) == [("A", 1), ("B", 1), ("High", 1)]
-    # The unread record may hold any value: told apart from those that hold none (absent, another source's record).
-    assert [(g.label, g.count) for g in unassigned(query, rows)] == [(f"(no {key})", 2), (f"unknown ({key} not read)", 1)]
+    # The unread record may hold any value: told apart from the one that holds none, and both from another source's
+    # record, which is outside the key.
+    assert [(g.label, g.count) for g in unassigned(query, rows)] == [
+        (f"(no {key})", 1), (f"unknown ({key} not read)", 1), (f"({key} does not apply)", 1)]
 
 
 def test_nobody_in_a_role_the_source_writes_is_no_group_not_known() -> None:
@@ -486,13 +489,31 @@ def test_a_negated_condition_says_how_many_it_matched_only_for_having_no_value()
 
 
 class TestChatRecordWithNoAuthorEdge:
-    """A chat record names every writer as author, but only writers that resolve to a person get an edge (an app or
-    a stranger from another workspace does not). So no author edge is unknown on it, whatever its connector carries."""
+    """A Slack chat record names every writer as author, but only writers that resolve to a person get an edge (an app
+    or a stranger from another workspace does not). So no author edge is unknown on it, whatever its connector
+    carries. Another source's message names one author: no edge there is no author."""
 
     CARRIERS = frozenset({"MESSAGE:AUTHORED_BY", "MAIL:AUTHORED_BY"})
 
-    def _row(self, record_type: str, people: list[dict] | None = None) -> dict:
-        return {"_key": "r", "recordType": record_type, "people": people or [], ROLE_CARRIERS: self.CARRIERS}
+    def _row(self, record_type: str, people: list[dict] | None = None, connector: str = "SLACK WORKSPACE") -> dict:
+        return {"_key": "r", "recordType": record_type, "connectorName": connector, "people": people or [],
+                ROLE_CARRIERS: self.CARRIERS}
+
+    @pytest.mark.parametrize("connector", ["SLACK", "SLACK WORKSPACE"])
+    def test_both_slack_connectors_hold_several_authors(self, connector: str) -> None:
+        assert holds_one_person_in_role("author", "MESSAGE", connector) is False
+        assert self._value(self._row("MESSAGE", connector=connector), missing=True) is None
+
+    def test_a_custom_source_message_holds_one_author_and_no_edge_is_no_author(self) -> None:
+        row = self._row("MESSAGE", connector="CUSTOM SOURCE")
+        assert holds_one_person_in_role("author", "MESSAGE", "CUSTOM SOURCE") is True
+        assert (self._value(row, missing=True), self._value(row, missing=False)) == (True, False)
+        query = q(group_by={"person_role": "author"})
+        assert may_be_in_another_group(query, row) is False
+        ann = [{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"}]
+        assert may_be_in_another_group(query, self._row("MESSAGE", ann, connector="CUSTOM SOURCE")) is False
+        lines = {g.key: g.count for g in unassigned(query, [row])}
+        assert lines == {NO_VALUE: 1}
 
     def _value(self, row: dict, *, missing: bool) -> bool | None:
         return evaluate_all(q(where=[{"person": {"role": "author", "missing": missing}}]).where, row).value
@@ -526,6 +547,33 @@ class TestChatRecordWithNoAuthorEdge:
         # The condition stays exact: someone wrote it.
         assert (self._value(self._row("MESSAGE", ann), missing=True),
                 self._value(self._row("MESSAGE", ann), missing=False)) == (False, True)
+
+    def test_a_chat_record_whose_mark_says_every_writer_is_linked_is_exact_by_author(self) -> None:
+        ann = [{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"}]
+        query = q(group_by={"person_role": "author"})
+        assert may_be_in_another_group(query, {**self._row("MESSAGE", ann), "authorsPartial": False}) is False
+        # An app-only burst: no person of this org wrote it, so it is in no author's group, exactly.
+        assert may_be_in_another_group(query, {**self._row("MESSAGE"), "authorsPartial": False}) is False
+        assert may_be_in_another_group(query, {**self._row("MESSAGE", ann), "authorsPartial": True}) is True
+        # Absent: stored before the mark, read as true.
+        assert may_be_in_another_group(query, self._row("MESSAGE", ann)) is True
+
+    def test_by_person_in_no_role_a_false_mark_leaves_the_other_roles_to_decide(self) -> None:
+        ann = [{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"}]
+        query = q(group_by={"by_person": True})
+        assert may_be_in_another_group(query, {**self._row("MESSAGE", ann), "authorsPartial": False}) is False
+        assert may_be_in_another_group(query, {**self._row("MESSAGE", ann), "authorsPartial": True}) is True
+
+    def test_a_false_mark_never_decides_that_nobody_wrote_a_chat_record(self) -> None:
+        row = {**self._row("MESSAGE"), "authorsPartial": False}
+        assert self._value(row, missing=True) is None
+
+    def test_the_mark_is_read_only_on_chat_records(self) -> None:
+        ann = [{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"}]
+        assert may_be_in_another_group(q(group_by={"person_role": "author"}), {**self._row("MAIL", ann), "authorsPartial": True}) is False
+        assignee = [{"role": "ASSIGNED_TO", "id": "ann", "name": "Ann"}]
+        assert may_be_in_another_group(q(group_by={"person_role": "assignee"}),
+                                       {**self._row("MESSAGE", assignee), "authorsPartial": True}) is False
 
     def test_the_unassigned_lines_keep_a_chat_record_with_no_edge_apart_from_no_author(self) -> None:
         query = q(group_by={"person_role": "author"})

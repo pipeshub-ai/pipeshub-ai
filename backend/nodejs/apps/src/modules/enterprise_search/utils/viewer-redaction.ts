@@ -94,6 +94,7 @@ import { isTakenInput } from './finished-replies';
 import { isCutOffAnswer } from './cut-off-answer';
 import { namedByAsker } from '../../../libs/utils/applied-filters';
 import { writerOf } from '../../../libs/repositories/conversation/chat-files';
+import { holdsDashboard } from '../../agent-harness/domain/dashboard-proposals';
 import {
   notedAuthorOf,
   PART_AUTHOR_FIELD,
@@ -5220,7 +5221,8 @@ export const hasUnnamedResults = (row: object): boolean => {
 /**
  * Whether the AI backend said of this stored answer that its two lists name all that reached it (`SourcesRead.allNamed`),
  * where its steps can't say it. It holds with both lists alone, for a whole answer, and not over a live item, nor over
- * a call that failed (`failedUnnamed`), which it does not count.
+ * a call that failed (`failedUnnamed`), which it does not count. Nor of a dashboard, whose words no list names
+ * (`holdsDashboard`).
  */
 const saysAllNamed = (m: ViewerMessage): boolean => {
   const row = m as {
@@ -5235,6 +5237,7 @@ const saysAllNamed = (m: ViewerMessage): boolean => {
     m.messageType !== 'error' &&
     row.status !== 'stopped' &&
     !failedUnnamed(m.parts ?? [], namesQueries(m)) &&
+    !holdsDashboard(m.parts) &&
     !read.recordIds.some((id) => id.startsWith(LIVE_RECORD_ID_PREFIX)) &&
     // Named by the vendor's id alone, which no check can decide.
     !(m.referenceData ?? []).some((e) => e !== null && !namesPlace(e))
@@ -5370,7 +5373,7 @@ export const labelMayLack = (
   const m = row as ViewerMessage & { sourcesRead?: unknown };
   const parts = m.parts ?? [];
   const queriesNamed = namesQueries(m);
-  if (failedUnnamed(parts, queriesNamed)) return true;
+  if (failedUnnamed(parts, queriesNamed) || holdsDashboard(parts)) return true;
   if (
     label.tagset >= SIGN_INS_SAID_SINCE &&
     label.direct.agents.some(
@@ -5411,6 +5414,7 @@ export const turnLabelMayLack = (row: object): boolean =>
  * by its list alone, where that was counted.
  */
 const usedUnnamed = (m: ViewerMessage): boolean => {
+  if (holdsDashboard(m.parts)) return true;
   if (saysAllNamed(m)) return false;
   const counted =
     parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)

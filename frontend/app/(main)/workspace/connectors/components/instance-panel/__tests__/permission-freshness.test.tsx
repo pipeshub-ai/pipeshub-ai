@@ -138,6 +138,13 @@ describe('PermissionFreshness: only when permissions need someone', () => {
     expect(screen.getByText(/Permission updates keep failing/)).toBeTruthy();
   });
 
+  it('a rebuild that has not finished in a day needs attention', async () => {
+    getStatus.mockResolvedValue(status({ attention: ['needs_full_pass', 'not_finishing'] }));
+    renderCard();
+    expect(await screen.findByText('Needs attention (1)')).toBeTruthy();
+    expect(screen.getByText(/haven't finished in over a day/)).toBeTruthy();
+  });
+
   it('words each attention code, and an unknown code generally', async () => {
     getStatus.mockResolvedValue(status({ attention: ['stale_points', 'something_new'] }));
     renderCard();

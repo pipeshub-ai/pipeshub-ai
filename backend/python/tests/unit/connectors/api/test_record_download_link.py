@@ -56,6 +56,7 @@ def _graph(record: object, *, connector: dict | None = None, readable: bool = Tr
     graph = MagicMock()
     graph.get_record_by_id = AsyncMock(return_value=record)
     graph.get_document = AsyncMock(side_effect=get_document)
+    graph.get_edges_to_node = AsyncMock(return_value=[])
     access = InMemoryRecordAccess()
     graph.access = access.readable("u1", "org-1", RECORD_ID) if readable else access
     graph.access.serve(graph)

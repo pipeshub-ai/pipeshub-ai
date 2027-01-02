@@ -1311,16 +1311,16 @@ class GraphTransactionStore(TransactionStore):
     async def replace_record_entity_relations(
         self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
         *, keep_edge_types: Collection[str] = (),
-    ) -> None:
-        await self.graph_provider.replace_record_entity_relations(
+    ) -> frozenset[str]:
+        return await self.graph_provider.replace_record_entity_relations(
             record_id, to_collections, origin, edges, transaction=self.txn, keep_edge_types=keep_edge_types,
         )
 
     async def replace_records_entity_relations(
         self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
         *, keep_edge_types: Collection[str] = (),
-    ) -> None:
-        await self.graph_provider.replace_records_entity_relations(
+    ) -> dict[str, frozenset[str]]:
+        return await self.graph_provider.replace_records_entity_relations(
             edges_by_record, to_collections, origin, transaction=self.txn, keep_edge_types=keep_edge_types,
         )
 
@@ -2367,6 +2367,19 @@ class GraphDataStore(DataStoreProvider):
         # atomic statement whose effect is visible right away.
         return await self.graph_provider.compare_and_set_indexing_status(
             record_ids, expected, new_status
+        )
+
+    async def compare_and_set_record_revisions(
+        self, rows: Sequence[tuple[str, str | None, str | None]],
+    ) -> list[str]:
+        """For each ``(record key, revision as read, new revision)``: write the record's ``externalRevisionId`` only
+        while it still holds the revision read, checked in the statement that writes. Returns the keys written; a record
+        a sync moved to another revision meanwhile keeps that one. Raises on a store failure.
+
+        No transaction, as ``compare_and_set_indexing_status``: one statement that checks and writes."""
+        return await self.graph_provider.compare_and_set_nodes(
+            CollectionNames.RECORDS.value, "externalRevisionId",
+            [(key, {"externalRevisionId": new}, expected) for key, expected, new in rows],
         )
 
     async def get_existing_record_keys(self, record_ids: list[str]) -> set[str]:

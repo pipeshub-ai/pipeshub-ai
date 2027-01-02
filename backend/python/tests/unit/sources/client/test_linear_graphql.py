@@ -590,13 +590,13 @@ class TestIssueListFragment:
         fragment = " ".join(LinearGraphQLOperations.FRAGMENTS["IssueListFields"].split())
         assert "labels(first: 20)" in fragment
         assert "relations(first: 20)" in fragment
-        assert "comments(first: 20)" in fragment
+        assert "comments(first: 10)" in fragment
         # Every nested connection is asked for with an explicit page size.
         for connection in re.findall(r"(\w+)(\([^)]*\))? \{ nodes", fragment):
             assert "first:" in connection[1], f"{connection[0]} has no page size"
         # Comments and relations can be continued from where the first page stopped.
-        for field in ("relations", "comments"):
-            tail = fragment.split(f"{field}(first: 20)", 1)[1]
+        for field, first in (("relations", 20), ("comments", 10)):
+            tail = fragment.split(f"{field}(first: {first})", 1)[1]
             closing = tail.index("pageInfo { hasNextPage endCursor }")
             assert "(first:" not in tail[:closing], f"{field} has no pageInfo of its own"
 

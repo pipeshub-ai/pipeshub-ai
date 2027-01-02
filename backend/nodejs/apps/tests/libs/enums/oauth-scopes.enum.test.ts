@@ -255,8 +255,8 @@ describe('OAuthScopeNames', () => {
 
   // Structural tests
   describe('structural checks', () => {
-    it('should have exactly 55 scope entries', () => {
-      expect(Object.keys(OAuthScopeNames)).to.have.lengthOf(55);
+    it('should have exactly 56 scope entries', () => {
+      expect(Object.keys(OAuthScopeNames)).to.have.lengthOf(56);
     });
 
     it('should contain only the expected keys', () => {
@@ -299,6 +299,7 @@ describe('OAuthScopeNames', () => {
         // Prompt Library
         'PROMPT_READ',
         'PROMPT_WRITE',
+        'DASHBOARD_READ',
         'NOTIFICATION_READ',
         'NOTIFICATION_WRITE',
         // MCP Servers

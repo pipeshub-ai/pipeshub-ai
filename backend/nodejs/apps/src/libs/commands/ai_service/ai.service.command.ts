@@ -8,6 +8,7 @@ import {
 } from '../../http/upstream-call';
 import { Readable } from 'stream';
 import { withRunBearer } from '../../services/token-class';
+import { CHAT_FEATURES } from '../../../modules/agent-harness/domain/node-capabilities';
 
 export interface AICommandOptions {
   uri: string;
@@ -44,6 +45,9 @@ const AI_SERVICE_TIMEOUT_MS = 620_000;
  * the chat proxy sites are its one source, never the client's request.
  */
 export const AI_RESOLVED_TURN_HEADER = 'x-pipeshub-resolved';
+
+/** What this Node shows of a chat's stream (Python `node_features.py`): said by this command alone, never by a client. */
+const CHAT_FEATURES_HEADER = 'x-pipeshub-chat-features';
 
 export class AIServiceCommand<T> extends BaseCommand<AIServiceResponse<T>> {
   private scheduledTurn: Record<string, string> | undefined;
@@ -202,7 +206,10 @@ export class AIServiceCommand<T> extends BaseCommand<AIServiceResponse<T>> {
     );
     const requestOptions: RequestInit = {
       method: this.method,
-      headers: sanitizedHeaders,
+      headers: {
+        ...sanitizedHeaders,
+        [CHAT_FEATURES_HEADER]: CHAT_FEATURES.join(','),
+      },
       body: this.body,
       // Propagates a client disconnect to the upstream fetch — without this,
       // aborting on our end only tore down the Node-side Readable while
