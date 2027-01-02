@@ -789,7 +789,7 @@ class TestNewPageNotionWillNotShowInFull:
         notion.failures.clear()
         await _next_sync(conn, store)
         assert sorted(store.indexed) == ["blk-new", "new"]
-        assert store.records["new"].external_revision_id == T3
+        assert store.records["new"].external_revision_id == f"{T3}|comments:none"
         assert conn._failed_pages == set()
 
         await _next_sync(conn, store)

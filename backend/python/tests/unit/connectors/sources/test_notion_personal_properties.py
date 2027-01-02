@@ -59,7 +59,7 @@ async def test_a_personal_sync_reads_the_definitions_before_the_walks_and_the_ow
 def test_personal_values_go_through_the_claim_writer_as_the_team_connector_s_do(monkeypatch: pytest.MonkeyPatch) -> None:
     # Its row saves leave the map to the claim writer (``_set_row_values``, ``_write_row_values``): outside it, a
     # row upsert would write only the chunk of this save and the retype guard would never read the rows again.
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.NOTION, Connectors.NOTION_PERSONAL}))
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
     assert entities.writes_claims(Connectors.NOTION_PERSONAL) == entities.writes_claims(Connectors.NOTION) is True
 

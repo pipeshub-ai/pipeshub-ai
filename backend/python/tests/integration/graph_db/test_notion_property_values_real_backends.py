@@ -173,7 +173,7 @@ async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
 async def notion(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Notion]:
     # Both switches as the release that writes Notion values will have them: the row upsert stores only the source
     # version, the claim writer the values.
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.NOTION}))
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
     async with contextlib.AsyncExitStack() as stack:
         if request.param == "postgres":
@@ -228,8 +228,8 @@ async def test_an_option_the_schema_no_longer_lists_is_neither_a_match_nor_empty
     stage = n.key(world.DS_TASKS, STAGE)
     result = await _ask(n, [{"field": stage, "missing": True}])
     # "retired" holds an option removed from the schema: a value, so not missing; "empty" holds none. "deal" is a
-    # row of another data source, which has no such property: it holds no value of the key either.
-    assert n.names(result.rows) == {"empty", "deal"}
+    # row of another data source, which the key does not apply to: neither missing nor holding it.
+    assert n.names(result.rows) == {"empty"}
 
 
 async def test_a_number_range_and_missing_count_an_unlisted_value_as_unknown_never_as_empty(notion: Notion) -> None:
@@ -239,7 +239,7 @@ async def test_a_number_range_and_missing_count_an_unlisted_value_as_unknown_nev
     assert n.names(ranged.rows) == {"shipped"}
     assert (ranged.total, ranged.unknown) == (1, {estimate: 1})
     missing = await _ask(n, [{"field": estimate, "missing": True}])
-    assert n.names(missing.rows) == {"retired", "empty", "deal"}
+    assert n.names(missing.rows) == {"retired", "empty"}
     assert missing.unknown == {estimate: 1}, "the row whose page did not list the property is unknown"
 
 
@@ -259,8 +259,8 @@ async def test_a_checkbox_is_true_or_false_and_never_empty(notion: Notion) -> No
     assert n.names(checked.rows) == {"shipped", "unlisted"}
     unchecked = await _ask(n, [{"field": done, "in": ["false"]}])
     assert n.names(unchecked.rows) == {"retired", "empty"}
-    # Only the row of the other data source holds no value: an unchecked box is false, never empty.
-    assert n.names((await _ask(n, [{"field": done, "missing": True}])).rows) == {"deal"}
+    # An unchecked box is false, never empty; the row of the other data source is outside the key, so none is missing.
+    assert n.names((await _ask(n, [{"field": done, "missing": True}])).rows) == set()
 
 
 async def test_a_name_shared_by_two_data_sources_is_two_keys(notion: Notion) -> None:
@@ -273,11 +273,12 @@ async def test_while_a_key_is_building_every_row_is_unknown_and_none_is_a_miss(n
     n = notion
     stage = n.key(world.DS_TASKS, STAGE)
     result = await _ask(n, [{"field": stage, "in": ["Build"]}], building=True)
-    # Every readable Notion row could hold it: none is counted as a miss, and "hidden" is counted nowhere.
+    # Every readable Tasks row could hold it: none is counted as a miss. "deal" is outside the key even while it
+    # builds, and "hidden" is counted nowhere.
     assert (result.total, result.rows) == (0, [])
-    assert result.unknown == {stage: 5}
+    assert result.unknown == {stage: 4}
     missing = await _ask(n, [{"field": stage, "missing": True}], building=True)
-    assert (missing.total, missing.unknown) == (0, {stage: 5})
+    assert (missing.total, missing.unknown) == (0, {stage: 4})
 
 
 async def test_no_asker_may_name_a_notion_key_until_a_grant_serves_its_audience(notion: Notion) -> None:
