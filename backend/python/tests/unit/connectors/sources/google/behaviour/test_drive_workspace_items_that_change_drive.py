@@ -787,6 +787,26 @@ async def test_who_opens_a_moved_item_through_a_group_has_no_grant_beside_it_onc
     assert not opens(ws, ZOE, "f")
 
 
+@pytest.mark.parametrize("then", ["still in the group", "left the group", "left the group, with a share of her own"])
+async def test_who_is_found_to_open_a_moved_item_while_other_answers_are_missing_is_noted_as_well(drives: Workspace, then: str) -> None:
+    """Zoe's answer comes in the second run. Bob's is still missing, and the group's list still fails."""
+    ws = drives  # noqa: F811
+    own = then.endswith("her own")
+    await _moved_while_a_list_fails(ws, now=[ZOE], perms=(reader(ZOE),) if own else ())
+    silent = {ZOE, BOB}
+    ws.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity in silent)
+    await ws.sync()
+    silent.discard(ZOE)
+    await ws.sync()
+    assert ZOE in _people(ws, "f") and TEAM in _groups(ws, "f") and OTHER not in _groups(ws, "f")
+    assert ws.sync_points.value(google_drive_workspace.HOLDER_RECHECK_SYNC_POINT_KEY)["given"] == [f"f:{ZOE}"]
+    ws.http.clear_faults()
+    if then != "still in the group":
+        ws.world.groups[TEAM]["members"] = [BOB]
+    await ws.sync()
+    assert (ZOE in _people(ws, "f")) == own and opens(ws, ZOE, "f") == (then != "left the group") and not _owed(ws)
+
+
 async def test_who_left_a_group_whose_list_fails_keeps_a_moved_item_shared_with_them(drives: Workspace) -> None:
     ws = drives  # noqa: F811
     await _moved_while_a_list_fails(ws, now=[BOB], perms=(reader(ZOE),))
