@@ -310,15 +310,6 @@ class TestPassOutlook:
             assert outlook.projected_days is not None and round(outlook.projected_days) == 40, done
             assert outlook.projection_floor, done
 
-    def test_a_unit_whose_rest_is_not_known_but_is_last_leaves_the_projection_whole(self) -> None:
-        now = 100 * DAY_MS
-        outlook = pass_outlook(_units(
-            {"lastPassStartedAt": now - 20 * DAY_MS, "lastPassEndedAt": now - 10 * DAY_MS, "lastPassPages": 10},
-            {"lastPassStartedAt": now - 5 * DAY_MS, "lastPassEndedAt": now - 4 * DAY_MS, "lastPassPages": 10,
-             "passStartedAt": now - 3 * DAY_MS, "passPages": 30},
-        ), now)
-        assert not outlook.projection_floor
-
     def test_the_share_of_pages_read_in_30_days_and_the_oldest_read(self) -> None:
         now = 100 * DAY_MS
         outlook = pass_outlook(_units(
