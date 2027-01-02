@@ -10,11 +10,21 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from app.models.mail_state import (
+    MAIL_FLAG_STATUSES,
+    MAIL_IMPORTANCES,
+    MAIL_STATE_PROPERTIES,
+)
 
 from app.config.constants.arangodb import Connectors
-from app.models.mail_state import MAIL_FLAG_STATUSES, MAIL_IMPORTANCES, MAIL_STATE_PROPERTIES
 from app.modules.retrieval import record_fields
-from app.modules.retrieval.record_fields import FIELDS, MAIL_FIELDS_NOT_ANSWERED, MAIL_TYPES, FieldKind, Store
+from app.modules.retrieval.record_fields import (
+    FIELDS,
+    MAIL_FIELDS_NOT_ANSWERED,
+    MAIL_TYPES,
+    FieldKind,
+    Store,
+)
 from app.modules.retrieval.record_query.evaluate import evaluate_all, field_value
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
