@@ -159,6 +159,20 @@ class HarnessServices(containers.DeclarativeContainer):
     )
 
 
+async def close_services(services: HarnessServices) -> None:
+    """Release what a process's container built, as the last step of its shutdown.
+
+    ``shutdown_resources`` closes only the ``Resource`` providers. The configuration service is a ``Singleton`` that
+    listens for changes on a thread of its own until it is closed: left open, it goes on reconnecting to its store
+    while the interpreter exits."""
+    try:
+        shutdown = services.shutdown_resources()
+        if inspect.isawaitable(shutdown):
+            await shutdown
+    finally:
+        await services.config_service().close()
+
+
 class RunServices(Protocol):
     """What the assembler needs from a process's container."""
 
@@ -214,4 +228,4 @@ class ContainerServices:
         return await value if inspect.isawaitable(value) else value
 
 
-__all__ = ["ContainerServices", "HarnessServices", "RunServices"]
+__all__ = ["ContainerServices", "HarnessServices", "RunServices", "close_services"]

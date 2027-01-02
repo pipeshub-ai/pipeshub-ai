@@ -281,7 +281,7 @@ async def test_c17_the_warm_up_logs_what_it_took(caplog: pytest.LogCaptureFixtur
     from harness_core.logs import HarnessLog
 
     caplog.set_level(logging.INFO)
-    assert await warm_up(HarnessLog.named("test.warmup"), modules=["json"]) is True
+    assert await warm_up(HarnessLog.named("test.warmup"), modules=["json"], stores=tuple) is True
     (warmed,) = _events(caplog, "worker.warmed")
     assert warmed["modules"] == 1 and warmed["ms"] >= 0
 
@@ -307,7 +307,9 @@ async def test_ops1_5_a_slow_warm_up_never_holds_the_event_loop() -> None:
             ticks += 1
         release.set()
 
-    warming = asyncio.create_task(warm_up(HarnessLog.named("test.warmup"), modules=["json"], discover=slow_discovery))
+    warming = asyncio.create_task(
+        warm_up(HarnessLog.named("test.warmup"), modules=["json"], discover=slow_discovery, stores=tuple)
+    )
     await asyncio.wait_for(renewals(), 2)
     assert await warming is True
     assert ticks == 3

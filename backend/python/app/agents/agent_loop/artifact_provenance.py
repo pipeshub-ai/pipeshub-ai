@@ -301,7 +301,7 @@ def named_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str]:
     state = state_of(holder)
     given = frozenset(s.record_id for s in named_in(state.get("history_label")) if s.record_id)
     reads: list[frozenset[str] | None] = state.get(_READS_KEY) or []
-    cited = own_record_ids(CitationJournal(_StateView(state)).delta() or {})
+    cited = own_record_ids(CitationJournal(_StateView(state)).view())
     return given.union(_answers_used(state), cited, *(read for read in reads if read))
 
 
@@ -338,7 +338,7 @@ def _own_sources(state: Mapping[str, Any]) -> frozenset[str] | None:
     if read_calls > state.get(_READ_BACK_KEY, 0):
         # A read nobody noted (a run resumed in another process).
         return None
-    cited = CitationJournal(_StateView(state)).delta() or {}
+    cited = CitationJournal(_StateView(state)).view()
     if state.get(_MARKED_KEY) and "skillLabels" in cited:
         # Said here for the later runs: `reads` holds what it stands for. One read back from the journal stays.
         cited["skillLabels"] = [entry for entry in cited["skillLabels"] if entry != _UNKNOWN_ARTIFACT]
@@ -465,7 +465,7 @@ def _owner_view(state: Mapping[str, Any]) -> dict[str, Any]:
     if callable(session):
         opened += sorted(session())
     return {
-        "named_record_ids": sorted(own_record_ids(CitationJournal(_StateView(state)).delta() or {}) - only_tallied(state)),
+        "named_record_ids": sorted(own_record_ids(CitationJournal(_StateView(state)).view()) - only_tallied(state)),
         "opened_record_ids": list(dict.fromkeys(opened)),
         "given_record_ids": sorted(given),
         "read_as_agent": as_agent,

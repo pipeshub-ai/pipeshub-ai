@@ -127,7 +127,10 @@ class AttachmentEraser:
                 continue
             reason = await self._refusal(org_id, ref, record)
             if reason is not None:
-                logger.warning("attachments.erase_refused reason=%s attachment=%s", reason, ref.record_id)
+                logger.warning(
+                    "attachments.erase_refused reason=%s attachment=%s", reason, ref.record_id,
+                    extra={"only_if_recorded": ref.only_if_recorded},
+                )
                 refused += 1
                 unrecorded += reason == "uploader_unrecorded"
                 continue

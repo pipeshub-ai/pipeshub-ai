@@ -66,12 +66,25 @@ class StubJournal(Closable):
         raise AssertionError("no run is claimed")
 
 
+class StubConfigService:
+    """Holds no settings; counts how often it was closed."""
+
+    def __init__(self) -> None:
+        self.closed = 0
+
+    async def close(self) -> None:
+        self.closed += 1
+
+
 class StubServices:
+    def __init__(self) -> None:
+        self.config = StubConfigService()
+
     def logger(self) -> logging.Logger:
         return logging.getLogger(LOGGER)
 
     def config_service(self) -> Any:  # noqa: ANN401
-        return object()
+        return self.config
 
     def blob_store(self) -> object:
         return object()
@@ -114,6 +127,7 @@ def stub_worker(monkeypatch: pytest.MonkeyPatch) -> StubServices:
     monkeypatch.setattr(harness_main, "plan_engines", plan)
     monkeypatch.setattr(sandbox_client, "open_sandbox_provider", open_provider)
     monkeypatch.setattr(sandbox_client.process_broker_client, "_client", None)
+    monkeypatch.setattr(sandbox_client.process_broker_client, "_config", None)
 
     class _LiveBus:
         @staticmethod

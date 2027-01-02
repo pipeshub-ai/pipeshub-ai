@@ -27,7 +27,7 @@ import contextlib
 import os
 import signal
 import sys
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import app.utils.runtime_threads  # noqa: F401 - must precede all ML library imports
 from app.control_plane.runtime.live_layer import ReloadingLiveLayerCache
@@ -267,7 +267,7 @@ def provider_cache_scope_line(org_id: str, principal_id: str) -> str:
 
 
 async def run_gateway(port: int | None = None) -> None:
-    from app.harness.assembly.services import HarnessServices
+    from app.harness.assembly.services import HarnessServices, close_services
 
     services = HarnessServices()
     config_service = services.config_service()
@@ -319,12 +319,12 @@ async def run_gateway(port: int | None = None) -> None:
             await gateway.reconciled()
     finally:
         # Last: the calls the server drained have recorded their usage.
-        await metering.stop()
-        if chat_watch is not None:
-            await chat_watch.close()
-        shutdown = cast("object", services.shutdown_resources())  # pyright: ignore[reportUnknownMemberType]
-        if asyncio.iscoroutine(shutdown):
-            await shutdown
+        try:
+            await metering.stop()
+            if chat_watch is not None:
+                await chat_watch.close()
+        finally:
+            await close_services(services)
 
 def skip_unused_tokenizer() -> None:
     """LangChain imports ``transformers`` (and with it torch, about 500 MB measured) only

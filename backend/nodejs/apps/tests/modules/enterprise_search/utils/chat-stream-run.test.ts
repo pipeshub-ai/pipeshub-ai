@@ -14,6 +14,7 @@ import {
   InternalServerError,
   NotFoundError,
   PaymentRequiredError,
+  TooManyRequestsError,
 } from '../../../../src/libs/errors/http.errors'
 import * as errorClass from '../../../../src/libs/utils/error-class'
 import type { IAIResponse } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
@@ -369,6 +370,29 @@ describe('ChatStreamRun', () => {
         expect(end.meta).to.not.have.property('error')
       })
     }
+
+    /** The class the request is marked failed with, when the stream ends with `error`. */
+    const markedAs = (error: Error, headersSent: boolean): string | undefined =>
+      runWithRequestContext({ rootId: 'r1' } as RequestContextStore, () => {
+        const run = new ChatStreamRun(req, Object.assign(makeRes(), { headersSent }))
+        run.end({ kind: 'failed', error })
+        return getRequestContext()?.failure
+      })
+
+    it('a refusal answered with its own status does not mark the request failed; its line stays', () => {
+      expect(markedAs(new TooManyRequestsError('Too many requests'), false)).to.equal(undefined)
+      expect(onlyEnd().level).to.equal('warn')
+      expect(onlyEnd().meta).to.include({ reason: 'rejected', outcome: 'failure', error_class: 'rate_limited' })
+    })
+
+    it('a refusal inside a started stream marks the request failed: its status says 200', () => {
+      expect(markedAs(new TooManyRequestsError('Too many requests'), true)).to.equal('rate_limited')
+    })
+
+    it('our own failure marks the request failed before and after the head', () => {
+      expect(markedAs(new Error('boom'), false)).to.equal('internal')
+      expect(markedAs(new Error('boom'), true)).to.equal('internal')
+    })
 
     it('a run whose lease a removal or Stop cleared is INFO fenced, not an internal error (L6 P6)', () => {
       const run = new ChatStreamRun(req, makeRes())

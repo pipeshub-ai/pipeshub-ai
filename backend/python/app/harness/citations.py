@@ -756,17 +756,28 @@ class CitationJournal:
             )
         return data
 
+    def view(self) -> dict[str, JsonValue]:
+        """The state since the last delta, for a caller that only reads which sources it names; empty when it holds
+        nothing. Never journaled or handed to another run, so not held to a delta's bounds: what is saved comes from
+        ``delta`` or ``cited``. What cannot be recorded leaves the sources as incomplete here as it does there."""
+        return self._built(None, lambda whole: whole, finish=self._recordable) or {}
+
     def _built(
-        self, call_id: str | None, narrow: Callable[[dict[str, JsonValue]], dict[str, JsonValue]]
+        self,
+        call_id: str | None,
+        narrow: Callable[[dict[str, JsonValue]], dict[str, JsonValue]],
+        *,
+        finish: Callable[[dict[str, Any], str | None], dict[str, Any]] | None = None,
     ) -> dict[str, JsonValue] | None:
-        """What changed since the last delta, narrowed by ``narrow``, then bounded; ``None`` when nothing did.
+        """What changed since the last delta, narrowed by ``narrow``, then bounded (or what ``finish`` does instead);
+        ``None`` when nothing did.
 
         One that cannot be built names a source nobody can check, so the run's label and the sources its answer read
         are incomplete rather than empty; what it would have carried goes with the next delta that can be built."""
         before = {name: copy(value) for name, value in vars(self).items() if name not in _NOT_COUNTED}
         try:
             whole = self._gathered(call_id)
-            return self._bounded(narrow(whole), call_id) if whole else None
+            return (finish or self._bounded)(narrow(whole), call_id) if whole else None
         except Exception as exc:
             vars(self).update(before)
             at = traceback.extract_tb(exc.__traceback__)[-1]
@@ -807,6 +818,20 @@ class CitationJournal:
             self._log.warning("citations.delta_failed", callId=call_id, errorType=type(exc).__name__)
             data = _salvaged(data)
             bound_delta(data, log=self._log, call_id=call_id)
+        return data
+
+    def _recordable(self, data: dict[str, Any], call_id: str | None) -> dict[str, Any]:
+        """``data`` at its full size, with what the journal cannot hold salvaged as ``_bounded`` does. The entries
+        were checked one by one as they were gathered (``_recorded``), so only the keys of ``records`` are left."""
+        try:
+            _ = canonical_json({
+                field: list(value) if field == "records" else value
+                for field, value in data.items()
+                if field not in ("finalResults", "toolRecords", "webRecords")
+            })
+        except Exception as exc:
+            self._log.warning("citations.delta_failed", callId=call_id, errorType=type(exc).__name__)
+            return _salvaged(data)
         return data
 
     def _gathered(self, call_id: str | None) -> dict[str, JsonValue]:

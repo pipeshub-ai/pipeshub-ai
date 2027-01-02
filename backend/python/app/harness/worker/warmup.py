@@ -66,6 +66,28 @@ def graph_store_modules(env: Mapping[str, str] | None = None) -> tuple[str, ...]
     return GRAPH_STORE_MODULES.get(store, ())
 
 
+# The deployment's vector store provider, which ``VectorDBProviderFactory`` imports when the first run or memory index
+# round opens the store. Its client is seconds of imports on a slow machine, and that caller is on the event loop.
+VECTOR_STORE_MODULES: dict[str, tuple[str, ...]] = {
+    "qdrant": ("app.services.vector_db.qdrant.qdrant",),
+    "opensearch": ("app.services.vector_db.opensearch.opensearch",),
+    "redis": ("app.services.vector_db.redis.redis_vector",),
+    "pgvector": ("app.services.vector_db.pgvector.pgvector",),
+}
+
+
+def vector_store_modules(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """The provider module of the vector store ``VECTOR_DB_TYPE`` names, read as the factory reads it: Qdrant when
+    unset, none for a value the factory refuses (an empty one included)."""
+    store = (os.environ if env is None else env).get("VECTOR_DB_TYPE", "qdrant").strip().lower()
+    return VECTOR_STORE_MODULES.get(store, ())
+
+
+def store_modules() -> tuple[str, ...]:
+    """The provider modules of the stores this deployment uses."""
+    return (*graph_store_modules(), *vector_store_modules())
+
+
 def _import_all(modules: Sequence[str]) -> None:
     for name in modules:
         importlib.import_module(name)
@@ -87,10 +109,10 @@ async def warm_up(
     log: HarnessLog,
     modules: Sequence[str] = ASSEMBLY_MODULES,
     discover: Callable[[], None] = discover_toolsets,
-    stores: Callable[[], Sequence[str]] = graph_store_modules,
+    stores: Callable[[], Sequence[str]] = store_modules,
 ) -> bool:
-    """Import ``modules`` and the graph store's provider and discover the toolsets off the event loop; False (logged)
-    if that fails, whose run's assembly then reports it."""
+    """Import ``modules`` and the graph and vector stores' providers and discover the toolsets off the event loop;
+    False (logged) if that fails, whose run's assembly then reports it."""
     started = time.monotonic()
     try:
         await asyncio.to_thread(_import_all, (*modules, *stores()))
@@ -102,4 +124,13 @@ async def warm_up(
     return True
 
 
-__all__ = ["ASSEMBLY_MODULES", "GRAPH_STORE_MODULES", "discover_toolsets", "graph_store_modules", "warm_up"]
+__all__ = [
+    "ASSEMBLY_MODULES",
+    "GRAPH_STORE_MODULES",
+    "VECTOR_STORE_MODULES",
+    "discover_toolsets",
+    "graph_store_modules",
+    "store_modules",
+    "vector_store_modules",
+    "warm_up",
+]

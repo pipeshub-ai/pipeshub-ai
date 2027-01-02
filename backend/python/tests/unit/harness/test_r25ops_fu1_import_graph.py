@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -21,7 +22,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 
-# Never in either process at idle: other services' model and parsing stacks.
+# Never in either process at idle: other services' model and parsing stacks. The one exception is the vector store's
+# client, which the worker's warm-up loads where ``VECTOR_DB_TYPE`` names that store (ig7), never through its modules.
 HEAVY = (
     "torch",
     "transformers",
@@ -106,6 +108,53 @@ def test_fu1_ig4_the_workers_module_loads_no_graph_driver_until_its_warm_up_name
     assert graph_store_modules({"DATA_STORE": "neo4j"}) == ("app.services.graph_db.neo4j.neo4j_provider",)
     assert graph_store_modules({"DATA_STORE": " Postgres "}) == GRAPH_STORE_MODULES["postgres"]
     assert graph_store_modules({"DATA_STORE": "arangodb"}) == graph_store_modules({}) == ()
+
+
+def test_fu1_ig6_the_warm_up_names_the_module_the_vector_store_factory_imports() -> None:
+    """Read from the factory's source, so a provider that is added or moved there cannot be left out of the warm-up."""
+    from app.harness.worker.warmup import VECTOR_STORE_MODULES, vector_store_modules
+
+    factory = ROOT / "app" / "services" / "vector_db" / "vector_db_provider_factory.py"
+    imported = {
+        fn.name.removeprefix("_create_"): tuple(n.module for n in ast.walk(fn) if isinstance(n, ast.ImportFrom))
+        for fn in ast.walk(ast.parse(factory.read_text(encoding="utf-8")))
+        if isinstance(fn, ast.AsyncFunctionDef) and fn.name.startswith("_create_")
+    }
+    assert imported == VECTOR_STORE_MODULES
+    assert vector_store_modules({}) == VECTOR_STORE_MODULES["qdrant"]
+    assert vector_store_modules({"VECTOR_DB_TYPE": " PgVector "}) == VECTOR_STORE_MODULES["pgvector"]
+    # The factory refuses these: the first run reports it, not the warm-up.
+    assert vector_store_modules({"VECTOR_DB_TYPE": ""}) == vector_store_modules({"VECTOR_DB_TYPE": "other"}) == ()
+
+
+_VECTOR_WARM_PROBE = """
+import asyncio, json, sys
+from app.harness.worker.warmup import warm_up
+from harness_core.logs import HarnessLog
+names = ("qdrant_client", "app.services.vector_db.qdrant.qdrant")
+before = [n in sys.modules for n in names]
+warmed = asyncio.run(warm_up(HarnessLog.named("probe"), modules=(), discover=lambda: None))
+print(json.dumps({"warmed": warmed, "before": before, "after": [n in sys.modules for n in names]}))
+"""
+
+
+@pytest.mark.timeout(60)
+def test_fu1_ig7_the_warm_up_loads_the_vector_stores_client_before_the_first_claim() -> None:
+    """Left to the first run or memory index round, the client's import held the worker's event loop for seconds."""
+    out = subprocess.run(
+        [sys.executable, "-c", _VECTOR_WARM_PROBE],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=50,
+        check=True,
+        env={**os.environ, "DATA_STORE": "arangodb", "VECTOR_DB_TYPE": "qdrant"},
+    )
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == {
+        "warmed": True,
+        "before": [False, False],
+        "after": [True, True],
+    }
 
 
 @pytest.mark.timeout(60)

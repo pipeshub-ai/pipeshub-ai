@@ -29,7 +29,11 @@ from app.core.org_context import spawn_detached, spawn_in_request
 from app.edition import check_runtime_settings
 from app.harness.adapters.pipeshub_object_store import PipesHubBinaryObjectStore
 from app.harness.assembly.assembler import PipesHubRuntimeAssembler
-from app.harness.assembly.services import ContainerServices, HarnessServices
+from app.harness.assembly.services import (
+    ContainerServices,
+    HarnessServices,
+    close_services,
+)
 from app.harness.engines.worker import (
     PendingEngineKernel,
     carries_sign_ins,
@@ -381,66 +385,67 @@ async def run_worker(
             _ = hints.cancel()
         await stopped.wait()
     finally:
-        if stop is not None:
-            _ = stop.cancel()
-        if engines_joining is not None:
-            # A broker still waited for is given up; whatever already joined closes with `serving` below.
-            _ = engines_joining.cancel()
-            with suppress(asyncio.CancelledError):
-                await engines_joining
         try:
-            for fills in jobs:
-                await fills.stop()
-            await claimer.stop()
-            # After the claimer: the runs it drained have recorded their spend.
-            await usage.stop()
+            if stop is not None:
+                _ = stop.cancel()
+            if engines_joining is not None:
+                # A broker still waited for is given up; whatever already joined closes with `serving` below.
+                _ = engines_joining.cancel()
+                with suppress(asyncio.CancelledError):
+                    await engines_joining
+            try:
+                for fills in jobs:
+                    await fills.stop()
+                await claimer.stop()
+                # After the claimer: the runs it drained have recorded their spend.
+                await usage.stop()
+            finally:
+                if chat_watch is not None:
+                    await chat_watch.close()
+                # Watched through the drain, when the last runs still share the loop; stopped even when the drain
+                # raises or is cancelled, or the watchdog thread would outlive the loop.
+                if loop_lag_monitor is not None:
+                    loop_lag_monitor.stop()
+            try:
+                _ = await process_mcp_hub.aclose()
+            except Exception as exc:
+                log.warning("worker.mcp_hub_stop_failed", errorType=type(exc).__name__)
+            try:
+                _ = await process_mcp_runner.aclose()
+            except Exception as exc:
+                log.warning("worker.mcp_runners_stop_failed", errorType=type(exc).__name__)
+            try:
+                await process_broker_client.aclose()
+            except Exception as exc:
+                log.warning("worker.broker_client_stop_failed", errorType=type(exc).__name__)
+            try:
+                await consumer.stop()
+            except Exception as exc:
+                log.warning("worker.hints_stop_failed", errorType=type(exc).__name__)
+            if memory is not None:
+                await memory.stop(memory_consumer, memory_tasks, logger)
+            await serving.aclose()
+            await revocations.stop()
+            await plugin_host.stop()
+            try:
+                await live_layer.aclose()
+            except Exception as exc:
+                log.warning("worker.live_layer_stop_failed", errorType=type(exc).__name__)
+            if ready is not None:
+                await ready.aclose()
+            await sinks.aclose()
+            await journal.aclose()
+            if live is not None:
+                await live.aclose()
+            try:
+                await close_shared_session()
+                await close_shared_redis()
+            except Exception as exc:
+                log.warning("worker.blob_session_stop_failed", errorType=type(exc).__name__)
+            log.info("worker.stopped")
         finally:
-            if chat_watch is not None:
-                await chat_watch.close()
-            # Watched through the drain, when the last runs still share the loop; stopped even when the drain
-            # raises or is cancelled, or the watchdog thread would outlive the loop.
-            if loop_lag_monitor is not None:
-                loop_lag_monitor.stop()
-        try:
-            _ = await process_mcp_hub.aclose()
-        except Exception as exc:
-            log.warning("worker.mcp_hub_stop_failed", errorType=type(exc).__name__)
-        try:
-            _ = await process_mcp_runner.aclose()
-        except Exception as exc:
-            log.warning("worker.mcp_runners_stop_failed", errorType=type(exc).__name__)
-        try:
-            await process_broker_client.aclose()
-        except Exception as exc:
-            log.warning("worker.broker_client_stop_failed", errorType=type(exc).__name__)
-        try:
-            await consumer.stop()
-        except Exception as exc:
-            log.warning("worker.hints_stop_failed", errorType=type(exc).__name__)
-        if memory is not None:
-            await memory.stop(memory_consumer, memory_tasks, logger)
-        await serving.aclose()
-        await revocations.stop()
-        await plugin_host.stop()
-        try:
-            await live_layer.aclose()
-        except Exception as exc:
-            log.warning("worker.live_layer_stop_failed", errorType=type(exc).__name__)
-        if ready is not None:
-            await ready.aclose()
-        await sinks.aclose()
-        await journal.aclose()
-        if live is not None:
-            await live.aclose()
-        try:
-            await close_shared_session()
-            await close_shared_redis()
-        except Exception as exc:
-            log.warning("worker.blob_session_stop_failed", errorType=type(exc).__name__)
-        log.info("worker.stopped")
-        shutdown = services.shutdown_resources()
-        if asyncio.iscoroutine(shutdown):
-            await shutdown
+            # Last, and also when a step above raised: everything above may still read its settings.
+            await close_services(services)
 
 
 # Read by the agent-loop route checks: this main serves no FastAPI routes.

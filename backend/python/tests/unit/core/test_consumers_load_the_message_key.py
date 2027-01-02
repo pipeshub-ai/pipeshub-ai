@@ -98,6 +98,9 @@ class SharedSecret:
     async def get_config(self, *_: object, **__: object) -> dict[str, str]:
         return {"scopedJwtSecret": "a-secret-every-service-shares"}
 
+    async def close(self) -> None:
+        return None
+
 
 async def signed_elsewhere(monkeypatch: pytest.MonkeyPatch, topic: str, message: dict[str, object], org_id: str) -> dict:
     """``message`` as another service signs it; this process is then left without the key, as a new one starts."""

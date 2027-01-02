@@ -96,27 +96,42 @@ class ProcessBrokerClient:
     """The process's sandbox provider, opened on first use.
 
     The legacy ``run_code`` path and the MCP runner have no DI container to hand it one, so it builds its own
-    configuration service the way the harness worker does.
+    configuration service the way the harness worker does, and closes it with the provider: each one built holds a
+    thread that listens for changes until then.
     """
 
     def __init__(self) -> None:
         self._client: BrokerSandboxProvider[SandboxBroker] | None = None
+        self._config: ConfigurationService | None = None
         self._lock = asyncio.Lock()
+
+    def config_service(self) -> ConfigurationService:
+        """The one configuration service of this client and the MCP runner, built on first use. An open that fails
+        keeps it, so a broker that stays down does not add a listening thread per attempt."""
+        if self._config is None:
+            from app.harness.assembly.services import HarnessServices
+
+            self._config = HarnessServices().config_service()
+        return self._config
 
     async def get(self) -> BrokerSandboxProvider[SandboxBroker]:
         async with self._lock:
             if self._client is None:
-                from app.harness.assembly.services import HarnessServices
-
-                self._client = await open_sandbox_provider(HarnessServices().config_service())
+                self._client = await open_sandbox_provider(self.config_service())
             return self._client
 
     async def aclose(self) -> None:
-        """Close the provider's clients, if it was opened; the next ``get`` opens it again."""
+        """Close the provider's clients and the configuration service, if they were opened; the next ``get`` opens
+        them again."""
         async with self._lock:
             client, self._client = self._client, None
-        if client is not None:
-            await client.aclose()
+            config, self._config = self._config, None
+        try:
+            if client is not None:
+                await client.aclose()
+        finally:
+            if config is not None:
+                await config.close()
 
 
 process_broker_client = ProcessBrokerClient()

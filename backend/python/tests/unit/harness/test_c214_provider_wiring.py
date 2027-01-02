@@ -96,6 +96,37 @@ async def test_spw3_run_code_and_the_mcp_runner_share_the_process_provider(monke
     assert len(opened) == 1
 
 
+async def test_the_process_provider_keeps_one_configuration_service_and_closes_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each configuration service listens on a thread of its own: failed opens share one, and ``aclose`` ends it."""
+
+    class _Closing(_Config):
+        closed = 0
+
+        async def close(self) -> None:
+            self.closed += 1
+
+    built: list[_Closing] = []
+
+    class _Building:
+        def config_service(self) -> _Closing:
+            built.append(_Closing())
+            return built[-1]
+
+    async def unreachable(_config: object) -> object:
+        raise ConnectionError("broker down")
+
+    monkeypatch.setattr(broker_client, "open_sandbox_provider", unreachable)
+    monkeypatch.setattr("app.harness.assembly.services.HarnessServices", _Building)
+    process = broker_client.ProcessBrokerClient()
+    for _ in range(2):
+        with pytest.raises(ConnectionError):
+            _ = await process.get()
+    assert len(built) == 1
+    await process.aclose()
+    await process.aclose()
+    assert built[0].closed == 1
+
+
 async def test_spw4_the_mcp_runner_names_the_provider_it_cannot_reach(monkeypatch: pytest.MonkeyPatch) -> None:
     async def refuse() -> object:
         raise SandboxProviderUnavailable(
