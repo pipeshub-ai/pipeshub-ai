@@ -4477,3 +4477,53 @@ class TestRemoveDeletedDrivesKeepsWhatItCannotVerify:
 
         assert db.kept_record_groups == kept
         assert "drive-bo" in db.record_groups
+
+
+class TestDriveItemFacts:
+    """What a delta item says, read as the driveItem and driveItem delta references define it."""
+
+    async def test_a_onenote_notebook_is_a_container_and_its_sections_are_its_files(self, cloud, tenant, db, checkpoints) -> None:
+        notebook = {**drive_item("nb", "Team Notes"), "package": {"type": "oneNote"}}
+        del notebook["file"]
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([notebook, drive_item("s1", "Plans.one", parent="nb")], delta_link=delta_link("u-ana", "D1"))
+        connector = await ready_connector(db, checkpoints)
+
+        await connector.run_sync()
+
+        assert db.records["nb"].is_file is False
+        assert db.records["s1"].is_file is True and db.records["s1"].parent_external_record_id == "nb"
+
+    async def test_a_path_a_delta_item_carries_is_not_trusted(self, cloud, tenant, db, checkpoints) -> None:
+        """Delta never sends a current path: a renamed folder's descendants are not listed again."""
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        connector = await ready_connector(db, checkpoints)
+
+        await connector.run_sync()
+
+        assert db.records["f1"].path is None
+
+    async def test_the_unsupported_sha256_hash_is_not_stored(self, cloud, tenant, db, checkpoints) -> None:
+        item = drive_item("f1", "one.pdf")
+        item["file"]["hashes"]["sha256Hash"] = "ab" * 32
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([item], delta_link=delta_link("u-ana", "D1"))
+        connector = await ready_connector(db, checkpoints)
+
+        await connector.run_sync()
+
+        assert db.records["f1"].sha256_hash is None and db.records["f1"].quick_xor_hash == "hash-1"
+
+    async def test_only_a_410_starts_the_drive_again_never_an_error_message(self, cloud, tenant, db, checkpoints) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        feed.by_token["D1"] = graph_error(400, "invalidRequest", "resyncRequired")
+        feed.seen.clear()
+
+        await connector.run_sync()
+
+        assert feed.seen == ["D1"], "a 400 is not a refused token, whatever its text"
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")

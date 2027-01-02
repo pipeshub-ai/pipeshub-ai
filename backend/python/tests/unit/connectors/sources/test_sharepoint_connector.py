@@ -8,6 +8,11 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 from fastapi import HTTPException
+from msgraph.generated.models.drive_item import DriveItem
+from msgraph.generated.models.file import File
+from msgraph.generated.models.hashes import Hashes
+from msgraph.generated.models.item_reference import ItemReference
+from msgraph.generated.models.package import Package
 
 from app.config.constants.arangodb import (
     CollectionNames,
@@ -3481,6 +3486,7 @@ class TestCreateFileRecord:
         item.name = "document.pdf"
         item.root = None
         item.folder = None
+        item.package = None
         item.file = MagicMock()
         item.file.mime_type = "application/pdf"
         item.file.hashes = MagicMock()
@@ -3504,6 +3510,37 @@ class TestCreateFileRecord:
         assert result.is_file is True
 
     @pytest.mark.asyncio
+    async def test_a_onenote_notebook_is_a_container_not_a_file(self) -> None:
+        """A driveItem ``package`` is "a package instead of a folder or file": it holds the notebook's sections."""
+        connector = _make_connector()
+        item = DriveItem(
+            id="nb-1", name="Team Notes", package=Package(type="oneNote"),
+            created_date_time=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            last_modified_date_time=datetime(2024, 6, 1, tzinfo=timezone.utc),
+            parent_reference=ItemReference(id="parent-1", drive_id="drive-1"),
+        )
+
+        result = await connector._create_file_record(item, "drive-1", None)
+
+        assert result is not None and result.is_file is False
+
+    @pytest.mark.asyncio
+    async def test_the_unsupported_sha256_hash_is_not_stored(self) -> None:
+        """hashes ``sha256Hash``: "This property isn't supported. Don't use." """
+        connector = _make_connector()
+        item = DriveItem(
+            id="item-1", name="document.pdf", size=10,
+            file=File(mime_type="application/pdf", hashes=Hashes(quick_xor_hash="q", sha256_hash="ab" * 32)),
+            created_date_time=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            last_modified_date_time=datetime(2024, 6, 1, tzinfo=timezone.utc),
+            parent_reference=ItemReference(id="parent-1", drive_id="drive-1"),
+        )
+
+        result = await connector._create_file_record(item, "drive-1", None)
+
+        assert result.sha256_hash is None and result.quick_xor_hash == "q"
+
+    @pytest.mark.asyncio
     async def test_file_without_extension(self):
         connector = _make_connector()
 
@@ -3512,6 +3549,7 @@ class TestCreateFileRecord:
         item.name = "README"
         item.root = None
         item.folder = None
+        item.package = None
         item.file = MagicMock()
         item.created_date_time = None
         item.last_modified_date_time = None

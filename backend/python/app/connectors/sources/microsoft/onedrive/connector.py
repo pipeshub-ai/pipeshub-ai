@@ -114,15 +114,16 @@ from app.connectors.sources.microsoft.common.account_check import (
     withdraw_unconfirmed_accounts,
 )
 from app.connectors.sources.microsoft.common.apps import OneDriveApp
+from app.connectors.sources.microsoft.common.drive_items import (
+    is_delta_resync,
+    is_drive_file,
+)
 from app.connectors.sources.microsoft.common.graph_people import source_person
 from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
     RecordUpdate,
     UserListing,
     list_deleted_users,
-)
-from app.connectors.sources.microsoft.common.outlook_constants import (
-    is_expired_delta_link_error,
 )
 from app.connectors.sources.microsoft.common.sharepoint_permission_scope import (
     ListUniquePermissions,
@@ -929,7 +930,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 return await self._out_of_scope_update(item, known_stored=known_stored)
 
             # A file with no extension is not synced, whatever the filters.
-            if item.folder is None and "." not in item.name:
+            if is_drive_file(item) and "." not in item.name:
                 return await self._out_of_scope_update(item, known_stored=known_stored)
 
             # Get existing record if any
@@ -1012,15 +1013,13 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 parent_external_record_id=item.parent_reference.id if item.parent_reference else None,
                 external_record_group_id=item.parent_reference.drive_id if item.parent_reference else None,
                 size_in_bytes=item.size,
-                is_file=item.folder is None,
+                is_file=is_drive_file(item),
                 extension=item.name.split(".")[-1] if "." in item.name else None,
-                path=item.parent_reference.path if item.parent_reference else None,
                 etag=item.e_tag,
                 ctag=item.c_tag,
                 quick_xor_hash=item.file.hashes.quick_xor_hash if item.file and item.file.hashes else None,
                 crc32_hash=item.file.hashes.crc32_hash if item.file and item.file.hashes else None,
                 sha1_hash=item.file.hashes.sha1_hash if item.file and item.file.hashes else None,
-                sha256_hash=item.file.hashes.sha256_hash if item.file and item.file.hashes else None,
                 authored_by=source_person(item.created_by),
                 last_modified_by=source_person(item.last_modified_by),
             )
@@ -1184,7 +1183,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         # 1. ALWAYS Allow Folders
         # We must sync folders regardless of date to ensure the directory structure
         # exists for any new files that might be inside them.
-        if item.folder is not None:
+        if not is_drive_file(item):
             return True
 
         # 2. Check Created Date Filter
@@ -1232,7 +1231,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         Folders always pass this filter to maintain directory structure.
         """
         # 1. ALWAYS Allow Folders
-        if item.folder is not None:
+        if not is_drive_file(item):
             return True
 
         # 2. Get the extensions filter
@@ -1621,7 +1620,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             try:
                 result = await self.msgraph_client.get_delta_response(url, show_sharing_changes=show_sharing_changes)
             except ODataError as e:
-                if not if_expired or not is_expired_delta_link_error(e):
+                if not if_expired or not is_delta_resync(e):
                     raise
                 url, *if_expired = if_expired
                 removal_due = removal_due or not if_expired

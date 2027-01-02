@@ -131,6 +131,7 @@ from app.connectors.sources.microsoft.common.account_check import (
     withdraw_unconfirmed_accounts,
 )
 from app.connectors.sources.microsoft.common.apps import SharePointOnlineApp
+from app.connectors.sources.microsoft.common.drive_items import enum_text
 from app.connectors.sources.microsoft.common.graph_people import source_person
 from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
@@ -3574,8 +3575,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             else:
                 external_record_id = item_id
 
-            # Determine if it's a file or folder
-            is_file = hasattr(item, 'folder') and item.folder is None
+            is_file = is_drive_file(item)
             record_type = RecordType.FILE
 
             # Get file extension for files
@@ -3605,7 +3605,6 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     'quick_xor_hash': getattr(file_hashes, 'quick_xor_hash', None),
                     'crc32_hash': getattr(file_hashes, 'crc32_hash', None),
                     'sha1_hash': getattr(file_hashes, 'sha1_hash', None),
-                    'sha256_hash': getattr(file_hashes, 'sha256_hash', None)
                 }
 
             parent_id = self._parent_external_id(item, drive_id)
@@ -3643,7 +3642,6 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 quick_xor_hash=hashes.get('quick_xor_hash'),
                 crc32_hash=hashes.get('crc32_hash'),
                 sha1_hash=hashes.get('sha1_hash'),
-                sha256_hash=hashes.get('sha256_hash'),
                 authored_by=source_person(getattr(item, 'created_by', None)),
                 last_modified_by=source_person(getattr(item, 'last_modified_by', None)),
             )
@@ -3661,7 +3659,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         # 1. ALWAYS Allow Folders
         # We must sync folders regardless of date to ensure the directory structure
         # exists for any new files that might be inside them.
-        if item.folder is not None:
+        if not is_drive_file(item):
             return True
 
         # 2. Check Created Date Filter
@@ -3709,7 +3707,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         Folders always pass this filter to maintain directory structure.
         """
         # 1. ALWAYS Allow Folders
-        if item.folder is not None:
+        if not is_drive_file(item):
             return True
 
         # 2. Get the extensions filter
@@ -4337,8 +4335,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             # Build metadata
             metadata = {
                 "site_id": site_id,
-                "page_layout": getattr(page.page_layout, 'type', None) if hasattr(page, 'page_layout') and page.page_layout else None,
-                "promotion_kind": getattr(page, 'promotion_kind', None)
+                "page_layout": enum_text(getattr(page, 'page_layout', None)),
+                "promotion_kind": enum_text(getattr(page, 'promotion_kind', None)),
             }
 
             return SharePointPageRecord(

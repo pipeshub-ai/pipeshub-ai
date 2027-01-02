@@ -40,6 +40,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
 )
 from app.connectors.core.registry.folder_id_scope import ScopeOutcome
+from app.connectors.sources.microsoft.common.drive_items import is_drive_file
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -99,14 +100,6 @@ def creator_keys(created_by: object) -> tuple[str, ...]:
         return (by_id,)
     by_email = _email_key((getattr(user, "additional_data", None) or {}).get("email"))
     return (by_email,) if by_email else ()
-
-
-def is_drive_file(item: object) -> bool:
-    return (
-        getattr(item, "root", None) is None
-        and getattr(item, "folder", None) is None
-        and getattr(item, "package", None) is None
-    )
 
 
 def _entries(sync_filters: FilterCollection | None) -> list[object]:
