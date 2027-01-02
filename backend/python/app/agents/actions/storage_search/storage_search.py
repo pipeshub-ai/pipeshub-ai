@@ -33,7 +33,9 @@ import shlex
 import shutil
 import signal
 import stat
+import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections import deque
@@ -59,6 +61,7 @@ from app.modules.agents.qna.chat_state import ChatState, remember_record_ids
 from app.utils.bounded_cache import SizeBoundedCache
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import error_text
+from app.utils.private_dirs import ensure_private_dir
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
@@ -86,6 +89,19 @@ _READABLE_BATCH_FILES = 5_000
 _VIEWS_DIR_NAME = ".pattern_match_views"
 # A view lives for one command (30 s at most); anything much older was orphaned.
 _STALE_VIEW_SECS = 15 * 60
+# Views whose name starts so hold symbolic links. Older versions made hard links, under a bare hex name, and the storage
+# service refuses to serve a file that has a second name: such a view is removed as soon as no command can be using it.
+_VIEW_PREFIX = "v2-"
+_STALE_HARD_LINK_VIEW_SECS = 90
+# A view holds no data, only names, so it is made in memory (about 2 KB a record while the command runs): on a disk
+# or a network volume, folders for thousands of records take seconds when a few people search at once. Where there is
+# no such folder a view goes beside ``records/``, and the first command gets this much longer, as it makes the view.
+_MEMORY_DIR = "/dev/shm"
+_DISK_VIEW_SECS = 30
+# After a start old views are looked for again this often, this many times: the process that made them may have died a
+# moment before, and while an update rolls out an older version may still be making them.
+_STARTUP_SWEEP_EVERY_SECS = 30
+_STARTUP_SWEEPS = 20
 _STORED_FILE_RE = re.compile(r"^(?:record|metadata)_([0-9a-f\-]+)\.json$", re.IGNORECASE)
 _MAX_FETCH_RECORD_IDS = 5
 _MAX_SCORE_READ_BYTES = 512_000
@@ -286,6 +302,10 @@ _XARGS_OPTION_RE = re.compile(
 )
 
 
+# What may be added to a command so that it reads through a view's links (``_LINK_RULES``).
+_LINK_FLAGS = ("-L", "-R")
+
+
 def _xargs_option_error(parts: list[str], index: int) -> str | None:
     """Refuse an option of the xargs at ``parts[index]`` that is not on the list, before its sub-command is looked for."""
     sub_index = _find_xargs_sub_binary(parts, index)
@@ -293,6 +313,14 @@ def _xargs_option_error(parts: list[str], index: int) -> str | None:
     while i < (len(parts) if sub_index is None else sub_index):
         if _XARGS_OPTION_RE.fullmatch(parts[i]) is None:
             return f"Error: the xargs option '{parts[i]}' is not allowed."
+        replace = (
+            parts[i + 1] if parts[i] == "-I" and i + 1 < len(parts)
+            else parts[i][2:] if parts[i].startswith(("-I", "-i"))
+            else parts[i].partition("=")[2]
+        )
+        if parts[i].startswith(("-I", "-i", "--replace=")) and replace and any(replace in flag for flag in _LINK_FLAGS):
+            # xargs puts the path in every place of it, also in the options a search needs.
+            return f"Error: '{replace}' cannot be the xargs replace string here. Use one like '{{}}'."
         i += 2 if parts[i] in _XARGS_VALUE_FLAGS else 1
     return None
 
@@ -330,6 +358,21 @@ def _find_xargs_sub_binary(parts: list[str], index: int) -> int | None:
     return None
 
 
+def _find_primaries_error(args: list[str]) -> str | None:
+    """Why a find with *args* is refused: an allowlist of read-only primaries, in
+    addition to the denylist. Any "-"-prefixed argument not in it is rejected
+    outright (numeric values like the "-1" in "-mtime -1" are exempted, since
+    they are option VALUES, not primaries)."""
+    for arg in args:
+        if not arg.startswith("-") or arg in _FIND_ALLOWED_PRIMARIES:
+            continue
+        try:
+            float(arg)
+        except ValueError:
+            return f"Error: find primary '{arg}' is not in the read-only allowlist."
+    return None
+
+
 def _validate_xargs_subcommand(parts: list[str], xargs_index: int) -> str | None:
     """Validate the sub-command invoked by the xargs at ``parts[xargs_index]``.
 
@@ -362,6 +405,8 @@ def _validate_xargs_subcommand(parts: list[str], xargs_index: int) -> str | None
         sub_flag_err = _check_dangerous_flags(sub_binary, _own_args(parts, sub_index))
         if sub_flag_err:
             return sub_flag_err
+        if sub_binary == "find" and (find_err := _find_primaries_error(parts[sub_index + 1:])):
+            return find_err
 
         if sub_binary != "xargs":
             return None
@@ -783,22 +828,8 @@ def _validate_command(command: str) -> tuple[bool, str]:
             if len(operands) > 1:
                 return False, "Error: uniq accepts at most one input file (a second operand is written to)."
 
-        # find: allowlist of read-only primaries, checked in addition to the
-        # denylist above. Any "-"-prefixed argument not in the allowlist is
-        # rejected outright (numeric values like the "-1" in "-mtime -1" are
-        # exempted, since they are option VALUES, not primaries).
-        if binary == "find":
-            for arg in parts[1:]:
-                if not arg.startswith("-") or arg in _FIND_ALLOWED_PRIMARIES:
-                    continue
-                try:
-                    float(arg)
-                    continue
-                except ValueError:
-                    pass
-                return False, (
-                    f"Error: find primary '{arg}' is not in the read-only allowlist."
-                )
+        if binary == "find" and (find_err := _find_primaries_error(parts[1:])):
+            return False, find_err
 
         # xargs takes a sub-command as its argument -- validate that too,
         # walking through any further nested xargs (xargs -0 xargs ...).
@@ -1276,7 +1307,169 @@ def _confined_join(real_dir: str, rel: str) -> str | None:
     return os.path.join(real_dir, os.path.normpath(rel))
 
 
-def _sanitize_xargs_input(data: bytes, cwd: str) -> bytes:
+@dataclass(frozen=True)
+class _View:
+    """A directory for one command that shows only the files the person may read, as ``[<folder>/]<vrid>/<file name>``.
+
+    Named by virtualRecordId because a stored path carries the folder and group names of containers the user may not be
+    able to see. The first command of a pipeline makes it and every command opens the files itself
+    (``landlock_exec.view_files``); this holds only what they need to know."""
+
+    dir: str
+    # (directory the files come from, folder inside the view, {path in that folder: path below the directory})
+    groups: list[tuple[str, str, dict[str, str]]]
+
+    @functools.cached_property
+    def entries(self) -> frozenset[str]:
+        """Every path in the view, folders included."""
+        found = {"."}
+        for _source, folder, names in self.groups:
+            for name in names:
+                path = os.path.join(folder, name)
+                while path and path not in found:
+                    found.add(path)
+                    path = os.path.dirname(path)
+        return frozenset(found)
+
+    @functools.cached_property
+    def listing(self) -> bytes:
+        """The view as ``landlock_exec.read_list`` reads it."""
+        fields = [self.dir]
+        for source, folder, names in self.groups:
+            fields += [source, str(len(names))]
+            for name, rel in names.items():
+                fields += [os.path.join(folder, name), rel]
+        return b"".join(os.fsencode(f) + b"\0" for f in fields)
+
+
+def _view_of(view_dir: str, sources: list[tuple[str, str, list[tuple[str, str]]]]) -> _View:
+    """The view at *view_dir* of (connector_dir, folder inside the view, [(relative path, vrid)])."""
+    groups = []
+    for connector_dir, folder, files in sources:
+        names: dict[str, str] = {}
+        for rel, vrid in files:
+            names.setdefault(f"{vrid}/{os.path.basename(rel)}", rel)
+        groups.append((connector_dir, folder, names))
+    return _View(view_dir, groups)
+
+
+@dataclass(frozen=True)
+class _LinkRule:
+    """How a binary is made to treat a view's symbolic links as the files they stand for."""
+
+    flag: str  # makes it follow links; -L or -R (``_LINK_FLAGS``)
+    # What would undo that, or print where a link leads: taken out, as on the files themselves it changes nothing.
+    undo: frozenset[str]
+    short_values: str  # short options that take a value
+    long: str  # its long options; "=" after one whose value may be the next argument
+    abbreviates: bool = True  # GNU programs take any unambiguous beginning of a long option
+
+    @functools.cached_property
+    def long_names(self) -> dict[str, bool]:
+        return {f"--{name.rstrip('=')}": name.endswith("=") for name in self.long.split()}
+
+    def long_option(self, name: str) -> str:
+        """The option that *name* means; *name* itself when it is unknown or ambiguous (the binary then refuses it)."""
+        if name in self.long_names or not self.abbreviates:
+            return name
+        meant = [full for full in self.long_names if full.startswith(name)]
+        return meant[0] if len(meant) == 1 else name
+
+
+_GREP_LINK_RULE = _LinkRule(
+    # Given only to a grep that walks folders already; no option turns it off, and a later -d still decides over it.
+    "-R", frozenset(), "efmABCdDX",
+    "after-context= basic-regexp before-context= binary binary-files= byte-offset color colour context= count"
+    " dereference-recursive devices= directories= exclude= exclude-dir= exclude-from= extended-regexp file= files-with-matches"
+    " files-without-match fixed-regexp fixed-strings group-separator= help ignore-case include= initial-tab invert-match label="
+    " line-buffered line-number line-regexp max-count= no-filename no-group-separator no-ignore-case no-messages null null-data"
+    " only-matching perl-regexp quiet recursive regexp= silent text unix-byte-offsets version with-filename word-regexp",
+)
+_LINK_RULES = {
+    "grep": _GREP_LINK_RULE, "egrep": _GREP_LINK_RULE, "fgrep": _GREP_LINK_RULE,
+    "find": _LinkRule("-L", frozenset(), "", "", abbreviates=False),  # the validator refuses -P and -H
+    "ls": _LinkRule(
+        "-L", frozenset({"-H", "--dereference-command-line", "--dereference-command-line-symlink-to-dir", "--hyperlink"}), "ITw",
+        "all almost-all author block-size= classify color context dereference dereference-command-line"
+        " dereference-command-line-symlink-to-dir directory dired escape file-type format= full-time group-directories-first help"
+        " hide= hide-control-chars human-readable hyperlink ignore= ignore-backups indicator-style= inode kibibytes literal no-group"
+        " numeric-uid-gid quote-name quoting-style= recursive reverse show-control-chars si size sort= tabsize= time= time-style="
+        " version width= zero",
+    ),
+    "file": _LinkRule(
+        "-L", frozenset({"-h", "--no-dereference"}), "eFfmP",
+        "apple brief checking-printout compile debug dereference exclude= exclude-quiet= extension files-from= help keep-going list"
+        " magic-file= mime mime-encoding mime-type no-buffer no-dereference no-pad no-sandbox parameter= preserve-date print0 raw"
+        " separator= special-files uncompress uncompress-noreport version",
+    ),
+    "rg": _LinkRule(
+        "-L", frozenset({"--no-follow", "--hyperlink-format"}), "ABCEMTdefgjmrt",
+        "after-context= before-context= color= colors= context= context-separator= dfa-size-limit= encoding= engine="
+        " field-context-separator= field-match-separator= file= generate= glob= hostname-bin= hyperlink-format= iglob= ignore-file="
+        " max-columns= max-count= max-depth= max-filesize= maxdepth= no-follow path-separator= pre= pre-glob= regex-size-limit="
+        " regexp= replace= sort= sortr= threads= type= type-add= type-clear= type-not=",
+        abbreviates=False,
+    ),
+}
+
+
+def _read_options(args: list[str], rule: _LinkRule) -> tuple[list[tuple[str, str]], list[str]]:
+    """The options among *args* as (name, value), each long one by its full name, and *args* without those that *rule*
+    takes out. Read as the binary reads them, so that no value is taken for an option or for the ``--`` that ends them."""
+    options: list[tuple[str, str]] = []
+    kept: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            break
+        following = args[i + 1] if i + 1 < len(args) else ""
+        width = 1
+        if arg.startswith("--"):
+            name, has_value, value = arg.partition("=")
+            name = rule.long_option(name)
+            if not has_value and rule.long_names.get(name):
+                value, width = following, 2
+            options.append((name, value))
+            if name not in rule.undo:
+                kept += args[i:i + width]
+        elif len(arg) > 1 and arg[0] == "-":
+            end = next((n for n, ch in enumerate(arg[1:], 1) if ch in rule.short_values), None)
+            letters, value = (arg[1:], "") if end is None else (arg[1:end + 1], arg[end + 1:])
+            if end is not None and not value:
+                value, width = following, 2
+            options += [(f"-{ch}", "") for ch in letters[:-1]] + [(f"-{letters[-1]}", value)]
+            left = "".join(ch for ch in letters if f"-{ch}" not in rule.undo)
+            if left:
+                kept += [f"-{left}{arg[len(letters) + 1:]}", *args[i + 1:i + width]]
+        else:
+            kept.append(arg)
+        i += width
+    return options, [*kept, *args[i:]]
+
+
+def _following_links(tokens: list[str]) -> list[str]:
+    """A stage for a run in a view: the same command, which there gives what it would give on the files themselves."""
+    if tokens[0] == "xargs":
+        sub = _find_xargs_sub_binary(tokens, 0)
+        return tokens if sub is None else [*tokens[:sub], *_following_links(tokens[sub:])]
+    rule = _LINK_RULES.get(os.path.basename(tokens[0]))
+    if rule is None:
+        return tokens
+    options, kept = _read_options(tokens[1:], rule)
+    if rule is _GREP_LINK_RULE and not any(_walks_folders(name, value) for name, value in options):
+        return tokens
+    return [tokens[0], rule.flag, *kept]
+
+
+def _walks_folders(name: str, value: str) -> bool:
+    """Whether this grep option makes it search folders. ``-d`` takes a beginning of its value too; "re" could be "read"."""
+    if name in ("-d", "--directories"):
+        return value.startswith("rec") and "recurse".startswith(value)
+    return name in ("-r", "-R", *_GREP_RECURSIVE_LONG_FLAGS)
+
+
+def _sanitize_xargs_input(data: bytes, cwd: str, view: _View | None = None) -> bytes:
     """Confine the stdin feeding an ``xargs`` stage to safe in-scope file paths.
 
     ``xargs`` is the only allowlisted binary that turns its stdin into
@@ -1290,6 +1483,7 @@ def _sanitize_xargs_input(data: bytes, cwd: str) -> bytes:
     is neither a flag nor absolute nor contains ``..`` — i.e. exactly the record
     files a legitimate ``grep -l`` / ``find`` stage emits. Anything else is
     dropped, so the xargs sub-command can only ever act on in-scope records.
+    In a *view* it is one of the view's own paths, which are known.
     """
     if not data:
         return b""
@@ -1313,7 +1507,10 @@ def _sanitize_xargs_input(data: bytes, cwd: str) -> bytes:
             continue
         if _TRAVERSAL_RE.search(item):
             continue
-        if not _resolves_inside(os.path.join(real_cwd, item), real_cwd):
+        if view is not None:
+            if "\0" in item or os.path.normpath(item) not in view.entries:
+                continue
+        elif not _resolves_inside(os.path.join(real_cwd, item), real_cwd):
             continue
         kept.append(item.encode("utf-8"))
     return b"\0".join(kept)
@@ -1339,6 +1536,9 @@ def _force_xargs_null_delimited(tokens: list[str]) -> list[str]:
     return tokens[:insert_at] + ["-0"] + tokens[insert_at:]
 
 
+# landlock_exec could not confine the command, or make its view (xargs has the same exit code for reasons of its own).
+_NOT_RUN_EXIT = 126
+_NOT_RUN_MESSAGE = b"landlock: refusing to run unconfined"
 _LANDLOCK_EXEC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "landlock_exec.py")
 # Locale only: the app's environment holds its secrets, and no stage needs them.
 _STAGE_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "LC_COLLATE")
@@ -1675,6 +1875,7 @@ async def _run_subprocess(
     confine_to: str | tuple[str, ...] | None = None,
     stage_stdout_bytes: int = 0,
     fail_on_truncation: bool = False,
+    view: _View | None = None,
 ) -> tuple[bool, str]:
     """Execute a validated pipeline without a shell and return (success, output).
 
@@ -1695,7 +1896,9 @@ async def _run_subprocess(
     stops once the first few hundred matches are in. With *fail_on_truncation*
     a stage reaching its cap fails the call instead.
 
-    *confine_to* is the directory, or directories, every stage may read.
+    *confine_to* is the directory, or directories, every stage may read. With a
+    *view* (and *cwd* its directory) the first stage makes it, and each stage may
+    read only the view's files when *confine_to* is set; the caller removes it.
     """
     stage_tokens: list[list[str]] = []
     for stage in _split_pipeline_stages(command):
@@ -1707,17 +1910,26 @@ async def _run_subprocess(
             return False, "Error: blank pipeline stage"
         stage_tokens.append(tokens)
     stage_tokens = _with_ripgrep(stage_tokens)
+    if view is not None:
+        stage_tokens = [_following_links(tokens) for tokens in stage_tokens]
 
     procs: list[asyncio.subprocess.Process] = []
     loop = asyncio.get_event_loop()
-    deadline = loop.time() + timeout
+    on_disk = view is not None and not view.dir.startswith(_MEMORY_DIR + os.sep)
+    deadline = loop.time() + timeout + (_DISK_VIEW_SECS if on_disk else 0)
     stdin_data: bytes | None = None
     last_proc: asyncio.subprocess.Process | None = None
     last_stderr = b""
     killed_early = max_stdout_bytes > 0
     capped = False
+    view_list = None
 
     try:
+        if view is not None:
+            # Thousands of paths: too long for arguments. In memory where the system can (Linux), else an unnamed file.
+            view_list = os.fdopen(os.memfd_create("view"), "w+b") if hasattr(os, "memfd_create") else tempfile.TemporaryFile()
+            await asyncio.to_thread(lambda: view_list.write(view.listing))
+            view_list.flush()
         for i, tokens in enumerate(stage_tokens):
             # xargs is the only binary that turns its stdin into argv; confine
             # the piped items to in-scope record paths and force NUL framing so
@@ -1725,9 +1937,14 @@ async def _run_subprocess(
             stage_argv = tokens
             if tokens and tokens[0] == "xargs":
                 if i > 0:
-                    stdin_data = _sanitize_xargs_input(stdin_data or b"", cwd)
+                    stdin_data = _sanitize_xargs_input(stdin_data or b"", cwd, view)
                 stage_argv = _force_xargs_null_delimited(tokens)
-            if confine_to is not None:
+            if view_list is not None:
+                stage_argv = [
+                    sys.executable, "-I", "-S", _LANDLOCK_EXEC, f"--view={view_list.fileno()}",
+                    *(["--build"] if i == 0 else []), *(["--unconfined"] if confine_to is None else []), "--", *stage_argv,
+                ]
+            elif confine_to is not None:
                 # Landlock: the stage (and whatever it starts) may read only
                 # confine_to and the system's programs, write nothing, no network.
                 readable = (confine_to,) if isinstance(confine_to, str) else confine_to
@@ -1737,8 +1954,9 @@ async def _run_subprocess(
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                cwd=cwd,
+                cwd=cwd if view is None else None,  # a stage goes into the view itself, the first once it has made it
                 env=_stage_env(),
+                pass_fds=() if view_list is None else (view_list.fileno(),),
                 # Own process group, so _kill_tree can reach xargs's children.
                 start_new_session=os.name == "posix",
             )
@@ -1752,6 +1970,11 @@ async def _run_subprocess(
                 _communicate_capped(proc, stdin_data if i > 0 else None, cap),
                 timeout=remaining,
             )
+            if proc.returncode == _NOT_RUN_EXIT and stderr_bytes.startswith(_NOT_RUN_MESSAGE):
+                # Whatever the later stages made of its missing output would pass for an answer ("0" from ``wc -l``).
+                reason = _truncate(stderr_bytes.decode("utf-8", errors="replace").strip(), 200)
+                logger.warning("[storage_pattern_match] the command was not run: %s", reason)
+                return False, f"Command failed (exit {_NOT_RUN_EXIT}): {reason}"
             if truncated:
                 if fail_on_truncation:
                     return False, "Error: command output reached its cap"
@@ -1804,6 +2027,8 @@ async def _run_subprocess(
         return False, f"Error executing command: {exc}"
 
     finally:
+        if view_list is not None:
+            view_list.close()
         for proc in procs:
             if proc.returncode is None:
                 try:
@@ -2233,6 +2458,7 @@ def _rank_candidates(
     connector_dir: str,
     regexes: list[regex.Pattern[str]],
     shared: _RankBudget | None = None,
+    stored: dict[str, str] | None = None,
 ) -> list[tuple[str, str, int, int, _Match]]:
     """Order (path, vrid, grep_count) by real matches in the record text.
 
@@ -2241,6 +2467,8 @@ def _rank_candidates(
     ``grep -c`` counts matching lines and each record is one line, so its
     count is 0 or 1 for every file and cannot rank anything. Files beyond the
     read or time budget, or outside the connector directory, keep grep's order.
+    For a run in a view, *stored* maps the paths of the output to those below
+    *connector_dir*; a path it does not hold is not read.
     """
     real_dir = os.path.realpath(connector_dir)
     b = shared or _RankBudget()
@@ -2248,7 +2476,8 @@ def _rank_candidates(
     scored: list[tuple[str, str, int, int, _Match]] = []
     for path, vrid, grep_count in candidates:
         # Lexical here; the read refuses symlinks and anything resolving outside real_dir.
-        full_path = _confined_join(real_dir, path)
+        rel = path if stored is None else stored.get(os.path.normpath(path), "")
+        full_path = _confined_join(real_dir, rel)
         distinct, total, match = 0, grep_count, None
         remaining = b.deadline - time.monotonic()
         if regexes and b.bytes > 0 and remaining > 0 and full_path is not None:
@@ -2311,31 +2540,9 @@ async def _shared_listing(connector_dir: str) -> list[tuple[str, str]] | None:
     return await asyncio.shield(kept[1])
 
 
-def _populate_view(connector_dir: str, view_dir: str, files: list[tuple[str, str]]) -> None:
-    """Mirror (relative path, vrid) *files* into *view_dir* as ``<vrid>/<file name>``,
-    hard-linked so mtimes match.
-
-    Named by virtualRecordId because a stored path carries the folder and group
-    names of containers the user may not be able to see. Never copies: a copy
-    of every record per call has no size bound, so a link failure fails the call.
-    """
-    os.makedirs(view_dir, exist_ok=True)
-    for rel, vrid in files:
-        src = os.path.join(connector_dir, rel)
-        dst = os.path.join(view_dir, vrid, os.path.basename(rel))
-        if os.path.lexists(dst):
-            continue
-        try:
-            if not stat.S_ISREG(os.lstat(src).st_mode):
-                continue
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            os.link(src, dst, follow_symlinks=False)
-        except FileNotFoundError:  # removed or moved since it was listed
-            continue
-
-
 async def sweep_orphan_views_at_startup(config_service: Any, graph_provider: IGraphDBProvider) -> None:  # noqa: ANN401
-    """Best effort: a view left by a process that died holds hard links to records.
+    """Best effort: a view that an older version left behind when it died holds hard links to records, which nobody can
+    open meanwhile, so these are looked for again until none is left (or for ten minutes).
 
     The storage settings are read in each org's own context; one mount can serve many orgs and is swept once."""
     roots: set[str] = set()
@@ -2351,51 +2558,86 @@ async def sweep_orphan_views_at_startup(config_service: Any, graph_provider: IGr
 
     try:
         await for_each_org(graph_provider, "orphan_view_sweep", find_root, logger)
-        for mount_root in roots:
-            await asyncio.to_thread(sweep_orphan_views, mount_root)
+        for again in range(_STARTUP_SWEEPS):
+            if again:
+                await asyncio.sleep(_STARTUP_SWEEP_EVERY_SECS)
+            roots = {root for root in roots if await asyncio.to_thread(sweep_orphan_views, root)}
+            if not roots:
+                break
     except Exception:
         logger.warning("[storage_pattern_match] could not sweep old record views", exc_info=True)
 
 
-def sweep_orphan_views(mount_root: str) -> None:
+def sweep_orphan_views(mount_root: str) -> bool:
     """At startup: remove stale view directories under *mount_root* (older ones
-    only: another replica may share the mount and be using a fresh one)."""
+    only: another replica may share the mount and be using a fresh one). Returns
+    whether a view with hard links is left, too fresh to be removed."""
     try:
         orgs = os.listdir(mount_root)
     except OSError:
-        return
+        return False
+    left = False
     for org in orgs:
         try:
-            _sweep_stale_views(os.path.join(mount_root, org, "PipesHub", _VIEWS_DIR_NAME))
+            left |= _sweep_stale_views(os.path.join(mount_root, org, "PipesHub", _VIEWS_DIR_NAME))
         except OSError:  # a stray file or an unreadable org must not stop the others
             logger.warning("[storage_pattern_match] could not sweep views of %s", org, exc_info=True)
+    return left
 
 
 def _views_root(connector_dir: str) -> str:
-    """Beside ``records/`` (same filesystem, so hard links work), never inside it."""
+    """Beside ``records/`` (older versions look for views to remove here), never inside it."""
     return os.path.join(os.path.dirname(os.path.dirname(connector_dir)), _VIEWS_DIR_NAME)
 
 
+def _memory_views_root() -> str | None:
+    """This user's own folder for views in memory, or None where there is none to be had."""
+    if not os.path.isdir(_MEMORY_DIR):
+        return None
+    try:
+        return ensure_private_dir(os.path.join(_MEMORY_DIR, f"pipeshub-search-views-{os.getuid()}"))
+    except OSError as exc:
+        logger.debug("[storage_pattern_match] views are made on the disk: %s", exc)
+        return None
+
+
 def _remove_view(view_dir: str) -> None:
+    """Remove the view, if there is one. By ``rm``: thousands of entries removed in Python hold up the whole service."""
+    if not os.path.lexists(view_dir):
+        return
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(["rm", "-rf", "--", view_dir], env=_stage_env(), capture_output=True, timeout=_EXEC_TIMEOUT_SECS, check=False)
+    if not os.path.lexists(view_dir):
+        return
+
     def _log(_func: object, path: str, exc: BaseException) -> None:
         if not isinstance(exc, FileNotFoundError):
             logger.warning("[storage_pattern_match] could not remove view entry %s: %s", path, exc)
     shutil.rmtree(view_dir, onexc=_log)
 
 
-def _sweep_stale_views(views_root: str, max_age_secs: float = _STALE_VIEW_SECS) -> None:
-    """Remove views a crashed worker left behind (a live one lasts one command)."""
+def _sweep_stale_views(views_root: str, max_age_secs: float = _STALE_VIEW_SECS) -> bool:
+    """Remove views a crashed worker left behind (a live one lasts one command), those with hard links the soonest.
+    Returns whether one with hard links is left because it may still be in use."""
     try:
         entries = list(os.scandir(views_root))
-    except FileNotFoundError:
-        return
-    cutoff = time.time() - max_age_secs
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    now = time.time()
+    left = False
     for entry in entries:
         try:
-            if entry.is_dir(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            hard_links = not entry.name.startswith(_VIEW_PREFIX)
+            age = now - entry.stat(follow_symlinks=False).st_mtime
+            if age > (min(max_age_secs, _STALE_HARD_LINK_VIEW_SECS) if hard_links else max_age_secs):
                 _remove_view(entry.path)
+            else:
+                left |= hard_links
         except OSError:
             continue
+    return left
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -2696,13 +2938,13 @@ class StoragePatternMatch:
 
     async def _build_accessible_view(
         self, connector_dir: str, allowed_vrids: frozenset[str] | None = None,
-    ) -> tuple[str | None, str | None]:
-        """Return (view_dir, error): hard links to only the readable records of *connector_dir*.
+    ) -> tuple[_View | None, str | None]:
+        """Return (view, error): a view of only the readable records of *connector_dir*.
 
         Used for every connector, APP_LEVEL ones included: reaching a connector
         does not make its soft-deleted, failed or still-indexing records
         readable, and raw output cannot be traced back to the file it came
-        from. The caller must remove view_dir.
+        from. The caller must remove the view after the run.
         """
         files = await asyncio.to_thread(_list_stored_files, connector_dir, allowed_vrids)
         if files is None:
@@ -2723,45 +2965,24 @@ class StoragePatternMatch:
                 )
             accessible.update(checked)
 
-        view_dir = await self._make_view(
+        return await self._make_view(
             _views_root(connector_dir), [(connector_dir, "", [f for f in files if f[1] in accessible])],
-        )
-        return (view_dir, None) if view_dir else (None, "Error: could not prepare the record view.")
+        ), None
 
     async def _make_view(
         self, views_root: str, sources: list[tuple[str, str, list[tuple[str, str]]]],
-    ) -> str | None:
-        """A new directory under *views_root* with hard links to the given files, or None when it cannot be made.
+    ) -> _View:
+        """A new view of the given files, in memory or else under *views_root*; the command run in it makes the directory.
 
         *sources* holds (connector_dir, folder inside the view, files). The caller must remove the directory.
         """
-        await asyncio.to_thread(_sweep_stale_views, views_root)
-        view_dir = os.path.join(views_root, uuid.uuid4().hex)
+        def _make() -> _View:
+            _sweep_stale_views(views_root)
+            if memory := _memory_views_root():
+                _sweep_stale_views(memory)
+            return _view_of(os.path.join(memory or views_root, _VIEW_PREFIX + uuid.uuid4().hex), sources)
 
-        def _fill() -> None:
-            for connector_dir, folder, files in sources:
-                _populate_view(connector_dir, os.path.join(view_dir, folder) if folder else view_dir, files)
-
-        populate = asyncio.ensure_future(asyncio.to_thread(_fill))
-        try:
-            await asyncio.shield(populate)
-        except asyncio.CancelledError:
-            # The thread cannot be cancelled and may still be linking files in;
-            # remove the view once it has stopped, not while it is still adding.
-            loop = asyncio.get_running_loop()
-
-            def _remove_when_done(done: asyncio.Future) -> None:
-                if not done.cancelled():
-                    done.exception()  # retrieved here: nobody else awaits it now
-                loop.run_in_executor(None, _remove_view, view_dir)
-
-            populate.add_done_callback(_remove_when_done)
-            raise
-        except Exception:
-            await asyncio.to_thread(_remove_view, view_dir)
-            logger.warning("[storage_pattern_match] could not prepare the record view", exc_info=True)
-            return None
-        return view_dir
+        return await asyncio.to_thread(_make)
 
     async def _filter_output_by_permission(
         self, command: str, output: str
@@ -2953,19 +3174,19 @@ class StoragePatternMatch:
                 "[storage_pattern_match] running a command WITHOUT Landlock confinement (%s=true)",
                 _ALLOW_UNCONFINED_ENV,
             )
-        view_dir, view_err = await self._build_accessible_view(connector_dir)
-        if view_err:
-            return False, view_err
+        view, view_err = await self._build_accessible_view(connector_dir)
+        if view is None:
+            return False, view_err or ""
         logger.debug(
             "[storage_pattern_match] cwd=%s effective_command_len=%d",
-            view_dir, len(effective_command),
+            view.dir, len(effective_command),
         )
         try:
             success, output = await _run_subprocess(
-                effective_command, cwd=view_dir, confine_to=view_dir if confined else None,
+                effective_command, cwd=view.dir, confine_to=view.dir if confined else None, view=view,
             )
         finally:
-            await asyncio.to_thread(_remove_view, view_dir)
+            await asyncio.to_thread(_remove_view, view.dir)
 
         # 5. Permission gate: never surface content or paths of records the
         # requesting user is not authorized to access. Mirrors the vrid gating
@@ -2987,10 +3208,11 @@ class StoragePatternMatch:
 
     async def _records_by_connector(
         self, outputs: dict[str, tuple[str, str]], command: str, max_results: int,
+        stored: dict[str, dict[str, str]] | None = None,
     ) -> dict[str, tuple[list[dict[str, str]], int]] | None:
         """{connector_id: (records, paths found)} from each connector's
         (connector_dir, command output), or None when access cannot be
-        verified (callers fail closed).
+        verified (callers fail closed). *stored*: see ``_rank_candidates``, per connector.
 
         One access check, one ranking thread and one record lookup per round
         serve every connector; each connector still gets its own *max_results*.
@@ -3021,7 +3243,9 @@ class StoragePatternMatch:
             ranked_by: dict[str, list[tuple[str, str, int, int, _Match]]] = {}
             for cid, cands in candidates.items():
                 try:
-                    ranked_by[cid] = _rank_candidates(cands, outputs[cid][0], _grep_search_regexes(command), shared)
+                    ranked_by[cid] = _rank_candidates(
+                        cands, outputs[cid][0], _grep_search_regexes(command), shared, (stored or {}).get(cid),
+                    )
                 except Exception:
                     # Ranking only improves order; never lose the results over it.
                     logger.warning("[find_records] ranking failed, using grep order", exc_info=True)
@@ -3254,29 +3478,27 @@ class StoragePatternMatch:
         }
         answer: dict[str, list[dict[str, str]]] = {cid: [] for cid in batch}
         if readable:
-            view_dir = await self._make_view(
+            view = await self._make_view(
                 _views_root(next(iter(readable.values()))[0]),
                 [(connector_dir, cid, files) for cid, (connector_dir, files) in readable.items()],
             )
-            if view_dir is None:
-                return None
             try:
                 success, output = await _run_subprocess(
-                    command, cwd=view_dir, timeout=timeout,
+                    command, cwd=view.dir, timeout=timeout,
                     max_stdout_bytes=max_stdout_bytes * len(readable),
                     stage_stdout_bytes=_MAX_STAGE_STDOUT_BYTES * len(readable),
                     max_output_chars=_MAX_STAGE_STDOUT_BYTES * len(readable),
-                    confine_to=view_dir, fail_on_truncation=True,
-                )
-                texts = _split_by_connector(output, readable) if success else None
-                if texts is None:
-                    return None
-                found = await self._records_by_connector(
-                    {cid: (os.path.join(view_dir, cid), _truncate(text, max_output_chars)) for cid, text in texts.items()},
-                    command, max_results,
+                    confine_to=view.dir, view=view, fail_on_truncation=True,
                 )
             finally:
-                await asyncio.to_thread(_remove_view, view_dir)
+                await asyncio.to_thread(_remove_view, view.dir)
+            texts = _split_by_connector(output, readable) if success else None
+            if texts is None:
+                return None
+            found = await self._records_by_connector(
+                {cid: (readable[cid][0], _truncate(text, max_output_chars)) for cid, text in texts.items()},
+                command, max_results, {cid: names for _dir, cid, names in view.groups},
+            )
             if found is None:
                 return None
             answer.update(self._batch_result(found, texts, max_output_chars, capped))
@@ -3401,24 +3623,24 @@ class StoragePatternMatch:
             )
         # Execute the command
         run_dir = connector_dir
-        view_dir: str | None = None
+        view: _View | None = None
         if readable_only:
-            view_dir, view_err = await self._build_accessible_view(connector_dir, allowed_vrids)
-            if view_dir is None:
+            view, view_err = await self._build_accessible_view(connector_dir, allowed_vrids)
+            if view is None:
                 # Grepping the whole connector instead would answer "does any
                 # record, readable or not, contain this", so nothing is run and
                 # the answer is the same for every pattern.
                 logger.info("[find_records] no readable view for %s: %s", connector_id, view_err)
                 return True, _no_accessible_match(output_truncated=True)
-            run_dir = view_dir
+            run_dir = view.dir
         # Where the run covers only readable records the output limits say
         # something true; elsewhere they depend on records the caller cannot read.
-        raw_cut_is_safe = view_dir is not None
+        raw_cut_is_safe = view is not None
         try:
             success, output = await _run_subprocess(
                 command, cwd=run_dir, max_stdout_bytes=max_stdout_bytes,
                 max_output_chars=max_output_chars,
-                confine_to=run_dir if confined else None,
+                confine_to=run_dir if confined else None, view=view,
             )
             # Not even at DEBUG: this stdout is from before the permission check,
             # so it can name records the user may not read.
@@ -3449,7 +3671,10 @@ class StoragePatternMatch:
                 )
             )
 
-            found = await self._records_by_connector({connector_id: (run_dir, output)}, command, max_results)
+            found = await self._records_by_connector(
+                {connector_id: (connector_dir, output)}, command, max_results,
+                {connector_id: view.groups[0][2]} if view else None,
+            )
             if found is None:
                 return False, _ACCESS_UNVERIFIED
             records, paths_found = found[connector_id]
@@ -3492,6 +3717,6 @@ class StoragePatternMatch:
             )
             return True, json_mod.dumps(result, indent=2)
         finally:
-            if view_dir:
-                await asyncio.to_thread(_remove_view, view_dir)
+            if view:
+                await asyncio.to_thread(_remove_view, view.dir)
 
