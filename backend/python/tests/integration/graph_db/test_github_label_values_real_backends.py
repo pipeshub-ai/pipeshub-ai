@@ -56,6 +56,7 @@ from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import attributes as attr
 from app.services.graph_db import attr_rev
 from app.utils.clock import use_clock
+from app.utils.logger import log_record_fields
 from tests.integration.graph_db.test_record_query_attributes_real_backends import (
     _cleanup,
     _edge,
@@ -67,6 +68,7 @@ from tests.integration.real_graph import (
     connect_postgres,
 )
 from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.log_capture import assert_not_logged
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
 from tests.unit.connectors.sources.test_github_teams.conftest import ok_response
 
@@ -284,16 +286,23 @@ def _use(use: dict[str, Any], key: str) -> dict[str, Any]:
     return json.loads(json.dumps(use).replace('"<k>"', json.dumps(key)))
 
 
-def _lines(caplog: pytest.LogCaptureFixture, *, replace: dict[str, str]) -> list[tuple[str, int, str]]:
-    """The product's own log lines: a store driver's debug lines follow its connection pool, not the question."""
+#: Fields that measure the run rather than the question: they differ between two asks of the same question.
+_TIMING_SUFFIXES = ("_ms", "_s", "_seconds")
+
+
+def _lines(caplog: pytest.LogCaptureFixture, *, replace: dict[str, str]) -> list[tuple[str, int, str, str]]:
+    """The product's own log lines, rendered with their arguments and fields (a count passed as an argument or a field
+    is part of what the line says); a store driver's debug lines follow its connection pool, not the question."""
     out = []
     for r in caplog.records:
         if not r.name.startswith("app."):
             continue
-        text = str(r.msg)
+        fields = ",".join(f"{k}={v}" for k, v in sorted(log_record_fields(r).items())
+                          if not k.endswith(_TIMING_SUFFIXES))
+        text = r.getMessage()
         for old, new in replace.items():
-            text = text.replace(old, new)
-        out.append((r.name, r.levelno, text))
+            text, fields = text.replace(old, new), fields.replace(old, new)
+        out.append((r.name, r.levelno, text, fields))
     return out
 
 
@@ -313,8 +322,7 @@ async def test_a_key_ann_cannot_see_answers_the_same_whatever_the_reason(
         with caplog.at_level(logging.DEBUG):
             ok, text = await ask(**_use(use, key))
         _free_of_hidden(text)
-        assert all(SENTINEL_RESTRICTED not in str(r.__dict__) and SENTINEL_HIDDEN not in str(r.__dict__)
-                   for r in caplog.records)
+        assert_not_logged(caplog.records, SENTINEL_RESTRICTED, SENTINEL_HIDDEN)
         answers[reason] = (ok, text.replace(key, "<k>"), _lines(caplog, replace={key: "<k>"}))
     assert answers["restricted"][0] is False
     # The reply and every line at WARNING and above are the same for all three. A key only hidden records hold and one

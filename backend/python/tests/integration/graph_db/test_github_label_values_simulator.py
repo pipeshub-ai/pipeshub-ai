@@ -226,15 +226,19 @@ class World:
         (d,) = [d for d in definitions if d.connector_id == connector_id and d.key.endswith(f":{self.repo_id}")]
         return d.key
 
-    async def stored_values(self, connector_id: str, key: str) -> dict[int, set[str]]:
-        out: dict[int, set[str]] = {}
+    async def stored_maps(self, connector_id: str) -> dict[int, dict[str, Any]]:
+        """Each issue's whole decoded value map, by issue number."""
+        out: dict[int, dict[str, Any]] = {}
         for doc in await self.org.records(connector_id):
             if doc.get("recordType") != "TICKET":
                 continue
             record = await self.org.p.get_document(doc["id"], CollectionNames.RECORDS.value)
             number = int(str(doc["externalRecordId"]).rsplit("/", 1)[-1])
-            out[number] = set((decode_map(record, SOURCE_ATTRIBUTES) or {}).get(key) or [])
+            out[number] = decode_map(record, SOURCE_ATTRIBUTES) or {}
         return out
+
+    async def stored_values(self, connector_id: str, key: str) -> dict[int, set[str]]:
+        return {n: set(m.get(key) or []) for n, m in (await self.stored_maps(connector_id)).items()}
 
     async def ask(self, **args: Any) -> str:  # noqa: ANN401
         """``find_records`` as the sync account's user, with the stored catalog and coverage."""
@@ -281,7 +285,8 @@ async def _existing_install(org: Org, monkeypatch: pytest.MonkeyPatch, issues: i
         off.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
         await w.run(connector, "existing_install.full_without_values", full=True)
     # No value written and no key indexed: the install synced before the connector wrote values.
-    assert all(not v for v in (await w.stored_values(connector.connector_id, "")).values())
+    maps = await w.stored_maps(connector.connector_id)
+    assert maps and all(not m for m in maps.values())
     assert INDEXED not in (await CoverageStore(org.config).load(org.org, connector.connector_id)).values()
 
     recorder = Recorder()
