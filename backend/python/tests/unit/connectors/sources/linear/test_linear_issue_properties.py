@@ -127,14 +127,16 @@ def _property_chunks(found: Any) -> dict[str, int]:  # noqa: ANN401
     return {k.split(PROPERTY)[1]: c for k, c in _chunks(found).items() if PROPERTY in k}
 
 
-@pytest.mark.parametrize("stored_groups", [CHUNK_SIZE, CHUNK_SIZE - 8, CHUNK_SIZE - len(label_groups.BUILTIN_SPECS)])
+@pytest.mark.parametrize("stored_groups", [CHUNK_SIZE + 20, CHUNK_SIZE, CHUNK_SIZE - 8,
+                                           CHUNK_SIZE - len(label_groups.BUILTIN_SPECS)])
 def test_an_older_catalog_gets_every_property_in_chunk_one_and_moves_no_group(stored_groups: int) -> None:
-    """A catalog saved before the properties existed, its chunk 1 full or nearly (492 groups leave room for 8 of the 9).
-    Linear reads no chunk past the first, so a property placed in chunk 2 would read unknown for ever."""
+    """A catalog saved before the properties existed: chunk 1 full (with groups in chunk 2 too, or not), or 492 groups,
+    which leave room for 8 of the 9; 491 leave room for all (the control). Linear reads no chunk past the first, so a
+    property placed in chunk 2 would read unknown for ever."""
     kit = label_groups.attribute_kit_for(CONNECTOR_ID, "LINEAR")
-    before = kit.definitions(label_groups.group_definitions(_groups(stored_groups + 20)))
+    before = kit.definitions(label_groups.group_definitions(_groups(stored_groups)))
     held = _chunks(before)
-    again = kit.definitions(label_groups.pass_definitions(_groups(stored_groups + 20)), stored_chunks=held)
+    again = kit.definitions(label_groups.pass_definitions(_groups(stored_groups)), stored_chunks=held)
     assert _property_chunks(again) == dict.fromkeys(label_groups.BUILTIN_SPECS, 1)
     assert {k: c for k, c in _chunks(again).items() if k in held} == held, "no group moved"
     assert set(label_groups.BUILTIN_SPECS) <= set(again.fetched)
