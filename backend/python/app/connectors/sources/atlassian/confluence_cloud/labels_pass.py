@@ -269,9 +269,10 @@ def pass_outlook(units: Iterable[RotationUnit], now: int) -> PassOutlook:
             if size is not None and done < size and per_page is not None:
                 rest = (size - done) * per_page
             if last_start is None or (size is not None and done >= size):
-                # Its lists read this pass are read again only after a rest not known: at least as old as it has run.
+                # Its lists read this pass are read again only after its rest: at least as old as it has run, and with
+                # that rest not known, a floor.
                 age = t + elapsed
-                outlook.projection_floor = True
+                outlook.projection_floor |= rest is None
             elif n > min(done, n):
                 m = min(done, n)
                 # The first page not reached, and the last: the two ends of a straight line of ages.

@@ -4384,8 +4384,9 @@ class TestPageLabels:
         connector, _ = await ready_connector(db, checkpoints)
         await connector._sync_spaces_content([ENG])
         monkeypatch.setattr(page_labels, "PAGE_LABELS_WRITE", True)
-        # 1 point for the blog posts' empty page, 5 for a page of two pages with a label each.
-        monkeypatch.setattr(connector, "_labels_pacer", _points(6))
+        # 1 point for the blog posts' empty page, 5 for a page of two pages with a label each, and 1 for each count of a
+        # unit with no whole pass (both in the first sync; the pages, still unsized, again in the second).
+        monkeypatch.setattr(connector, "_labels_pacer", _points(7))
         search.by_created = {
             None: search_page([labelled(v1_page("20"), "ops"), labelled(v1_page("99"), "not-stored")], cursor="c1"),
             "c1": search_page([labelled(v1_page("21"), "x", more=True), labelled(v1_page("20"), "ops")]),
@@ -4426,7 +4427,8 @@ class TestPageLabels:
 
         for older, kind in (("CONFLUENCE_PAGE", "type=page"), ("CONFLUENCE_BLOGPOST", "type=blogpost")):
             for unit, key in keys.items():
-                checkpoints.sync_points[key] = {"cursor": "", "passStartedAt": "", "lastPassStartedAt": 5 if unit == older else 9}
+                checkpoints.sync_points[key] = {"cursor": "", "passStartedAt": "", "lastPassStartedAt": 5 if unit == older else 9,
+                                                "lastPassEndedAt": 10, "lastPassPages": 1}
             search.queries.clear()
             await connector._rotate_page_labels(["ENG"])
             assert len(self._rotation_reads(search, "type=")) == 1, "one request, the whole sync's budget"
