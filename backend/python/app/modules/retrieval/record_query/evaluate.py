@@ -924,23 +924,39 @@ def settle(conditions: list[Condition], row: Row, *, recall: bool = False) -> Ve
     (``missing: true``, a negation) does the record stay unknown. A store's attribute prune drops such a record for the
     same reason, so the scan and the evaluator agree, past ``_MAX_UNDECIDED_READINGS`` keys too (``_misses_either_way``)."""
     verdict = _settle_carried(conditions, row, recall=recall)
-    if verdict.value is not None:
-        return verdict
-    keys = [k for k in attr.undecided(row) if k in verdict.unknown_fields]
+    # Every undecided key the conditions name, not only those the verdict is open for: a definite part (a false
+    # sibling in an all_of) may hide one whose readings would change the answer under a negation.
+    named = _attribute_keys(conditions)
+    keys = [k for k in attr.undecided(row) if k in named]
     if not keys:
         return verdict
     if len(keys) <= _MAX_UNDECIDED_READINGS:
         values = {r.value for r in _readings(conditions, row, keys, recall=recall)}
-        if values == {False}:
-            return Verdict(False)
-        if values == {True}:
-            return Verdict(True)
-        return verdict
+        if values in ({False}, {True}):
+            (value,) = values
+            return verdict if verdict.value is value else Verdict(value)
+        return verdict if verdict.value is None else Verdict(None, frozenset(keys))
     # Too many keys to read every way at once. The prune drops a record for one condition that must hold (or an any_of
     # of them) missing it under both readings of its own key, however many conditions there are, so the same misses
     # are found one condition at a time.
-    return Verdict(False) if any(_misses_either_way(c, row, recall=recall) for c in _joined(conditions)) else verdict
+    if any(_misses_either_way(c, row, recall=recall) for c in _joined(conditions)):
+        return verdict if verdict.value is False else Verdict(False)
+    return verdict if verdict.value is None else Verdict(None, frozenset(keys))
 
+
+def _attribute_keys(conditions: Iterable[Condition]) -> set[str]:
+    """The attribute keys ``conditions`` name, at any depth."""
+    out: set[str] = set()
+    for cond in conditions:
+        if isinstance(cond, FieldCondition) and is_attribute_key(cond.field):
+            out.add(cond.field)
+        elif isinstance(cond, (AllOf, AnyOf)):
+            out |= _attribute_keys(cond.all_of if isinstance(cond, AllOf) else cond.any_of)
+        elif isinstance(cond, Not):
+            out |= _attribute_keys([cond.not_])
+        elif isinstance(cond, ExtensionCondition) and cond.resolution is not None:
+            out |= _attribute_keys(cond.resolution.conditions)
+    return out
 
 def _readings(conditions: list[Condition], row: Row, keys: list[str], *, recall: bool) -> list[Verdict]:
     """``conditions`` settled under every reading of the undecided ``keys``: each key lacked or not applying."""
