@@ -25458,7 +25458,7 @@ components:
             - ENABLE_ARTIFACT_READ (advanced): Read those files instead of the stored record, falling back to the stored record (default: false)
             - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
             - ENABLE_KH_EXACT_TOTALS (Labs: Exact Totals in All Records): Count every item of an All Records list instead of possibly stopping above 10,000; `totalCapped` still marks a total that may not be exact, as while a long count runs or a source is syncing (PostgreSQL only; default: false)
-            - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the graph page, the code graph and the permission-aware knowledge graph; while off, the /graph routes refuse both (default: false)
+            - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge and Code Graphs): Show the graph page, the code graph and the permission-aware knowledge graph; while off, the /graph routes refuse both (default: false)
           example:
             ENABLE_BETA_CONNECTORS: false
             ENABLE_SKILLS: true
@@ -37584,9 +37584,9 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     GraphForbidden:
       description: >-
-        The bearer token is an OAuth access token without the scope the `source` requires, or the Knowledge
-        Graph is turned off in Labs (`ENABLE_KNOWLEDGE_GRAPH_VIEW`), which turns off both the `code` and the
-        `knowledge` source.
+        The bearer token is an OAuth access token without the scope the `source` requires, or Knowledge and
+        Code Graphs is turned off in Labs (`ENABLE_KNOWLEDGE_GRAPH_VIEW`), which turns off both the `code` and
+        the `knowledge` source.
       content:
         application/json:
           schema:
@@ -101270,7 +101270,7 @@ paths:
         - KNOWLEDGE_GRAPH_RECORD_QUERY: With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit (default: true)
         - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
         - ENABLE_KH_EXACT_TOTALS (Labs: Exact Totals in All Records): Count every item of an All Records list instead of possibly stopping above 10,000; `totalCapped` still marks a total that may not be exact, as while a long count runs or a source is syncing (PostgreSQL only; default: false)
-        - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the graph page, the code graph and the permission-aware knowledge graph; while off, the /graph routes refuse both (default: false)
+        - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge and Code Graphs): Show the graph page, the code graph and the permission-aware knowledge graph; while off, the /graph routes refuse both (default: false)
 
         `agentHarness` is optional; when omitted the stored value is kept.
 
@@ -113130,6 +113130,9 @@ paths:
         frontier and a visited-node cap; when it stops at one without finding a path, the answer is `found: false`
         with `limited: true`, which means none was found within what was searched, not that none exists. A hidden or
         missing end is `404` with the same body. Answers are never cached (`Cache-Control: private, no-store`).
+
+        `knowledge` is accepted, but the knowledge graph has no paths, so it answers `400`. The scope is the
+        source's own: `code:read` for `code`, `kb:read` for `knowledge`.
       operationId: findGraphPath
       security:
         - bearerAuth: []
@@ -113142,7 +113145,7 @@ paths:
               type: object
               required: [source, fromId, toId]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 fromId: { type: string, minLength: 1, maxLength: 200 }
                 toId: { type: string, minLength: 1, maxLength: 200 }
                 includeTests: { type: boolean, default: false }
@@ -113165,7 +113168,7 @@ paths:
                   nodes: { $ref: '#/components/schemas/GraphExpandResponse/properties/nodes' }
                   edges: { $ref: '#/components/schemas/GraphExpandResponse/properties/edges' }
         '400':
-          description: The body fails validation.
+          description: The body fails validation, or `source` is `knowledge`.
           content:
             application/json:
               schema:
@@ -113267,6 +113270,9 @@ paths:
       summary: Explain why a knowledge node is visible
       description: |
         The caller's own route to a node: their membership, then the grant. Another person's grants are never listed.
+
+        `code` is accepted, but the code graph has no access paths, so it answers `404`. The scope is the
+        source's own: `code:read` for `code`, `kb:read` for `knowledge`.
       operationId: explainGraphAccess
       security:
         - bearerAuth: []
@@ -113279,7 +113285,7 @@ paths:
               type: object
               required: [source, nodeId]
               properties:
-                source: { type: string, enum: [knowledge] }
+                source: { type: string, enum: [code, knowledge] }
                 nodeId: { type: string, minLength: 1, maxLength: 200 }
       responses:
         '200':
@@ -113317,6 +113323,9 @@ paths:
       summary: Find knowledge graph nodes by name
       description: |
         Teams and the records, folders and apps the caller can open whose name matches.
+
+        `code` is accepted, but this search covers the knowledge graph only, so it answers `404`. The scope is
+        the source's own: `code:read` for `code`, `kb:read` for `knowledge`.
       operationId: searchGraph
       security:
         - bearerAuth: []
@@ -113329,7 +113338,7 @@ paths:
               type: object
               required: [source, query]
               properties:
-                source: { type: string, enum: [knowledge] }
+                source: { type: string, enum: [code, knowledge] }
                 query: { type: string, minLength: 1, maxLength: 200 }
                 limit: { type: integer, minimum: 1, maximum: 50, default: 20 }
       responses:
@@ -113354,6 +113363,12 @@ paths:
           $ref: '#/components/responses/GraphForbidden'
         '503':
           $ref: '#/components/responses/GraphViewUnavailable'
+        '404':
+          description: The source has no name search.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /graph/revalidate:
     post:
       tags:

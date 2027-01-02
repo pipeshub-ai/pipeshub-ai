@@ -4,6 +4,9 @@ import sinon from 'sinon'
 import express from 'express'
 import http from 'http'
 import { gunzipSync } from 'zlib'
+import { readFileSync } from 'fs'
+import { join } from 'path'
+import yaml from 'js-yaml'
 import { Container } from 'inversify'
 import { createGraphViewRouter } from '../../../../src/modules/enterprise_search/routes/graph-view.routes'
 import { createCodeGraphRouter } from '../../../../src/modules/enterprise_search/routes/code-graph.routes'
@@ -208,4 +211,17 @@ describe('Graph relay through Express', () => {
       }
     })
   }
+})
+
+describe('published spec for the /graph routes', () => {
+  const spec: any = yaml.load(
+    readFileSync(join(__dirname, '..', '..', '..', '..', 'src', 'modules', 'api-docs', 'pipeshub-openapi.yaml'), 'utf8'),
+  )
+
+  it('lists the same sources the relay accepts on every /graph route', () => {
+    for (const path of ['/graph/expand', '/graph/resolve', '/graph/path', '/graph/access-path', '/graph/search', '/graph/revalidate']) {
+      const source = spec.paths[path].post.requestBody.content['application/json'].schema.properties.source
+      expect(source.enum, path).to.deep.equal(['code', 'knowledge'])
+    }
+  })
 })

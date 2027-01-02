@@ -360,9 +360,9 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
   },
   {
     key: 'ENABLE_KNOWLEDGE_GRAPH_VIEW',
-    label: 'Knowledge Graph',
+    label: 'Knowledge and Code Graphs',
     description:
-      'Show the Knowledge graph page: explore apps, records, topics, categories, departments, named entities and people as connected nodes, next to the code graph. Each person sees only what they already have permission to open, admins included. While off, neither graph is shown.',
+      'Show the graph page with its two graphs: the knowledge graph, with apps, records, topics, categories, departments, named entities and people as connected nodes, and the code graph of synced repositories. Each person sees only what they already have permission to open, admins included. While off, neither graph is shown. Agent tools are not affected.',
     defaultEnabled: false,
     beta: true,
   },

@@ -30,7 +30,8 @@ class CONFIG:
     # use their own per-agent `sendUserContext` field instead of this flag.
     ENABLE_USER_CONTEXT = "ENABLE_USER_CONTEXT"
     ENABLE_KNOWLEDGE_PUBLICATIONS = "ENABLE_KNOWLEDGE_PUBLICATIONS"
-    # The knowledge tab of the graph page. Defaults to disabled; admins turn it on in Labs.
+    # The graph page and both its graphs (Labs: Knowledge and Code Graphs). Defaults to
+    # disabled; admins turn it on in Labs.
     ENABLE_KNOWLEDGE_GRAPH_VIEW = "ENABLE_KNOWLEDGE_GRAPH_VIEW"
     # The dashboards page. Defaults to disabled and is not listed in Labs yet.
     ENABLE_DASHBOARDS = "ENABLE_DASHBOARDS"

@@ -769,6 +769,8 @@ def test_access_path_404s_when_the_record_or_the_source_does_not_match() -> None
     assert access_path(graph, "ada", "block:main").status_code == 404
     code = client(graph, "ada").post("/api/v1/graph/access-path", json={"source": "code", "nodeId": "record:R1"})
     assert code.status_code == 404
+    code_search = client(graph, "ada").post("/api/v1/graph/search", json={"source": "code", "query": "main"})
+    assert code_search.status_code == 404
 
 
 def test_revalidate_lists_only_what_is_still_visible_and_a_failed_check_is_503() -> None:

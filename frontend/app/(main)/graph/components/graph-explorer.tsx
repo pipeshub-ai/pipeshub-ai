@@ -78,7 +78,7 @@ export function GraphExplorer() {
   const params = useSearchParams();
   const store = useGraphStore();
   const knowledgeEnabled = useFeatureFlagsStore(selectKnowledgeGraphEnabled);
-  /** The tab an address asks for; code only while the knowledge graph is off. */
+  /** The tab an address asks for. The page mounts the explorer only while Labs has the graph on; without the flag (the browser test harness) it stays on the code graph. */
   const tabOf = (search: URLSearchParams) => (knowledgeEnabled ? parseGraphTab(search) : 'code');
   const controller = useMemo(() => new ExplorerController(GraphApi), []);
   const { model, failure, failureDetail, loading, lastAdded, selectionGone, moving, path } = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);

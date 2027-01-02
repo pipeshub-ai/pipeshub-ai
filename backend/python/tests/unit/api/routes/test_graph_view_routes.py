@@ -1,5 +1,7 @@
 """The graph-view routes: scope per source, no-store on every answer, and failures that are never an empty graph."""
 import logging
+import re
+from pathlib import Path
 
 import pytest
 
@@ -61,6 +63,12 @@ def test_the_code_graph_is_refused_while_labs_has_the_graph_off(path, config) ->
         f"/api/v1/graph/{path}", json=CODE_BODIES[path])
     assert res.status_code == 403, res.text
     assert res.json()["detail"] == routes.GRAPH_OFF and res.headers["cache-control"] == NO_STORE
+
+
+def test_the_refusal_names_the_switch_by_its_labs_label() -> None:
+    labs = Path(__file__).resolve().parents[5] / "nodejs/apps/src/modules/configuration_manager/constants/constants.ts"
+    label = re.search(r"key: 'ENABLE_KNOWLEDGE_GRAPH_VIEW',\s*label: '([^']+)'", labs.read_text(encoding="utf-8"))
+    assert label and f"turn on {label.group(1)} in Labs" in routes.GRAPH_OFF
 
 
 def test_the_same_code_request_is_served_once_labs_turns_the_graph_on() -> None:
