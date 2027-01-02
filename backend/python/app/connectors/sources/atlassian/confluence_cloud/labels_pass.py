@@ -217,20 +217,24 @@ def pass_outlook(points: list[dict[str, Any]], now: int) -> PassOutlook:
     one's pace; a first pass with no size known yet counts as at least as long as it has run). A pass reads by creation,
     as the last one did, so a page not reached yet holds the last pass's read: it is read again the last pass's length
     after that read, plus however much slower this pass is, and never younger than it is now. With no pass under way the
-    next one starts with the pages read longest ago, so every list is read again at about the age of the oldest. With no
-    last pass, or no progress at all yet, some lists were never read."""
+    next one starts with the pages read longest ago, so every list is read again at about the age of the oldest. Units
+    run one after another in the rotation's order (the last pass begun longest ago first), so a unit's lists also age by
+    the rest of every pass ahead of it: the rest of one under way, a whole last pass for one not begun. With no last
+    pass, or no progress at all yet, some lists were never read."""
     outlook = PassOutlook()
-    for point in points:
+    waited = 0
+    for point in sorted(points, key=lambda p: _int(p.get("lastPassStartedAt")) or 0):
         started, pages = _int(point.get("passStartedAt")), _int(point.get("passPages")) or 0
         last_start, last_end = _int(point.get("lastPassStartedAt")), _int(point.get("lastPassEndedAt"))
         last_pages = _int(point.get("lastPassPages"))
         total = max(last_pages or 0, pages)
         last_length = max(last_end - last_start, 0) if last_start is not None and last_end is not None else 0
         days: float | None = None
+        rest = last_length
         if started is not None:
             elapsed = max(now - started, 0)
             length = elapsed * total / pages if pages and last_pages else elapsed
-            days = length / DAY_MS
+            days, rest = length / DAY_MS, max(length - elapsed, 0)
             outlook.fresh_pages += pages if elapsed <= PAGE_LABELS_FRESH_MS else 0
             if last_start is not None:
                 reached = min(pages / total, 1.0) if total else 0.0
@@ -240,6 +244,9 @@ def pass_outlook(points: list[dict[str, Any]], now: int) -> PassOutlook:
                 days = max(days, next_page / DAY_MS, last_page / DAY_MS)
         elif last_start is not None:
             days = max(now - last_start, 0) / DAY_MS
+        if days is not None:
+            days += waited / DAY_MS
+        waited += rest
         if last_start is not None:
             if now - last_start <= PAGE_LABELS_FRESH_MS:
                 outlook.fresh_pages += max(total - pages, 0) if started is not None else total
