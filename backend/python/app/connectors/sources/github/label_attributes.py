@@ -206,6 +206,15 @@ class LabelAttributes:
         if self.found is None or not self.claims_on():
             return
         repo_id = str(repo.id)
+        if sync_window_start(self.c.sync_filters) is not None:
+            # The listing starts at the window (or from a watermark behind one), so an issue it never reaches may
+            # hold a value read before the window was set or narrowed: no sweep under a window shows the values
+            # current. The earlier mark goes too, so once the window is lifted the repository is listed whole again
+            # before it counts.
+            if checkpoint.get(LISTED_WHOLE):
+                await self.c.record_sync_point.update_sync_point(
+                    IssuesSync._checkpoint_key(f"{repo_id}{_WORK_ITEMS}"), {LISTED_WHOLE: None})
+            return
         if not from_first:
             if checkpoint.get(LISTED_WHOLE):
                 self.covered.add(repo_id)
