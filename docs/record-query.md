@@ -1079,7 +1079,10 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   it out as it does a field the record's type never carries, so a `not` does
   not turn the miss into a match), is not unknown, and is not counted as
   empty: grouped by the key it is `(<key> does not apply)`,
-  never `(no <key>)`. A custom source's key applies to every record of the
+  never `(no <key>)`. Inside an `any_of`, a branch on a key the record is
+  outside of is no match while another branch applies to it, so
+  `not(any_of(...))` over two data sources' keys judges each row by its own
+  data source's branch; a record outside every branch stays out. A custom source's key applies to every record of the
   source (`KEYS_FOR_EVERY_RECORD`); every connector that writes
   `source_attributes` is in one of these tables. The scope is read from the
   key and the row alone: nothing
