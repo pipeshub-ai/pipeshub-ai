@@ -40,6 +40,7 @@ from tests.unit.connectors.sources.test_salesforce_discussions import (
     _WorldWithPosts,
 )
 from tests.unit.connectors.sources.test_salesforce_field_security import (
+    ANA,
     BO,
     CASE,
     FIELDS,
@@ -359,9 +360,8 @@ class TestASyncThatDoesNotGetThere:
 
     async def test_nobody_can_say_whether_partners_read_here(self, world: _Indexed, monkeypatch: pytest.MonkeyPatch) -> None:
         """Salesforce has said which fields it hides, and that is enough for those."""
-        await world.connect(BO, "Standard")
-        for _ in range(2):
-            await world.sync_and_index()
+        await world.connect(ANA, "Standard")
+        await world.sync_and_index()
         world.org.hide("Opportunity.Description")
         answer = world.org._query
 

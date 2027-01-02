@@ -1122,7 +1122,7 @@ class TestTheListPriceOfAProduct:
         asking.org.refused = {"PricebookEntry": DOWN}
         await asking.sync()
         assert (asking.stored(PRODUCT).get("sku"), asking.stored(PRODUCT)["listPrice"]) == (None, 99.5)
-        assert asking.read_again(PRODUCT)
+        assert not asking.read_again(PRODUCT), "its text never says that field"
 
         asking.trash.settle()
         await asking.sync()
