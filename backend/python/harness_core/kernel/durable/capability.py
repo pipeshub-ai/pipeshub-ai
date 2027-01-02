@@ -58,6 +58,8 @@ TOOL_WITHDRAWN = "mcp_tool_withdrawn"
 # A granted toolset whose client its saved settings can never build (a site URL or sign-in field missing, an auth
 # type the client does not support): the host refuses the run with this code and words for the person, never a wait.
 TOOLSET_MISCONFIGURED = "toolset_misconfigured"
+# A run granted two connections of one app where a run loads one: refused at once, to be asked again.
+TWO_CONNECTIONS = "two_connections_of_one_app"
 
 
 def withdrawn_mark(server: str) -> dict[str, str]:
@@ -138,6 +140,7 @@ __all__ = [
     "STORE_UNAVAILABLE",
     "STORE_WAIT",
     "TOOLSET_MISCONFIGURED",
+    "TWO_CONNECTIONS",
     "TOOL_WITHDRAWN",
     "WITHDRAWN",
     "capability_changes",

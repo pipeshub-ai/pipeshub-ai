@@ -68,7 +68,11 @@ from app.agents.portable import (
 )
 from app.agents.registry.toolset_registry import ToolsetRegistry
 from app.agents.role_models import RoleModel, RoleModelsRefused, agent_role_models
-from app.agents.run_definition import ASSISTANT_AGENT_KEY, AgentRunDefinition
+from app.agents.run_definition import (
+    ASSISTANT_AGENT_KEY,
+    AgentRunDefinition,
+    signed_in_first,
+)
 from app.agents.versions import (
     REPLACED_SKILLS_FIELD,
     AgentVersion,
@@ -2669,6 +2673,9 @@ async def _get_agent_run_definition(
         pinning = await mcp_run_pinning(org_key, config_service, hub=mcp_hub_enabled(harness=True))
         if first_use and mcp_enabled:
             agent = await _with_all_tools_servers(agent, pinning, ToolDescriptors(config_service))
+        if agent.get("toolsets"):
+            owner_of_sign_ins = agent_id if agent.get("isServiceAccount") else user_context["userId"]
+            agent = {**agent, "toolsets": await signed_in_first(agent["toolsets"], config_service, owner_of_sign_ins)}
         definition = build_run_definition(
             agent,
             agent_key=agent_id,

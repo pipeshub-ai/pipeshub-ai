@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping
 
     from app.agents.agent_loop.skills.bundle_source import SkillCheck
+    from app.config.configuration_service import ConfigurationService
     from app.harness.assembly.descriptor_pins import ToolDescriptorSource
 
 _LOG = HarnessLog.named("app.agents.run_definition")
@@ -259,7 +260,7 @@ def build_run_definition(
             instanceId=_text(toolset.get("instanceId")),
             tools=_tools(toolset.get("tools")),
         )
-        for toolset in (agent.get("toolsets") or []) if actions_enabled and isinstance(toolset, dict)
+        for toolset in _loadable(agent.get("toolsets") or []) if actions_enabled
         if (name := _text(toolset.get("name")))
     ]
     mcp_servers = [
@@ -316,6 +317,36 @@ def build_run_definition(
         gates=stored_agent_gates(agent.get("gates")),
         environment=stored_agent_environment(agent.get("environment")),
     )
+
+
+async def signed_in_first(toolsets: list[object], config_service: ConfigurationService, owner: str) -> list[object]:
+    """``toolsets`` with the connections ``owner`` is signed in to ahead of the others, in the listed order: a run
+    loads the first of each app it can use, so that is the one a definition must name."""
+    from app.api.routes.toolsets import _get_user_auth_path
+
+    listed = [t for t in toolsets if isinstance(t, dict)]
+    if len(_loadable(listed)) == len(listed):
+        return toolsets
+
+    async def signed(toolset: dict[str, Any]) -> bool:
+        record = await config_service.get_config(
+            _get_user_auth_path(str(toolset.get("instanceId") or ""), owner), default=None,
+        )
+        return bool(isinstance(record, dict) and record.get("isAuthenticated"))
+
+    flags = await asyncio.gather(*[signed(t) for t in listed])
+    return [t for t, on in zip(listed, flags, strict=True) if on] + [
+        t for t, on in zip(listed, flags, strict=True) if not on
+    ]
+
+
+def _loadable(toolsets: list[object]) -> list[dict[str, Any]]:
+    """The toolsets a run can load: without instance tool ids, one connection of each app."""
+    from app.agents.agent_loop.instance_creator import one_toolset_per_app
+    from app.harness.tool_identity.settings import instance_tool_ids_enabled
+
+    listed = [t for t in toolsets if isinstance(t, dict)]
+    return listed if instance_tool_ids_enabled() else one_toolset_per_app(listed)
 
 
 def _knowledge(entries: list[object]) -> list[RunDefinitionKnowledge]:

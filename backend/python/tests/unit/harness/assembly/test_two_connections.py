@@ -1,0 +1,118 @@
+"""Two connections of one app where a run loads one (``INSTANCE_TOOL_IDS`` off, the default).
+
+The real run definition projection, tool loader and catalog run; only the stores and the client factory are faked.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from app.agents.agent_loop.instance_creator import one_toolset_per_app
+from app.agents.run_definition import build_run_definition, signed_in_first
+from app.harness.assembly.two_connections import two_connections_refusal
+from harness_core.driver.refusal import RunRefused
+from harness_core.kernel.durable.capability import TWO_CONNECTIONS
+from tests.support.config_service import FakeConfigurationService
+
+from . import world as w
+from .test_instance_tool_ids import (
+    A_SEARCH,
+    B_SEARCH,
+    SECOND,
+    TWO,
+    _build,
+    _jira,
+    _services,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+ONE_NAMED = "jira__search_issues"
+
+
+@pytest.fixture(autouse=True)
+def _deployment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.delenv("INSTANCE_TOOL_IDS", raising=False)
+    with w.deployment():
+        yield
+
+
+def _definition(toolsets: list[dict[str, Any]]) -> list[tuple[str, str | None]]:
+    built = build_run_definition(
+        {"toolsets": toolsets}, agent_key="agentIdPlaceholder", actions_enabled=True, mcp_enabled=False,
+        web_search_provider=None,
+    )
+    return [(t.name, t.instance_id) for t in built.toolsets]
+
+
+def test_the_run_is_offered_only_the_connection_it_will_load() -> None:
+    assert _definition(TWO) == [("jira", w.JIRA)]
+    assert _definition([TWO[1], TWO[0]]) == [("jira", SECOND)]
+
+
+def test_connections_of_different_apps_are_all_offered() -> None:
+    slack = {"name": "slack", "instanceId": "s1"}
+    assert _definition([slack, *TWO]) == [("slack", "s1"), ("jira", w.JIRA)]
+
+
+def test_one_app_under_a_short_and_a_long_name_is_one_app() -> None:
+    long, short = {"name": "Google Drive", "instanceId": "d1"}, {"name": "drive", "instanceId": "d2"}
+    assert _definition([long, short]) == [("Google Drive", "d1")]
+
+
+def test_with_instance_tool_ids_both_are_offered(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INSTANCE_TOOL_IDS", "true")
+    assert _definition(TWO) == [("jira", w.JIRA), ("jira", SECOND)]
+
+
+async def test_a_run_pinned_to_both_ends_at_once_with_a_sentence() -> None:
+    with pytest.raises(RunRefused) as refused:
+        await _build(_services(TWO), [A_SEARCH, B_SEARCH])
+    assert refused.value.error_type == TWO_CONNECTIONS
+    assert str(refused.value) == (
+        "This task was set up with two Jira connections, which can't be used together, so nothing was done. "
+        "Send your message again."
+    )
+
+
+async def test_a_run_pinned_to_one_of_two_builds_and_its_tools_name_the_connection() -> None:
+    runtime = await _build(_services(TWO), [A_SEARCH])
+    assert runtime.tools.describe(ONE_NAMED).tool_id == A_SEARCH  # type: ignore[union-attr]
+    schema = next(s for s in runtime.tools.schemas() or [] if s.name == ONE_NAMED)  # type: ignore[union-attr]
+    assert "Acme Jira" in schema.description
+
+
+async def test_a_connection_named_like_its_app_adds_nothing_to_the_tools() -> None:
+    runtime = await _build(_services([_jira(w.JIRA, "Jira")]), [A_SEARCH])
+    schema = next(s for s in runtime.tools.schemas() or [] if s.name == ONE_NAMED)  # type: ignore[union-attr]
+    assert not schema.description.startswith("[")
+
+
+def test_a_saved_agents_github_connection_beside_the_repositorys_says_what_to_change() -> None:
+    own = {"name": "github", "instanceId": "gh-own", "displayName": "GitHub"}
+    repository = {"name": "github", "instanceId": "gh-repo", "displayName": "GitHub"}
+    refused = two_connections_refusal([own, repository], "gh-repo")
+    assert refused is not None and "Choose the agent's connection for the repository" in str(refused)
+    assert "Send your message again" not in str(refused)
+
+
+def test_one_connection_listed_twice_keeps_the_tools_of_both_entries() -> None:
+    first = {**TWO[0], "tools": [{"name": "search_issues", "fullName": "jira.search_issues"}]}
+    again = {**TWO[0], "tools": [{"name": "create_issue", "fullName": "jira.create_issue"}]}
+    assert one_toolset_per_app([first, again, TWO[1]]) == [first, again]
+    assert two_connections_refusal([first, again], None) is None
+    assert _definition([first, again]) == [("jira", w.JIRA), ("jira", w.JIRA)]
+
+
+@pytest.mark.parametrize(("signed_in", "named"), [((SECOND,), SECOND), ((w.JIRA, SECOND), w.JIRA), ((), w.JIRA)])
+async def test_the_definition_names_the_connection_the_person_is_signed_in_to(
+    signed_in: tuple[str, ...], named: str,
+) -> None:
+    config = FakeConfigurationService()
+    for instance in signed_in:
+        config.put(f"/services/toolsets/{instance}/{w.ACTOR}", {"isAuthenticated": True})
+    listed = await signed_in_first(list(TWO), config, w.ACTOR)
+    assert {instance for _, instance in _definition(listed)} == {named}  # type: ignore[arg-type]

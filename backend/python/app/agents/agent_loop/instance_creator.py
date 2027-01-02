@@ -22,9 +22,9 @@ from app.agents.actions.util.sign_in_rejected import (
     watching_sign_in,
 )
 from app.agents.agent_loop.mcp_liveness import toolset_liveness
+from app.agents.agent_tool_confirmation import CredentialAccount, credential_account
 from app.agents.tools.factories.base import ToolsetAuthError
 from app.agents.tools.factories.registry import ClientFactoryRegistry
-from app.agents.agent_tool_confirmation import CredentialAccount, credential_account
 from app.harness.credentials.connect import connect_text
 from app.harness.credentials.read_through import record_digest
 from app.harness.credentials.sign_in_rejection import (
@@ -95,6 +95,27 @@ def configured_name_matches(app_name: str, configured_name: str) -> bool:
         return False
     other = ClientFactoryRegistry.get_factory(configured_name)
     return other is None or other is ClientFactoryRegistry.get_factory(app_name)
+
+
+def _app_key(toolset: dict[str, Any]) -> str:
+    return (toolset.get("name") or "").lower().replace(" ", "").replace("_", "")
+
+
+def one_toolset_per_app(toolsets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The entries of the connection a run loads of each app, the first listed (``binding_for_app``). Without instance
+    tool ids one connection of an app is loaded, so no other may be granted: its tools would count as lost. A
+    connection listed twice keeps both entries, whose tools the loader joins."""
+    kept: list[dict[str, Any]] = []
+    for toolset in toolsets:
+        name = _app_key(toolset)
+        instance_id = toolset.get("instanceId")
+        if not any(
+            (configured_name_matches(name, _app_key(k)) or configured_name_matches(_app_key(k), name))
+            and not (instance_id and instance_id == k.get("instanceId"))
+            for k in kept
+        ):
+            kept.append(toolset)
+    return kept
 
 
 class ToolInstanceCreator:
