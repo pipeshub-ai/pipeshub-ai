@@ -14,6 +14,8 @@ from html.parser import HTMLParser
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
+from app.modules.parsers.code_parser.secret_scan import _KeyBlock
+
 from .redact import redact_text
 
 if TYPE_CHECKING:
@@ -26,6 +28,12 @@ MAX_COMMAND = 2_000
 MAX_OUTPUT = 600
 MAX_ERROR = 1_500
 MAX_ARTIFACT = 400_000
+#: How much of a page is parsed. Markup is longer than its text, so this is well above MAX_ARTIFACT.
+MAX_MARKUP = 2_000_000
+#: The text of a cut page that has no whole line: without one, the page's older text would stay as if it were the last.
+NO_WHOLE_LINE = "(This page is too long to be read, so its text is left out.)"
+#: The branch is repeated in every artifact's record.
+MAX_BRANCH = 300
 #: How far into a page or an output a title or an address is looked for, which bounds those searches.
 TITLE_WITHIN = 20_000
 
@@ -33,7 +41,8 @@ _HARNESS_TAGS = (
     "system-reminder", "local-command-stdout", "local-command-stderr", "local-command-caveat", "command-message", "task-notification",
 )
 _ARTIFACT_URL = re.compile(r"https://claude\.ai/(?:code/)?artifact/[A-Za-z0-9_-]+")
-_PR_PATH = re.compile(r"/(?:pull|merge_requests)/\d+$")
+_WHOLE_TAG = re.compile(r"""<(?:"[^"]*"|'[^']*'|[^'">]+)*+>""")
+_PR_PATH =re.compile(r"/(?:pull|merge_requests)/\d+$")
 _EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 _PUBLISH = re.compile(r"(?:^Artifact$|artifacts?__(?:publish_version|publish_files|create_from_type)$|Claude_Docs__(?:create|batch)$)")
 
@@ -151,12 +160,47 @@ class _Text(HTMLParser):
             self.out.append(data)
 
 
+def _without_cut_line(text: str) -> str:
+    """The text of a cut page without a line that may go on past the cut, and without the lines a backslash joins to it:
+    the redaction that follows knows a quoted value of several words by its closing quote, so a part of one would pass.
+    Done on the text, not the markup: a line can run across inline tags."""
+    lines = text.splitlines(keepends=True)
+    if lines and lines[-1].splitlines()[0] == lines[-1]:
+        lines.pop()
+    while lines and (not lines[-1].strip() or lines[-1].rstrip().endswith("\\")):
+        lines.pop()
+    return "".join(lines)
+
+
+def _without_open_key_block(text: str) -> str:
+    """The text of a cut page without a private key whose END line was cut off: the redaction takes out whole blocks only.
+
+    It ends a block at the next END line, so the open one is the first to begin after the last END line."""
+    closed = 0
+    for end in _KeyBlock._END.finditer(text):
+        closed = end.end()
+    begin = _KeyBlock._BEGIN.search(text, closed)
+    return text[:begin.start()].rstrip() if begin else text
+
+
 def html_text(html: str) -> str:
+    cut = len(html) > MAX_MARKUP
+    if cut:
+        html = html[:MAX_MARKUP]
+        tag = html.rfind("<")
+        if tag >= 0 and not _WHOLE_TAG.match(html, tag):
+            html = html[:tag]
     parser = _Text()
     parser.feed(html)
-    parser.close()
-    lines = (" ".join(line.split()) for line in "".join(parser.out).splitlines())
-    return "\n".join(line for line in lines if line)
+    if not cut:
+        parser.close()  # not on a cut page: it would turn markup the cut went through into text
+    text = "".join(parser.out)
+    if cut:
+        text = _without_cut_line(text)
+    lines = (" ".join(line.split()) for line in text.splitlines())
+    text = "\n".join(line for line in lines if line)
+    # Looked for in the text the redaction gets: a marker's spaces may be other characters before this.
+    return (_without_open_key_block(text) or NO_WHOLE_LINE) if cut else text
 
 
 def _millis(value: object) -> int:
@@ -214,7 +258,16 @@ class _Reader:
         self.s = Session()
         self.calls: dict[str, tuple[str, dict[str, Any], int]] = {}
         self.seen: set[str] = set()
+        # What the session's lists and plans hold: looking through those for each new entry is quadratic.
+        self.noted: set[tuple[str, str]] = set()
+        self.plans: set[str] = set()
         self.ai_title = self.custom_title = ""
+
+    def note(self, name: str, values: list[str], value: str) -> None:
+        """Add ``value`` to the session's list called ``name``, once."""
+        if (name, value) not in self.noted:
+            self.noted.add((name, value))
+            values.append(value)
 
     def turn(self, at: int) -> Turn:
         if not self.s.turns:
@@ -252,7 +305,7 @@ class _Reader:
         self.s.ended = max(self.s.ended, at)
         # The first directory is the project the session was opened in; a later `cd` is not a new project.
         self.s.cwd = self.s.cwd or _str(record.get("cwd"))
-        branch = _str(record.get("gitBranch"))
+        branch = _str(record.get("gitBranch"))[:MAX_BRANCH]
         self.s.branch = branch if branch and branch != "HEAD" else self.s.branch
         if kind == "assistant":
             self.assistant(message, at)
@@ -271,8 +324,8 @@ class _Reader:
 
     def assistant(self, message: dict[str, Any], at: int) -> None:
         model = _str(message.get("model"))
-        if model and not model.startswith("<") and model not in self.s.models:
-            self.s.models.append(model)
+        if model and not model.startswith("<"):
+            self.note("models", self.s.models, model)
         content = message.get("content")
         if isinstance(content, str):
             self.add("answer", clip(content, MAX_ANSWER), at)
@@ -289,8 +342,8 @@ class _Reader:
         self.calls[call_id] = (name, args, at)
         if name in _EDIT_TOOLS:
             path = _str(args.get("file_path") or args.get("notebook_path"))
-            if path and path not in self.s.files:
-                self.s.files.append(path)
+            if path:
+                self.note("files", self.s.files, path)
             self.add("edit", f"{name} {path}\n{_diff(name, args)}", at)
             if name == "Write" and is_plan_path(path):
                 self.plan(_str(args.get("content")), at, path)
@@ -302,7 +355,8 @@ class _Reader:
             self.add("step", f"{name}: {_str(args.get('query') or args.get('url'))}", at)
 
     def result(self, block: dict[str, Any], at: int) -> None:
-        call = self.calls.get(_str(block.get("tool_use_id")))
+        # A call has one result. Taken out, so that repeated results cannot each read the call's whole input again.
+        call = self.calls.pop(_str(block.get("tool_use_id")), None)
         if call is None:
             return
         name, args, _ = call
@@ -324,8 +378,8 @@ class _Reader:
 
     def pull_request(self, url: object) -> None:
         url = safe_url(url)
-        if url and url not in self.s.pull_requests:
-            self.s.pull_requests.append(url)
+        if url:
+            self.note("pull_requests", self.s.pull_requests, url)
 
     def plan(self, text: str, at: int, path: str | None = None) -> None:
         if not text.strip():
@@ -333,9 +387,12 @@ class _Reader:
         heading = next((line.lstrip("# ").strip() for line in text.splitlines() if line.strip()), "Plan")
         text = redact_text(text)[:MAX_ARTIFACT]
         # Claude writes the plan file, then presents the same text: one plan, not two.
-        same = next((a for a in self.s.artifacts.values() if a.kind == "plan" and a.text == text), None)
-        if same is None:
+        if text not in self.plans:
             key = short_hash("plan:" + (path or heading))
+            replaced = self.s.artifacts.get(key)
+            if replaced is not None:
+                self.plans.discard(replaced.text)
+            self.plans.add(text)
             self.s.artifacts[key] = Artifact(key, "plan", redact_text(heading)[:150], at, path=path, text=text)
 
     def published(self, args: dict[str, Any], output: str, at: int) -> None:

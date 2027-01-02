@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from app.api.routes.coding_sessions import build_documents
+from app.modules.coding_sessions.upload import build_documents
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

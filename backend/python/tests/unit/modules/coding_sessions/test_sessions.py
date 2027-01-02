@@ -7,6 +7,7 @@ import json
 import pytest
 
 from app.connectors.sources.localKB.push.contract import parse_envelope
+from app.modules.coding_sessions import transcript
 from app.modules.coding_sessions.redact import redact_text
 from app.modules.coding_sessions.render import Origin, render, split_turns
 from app.modules.coding_sessions.transcript import Turn, attach_file, read_session
@@ -283,6 +284,106 @@ def test_hostile_text_is_read_in_linear_time(hostile: str) -> None:
     with thread_cpu() as cpu:
         documents(log)
     assert cpu.seconds < 10
+
+
+def test_repeated_results_of_one_call_read_its_page_once(monkeypatch) -> None:
+    read: list[int] = []
+    real = transcript.html_text
+    monkeypatch.setattr(transcript, "html_text", lambda html: read.append(len(html)) or real(html))
+    log = Log().user("Publish").tool("Artifact", {"title": "Report", "content": "<p>Revenue grew</p>"}, "no address")
+    result = json.loads(log.lines[-1])["message"]["content"]
+    log.add("user", result * 500)
+    for _ in range(500):
+        log.add("user", result)
+    (artifact,) = read_session(log.lines).artifacts.values()
+    assert artifact.text == "Revenue grew" and len(read) == 1
+
+
+def test_many_different_names_are_read_in_linear_time() -> None:
+    log, many = Log().user("Go"), range(20_000)
+    log.add("assistant", [{"type": "tool_use", "id": f"f{n}", "name": "Edit", "input": {"file_path": f"/w/{n}.py"}} for n in many])
+    log.add("assistant", [{"type": "tool_use", "id": f"p{n}", "name": "ExitPlanMode", "input": {"plan": f"Plan {n}"}} for n in many])
+    log.lines += [json.dumps({"type": "pr-link", "prUrl": f"https://github.com/acme/shop/pull/{n}"}) for n in many]
+    with thread_cpu() as cpu:
+        session = read_session(log.lines)
+    assert len(session.files) == len(session.artifacts) == len(session.pull_requests) == len(many)
+    assert cpu.seconds < 10
+
+
+def test_a_page_too_long_to_parse_is_cut_between_lines() -> None:
+    filler = "<i></i>" * (transcript.MAX_MARKUP // 7 - 3)
+    page = f"<p>Start</p><p>{filler} {GITHUB} end"
+    assert len(page) > transcript.MAX_MARKUP > page.index(GITHUB)
+    assert transcript.html_text(page) == "Start"
+
+
+@pytest.mark.parametrize(("label", "before_body"), [
+    ("PRIVATE KEY", ""),
+    ("PGP PRIVATE KEY BLOCK", "Comment: ----- generated -----\n\n"),
+    ("PRIVATE KEY", "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----\n"),
+    ("PRIVATE\u00a0KEY", ""),
+])
+def test_a_private_key_the_cut_goes_through_is_left_out(label: str, before_body: str) -> None:
+    body = "\n".join(["q7Zk" * 16] * 20)
+    start, block = "<p>Start</p><pre>", f"-----BEGIN {label}-----\n{before_body}{body}\n-----END {label}-----"
+    for kept in (block.index(body) + 200, len(block) - 3):
+        page = start + " " * (transcript.MAX_MARKUP - len(start) - kept) + block + "</pre>"
+        assert transcript.html_text(page) == "Start"
+
+
+def test_a_key_block_that_ends_before_the_cut_does_not_take_the_text_after_it_away() -> None:
+    block = "-----BEGIN PRIVATE KEY-----\nq7Zk\n-----END PRIVATE KEY-----"
+    page = f"<pre>{block}\nAfter\n</pre>" + " " * transcript.MAX_MARKUP
+    assert transcript.html_text(page) == f"{block}\nAfter"
+
+
+@pytest.mark.parametrize("after_cut", [0, 3, 17, 25])
+def test_a_secret_split_across_inline_tags_at_the_cut_never_reaches_a_record(after_cut: int) -> None:
+    """The cut falls right after the first half, inside the tag, inside its attribute, or in the second half."""
+    first, second = GITHUB[:24], GITHUB[24:]
+    start = "<p>Start</p><p>"
+    filler = " " * (transcript.MAX_MARKUP - len(start) - len(first) - after_cut)
+    page = f'{start}{filler}{first}<span title="a > b">{second}</span> end'
+    assert page.index(first) + len(first) + after_cut == transcript.MAX_MARKUP < len(page)
+    assert transcript.html_text(page) == "Start"
+    stored = json.dumps(documents(Log().user("Publish"), ("/w/shop/report.html", page)))
+    assert "Start" in stored and first not in stored
+
+
+@pytest.mark.parametrize("line", [
+    '{"password": "correct horse battery staple"}',
+    "curl https://x.example \\\n -u 'ana:correct horse battery staple'",
+])
+def test_a_quoted_secret_of_several_words_at_the_cut_never_reaches_a_record(line: str) -> None:
+    start, kept = "<pre>Start\n", line.index("battery") + 3
+    page = start + " " * (transcript.MAX_MARKUP - len(start) - kept) + line + "</pre>"
+    assert page[:transcript.MAX_MARKUP].endswith("correct horse bat")
+    assert transcript.html_text(page) == "Start"
+    stored = json.dumps(documents(Log().user("Publish"), ("/w/shop/report.html", page)))
+    assert "Start" in stored and "correct" not in stored
+
+
+def test_a_page_too_long_for_one_whole_line_does_not_keep_its_older_text() -> None:
+    older, page = "<p>Older</p>", "<b>Final</b>" + " x" * (transcript.MAX_MARKUP // 2)
+    log = Log().user("Publish")
+    for content in (older, page):
+        log.tool("Artifact", {"title": "Report", "content": content}, "https://claude.ai/code/artifact/a1")
+    (artifact,) = read_session(log.lines).artifacts.values()
+    assert artifact.text == transcript.NO_WHOLE_LINE
+
+    session = read_session(Log().user("Publish").lines)
+    for content in (older, page):
+        attach_file(session, "/w/shop/report.html", content)
+    (artifact,) = session.artifacts.values()
+    assert artifact.text == transcript.NO_WHOLE_LINE
+
+
+def test_a_plan_changed_and_changed_back_is_the_last_one_written() -> None:
+    log = Log().user("Plan it")
+    for plan in ("# First", "# Second", "# First"):
+        log.tool("Write", {"file_path": "/home/u/.claude/plans/p.md", "content": plan})
+    (artifact,) = read_session(log.lines).artifacts.values()
+    assert artifact.text == "# First"
 
 
 @pytest.mark.parametrize("header", [

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -12,10 +13,14 @@ from fastapi.testclient import TestClient
 
 import app.edition_config  # noqa: F401 - loads the edition seams before a router
 from app.api.routes import coding_sessions as R
+from app.connectors.sources.localKB.push import worker as W
 from app.connectors.sources.localKB.push.admission import Admission
 from app.connectors.sources.localKB.push.contract import PushRefusal
-from app.connectors.sources.localKB.push.service import PushResult
+from app.connectors.sources.localKB.push.ledger import PushLedger
+from app.connectors.sources.localKB.push.service import KbPushService, PushResult
+from app.connectors.sources.localKB.push.spool import Spool
 from app.core import org_context
+from app.modules.coding_sessions.upload import build_documents
 from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
@@ -64,7 +69,10 @@ class Server:
         self.kb_service.create_nested_folder = AsyncMock(side_effect=lambda kb, parent, name, *_a: self._folder(kb, parent, name))
         self.kb_service.updateFolder = AsyncMock(side_effect=self._rename)
         self.kb_service.delete_folder = AsyncMock(side_effect=lambda _kb, folder, _user: self.folders.pop(folder))
-        self.push_service = MagicMock(authorize=AsyncMock(side_effect=lambda _kb, user: f"key-{user}"), push=self._push)
+        self.push_service = MagicMock(
+            authorize=AsyncMock(side_effect=lambda _kb, user: f"key-{user}"), push=self._push,
+            read_session=AsyncMock(side_effect=lambda body, session_id, **_caller: build_documents(body, session_id)),
+        )
 
     async def _create(self, *, user_id, org_id, name) -> dict:
         self.made += 1
@@ -370,3 +378,68 @@ def test_two_uploads_of_one_person_at_once_are_a_429(client, server) -> None:
     server.admission._in_flight.add("key-ana")
     r = send(client)
     assert r.status_code == 429 and r.headers["retry-after"] == "1"
+
+
+def test_an_upload_that_took_too_long_to_read_is_a_503_and_frees_the_person(client, server) -> None:
+    server.push_service.read_session = AsyncMock(side_effect=PushRefusal(503, "PUSH_TIMEOUT", "Too long.", extra={"retryAfter": 5}))
+    r = send(client)
+    assert (r.status_code, r.headers["retry-after"]) == (503, "5") and not server.records
+    assert server.push_service.read_session.await_args.kwargs == {"org_id": "org1", "user_id": "ana"}
+    assert not server.admission._in_flight
+
+
+# ---- the worker process that reads an upload ----------------------------------------------------------
+
+
+#: These start the real worker, which reads its memory from /proc (Linux only).
+needs_proc = pytest.mark.skipif(not os.path.exists("/proc/self/status"), reason="not applicable on this platform: no /proc")
+
+
+def reading(tmp_path, worker: W.PushWorker) -> KbPushService:
+    return KbPushService(
+        graph_provider=MagicMock(), kb_service=MagicMock(), processor_for_kb=AsyncMock(), schema_registry=MagicMock(), storage=MagicMock(),
+        worker=worker, spool=Spool(str(tmp_path)), publish_event=AsyncMock(), ledger=PushLedger(),
+    )
+
+
+def left_in(spool: Spool) -> list[str]:
+    return [name for name in os.listdir(spool.dir) if name.endswith(".in")]
+
+
+@needs_proc
+async def test_an_upload_is_read_in_the_push_worker(tmp_path) -> None:
+    worker = W.PushWorker()
+    push = reading(tmp_path, worker)
+    body = json.dumps({"transcript": titled("Choosing Redis"), "project": "shop"}).encode()
+    try:
+        assert await push.read_session(body, SID, org_id="org1", user_id="ana") == build_documents(body, SID)
+        assert worker._proc.pid != os.getpid() and not left_in(push.spool)
+        with pytest.raises(PushRefusal) as e:
+            await push.read_session(b"{}", SID, org_id="org1", user_id="ana")
+        assert (e.value.status, e.value.reason) == (400, "UPLOAD_INVALID") and not left_in(push.spool)
+    finally:
+        await worker.close()
+        push.spool.close()
+
+
+@needs_proc
+async def test_an_upload_over_the_time_limit_is_stopped_and_held_against_its_sender_only(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(W.cpu, "read", lambda _pid, proc_root="/proc": None)  # an overrun, whatever the host's load
+    worker = W.PushWorker(kill_after_s=0.0)
+    push = reading(tmp_path, worker)
+    lines = [LINE.replace("u1", f"u{n}") for n in range(20_000)]
+    body = json.dumps({"transcript": "\n".join(lines)}).encode()
+    try:
+        with pytest.raises(PushRefusal) as e:
+            await push.read_session(body, SID, org_id="org1", user_id="ana")
+        assert (e.value.status, e.value.reason) == (503, "PUSH_TIMEOUT")
+        assert worker._proc is None and not left_in(push.spool), "the process is gone, and the work with it"
+        with pytest.raises(PushRefusal):
+            await push.read_session(body, SID, org_id="org1", user_id="ana")
+        assert worker._proc is None, "the same upload is refused before a process is started for it"
+        worker.kill_after_s = 60
+        docs, _place = await push.read_session(json.dumps({"transcript": LINE}).encode(), SID, org_id="org1", user_id="bo")
+        assert len(docs) == 2
+    finally:
+        await worker.close()
+        push.spool.close()
