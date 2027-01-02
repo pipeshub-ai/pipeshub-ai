@@ -38,8 +38,8 @@ _CATEGORY_BY_STATUS_KEY: dict[str, StateCategory] = {
     "done": StateCategory.DONE,
 }
 
-# The fixed status a status takes when its name maps to none: Jira's statusCategory key, whose documented values are new,
-# indeterminate and done. The fourth, "undefined", says nothing about the work, so it gives no status.
+# The fixed status a status takes when its name maps to none, by its statusCategory key. Atlassian documents the keys new,
+# indeterminate and done; any other key gives no status rather than a guess.
 _STATUS_BY_CATEGORY_KEY: dict[str, Status] = {
     "new": Status.NEW,
     "indeterminate": Status.IN_PROGRESS,

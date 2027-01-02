@@ -630,7 +630,7 @@ class TestBuildIssueRecords:
         ("Selected for Development", "new", Status.NEW),
         # A name Jira's own statuses share keeps its mapping whatever the category.
         ("Backlog", "new", Status.NEW),
-        # Jira's fourth category, "undefined", says nothing about the work: no status, not a guess.
+        # A key Atlassian does not document, or none, gives no status rather than a guess.
         ("Triage", "undefined", None),
         ("Triage", None, None),
     ])
