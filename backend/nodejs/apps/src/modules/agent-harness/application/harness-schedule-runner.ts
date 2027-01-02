@@ -58,6 +58,9 @@ export class HarnessScheduleRunner implements ScheduleRunner {
       ...(request.codingEngine !== undefined
         ? { codingEngine: request.codingEngine }
         : {}),
+      ...(Object.keys(request.connections ?? {}).length > 0
+        ? { scheduleConnections: request.connections }
+        : {}),
       idempotencyKey: request.idempotencyKey,
       deadlineMs: request.deadlineMs,
       input: request.input,

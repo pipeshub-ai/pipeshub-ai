@@ -497,7 +497,11 @@ class ToolInstanceCreator:
             ((ts.get("name") or "").lower().replace(" ", "").replace("_", ""), ts)
             for ts in self._agent_toolsets
         ]
-        named.sort(key=lambda pair: pair[0] != normalized)
+        # A fired turn loads the connection its schedule holds, when it is signed in.
+        firing = self._context.tool_state.get("schedule_firing")
+        stated = firing.get("connections") if isinstance(firing, dict) else self._context.tool_state.get("held_connections")
+        held = set((stated or {}).values())
+        named.sort(key=lambda pair: (pair[1].get("instanceId") not in held, pair[0] != normalized))
         for name, ts in named:
             if configured_name_matches(normalized, name):
                 instance_id = ts.get("instanceId")

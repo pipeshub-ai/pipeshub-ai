@@ -885,6 +885,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "chat_streaming": chat_query.get("chatStreaming", True) is not False,
         "tool_approval": chat_query.get("toolApproval"),
         "schedule_firing": chat_query.get("scheduleFiring"),
+        "held_connections": chat_query.get("heldConnections"),
         "node_features": chat_query.get("nodeFeatures") or [],
         "node_authorization": chat_query.get("nodeAuthorization"),
         "can_write_skills": chat_query.get("canWriteSkills", True) is not False,

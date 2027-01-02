@@ -11,9 +11,11 @@ import { z } from 'zod';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import {
   HttpError,
+  NotFoundError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
+import { requireAppSession } from '../../../libs/middlewares/require-app-session.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
@@ -32,6 +34,8 @@ import {
   harnessWireCode,
 } from '../domain/errors';
 import {
+  CONNECTION_APP_NAME,
+  CONNECTION_ID,
   MAX_COALESCE_S,
   MAX_DEADLINE_S,
   MAX_SCHEDULE_QUERY_CHARS,
@@ -41,6 +45,17 @@ import {
   type NotifyChannel,
   type ScheduleChangedFrom,
 } from '../domain/schedules';
+import { DomainHttpError } from '../../../libs/errors/domain-http.error';
+import { HttpConnectionAccess } from '../adapters/http-connection-access';
+import type { AppConfig } from '../../tokens_manager/config/config';
+import {
+  ConnectionAccess,
+  ConnectionUncheckedError,
+} from '../ports/connection-access';
+import {
+  answeredConnectionKeeper,
+  useAnsweredConnectionKeeper,
+} from './answered-connection';
 import { transportError } from './errors';
 import {
   identityString,
@@ -139,6 +154,9 @@ const channels = z
     'Each channel once',
   );
 
+/** The most apps a create names: they travel together in one request header of each firing. */
+const MAX_CONNECTIONS = 50;
+
 export const createScheduleSchema = z.object({
   body: z
     .object({
@@ -162,6 +180,16 @@ export const createScheduleSchema = z.object({
         .refine(
           (list): list is NotifyChannel[] => new Set(list).size === list.length,
           'Each channel once',
+        )
+        .optional(),
+      connections: z
+        .record(
+          z.string().regex(CONNECTION_APP_NAME),
+          z.string().regex(CONNECTION_ID),
+        )
+        .refine(
+          (held) => Object.keys(held).length <= MAX_CONNECTIONS,
+          'Too many connections',
         )
         .optional(),
     })
@@ -268,6 +296,14 @@ export const scheduleFiringsSchema = scheduleParamsSchema.extend({
 
 export const scheduleAgentVersionSchema = scheduleParamsSchema.extend({
   body: z.object({ agentVersion }).strict(),
+});
+
+export const scheduleConnectionSchema = z.object({
+  params: z.object({
+    scheduleId: id,
+    app: z.string().regex(CONNECTION_APP_NAME),
+  }),
+  body: z.object({ instanceId: z.string().regex(CONNECTION_ID) }).strict(),
 });
 
 export const runScheduleSchema = scheduleParamsSchema.extend({
@@ -392,13 +428,62 @@ export function scheduleCaller(req: AuthenticatedUserRequest): ScheduleCaller {
 
 const param = (req: Request): string => String(req.params['scheduleId']);
 
+/** Said instead of "no such connection" when the question could not be answered; nothing was stored. */
+class ConnectionUncheckedHttpError extends DomainHttpError {
+  constructor() {
+    super(
+      'SCHEDULE_CONNECTION_UNCHECKED',
+      'The connection could not be checked just now, so nothing was saved. Try again in a moment.',
+      503,
+    );
+  }
+}
+
+/** The connector service keeps the connections, so it is the one asked. */
+export const scheduleConnectionAccess = (
+  container: Pick<Container, 'get'>,
+): ConnectionAccess =>
+  new HttpConnectionAccess(
+    () => container.get<AppConfig>('AppConfig').connectorBackend,
+  );
+
 /**
  * Scheduled and triggered runs (P8a). A schedule acts as the user who made
  * it; its actor manages it, an org admin may read, pause, resume or delete it
  * but never run it now.
  */
-export function createScheduleRouter(container: Container): Router {
+export function createScheduleRouter(
+  container: Container,
+  connections: ConnectionAccess = scheduleConnectionAccess(container),
+): Router {
   const router = Router();
+  /** Refuses the call unless its caller may use every connection it names, each for the app it is named for. */
+  const assertUsable = async (
+    req: AuthenticatedUserRequest,
+    named: Record<string, string>,
+  ): Promise<void> => {
+    let usable: boolean[];
+    try {
+      usable = await Promise.all(
+        Object.entries(named).map(([app, instanceId]) =>
+          connections.usable(req.headers.authorization ?? '', app, instanceId),
+        ),
+      );
+    } catch (error) {
+      if (!(error instanceof ConnectionUncheckedError)) throw error;
+      throw new ConnectionUncheckedHttpError();
+    }
+    if (usable.includes(false)) {
+      throw new HarnessScheduleRefusedError(
+        'SCHEDULE_INVALID',
+        'There is no such connection of that app',
+        'connections',
+      );
+    }
+  };
+  useAnsweredConnectionKeeper(
+    answeredConnectionKeeper(() => service(container), connections),
+  );
   const auth = container.get<AuthMiddleware>('AuthMiddleware');
   // Before validation: an org without scheduling is told so, not that its request was malformed (ADR-SCH-02 D1).
   const schedulesOn = handleThen(async (req) => {
@@ -421,6 +506,7 @@ export function createScheduleRouter(container: Container): Router {
         typeof createScheduleSchema
       >['body'];
       const caller = scheduleCaller(req);
+      await assertUsable(req, body.connections ?? {});
       const schedules = service(container);
       // ADR-SCH-03 D3: a schedule a classic chat made records that chat, as one a harness chat made does.
       const origin =
@@ -650,6 +736,33 @@ export function createScheduleRouter(container: Container): Router {
             body.agentVersion,
           ),
         );
+    }),
+  );
+
+  // Set once, and by the person in the app. Node also keeps it when the owner allows a card (`answered-connection.ts`).
+  router.put(
+    '/:scheduleId/connections/:app',
+    auth.authenticate,
+    requireAppSession,
+    requireScopes(OAuthScopeNames.AGENT_EXECUTE),
+    requireIdentifiedCaller,
+    schedulesOn,
+    ValidationMiddleware.validate(scheduleConnectionSchema),
+    handle(async (req, res) => {
+      const body = req.body as z.infer<typeof scheduleConnectionSchema>['body'];
+      const caller = scheduleCaller(req);
+      await assertUsable(req, {
+        [String(req.params['app'])]: body.instanceId,
+      });
+      const instanceId = await service(container).keepConnection(
+        caller.orgId,
+        caller.userId,
+        param(req),
+        String(req.params['app']),
+        body.instanceId,
+      );
+      if (instanceId === null) throw new NotFoundError('Schedule not found');
+      res.status(200).json({ instanceId });
     }),
   );
 

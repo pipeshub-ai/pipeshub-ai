@@ -87,6 +87,16 @@ export interface ScheduleStore {
     now: number,
   ): Promise<AgentSchedule | null>;
   /**
+   * Keeps the connection of `app` that the schedule writes through. The first one kept stays, whatever is asked
+   * later. Answers the one it then holds; null when the schedule is gone.
+   */
+  keepConnection(
+    orgId: string,
+    id: string,
+    app: string,
+    instanceId: string,
+  ): Promise<string | null>;
+  /**
    * Deletes the schedule and its firings; false when it was not there. With `expectedRevision`, only a schedule still
    * at that revision, in the same write: one another change moved on is refused `SCHEDULE_CHANGED` (ADR-SCH-03 D5).
    */
@@ -304,6 +314,8 @@ export interface ScheduledRunsSetting {
 }
 
 export interface ScheduledAdmission {
+  /** `AgentSchedule.connections`. */
+  scheduleConnections?: Record<string, string>;
   orgId: string;
   actorId: string;
   agentKey?: string;

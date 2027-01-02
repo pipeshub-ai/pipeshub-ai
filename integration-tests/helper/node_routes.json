@@ -432,6 +432,18 @@
    ]
   },
   {
+   "method": "PUT",
+   "path": "/api/v1/agent-harness/schedules/:scheduleId/connections/:app",
+   "middleware": [
+    "authenticate",
+    "requireAppSession",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
    "method": "GET",
    "path": "/api/v1/agent-harness/schedules/:scheduleId/firings",
    "middleware": [

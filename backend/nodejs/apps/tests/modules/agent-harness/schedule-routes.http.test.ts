@@ -20,6 +20,7 @@ import {
   TRIGGERS_PREFIX,
   triggerRawBody,
 } from '../../../src/modules/agent-harness/transport/schedule-routes';
+import { ConnectionUncheckedError } from '../../../src/modules/agent-harness/ports/connection-access';
 import {
   ADMIN_USER,
   ALICE,
@@ -49,9 +50,13 @@ describe('P8a schedule routes (RT)', () => {
   let admission: FakeAdmission;
   let triggers: FakeTriggerSettings;
   let clock: TestClock;
+  let asked: Array<{ authorization: string; app: string; instanceId: string }>;
+  /** `inst-bobs` is another person's and `inst-gone` does not exist; a connection `inst-s...` is slack's, the rest jira's or an app of their own. */
+  let mayUse: (app: string, instanceId: string) => boolean;
 
   beforeEach(async () => {
-    caller = { userId: ALICE, orgId: ORG };
+    mayUse = (_app, instanceId) => !['inst-bobs', 'inst-gone'].includes(instanceId);
+    caller = { userId: ALICE, orgId: ORG, tokenClass: 'session' };
     clock = new TestClock(Date.parse('2026-07-01T00:00:00.000Z'));
     triggers = new FakeTriggerSettings();
     const store = new InMemoryScheduleStore(clock);
@@ -86,7 +91,17 @@ describe('P8a schedule routes (RT)', () => {
     // As app.ts mounts them: the trigger's raw body before the JSON parser.
     app.use(TRIGGERS_PREFIX, triggerRawBody());
     app.use(express.json());
-    app.use(SCHEDULES_PREFIX, createScheduleRouter(container));
+    asked = [];
+    app.use(
+      SCHEDULES_PREFIX,
+      createScheduleRouter(container, {
+        appOf: async () => null,
+        usable: async (authorization, app, instanceId) => {
+          asked.push({ authorization, app, instanceId });
+          return mayUse(app, instanceId);
+        },
+      }),
+    );
     app.use(TRIGGERS_PREFIX, createTriggerRouter(container));
     app.use(ErrorMiddleware.handleError());
     server = app.listen(0);
@@ -154,6 +169,9 @@ describe('P8a schedule routes (RT)', () => {
         expect(refused.status, path).to.equal(403);
         expect(refused.json.error.message, path).to.contain(message);
       }
+      // The connection is the person's own to keep, in the app.
+      const kept = await call('PUT', `${one}/connections/jira`, { instanceId: 'inst-b' });
+      expect([kept.status, kept.json.error.code]).to.deep.equal([403, 'APP_SESSION_REQUIRED']);
       expect((await call('POST', `${one}/pause`, {})).status).to.equal(200);
     });
   }
@@ -185,6 +203,9 @@ describe('P8a schedule routes (RT)', () => {
       const listed = await call('GET', SCHEDULES_PREFIX);
       expect(listed.json.schedules).to.have.length(1);
       expect((await call('GET', one)).status).to.equal(200);
+      // The connection is the person's own to keep, in the app.
+      const kept = await call('PUT', `${one}/connections/jira`, { instanceId: 'inst-b' });
+      expect([kept.status, kept.json.error.code]).to.deep.equal([403, 'APP_SESSION_REQUIRED']);
       expect((await call('POST', `${one}/pause`, {})).status).to.equal(200);
     });
   }
@@ -206,22 +227,22 @@ describe('P8a schedule routes (RT)', () => {
     // A PAT with no limit carries null: it sees everything, so it is not limited.
     caller = { userId: ALICE, orgId: ORG, isOAuth: true, oauthScopes: ['agent:read'], knowledgeLimit: null };
     expect((await call('GET', SCHEDULES_PREFIX)).status).to.equal(200);
-    caller = { userId: ALICE, orgId: ORG };
+    caller = { userId: ALICE, orgId: ORG, tokenClass: 'session' };
   });
 
   it('RT-2: refusals map to their status and code', async () => {
     const id = (await call('POST', SCHEDULES_PREFIX, BODY)).json.schedule.id as string;
-    caller = { userId: BOB, orgId: ORG };
+    caller = { userId: BOB, orgId: ORG, tokenClass: 'session' };
     const hidden = await call('GET', `${SCHEDULES_PREFIX}/${id}`);
     expect([hidden.status, hidden.json.error.code]).to.deep.equal([404, 'HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND']);
     // An org admin is anyone else here: no reach is bound, so another person's schedule does not exist for them.
-    caller = { userId: ADMIN_USER, orgId: ORG };
+    caller = { userId: ADMIN_USER, orgId: ORG, tokenClass: 'session' };
     const run = await call('POST', `${SCHEDULES_PREFIX}/${id}/run`, undefined, { 'idempotency-key': 'k1' });
     expect([run.status, run.json.error.code]).to.deep.equal([404, 'HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND']);
     expect((await call('POST', `${SCHEDULES_PREFIX}/${id}/pause`)).status).to.equal(404);
     expect((await call('GET', `${SCHEDULES_PREFIX}?scope=org`)).status).to.equal(400);
     expect((await call('GET', `${SCHEDULES_PREFIX}?scope=mine`)).json.schedules).to.have.length(0);
-    caller = { userId: ALICE, orgId: ORG };
+    caller = { userId: ALICE, orgId: ORG, tokenClass: 'session' };
     const budget = await call('POST', SCHEDULES_PREFIX, { ...BODY, maxCostUsd: 50 });
     expect([budget.status, budget.json.error.code]).to.deep.equal([400, 'HTTP_AGENT_HARNESS_SCHEDULE_BUDGET_EXCEEDS_CEILING']);
     setting.on = false;
@@ -245,6 +266,84 @@ describe('P8a schedule routes (RT)', () => {
       expect([off.status, off.json.error.code], `${method} ${path}`).to.deep.equal([404, 'HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED']);
     }
     expect((await call('DELETE', `${SCHEDULES_PREFIX}/${id}`)).status).to.equal(204);
+  });
+
+  it('keeps the first connection of an app a schedule is given, and only for its owner', async () => {
+    const id = (await call('POST', SCHEDULES_PREFIX, BODY)).json.schedule.id as string;
+    const keep = (app: string, instanceId: unknown) =>
+      call('PUT', `${SCHEDULES_PREFIX}/${id}/connections/${app}`, { instanceId });
+    expect((await keep('jira', 'inst-a')).json).to.deep.equal({ instanceId: 'inst-a' });
+    expect((await keep('jira', 'inst-b')).json).to.deep.equal({ instanceId: 'inst-a' });
+    expect((await keep('Jira.x', 'inst-a')).status).to.equal(400);
+    expect((await keep('jira', '')).status).to.equal(400);
+    // It travels in a header to the query service.
+    expect((await keep('jira', 'inst-\u0142')).status).to.equal(400);
+    caller = { userId: BOB, orgId: ORG, tokenClass: 'session' };
+    expect((await keep('slack', 'inst-z')).status).to.equal(404);
+  });
+
+  it('a create may name the connections it writes through; they are stored with it, and checked as a kept one is', async () => {
+    const made = await call('POST', SCHEDULES_PREFIX, { ...BODY, connections: { jira: 'inst-a' } });
+    expect(made.status).to.equal(201);
+    const id = made.json.schedule.id as string;
+    const held = await call('PUT', `${SCHEDULES_PREFIX}/${id}/connections/jira`, { instanceId: 'inst-b' });
+    expect(held.json).to.deep.equal({ instanceId: 'inst-a' });
+    for (const connections of [
+      { 'Jira.x': 'inst-a' },
+      { jira: '' },
+      { jira: 'inst-\u0142' },
+      Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`app-${String(i)}`, 'inst-a'])),
+    ]) {
+      expect((await call('POST', SCHEDULES_PREFIX, { ...BODY, connections })).status).to.equal(400);
+    }
+    expect((await call('GET', SCHEDULES_PREFIX)).json.schedules).to.have.length(1);
+  });
+
+  it('a create and a keep are refused for a connection the person may not use, alike whether it is another’s or gone', async () => {
+    const refusals: unknown[] = [];
+    for (const instanceId of ['inst-bobs', 'inst-gone']) {
+      const made = await call('POST', SCHEDULES_PREFIX, { ...BODY, connections: { jira: 'inst-a', slack: instanceId } });
+      expect(made.status).to.equal(400);
+      refusals.push([made.json.error.code, made.json.error.message]);
+    }
+    expect((await call('GET', SCHEDULES_PREFIX)).json.schedules).to.deep.equal([]);
+    const id = (await call('POST', SCHEDULES_PREFIX, BODY)).json.schedule.id as string;
+    for (const instanceId of ['inst-bobs', 'inst-gone']) {
+      const kept = await call('PUT', `${SCHEDULES_PREFIX}/${id}/connections/jira`, { instanceId });
+      expect(kept.status).to.equal(400);
+      refusals.push([kept.json.error.code, kept.json.error.message]);
+    }
+    expect(new Set(refusals.map((refusal) => JSON.stringify(refusal))).size).to.equal(1);
+    // Nothing was stored: the next connection of the app is the first.
+    const first = await call('PUT', `${SCHEDULES_PREFIX}/${id}/connections/jira`, { instanceId: 'inst-a' });
+    expect(first.json).to.deep.equal({ instanceId: 'inst-a' });
+  });
+
+  it('a connection that cannot be checked just now is not called unusable, and nothing is stored', async () => {
+    const id = (await call('POST', SCHEDULES_PREFIX, BODY)).json.schedule.id as string;
+    mayUse = () => {
+      throw new ConnectionUncheckedError('status 503');
+    };
+    for (const refused of [
+      await call('POST', SCHEDULES_PREFIX, { ...BODY, connections: { jira: 'inst-a' } }),
+      await call('PUT', `${SCHEDULES_PREFIX}/${id}/connections/jira`, { instanceId: 'inst-a' }),
+    ]) {
+      expect([refused.status, refused.json.error.code]).to.deep.equal([503, 'SCHEDULE_CONNECTION_UNCHECKED']);
+      expect(refused.json.error.message).to.contain('could not be checked just now');
+    }
+    const listed = (await call('GET', SCHEDULES_PREFIX)).json.schedules;
+    expect(listed).to.have.length(1);
+    mayUse = () => true;
+    const first = await call('PUT', `${SCHEDULES_PREFIX}/${id}/connections/jira`, { instanceId: 'inst-b' });
+    expect(first.json).to.deep.equal({ instanceId: 'inst-b' });
+  });
+
+  it('a create that names no connection asks about none and stores none', async () => {
+    mayUse = () => false;
+    const made = await call('POST', SCHEDULES_PREFIX, BODY);
+    expect(made.status).to.equal(201);
+    expect(asked).to.deep.equal([]);
+    expect(made.json.schedule).to.not.have.property('connections');
   });
 
   it('RT-3: run now needs an Idempotency-Key; the same key answers the same firing', async () => {
@@ -373,11 +472,11 @@ describe('P8a schedule routes (RT)', () => {
     expect((await call('GET', `${SCHEDULES_PREFIX}/notify-channels?agent=x`)).status).to.equal(400);
     // An agent the caller may not run, or that does not exist, is not found: whether it has a bot is not said.
     for (const query of ['?agentKey=no-such-agent', '?agentKey=support-agent']) {
-      if (query.endsWith('support-agent')) caller = { userId: BOB, orgId: ORG };
+      if (query.endsWith('support-agent')) caller = { userId: BOB, orgId: ORG, tokenClass: 'session' };
       const hidden = await call('GET', `${SCHEDULES_PREFIX}/notify-channels${query}`);
       expect([hidden.status, hidden.json.error.code]).to.deep.equal([404, 'HTTP_AGENT_HARNESS_SCHEDULE_NOT_FOUND']);
     }
-    caller = { userId: ALICE, orgId: ORG };
+    caller = { userId: ALICE, orgId: ORG, tokenClass: 'session' };
     setting.on = false;
     const off = await call('GET', `${SCHEDULES_PREFIX}/notify-channels`);
     expect([off.status, off.json.error.code]).to.deep.equal([404, 'HTTP_AGENT_HARNESS_SCHEDULED_RUNS_DISABLED']);

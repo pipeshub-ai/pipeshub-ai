@@ -407,6 +407,12 @@ export const CROSS_TENANT_ROUTES: Readonly<Record<string, CrossTenantRow>> = {
   })),
   // ADR-SCH-03: the schedules toolset's find, the card's read and the approved changes, as the run's person.
   [`GET ${INTERNAL}/runs/:runId/schedules`]: attempt(),
+  [`GET ${INTERNAL}/runs/:runId/schedule-connections`]: attempt(),
+  [`POST ${INTERNAL}/runs/:runId/schedule-connections`]: attempt(() => ({
+    ...fenced(),
+    app: 'jira',
+    instanceId: 'inst-qa26',
+  })),
   [`GET ${INTERNAL}/runs/:runId/schedules/:scheduleId`]: attempt(),
   [`POST ${INTERNAL}/runs/:runId/schedules/:scheduleId/update`]: attempt(() => ({
     ...fenced(),
@@ -466,6 +472,7 @@ export const CROSS_TENANT_ROUTES: Readonly<Record<string, CrossTenantRow>> = {
   [`POST ${SCHEDULES_PREFIX}/:scheduleId/pause`]: { guard: 'actor-or-admin' },
   [`POST ${SCHEDULES_PREFIX}/:scheduleId/resume`]: { guard: 'actor-or-admin' },
   [`PUT ${SCHEDULES_PREFIX}/:scheduleId/agent-version`]: { guard: 'owner', body: () => ({ agentVersion: 'latest' }) },
+  [`PUT ${SCHEDULES_PREFIX}/:scheduleId/connections/:app`]: { guard: 'owner', body: () => ({ instanceId: 'inst-qa26' }) },
   [`POST ${SCHEDULES_PREFIX}/:scheduleId/run`]: { guard: 'owner', headers: () => ({ 'idempotency-key': 'qa26-run-now' }) },
   // ADR-SCH-03 D4: an edit and a skip are the owner's alone.
   [`PATCH ${SCHEDULES_PREFIX}/:scheduleId`]: { guard: 'owner', body: () => ({ revision: 0, name: 'qa26' }) },
@@ -516,7 +523,7 @@ export const rowQuery = (row: CrossTenantRow, ids: TenantIds): string =>
  * The params that name a tenant's object. `provider` and a cache's `name` (WP-100) name the caller's own: every
  * org has its own namespace of them, so the same name in another org's request is that org's, never this one's.
  */
-export const OWN_NAMESPACE_PARAMS: ReadonlySet<string> = new Set(['provider', 'name']);
+export const OWN_NAMESPACE_PARAMS: ReadonlySet<string> = new Set(['provider', 'name', 'app']);
 const TENANT_PARAMS = new Set([
   'agentKey',
   'sessionId',
@@ -585,6 +592,9 @@ export function paramValue(name: string, path: string, ids: TenantIds): string {
       return `org:${ids.orgId}:agent:${ids.agentKey}`;
     case 'name':
       return 'pypi';
+    case 'app':
+      // An app's name in a schedule's connections: every schedule has its own.
+      return 'jira';
     case 'digest':
       return `sha256:${'a'.repeat(64)}`;
     case 'grantId':

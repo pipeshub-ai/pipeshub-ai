@@ -128,6 +128,8 @@ export interface CreateScheduleRequest {
   notify?: NotifyChannel[];
   /** The coding engine its runs use (an engine kind or `none`); absent: the owner's default at each firing. */
   codingEngine?: string;
+  /** The connections, by app, it writes through: stored by the create itself, so it never exists without them. */
+  connections?: Record<string, string>;
 }
 
 /** One change to a schedule (ADR-SCH-03 D4), checked as a create checks it; `revision` is the one the caller read. */
@@ -934,6 +936,9 @@ export class ScheduleService {
       ...(request.codingEngine !== undefined
         ? { codingEngine: codingEngineChoice(request.codingEngine) }
         : {}),
+      ...(Object.keys(request.connections ?? {}).length > 0
+        ? { connections: { ...request.connections } }
+        : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -1034,6 +1039,75 @@ export class ScheduleService {
     await this.assertEnabled(caller.orgId);
     const { schedule } = await this.manageable(caller, id);
     return scheduleView(schedule, caller.userId);
+  }
+
+  /**
+   * The connections one of `actorId`'s schedules writes through, by app; null when it is not theirs or is gone. For
+   * that schedule's own runs.
+   */
+  async connections(
+    orgId: string,
+    actorId: string,
+    id: string,
+  ): Promise<Record<string, string> | null> {
+    const schedule = await this.store.get(orgId, id);
+    return schedule?.actorId === actorId ? (schedule.connections ?? {}) : null;
+  }
+
+  /** `ScheduleStore.keepConnection` on one of `actorId`'s own schedules; null when it is not theirs or is gone. */
+  async keepConnection(
+    orgId: string,
+    actorId: string,
+    id: string,
+    app: string,
+    instanceId: string,
+  ): Promise<string | null> {
+    const schedule = await this.store.get(orgId, id);
+    if (schedule?.actorId !== actorId) return null;
+    return this.store.keepConnection(orgId, id, app, instanceId);
+  }
+
+  /** What a firing's schedule holds by app, for its own person; null for anybody and anything else. */
+  async heldFor(answered: {
+    orgId: string;
+    userId: string;
+    conversationId: string;
+    firingId: string;
+    scheduleId: string;
+  }): Promise<Record<string, string> | null> {
+    const { orgId, scheduleId } = answered;
+    const schedule = await this.store.get(orgId, scheduleId);
+    if (schedule?.actorId !== answered.userId) return null;
+    const firing = await this.store.getFiring(orgId, answered.firingId);
+    if (
+      firing?.scheduleId !== scheduleId ||
+      firing.sessionId !== answered.conversationId
+    ) {
+      return null;
+    }
+    return { ...schedule.connections };
+  }
+
+  /**
+   * Keeps the connection a person allowed in a conversation one of their own schedule's firings made: what the
+   * schedule then holds, by app; null when the conversation is none of theirs.
+   */
+  async keepAnswered(
+    answered: Parameters<ScheduleService['heldFor']>[0] & {
+      app: string;
+      instanceId: string;
+    },
+  ): Promise<Record<string, string> | null> {
+    const held = await this.heldFor(answered);
+    if (held === null) return null;
+    const { orgId, scheduleId, app, instanceId } = answered;
+    const kept = await this.store.keepConnection(
+      orgId,
+      scheduleId,
+      app,
+      instanceId,
+    );
+    return kept === null ? null : { ...held, [app]: kept };
   }
 
   async firings(

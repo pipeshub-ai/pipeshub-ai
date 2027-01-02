@@ -194,6 +194,8 @@ export interface CompleteTurnOptions {
   aiBackend: string;
   request: AiChatRequest;
   headers: Record<string, string>;
+  /** What Node says of the schedule's connections (`answeredConnectionHeaders`). */
+  scheduledTurnHeaders?: Record<string, string>;
   modelInfo: IAIModel;
   requestId?: string;
   /** Present for a follow-up turn: stamps the answer and fences its write on the lease. */
@@ -255,6 +257,7 @@ export const completeTurn = async (
       uri: `${options.aiBackend}${options.request.path}`,
       method: HttpMethod.POST,
       headers: { ...options.headers, 'Content-Type': 'application/json' },
+      scheduledTurnHeaders: options.scheduledTurnHeaders,
       body: options.request.payload,
       // An LLM run is not idempotent: a retried request would answer twice
       // and repeat any tool side effects.

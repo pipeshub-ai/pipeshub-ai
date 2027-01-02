@@ -24,12 +24,13 @@ from app.harness.schedules import (
     CARD_LABEL,
     SCHEDULE_CREATE_TOOL,
     SCHEDULE_TOOL_ID,
+    DurableScheduleConnections,
     NodeSchedules,
     ScheduleAsks,
     ScheduleCreateTool,
     schedule_destination,
 )
-from app.schedules.arguments import schedule_problem, when_words
+from app.schedules.arguments import ScheduleUnavailable, schedule_problem, when_words
 from app.services.featureflag.platform_settings import (
     PLATFORM_SETTINGS_KEY,
     is_scheduled_runs_on,
@@ -239,6 +240,43 @@ def test_sch01_a_call_that_cannot_make_a_schedule_runs_unasked_and_is_refused(ar
 @pytest.mark.parametrize("arguments", [ONCE, CRON, {**CRON, "when": {**CRON["when"], "cron": "*/5 * * * *"}}])
 def test_sch01_a_schedule_that_can_be_made_is_valid(arguments: dict[str, Any]) -> None:
     assert schedule_problem(arguments, now=NOW) is None
+
+
+class _Connections(_Route):
+    """As ``_Route``, and answers the read of a fired run's connections."""
+
+    def __init__(self, held: object) -> None:
+        super().__init__(200, {"instanceId": "inst-a"})
+        self.held, self.gets = held, 0
+
+    async def get(self, suffix: str, *, params: dict[str, Any], operation: str) -> httpx.Response:
+        self.gets += 1
+        return httpx.Response(200, json=self.held, request=httpx.Request("GET", "http://node/x"))
+
+
+async def test_a_new_schedule_is_sent_the_connections_of_the_chat_that_makes_it(ctx: ToolContext) -> None:
+    route = _Route(201, _made())
+    _ = await ScheduleCreateTool(NodeSchedules(route, made_with=lambda: {"jira": "inst-a"})).execute(**ONCE)  # type: ignore[arg-type]
+    assert route.posts[0][1]["connections"] == {"jira": "inst-a"}
+    without = _Route(201, _made())
+    _ = await ScheduleCreateTool(NodeSchedules(without)).execute(**ONCE)  # type: ignore[arg-type]
+    assert "connections" not in without.posts[0][1]
+
+
+async def test_a_fired_runs_connections_are_read_once_and_a_kept_one_is_remembered() -> None:
+    route = _Connections({"scheduled": True, "connections": {}})
+    held = DurableScheduleConnections(route)  # type: ignore[arg-type]
+    assert await held.read() == {} and await held.read() == {}
+    assert await held.keep("jira", "inst-a") == "inst-a"
+    assert await held.read() == {"jira": "inst-a"}
+    assert (route.gets, route.posts[0][:2]) == (1, ("/schedule-connections", {"app": "jira", "instanceId": "inst-a"}))
+    assert await DurableScheduleConnections(_Connections({"scheduled": False})).read() is None  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("route", [None, _Connections({}), _Connections({"scheduled": True})])
+async def test_connections_that_cannot_be_told_are_not_taken_as_none(route: _Connections | None) -> None:
+    with pytest.raises(ScheduleUnavailable):
+        _ = await DurableScheduleConnections(route).read()  # type: ignore[arg-type]
 
 
 async def test_sch01_the_tool_refuses_a_bad_call_without_reaching_node(ctx: ToolContext) -> None:

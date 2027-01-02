@@ -1,3 +1,5 @@
+import { answeredConnectionHeaders } from '../../agent-harness/transport/answered-connection';
+import { boundApprovalOf } from '../services/conversation/http/approval-binding';
 import { NextFunction, Response } from 'express';
 import { ProjectService } from '../../projects/services/project.service';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
@@ -87,6 +89,13 @@ export const followUpStream = (
       kind === 'agent'
         ? { kind: 'agent', agentKey: agentKey as string }
         : { kind: 'assistant' };
+
+    // Before anything is written: a refusal here leaves the card it answers open.
+    const scheduledTurnHeaders = await answeredConnectionHeaders(
+      req,
+      conversationId as string,
+      boundApprovalOf(req)?.card,
+    );
 
     const turns = conversationExtensions().turns;
     const responder = turns.responderFor(req, target);
@@ -256,6 +265,7 @@ export const followUpStream = (
           'Content-Type': 'application/json',
         },
         body: { ...aiRequest.payload, protocol: AGUI_PROTOCOL },
+        scheduledTurnHeaders,
       };
 
       const stream = await aliveDuring(

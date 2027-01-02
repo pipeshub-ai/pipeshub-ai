@@ -234,6 +234,30 @@ export class PgScheduleStore implements ScheduleStore, ScheduleEraser {
     return rows.length > 0;
   }
 
+  async keepConnection(
+    orgId: string,
+    id: string,
+    app: string,
+    instanceId: string,
+  ): Promise<string | null> {
+    const found = await this.org(orgId, true, async (k) => {
+      await k.query(
+        `/* pipeshub:harness.schedules_keep_connection */ UPDATE harness.schedules
+            SET doc = jsonb_set(doc, '{connections}', COALESCE(doc->'connections', '{}'::jsonb) || $3::jsonb)
+          WHERE org_id = $1 AND id = $2 AND status <> 'deleted'
+            AND NOT jsonb_exists(COALESCE(doc->'connections', '{}'::jsonb), $4)`,
+        [orgId, id, docParam({ [app]: instanceId }), app],
+      );
+      return this.scheduleDocs(
+        k,
+        `/* pipeshub:harness.schedules_get_connections */ SELECT doc FROM harness.schedules
+          WHERE org_id = $1 AND id = $2 AND status <> 'deleted'`,
+        [orgId, id],
+      );
+    });
+    return found[0]?.connections?.[app] ?? null;
+  }
+
   async setAgentVersion(
     orgId: string,
     id: string,

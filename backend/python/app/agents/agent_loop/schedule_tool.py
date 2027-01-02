@@ -85,6 +85,7 @@ SCHEDULE_TOOL_PATH: Final = "/platform/schedules/create"
 SCHEDULE_UPDATE_PATH: Final = "/platform/schedules/update"
 SCHEDULE_DELETE_PATH: Final = "/platform/schedules/delete"
 _TIMEOUT_SECONDS: Final = 10.0
+_CONNECTION_UNCHECKED: Final = "SCHEDULE_CONNECTION_UNCHECKED"
 
 
 def create_body(
@@ -189,6 +190,10 @@ class SchedulesApi:
                 raise ScheduleUnavailable("invalid schedule answer from Node") from exc
             return cast("dict[str, Any]", data) if isinstance(data, dict) else None
         code = error_code(response)
+        # A connection Node could not check: it stored nothing and says so, unlike a scheduler that did not answer.
+        if code == _CONNECTION_UNCHECKED:
+            log_event(logger, "schedule.refused", level=logging.WARNING, status=response.status_code, detail=code)
+            raise ScheduleRefused(code, error_message(response))
         if 400 <= response.status_code < 500:
             log_event(logger, "schedule.refused", level=logging.WARNING, status=response.status_code, detail=code or None)
             raise ScheduleRefused(code, error_message(response))
@@ -278,6 +283,11 @@ class ClassicScheduleCreateTool(_ClassicScheduleTool):
             model_key=state.get("model_key"), model_name=state.get("model_name") or context.model_name,
             conversation_id=context.conversation_id,
         )
+        from app.agents.agent_loop.connection_guard import made_with
+
+        # Sent with the create, so the schedule never exists without them; an app left out is asked at its first write.
+        if held := made_with(context):
+            body["connections"] = held
         try:
             made = await self._api.create(body, authorization=authorization, locale=context.locale)
         except ScheduleRefused as refused:

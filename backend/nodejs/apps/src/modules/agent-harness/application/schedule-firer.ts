@@ -1013,6 +1013,7 @@ export class ScheduleFirer {
       ...(schedule.codingEngine !== undefined
         ? { codingEngine: schedule.codingEngine }
         : {}),
+      connections: schedule.connections ?? {},
       idempotencyKey: scheduleIdempotencyKey(schedule.id, firing.slotKey),
       deadlineMs: schedule.deadlineS * 1000,
       deadlineAt: startedAt + schedule.deadlineS * 1000,

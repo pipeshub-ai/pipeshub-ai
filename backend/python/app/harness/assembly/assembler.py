@@ -19,6 +19,7 @@ import dataclasses
 import logging
 import os
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from dependency_injector import containers, providers
@@ -32,6 +33,8 @@ from app.agents.agent_loop.artifact_provenance import (
     run_code_provenance,
 )
 from app.agents.agent_loop.connected_sources import ConnectedSources
+from app.agents.agent_loop.connection_guard import SCHEDULE_CONNECTIONS
+from app.agents.agent_loop.connection_guard import made_with as connections_made_with
 from app.core.org_context import OrgContext, set_request_context
 from app.harness.activity import journals_commands
 from app.harness.adapters.content_store import LOGGER as CONTENT_LOGGER
@@ -174,6 +177,7 @@ from app.harness.run_policy.select import RunPolicies
 from app.harness.run_usage import NO_RUN_USAGE_SCOPE, RunUsageScope, run_usage
 from app.harness.schedules import (
     SCHEDULE_CREATE_TOOL,
+    DurableScheduleConnections,
     NodeSchedules,
     schedule_asks,
     schedule_reader,
@@ -739,6 +743,11 @@ class PipesHubRuntimeAssembler:
             )
             env: ToolEnvironment = await self._environment_factory(run, self._services, model)
             env.helper_models = helper_model_scope(run, self.helper_meter(run, claim), guard)
+            # A run a schedule fired, or one that may work for such a run, writes through the schedule's connections.
+            if run.unattended or run.child:
+                env.context.tool_state[SCHEDULE_CONNECTIONS] = DurableScheduleConnections(
+                    getattr(claim, "attempt_route", None),
+                )
             bind_run_tuning(env.context.tool_state, tuning)
             # What a tool call has retrieved, before the ledger has it, is what its helpers are checked at (WP-55).
             guard.reads_from(tool_state_records(env.context.tool_state))
@@ -1417,7 +1426,9 @@ async def load_run_tools(
     if forgetting is not None:
         sourced.append(forgetting)
         by_source["memory"] = by_source.get("memory", 0) + 1
-    scheduling = await schedule_tools(services, run, claim, registry)
+    scheduling = await schedule_tools(
+        services, run, claim, registry, made_with=partial(connections_made_with, env.context),
+    )
     if scheduling:
         sourced.extend(scheduling)
         by_source["schedules"] = len(scheduling)
@@ -1963,7 +1974,8 @@ def forget_memory_tool(
 
 
 async def schedule_tools(
-    services: RunServices, run: RunContext, claim: NodeClaim, registry: ToolRegistry
+    services: RunServices, run: RunContext, claim: NodeClaim, registry: ToolRegistry,
+    *, made_with: Callable[[], dict[str, str]] = dict,
 ) -> list[SourcedTool]:
     """Registers the ``schedules`` toolset (ADR-SCH-01 D2, ADR-SCH-03 D1: create, find, update, delete) for a run a
     person started in chat, when the org has scheduling (its Labs flag, ADR-SCH-02 D1) and the harness is still on,
@@ -1977,7 +1989,7 @@ async def schedule_tools(
     config = services.config_service()
     if not (await is_scheduled_runs_on(config) and await is_agent_harness_on(config)):
         return []
-    tools = schedule_toolset(NodeSchedules(route), timezone=run.timezone)
+    tools = schedule_toolset(NodeSchedules(route, made_with=made_with), timezone=run.timezone)
     for tool in tools:
         registry.register_tool(tool)
     register_schedules_toolset(registry, [t.name for t in tools])

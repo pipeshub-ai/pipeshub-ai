@@ -57,6 +57,8 @@ const scheduleSchema = new Schema<ScheduleDocument>(
     lastChangedFrom: { type: Schema.Types.Mixed, default: undefined },
     skipNextAt: { type: Number, default: undefined },
     codingEngine: { type: String, default: undefined },
+    // App to connection id.
+    connections: { type: Schema.Types.Mixed, default: undefined },
     deletedAt: { type: Number, default: undefined },
     createdAt: { type: Number, required: true },
     updatedAt: { type: Number, required: true },

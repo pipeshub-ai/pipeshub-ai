@@ -95,6 +95,7 @@ if TYPE_CHECKING:
     from harness_core.tools.registry import ToolRegistry
 
 _PATH: Final = "/schedules"
+_CONNECTIONS_PATH: Final = "/schedule-connections"
 ASK_RULE: Final = "tool"
 ASK_LAYER: Final = "deployment"
 
@@ -105,8 +106,10 @@ ASK_LAYER: Final = "deployment"
 class NodeSchedules:
     """One attempt's schedule creates, through Node's harness state API (``POST /internal/runs/{runId}/schedules``)."""
 
-    def __init__(self, route: AttemptRoute) -> None:
+    def __init__(self, route: AttemptRoute, *, made_with: Callable[[], dict[str, str]] = dict) -> None:
+        """``made_with``: the run's connections a new schedule writes through, by app."""
         self._route = route
+        self._made_with = made_with
         self._log = route.log("app.harness.schedules")
 
     async def create(
@@ -124,6 +127,9 @@ class NodeSchedules:
             "arguments": dict(arguments),
             **({"calledAs": called_as} if called_as else {}),
         }
+        connections = self._made_with()
+        if connections:
+            body["connections"] = dict(connections)
         try:
             response = await self._route.post(_PATH, body=body, operation="schedule.create")
         except JournalUnavailable as exc:
@@ -154,6 +160,30 @@ class NodeSchedules:
     async def read(self, schedule_id: str) -> dict[str, Any]:
         """One of the run's person's schedules as it is now: what a change's card shows (ADR-SCH-03 D5)."""
         return _json(await self._get(f"{_PATH}/{quote(schedule_id, safe='')}", {}, "schedule.read"))
+
+    async def connections(self) -> dict[str, str] | None:
+        """The connections, by app, of the schedule that fired the run or the run it works for; None for any other."""
+        data = _json(await self._get(_CONNECTIONS_PATH, {}, "schedule.connections"))
+        if data.get("scheduled") is False:
+            return None
+        held = data.get("connections")
+        if data.get("scheduled") is not True or not isinstance(held, dict):
+            raise ScheduleUnavailable("invalid schedule connections from Node")
+        return {str(app): str(instance) for app, instance in cast("dict[object, object]", held).items()}
+
+    async def keep_connection(self, app: str, instance_id: str) -> str:
+        """Keeps the connection on that schedule unless it holds one already; answers the one it holds."""
+        try:
+            response = await self._route.post(
+                _CONNECTIONS_PATH, body={"app": app, "instanceId": instance_id}, operation="schedule.keep_connection",
+            )
+        except JournalUnavailable as exc:
+            raise ScheduleUnavailable("Node unreachable") from exc
+        self._raise_for(response)
+        held = _json(response).get("instanceId")
+        if not isinstance(held, str):
+            raise ScheduleUnavailable("invalid schedule answer from Node")
+        return held
 
     async def change(
         self, kind: str, interaction_id: str, call_args_digest: str, arguments: Mapping[str, JsonValue],
@@ -529,6 +559,32 @@ def schedule_reader(registry: ToolRegistry) -> Callable[[str], Awaitable[dict[st
     return tool.reader if isinstance(tool, ScheduleUpdateTool) else None
 
 
+class DurableScheduleConnections:
+    """``ScheduleConnections`` of the schedule behind one attempt, asked of Node at its first use."""
+
+    def __init__(self, route: AttemptRoute | None) -> None:
+        self._schedules = None if route is None else NodeSchedules(route)
+        self._asked = False
+        self._held: dict[str, str] | None = None
+
+    async def read(self) -> dict[str, str] | None:
+        if not self._asked:
+            self._held = await self._node().connections()
+            self._asked = True
+        return self._held
+
+    async def keep(self, app: str, instance_id: str) -> str:
+        held = await self._node().keep_connection(app, instance_id)
+        if self._held is not None:
+            self._held = {**self._held, app: held}
+        return held
+
+    def _node(self) -> NodeSchedules:
+        if self._schedules is None:
+            raise ScheduleUnavailable("this attempt has no route to Node")
+        return self._schedules
+
+
 __all__ = [
     "SCHEDULE_DELETE_TOOL",
     "SCHEDULE_FIND_TOOL",
@@ -539,6 +595,7 @@ __all__ = [
     "schedule_reader",
     "schedule_tools",
     "CARD_LABEL",
+    "DurableScheduleConnections",
     "SCHEDULE_CREATE_TOOL",
     "SCHEDULE_TOOL_ID",
     "NodeSchedules",

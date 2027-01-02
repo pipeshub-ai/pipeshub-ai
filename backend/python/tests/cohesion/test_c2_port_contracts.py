@@ -811,6 +811,9 @@ EXEMPT: dict[str, str] = {
 # (port, production class) -> why the class is not run by the port's contract. Only for a class that matches the
 # port's shape without being its adapter, or one whose contract run is impossible here; never "no time yet".
 NOT_UNDER_CONTRACT: dict[tuple[str, str], str] = {
+    ("harness_core.engines.usage.RunUsageLedger", "app.harness.schedules.DurableScheduleConnections"): (
+        "not a ledger: it reads a scheduled task's kept connections, and only its ``read()`` has the same shape"
+    ),
     ("harness_core.workspace.ports.KeyProvider", "app.harness.workspace.node_store.LeasedKeys"): (
         "the base each attempt-leased key extends, with no route of its own (``_suffix`` is a subclass's); "
         "NodeKeyProvider runs KeyProviderContract"

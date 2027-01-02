@@ -507,6 +507,18 @@ export function createAgentHarnessInternalRouter(container: Container): Router {
       chatSchedules.find,
     );
     router.get(
+      '/runs/:runId/schedule-connections',
+      attempt,
+      readLimit,
+      chatSchedules.connections,
+    );
+    router.post(
+      '/runs/:runId/schedule-connections',
+      attempt,
+      changeLimit,
+      chatSchedules.keepConnection,
+    );
+    router.get(
       '/runs/:runId/schedules/:scheduleId',
       attempt,
       readLimit,

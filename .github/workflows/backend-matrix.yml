@@ -172,6 +172,12 @@ on:
       - 'backend/python/app/connectors_main.py'
       - 'backend/python/tests/support/membership_*.py'
       - 'backend/python/tests/integration/kv/**'
+      # Schedule connection test (tests/integration/kv/test_schedule_connection_cross_language.py).
+      - 'backend/nodejs/apps/src/modules/agent-harness/ports/connection-access.ts'
+      - 'backend/nodejs/apps/src/modules/agent-harness/adapters/http-connection-access.ts'
+      - 'backend/nodejs/apps/src/modules/agent-harness/transport/schedule-routes.ts'
+      - 'backend/nodejs/apps/tests/helpers/schedule-connection-driver.ts'
+      - 'backend/python/app/api/routes/toolsets.py'
       # Where real-graph tests live.
       - 'backend/python/tests/integration/*.py'
       - 'backend/python/tests/integration/graph_db/**'
@@ -723,6 +729,11 @@ jobs:
             select: postgres
             pg: true
             pg_db: pipeshub_github_teams
+          # Schedule connection lookup over HTTP. No store.
+          - suite: kv
+            backend: connections
+            tests: tests/integration/kv/test_schedule_connection_cross_language.py
+            select: connector_service
           - suite: kv
             backend: redis
             compose: integration/docker-compose.integration.kv.yml

@@ -319,9 +319,12 @@ def build_run_definition(
     )
 
 
-async def signed_in_first(toolsets: list[object], config_service: ConfigurationService, owner: str) -> list[object]:
+async def signed_in_first(
+    toolsets: list[object], config_service: ConfigurationService, owner: str, held: Collection[str] = (),
+) -> list[object]:
     """``toolsets`` with the connections ``owner`` is signed in to ahead of the others, in the listed order: a run
-    loads the first of each app it can use, so that is the one a definition must name."""
+    loads the first of each app it can use, so that is the one a definition must name. A fired run's schedule holds
+    connections (``held``), which come first while they are signed in."""
     from app.api.routes.toolsets import _get_user_auth_path
 
     listed = [t for t in toolsets if isinstance(t, dict)]
@@ -335,9 +338,9 @@ async def signed_in_first(toolsets: list[object], config_service: ConfigurationS
         return bool(isinstance(record, dict) and record.get("isAuthenticated"))
 
     flags = await asyncio.gather(*[signed(t) for t in listed])
-    return [t for t, on in zip(listed, flags, strict=True) if on] + [
-        t for t, on in zip(listed, flags, strict=True) if not on
-    ]
+    ranked = zip(listed, flags, strict=True)
+    # Signed in before not, and among those the connections a schedule holds (``held``) first.
+    return [t for t, _ in sorted(ranked, key=lambda pair: (not pair[1], pair[0].get("instanceId") not in held))]
 
 
 def _loadable(toolsets: list[object]) -> list[dict[str, Any]]:

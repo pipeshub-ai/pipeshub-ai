@@ -64,6 +64,8 @@ export interface SubmitDurableRun {
   turnRows?: PinnedTurnRows;
   /** A schedule's firing (P8a): admitted into a new session as `runKind: scheduled`. */
   trigger?: RunTrigger;
+  /** The schedule's connections, for the agent authority to prefer; the run never carries them. */
+  scheduleConnections?: Record<string, string>;
   /** The agent version the schedule pinned (OWD-14); absent: the agent's latest published version. */
   agentVersion?: number;
   /** The assistant's turn asked for the durable harness (ASSIST1): routing reads it, the run never carries it. */

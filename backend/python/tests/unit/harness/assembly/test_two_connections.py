@@ -5,23 +5,30 @@ The real run definition projection, tool loader and catalog run; only the stores
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING, Any
 
+import httpx
 import pytest
 
 from app.agents.agent_loop.instance_creator import one_toolset_per_app
 from app.agents.run_definition import build_run_definition, signed_in_first
+from app.harness.assembly.assembler import PipesHubRuntimeAssembler
 from app.harness.assembly.two_connections import two_connections_refusal
 from harness_core.driver.refusal import RunRefused
 from harness_core.effects.types import default_lifted, refresh_policy
 from harness_core.kernel.core.messages import ToolCall
 from harness_core.kernel.durable.capability import TWO_CONNECTIONS
+from harness_core.logs import HarnessLog
+from harness_core.testing import ModelScript, Reply, ScriptedModel, Turn
+from harness_core.testing.durable import ScriptedModelPort
 from tests.support.config_service import FakeConfigurationService
 
 from . import world as w
 from .test_instance_tool_ids import (
     A_CREATE,
     A_SEARCH,
+    B_CREATE,
     B_SEARCH,
     SECOND,
     TWO,
@@ -158,3 +165,65 @@ async def test_the_definition_names_the_connection_the_person_is_signed_in_to(
         config.put(f"/services/toolsets/{instance}/{w.ACTOR}", {"isAuthenticated": True})
     listed = await signed_in_first(list(TWO), config, w.ACTOR)
     assert {instance for _, instance in _definition(listed)} == {named}  # type: ignore[arg-type]
+
+
+class _ScheduleRoute:
+    """Node as a fired run's attempt reaches it: the connections of the schedule behind the run."""
+
+    def __init__(self, held: dict[str, str]) -> None:
+        self.held = held
+        self.asked: list[str] = []
+
+    def log(self, name: str) -> HarnessLog:
+        return HarnessLog.named(name)
+
+    async def get(self, suffix: str, *, params: dict[str, Any], operation: str) -> httpx.Response:
+        self.asked.append(suffix)
+        return httpx.Response(
+            200, json={"scheduled": True, "connections": self.held}, request=httpx.Request("GET", "http://node/x"),
+        )
+
+
+@pytest.mark.parametrize(
+    ("held", "signed_in", "decision"),
+    [
+        ({}, (w.JIRA,), "ask"),
+        ({"jira": w.JIRA}, (w.JIRA, SECOND), "allow"),
+        ({"jira": SECOND}, (w.JIRA,), "deny"),
+    ],
+)
+async def test_a_fired_runs_write_compares_with_its_schedules_connection(
+    held: dict[str, str], signed_in: tuple[str, ...], decision: str,
+) -> None:
+    route = _ScheduleRoute(held)
+    services = _listed(_services([TWO[0]]), *signed_in)
+    port = ScriptedModelPort(ScriptedModel(ModelScript(id="t", turns=[Turn(reply=Reply(text="ok"))])))
+    assembler = PipesHubRuntimeAssembler(services, model_factory=w.model_factory(port))
+    fired = w.claim(
+        w.pinned_spec(tool_ids=[A_SEARCH, A_CREATE]),
+        trigger={"kind": "cron", "scheduleId": "sch-1", "firingId": "f-1", "slotAt": "2026-01-01T00:00:00Z"},
+    )
+    runtime = await w.first_use(await assembler.build(dataclasses.replace(fired, attempt_route=route)))  # type: ignore[arg-type]
+    await refresh_policy(runtime.approval)
+    call = ToolCall(id="c", name="jira__create_issue", arguments={"title": "t"})
+    effect = runtime.tools.describe("jira__create_issue")  # type: ignore[union-attr]
+    assert effect is not None
+    assert runtime.approval(call, effect) == decision
+    assert route.asked == ["/schedule-connections"]
+
+
+@pytest.mark.parametrize("fired", [True, False], ids=["fired", "chat"])
+async def test_a_run_pinned_to_the_second_listed_connection_loads_that_one(fired: bool) -> None:
+    services = _listed(_services(TWO), w.JIRA, SECOND)
+    port = ScriptedModelPort(ScriptedModel(ModelScript(id="t", turns=[Turn(reply=Reply(text="ok"))])))
+    trigger = {"kind": "cron", "scheduleId": "sch-1", "firingId": "f-1", "slotAt": "2026-01-01T00:00:00Z"}
+    claim = w.claim(w.pinned_spec(tool_ids=[B_SEARCH, B_CREATE]), **({"trigger": trigger} if fired else {}))
+    if fired:
+        claim = dataclasses.replace(claim, attempt_route=_ScheduleRoute({"jira": SECOND}))
+    assembler = PipesHubRuntimeAssembler(services, model_factory=w.model_factory(port))
+    runtime = await w.first_use(await assembler.build(claim))  # type: ignore[arg-type]
+    await refresh_policy(runtime.approval)
+    effect = runtime.tools.describe("jira__create_issue")  # type: ignore[union-attr]
+    assert effect is not None and effect.tool_id == B_CREATE
+    call = ToolCall(id="c", name="jira__create_issue", arguments={"title": "t"})
+    assert runtime.approval(call, effect) == ("allow" if fired else "ask")

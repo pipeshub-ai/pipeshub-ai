@@ -172,6 +172,7 @@ const NOT_YET_AUDITED: Record<string, string> = {
   'PUT /api/v1/skills/:name/resource/file': SKILLS,
   'DELETE /api/v1/skills/:name/resource': SKILLS,
   'POST /api/v1/skills/_transfer': SKILLS,
+  'PUT /api/v1/agent-harness/schedules/:scheduleId/connections/:app': "the connection a person's own schedule uses, set once by its owner; not audited yet, unlike the schedule's other changes",
 };
 
 interface RouteLayer {
