@@ -311,3 +311,20 @@ async def test_a_page_one_persons_pass_failed_and_the_next_read_leaves_the_faile
     with acting_as(_connection("u2")):
         await connector._read_owed_block_comments(live, stored)
     assert connector.pages_sync_point.point["owed_failed"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_pages_whose_owed_reads_failed_take_turns_oldest_failure_first() -> None:
+    """A fails every run; B failed once, before. Newest first among them, A, the newer, would spend every run's
+    budget and B would never be read again. A page that fails goes to the end of the queue."""
+    connector = _bare({"after": "", "at": 10**12, "owed_failed": ["a", "b"]})
+    reads = _reads(connector, cost=100, fail=frozenset({"a"}))
+    live, stored = _world(("a", "2026-03-01T00:00:00.000Z", True), ("b", "2026-01-01T00:00:00.000Z", True))
+    for _ in range(3):
+        connector._forget_last_run()
+        connector._owed_budget = 100
+        await connector._read_owed_block_comments(live, stored)
+        if "b" in connector._comments_saved:
+            del stored["b"]  # read: it no longer owes them
+    assert reads == ["a", "b", "a"]
+    assert connector.pages_sync_point.point["owed_failed"] == ["a"]
