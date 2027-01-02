@@ -83,7 +83,7 @@ async def test_the_budget_is_shared_by_every_persons_pass_in_a_run() -> None:
 @pytest.mark.asyncio
 async def test_a_page_the_pass_could_not_read_stays_owed_and_the_run_stays_complete() -> None:
     connector = _bare()
-    connector.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
+    connector.data_entities_processor.get_records_by_record_type = AsyncMock(return_value=[])
     _reads(connector, fail=frozenset({"a"}))
     live, stored = _world(("a", "2026-01-01T00:00:00.000Z", True))
     await connector._read_owed_block_comments(live, stored)
@@ -182,6 +182,10 @@ async def test_a_person_with_nothing_owed_leaves_the_next_person_the_runs_budget
     assert reads == ["done", "owed"]
 
 
+def _file(record_id: str, page_id: str) -> SimpleNamespace:
+    return SimpleNamespace(id=record_id, record_type=RecordType.FILE, parent_external_record_id=page_id)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("full_sync", [True, False])
 async def test_a_listed_owed_page_the_pass_could_not_read_stays_linked_through_a_full_sync(full_sync: bool) -> None:
@@ -190,7 +194,7 @@ async def test_a_listed_owed_page_the_pass_could_not_read_stays_linked_through_a
     processor = connector.data_entities_processor
     processor.full_sync_running = MagicMock(return_value=full_sync)
     processor.note_kept_records = MagicMock()
-    processor.get_records_by_parent = AsyncMock(return_value=[SimpleNamespace(id="f-1", record_type=RecordType.FILE)])
+    processor.get_records_by_record_type = AsyncMock(return_value=[_file("f-1", "a"), _file("f-other", "elsewhere")])
     _reads(connector, fail=frozenset({"a"}))
     live, stored = _world(("a", "2026-01-01T00:00:00.000Z", True))
     await connector._read_owed_block_comments(live, stored)
@@ -204,8 +208,28 @@ async def test_an_owed_page_that_could_not_be_kept_leaves_the_run_incomplete() -
     connector = _bare()
     processor = connector.data_entities_processor
     processor.full_sync_running = MagicMock(return_value=True)
-    processor.get_records_by_parent = AsyncMock(side_effect=RuntimeError("graph down"))
+    processor.get_records_by_record_type = AsyncMock(side_effect=RuntimeError("graph down"))
     _reads(connector, fail=frozenset({"a"}))
     live, stored = _world(("a", "2026-01-01T00:00:00.000Z", True))
     await connector._read_owed_block_comments(live, stored)
     assert connector.full_sync_coverage().complete is False
+
+
+@pytest.mark.asyncio
+async def test_the_listed_owed_pages_past_the_budget_stay_linked_through_a_full_sync() -> None:
+    """Nothing wrote them either. Their files come from one read, however many pages the budget leaves."""
+    connector = _bare()
+    processor = connector.data_entities_processor
+    processor.full_sync_running = MagicMock(return_value=True)
+    processor.note_kept_records = MagicMock()
+    processor.get_records_by_record_type = AsyncMock(return_value=[_file("f-a", "a"), _file("f-b", "b")])
+    reads = _reads(connector, cost=100)
+    connector._owed_budget = 100
+    live, stored = _world(("a", "2026-01-01T00:00:00.000Z", True), ("b", "2026-01-02T00:00:00.000Z", True),
+                          ("c", "2026-01-03T00:00:00.000Z", True))
+    await connector._read_owed_block_comments(live, stored)
+    assert reads == ["c"]
+    kept = [i for call in processor.note_kept_records.call_args_list for i in call.args[1]]
+    assert sorted(kept) == ["f-a", "f-b", "r-a", "r-b"]
+    assert processor.get_records_by_record_type.await_count == 1
+    assert connector.full_sync_coverage().complete is True
