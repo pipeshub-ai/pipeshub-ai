@@ -194,7 +194,8 @@ TRANSPORT_ERROR_STATUS = 503
 HTTP_ERROR_STATUS = 400
 CDN_FETCH_TIMEOUT_SECONDS = 60.0
 UNRELIABLE_MIME_TYPES = frozenset({"application/unknown", "application/octet-stream", "application/binary"})
-# Zendesk reports trashed tickets in the incremental export under this status.
+# "filtering out any tickets with a `status` of "deleted"": the incremental export guide,
+# https://developer.zendesk.com/documentation/api-basics/working-with-data/using-the-incremental-export-api/
 DELETED_TICKET_STATUS = "deleted"
 # Zendesk's six status categories; every custom status sits in one of them.
 TICKET_STATE_CATEGORIES = {
@@ -1195,13 +1196,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
     def _source_status(self, ticket_data: dict[str, Any]) -> str | None:
         label = self._custom_status_labels.get(str(ticket_data.get("custom_status_id")))
-        return label or self._end_user_status(ticket_data)
-
-    @staticmethod
-    def _end_user_status(ticket_data: dict[str, Any]) -> str | None:
-        """The status category as end users see it: Zendesk shows them an on-hold ticket as open."""
-        status = ticket_data.get("status")
-        return "open" if str(status or "").lower() == "hold" else status
+        return label or ticket_data.get("status")
 
     def _public_groups_permission(self) -> Permission:
         return Permission(
@@ -1950,7 +1945,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             version = 0
         else:
             version = existing_record.version + (0 if unchanged else 1)
-        shown_status = self._end_user_status(ticket_data)
+        # The Requests API, the end user's view of a ticket, lists "hold" among a request's states, so the category is
+        # stored as Zendesk gives it to every reader.
+        shown_status = ticket_data.get("status")
         status = self.value_mapper.map_status(shown_status) or Status.UNKNOWN
         # Zendesk's priority is optional: a ticket without one has none, stored as no value, so the record query counts
         # it under ``priority missing: true``. ``UNKNOWN`` was written for it before (read as not known until re-read).

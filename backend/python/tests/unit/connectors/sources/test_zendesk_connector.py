@@ -1233,12 +1233,14 @@ class TestWhatARequesterReads:
         assert (record.creator_name, record.reporter_name) == ("Sam from Support", "Sam from Support")
         assert "Agent Smith" not in json.dumps(record.to_arango_record()) + record.to_llm_context()
 
-    async def test_an_on_hold_ticket_reads_as_open(self, connector) -> None:
+    async def test_an_on_hold_ticket_reads_on_hold(self, connector) -> None:
+        """The Requests API, Zendesk's end-user view of a ticket, lists "hold" among a request's states, so every reader
+        of the ticket may see it: https://developer.zendesk.com/api-reference/ticketing/tickets/ticket-requests/"""
         record, _ = await connector._ticket_to_record({**self.TICKET, "status": "hold", "custom_status_id": None})
 
-        assert record.source_status == "open"
-        assert record.status == Status.OPEN
-        assert "hold" not in record.to_llm_context().lower()
+        assert record.source_status == "hold"
+        assert record.status == Status.BLOCKED
+        assert record.state_category == StateCategory.IN_PROGRESS
 
     async def test_the_staff_grant_still_follows_the_assignee(self, connector) -> None:
         _, permissions = await connector._ticket_to_record(self.TICKET)
@@ -1287,14 +1289,19 @@ class TestTicketStatusAndType:
 
         assert record.source_status == "pending"
 
-    async def test_without_custom_statuses_on_hold_is_stored_as_end_users_see_it(self, zendesk_connector) -> None:
-        """Zendesk shows end users an on-hold ticket as open, and its readers include them."""
+    async def test_without_custom_statuses_on_hold_is_stored_on_hold(self, zendesk_connector) -> None:
         record, _ = await zendesk_connector._ticket_to_record({
             "id": 601, "subject": "Parked", "group_id": 7, "status": "hold", "custom_status_id": 999,
         })
 
-        assert (record.status, record.source_status) == (Status.OPEN, "open")
+        assert (record.status, record.source_status) == (Status.BLOCKED, "hold")
         assert record.state_category == StateCategory.IN_PROGRESS
+
+    def test_a_deleted_ticket_is_read_by_the_status_zendesk_documents(self, zendesk_connector) -> None:
+        """"You can exclude these tickets after getting all the results by filtering out any tickets with a `status`
+        of "deleted"": https://developer.zendesk.com/documentation/api-basics/working-with-data/using-the-incremental-export-api/"""
+        assert zendesk_connector._is_deleted_ticket({"id": 1, "status": "deleted"})
+        assert not zendesk_connector._is_deleted_ticket({"id": 1, "status": "hold"})
 
     @pytest.mark.parametrize("zendesk_type, stored", [
         ("problem", ItemType.PROBLEM),
