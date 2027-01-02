@@ -91,9 +91,10 @@ _SCALAR_TYPES: dict[str, AttributeType] = {
     "option-with-child": AttributeType.KEYWORD,
 }
 _ARRAY_ITEMS: dict[str, AttributeType] = {"option": AttributeType.KEYWORD, "string": AttributeType.KEYWORD}
-#: Custom type prefixes of Jira's own fields (and Jira Software's and Service Management's): Jira shows their values to
-#: every reader of the issue. Any other type is an app's, whose values the app may hide from some readers.
-_JIRA_OWN_TYPE_PREFIXES = ("com.atlassian.", "com.pyxis.greenhopper.jira:")
+#: Custom type namespaces of Jira's own fields: the built-in types, Jira Software's and the Team field. Jira shows their
+#: values to every reader of the issue. Any other type is an app's, whose values the app may hide from some readers: a
+#: Connect app's type is keyed under a ``com.atlassian.`` plugin namespace too, so no broader prefix is open.
+_JIRA_OWN_TYPE_PREFIXES = (_BUILT_IN, "com.pyxis.greenhopper.jira:", "com.atlassian.teams:")
 #: Custom types whose values are long text, a project the reader may not open, or machinery, not values to filter on.
 _SKIPPED_CUSTOM = frozenset({
     _BUILT_IN + "textarea",
