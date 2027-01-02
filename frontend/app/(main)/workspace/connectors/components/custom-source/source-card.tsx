@@ -2,13 +2,15 @@
 
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, IconButton, Link, Text } from '@radix-ui/themes';
+import { Flex, IconButton, Link } from '@radix-ui/themes';
 import { ConnectorIcon } from '@/app/components/ui';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { useUserPermission } from '@/config';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
 import { recordsHref } from '../../utils/records-link';
 import type { Connector, ConnectorActionItem } from '../../types';
 import { DeletionProgress } from '../instance-card/deletion-progress';
+import { InlineEditableName } from '../inline-editable-name';
 import { InstanceActionNeededBadge } from '../instance-card/instance-status-badges';
 import { InfoRow, INSTANCE_CARD_STYLE } from '../instance-card/primitives';
 import { SourceFacts, StateBadge, useSourceCredentials, useSourceProgress } from './source-info';
@@ -20,11 +22,14 @@ export function SourceCard({
   source,
   onOpen,
   onViewRecords,
+  onRenamed,
 }: {
   source: Connector;
   onOpen: () => void;
   onViewRecords: (href: string) => void;
+  onRenamed: () => void;
 }) {
+  const canRename = useUserPermission('configureConnector');
   const { t } = useTranslation();
   const id = source._key as string;
   const removing = source.status === CONNECTOR_INSTANCE_STATUS.DELETING;
@@ -47,11 +52,11 @@ export function SourceCard({
     <Flex
       data-testid={`custom-source-card-${id}`}
       direction="column"
-      gap="3"
+      gap="4"
       p="4"
       style={INSTANCE_CARD_STYLE}
     >
-      <Flex align="start" gap="2">
+      <Flex align="center" gap="2">
         <Flex
           align="center"
           justify="center"
@@ -60,10 +65,19 @@ export function SourceCard({
         >
           <ConnectorIcon type={source.type} size={16} />
         </Flex>
-        <Text size="2" weight="medium" style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere', alignSelf: 'center' }}>
-          {source.name}
-        </Text>
-        <Flex direction="column" align="end" gap="1">
+        {/* The badges go under the name when a narrow card has no room for both. */}
+        <Flex align="center" gap="2" wrap="wrap" style={{ flex: 1, minWidth: 0 }}>
+          <InlineEditableName
+            connectorId={id}
+            name={source.name}
+            textSize="2"
+            textWeight="medium"
+            truncate
+            style={{ flex: '1 1 8rem', minWidth: 0, overflow: 'hidden' }}
+            locked={!canRename}
+            disabledReason={removing ? t('workspace.connectors.instanceCard.removing') : undefined}
+            onRenamed={onRenamed}
+          />
           <StateBadge source={source} />
           {removing ? null : <InstanceActionNeededBadge instance={{ ...source, actionItems }} onOpen={onOpen} />}
         </Flex>
@@ -71,13 +85,16 @@ export function SourceCard({
           className="touch-hit"
           variant="outline"
           color="gray"
-          size="2"
+          size="1"
           aria-label={t('workspace.customSources.card.open', { name: source.name })}
+          disabled={removing}
           onClick={onOpen}
+          style={{ borderRadius: 'var(--radius-2)', width: 'var(--space-6)', height: 'var(--space-6)', flexShrink: 0 }}
         >
           <MaterialIcon name="chevron_right" size={18} />
         </IconButton>
       </Flex>
+      <div style={{ height: 1, backgroundColor: 'var(--gray-a3)' }} />
       {removing ? (
         <DeletionProgress instance={source} />
       ) : (

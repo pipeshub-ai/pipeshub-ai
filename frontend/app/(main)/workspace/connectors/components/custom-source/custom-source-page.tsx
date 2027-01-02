@@ -144,6 +144,7 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
                   source={item}
                   onOpen={() => router.push(customSourceHref(item._key))}
                   onViewRecords={(href) => router.push(href)}
+                  onRenamed={() => void mutate()}
                 />
               ))}
             </Flex>

@@ -123,6 +123,15 @@ export function InlineEditableName({
             e.stopPropagation();
             if (!locked && !disabledReason) startEditing();
           }}
+          {...(locked || disabledReason ? {} : {
+            role: 'button',
+            tabIndex: 0,
+            onKeyDown: (e: React.KeyboardEvent) => {
+              if (e.key !== 'Enter' && e.key !== ' ') return;
+              e.preventDefault();
+              startEditing();
+            },
+          })}
           title={disabledReason}
           aria-disabled={disabledReason ? true : undefined}
           style={{

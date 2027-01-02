@@ -124,6 +124,12 @@ describe('a custom source page', () => {
     );
   });
 
+  it('can be renamed with the keyboard alone', async () => {
+    detail();
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'CRM notes' }), { key: 'Enter' });
+    expect(await screen.findByRole('textbox')).toBeTruthy();
+  });
+
   it.each([
     ['items', 9, null],
     ['indexed', 5, 'COMPLETED'],
