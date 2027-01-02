@@ -12,19 +12,21 @@ Which types are attributes (https://developers.notion.com/reference/page-propert
 - verification: an enum of its three documented states (``verified``, ``unverified``, ``expired``); its schema lists no
   options (https://developers.notion.com/reference/property-object);
 - people: the accounts it names, as PERSON values (``u:<Notion user id>``, the id the user sync and the record's
-  creator and editor carry). A page response "can omit people when there are more than 25" and says nothing when it
-  did, so a list of 25 or more reads as cut; a group in the list reads as a group, since no stored form holds one;
+  creator and editor carry). A page response's limit reads "More than 25 people may be omitted." and the response
+  says nothing when it did, so a list of 25 or more reads as cut; a group in the list reads as a group, since no
+  stored form holds one;
 - relation: the pages it names, as REFERENCE values (``x:<page id>``, the related row's own external id). A page
   response holds at most 25 and says ``has_more`` when there are more: such a value reads as cut. A relation whose
-  related data source the walk did not list is left out: "The connection needs access to the related database, or
-  values may come back empty or incomplete", so an empty list from it proves nothing.
+  related data source the walk did not list is left out: "Missing access can leave relation values empty or make
+  formula and rollup results incomplete.", so an empty list from it proves nothing.
 
 Left out:
 
 - title and rich_text: text, searched, never a filter; the title is already the record's name;
 - created_by, last_edited_by: the record's own creator and editor, already stored as its people;
-- formula, rollup: their result type is not in the schema ("The schema does not state a result type"), so no key can
-  be typed before the rows are read, and Notion computes them from references a page response may not hold in full;
+- formula, rollup: their result type is not in the schema (a formula's schema "contains an ``expression`` string"
+  and nothing more; https://developers.notion.com/reference/property-object), so no key can be typed before the rows
+  are read, and Notion computes them from references a page response may not hold in full;
 - created_time, last_edited_time: already the record's own times;
 - files, button, place: not values to filter on.
 
