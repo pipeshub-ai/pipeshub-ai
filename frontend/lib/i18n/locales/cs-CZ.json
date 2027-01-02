@@ -241,6 +241,7 @@
     "uploadFailedDefault": "Nahrávání se nezdařilo",
     "uploadIncomplete": "Nahrávání nebylo dokončeno",
     "serverError": "Nahrávání se nezdařilo na straně serveru",
+    "pictureNeedsModel": "Obrázky lze číst jen pomocí modelu AI. Až bude připojen, nahrajte tento obrázek znovu.",
     "skippedFolderFailed": "Přeskočeno: vytvoření složky se nezdařilo",
     "genericFailureHint": "Nahrávání se nezdařilo. Zkuste to znovu nebo použijte podporovaný typ souboru.",
     "ariaFailed": "{{name}}, nahrávání se nezdařilo",
@@ -4916,6 +4917,8 @@
         "message": "{{name}} je momentálně povolen. Aby bylo možné {{action}}, bude nejprve automaticky zakázán. Chcete pokračovat?",
         "messageNoName": "Tento konektor je momentálně povolen. Aby bylo možné {{action}}, bude nejprve automaticky zakázán. Chcete pokračovat?",
         "removeMessage": "{{name}} bude zakázán a smazán se všemi svými záznamy. Tuto akci nelze vrátit zpět.",
+        "restartMessage": "{{name}} je zapnutý. Aby se změny uložily, PipesHub ho na chvíli vypne a pak znovu zapne, čímž se spustí synchronizace s novým nastavením.",
+        "restartProceed": "Uložit a restartovat",
         "proceed": "Zakázat a pokračovat",
         "proceeding": "Zakazování...",
         "cancel": "Zrušit",
@@ -13017,7 +13020,11 @@
     },
     "member": {
       "title": "Nastavení pracovního prostoru není dokončené",
-      "body": "Požádejte správce pracovního prostoru, aby dokončil jeho nastavení."
+      "body": "Požádejte správce pracovního prostoru, aby dokončil jeho nastavení.",
+      "llm": {
+        "title": "Zatím není nastavený žádný model AI",
+        "body": "Požádejte správce pracovního prostoru, aby nějaký připojil. Jakmile bude připravený, můžete se zde zeptat."
+      }
     },
     "askAgain": "Zeptat se teď",
     "dismiss": "Zavřít"

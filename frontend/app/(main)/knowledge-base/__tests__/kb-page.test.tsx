@@ -8,6 +8,7 @@ import { useAuthStore } from '@/config';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { clearSessionCache } from '@/lib/api/session-cache';
+import { refusedPictures } from '@/lib/api/upload-readiness';
 import { useKnowledgeBaseStore } from '../store';
 import { resetKnowledgeBaseSession } from '../utils/sidebar-session';
 import axe from 'axe-core';
@@ -2213,6 +2214,45 @@ describe('Knowledge base page — uploading', () => {
       expect(byName['dump.bin'].errors?.[0]).toContain('larger than the 5 MB limit');
     });
     await waitFor(() => expect(api.hub.loadFolderData).toHaveBeenCalled());
+  });
+
+  it('sends the other files when a picture needs an AI model that is not connected', async () => {
+    await openEngineering();
+    const [sheet, photo] = [fileOfSize('costs.xlsx', 10), fileOfSize('photo.png', 10)];
+    upload.items = [sheet, photo].map((file) => ({ id: file.name, name: file.name, size: file.size, type: 'file' as const, file }));
+    vi.mocked(refusedPictures).mockImplementationOnce(async (entries) => entries.filter((e) => e.file === photo));
+    api.kb.streamUpload.mockImplementation(
+      async (_kb: string, _folder: string | null, _files: File[], _meta: unknown, opts: { onEvent: (e: { event: string; data?: unknown }) => void }) => {
+        opts.onEvent({ event: 'file:succeeded', data: { filePath: 'costs.xlsx' } });
+        opts.onEvent({ event: 'done' });
+      },
+    );
+    await chooseFromNewMenu('Upload data');
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload chosen files' }));
+
+    await waitFor(() => {
+      const byName = Object.fromEntries(useUploadStore.getState().items.map((i) => [i.name, i]));
+      expect(byName['costs.xlsx'].status).toBe('completed');
+      expect(byName['photo.png'].status).toBe('failed');
+      expect(byName['photo.png'].errors?.[0]).toContain('need an AI model');
+    });
+    expect(api.kb.streamUpload).toHaveBeenCalledTimes(1);
+    expect((api.kb.streamUpload.mock.calls[0][2] as File[]).map((f) => f.name)).toEqual(['costs.xlsx']);
+  });
+
+  it('sends nothing when the person signs out while a picture is being asked about', async () => {
+    await openEngineering();
+    const photo = fileOfSize('photo.png', 10);
+    upload.items = [{ id: 'u1', name: photo.name, size: photo.size, type: 'file', file: photo }];
+    vi.mocked(refusedPictures).mockImplementationOnce(async () => {
+      clearSessionCache();
+      return [];
+    });
+    await chooseFromNewMenu('Upload data');
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload chosen files' }));
+    await waitFor(() => expect(refusedPictures).toHaveBeenCalled());
+    await act(async () => {});
+    expect(api.kb.streamUpload).not.toHaveBeenCalled();
   });
 
   it('does not offer Upload data on the collections list, where there is no collection to upload into', async () => {

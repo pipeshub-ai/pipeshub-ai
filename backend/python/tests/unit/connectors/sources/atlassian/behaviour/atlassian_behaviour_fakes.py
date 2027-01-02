@@ -21,10 +21,12 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
+from app.config.constants.arangodb import DeleteSource
 from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
 from app.models.permission import EntityType
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
+    in_connector_trash,
     matches_visibility,
 )
 from tests.support.in_memory_config import InMemoryConfigService
@@ -233,6 +235,8 @@ class FakeRecordsDb:
         # Records whose write the processor quarantined (schema refused): not stored, not raised, not seen.
         self.quarantined: set[str] = set()
         self.fail_delete_for: set[str] = set()
+        # True: a delete puts the record in the connector's trash, as the default soft delete does; a save restores it.
+        self.soft_delete = False
         self.fail_stored_permission_reads = False
         self.kept_records: list[str] = []
         # Stored content state by record id, and each batch the connector asked to write.
@@ -288,7 +292,13 @@ class FakeRecordsDb:
 
     async def on_new_records(self, records_with_permissions: list[tuple[Any, list[Any]]]) -> None:
         self.record_batches.append([rec for rec, _ in records_with_permissions])
-        for record, permissions in records_with_permissions:
+        for saved, permissions in records_with_permissions:
+            record = saved
+            if in_connector_trash(self.records.get(saved.external_record_id)):
+                # As the processor's _trash_outcome: a save brings back what the connector trashed, even a row that
+                # was read back from the trash and still says it is deleted.
+                record = saved.model_copy(
+                    update={"is_deleted": False, "deleted_at": None, "delete_source": None, "delete_batch_id": None})
             self.records[record.external_record_id] = record
             self.record_permissions[record.external_record_id] = list(permissions)
             # A lookup failure fails the build; the close of the failed record is read back after its write.
@@ -440,7 +450,11 @@ class FakeRecordsDb:
         self.deleted.append(record_id)
         for external_id, record in list(self.records.items()):
             if record.id == record_id:
-                del self.records[external_id]
+                if self.soft_delete:
+                    self.records[external_id] = record.model_copy(
+                        update={"is_deleted": True, "deleted_at": 1, "delete_source": DeleteSource.CONNECTOR})
+                else:
+                    del self.records[external_id]
 
     async def on_record_content_update(
         self, record: Record, permissions: list[Any] | None = None, *, content_changed: bool = True,

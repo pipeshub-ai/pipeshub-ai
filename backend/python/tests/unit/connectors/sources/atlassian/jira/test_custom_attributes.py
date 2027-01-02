@@ -9,6 +9,7 @@ from app.models.entities import TicketRecord, parse_source_attributes
 from app.modules.attributes.claims import Unreadable, unreadable
 from app.modules.attributes.definition import Cardinality
 from app.modules.record_index.catalog import AttributeType
+from app.services.graph_db import attr_rev
 
 _CT = "com.atlassian.jira.plugin.system.customfieldtypes:"
 
@@ -103,6 +104,7 @@ def test_a_select_given_by_id_alone_is_unreadable_never_empty() -> None:
 
 def test_a_ticket_stores_its_source_attributes_on_the_record_as_text_every_graph_holds(monkeypatch) -> None:
     monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", False)  # the upsert writes the map itself
     values = {"jira-1/customfield_1": 5, "jira-1/customfield_4": ["Web"]}
     record = TicketRecord(id="t1", org_id="org", record_name="T", record_type="TICKET", external_record_id="1",
                           version=1, origin="CONNECTOR", connector_name="JIRA", connector_id="jira-1",

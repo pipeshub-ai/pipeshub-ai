@@ -237,6 +237,7 @@
     "uploadFailedDefault": "上传失败",
     "uploadIncomplete": "上传未完成",
     "serverError": "服务器端上传失败",
+    "pictureNeedsModel": "读取图片需要 AI 模型。连接模型后，请重新上传此图片。",
     "skippedFolderFailed": "已跳过：文件夹创建失败",
     "genericFailureHint": "上传失败。请重试或使用受支持的文件类型。",
     "ariaFailed": "{{name}}，上传失败",
@@ -4740,6 +4741,8 @@
         "message": "{{name}} 目前已启用。若要{{action}}，系统会先自动将其禁用。是否继续？",
         "messageNoName": "此连接器目前已启用。若要{{action}}，系统会先自动将其禁用。是否继续？",
         "removeMessage": "{{name}} 将被禁用，并连同其所有记录一起删除。此操作无法撤销。",
+        "restartMessage": "{{name}} 已启用。为保存更改，PipesHub 会暂时将其停用，然后重新启用，并使用新设置开始同步。",
+        "restartProceed": "保存并重新启动",
         "proceed": "禁用并继续",
         "proceeding": "正在禁用...",
         "cancel": "取消",
@@ -12465,7 +12468,11 @@
     },
     "member": {
       "title": "工作区尚未完成设置",
-      "body": "请让工作区管理员完成工作区设置。"
+      "body": "请让工作区管理员完成工作区设置。",
+      "llm": {
+        "title": "尚未设置 AI 模型",
+        "body": "请让工作区管理员连接一个模型。准备就绪后，您即可在此提问。"
+      }
     },
     "askAgain": "立即提问",
     "dismiss": "关闭"

@@ -113,6 +113,9 @@ SOURCES_AMONG_CONTAINERS = ("container takes whole sources (a knowledge base, an
 # Withholds "exact" while a source in scope is still being read for the roles it writes (``role_carriers``) and a record the
 # asker can open waits for the answer.
 ROLES_STILL_CHECKED = "not complete yet: which roles a source records is still being checked, ask again in a moment"
+# A grouping or summary by a people or record attribute whose matches hold more values than are read into who they name.
+PEOPLE_COUNTED_APART = ("not exact: the matches hold too many different values to read who each names, so one person's "
+                        "accounts may be counted apart; narrow the question")
 # The same for a zero beside records whose source has no such role: none matched, but none of those was judged either.
 ROLES_NOT_JUDGED = "not exact: the records named below were not judged"
 ROLE_NOT_CHECKED = ("Not checked yet: {n} records. Which roles their source records is still being read, so whether anyone is "

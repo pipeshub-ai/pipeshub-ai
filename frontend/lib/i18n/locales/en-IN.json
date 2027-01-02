@@ -220,6 +220,7 @@
     "uploadFailedDefault": "Upload failed",
     "uploadIncomplete": "Upload incomplete",
     "serverError": "Upload failed on the server",
+    "pictureNeedsModel": "Pictures need an AI model to be read. Once one is connected, upload this picture again.",
     "skippedFolderFailed": "Skipped: folder creation failed",
     "genericFailureHint": "Upload failed. Try again or use a supported file type.",
     "ariaFailed": "{{name}}, upload failed",
@@ -4652,6 +4653,8 @@
         "message": "{{name}} is currently enabled. To {{action}}, it will be automatically disabled first. Do you want to proceed?",
         "messageNoName": "This connector is currently enabled. To {{action}}, it will be automatically disabled first. Do you want to proceed?",
         "removeMessage": "This turns off {{name}} and deletes it with all its records. This cannot be undone.",
+        "restartMessage": "{{name}} is on. To save your changes, PipesHub turns it off for a moment and then on again, which starts a sync with the new settings.",
+        "restartProceed": "Save and restart",
         "proceed": "Disable & proceed",
         "proceeding": "Disabling...",
         "cancel": "Cancel",
@@ -12583,7 +12586,11 @@
     },
     "member": {
       "title": "Workspace setup isn't finished",
-      "body": "Ask your workspace admin to finish setting up the workspace."
+      "body": "Ask your workspace admin to finish setting up the workspace.",
+      "llm": {
+        "title": "No AI model is set up yet",
+        "body": "Ask your workspace admin to connect one. You can ask your question here as soon as it's ready."
+      }
     },
     "askAgain": "Ask it now",
     "dismiss": "Dismiss"

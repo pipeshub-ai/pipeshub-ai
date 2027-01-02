@@ -17,6 +17,7 @@ from app.models.entities import (
     parse_source_attributes,
 )
 from app.schema.arango.documents import record_schema, ticket_record_schema
+from app.services.graph_db import attr_rev
 
 VALUES = {"conn-1/customfield_1": 5, "conn-1/customfield_4": ["Web"]}
 
@@ -40,6 +41,7 @@ def test_this_release_accepts_source_attributes_and_writes_none() -> None:
 
 def test_once_written_none_leaves_the_stored_value_and_empty_clears_it(monkeypatch) -> None:
     monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", False)  # the upsert writes the map itself
     record = Record.from_arango_base_record(_base_doc())
     assert "sourceAttributes" not in record.to_arango_base_record()
     record.source_attributes = {}
@@ -48,6 +50,7 @@ def test_once_written_none_leaves_the_stored_value_and_empty_clears_it(monkeypat
 
 def test_any_record_stores_its_source_attributes_as_text_on_the_record(monkeypatch) -> None:
     monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", False)  # the upsert writes the map itself
     record = Record.from_arango_base_record(_base_doc())
     record.source_attributes = VALUES
     stored = record.to_arango_base_record()["sourceAttributes"]
@@ -62,11 +65,23 @@ def test_the_record_writes_its_source_attributes_in_the_claim_writers_encoding(m
     from app.modules.attributes.claims import encode_map
 
     monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", False)  # the upsert writes the map itself
     record = Record.from_arango_base_record(_base_doc())
     record.source_attributes = {"conn-1/customfield_9": "\u212a", "conn-1/customfield_4": ["Caf\u00e9"]}
     stored = record.to_arango_base_record()["sourceAttributes"]
     assert stored == encode_map(record.source_attributes)
     assert '"K"' in stored and "\\u" not in stored and "Caf\u00e9" in stored
+
+
+def test_with_the_store_clock_on_a_claim_writer_s_upsert_records_the_version_and_leaves_the_map(monkeypatch) -> None:
+    """The claim writer merges the values after the upsert commits; a map written by the upsert would replace the keys
+    of every other chunk."""
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+    record = Record.from_arango_base_record(_base_doc(sourceLastModifiedTimestamp=7))
+    record.source_attributes = VALUES
+    stored = record.to_arango_base_record()
+    assert "sourceAttributes" not in stored and stored["sourceVersion"] == 7
 
 
 def test_a_ticket_keeps_them_on_the_record_not_on_the_ticket_node() -> None:

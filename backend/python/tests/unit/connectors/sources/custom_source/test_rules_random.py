@@ -496,6 +496,13 @@ class Run:
             self.model.removing = set()
         known = {k: replace(node) for k, node in self.model.nodes.items()}
         wanted = self.model.push(p)
+        if wanted.error == "access_applying" and given.error is None and p.access is UNSET \
+                and self.model.deleting_above(key, *place) and self.stored() == stored \
+                and not (given.writes and given.writes.content):
+            # A delete above has cut its links. No list is sent, so none is made again and there is nothing to wait for.
+            self.model.removing = set()
+            wanted = self.model.push(p)
+            self.model.nodes[key].follows = known[key].follows
         within = p.container if p.entity == "item" else p.parent
         nothing_new = wanted.error == "access_applying" or (wanted.content, wanted.error) == ("unchanged", None)
         if given.error and given.error.code == "container_not_found" and nothing_new:
@@ -948,6 +955,26 @@ def test_a_job_cut_by_a_delete_above_does_not_hold_back_the_next_removal() -> No
 def test_nobody_gets_in_through_a_container_that_is_being_deleted(seed: int) -> None:
     """The histories: a container below it is taken up again by an item in it, and a new item turns up below it."""
     play(seed)
+
+
+def test_a_content_push_below_a_delete_has_no_link_to_wait_for() -> None:
+    """The history: a delete above cuts the links of an entry, and then its old content is sent again without a list."""
+    play(25917528534781)
+
+
+def test_a_removal_pass_that_names_the_place_it_has_keeps_what_it_inherits() -> None:
+    """The history: a pass sees an item elsewhere and is cut off, then the source lists it where it was all along."""
+    play(25917528536462, pauses=True)
+
+
+def test_a_removal_pass_with_the_stored_list_makes_it_known_again() -> None:
+    """The history: an edit leaves no whole list, a pass brings the same one, and an older push repeats it."""
+    play(25917528547968, pauses=True)
+
+
+def test_a_list_sent_again_with_old_content_has_its_version_remembered() -> None:
+    """The history: the same list comes with a newer version and old content, and a change call builds on that version."""
+    play(80001496, pauses=True)
 
 
 def seeds(shard: int) -> list[int]:

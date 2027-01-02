@@ -190,6 +190,20 @@ class TestAStoredListOlderThanThirtyDaysIsNotKnown:
         other = RecordQuery.model_validate({"where": [{"field": "record_type", "in": ["CONFLUENCE_PAGE"]}]})
         assert engine.page_labels_not_known_note(other, STALE_ROWS) is None
 
+    def test_a_page_another_condition_rules_out_is_a_miss_not_a_page_with_labels_not_known(self) -> None:
+        query = {"where": [{"field": "labels", "in": ["ops"]}, {"field": "record_type", "in": ["CONFLUENCE_BLOGPOST"]}]}
+        rows = [*STALE_ROWS, _page("stale-blog", ["ops"], record_type="CONFLUENCE_BLOGPOST", read_at=STALE)]
+        assert _answer(query, rows) == ([], {"labels": 1})
+        assert engine.page_labels_not_known_note(RecordQuery.model_validate(query), rows) == (
+            "1 pages: label list older than 30 days or never read")
+        only_pages = RecordQuery.model_validate(query)
+        assert engine.page_labels_not_known_note(only_pages, STALE_ROWS) is None
+
+    def test_a_grouping_by_labels_counts_the_pages_it_puts_under_unknown(self) -> None:
+        query = RecordQuery.model_validate({"group_by": {"field": "labels"}})
+        assert engine.page_labels_not_known_note(query, STALE_ROWS) == (
+            "3 pages: label list older than 30 days or never read")
+
     def test_no_note_when_no_fresh_page_list_was_read_or_labels_are_not_asked(self) -> None:
         assert engine.page_labels_read_note(RecordQuery.model_validate(QUERIES[0]), STALE_ROWS[1:4]) is None
         other = RecordQuery.model_validate({"where": [{"field": "record_type", "in": ["CONFLUENCE_PAGE"]}]})

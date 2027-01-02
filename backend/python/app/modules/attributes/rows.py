@@ -118,7 +118,7 @@ def definition_from_row(row: object) -> AttributeDefinition:
             capabilities=_capabilities(row.get("capabilities")),
             claim_methods=tuple(ClaimMethod(m) for m in _list(row, "claimMethods", [ClaimMethod.CONNECTOR.value])),
             row_only=_flag(row, "rowOnly"), volatile=_flag(row, "volatile"), history=_flag(row, "history"),
-            applicability=tuple(ApplicabilityContext(**c) for c in _list(row, "applicability")),
+            applicability=tuple(ApplicabilityContext.from_row(c) for c in _list(row, "applicability")),
             values_chunk=_count(row.get("valuesChunk"), "valuesChunk"),
             status=DefinitionStatus(row.get("status") or DefinitionStatus.ACTIVE.value),
             supersedes=str(row.get("supersedes") or ""),

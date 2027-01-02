@@ -7,6 +7,7 @@ in-memory fakes.
 """
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -56,6 +57,7 @@ from app.connectors.core.sync.run_context import (
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     V1_EXPANSION_DEFAULT_LIMIT,
     ConfluenceConnector,
+    GoneAtSource,
 )
 from app.connectors.sources.atlassian.confluence_cloud.declaration import (
     CONFLUENCE_CONTENT_STATE_SINCE,
@@ -84,6 +86,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils import clock
@@ -182,13 +185,18 @@ def read_restricted_to(*account_ids: str, groups: tuple[str, ...] = ()) -> dict[
 SPEC = {"id": "att2", "title": "spec.pdf", "mediaType": "application/pdf", "fileSize": 10, "version": {"number": 1}}
 
 
+def _ids_in(by_id: re.Match[str] | None) -> list[str]:
+    return [i.strip() for i in by_id.group(1).split(",")] if by_id else []
+
+
 class ContentSearch:
     """Answers v1 content search by cursor; remembers each query.
 
     When ``folders`` or ``blogposts`` is set, those searches get it instead. When ``indexed`` is
     set, a search narrowed to ``id in (...)`` gets the indexed items among those
     ids, less any a ``NOT (id in (...))`` filter clause names, or ``indexed``
-    itself if it is a response.
+    itself if it is a response. Archived items (``archived``) are found only by a search whose ``cqlcontext``
+    names the archived status, narrowed to ``id in (...)``, as Confluence holds current content only otherwise.
     """
 
     def __init__(self) -> None:
@@ -201,6 +209,7 @@ class ContentSearch:
         self.indexed: dict[str, dict[str, Any]] | httpx.Response | None = None
         # The page listing by creation (the labels pass), by cursor; None answers it as any other page search.
         self.by_created: dict[str | None, Any] | None = None
+        self.archived: dict[str, dict[str, Any]] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         q = AtlassianApiStub.query(request)
@@ -220,15 +229,33 @@ class ContentSearch:
                 return self.comments
             return json_response(search_page(self.comments or []))
         by_id = re.search(r"(?:^| AND )id in \(([^)]*)\)", cql)
+        statuses = json.loads(q.get("cqlcontext") or "{}").get("contentStatuses") or ["current"]
+        excluded = re.search(r"NOT \(id in \(([^)]*)\)", cql)
+        left_out = {i.strip() for i in excluded.group(1).split(",")} if excluded else set()
+        archived = [
+            self.archived[i] for i in _ids_in(by_id) if i in self.archived and i not in left_out
+        ] if "archived" in statuses else []
+        if archived and not (isinstance(self.indexed, dict) and "current" in statuses):
+            return json_response(search_page(archived))
         if self.indexed is not None and by_id:
             if isinstance(self.indexed, httpx.Response):
                 return self.indexed
             ids = [i.strip() for i in by_id.group(1).split(",")]
-            excluded = re.search(r"NOT \(id in \(([^)]*)\)", cql)
-            left_out = {i.strip() for i in excluded.group(1).split(",")} if excluded else set()
-            return json_response(search_page([self.indexed[i] for i in ids if i in self.indexed and i not in left_out]))
+            current = [self.indexed[i] for i in ids if i in self.indexed and i not in left_out] if "current" in statuses else []
+            return json_response(search_page(current + archived))
         answer = self.by_cursor.get(q.get("cursor"), search_page([]))
-        return answer if isinstance(answer, httpx.Response) else json_response(answer)
+        if isinstance(answer, httpx.Response):
+            return answer
+        if "archived" in statuses and q.get("cursor") is None and self.archived:
+            # A page listing or a title search whose context names the archived status holds archived pages too.
+            titles = set(re.findall(r'"([^"]*)"', cql.split("title IN", 1)[1])) if "title IN" in cql else None
+            if titles is not None or cql.startswith("type=page"):
+                wanted = set(_ids_in(by_id)) if by_id else None
+                held = [a for a in self.archived.values()
+                        if (titles is None or a.get("title") in titles) and (wanted is None or a["id"] in wanted)
+                        and a["id"] not in left_out]
+                answer = {**answer, "results": [*answer["results"], *held]}
+        return json_response(answer)
 
 
 @pytest.fixture
@@ -1546,6 +1573,83 @@ class TestContentGoneFromSource:
         search.indexed = {"10": v1_page("10")}  # search never returns archived content
         await connector._sync_spaces_content([ENG])
         assert "11" in db.records, "a full sync keeps it too"
+
+    async def test_a_page_archived_before_the_first_sync_is_stored_with_its_access(
+        self, api, db, checkpoints, search
+    ) -> None:
+        db.add_user("acc-ana", "ana@acme.com")
+        search.folders, search.blogposts = [], []
+        search.by_cursor = {None: search_page([v1_page("10")])}  # the search never returns archived content
+        search.archived = {"11": v1_page("11")}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        api.on("GET", f"{V1}/content/11/restriction", read_restricted_to("acc-ana"))
+        serve_bodies(api)
+        connector, _ = await ready_connector(db, checkpoints)
+
+        await connector._sync_spaces_content([ENG])
+
+        assert {"10", "11"} <= set(db.records), "a full sync stores what it keeps"
+        assert db.records["11"].access_rule == AccessRule.RESTRICTED, "its restrictions are read as a current page's"
+        assert {p.email for p in db.record_permissions["11"]} == {"ana@acme.com"}
+        archived_reads = [q for q in search.queries if "archived" in q.get("cqlcontext", "")]
+        assert len(archived_reads) == 1 and re.search(r"id in \(11\)", archived_reads[0]["cql"]), (
+            "one search by id for the archived pages, not a read per page")
+        self._hold_checkpoint_at_old_value(checkpoints)
+        search.queries.clear()
+        await connector._sync_spaces_content([ENG])
+        assert not [q for q in search.queries if "archived" in q.get("cqlcontext", "")], "a stored page is not read again"
+
+    async def test_an_archived_page_owed_its_links_is_read_again_until_they_are_read(
+        self, api, db, checkpoints, search
+    ) -> None:
+        search.folders, search.blogposts = [], []
+        search.by_cursor = {None: search_page([v1_page("10")])}
+        search.archived = {"11": v1_page("11")}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        api.on("GET", f"{V2}/pages", json_response({"message": "busy"}, status=503))  # no body read, so no links
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        assert "11" in db.records
+
+        serve_bodies(api)
+        search.queries.clear()
+        bodies_before = len(api.calls("GET", f"{V2}/pages"))
+        await connector._sync_spaces_content([ENG])
+        retried = [q for q in search.queries if re.search(r"id in \([^)]*\b11\b", q.get("cql", ""))]
+        assert retried and all("archived" in q.get("cqlcontext", "") for q in retried), (
+            "a read by id holds archived pages, or the retry drops what it owes")
+        bodies = [r for r in api.calls("GET", f"{V2}/pages")[bodies_before:] if "11" in r.url.params.get("id", "")]
+        assert bodies, "the owed page's body, and so its links, is read again in the retry"
+
+        search.queries.clear()
+        await connector._sync_spaces_content([ENG])
+        assert not [q for q in search.queries if re.search(r"id in \([^)]*\b11\b", q.get("cql", ""))], (
+            "read once its links are saved")
+
+    async def test_an_archived_page_the_search_does_not_return_is_asked_for_again_only_a_day_later(
+        self, api, db, checkpoints, search
+    ) -> None:
+        search.folders, search.blogposts = [], []
+        search.by_cursor = {None: search_page([v1_page("10")])}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        connector, _ = await ready_connector(db, checkpoints)
+
+        await connector._sync_spaces_content([ENG])
+        assert "11" not in db.records, "the filters or the account leave it out of the search"
+
+        def archived_reads() -> int:
+            return sum(1 for q in search.queries if "archived" in q.get("cqlcontext", ""))
+
+        search.queries.clear()
+        await connector._sync_spaces_content([ENG])
+        assert archived_reads() == 0
+        key = next(k for k in checkpoints.sync_points if "unstored-archived" in k)
+        checkpoints.sync_points[key]["at"] -= 2 * 24 * 3600
+        await connector._sync_spaces_content([ENG])
+        assert archived_reads() == 1
 
     async def test_a_failed_delete_holds_the_checkpoint_and_the_next_incremental_sync_finishes_it(
         self, api, db, checkpoints, search
@@ -4441,3 +4545,316 @@ class TestPageLabels:
         await connector._sync_spaces_content([ENG])
 
         assert [(q.get("start"), q.get("cursor")) for q in self._rotation_reads(search)][:2] == [(None, None), ("50", None)]
+
+
+def by_status(content_id: str, status: str, body: dict[str, Any]) -> Callable[[httpx.Request], httpx.Response]:
+    """A v2 read by id that answers, as Confluence does, only when it is asked for the content's status: an archived
+    page is not found unless ``status=archived`` is named. A read naming no status is answered as if every status were
+    accepted, so a caller that leans on the unstated default is caught returning a trashed page."""
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked = request.url.params.get_list("status")
+        if asked and status not in asked:
+            return json_response({"errors": [{"status": 404, "title": "Not Found"}]}, status=404)
+        return json_response({"id": content_id, "status": status, **body})
+    return answer
+
+
+class TestContentReadByIdNamesItsStatuses:
+    """GET /pages/{id} and GET /blogposts/{id} filter by ``status`` and document no default: every read names the
+    statuses it accepts, one ``status`` key per value."""
+
+    async def test_streaming_an_archived_page_asks_for_it_and_indexes_it(self, api, db, checkpoints) -> None:
+        api.on("GET", f"{V2}/pages/10", by_status("10", "archived", {
+            "title": "Page 10", "body": {"atlas_doc_format": {"value": '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"kept"}]}]}'}}}))
+        api.on("GET", f"{V2}/pages/10/attachments", {"results": [], "_links": {"base": WIKI}})
+        connector, _ = await ready_connector(db, checkpoints)
+        page = WebpageRecord(
+            org_id="org-1", record_name="Page 10", record_type=RecordType.CONFLUENCE_PAGE, external_record_id="10",
+            connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR_ID, origin=OriginTypes.CONNECTOR, version=0,
+            weburl=f"{WIKI}/pages/10",
+        )
+
+        await connector.stream_record(page)
+
+        reads = api.calls("GET", f"{V2}/pages/10")
+        assert reads and all(r.url.params.get_list("status") == ["current", "archived"] for r in reads)
+
+    async def test_a_trashed_page_is_still_gone(self, api, db, checkpoints) -> None:
+        api.on("GET", f"{V2}/pages/10", by_status("10", "trashed", {"title": "Page 10", "version": {"number": 2}}))
+        connector, _ = await ready_connector(db, checkpoints)
+        page = WebpageRecord(
+            org_id="org-1", record_name="Page 10", record_type=RecordType.CONFLUENCE_PAGE, external_record_id="10",
+            connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR_ID, origin=OriginTypes.CONNECTOR, version=0,
+            external_revision_id="1",
+        )
+
+        with pytest.raises(GoneAtSource):
+            await connector._check_and_fetch_updated_page("org-1", page)
+
+    async def test_a_trashed_blog_post_is_still_gone(self, api, db, checkpoints) -> None:
+        api.on("GET", f"{V2}/blogposts/20", by_status("20", "trashed", {"title": "Post 20", "version": {"number": 2}}))
+        connector, _ = await ready_connector(db, checkpoints)
+        post = WebpageRecord(
+            org_id="org-1", record_name="Post 20", record_type=RecordType.CONFLUENCE_BLOGPOST, external_record_id="20",
+            connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR_ID, origin=OriginTypes.CONNECTOR, version=0,
+            external_revision_id="1",
+        )
+
+        with pytest.raises(GoneAtSource):
+            await connector._check_and_fetch_updated_blogpost("org-1", post)
+
+
+class TestContentSearchFake:
+    def test_an_excluded_archived_page_is_not_returned(self) -> None:
+        fake = ContentSearch()
+        fake.archived = {"11": v1_page("11")}
+        request = httpx.Request("GET", f"{SITE}{V1}/content/search", params={
+            "cql": "id in (11) AND NOT (id in (11) OR ancestor in (11))",
+            "cqlcontext": json.dumps({"contentStatuses": ["current", "archived"]}),
+        })
+        assert json.loads(fake(request).content)["results"] == []
+
+    def test_a_listing_leaves_out_an_excluded_archived_page(self) -> None:
+        fake = ContentSearch()
+        fake.archived = {"11": v1_page("11")}
+        request = httpx.Request("GET", f"{SITE}{V1}/content/search", params={
+            "cql": "type=page AND id in (11) AND NOT (id in (11) OR ancestor in (11))",
+            "cqlcontext": json.dumps({"contentStatuses": ["current", "archived"]}),
+        })
+        assert json.loads(fake(request).content)["results"] == []
+
+    def test_a_listing_by_id_holds_only_the_archived_pages_it_names(self) -> None:
+        fake = ContentSearch()
+        fake.archived = {"11": v1_page("11")}
+        request = httpx.Request("GET", f"{SITE}{V1}/content/search", params={
+            "cql": "type=page AND id in (12)", "cqlcontext": json.dumps({"contentStatuses": ["current", "archived"]}),
+        })
+        assert json.loads(fake(request).content)["results"] == []
+
+
+def with_read_restriction(page: dict[str, Any], *account_ids: str) -> dict[str, Any]:
+    users = [{"accountId": a} for a in account_ids]
+    return {**page, "restrictions": {"read": {"restrictions": {
+        "user": {"results": users, "size": len(users)}, "group": {"results": [], "size": 0}}}}}
+
+
+class TestArchivedPagesOnTheIncrementalPermissionPaths:
+    """A stored archived page's restrictions are read again by both incremental paths, not only by a full sync."""
+
+    async def _archived_page_restricted_to_ana(self, api, db, checkpoints, search) -> ConfluenceConnector:
+        db.add_user("acc-ana", "ana@acme.com")
+        search.folders, search.blogposts = [], []
+        search.by_cursor = {None: search_page([with_read_restriction(v1_page("10"))])}
+        search.archived = {"11": with_read_restriction(v1_page("11"), "acc-ana")}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        api.on("GET", f"{V1}/content/11/restriction", read_restricted_to("acc-ana"))
+        serve_bodies(api)
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        assert db.records["11"].access_rule == AccessRule.RESTRICTED
+        return connector
+
+    async def test_a_reader_removed_from_an_archived_page_loses_it_through_the_audit_log(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
+        await connector._sync_permission_changes_from_audit_log()
+        change = {"category": "Permissions", "associatedObjects": [
+            {"objectType": "Page", "name": "Page 11"}, {"objectType": "Space", "name": "ENG"},
+        ]}
+        api.on("GET", f"{V1}/audit", {"results": [change], "size": 1})
+        search.archived = {"11": with_read_restriction(v1_page("11"))}
+        api.on("GET", f"{V1}/content/11/restriction", read_restricted_to())
+
+        await connector._sync_permission_changes_from_audit_log()
+
+        assert db.records["11"].access_rule == AccessRule.STRICT
+        assert all(p.email != "ana@acme.com" for p in db.record_permissions.get("11", []))
+
+    async def test_a_reader_removed_from_an_archived_page_loses_it_without_the_audit_log(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
+        await connector._open_audit_window()
+        api.on("GET", f"{V1}/audit", json_response({"message": "Forbidden"}, status=403))
+        await connector._sync_permission_changes_from_audit_log([ENG])
+        assert db.records["11"].access_rule == AccessRule.RESTRICTED
+
+        search.archived = {"11": with_read_restriction(v1_page("11"))}
+        api.on("GET", f"{V1}/content/11/restriction", read_restricted_to())
+        await connector._sync_permission_changes_from_audit_log([ENG])
+
+        assert db.records["11"].access_rule == AccessRule.STRICT
+        assert all(p.email != "ana@acme.com" for p in db.record_permissions.get("11", []))
+
+    async def test_an_archived_placeholder_gets_its_restriction_without_the_audit_log(
+        self, api, db, checkpoints, search
+    ) -> None:
+        db.add_user("acc-ana", "ana@acme.com")
+        db.records["11"] = WebpageRecord(
+            org_id="org-1", record_name="Page 11", record_type=RecordType.CONFLUENCE_PAGE, external_record_id="11",
+            external_record_group_id="77", connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR_ID,
+            origin=OriginTypes.CONNECTOR, version=0, is_placeholder=True,
+        )
+        search.folders, search.blogposts = [], []
+        search.by_cursor = {None: search_page([])}
+        search.archived = {"11": with_read_restriction(v1_page("11"), "acc-ana")}
+        api.on("GET", f"{V1}/content/11/restriction", read_restricted_to("acc-ana"))
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._open_audit_window()
+        api.on("GET", f"{V1}/audit", json_response({"message": "Forbidden"}, status=403))
+
+        await connector._sync_permission_changes_from_audit_log([ENG])
+
+        assert db.records["11"].is_placeholder is True
+        assert db.records["11"].access_rule == AccessRule.RESTRICTED
+        assert [p.email for p in db.record_permissions["11"]] == ["ana@acme.com"]
+
+    @staticmethod
+    def _exclude(connector, *page_ids: str) -> None:
+        connector.sync_filters = type(connector.sync_filters).from_dict(
+            {"page_ids": {"operator": "not_in", "type": "list", "value": list(page_ids)}}
+        )
+
+    async def test_a_reader_removed_from_a_filtered_out_archived_page_loses_it_without_the_audit_log(
+        self, api, db, checkpoints, search
+    ) -> None:
+        """The filtered search does not return a page the filters leave out; its access is still read again by id."""
+        connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
+        await connector._open_audit_window()
+        api.on("GET", f"{V1}/audit", json_response({"message": "Forbidden"}, status=403))
+        await connector._sync_permission_changes_from_audit_log([ENG])
+        self._exclude(connector, "11")
+
+        search.archived = {"11": with_read_restriction(v1_page("11"))}
+        api.on("GET", f"{V1}/content/11/restriction", read_restricted_to())
+        assert await connector._recheck_restrictions([ENG]) is True
+
+        assert db.records["11"].access_rule == AccessRule.STRICT
+        assert all(p.email != "ana@acme.com" for p in db.record_permissions.get("11", []))
+
+    async def test_a_full_sync_unlinks_a_filtered_out_archived_page_as_it_does_a_current_one(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
+        self._exclude(connector, "11")
+        checkpoints.sync_points.clear()  # saving filters deletes the connector's sync points
+        db.full_sync = True
+
+        await connector._sync_spaces_content([ENG])
+
+        assert "11" not in db.records, "the filters leave it out, so the full sync removes it as it does a current page"
+
+    @pytest.mark.parametrize("soft_delete", [False, True], ids=["hard-delete", "soft-delete"])
+    async def test_an_archived_page_the_filters_leave_out_stays_removed_through_the_restriction_recheck(
+        self, api, db, checkpoints, search, soft_delete: bool,
+    ) -> None:
+        """Removed during the listing, it is not there for the same sync's restriction re-check to read and save again.
+        With soft delete it is still stored, in the connector's trash, and the re-check leaves it there."""
+        db.soft_delete = soft_delete
+        connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
+        self._exclude(connector, "11")
+        checkpoints.sync_points.clear()
+        db.full_sync = True
+        await connector._open_audit_window()
+        api.on("GET", f"{V1}/audit", json_response({"message": "Forbidden"}, status=403))
+
+        await connector._sync_spaces_content([ENG])
+        await connector._sync_permission_changes_from_audit_log([ENG])
+
+        if soft_delete:
+            assert in_connector_trash(db.records["11"]), "the re-check does not restore it"
+        else:
+            assert "11" not in db.records
+
+    @pytest.mark.parametrize("excluded", ["99", "11"])
+    async def test_a_full_sync_keeps_an_archived_page_a_lagging_search_cannot_find_and_stays_owed(
+        self, api, db, checkpoints, search, excluded: str,
+    ) -> None:
+        """An empty answer is not "left out by the filters": the page is left out only when the search finds it without
+        the filters and not with them. One the search cannot find is kept, and the full sync stays owed, whether the
+        filters would admit it or not."""
+        connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
+        self._exclude(connector, excluded)
+        checkpoints.sync_points.clear()
+        db.full_sync = True
+        real = search.__call__
+
+        def lagging(request: httpx.Request) -> httpx.Response:
+            if "archived" in AtlassianApiStub.query(request).get("cqlcontext", ""):
+                return json_response(search_page([]))
+            return real(request)
+        api.on("GET", f"{V1}/content/search", lagging)
+
+        await connector._sync_spaces_content([ENG])
+
+        assert "11" in db.records and db.records["11"].id in db.kept_records
+        assert connector.full_sync_coverage().complete is False, "the page's filter membership is not known"
+
+    @pytest.mark.parametrize("next_sync", ["archived-search-finds-nothing", "listing-incomplete"])
+    async def test_a_filtered_out_archived_page_in_the_trash_stays_there_through_the_next_full_sync(
+        self, api, db, checkpoints, search, next_sync: str,
+    ) -> None:
+        """Soft deleted by one full sync, it is still listed as archived by the next. Only the recovery of what is not
+        stored may take it out of the trash, and the filters still leave it out: neither the archived keep list nor the
+        read of its access again may save it back."""
+        db.soft_delete = True
+        connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
+        self._exclude(connector, "11")
+        checkpoints.sync_points.clear()
+        db.full_sync = True
+        await connector._sync_spaces_content([ENG])
+        assert in_connector_trash(db.records["11"])
+
+        checkpoints.sync_points.clear()
+        db.kept_records.clear()
+        if next_sync == "archived-search-finds-nothing":
+            real = search.__call__
+
+            def lagging(request: httpx.Request) -> httpx.Response:
+                if "archived" in AtlassianApiStub.query(request).get("cqlcontext", ""):
+                    return json_response(search_page([]))
+                return real(request)
+            api.on("GET", f"{V1}/content/search", lagging)
+        else:
+            # The listing's next link points back at the page it came from, so the listing ends incomplete.
+            search.by_cursor = {
+                None: search_page([with_read_restriction(v1_page("10"))], cursor="C2"),
+                "C2": search_page([], cursor="C2"),
+            }
+        await connector._sync_spaces_content([ENG])
+
+        assert in_connector_trash(db.records["11"]), "the next full sync leaves it in the trash"
+        assert db.records["11"].id not in db.kept_records, "a record in the trash is not kept as a live one"
+
+    async def test_a_full_sync_keeps_an_archived_page_the_filters_admit(self, api, db, checkpoints, search) -> None:
+        connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
+        self._exclude(connector, "99")
+        checkpoints.sync_points.clear()
+        db.full_sync = True
+
+        await connector._sync_spaces_content([ENG])
+
+        assert db.records["11"].id in db.kept_records
+
+    async def test_a_full_sync_keeps_every_archived_page_when_the_filter_check_fails(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
+        self._exclude(connector, "11")
+        checkpoints.sync_points.clear()
+        db.full_sync = True
+        real = search.__call__
+
+        def failing(request: httpx.Request) -> httpx.Response:
+            q = AtlassianApiStub.query(request)
+            if "archived" in q.get("cqlcontext", "") and "NOT (id in" in q.get("cql", ""):
+                return json_response({"message": "busy"}, status=503)
+            return real(request)
+        api.on("GET", f"{V1}/content/search", failing)
+
+        await connector._sync_spaces_content([ENG])
+
+        assert db.records["11"].id in db.kept_records, "an outage is not 'left out by the filters'"
+        assert connector.full_sync_coverage().complete is False, "the filter check is owed, so the full sync unlinks nothing"
