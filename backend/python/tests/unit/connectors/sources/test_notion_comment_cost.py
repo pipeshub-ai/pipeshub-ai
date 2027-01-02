@@ -709,3 +709,52 @@ async def test_a_page_read_in_full_again_leaves_the_refused_count() -> None:
     connector.last_sync_summary = None
     connector._report_incomplete_reasons()
     assert connector.last_sync_summary is None
+
+
+# ---- a change of the comment state alone is not a change of what was indexed -------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stored", "refused", "written"), [
+    # Stored by a refused read before the refusal had a part of its own: the same text, refused again.
+    (_EDITED, {"b1": 403}, f"{_EDITED}|comments:refused"),
+    (f"{_EDITED}|bc:owed", {"b1": 403}, f"{_EDITED}|comments:refused|bc:owed"),
+    # Read comments granted since, and the page has none: nothing the index lacks.
+    (f"{_EDITED}|comments:refused", {}, f"{_EDITED}|comments:none"),
+    (f"{_EDITED}|comments:refused", {"b1": 404}, _EDITED),
+])
+async def test_the_re_check_writes_a_new_comment_state_alone_without_indexing_the_page_again(
+    stored: str, refused: dict[str, int], written: str,
+) -> None:
+    notion = _Notion(blocks=4)
+    notion.comment_status.update(refused)
+    connector = _workspace(notion)
+    records = _Records()
+    processor = connector.data_entities_processor
+    processor.batch_update_nodes = records.batch_update_nodes
+    processor.get_record_by_external_id.return_value = _known(stored)
+    assert await connector._records_for_search_object(_page(), "page", recheck_comments=True) is None
+    assert records.revisions == {"r-1": written}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stored", "comments", "refused"), [
+    # Edited in Notion since the refused read.
+    ("2025-12-01T00:00:00.000Z|comments:refused", {}, {"b1": 403}),
+    # Read comments granted since, and the page has some: the index lacks them.
+    (f"{_EDITED}|comments:refused", {"b1": ["now readable"]}, {}),
+    # Comments read in full before, refused now: the stored digest is indexed text.
+    (f"{_EDITED}|comments:0123456789abcdef", {}, {"b1": 403}),
+])
+async def test_the_re_check_saves_a_page_whose_indexed_text_changed(
+    stored: str, comments: dict[str, list[str]], refused: dict[str, int],
+) -> None:
+    notion = _Notion(blocks=4, comments=comments)
+    notion.comment_status.update(refused)
+    connector = _workspace(notion)
+    records = _Records()
+    processor = connector.data_entities_processor
+    processor.batch_update_nodes = records.batch_update_nodes
+    processor.get_record_by_external_id.return_value = _known(stored)
+    rows = await connector._records_for_search_object(_page(), "page", recheck_comments=True)
+    assert rows and rows[0][0].external_revision_id != stored
+    assert records.revisions == {}
