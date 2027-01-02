@@ -10,7 +10,7 @@ from app.api.routes.chatbot import load_entity_vector_store, warm_up_entity_vect
 from app.services.model_identity.call_context import ModelCallContext, peek_call_context
 from app.services.model_identity.principal import PrincipalKind
 from app.services.model_identity.workload import Workload
-from tests.support.log_capture import warnings_of
+from tests.support.log_capture import logged_line, warnings_of
 from tests.support.provider_errors import openai_error
 
 
@@ -135,7 +135,8 @@ class TestWarmUpEntityVectorStore:
 
         lines = [r for r in caplog.records if r.name == logger.name]
         assert [r.levelno for r in lines] == [logging.WARNING, logging.ERROR, logging.WARNING]
-        assert all(r.getMessage().startswith("Entity vector store warmup failed (a later search retries): ") for r in lines)
+        for line in lines:  # one record per warm-up, each checked by itself: two share a level
+            logged_line([line], line.levelno, "Entity vector store warmup failed (a later search retries): ")
 
 
 class TestTheWarmUpWaitsForTheBundledEmbedder:
