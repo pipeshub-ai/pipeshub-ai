@@ -111,7 +111,10 @@ def test_the_changed_lists_change_only_by_the_new_types() -> None:
     pinned, now = _PINNED["globals"], ALLOWED_GLOBAL_DELTAS
     new = ["msg", "eml", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm"]
     raster = ("gif", "bmp", "tiff", "tif")  # the image route's (reason raster-images), listed after svg
-    gained = {"md": ("md", "markdown"), "pyi": ("pyi", "pyx", "pxd"), "svg": ("svg", *raster)}
+    # Registry version 10: zsh joins the sh type; the symbols-only grammars follow lua.
+    symbols = ("sql", "pl", "pm", "ml", "mli", "adb", "ads")
+    gained = {"md": ("md", "markdown"), "pyi": ("pyi", "pyx", "pxd"), "svg": ("svg", *raster),
+              "bash": ("bash", "zsh"), "lua": ("lua", *symbols)}
     grown = [e for x in pinned["ExtensionTypes"] for e in gained.get(x, (x,))]
     assert now["ExtensionTypes"] == [*grown, *new]
     assert {k: v for k, v in now["MimeTypes"].items() if k not in pinned["MimeTypes"]}.keys() == {
@@ -170,7 +173,8 @@ def test_a_tier_or_kind_its_reader_does_not_have_is_refused_by_every_rule() -> N
         and delta_rules.classify_cell(_ORACLE, row, column, "<any other value>") is not None
     ]
     assert not accepted, "\n".join(accepted[:40])
-    assert sum(_ORACLE.reader_value(r, "tier")[0] for r in _PINNED["rows"]) == 5019
+    # 5019 before registry version 10, whose code-read sql/pl/pm/zsh rows have a reader the replay shows.
+    assert sum(_ORACLE.reader_value(r, "tier")[0] for r in _PINNED["rows"]) == 5060
 
 
 def test_every_tier_and_kind_is_the_one_its_reader_has() -> None:
@@ -217,7 +221,13 @@ def test_main_indexed_cells_differ_only_where_listed() -> None:
     assert set(delta_rules.EXISTING_CELL_EXCEPTIONS) <= changed
     line_span = {k for k in changed if "line-span-code" in ALLOWED_DELTA_REASONS[k]}
     assert all(ALLOWED_DELTAS[k] == {"parse_format": "code"} for k in line_span)
-    others = changed - set(delta_rules.EXISTING_CELL_EXCEPTIONS) - line_span
+    # Text main read that a new grammar now reads as code: its dispatch, format and code flag, to code only.
+    symbols = {k for k in changed if "symbols-languages" in ALLOWED_DELTA_REASONS[k]}
+    assert symbols and all(set(ALLOWED_DELTAS[k].items()) <= {("legacy", "process_code_document"), ("parse_format", "code"),
+                                                              ("is_code_file", True), *((c, ALLOWED_DELTAS[k][c]) for c in _TIER_KIND
+                                                                                        if c in ALLOWED_DELTAS[k])}
+                           for k in symbols)
+    others = changed - set(delta_rules.EXISTING_CELL_EXCEPTIONS) - line_span - symbols
     sheets = {k for k in others if ALLOWED_DELTAS[k].get("clears_embeddings_first") is False}
     assert {c for k in others for c in ALLOWED_DELTAS[k]} <= {*_TIER_KIND, "clears_embeddings_first"}
     assert all("sheets-reconciled" in ALLOWED_DELTA_REASONS[k] for k in sheets)
@@ -258,3 +268,14 @@ def test_only_the_listed_log_and_cfg_cells_are_bounded_by_size() -> None:
     rows = {gen.case_key(r): r for r in _PINNED["rows"]}
     assert all(delta_rules.bounded_text_row(rows[k]) for k in ALLOWED_SIZE_DELTAS)
     assert {v["why"] for v in ALLOWED_SIZE_DELTAS.values()} == {"bounded-token-cost"}
+
+
+@pytest.mark.parametrize(("column", "new", "why"), [
+    ("legacy", "process_code_document", "symbols-languages"), ("parse_format", "code", "symbols-languages"),
+    ("legacy", "process_txt_document", None), ("parse_format", "txt", None), ("gate", "FILE_TYPE_NOT_SUPPORTED", None),
+])
+def test_a_symbols_language_cell_may_move_to_code_only(column: str, new: object, why: str | None) -> None:
+    """Registry version 10: main read a .sql as text; it may now be read as code, and as nothing else."""
+    rows = {gen.case_key(r): r for r in _PINNED["rows"]}
+    (row,) = [r for r in rows.values() if r[:4] == ["sql", "text/plain", "file.sql", "FILE"]]
+    assert delta_rules.classify_cell(_ORACLE, row, column, new) == why

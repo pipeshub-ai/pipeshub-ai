@@ -41,7 +41,7 @@ TEXT = b"def add(a, b):\n    return a + b\n"
 TOKEN = "ghp_" + "a1B2" * 9
 TOKEN_LINE = f"token = {TOKEN}\n".encode()
 PLAIN = ("text/plain", "txt", CodeFileRoute.TEXT, None)
-SHELL = ("application/x-sh", "sh", CodeFileRoute.TEXT, None)  # no grammar: read as text
+SHELL = ("application/x-sh", "sh", CodeFileRoute.CODE, "bash")  # Bash's grammar since registry version 10
 PYTHON = ("text/x-python", "py", CodeFileRoute.CODE, "python")
 TYPESCRIPT = ("application/typescript", "ts", CodeFileRoute.CODE, "typescript")
 #: (title, declared mime, stored ending, route, parser)
@@ -339,18 +339,19 @@ async def test_the_blocks_from_the_parsing_service_take_their_language_from_the_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("service", ["false", "true"])
 @pytest.mark.parametrize("title", ["events.jsonl", "data.csv", "run.py", ""])
-@pytest.mark.parametrize("record_type", ["CODE_FILE", "FILE"])
-async def test_a_pushed_shell_script_is_read_as_text_whatever_its_title(
+# A FILE reached the code reader here by its shell mime; since Bash has a grammar no code mime lacks one.
+@pytest.mark.parametrize("record_type", ["CODE_FILE"])
+async def test_a_pushed_script_with_no_grammar_is_read_as_text_whatever_its_title(
     monkeypatch: pytest.MonkeyPatch, plans: list[routing.CodeFilePlan], record_type: str, title: str, service: str,
 ) -> None:
     monkeypatch.setenv("USE_PARSING_SERVICE", service)
-    world = _world("CUSTOM SOURCE", record_type, title, "application/x-sh", "sh")
+    world = _world("CUSTOM SOURCE", record_type, title, "text/plain", "fish")
 
     # With the parsing service, a title that names a document is sent there; everything else is read here as its lines.
     sent = service == "true" and is_document_name(title)
     with pytest.raises(_PlannedError) if sent else contextlib.nullcontext():
         await world.run(_event(
-            world, "CUSTOM SOURCE", mime="application/x-sh", ext="sh", name=title, buffer=TEXT, event_type="newRecord",
+            world, "CUSTOM SOURCE", mime="text/plain", ext="fish", name=title, buffer=TEXT, event_type="newRecord",
         ))
 
     assert {(p.route, p.parser) for p in plans} == {(CodeFileRoute.TEXT, None)}

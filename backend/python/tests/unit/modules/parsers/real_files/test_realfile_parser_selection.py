@@ -58,7 +58,7 @@ XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         # Source files read from a git tree arrive as text/plain.
         ("text/plain", "py", "code"),
         ("text/plain", "go", "code"),
-        ("text/x-sh", "sh", "txt"),
+        ("text/x-sh", "sh", "code"),  # Bash grammar since registry version 10
     ],
 )
 def test_format_key_for_customer_files(mime_type, extension, expected) -> None:

@@ -2763,6 +2763,8 @@ class Processor:
                 self.logger.debug(
                     f"No code grammar for {recordId}; falling back to text parsing"
                 )
+                # A parsed upload grown past the code size limit lands here: its last version's symbols must go.
+                await self._drop_code_blocks(recordId)
                 # Source is plain text: as Markdown, a picture its text mentions would be downloaded.
                 text_events = self.process_md_document(
                     recordName=recordName,

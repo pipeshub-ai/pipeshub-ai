@@ -200,12 +200,12 @@ async def test_what_is_not_tracked_stores_nothing_and_skips_as_before() -> None:
 
 
 # The record as the graph holds it that no parser is tracked for, per pipeline, with the untracked key its own run stores.
-# The service reads ``application/xml`` named ``a.sql`` as text; in process nothing reads it (``unknown``).
+# The service reads ``application/xml`` named ``a.tf`` as text; in process nothing reads it (``unknown``).
 UNTRACKED_RECORDS = [
     pytest.param(False, "inproc", "text/plain", "py", "a.py", "untracked.code@1", id="inproc-source"),
     pytest.param(True, "svc", "text/plain", "py", "a.py", "untracked.code@1", id="service-source"),
-    pytest.param(False, "inproc", "application/xml", "sql", "a.sql", "untracked.unknown@1", id="inproc-xml-sql"),
-    pytest.param(True, "svc", "application/xml", "sql", "a.sql", "untracked.txt@1", id="service-xml-sql"),
+    pytest.param(False, "inproc", "application/xml", "tf", "a.tf", "untracked.unknown@1", id="inproc-xml-tf"),
+    pytest.param(True, "svc", "application/xml", "tf", "a.tf", "untracked.txt@1", id="service-xml-tf"),
 ]
 
 
@@ -255,8 +255,8 @@ async def test_the_gate_does_not_skip_a_copy_another_untracked_parser_built(
 
 @pytest.mark.asyncio
 async def test_a_source_copy_is_not_skipped_by_the_same_bytes_the_service_reads_as_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The case of the round: a copy built as source, then the same bytes labelled ``application/xml`` / ``sql``."""
-    world = World(node={"mimeType": "application/xml", "recordName": "a.sql"}, file_doc={"_key": "rec-1", "extension": "sql"})
+    """The case of the round: a copy built as source, then the same bytes labelled ``application/xml`` / ``tf``."""
+    world = World(node={"mimeType": "application/xml", "recordName": "a.tf"}, file_doc={"_key": "rec-1", "extension": "tf"})
     monkeypatch.setattr(world.ep, "_use_service_pipeline", lambda: True)
     world.identified(pi.parser_identity("text/plain", "py", "a.py", "FILE", pipeline=pi.PIPELINE_SERVICE))
     assert world.state[pi.IDENTITY_FIELD] == "svc:untracked.code@1"

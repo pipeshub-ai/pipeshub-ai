@@ -1,7 +1,7 @@
 // Generated from backend/python/app/config/file_types.py. Do not edit by hand:
 // run `python -m app.config.file_types --emit node` from backend/python.
 
-export const REGISTRY_VERSION = 9;
+export const REGISTRY_VERSION = 10;
 
 export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   '3gp': 'video/3gpp',
@@ -178,6 +178,7 @@ export const UPLOAD_EXTENSION_TO_MIME: Readonly<Record<string, string>> = {
   yaml: 'application/x-yaml',
   yml: 'application/x-yaml',
   zip: 'application/zip',
+  zsh: 'application/x-sh',
   zst: 'application/zstd',
 };
 
@@ -233,6 +234,7 @@ export const INDEXABLE_EXTENSIONS: readonly string[] = [
   'rs',
   'rtf',
   'sh',
+  'sql',
   'svg',
   'swift',
   'tif',
@@ -247,6 +249,7 @@ export const INDEXABLE_EXTENSIONS: readonly string[] = [
   'xlsx',
   'yaml',
   'yml',
+  'zsh',
 ];
 
 // Chat attachments: the types a chat message takes through this registry (`chat_max_bytes`).
@@ -277,4 +280,4 @@ export const CHAT_ATTACHMENT_MAX_BYTES: Readonly<Record<string, number>> = {
 };
 
 export const CONTENT_SHA256 =
-  '3d83f2a7b490c3f130ef0d00cb1f1e881c279114d5e1eafa3e3237b5383cbedf';
+  '57b5be7b97b9abb56160b50208e7d7733a1b58dd06f445f96d4c047a66f1b9db';

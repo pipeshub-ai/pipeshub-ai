@@ -120,8 +120,8 @@ def plan_code_file(
     repository (a ``CODE_FILE`` record). Only those are filtered: generated
     files (by name, or by minified or generator-marked content), data dumps with no parser and binary content are skipped, and the
     text fallback is held to the code size limit. A source file someone
-    uploaded keeps what it had before, the code parser's own size limit and an
-    unlimited text fallback.
+    uploaded (or a document source synced) is parsed as code up to the code size limit and read as text, with no limit, above it
+    or when it has no grammar.
 
     CSV, TSV, JSON and YAML go to the parsers an upload of that type gets, with
     those parsers' own limits and nothing added here.
@@ -164,6 +164,9 @@ def plan_code_file(
     too_large = text_file_too_large(size, limit, repository_file=repository_file)
     if grammar:
         if size > limit:
+            if not (repository_file or repository_connector):
+                # An upload or a document source's file keeps the unlimited text fallback (a .sql dump was text before it had a grammar).
+                return CodeFilePlan(CodeFileRoute.TEXT)
             return _skip(SkipCause.TOO_LARGE, too_large)
         grammar_extension, cfg = grammar
         return CodeFilePlan(CodeFileRoute.CODE, parser=cfg.name, extension=grammar_extension, symbols_only=symbols_only)

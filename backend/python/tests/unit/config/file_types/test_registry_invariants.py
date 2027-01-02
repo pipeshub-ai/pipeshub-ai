@@ -105,6 +105,10 @@ def test_an_indexable_type_has_a_registered_parser_and_a_route() -> None:
             assert (ft.route is not None) != (ft.key in _INDEXABLE_WITHOUT_ROUTE), ft.key
 
 
+# Types whose extensions main never registered (OCaml and Ada): the pinned universe has no row for them.
+_UNKNOWN_TO_MAIN = frozenset({"ml", "adb"})
+
+
 def test_the_route_is_the_branch_the_legacy_dispatch_takes() -> None:
     legacy = {
         (r[0], r[1]): ALLOWED_DELTAS.get(gen.case_key(r), {}).get("legacy", r[5])
@@ -116,6 +120,9 @@ def test_the_route_is_the_branch_the_legacy_dispatch_takes() -> None:
         if ft.route is None or ft.prep in (Prep.OOXML_WORD, Prep.OOXML_SLIDES):
             continue
         case = (ft.extensions[0], None) if ft.ext_indexable else (None, ft.canonical_mime)
+        if ft.key in _UNKNOWN_TO_MAIN:
+            assert case not in legacy, ft.key
+            continue
         assert legacy[case] == _ROUTE_HANDLER[ft.route], ft.key
 
 
@@ -134,8 +141,8 @@ def test_the_filter_roles_follow_the_gate() -> None:
 def test_only_the_repository_text_types_are_offered_to_repositories_alone() -> None:
     repository = {ft.key for ft in _TYPES if ft.filter is FilterRole.OFFER_REPOSITORY}
     assert repository == {
-        "vue", "svelte", "pl", "pm", "r", "ex", "exs", "erl", "hs", "clj", "cljs", "zsh", "fish", "ps1",
-        "scss", "sass", "less", "proto", "graphql", "gql", "tf", "tfvars", "css", "sql",
+        "vue", "svelte", "r", "ex", "exs", "erl", "hs", "clj", "cljs", "fish", "ps1",
+        "scss", "sass", "less", "proto", "graphql", "gql", "tf", "tfvars", "css",
         "objc", "objcpp", "gn", "mojom", "idl", "pdl", "grdp",
     }
     for ft in _TYPES:

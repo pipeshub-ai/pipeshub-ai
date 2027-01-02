@@ -289,7 +289,25 @@ async def test_a_mail_file_refused_at_registry_version_8_is_requeued_once() -> N
     _, config, kafka = await _run(graph, config=config)
     assert sorted(kafka.ids()) == ["r1", "r2"]
     assert graph.status("r3") == FTNS and graph.status("r4") == FTNS
-    assert config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION == 9
+    assert config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION
+
+    _, _, again = await _run(graph, config=config)
+    assert again.events == []
+
+
+async def test_a_source_file_of_a_new_grammar_refused_at_registry_version_9_is_requeued_once() -> None:
+    """Version 10 gave sql, pl, pm, ml, mli, adb, ads and zsh a grammar: one the gate refused by its
+    extension is taken back; a refused type that is still not indexable is not."""
+    graph = FakeGraph([DRIVE], [
+        _file("r1", "schema.sql", ext="sql"), _file("r2", "Cart.pm", ext="pm"), _file("r3", "init.zsh", ext="zsh"),
+        _file("r4", "list.ml", ext="ml"), _file("r5", "scan.tif", ext="tif"),
+    ])
+    config = FakeConfig({FLAG_KEY: {"version": 9, "skipped_disabled": []}})
+
+    _, config, kafka = await _run(graph, config=config)
+    assert sorted(kafka.ids()) == ["r1", "r2", "r3", "r4"]
+    assert graph.status("r5") == FTNS
+    assert config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION == 10
 
     _, _, again = await _run(graph, config=config)
     assert again.events == []

@@ -411,7 +411,8 @@ _STORED_AS = {
     "hpp": "text/x-c++", "hxx": "text/x-c++", "cs": "text/x-csharp", "go": "text/x-go", "rs": "text/x-rust",
     "rb": "text/x-ruby", "php": "text/x-php", "swift": "text/x-swift", "kt": "text/x-kotlin",
     "kts": "text/x-kotlin", "dart": "application/dart", "scala": "text/x-scala", "groovy": "text/x-groovy",
-    "lua": "text/x-lua", "sh": "application/x-sh", "bash": "application/x-sh",
+    "lua": "text/x-lua", "sh": "application/x-sh", "bash": "application/x-sh", "zsh": "application/x-sh",
+    "sql": "text/plain",  # as the connectors store it; read as code by its ending
 }
 
 

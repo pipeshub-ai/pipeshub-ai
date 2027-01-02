@@ -5,12 +5,14 @@ files a source file it has no parser for as FILE, in the folder's own group. The
 connector builds them, so a field-name or typing drift fails here.
 """
 import json
+import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.config.constants.arangodb import Connectors, MimeTypes
+from app.connectors.sources.local_folder import connector as folder_connector
 from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_folder.connector import FolderConnector
 from app.connectors.sources.local_repo.connector import LocalRepoConnector
@@ -25,16 +27,29 @@ from app.models.entities import CodeFileRecord, FileRecord
 from app.modules.code_graph import version
 from app.modules.code_graph.version import PARSER_VERSION
 from app.modules.parsers.code_parser.lang_config import (
+    config_for_extension,
     config_for_language,
     detect_language,
 )
 from tests.support.config_double import bridge_cas
+from tests.support.log_capture import logged_line
 
 pytestmark = pytest.mark.asyncio
 
 _NEW = "2099.01.01"
-# What S2 adds, stood in here: a config claiming the extensions, and the language's own version moved.
+# Two languages a release adds (sql and bash), stood in here: a config claiming the extensions, and the
+# language's own version moved.
 _NEW_LANGUAGES = {"sql": frozenset({"sql"}), "bash": frozenset({"sh", "bash"})}
+# Rows are the ones stored before the release that added these configs: the walk then filed such a file as text.
+_TEXT_BEFORE = frozenset().union(*_NEW_LANGUAGES.values())
+
+
+def _detect_before(name: str) -> str | None:
+    return None if name.rpartition(".")[2].lower() in _TEXT_BEFORE else detect_language(name)
+
+
+def _config_before(ext: str):  # noqa: ANN202 - a LanguageConfig or None
+    return None if (ext or "").lower().lstrip(".") in _TEXT_BEFORE else config_for_extension(ext)
 
 
 @pytest.fixture(autouse=True)
@@ -109,7 +124,7 @@ def _repo_file(name: str, group: str, connector: str) -> dict:
         id=f"{connector}:{group}:{name}", org_id="org", record_name=name.rsplit("/", 1)[-1],
         record_type="CODE_FILE", external_record_id=f"{group}/{name}", version=0, origin="CONNECTOR",
         connector_name=connector, connector_id=f"c-{connector}", external_record_group_id=group, file_path=name,
-        extension=name.rsplit(".", 1)[-1], language=detect_language(name)), group)
+        extension=name.rsplit(".", 1)[-1], language=_detect_before(name)), group)
 
 
 def _attachment(name: str, group: str, connector: str) -> dict:
@@ -129,9 +144,11 @@ def _walked(cls: type, rels: list[str], repos: tuple[str, ...] = ()) -> list[dic
     # The path rule only: the Local Repository's own rule reads the file's head from disk.
     c._may_index_code = lambda entry, name: FolderConnector._may_index_code(c, entry, name)
     out = []
-    for rel in rels:
-        rec = c._file_record(scan.Entry(rel, 10, 0), "sha", False)
-        out.append({**_stored(rec, rec.external_record_group_id), "_key": rel})
+    with patch.object(folder_connector, "detect_language", _detect_before), \
+            patch.object(folder_connector, "config_for_extension", _config_before):
+        for rel in rels:
+            rec = c._file_record(scan.Entry(rel, 10, 0), "sha", False)
+            out.append({**_stored(rec, rec.external_record_group_id), "_key": rel})
     return out
 
 
@@ -223,6 +240,8 @@ async def test_only_a_language_whose_own_version_moved_selects(monkeypatch) -> N
     records = [_repo_file("app/main.py", "repo", "GITHUB"), _repo_file("db/schema.sql", "repo", "GITHUB"),
                *_walked(LocalRepoConnector, ["main.py", "run.sh"])]
     blocks = [*_blocks("repo", "python"), *_blocks("folder:c-local", "python")]
+    for language in _NEW_LANGUAGES:   # as before their release
+        monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, language, PARSER_VERSION)
     assert await _stale(_Store(records, blocks)) == []
     monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "lua", _NEW)
     assert await _stale(_Store(records, blocks)) == []
@@ -282,6 +301,21 @@ async def test_the_switch_decides_whether_text_repos_are_reindexed(new_languages
     assert await run_code_graph_backfill(config, store, kafka, MagicMock(), pause_seconds=0) == 0
     kafka.publish_event.assert_not_awaited()
     assert store.queries == []
+
+
+async def test_the_log_line_says_why_a_repo_is_reindexed(new_languages, caplog: pytest.LogCaptureFixture) -> None:
+    """A repo picked for its text files has every block current, so "N of N blocks" read as nothing stale."""
+    stale_block = {"orgId": "org", "recordGroupId": "aged", "language": "python", "parserVersion": "2000.01.01"}
+    store = _Store([*_walked(LocalRepoConnector, ["main.py", "schema.sql"]), _repo_file("app/main.py", "aged", "GITHUB")],
+                   [*_blocks("folder:c-local", "python"), stale_block, *_blocks("aged", "python")])
+    store.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
+    kafka, config = _run_doubles()
+    logger = logging.getLogger("test.code_graph_backfill")
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        assert await run_code_graph_backfill(config, store, kafka, logger, pause_seconds=0) == 2
+    target = code_graph_backfill.backfill_version()
+    logged_line(caplog.records, logging.INFO, f"re-indexing aged (1 of 3 blocks stale, at {target})")
+    logged_line(caplog.records, logging.INFO, f"re-indexing folder:c-local (a sql file was read as text, at {target})")
 
 
 async def test_a_partly_converted_repo_stays_selected_until_every_file_is_converted(new_languages) -> None:

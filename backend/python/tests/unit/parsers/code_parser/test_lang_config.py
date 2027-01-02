@@ -19,6 +19,7 @@ class TestLanguageConfig:
             "python", "javascript", "typescript", "tsx",
             "c", "cpp", "csharp", "java", "kotlin", "scala", "groovy",
             "go", "rust", "ruby", "php", "swift", "dart", "lua",
+            "bash", "sql", "ocaml", "ocaml_interface", "perl", "ada",
         }
         assert expected == set(LANGUAGES.keys())
 

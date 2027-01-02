@@ -57,6 +57,10 @@ REASONS: dict[str, str] = {
     "raster-images": "gif, bmp and tiff (tif) are read by the image route where main stored them unread: the gate "
                      "takes them, the dispatch reaches process_image, the parse format is the type's own, and the "
                      "mime names the type's extension",
+    "symbols-languages": "sql, pl, pm, ml, mli, adb, ads and zsh have a grammar: the gate takes them by "
+                         "extension and the dispatch reads them as code (process_code_document, parse format code), "
+                         "where main read them as text or refused them; sh and bash, and the shell mimes, have the "
+                         "code format as the Python mime has, where main's was txt",
     "refused-before-dedup": "a CODE_FILE the code route refuses by its name (a .lock file) is refused where the twin would be "
                             "chosen, with the same status and reason the processor writes: the dispatch no longer hands it to "
                             "the code reader (legacy '-' for 'process_code_document'; the gate already refused it)",
@@ -108,6 +112,10 @@ def raster_extension_mime(extension: object) -> str | None:
     fmt = RASTER_EXTENSIONS.get(extension.strip().lstrip(".").lower())
     return f"image/{fmt}" if fmt else None
 CODE_GRAMMARS = frozenset({"pyi", "mts", "cts", "scala", "groovy", "gradle", "lua"})
+SYMBOLS_GRAMMARS = frozenset({"sql", "pl", "pm", "ml", "mli", "adb", "ads", "zsh", "sh", "bash"})
+_SHELL_MIMES = frozenset({"application/x-sh", "text/x-sh", "text/x-shellscript"})
+# The one value each column may move to for a symbols-language row (reason symbols-languages).
+_SYMBOLS_VALUES = {"gate": "ok", "legacy": "process_code_document", "parse_format": "code", "is_code_file": True}
 
 COLUMNS = ("extension", "mime", "name", "record_type", "gate", "legacy", "parse_format",
            "tier", "kind", "password_check", "is_code_file", "clears_embeddings_first")
@@ -273,11 +281,16 @@ def classify_cell(oracle: Oracle, row: list[Any], column: str, new: object) -> s
     if decided:
         # Binding: no other reason may accept a tier or kind the labels' reader does not have.
         return "reader-labels" if new == expected else ORACLE_EXCEPTIONS.get(_key(row))
-    if main_indexed(row):
-        return EXISTING_CELL_EXCEPTIONS.get(json.dumps(list(row[:4])))
     ext, mime, name, record_type = row[:4]
     e, m = _ext(ext), _mime(mime)
     name_ext = name.rsplit(".", 1)[-1].lower() if "." in name else None
+    if e in SYMBOLS_GRAMMARS or (name_ext in SYMBOLS_GRAMMARS and (record_type == "CODE_FILE" or e in (None, "", "unknown"))):
+        # Main read these as text (an indexed cell too): now as code, and only as code.
+        return "symbols-languages" if column in _SYMBOLS_VALUES and new == _SYMBOLS_VALUES[column] else None
+    if m in _SHELL_MIMES and column == "parse_format":
+        return "symbols-languages" if new == "code" else None
+    if main_indexed(row):
+        return EXISTING_CELL_EXCEPTIONS.get(json.dumps(list(row[:4])))
     i = COLUMNS.index(column)
     if e in RASTER_EXTENSIONS or m in RASTER_MIMES:
         fmt = RASTER_EXTENSIONS.get(e) or RASTER_MIMES.get(m)  # type: ignore[call-overload]

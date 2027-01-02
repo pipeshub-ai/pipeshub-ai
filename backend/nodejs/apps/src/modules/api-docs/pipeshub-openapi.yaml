@@ -38084,6 +38084,8 @@ x-ingest-file-types:
 - lua
 - sh
 - bash
+- zsh
+- sql
 security:
   - bearerAuth: []
   - oauth2: []

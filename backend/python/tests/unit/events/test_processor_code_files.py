@@ -335,7 +335,7 @@ async def test_line_delimited_json_is_marked_not_supported(harness: Harness) -> 
 
 
 async def test_binary_content_under_a_text_name_is_marked_not_supported(harness: Harness) -> None:
-    events = await harness.run("backup.sql", b"SQLite format 3\x00" + b"\x00\x01" * 64)
+    events = await harness.run("backup.txt", b"SQLite format 3\x00" + b"\x00\x01" * 64)
 
     assert events == DONE
     (write,) = harness.status_writes()
@@ -388,7 +388,7 @@ async def test_oversized_source_is_marked_too_large_without_being_parsed(
 async def test_a_small_text_file_with_no_grammar_in_a_repository_keeps_its_lines(
     harness: Harness,
 ) -> None:
-    events = await harness.run("deploy.sh", b"#!/bin/sh\n * a star line\necho deploying\n")
+    events = await harness.run("deploy.fish", b"#!/bin/sh\n * a star line\necho deploying\n")
 
     assert events == DONE
     harness.md.parse_to_blocks.assert_not_awaited()
@@ -398,7 +398,7 @@ async def test_a_small_text_file_with_no_grammar_in_a_repository_keeps_its_lines
 
 
 @pytest.mark.parametrize(("name", "content", "data_format"), [
-    ("deploy.sh", b"#!/bin/sh\necho deploying\n", DataFormat.TXT),
+    ("deploy.fish", b"#!/bin/sh\necho deploying\n", DataFormat.TXT),
     ("LICENSE", b"MIT License\n\nCopyright (c) 2024\n", DataFormat.TXT),
     ("globals.css", b"body {\n  margin: 0;\n}\n", DataFormat.CODE),
 ])
@@ -419,7 +419,7 @@ async def test_a_markdown_file_in_a_repository_keeps_the_markdown_reader(harness
 async def test_an_uploaded_small_text_file_with_no_grammar_still_falls_back_to_text_parsing(
     uploaded: Harness,
 ) -> None:
-    events = await uploaded.run("deploy.sh", _MENTIONS_A_PICTURE)
+    events = await uploaded.run("deploy.fish", _MENTIONS_A_PICTURE)
 
     assert events == DONE
     _indexed_as_its_own_text(uploaded, DataFormat.TXT)
@@ -479,30 +479,19 @@ async def test_an_uploaded_minified_script_is_still_parsed_as_source(uploaded: H
     assert uploaded.status_writes() == []
 
 
-async def test_an_uploaded_shell_script_over_the_code_limit_is_still_read_as_text(
-    uploaded: Harness, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("name", ["deploy.fish", "deploy.sh", "big.py"])
+async def test_an_uploaded_file_over_the_code_limit_is_still_read_as_text(
+    uploaded: Harness, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
+    """With a grammar or without (.sh has one now): an upload keeps the unlimited text fallback above the code limit."""
     monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024)
 
-    events = await uploaded.run("deploy.sh", b"echo deploying\n" * 1024)
+    events = await uploaded.run(name, b"echo deploying\n" * 1024)
 
     assert events == DONE
     assert not uploaded.parsed_as_markdown()
     assert len(_Pipeline.applied) == 1
     assert uploaded.status_writes() == []
-
-
-async def test_uploaded_source_over_the_code_limit_is_refused_as_before(
-    uploaded: Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024)
-
-    await uploaded.run("big.py", b"x = 1\n" * 1024)
-
-    assert not uploaded.parsed_as_code()
-    (write,) = uploaded.status_writes()
-    assert write["indexingStatus"] == ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
-    assert write["reason"].endswith("and then upload it again.")
 
 
 # -- the event loop keeps turning ---------------------------------------------

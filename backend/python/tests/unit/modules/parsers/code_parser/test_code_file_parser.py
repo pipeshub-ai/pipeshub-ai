@@ -5,7 +5,11 @@ import time
 import pytest
 
 from app.modules.parsers.code_parser import CodeFileParser, code_file_parser, engine
-from app.modules.parsers.code_parser.engine import decode_source, parse_code
+from app.modules.parsers.code_parser.engine import (
+    MAX_FILE_SIZE_BYTES,
+    decode_source,
+    parse_code,
+)
 from app.modules.parsers.code_parser.languages import cython
 from app.modules.parsers.text_decoding import decode_text
 from tests.support.cpu_budget import thread_cpu
@@ -129,7 +133,7 @@ def test_imports_get_their_own_block():
 
 
 def test_unknown_language_returns_empty_container():
-    container = CodeFileParser().parse_to_blocks(b"SELECT 1", "q.sql", "db/q.sql", None)
+    container = CodeFileParser().parse_to_blocks(b"x = 1", "q.hcl", "infra/q.hcl", None)  # no config
     assert container.blocks == []
     assert container.block_groups == []
 
@@ -231,6 +235,27 @@ async def test_parse_uses_the_extension_it_was_given_when_the_name_has_none() ->
 
     assert result.metadata["language"] == "python"
     assert result.block_container.blocks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "extension"), [("configure", None), ("notes.txt", "txt")])
+async def test_parse_keeps_the_text_of_a_file_with_no_language(name: str, extension: str | None) -> None:
+    """The service sends a shell-mime file here by its mime (`sh` is a code format now); an extensionless script
+    such as `configure` has no language to parse with, and its text must not come back as no block."""
+    result = await CodeFileParser().parse(b"#!/bin/sh\necho hello world\n", name, {"extension": extension})
+
+    assert "echo hello world" in "".join(b.data for b in result.block_container.blocks)
+
+
+@pytest.mark.asyncio
+async def test_parse_keeps_the_text_of_a_large_file_with_no_language() -> None:
+    """Over the code size limit, an extensionless script is still read as text, not returned as an empty success."""
+    content = b"#!/bin/sh\n" + b"echo hello world\n" * (MAX_FILE_SIZE_BYTES // 17 + 1)
+    assert len(content) > MAX_FILE_SIZE_BYTES
+
+    result = await CodeFileParser().parse(content, "configure", {"extension": None})
+
+    assert "echo hello world" in result.block_container.blocks[-1].data
 
 
 @pytest.mark.asyncio
