@@ -1069,7 +1069,10 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   key, negated or not (`missing`, `in` and a range alike: the evaluator leaves
   it out as it does a field the record's type never carries, so a `not` does
   not turn the miss into a match), is not unknown, and is not counted as
-  empty; a key of any other connector applies to every record
+  empty. Inside an `any_of`, a branch on a key the record is outside of is no
+  match while another branch applies to it, so `not(any_of(...))` over two
+  data sources' keys judges each row by its own data source's branch; a
+  record outside every branch stays out. A key of any other connector applies to every record
   of the connector. The scope is read from the key and the row alone: nothing
   is stored, and no store prunes on it (a `missing: true` pushes nothing, and
   a value condition's prune drops only records without the key, which are
