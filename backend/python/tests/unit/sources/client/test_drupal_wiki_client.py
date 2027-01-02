@@ -387,7 +387,29 @@ class TestProblemReason:
                             "extensions": {"classification": "QueryNotAllowed"}}]}
         assert problem_reason(body) == "QueryNotAllowed: Operation not allowed"
 
-    @pytest.mark.parametrize("body", [None, [], "text", {}, {"unrelated": 1}])
+    @pytest.mark.parametrize(("body", "reason"), [
+        ({"error": {"code": "NOT_FOUND", "message": "Cannot GET /api/rest"}}, "NOT_FOUND: Cannot GET /api/rest"),
+        ({"error": {"message": "No such route"}}, "No such route"),
+        ({"error": {"code": "NOT_FOUND"}, "message": "No such route"}, "NOT_FOUND: No such route"),
+        ({"error": "Not Found", "message": "No such route"}, "Not Found: No such route"),
+    ])
+    def test_an_error_object_is_read_and_not_printed(self, body: dict, reason: str) -> None:
+        assert problem_reason(body) == reason
+
+    @pytest.mark.parametrize(("body", "reason"), [
+        ({"errorCode": "DENIED", "error": {"message": "Refused Bearer pat:abc123secret"}}, "DENIED: Refused Bearer [REDACTED]"),
+        ({"error": {"code": "DENIED", "message": "No user for pat:abc123secret"}}, "DENIED: No user for [REDACTED]"),
+        ({"title": "Denied", "detail": "Refused Bearer abc123secret"}, "Denied: Refused Bearer [REDACTED]"),
+        ({"errors": [{"message": "Refused Bearer abc123secret"}]}, "Refused Bearer [REDACTED]"),
+    ])
+    def test_a_credential_the_answer_echoes_is_masked(self, body: dict, reason: str) -> None:
+        assert problem_reason(body) == reason
+
+    def test_a_code_or_title_that_names_a_token_hides_nothing_of_the_reason(self) -> None:
+        body = {"errorCode": "INVALID_TOKEN", "title": "Invalid token", "detail": "It has expired"}
+        assert problem_reason(body) == "INVALID_TOKEN: Invalid token: It has expired"
+
+    @pytest.mark.parametrize("body", [None, [], "text", {}, {"unrelated": 1}, {"error": {}}, {"error": {"unrelated": 1}}])
     def test_anything_else_gives_nothing(self, body: object) -> None:
         assert problem_reason(body) == ""
 
@@ -403,6 +425,12 @@ class TestTextReason:
     def test_secrets_in_a_url_are_redacted(self) -> None:
         reason = text_reason("Redirected to https://sso.example.com/cb?access_token=abc123secret")
         assert "abc123secret" not in reason
+
+    @pytest.mark.parametrize("text", [
+        "Refused Bearer abc123secret", "<title>Refused Bearer abc123secret</title>", "<p>Refused <b>Bearer</b>\nabc123secret</p>",
+    ])
+    def test_a_credential_the_page_echoes_is_masked(self, text: str) -> None:
+        assert text_reason(text) == "Refused Bearer [REDACTED]"
 
     def test_a_cut_off_json_answer_shows_nothing_of_what_it_holds(self) -> None:
         body = '\n[{"id": 7, "title": "Salaries 2026", "user": {"userName": "jane.doe"'

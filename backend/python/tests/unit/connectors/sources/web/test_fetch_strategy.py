@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from app.connectors.sources.web.fetch_strategy import (
     MAX_RATE_LIMIT_BACKOFF,
@@ -19,6 +21,8 @@ from app.connectors.sources.web.fetch_strategy import (
     fetch_url_with_fallback,
 )
 from app.services.base_client import parse_retry_after
+from app.utils.http_client_events import aiohttp_tracing
+from tests.support.platform_event_capture import captured_events, facts
 
 
 @pytest.fixture(autouse=True)
@@ -485,6 +489,36 @@ class TestFetchUrlWithFallback:
                 max_size_mb=10,
             )
             assert result.status_code == 200
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("head_status", "expected"),
+        [(403, True), (405, True), (501, True), (404, False), (429, False), (500, False), (503, False)],
+    )
+    async def test_a_refused_size_check_is_announced_as_expected_and_the_page_is_still_fetched(
+        self, log, head_status, expected,
+    ) -> None:
+        async def answer(_request: web.Request) -> web.Response:
+            return web.Response(status=head_status)
+
+        application = web.Application()
+        application.router.add_route("HEAD", "/page", answer)
+        page = FetchResponse(200, b"ok", {}, "https://example.com", "curl_cffi")
+        async with TestServer(application, host="127.0.0.1") as server:
+            with captured_events("http.client.request.completed") as events, patch(
+                "app.connectors.sources.web.fetch_strategy._hops_curl_cffi", return_value=page,
+            ) as get_page:
+                async with aiohttp.ClientSession(**aiohttp_tracing("public_web")) as session:
+                    result = await fetch_url_with_fallback(
+                        str(server.make_url("/page")), session, log, max_size_mb=10,
+                    )
+
+        assert result is page
+        get_page.assert_called_once()
+        assert [
+            (r["method"], r["status_code"], r["expected"])
+            for r in facts(events, "http.client.request.completed")
+        ] == [("HEAD", head_status, expected)]
 
     @pytest.mark.asyncio
     async def test_preferred_strategy_match_aiohttp(self, log):

@@ -179,8 +179,12 @@ class CollectionManifestStore:
     async def get(
         self, name: str, *, fresh: bool = False, raise_if_unreadable: bool = False
     ) -> ManagedCollection | None:
-        """One entry. ``raise_if_unreadable`` raises when the store cannot be read: a caller that acts on absence needs it."""
-        return (await self._read(fresh=fresh, raise_if_unreadable=raise_if_unreadable)).get(name)
+        """One entry. ``raise_if_unreadable`` raises when the store cannot be read: a caller that acts on absence needs it.
+
+        A fresh one reads only what the store holds of ``name``: the indexing write path asks before every batch, and
+        listing the keys scans the whole keyspace on Redis."""
+        only = name if fresh else None
+        return (await self._read(fresh=fresh, raise_if_unreadable=raise_if_unreadable, only=only)).get(name)
 
     def unusable_besides_kept(self) -> bool:
         """Whether the last read found content it could not use other than kept entries: an unreadable entry that names
@@ -343,9 +347,13 @@ class CollectionManifestStore:
 
     # ------------------------------------------------------------------
 
-    async def _load(self) -> tuple[object, dict[str, object]]:
-        """The whole-map value and the collections' own keys, as stored."""
+    async def _load(self, only: str | None = None) -> tuple[object, dict[str, object]]:
+        """The whole-map value and the collections' own keys, as stored; with ``only``, that collection's key alone,
+        read without listing (None when it has none)."""
         raw = await self._config_service.get_config(MANIFEST_CONFIG_KEY, default={}, raise_on_error=True)
+        if only is not None:
+            key = MANIFEST_ENTRY_PREFIX + only
+            return raw, {only: await self._config_service.get_config(key, use_cache=False, raise_on_error=True)}
         keys = await self._config_service.list_keys_in_directory(MANIFEST_ENTRY_PREFIX) or []
         own = {
             key[len(MANIFEST_ENTRY_PREFIX):]: await self._config_service.get_config(key, use_cache=False, raise_on_error=True)
@@ -369,9 +377,12 @@ class CollectionManifestStore:
         return await asyncio.shield(self._loading)
 
     async def _read(
-        self, *, fresh: bool, strict: bool = False, raise_if_unreadable: bool = False
+        self, *, fresh: bool, strict: bool = False, raise_if_unreadable: bool = False, only: str | None = None
     ) -> dict[str, ManagedCollection]:
         """The manifest as stored.
+
+        ``only`` (with ``fresh``) reads and answers that collection alone. It updates what is remembered of that one,
+        and leaves the rest, and the age of the cached view, as the last whole read left them.
 
         ``strict`` raises on a store that cannot be read *and* on malformed
         content -- for a delete, which acts on what is missing.
@@ -387,7 +398,7 @@ class CollectionManifestStore:
                 return dict(self._cache)
 
         try:
-            raw, own = await (self._load() if fresh else self._shared_load())
+            raw, own = await (self._load(only) if fresh else self._shared_load())
         except Exception:
             if strict or raise_if_unreadable:
                 raise
@@ -419,6 +430,8 @@ class CollectionManifestStore:
             )
             raw = {}
             legacy_unusable = True
+        if only is not None:
+            raw = {name: payload for name, payload in raw.items() if name == only}
         legacy_names = set(raw)
         malformed: dict[str, object] = {}
         kept: dict[str, ManagedCollection] = {}
@@ -455,6 +468,12 @@ class CollectionManifestStore:
                     "Dropping malformed collection manifest entry for %s", name
                 )
                 malformed[name] = own.get(name)
+        if only is not None:
+            # The cached entries and the kept ones change together: a search reads both, and an entry that moved from
+            # one to the other must not be missing from both.
+            self._remember(only, entries.get(only))
+            self._kept.update(kept)
+            return entries
         self._legacy_names, self._legacy_unusable, self._malformed = legacy_names, legacy_unusable, malformed
         self._kept = kept
         self._own_raw = own

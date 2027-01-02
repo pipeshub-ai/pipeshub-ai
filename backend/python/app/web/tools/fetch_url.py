@@ -14,6 +14,7 @@ from app.utils.chat_helpers import CitationRefMapper
 from app.utils.citations import extract_tiny_ref
 from app.utils.text_fragments import strip_fragment_directive
 from app.utils.url_redaction import redact_url
+from app.web.chain import ChainFailed
 from app.web.errors import Blocked, InvalidUrl, RateLimited, WebError
 from app.web.fetch.http import has_credentials
 from app.web.models import CallerContext
@@ -40,6 +41,14 @@ _GITHUB_HINT = (
 )
 # From this many refusals by one host in a run, the hint says to stop calling it.
 REFUSALS_BEFORE_STOP = 2
+
+
+def _site_answer(error: WebError) -> WebError:
+    """The page's site's own last answer inside a failed chain, else ``error``. A reader's own failure (a page service
+    that rejected its key or is rate limiting us) says nothing about the site, so it is never taken for one."""
+    if not isinstance(error, ChainFailed):
+        return error
+    return next((e for e in reversed(error.errors) if e.page_level), error)
 
 
 class HostRefusals:
@@ -230,10 +239,14 @@ def create_fetch_url_tool(
             logger.warning("Fetch URL failed for %s: %s (%s)", redact_url(url), e.error_type, e.message)
             # The hint is for the model; `error` is what the step card shows people. An error that says what to do
             # next (a spent allowance: stop fetching) keeps its own hint.
-            times = refusals.count(url, e)
+            answer = _site_answer(e)
+            # A short link's host did not refuse what the site it leads to refused.
+            refused_url = answer.page_url or url
+            times = refusals.count(refused_url, answer)
             if times is None:
                 return json.dumps({"hint": _URL_FALLBACK_HINT, **e.to_tool_payload()})
-            payload = {"hint": HostRefusals.hint(url, e, times), **e.to_tool_payload(), "refused_by_host": times}
+            hint = HostRefusals.hint(refused_url, answer, times)
+            payload = {"hint": hint, **e.to_tool_payload(), "refused_by_host": times}
             if times >= REFUSALS_BEFORE_STOP:
                 payload["retryable"] = False
             return json.dumps(payload)

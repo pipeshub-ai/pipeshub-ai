@@ -191,7 +191,8 @@ async def test_memory_reservation_and_download_place_do_not_wait_on_each_other(
     Each holds what the other needs; progress must not wait for the admission timeout."""
     c = build(kind, parse=2, ahead=ahead)
     c.governor.memory_budget.limit = 20 * GIB
-    monkeypatch.setattr(concurrency, "parse_admission_wait_seconds", lambda: 3.0)
+    # Far past the wait below, so a cycle cannot end by timing out there, and a slow host is not taken for one.
+    monkeypatch.setattr(concurrency, "parse_admission_wait_seconds", lambda: 60.0)
     order: list[str] = []
 
     async def handler(message: Any) -> AsyncGenerator[PipelineEvent, None]:  # noqa: ANN401
@@ -210,7 +211,10 @@ async def test_memory_reservation_and_download_place_do_not_wait_on_each_other(
     ta = asyncio.create_task(call(kind, c, "A", "pdf"))
     await asyncio.sleep(0.05)
     tb = asyncio.create_task(call(kind, c, "B", "pdf"))
-    await asyncio.sleep(1.0)
+    _done, pending = await asyncio.wait([ta, tb], timeout=10)
     stuck = sorted(set("AB") - set(order))
-    await asyncio.wait([ta, tb], timeout=10)
-    assert not stuck, f"{stuck} had made no progress after 1s of an idle host (waited for the 3s admission timeout)"
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+    assert not stuck, f"{stuck} had made no progress after 10s (waiting for the 60s admission timeout)"
+    assert not pending, f"{len(pending)} records did not finish"

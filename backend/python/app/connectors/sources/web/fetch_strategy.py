@@ -53,6 +53,7 @@ from app.connectors.sources.web.address_guard import (
 )
 from app.services.base_client import parse_retry_after
 from app.utils.error_class import log_skipped_part
+from app.utils.http_client_events import expected_statuses
 from app.utils.url_fetcher import (
     PublicTarget,
     _curl_pinned_request,
@@ -267,6 +268,9 @@ _BOT_DETECTION_CODES = {403, 999, 520, 521, 522, 523, 524, 525, 526, 527, 528, 5
 MAX_HEAD_REDIRECTS = 10
 _HEAD_REDIRECT_CODES = {301, 302, 303, 307, 308}
 _HEAD_REFUSED_CODES = {405, 501}
+# Many sites refuse a plain client's HEAD and serve the page. The GET that follows decides the fetch,
+# so these answers to the HEAD are not announced as failed requests.
+_HEAD_EXPECTED_STATUSES = frozenset({HTTPStatus.FORBIDDEN.value, *_HEAD_REFUSED_CODES})
 
 
 async def _walk_redirects_with_head(
@@ -289,6 +293,7 @@ async def _walk_redirects_with_head(
                 headers=headers,
                 allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=5),
+                trace_request_ctx=expected_statuses(_HEAD_EXPECTED_STATUSES),
             ) as head_resp:
                 status = head_resp.status
                 head_headers = dict(head_resp.headers)

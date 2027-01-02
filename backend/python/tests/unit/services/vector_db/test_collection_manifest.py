@@ -487,6 +487,86 @@ class TestFreshness:
         assert [e.name for e in await store.list()] == ["records"]
 
 
+class TestAFreshReadOfOneCollection:
+    """The indexing write path asks for one entry, fresh, before every batch. Listing the keys scans the whole keyspace
+    on Redis, so the answer must not depend on it, nor on the other collections' entries."""
+
+    MODEL = "BAAI/bge-m3"
+
+    @pytest.mark.asyncio
+    async def test_it_reads_its_own_key_and_the_whole_map_value_only(self) -> None:
+        kv = FakeKV()
+        for name in ("a", "b", "c"):
+            await _store(kv).record(_entry(name))
+        svc = kv.as_config_service()
+
+        assert await CollectionManifestStore(svc, MagicMock()).get("b", fresh=True, raise_if_unreadable=True) == _entry("b")
+
+        svc.list_keys_in_directory.assert_not_awaited()
+        assert [call.args[0] for call in svc.get_config.await_args_list] == [MANIFEST_CONFIG_KEY, MANIFEST_ENTRY_PREFIX + "b"]
+
+    @pytest.mark.asyncio
+    async def test_its_own_key_replaces_or_forgets_what_the_whole_map_value_says(self) -> None:
+        kv = FakeKV()
+        kv.data[MANIFEST_CONFIG_KEY] = {name: asdict(_entry(name)) for name in ("old", "replaced", "forgotten")}
+        kv.data[MANIFEST_ENTRY_PREFIX + "replaced"] = asdict(_entry("replaced", dimension=768))
+        kv.data[MANIFEST_ENTRY_PREFIX + "forgotten"] = {"forgotten": True}
+        store = _store(kv)
+
+        assert await store.get("old", fresh=True) == _entry("old")
+        assert await store.get("replaced", fresh=True) == _entry("replaced", dimension=768)
+        assert await store.get("forgotten", fresh=True) is None
+        assert await store.get("never_named", fresh=True) is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing", [MANIFEST_CONFIG_KEY, MANIFEST_ENTRY_PREFIX + "a"], ids=["whole-map", "own-key"])
+    async def test_a_failed_read_of_either_value_is_not_an_absent_entry(self, failing) -> None:
+        kv = FakeKV()
+        await _store(kv).record(_entry("a"))
+        svc = kv.as_config_service()
+        real = svc.get_config.side_effect
+
+        async def get_config(key, *args, **kwargs):  # noqa: ANN202
+            if key == failing:
+                raise ConnectionError("the configuration store did not answer in time")
+            return await real(key, *args, **kwargs)
+
+        svc.get_config.side_effect = get_config
+        with pytest.raises(ConnectionError):
+            await CollectionManifestStore(svc, MagicMock()).get("a", fresh=True, raise_if_unreadable=True)
+
+    @pytest.mark.asyncio
+    async def test_the_cached_list_and_the_kept_entries_follow_it_and_keep_the_others(self) -> None:
+        kv = FakeKV()
+        unreadable = {"name": "a", "embedding_model": self.MODEL}
+        await _store(kv).record(_entry("a"))
+        await _store(kv).record(_entry("b"))
+        kv.data[MANIFEST_ENTRY_PREFIX + "c"] = {"name": "c", "embedding_model": self.MODEL}
+        store = _store(kv)
+        await store.list()
+
+        kv.data[MANIFEST_ENTRY_PREFIX + "a"] = unreadable  # readable, then not
+        assert await store.get("a", fresh=True) is None
+        assert set(store.kept()) == {"a", "c"}
+        assert [e.name for e in await store.list()] == ["b"]
+
+        kv.data[MANIFEST_ENTRY_PREFIX + "a"] = asdict(_entry("a", dimension=768))  # and readable again
+        assert await store.get("a", fresh=True) == _entry("a", dimension=768)
+        assert set(store.kept()) == {"c"}
+        assert {e.name: e.embedding_dimension for e in await store.list()} == {"a": 768, "b": 1024}
+
+    @pytest.mark.asyncio
+    async def test_it_does_not_pass_for_a_read_of_the_whole_manifest(self) -> None:
+        kv = FakeKV()
+        await _store(kv).record(_entry("a"))
+        await _store(kv).record(_entry("b"))
+        store = _store(kv)
+
+        await store.get("a", fresh=True)
+
+        assert {e.name for e in await store.list()} == {"a", "b"}
+
+
 class TestMalformedAndConflicting:
     @pytest.mark.asyncio
     async def test_malformed_entry_is_dropped_not_raised(self):

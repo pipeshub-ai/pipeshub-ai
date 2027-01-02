@@ -189,4 +189,5 @@ def check_page_status(body: FetchedBody) -> None:
     else:
         error = UpstreamError(f"{url} returned HTTP {body.status}", status=body.status)
     error.page_level = True
+    error.page_url = body.url
     raise error
