@@ -12,6 +12,9 @@ NOTION_CONNECTOR_TYPE = "Notion"
 NOTION_AUTH_TYPE = "API_TOKEN"
 NOTION_SCOPE = "team"
 NOTION_API_VERSION = "2025-09-03"
+# A new connector shows pages to connected people only, and syncs nothing before someone connects. These suites check
+# what the workspace's members can read, so they ask for that mode.
+NOTION_WORKSPACE_SYNC = {"customValues": {"accessMode": "workspace"}}
 
 # Timeouts (seconds)
 SYNC_TIMEOUT = 1800

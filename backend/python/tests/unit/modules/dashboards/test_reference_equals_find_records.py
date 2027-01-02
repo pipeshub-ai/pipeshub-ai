@@ -77,8 +77,11 @@ async def _compare(case: t.Case, monkeypatch: pytest.MonkeyPatch) -> None:
         # Told under each condition they are open for: a record may be under several, and is under one at least.
         by_condition = result.unknown.values()
         assert max(by_condition, default=0) <= len(undecided) <= sum(by_condition), where
-        # Of a ticket only the state category can be unsaid, when its status maps to none.
-        assert ("No state category: " in text) == any(r.kind == "TICKET" for r in undecided), f"{where}\n{text}"
+        # Of a ticket only the state category (when its status maps to none) and the due date (its source is not known to
+        # store one on every ticket) can be unsaid; only the first is told by status.
+        asks_state = any(c.get("field") == "state_category" for c in t.conditions(case.tile.where))
+        state_unsaid = asks_state and any(r.kind == "TICKET" and r.category is None for r in undecided)
+        assert ("No state category: " in text) == state_unsaid, f"{where}\n{text}"
         assert f"Total: {result.total} matching records you can open (" in text, f"{where}\n{text}"
         assert ("(not a confirmed zero" in text) == (not found.settled), f"{where}\n{text}"
 

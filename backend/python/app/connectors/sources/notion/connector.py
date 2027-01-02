@@ -1164,19 +1164,20 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return
         await self._register_authenticated_identity(datasource)
 
-        await self._load_property_definitions()
-
-        # Step 2: Sync all data sources (Search API returns all, regardless of hierarchy)
-        await self._sync_objects_by_type("data_source")
-
-        # Step 3: Sync all pages (Search API returns all, regardless of hierarchy)
-        # along with all page attachments and comments
-        await self._sync_objects_by_type("page")
-        await self._reread_owed_data_sources()
-        await self._record_property_coverage()
+        await self._walk_records()
 
         await self._finish_sync()
         log_sync_finished(self.logger, "✅ Notion", items_to_retry=len(self._failed_pages))
+
+    async def _walk_records(self) -> None:
+        """The data source and page walks (Search returns every object, whatever its place in the hierarchy), with the
+        property steps around them: definitions before the walks, so each row saved stores its values; the owed re-reads
+        and coverage after them. One sequence for every connector built on this one, so none walks rows without values."""
+        await self._load_property_definitions()
+        await self._sync_objects_by_type("data_source")
+        await self._sync_objects_by_type("page")
+        await self._reread_owed_data_sources()
+        await self._record_property_coverage()
 
     async def _finish_sync(self) -> None:
         """The passes after the record walks. Deliberately outside the raising path: a failure
