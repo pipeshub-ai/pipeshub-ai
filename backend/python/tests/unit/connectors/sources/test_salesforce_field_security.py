@@ -78,6 +78,7 @@ FIELDS: dict[str, dict[str, tuple[str, bool]]] = {
         "WhatId": ("Related To ID", True), "OwnerId": ("Assigned To ID", False), "TaskSubtype": ("Task Subtype", False),
         "CreatedById": ("Created By ID", False), "CreatedDate": ("Created Date", False),
         "LastModifiedDate": ("Last Modified Date", False), "SystemModstamp": ("System Modstamp", False),
+        "IsClosed": ("Closed", False),
     },
     "Product2": {
         "Id": ("Product ID", False), "Name": ("Product Name", False), "ProductCode": ("Product Code", True),

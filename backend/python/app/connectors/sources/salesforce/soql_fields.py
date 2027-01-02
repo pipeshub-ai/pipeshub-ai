@@ -52,7 +52,7 @@ DROPPABLE: dict[str, frozenset[str]] = {
     }),
     "Task": frozenset({
         "subject", "status", "priority", "activitydate", "description", "what.name", "tasksubtype",
-        "owner.name", "owner.email", "createdby.name", "createdby.email",
+        "owner.name", "owner.email", "createdby.name", "createdby.email", "isclosed",
     }),
 }
 
