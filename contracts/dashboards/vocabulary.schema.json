@@ -319,6 +319,7 @@
         "role",
         "is",
         "ids",
+        "removed",
         "container",
         "parent",
         "all_of",

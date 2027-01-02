@@ -768,6 +768,7 @@ export function ShareSidebar({
                   </Text>
                 </Flex>
               )}
+              {adapter.details}
             </Box>
 
             {/* Scrollable body */}

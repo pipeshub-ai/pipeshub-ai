@@ -15,10 +15,12 @@ export interface IDashboardShare {
   principalId: string;
   sharedBy: Types.ObjectId | null;
   sharedAt: Date;
+  shareId?: string;
 }
 
 export interface IDashboardHandOver {
-  userId: Types.ObjectId;
+  /** Null once they are erased. */
+  userId: Types.ObjectId | null;
   at: Date;
 }
 
@@ -35,6 +37,11 @@ export interface IDashboardDocument {
   /** Earlier versions, the newest last. */
   versions: IDashboardVersion[];
   shares: IDashboardShare[];
+  /** When who reads it last changed. */
+  sharesChangedAt?: Date;
+  /** The administrator who took every reader off, and when. Both go once it is shared again, the first also once they are erased. */
+  sharingStoppedBy?: Types.ObjectId;
+  sharingStoppedAt?: Date;
   /** Who had it before, the latest last. */
   handOvers: IDashboardHandOver[];
   repeatKey?: string;
@@ -42,6 +49,8 @@ export interface IDashboardDocument {
   repeatDigest?: string;
   /** Which of the places of the person who made it this is; gone once it is handed over. No two have the same. */
   place?: number;
+  /** Set while nothing may show it: it goes then, unless it is opened before. */
+  pendingUntil?: Date;
   createdAt: Date;
 }
 
@@ -78,18 +87,23 @@ const dashboardSchema = new Schema<IDashboardDocument>(
         principalId: { type: String, required: true },
         sharedBy: person,
         sharedAt: { type: Date, required: true },
+        shareId: String,
       },
     ],
+    sharesChangedAt: Date,
+    sharingStoppedBy: { type: Schema.Types.ObjectId },
+    sharingStoppedAt: Date,
     handOvers: [
       {
         _id: false,
-        userId: { type: Schema.Types.ObjectId, required: true },
+        userId: person,
         at: { type: Date, required: true },
       },
     ],
     repeatKey: { type: String, maxlength: 200 },
     repeatDigest: String,
     place: { type: Number, min: 1 },
+    pendingUntil: { type: Date, index: { expireAfterSeconds: 0 } },
     createdAt: { type: Date, required: true },
   },
   { versionKey: false, minimize: false },
@@ -105,12 +119,19 @@ dashboardSchema.index(
   { orgId: 1, ownerUserId: 1, place: 1 },
   { unique: true, partialFilterExpression: { place: { $gte: 1 } } },
 );
+// What is shared with somebody, last saved first: their list is put together from this index and the first.
+dashboardSchema.index({
+  orgId: 1,
+  'shares.principalId': 1,
+  savedAt: -1,
+  _id: -1,
+});
 // Where a person's id can be besides the owner: a give-back and an erase look there without reading every dashboard.
 dashboardSchema.index({ orgId: 1, 'handOvers.userId': 1 });
-dashboardSchema.index({ orgId: 1, 'shares.principalId': 1 });
 dashboardSchema.index({ orgId: 1, 'shares.sharedBy': 1 });
 dashboardSchema.index({ orgId: 1, 'versions.savedBy': 1 });
 dashboardSchema.index({ orgId: 1, savedBy: 1 });
+dashboardSchema.index({ orgId: 1, sharingStoppedBy: 1 });
 
 export const Dashboard = mongoose.model<IDashboardDocument>(
   'dashboard',

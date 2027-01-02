@@ -18,3 +18,10 @@ export function schemaErrors(pointer: string, value: unknown): string | null {
   if (!validate) throw new Error(`no schema ${pointer}`)
   return validate(value) ? null : JSON.stringify(validate.errors)
 }
+
+/** The same for a schema written in place, such as the one of an answer. */
+export function inlineErrors(schema: unknown, value: unknown): string | null {
+  const refs = JSON.parse(JSON.stringify(schema).replaceAll('"#/components/', '"spec#/components/')) as object
+  const validate = ajv.compile(refs)
+  return validate(value) ? null : JSON.stringify(validate.errors)
+}

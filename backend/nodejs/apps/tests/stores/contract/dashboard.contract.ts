@@ -14,6 +14,7 @@ import {
   type DashboardDto,
   type DashboardPerson,
   type DashboardRepository,
+  type Unconfirmed,
 } from '../../../src/libs/repositories/dashboard';
 
 /**
@@ -33,6 +34,9 @@ export const COLUMNS: Readonly<Record<string, 'person' | 'no person'>> = {
   savedBy: 'person',
   savedAt: 'no person',
   place: 'no person',
+  sharesChangedAt: 'no person',
+  sharingStoppedBy: 'person',
+  sharingStoppedAt: 'no person',
   repeatKey: 'no person',
   repeatDigest: 'no person',
   createdAt: 'no person',
@@ -44,6 +48,7 @@ export const COLUMNS: Readonly<Record<string, 'person' | 'no person'>> = {
   'shares.principalId': 'person',
   'shares.sharedBy': 'person',
   'shares.sharedAt': 'no person',
+  'shares.shareId': 'no person',
   'handOvers.userId': 'person',
   'handOvers.at': 'no person',
 };
@@ -119,15 +124,18 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
       if (typeof made === 'string') throw new Error(made);
       return made;
     };
-    const dashboardOf = (answer: DashboardDto | string | null): DashboardDto => {
-      if (answer === null || typeof answer === 'string') throw new Error(`no dashboard, but ${String(answer)}`);
+    const dashboardOf = (answer: DashboardDto | Unconfirmed | string | null): DashboardDto => {
+      if (answer === null || typeof answer === 'string' || 'unconfirmed' in answer) throw new Error(`no dashboard, but ${JSON.stringify(answer)}`);
       return answer;
     };
     const save = async (d: DashboardDto, owner: DashboardPerson, title: string): Promise<DashboardDto> =>
-      dashboardOf(await repo.saveVersion(owner, d._id, d, definition(title)));
+      dashboardOf(await repo.saveVersion(owner, d._id, d, definition(title), true));
     const share = async (d: DashboardDto, owner: DashboardPerson, ...others: DashboardPerson[]): Promise<DashboardDto> =>
       dashboardOf(await repo.setShares(owner, d._id, d, { add: others.map(user) }));
-    const open = (viewer: DashboardPerson, id: string): Promise<DashboardDto | null> => repo.findOpenable(viewer, id);
+    const open = async (viewer: DashboardPerson, id: string): Promise<DashboardDto | null> => {
+      const found = await repo.findOpenable(viewer, id);
+      return found?.relation === 'owner' ? found.dashboard : null;
+    };
     const titles = async (viewer: DashboardPerson): Promise<string[]> => (await repo.list(viewer, { skip: 0, limit: 100 })).rows.map((r) => r.title);
     const versions = async (owner: DashboardPerson, id: string): Promise<number[]> => (await repo.history(owner, id)).map((v) => v.version);
     const readersOf = (d: DashboardDto | null | undefined): string[] => (d?.shares ?? []).map((s) => s.principal.id);
@@ -149,7 +157,7 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         const d = await make();
         expect(d).to.include({ orgId, ownerUserId: ada.userId, version: 1, shareRevision: 0, savedBy: ada.userId });
         expect(Object.keys(d).sort()).to.deep.equal(
-          ['_id', 'createdAt', 'definition', 'orgId', 'ownerUserId', 'savedAt', 'savedBy', 'shareRevision', 'shares', 'version'],
+          ['_id', 'createdAt', 'definition', 'orgId', 'ownedSince', 'ownerUserId', 'savedAt', 'savedBy', 'shareRevision', 'shares', 'sharingStopped', 'version'],
         );
         expect(d._id).to.match(/^[0-9a-f]{24}$/);
         expect(d.savedAt).to.be.instanceOf(Date);
@@ -277,7 +285,7 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         expect(await repo.findOpenableSummaries(ada, [])).to.deep.equal([]);
       });
 
-      it('somebody it is shared with cannot open, change or see it yet', async () => {
+      it('somebody it is shared with cannot change it, nor see it where nobody says what stands for them', async () => {
         const d = await share(await make(), ada, bob);
         expect(await open(bob, d._id)).to.equal(null);
         expect(await repo.saveVersion(bob, d._id, d, definition('x'))).to.equal(null);
@@ -297,7 +305,7 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         await share(await save(a, ada, 'A2'), ada, bob, eve);
         expect(await titles(ada)).to.deep.equal(['A2', 'C', 'B']);
         const page = await repo.list(ada, { skip: 1, limit: 1 });
-        expect(page).to.deep.equal({ rows: [{ _id: c._id, title: 'C', version: 1, readers: 0, savedAt: c.savedAt, createdAt: c.createdAt }], total: 3 });
+        expect(page).to.deep.equal({ rows: [{ _id: c._id, ownerUserId: ada.userId, title: 'C', version: 1, readers: 0, savedAt: c.savedAt, createdAt: c.createdAt }], total: 3 });
         expect((await repo.list(ada, { skip: 0, limit: 1 })).rows[0]).to.include({ _id: a._id, version: 2, readers: 2 });
         expect((await repo.list({ orgId: fx().newId(), userId: ada.userId }, { skip: 0, limit: 10 })).total).to.equal(0);
         expect((await repo.list({ orgId, userId: 'nobody' }, { skip: 0, limit: 10 })).total).to.equal(0);
@@ -500,17 +508,33 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         expect(swapped.shares).to.have.length(MAX_SHARES);
       });
 
+      it('an owner who read it before is not counted among its readers, and anybody can be taken off a list that is too long', async () => {
+        const heir = someone();
+        const d = await share(await make(), ada, heir, ...Array.from({ length: MAX_SHARES - 1 }, someone));
+        await repo.handOver(orgId, ada.userId, heir.userId, 'all');
+        const full = dashboardOf(await repo.setShares(heir, d._id, d, { add: [user(bob)] }));
+        expect(readersOf(full).filter((r) => r !== heir.userId)).to.have.length(MAX_SHARES);
+        expect(await repo.setShares(heir, d._id, full, { add: [user(eve)] })).to.equal('too-many');
+        // Somebody else takes it over: now the earlier heir reads it as well, one more than a share may add.
+        const next = someone();
+        await repo.handOver(orgId, heir.userId, next.userId, 'all');
+        const less = dashboardOf(await repo.setShares(next, d._id, full, { remove: [user(bob)] }));
+        expect(readersOf(less)).to.not.include(bob.userId);
+      });
+
       it('an administrator takes every reader off by organisation and id, and changes nothing else', async () => {
         const d = await share(await save(await make(), ada, 'two'), ada, bob, eve);
-        expect(await repo.unshareAll(fx().newId(), d._id), 'another organisation').to.equal(null);
-        expect(await repo.unshareAll(orgId, fx().newId())).to.equal(null);
-        expect(await repo.unshareAll(orgId, 'nope')).to.equal(null);
+        expect(await repo.unshareAll(fx().newId(), d._id, eve.userId), 'another organisation').to.equal(null);
+        expect(await repo.unshareAll(orgId, fx().newId(), eve.userId)).to.equal(null);
+        expect(await repo.unshareAll(orgId, 'nope', eve.userId)).to.equal(null);
         expect(await open(ada, d._id)).to.deep.equal(d);
-        expect(await repo.unshareAll(orgId, d._id)).to.deep.equal({ ownerUserId: ada.userId });
-        expect(await open(ada, d._id)).to.deep.equal({ ...d, shares: [], shareRevision: d.shareRevision + 1 });
+        expect(await repo.unshareAll(orgId, d._id, eve.userId)).to.deep.equal({ ownerUserId: ada.userId, readers: 2 });
+        const stopped = dashboardOf(await open(ada, d._id));
+        expect(stopped.sharingStopped?.by).to.equal(eve.userId);
+        expect(stopped).to.deep.equal({ ...d, shares: [], shareRevision: d.shareRevision + 1, sharingStopped: stopped.sharingStopped });
         expect(await versions(ada, d._id)).to.deep.equal([2, 1]);
         expect(await repo.setShares(ada, d._id, d, { add: [user(bob)] }), 'a share that was under way').to.equal('conflict');
-        expect(await repo.unshareAll(orgId, d._id), 'nobody reads it').to.equal(null);
+        expect(await repo.unshareAll(orgId, d._id, eve.userId), 'nobody reads it').to.equal(null);
         expect(await open(ada, d._id)).to.include({ shareRevision: d.shareRevision + 1 });
       });
     });
@@ -521,7 +545,9 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         await make(bob, 'of Bob');
         expect(await repo.handOver(orgId, ada.userId, eve.userId, 'all')).to.equal(1);
         expect(await open(ada, d._id)).to.equal(null);
-        expect(await open(eve, d._id)).to.deep.equal({ ...d, ownerUserId: eve.userId });
+        const heirs = await open(eve, d._id);
+        expect(heirs?.ownedSince).to.be.instanceOf(Date);
+        expect(heirs).to.deep.equal({ ...d, ownerUserId: eve.userId, ownedSince: heirs?.ownedSince });
         expect(await repo.history(eve, d._id)).to.deep.equal([{ version: 2, title: 'now', savedBy: ada.userId, savedAt: d.savedAt }]);
         expect(await repo.findVersion(eve, d._id, 1)).to.equal(null);
         expect(placesOf(await fx().stored(orgId), 'before sharing')).to.deep.equal([]);
@@ -582,7 +608,7 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         await repo.handOver(orgId, ada.userId, eve.userId, 'all');
         const edited = await save(d, eve, 'edited by Eve');
         expect(await repo.giveBack(orgId, ada.userId)).to.equal(1);
-        expect(await open(ada, d._id)).to.deep.equal({ ...edited, ownerUserId: ada.userId });
+        expect(await open(ada, d._id)).to.deep.equal({ ...edited, ownerUserId: ada.userId, ownedSince: null });
         expect(await repo.history(ada, d._id)).to.deep.equal([{ version: 2, title: 'edited by Eve', savedBy: eve.userId, savedAt: edited.savedAt }]);
         expect(await titles(eve)).to.deep.equal([]);
       });
@@ -661,15 +687,23 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         expect(await open(people[1]!, d._id)).to.not.equal(null);
       });
 
-      it('an erased person leaves room in what a dashboard remembers', async () => {
-        const people = Array.from({ length: KEPT_HAND_OVERS + 2 }, someone);
-        const d = await make(people[0]);
-        for (let i = 0; i + 1 < people.length; i += 1) {
-          await repo.handOver(orgId, people[i]!.userId, people[i + 1]!.userId, 'all');
-          if (i === 5) await repo.erasePerson(orgId, people[3]!.userId);
-        }
-        expect(await repo.giveBack(orgId, people[0]!.userId)).to.equal(1);
-        expect(await open(people[0]!, d._id)).to.not.equal(null);
+      it('an erase of whoever had it before keeps since when its owner has it, also after it goes back', async () => {
+        const [a, b, c] = [someone(), someone(), someone()];
+        const d = await share(await make(a), a, bob);
+        await repo.handOver(orgId, a.userId, b.userId, 'all');
+        const sinceB = (await open(b, d._id))?.ownedSince;
+        await repo.handOver(orgId, b.userId, c.userId, 'all');
+        const sinceC = (await open(c, d._id))?.ownedSince;
+        expect([sinceB, sinceC].every((at) => at instanceof Date)).to.equal(true);
+        expect(await repo.erasePerson(orgId, a.userId)).to.equal(1);
+        expect((await open(c, d._id))?.ownedSince).to.deep.equal(sinceC);
+        expect(await repo.giveBack(orgId, a.userId), 'nobody gets it back by the place without a name').to.equal(0);
+        expect(await repo.giveBack(orgId, b.userId)).to.equal(1);
+        expect((await open(b, d._id))?.ownedSince, 'the one before is erased').to.deep.equal(sinceB);
+        await repo.handOver(orgId, b.userId, c.userId, 'all');
+        const again = (await open(c, d._id))?.ownedSince;
+        await repo.erasePerson(orgId, b.userId);
+        expect((await open(c, d._id))?.ownedSince).to.deep.equal(again);
       });
     });
 
@@ -688,10 +722,10 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
 
       it('an erase beside whatever the owner does with what that person had saved leaves the id nowhere', async () => {
         const act = {
-          save: (h: DashboardPerson, d: DashboardDto) => repo.saveVersion(h, d._id, d, definition('by the owner')),
+          save: (h: DashboardPerson, d: DashboardDto) => repo.saveVersion(h, d._id, d, definition('by the owner'), true),
           share: (h: DashboardPerson, d: DashboardDto) => repo.setShares(h, d._id, d, { add: [{ type: 'user', id: someone().userId }], remove: [{ type: 'user', id: bob.userId }] }),
           'hand over': (h: DashboardPerson) => repo.handOver(orgId, h.userId, eve.userId, 'all'),
-          'take readers off': (_h: DashboardPerson, d: DashboardDto) => repo.unshareAll(orgId, d._id),
+          'take readers off': (_h: DashboardPerson, d: DashboardDto) => repo.unshareAll(orgId, d._id, eve.userId),
           delete: (h: DashboardPerson, d: DashboardDto) => repo.remove(h, d._id),
         };
         for (let i = 0; i < 20; i += 1)
@@ -729,7 +763,7 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
           const act = (['save', 'share', 'remove'] as const)[i % 3];
           const [did, back] = await Promise.all([
             act === 'save'
-              ? repo.saveVersion(h, d._id, seen, definition('by the heir'))
+              ? repo.saveVersion(h, d._id, seen, definition('by the heir'), true)
               : act === 'share'
                 ? repo.setShares(h, d._id, seen, { add: [user(reader)] })
                 : repo.remove(h, d._id),
@@ -777,7 +811,10 @@ export function describeDashboardContract(fx: () => DashboardFixture): void {
         const reads = await share(await make(bob, 'she reads it'), bob, ada, eve);
         const untouched = await share(await make(bob, 'of Bob and Eve'), bob, eve);
         await save(await make(ada, 'her own', 'k1'), ada, 'her own still');
-        return { named: [heirloom._id, saved._id, reads._id, passed._id], untouched };
+        // she was an administrator, and stopped a share of Bob's
+        const stopped = await share(await make(bob, 'no longer shared'), bob, eve);
+        await repo.unshareAll(orgId, stopped._id, ada.userId);
+        return { named: [heirloom._id, saved._id, reads._id, passed._id, stopped._id], untouched };
       };
 
       it("the table of columns is the store's own", async () => {

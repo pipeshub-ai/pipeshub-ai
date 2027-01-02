@@ -143,6 +143,28 @@ describe('who may pin what, on a real MongoDB', function () {
     expect(await pinned(ada)).to.deep.equal(['a-file', id]);
   });
 
+  it('a reader pins what is shared with them; it is out of their list while it is not, and back in its place when it is again', async () => {
+    const orgId = await newOrg();
+    const [ada, bob] = [await newPerson(orgId), await newPerson(orgId)];
+    const [first, second] = [await make(ada, 'Of Ada'), await make(bob, 'Of Bob')];
+    const repo = new MongoDashboardRepository();
+    const reads = { type: 'user' as const, id: bob.userId };
+    const pin = async (id: string): Promise<number> => (await api.call('PUT', `/dashboard/${id}`, bearer(session(bob)))).status;
+    const change = (shareRevision: number, how: 'add' | 'remove') => repo.setShares(ada, first, { version: 1, shareRevision }, { [how]: [reads] });
+    expect(await pin(first), 'not shared yet').to.equal(404);
+    await change(0, 'add');
+    expect([await pin(first), await pin(second)]).to.deep.equal([200, 200]);
+    expect(await pinned(bob)).to.deep.equal([second, first]);
+    await change(1, 'remove');
+    const before = await stored();
+    expect(await pinned(bob)).to.deep.equal([second]);
+    expect(await stored(), 'the pin is kept').to.deep.equal(before);
+    await change(2, 'add');
+    expect(await pinned(bob)).to.deep.equal([second, first]);
+    await repo.unshareAll(orgId, first, ada.userId);
+    expect(await pinned(bob), 'stopped by an administrator').to.deep.equal([second]);
+  });
+
   it('a dashboard that went to somebody else is out of the list and back in it with the dashboard; the pin of a deleted one stays, as that of a closed one does', async () => {
     const orgId = await newOrg();
     const [ada, bob] = [await newPerson(orgId), await newPerson(orgId)];

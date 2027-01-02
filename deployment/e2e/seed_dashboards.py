@@ -98,7 +98,11 @@ class Ticket:
 
     @property
     def due(self) -> dt.date | None:
-        return None if self.number % 7 == 0 else self.today + dt.timedelta(days=self.number % 7 * 3 - 10)
+        """None only in the project, whose source says so by storing none. What was uploaded stores no due date of its own, so
+        a missing one there is not known, and a count over it is rightly "at least"."""
+        if self.hidden and self.number % 7 == 0:
+            return None
+        return self.today + dt.timedelta(days=(self.number % 7 or 7) * 3 - 10)
 
     @property
     def created(self) -> dt.datetime:

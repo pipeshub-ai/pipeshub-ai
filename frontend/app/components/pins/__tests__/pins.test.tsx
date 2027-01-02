@@ -194,6 +194,21 @@ describe('the pin of a page', () => {
     expect(usePinsStore.getState().items).toEqual([chart]);
   });
 
+  it('a refused unpin does not bring back a file that was deleted before its pin was answered', async () => {
+    const chart: PinnedItem = { ...pin(2), id: 'f1', title: 'Chart' };
+    show(<PinButton item={chart} />);
+    let through: (value: unknown) => void = () => undefined;
+    api.put.mockReturnValue(new Promise((resolve) => { through = resolve; }));
+    api.delete.mockRejectedValue({ statusCode: 503 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin Chart' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Unpin Chart' }));
+    act(() => usePinsStore.getState().forget(chart));
+    await act(async () => through({ data: chart }));
+    await settle();
+    expect(api.delete).toHaveBeenCalledTimes(1);
+    expect(shownIds()).toEqual([]);
+  });
+
   it('a refused unpin does not bring back a file that was deleted meanwhile', async () => {
     answers({ items: pins(3), incomplete: false });
     let refuse: (error: unknown) => void = () => undefined;

@@ -7,6 +7,7 @@ import {
 import type { Container } from 'inversify';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { servesNoRoute } from '../../../libs/http/serving-router';
+import { addSharingRoutes } from '../../../ee/modules/dashboard-sharing/routes/sharing.routes';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireAppSession } from '../../../libs/middlewares/require-app-session.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
@@ -17,12 +18,14 @@ import { requirePerson } from '../middlewares/require-person.middleware';
 import { quietValidation } from '../refusals';
 import { TileService } from '../services/tile-service';
 import {
+  copyDashboardSchema,
   createDashboardSchema,
   listDashboardsSchema,
   openDashboardSchema,
   previewSchema,
   resultsSchema,
   saveDashboardSchema,
+  takeOutUnseenSchema,
 } from '../validators/dashboards.validators';
 
 export const DASHBOARDS_API_PREFIX = '/api/v1/dashboards';
@@ -119,6 +122,25 @@ export function createDashboardsRouter(container: Container): Router {
     requirePerson,
     dashboards.remove,
   );
+
+  router.post(
+    '/:dashboardId/copy',
+    authenticate,
+    requireAppSession,
+    requirePerson,
+    ValidationMiddleware.validate(copyDashboardSchema),
+    dashboards.copy,
+  );
+  router.post(
+    '/:dashboardId/take-out-unseen',
+    authenticate,
+    requireAppSession,
+    requirePerson,
+    ValidationMiddleware.validate(takeOutUnseenSchema),
+    dashboards.takeOutUnseen,
+  );
+
+  addSharingRoutes(router, authenticate);
 
   router.use(quietValidation);
 

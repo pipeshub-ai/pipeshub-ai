@@ -137,6 +137,11 @@ class OpenEditionRoots(unittest.TestCase):
             "backend/nodejs/apps/ee/tests/modules/auth/routes/saml.routes.test.ts",
             "frontend/ee/lib/auth/saml-errors.ts",
             "frontend/ee/app/(public)/auth/sign-in/samlSso/success/samlSsoSuccessPage.tsx",
+            "backend/nodejs/apps/src/ee/modules/dashboard-sharing/services/sharing.ts",
+            "backend/nodejs/apps/tests/ee/modules/dashboard-sharing/licence.test.ts",
+            "frontend/ee/app/(main)/dashboards/share-adapter.tsx",
+            "backend/python/app/ee/dashboard_sharing/reports.py",
+            "backend/python/tests/unit/ee/dashboard_sharing/test_reports.py",
         ):
             with self.subTest(path=path):
                 self.assertEqual(edition_guard.check([path], "").errors, [])
@@ -145,11 +150,15 @@ class OpenEditionRoots(unittest.TestCase):
         for path in (
             "backend/python/app/ee/harness/thing.py",
             "backend/python/app/ee/permission_sync_extra/x.py",
+            "backend/python/app/ee/dashboard_sharing_extra/x.py",
+            "backend/python/app/ee/dashboards/x.py",
             "backend/python/app/ee/__init__.py",
             "backend/python/tests/unit/ee/other/test_x.py",
             "backend/nodejs/apps/src/ee/modules/billing/x.ts",
             "backend/nodejs/apps/src/ee/modules/license.ts",
             "frontend/ee/modules/license/x.ts",
+            "backend/nodejs/apps/src/ee/modules/dashboards/x.ts",
+            "frontend/ee/app/(main)/reports/x.tsx",
             "x/backend/python/app/ee/permission_sync/box.py",
             "backend/python/tests/unit/ee/__init__.pyi",
             "backend/python/tests/unit/ee/__init__.py.bak",
@@ -170,6 +179,10 @@ class OpenEditionRoots(unittest.TestCase):
              "from app.ee.permission_sync.box import BoxPermissionsMixin"),
             ("backend/python/app/x.py", "import app.ee.permission_sync"),
             ("backend/python/app/x.py", "from app.ee import permission_sync"),
+            ("backend/python/app/edition_services.py", "def sharing(): from app.ee.dashboard_sharing.reports import LicensedReportSharing"),
+            # A part of a file, which cannot be parsed: judged by its lines.
+            ("backend/python/app/edition_services.py", "    from app.ee.dashboard_sharing.reports import LicensedReportSharing"),
+            ("backend/python/app/x.py", "import app.ee.dashboard_sharing.reports, app.ee.permission_sync.box"),
             ("backend/python/app/x.py", "from app import models"),
             ("backend/python/app/x.py", "module = importlib.import_module(" + '"app.ee.permission_sync")'),
             ("backend/python/app/x.py", "import app.ee.permission_sync.box, app.ee.permission_sync.zoom"),

@@ -12887,7 +12887,8 @@
       "noMatches": "No dashboards match your search",
       "noMatchesHint": "Try other words.",
       "loadFailed": "Couldn't load your dashboards",
-      "loadFailedHint": "Check your connection and try again."
+      "loadFailedHint": "Check your connection and try again.",
+      "readers": "People who can read it: {{value}}"
     },
     "delete": {
       "title": "Delete dashboard?",
@@ -12928,6 +12929,7 @@
       "moreSources": "More apps: {{value}}",
       "timezone": "Days are counted in the time zone {{zone}}.",
       "narrowed": "A limit on the app you are signed in through narrows these numbers.",
+      "usesHidden": "This dashboard uses something you can't open.",
       "denied": "You can't open this any more.",
       "loadFailed": "Couldn't load this dashboard",
       "newer": "This dashboard needs a newer version of {{productName}}."
@@ -12963,6 +12965,7 @@
       "collectionAndFolder": "This combines a collection with a folder, project or space. They can't be counted together.",
       "newer": "This tile needs a newer version of {{productName}}.",
       "hiddenPart": "This tile uses something you can't open.",
+      "needsRepair": "A person or place this counted by was taken out. It counts nothing until its filter is repaired.",
       "stale": "Could not refresh. Values from {{time}}.",
       "withoutNumber": "No value for {{field}}: {{value}} of {{total}}",
       "lacking": "Not counted, without a value for {{field}}: {{value}}",
@@ -13049,6 +13052,32 @@
       "blocker": "Blocker",
       "won": "Won",
       "lost": "Lost"
+    },
+    "share": {
+      "title": "Share dashboard",
+      "words": "What they will read",
+      "notice": "Each person sees their own numbers. A tile that counts \"assigned to me\" counts their tickets, not yours, and nobody gets to open a record they could not open before. They can copy these words, and copies stay with them.",
+      "changed": "This dashboard has changed since you opened it. Read what it says now, then share it.",
+      "tooMany": "A dashboard can be shared with 100 people at most.",
+      "unread": "What your tiles count could not be read just now, so nobody was added. Try again in a minute.",
+      "notDescribed": "Nobody was added. Every tile has to say what it counts before this can be shared.",
+      "notMembers": "One of these people is no longer a member. Choose them again.",
+      "left": "Somebody who has left",
+      "notLicensed": "Nobody can be added: sharing dashboards is not available with the current license. Ask an administrator to check the License page. You can still take people off."
+    },
+    "shared": {
+      "by": "Shared by {{name}}",
+      "bySomebody": "Shared with you",
+      "nowOwnedBy": "Now owned by {{name}}",
+      "ownNumbers": "Everybody sees their own numbers",
+      "copy": "Make my own copy",
+      "copied": "Your copy is saved. Only you can see it.",
+      "copyChanged": "This dashboard has changed since you opened it. Read what it says now, then copy it.",
+      "copyTooMany": "You have as many dashboards as one person can keep. Delete one to save another.",
+      "copyFailed": "The copy could not be made. Try again.",
+      "stoppedBy": "{{name}} stopped the sharing {{when}}. Only you can open this now.",
+      "stopped": "An administrator stopped the sharing {{when}}. Only you can open this now.",
+      "paused": "Sharing is paused, because the current license does not include it. Only you can open this now. The people you shared it with can read it again once the license includes it."
     }
   }
 }

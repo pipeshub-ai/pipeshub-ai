@@ -216,6 +216,9 @@ jobs:
         env:
           MONGO_IT_URI: ${{ matrix.uri }}
           REPLICA_SET_AVAILABLE: ${{ matrix.rs_available }}
+          # Dashboards at once, over drawn lives and drawn rights: more at night, other ones each time (the failure names its seed).
+          DASHBOARD_PAIR_ROUNDS: ${{ github.event_name == 'schedule' && '6' || '1' }}
+          DASHBOARD_LIVES: ${{ github.event_name == 'schedule' && '15' || '2' }}
           TS_NODE_PROJECT: tsconfig.test.json
         # Every Mongo store test; mongo-fence needs enableTestCommands for its fail points and runs in docstore-migrate.yml.
         run: npx mocha --no-config --require ts-node/register --require ./tests/helpers/conversation-write-guard-global.ts --exit --reporter xunit --reporter-option output="$RUNNER_TEMP/mongo-junit.xml" --ignore tests/stores/mongo-fence.itest.ts 'tests/stores/mongo*.itest.ts'
