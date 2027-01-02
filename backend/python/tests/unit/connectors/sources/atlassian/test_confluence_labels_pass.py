@@ -198,8 +198,8 @@ class TestPassOutlook:
              "lastPassEndedAt": now - 21 * DAY_MS, "lastPassPages": 1_000},
             {"lastPassStartedAt": now - 3 * DAY_MS, "lastPassEndedAt": now - 2 * DAY_MS, "lastPassPages": 100},
         ], now)
-        # Its pages not reached yet were read 60 days ago, and the rest of the pass takes about 20 more.
-        assert round(outlook.projected_days) == 80
+        # Its last page was read 21 days ago, at the end of a 39-day pass; this one reaches it in 20 days, at 41 days old.
+        assert round(outlook.projected_days) == 41
         assert outlook.oldest_read_at == now - 60 * DAY_MS and not outlook.never_read
         assert outlook.pages == 1_100 and outlook.fresh_pages == 600
 
@@ -211,13 +211,22 @@ class TestPassOutlook:
                                  "lastPassPages": 20}], now)
         assert round(outlook.projected_days) == 40
 
-    def test_a_list_is_projected_to_the_age_it_will_have_when_the_next_pass_reaches_it(self) -> None:
-        """A pass of 20 days that began 25 days ago: its last pages, read at its start, are read again about a pass
-        after the next one starts, at about 45 days old. Said now, before they pass 30 days, not once they have."""
+    def test_with_no_pass_under_way_each_list_is_read_again_at_the_age_of_the_oldest(self) -> None:
+        """A pass reads by creation: the pages a 20-day pass read at its start, 25 days ago, are the first the next pass
+        reads, and those it read at its end are reached about 20 days in, at about the same age. Not 45."""
         now = 100 * DAY_MS
         outlook = pass_outlook([{"lastPassStartedAt": now - 25 * DAY_MS, "lastPassEndedAt": now - 5 * DAY_MS,
                                  "lastPassPages": 20}], now)
-        assert round(outlook.projected_days) == 45
+        assert round(outlook.projected_days) == 25
+
+    def test_a_pass_slower_than_the_last_one_lets_its_unreached_lists_age_by_the_difference(self) -> None:
+        """Pages not reached yet hold the last pass's reads, taken in the same order: a page is read again the last
+        pass's length after it was read, plus however much slower this pass is."""
+        now = 100 * DAY_MS
+        outlook = pass_outlook([{"passStartedAt": now - 10 * DAY_MS, "passPages": 10, "lastPassStartedAt": now - 30 * DAY_MS,
+                                 "lastPassEndedAt": now - 10 * DAY_MS, "lastPassPages": 40}], now)
+        # This pass takes 40 days (10 of 40 pages in 10), the last took 20: its last page is read at 20 + 20 days old.
+        assert round(outlook.projected_days) == 40
 
     def test_a_unit_with_no_progress_yet_was_never_read(self) -> None:
         now = 100 * DAY_MS
