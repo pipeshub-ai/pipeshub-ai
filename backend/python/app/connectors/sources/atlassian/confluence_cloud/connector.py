@@ -227,6 +227,7 @@ from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.http.http_retry import is_retryable_status
 from app.sources.external.common.atlassian import AtlassianMultiSiteError
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from app.utils import clock
 from app.utils.api_call import ApiCallError
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import (
@@ -271,10 +272,12 @@ def content_expand() -> str:
     return f"{CONTENT_EXPAND_PARAMS},{page_labels.PAGE_LABELS_EXPAND}" if page_labels.PAGE_LABELS_WRITE else CONTENT_EXPAND_PARAMS
 
 
-# Items per page of the labels backfill (metadata only), and pages it reads per space and type in one sync: the rest
-# waits for the next sync at the stored cursor.
-PAGE_LABELS_BACKFILL_LIMIT = 50
-PAGE_LABELS_BACKFILL_PAGES_PER_SYNC = 20
+# Items per request of the labels pass (metadata only), and the requests one sync spends on it across every space and
+# type. About 3 points a call, 1,200 requests are some 3,600 of the 65,000 points an hour of the OAuth quota, well under
+# half of an hourly sync's share; at hourly syncs they read 10 million pages (200,000 requests) in about seven days,
+# inside PAGE_LABELS_FRESH_MS.
+PAGE_LABELS_ROTATION_LIMIT = 50
+PAGE_LABELS_ROTATION_REQUESTS_PER_SYNC = 1200
 
 # Page size Confluence gives an expanded v1 collection (children.attachment) when it names
 # no limit; CONTENT_EXPAND_PARAMS asks for none.
@@ -2602,6 +2605,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                 # Determine pagination parameters based on token type
                 start_offset, cursor_token = self._split_pagination_token(pagination_token)
+                # Before the request, so a label changed while it is in flight is never taken as read after the change.
+                listed_at = clock.now_ms()
 
                 if record_type == RecordType.CONFLUENCE_PAGE:
                     response = await datasource.get_pages_v1(
@@ -2706,7 +2711,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                         # Transform to WebpageRecord with update tracking
                         webpage_record_update = await self._process_webpage_with_update(
-                            item_data, record_type, existing_record, permissions
+                            item_data, record_type, existing_record, permissions, labels_read_at=listed_at
                         )
 
                         if not webpage_record_update.record:
@@ -3295,41 +3300,74 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             await tx_store.forget_page_labels(self.data_entities_processor.org_id, unread)
         self._labels_unread.difference_update(unread)
 
-    async def _backfill_page_labels(self, space_key: str, record_type: RecordType) -> None:
-        """Read the labels of a space's stored pages or blog posts, metadata only, and store them on their Webpage nodes.
+    async def _rotate_page_labels(self, space_keys: list[str]) -> None:
+        """Read the labels of every stored page and blog post again, in a pass that never ends, within one budget a sync.
 
-        A listing by last change reaches a page again only when it is edited, so the pages stored before labels were
-        written are read here: by creation, ``PAGE_LABELS_BACKFILL_LIMIT`` a request, at most
-        ``PAGE_LABELS_BACKFILL_PAGES_PER_SYNC`` requests a sync, from a cursor kept per space and type until the listing
-        ends. A page of the listing that is not read in full, or a failed write, keeps the cursor; a page whose labels
-        cannot be kept whole has its stored labels taken off."""
+        A label change moves no page version or modification time, so a listing by last change never sees one: a stored
+        list is only as fresh as this pass, and the reader takes one older than ``PAGE_LABELS_FRESH_MS`` as not known.
+        ``PAGE_LABELS_ROTATION_REQUESTS_PER_SYNC`` requests are shared by every space and type. The unit whose last whole
+        pass began longest ago goes first (one with none before any), since its lists are the oldest; each reads on from
+        its cursor at most once a sync, and one whose pass ends starts the next at the next sync.
+        """
         if not page_labels.PAGE_LABELS_WRITE:
             return
-        key = generate_record_sync_point_key(RecordType.WEBPAGE.value, "labels_backfill", f"{record_type.value}/{space_key}")
-        point = await self.pages_sync_point.read_sync_point(key) or {}
-        if point.get("done"):
-            return
+        units: list[tuple[int, str, RecordType, str, dict[str, Any]]] = []
+        for space_key in space_keys:
+            for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
+                key = generate_record_sync_point_key(
+                    RecordType.WEBPAGE.value, "labels_rotation", f"{record_type.value}/{space_key}")
+                point = await self.pages_sync_point.read_sync_point(key) or {}
+                last = point.get("lastPassStartedAt")
+                units.append((last if isinstance(last, int) and not isinstance(last, bool) else 0,
+                              space_key, record_type, key, point))
+        budget = PAGE_LABELS_ROTATION_REQUESTS_PER_SYNC
+        for _, space_key, record_type, key, point in sorted(units, key=lambda u: (u[0], u[1], u[2].value)):
+            if budget <= 0:
+                break
+            try:
+                budget -= await self._rotate_page_labels_of(space_key, record_type, key, point, budget)
+            except AtlassianQuotaExhausted:
+                raise
+            except Exception as e:
+                # The cursor stays, so the next sync reads on from where this one stopped.
+                log_skipped_part(self.logger, e, f"Could not read the labels of space {space_key}: {e}")
+                self._note_problem(f"Space {space_key}: couldn't read some page labels; the next sync goes on",
+                                   unread=False)
+
+    async def _rotate_page_labels_of(
+        self, space_key: str, record_type: RecordType, key: str, point: dict[str, Any], budget: int,
+    ) -> int:
+        """One unit's part of ``_rotate_page_labels``: from its cursor, by creation, ``PAGE_LABELS_ROTATION_LIMIT`` items
+        a request, metadata only, at most ``budget`` requests. Stores each stored page's labels with the time the request
+        was sent. A page of the listing that is not read in full, or a failed write, keeps the cursor; a page whose labels
+        cannot be kept whole has its stored labels taken off. Returns the requests made."""
         cursor: str | None = point.get("cursor") or None
+        started = point.get("passStartedAt")
+        if cursor is None or not isinstance(started, int) or isinstance(started, bool):
+            cursor, started = None, clock.now_ms()
         datasource = await self._get_fresh_datasource()
         list_content = datasource.get_pages_v1 if record_type == RecordType.CONFLUENCE_PAGE else datasource.get_blogposts_v1
-        written = 0
-        for _ in range(PAGE_LABELS_BACKFILL_PAGES_PER_SYNC):
+        written = requests = 0
+        while requests < budget:
             # A next link names an offset or a cursor, and the listing sends a cursor in preference to an offset.
             start, cursor_token = self._split_pagination_token(cursor)
+            # Before the request: a label changed while it is in flight is never taken as read after the change.
+            read_at = clock.now_ms()
+            requests += 1
             response = await list_content(space_key=space_key, start=start, cursor=cursor_token,
-                                          limit=PAGE_LABELS_BACKFILL_LIMIT, order_by="created", sort_order="asc",
+                                          limit=PAGE_LABELS_ROTATION_LIMIT, order_by="created", sort_order="asc",
                                           expand=page_labels.PAGE_LABELS_EXPAND)
             data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
             listed = read_page(data, listed_item_id) if data is not None else None
             if listed is None:
-                self._note_problem(f"Space {space_key}: couldn't read a page of the labels backfill; the next sync goes on",
+                self._note_problem(f"Space {space_key}: couldn't read a page of the labels pass; the next sync goes on",
                                    unread=False)
                 break
             stored = await self._stored_records_of(listed.results, with_attachments=False)
             if not stored and any(isinstance(item, dict) and item.get("id") for item in listed.results):
                 # The batch read answers every id it was asked for (None for one not stored); nothing back is an outage,
                 # not "none of these pages are stored", so the cursor stays.
-                self._note_problem(f"Space {space_key}: couldn't read which pages are stored for the labels backfill; "
+                self._note_problem(f"Space {space_key}: couldn't read which pages are stored for the labels pass; "
                                    "the next sync goes on", unread=False)
                 break
             nodes, unread = [], []
@@ -3340,7 +3378,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 read = page_labels.read_page_labels(item)
                 if read.labels is not None:
                     nodes.append({"id": record.id, "orgId": self.data_entities_processor.org_id,
-                                  page_labels.PAGE_LABELS_PROPERTY: read.labels})
+                                  page_labels.PAGE_LABELS_PROPERTY: read.labels,
+                                  page_labels.PAGE_LABELS_READ_AT_PROPERTY: read_at})
                 elif read.asked:
                     unread.append(record.id)
             if nodes or unread:
@@ -3354,15 +3393,19 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             next_url = (data.get("_links") or {}).get("next")
             next_cursor = self._extract_cursor_from_next_link(next_url) if next_url else None
             if next_url and (not next_cursor or next_cursor == cursor or not listed.results):
-                self._note_problem(f"Space {space_key}: couldn't follow the labels backfill; the next sync goes on",
+                self._note_problem(f"Space {space_key}: couldn't follow the labels pass; the next sync goes on",
                                    unread=False)
                 break
-            await self.pages_sync_point.update_sync_point(key, {"cursor": next_cursor or "", "done": "" if next_url else "1"})
             if not next_url:
+                # The pass ended: the next one starts at the next sync, from the first page created.
+                await self.pages_sync_point.update_sync_point(key, {**point, "cursor": "", "passStartedAt": "",
+                                                                    "lastPassStartedAt": started})
                 break
+            await self.pages_sync_point.update_sync_point(key, {**point, "cursor": next_cursor, "passStartedAt": started})
             cursor = next_cursor
-        self.logger.debug("confluence.labels_backfill.read", extra={"space_key": space_key,
-                                                                    "record_type": record_type.value, "written": written})
+        self.logger.debug("confluence.labels_rotation.read", extra={
+            "space_key": space_key, "record_type": record_type.value, "written": written, "requests": requests})
+        return requests
 
     async def _save_batch_checkpoint(
         self, sync_point_key: str, items: list[dict[str, Any]], *, nothing_skipped: bool,
@@ -3415,6 +3458,14 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 log_skipped_part(self.logger, e, f"Could not sync space {space.short_name}: {e}")
                 self._note_problem(f"Space {space.short_name}: sync failed ({str(e)[:200]}); the next sync tries again")
             self.progress.advance_units("space")
+        try:
+            await self._rotate_page_labels([space.short_name for space in spaces])
+        except AtlassianQuotaExhausted:
+            raise
+        except Exception as e:
+            # Every cursor stays, so the next sync reads on from where this one stopped.
+            log_skipped_part(self.logger, e, f"Could not read the page labels: {e}")
+            self._note_problem("Couldn't read some page labels; the next sync goes on", unread=False)
 
     async def _sync_space_content(self, space: RecordGroup) -> None:
         """One space's folders, pages and blog posts, then what left it.
@@ -3488,16 +3539,6 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 f"Space {space_key}: couldn't check for changed attachments; the next sync tries again",
                 unread=False,
             )
-
-        for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
-            try:
-                await self._backfill_page_labels(space_key, record_type)
-            except AtlassianQuotaExhausted:
-                raise
-            except Exception as e:
-                # The cursor stays, so the next sync reads on from where this one stopped.
-                log_skipped_part(self.logger, e, f"Could not backfill the labels of space {space_key}: {e}")
-                self._note_problem(f"Space {space_key}: couldn't read some page labels; the next sync goes on", unread=False)
 
     async def _retry_links_owed_or_note(self, space_key: str) -> bool:
         """``_retry_links_owed``; False when it failed, so the caller stores what is owed without the retry."""
@@ -4506,6 +4547,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         existing_record: Record | None = None,
         *,
         comments_indexed: bool | None = None,
+        labels_read_at: int | None = None,
     ) -> WebpageRecord | None:
         """
         Unified transform for page/blogpost data to WebpageRecord.
@@ -4515,6 +4557,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             record_type: RecordType.CONFLUENCE_PAGE or RecordType.CONFLUENCE_BLOGPOST
             existing_record: Optional existing record to check for updates
             comments_indexed: The comment setting for the revision; None reads the loaded indexing filters
+            labels_read_at: When the request that listed ``data`` with its labels was sent (epoch ms); None: its labels
+                are not taken, whatever it holds
 
         Returns:
             WebpageRecord object or None if transformation fails
@@ -4664,7 +4708,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self._now_blocks[item_id] = record_type
 
             labels = None
-            if page_labels.PAGE_LABELS_WRITE:
+            if page_labels.PAGE_LABELS_WRITE and labels_read_at is not None:
                 read = page_labels.read_page_labels(data)
                 labels = read.labels
                 if read.asked and labels is None and not is_new:
@@ -4696,6 +4740,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 is_dependent_node=False,  # Pages are root nodes
                 parent_node_id=None,  # Pages have no parent node
                 labels=labels,
+                labels_read_at=labels_read_at if labels is not None else None,
                 **confluence_people(data),
             )
 
@@ -5126,7 +5171,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         data: dict[str, Any],
         record_type: RecordType,
         existing_record: Record | None,
-        permissions: list[Permission]
+        permissions: list[Permission],
+        *,
+        labels_read_at: int | None = None,
     ) -> RecordUpdate:
         """Process webpage with change detection.
 
@@ -5141,7 +5188,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         """
         # Transform with existing record context
         webpage_record = self._transform_to_webpage_record(
-            data, record_type, existing_record
+            data, record_type, existing_record, labels_read_at=labels_read_at
         )
         if webpage_record:
             webpage_record.rewrite_permissions = True

@@ -10,7 +10,14 @@ from typing import Any, Dict, List, Literal, Optional, TypeVar
 from urllib.parse import quote
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, PrivateAttr, StrictInt, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 from app.config.constants.arangodb import (
     AccessRule,
@@ -35,6 +42,7 @@ from app.models.mail_state import MAIL_STATE_PROPERTIES
 from app.models.page_labels import (
     PAGE_LABEL_MAX_LENGTH,
     PAGE_LABELS_PROPERTY,
+    PAGE_LABELS_READ_AT_PROPERTY,
     PAGE_LABELS_STORED_MAX,
 )
 from app.models.source_dates import (
@@ -1736,6 +1744,16 @@ class WebpageRecord(Record):
     related_external_records: list[RelatedExternalRecord] | None = Field(default=None, description="Related records the page names; None keeps the stored ones (not persisted)")
     # None: not read on this save, so the stored list is kept; [] is a known "no labels" (app.models.page_labels).
     labels: list[str] | None = Field(default=None, description="The page's global labels; None keeps the stored ones")
+    # When the request that read ``labels`` was sent, epoch ms: set exactly when ``labels`` is, as the webpages rule holds.
+    labels_read_at: StrictInt | None = Field(default=None, ge=0, description="When the labels were read (epoch ms)")
+
+    @model_validator(mode="after")
+    def _labels_with_their_read_time(self) -> "WebpageRecord":
+        """The webpages rule refuses labels without their read time and a read time without labels: refused here, where
+        the record is built, rather than by the store on save."""
+        if (self.labels is None) != (self.labels_read_at is None):
+            raise ValueError("page labels and their read time go together")
+        return self
 
     @field_validator("labels")
     @classmethod
@@ -1771,7 +1789,7 @@ class WebpageRecord(Record):
             "_key": self.id,
             "orgId": self.org_id,
             # The literal key lets the schema audit read it (tests/unit/schema/test_writer_payload_audit.py).
-            **({"labels": list(self.labels)} if self.labels is not None else {}),
+            **({"labels": list(self.labels), "labelsReadAt": self.labels_read_at} if self.labels is not None else {}),
         }
 
     @staticmethod
@@ -1784,6 +1802,10 @@ class WebpageRecord(Record):
             connector_name = Connectors.KNOWLEDGE_BASE
 
         stored_labels = (webpage_doc or {}).get(PAGE_LABELS_PROPERTY)
+        read_at = (webpage_doc or {}).get(PAGE_LABELS_READ_AT_PROPERTY)
+        if not isinstance(stored_labels, list) or isinstance(read_at, bool) or not isinstance(read_at, int) or read_at < 0:
+            # A list whose read time is not stored is not known; loaded as neither, so a save of this record writes neither.
+            stored_labels = read_at = None
         return WebpageRecord(
             id=record_doc.get("id", record_doc.get("_key")),
             org_id=record_doc["orgId"],
@@ -1812,7 +1834,8 @@ class WebpageRecord(Record):
             preview_renderable=record_doc.get("previewRenderable", True),
             is_dependent_node=record_doc.get("isDependentNode", False),
             parent_node_id=record_doc.get("parentNodeId"),
-            labels=stored_labels if isinstance(stored_labels, list) else None,
+            labels=stored_labels,
+            labels_read_at=read_at,
             is_placeholder=record_doc.get("isPlaceholder", False),
             access_rule=read_access_rule(record_doc),
             edition_fields=edition_fields_of(record_doc),

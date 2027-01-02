@@ -54,7 +54,7 @@ from app.models.entities import (
     RecordGroup,
     User,
 )
-from app.models.page_labels import PAGE_LABELS_PROPERTY
+from app.models.page_labels import PAGE_LABELS_PROPERTY, PAGE_LABELS_READ_AT_PROPERTY
 from app.models.permission import EntityType, Permission, PermissionType
 from app.modules.attributes.claims import ClaimWriteOutcome
 from app.modules.attributes.values_pass import ChunkRead, write_chunk
@@ -712,12 +712,12 @@ class GraphTransactionStore(TransactionStore):
         return await self.graph_provider.batch_upsert_nodes(nodes, collection, transaction=self.txn)
 
     async def forget_page_labels(self, org_id: str, record_ids: Collection[str]) -> None:
-        """Take the stored labels off these pages' Webpage nodes: a read that could not be kept whole leaves them unknown,
+        """Take the stored labels, with their read time, off these pages' Webpage nodes: a read that could not be kept whole leaves them unknown,
         never the list an earlier read stored (app.models.page_labels). A page with no Webpage node is left as it is."""
         for record_id in record_ids:
             await self.graph_provider.update_node_fields_if(
                 record_id, CollectionNames.WEBPAGES.value, {}, (Cond("orgId", EQ, org_id),), transaction=self.txn,
-                unset=(PAGE_LABELS_PROPERTY,),
+                unset=(PAGE_LABELS_PROPERTY, PAGE_LABELS_READ_AT_PROPERTY),
             )
 
     async def name_default_knowledge_base(self, user_key: str, kb_key: str, expected: str | None) -> bool:
