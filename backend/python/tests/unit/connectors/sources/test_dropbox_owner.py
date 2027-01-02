@@ -122,13 +122,32 @@ async def test_the_owner_is_the_space_member_not_the_member_it_was_read_as(team:
     assert update.record.owners == [ANN]
 
 
+async def test_a_members_own_item_whose_member_is_not_listed_keeps_its_stored_owner(team: DropboxConnector) -> None:
+    # Still in the member's own space: the owner has not changed, only the team list read short.
+    update = await team._process_dropbox_entry(_file(), "dbmid:gone", "", "dbmid:gone", is_person_folder=True)
+    assert update.record.owners == []
+    assert OWNED in update.record.people_unknown
+
+
 @pytest.mark.parametrize(("entry", "group", "person_folder"), [
-    (_file(shared=True), "dbmid:ann", True),
-    (_file(), "84528192421", False),
+    (_file(shared=True), "dbmid:ann", True),  # moved into a shared folder
+    (_file(), "84528192421", False),  # in a team folder
 ])
-async def test_an_item_whose_owner_dropbox_does_not_tell_keeps_it_unknown(
+async def test_an_item_outside_a_members_own_space_drops_a_stored_owner(
         team: DropboxConnector, entry: object, group: str, person_folder: bool) -> None:
+    # Its owner is no longer the space member an earlier sync linked, so that link goes; with no owner edge the
+    # record reads as not known (PARTIAL_ROLE_WRITERS), never as nobody's.
     update = await team._process_dropbox_entry(entry, "dbmid:ann", "ann@example.com", group,
                                                is_person_folder=person_folder)
     assert update.record.owners == []
-    assert OWNED in update.record.people_unknown
+    assert OWNED not in update.record.people_unknown
+
+
+async def test_a_file_moved_from_a_members_own_space_into_a_shared_folder_loses_its_owner(
+        team: DropboxConnector) -> None:
+    before = await team._process_dropbox_entry(_file(), "dbmid:ann", "ann@example.com", "dbmid:ann",
+                                               is_person_folder=True)
+    after = await team._process_dropbox_entry(_file(shared=True), "dbmid:ann", "ann@example.com", "dbmid:ann",
+                                              is_person_folder=True)
+    assert before.record.owners == [ANN]
+    assert after.record.owners == [] and OWNED not in after.record.people_unknown
