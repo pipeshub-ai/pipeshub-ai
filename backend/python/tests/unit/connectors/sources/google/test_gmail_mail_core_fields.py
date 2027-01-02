@@ -214,6 +214,19 @@ def test_two_different_senders_name_no_sender() -> None:
     assert same["from_address"] == "a@x.com"
 
 
+def test_a_from_naming_several_authors_names_no_sender() -> None:
+    # RFC 5322 section 3.6.2: From is a mailbox-list, the author(s); a Sender field must go with more than one.
+    fields = gmail_core_fields(_message([
+        ("From", 'a@x.com, "Doe, B" <b@y.com>'), ("Sender", "a@x.com"), ("To", "c@d.com"),
+    ]), None)
+    assert fields["from_address"] is None and fields["from_domain"] is None
+    assert fields["to_addresses"] == ["c@d.com"]
+    quoted = gmail_core_fields(_message([("From", '"Doe, John" <j@x.com>')]), None)
+    assert quoted["from_address"] == "j@x.com"
+    twice = gmail_core_fields(_message([("From", "a@x.com, A@X.com")]), None)
+    assert twice["from_address"] == "a@x.com"
+
+
 def test_bcc_on_the_senders_copy_reaches_no_field() -> None:
     # Gmail keeps Bcc only on the sender's copy; no shared field holds it, so no recipient's reader reaches it.
     sent = _message([("From", "a@x.com"), ("To", "b@y.com"), ("Bcc", "hidden@z.example")], labelIds=["SENT"])
