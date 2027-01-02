@@ -46,6 +46,11 @@ from tests.unit.modules.retrieval.test_record_query_person_reference import (
     PeopleProvider,
 )
 
+#: The resolver as shipped, kept before the ``world`` fixture replaces it with a stand-in.
+REAL_MATCH_PEOPLE = people_op.match_people
+NOT_RESOLVED = ('"{name}" was not resolved for Owners. Names and emails resolve only for people linked by a role to a '
+                "record you can open. To see who this field names on records you can open, group by it.")
+
 OWNERS = _definition(f"{JIRA}/customfield_owners", "Owners", AttributeType.PERSON, cardinality=Cardinality.MANY)
 RELATED = _definition(f"{JIRA}/customfield_related", "Related", AttributeType.REFERENCE, cardinality=Cardinality.MANY)
 #: Restricted per user at the source: invisible to everyone, as a key that does not exist.
@@ -175,7 +180,7 @@ async def test_a_name_of_two_people_asks_which_one(world: dict[str, Any]) -> Non
 
 async def test_a_name_of_nobody_readable_is_said_and_nothing_runs(world: dict[str, Any]) -> None:
     ok, text = await _find(world, where=[{"field": OWNERS.key, "in": ["Zed Nobody"]}])
-    assert ok and 'No readable records are linked to a person matching "Zed Nobody"' in text
+    assert (ok, text) == (True, NOT_RESOLVED.format(name="Zed Nobody"))
     assert _holder_checks_only(world)
 
 
@@ -384,3 +389,29 @@ async def test_ranked_rows_and_possible_matches_show_people_by_name(
     assert attr.UNNAMED_PERSON not in text, text
     assert text.count("Alice Able") >= 3, text
     _no_stored_form(text)
+
+
+@pytest.mark.parametrize("name", ["Alice Able", "Zed Nobody"])
+async def test_a_name_that_resolves_to_nobody_readable_answers_alike_whether_or_not_the_person_exists(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    """Through the shipped resolver: Alice is in the directory but linked by a role to no record the asker can open,
+    Zed is in no directory at all. Neither answer tells them apart, required or inside an any_of."""
+    provider = world["provider"]
+
+    async def find_users(_org: str, asked: str, **_kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        return [{"id": "alice", "fullName": "Alice Able", "email": "alice@example.com"}] if asked == "Alice Able" else []
+
+    async def find_people(_org: str, _asked: str, **_kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        return []
+
+    async def no_role_records(_graph: object, _context: object, groups: list[Any], **_kw: Any) -> list[None]:  # noqa: ANN401
+        return [None for _ in groups]
+
+    provider.find_users, provider.find_people = find_users, find_people
+    monkeypatch.setattr(people_op, "match_people", REAL_MATCH_PEOPLE)
+    monkeypatch.setattr(people_op, "readable_person_offsets", no_role_records)
+    assert await _find(world, where=[{"field": OWNERS.key, "in": [name]}]) == (True, NOT_RESOLVED.format(name=name))
+    ok, text = await _find(world, where=[{"any_of": [{"field": OWNERS.key, "in": [name]},
+                                                     {"field": "priority", "in": ["LOW"]}]}], limit=5)
+    assert ok and NOT_RESOLVED.format(name=name) in text, text
