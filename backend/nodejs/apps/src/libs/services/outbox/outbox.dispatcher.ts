@@ -16,7 +16,10 @@ import {
   IMessageProducer,
   StreamMessage,
 } from '../../types/messaging.types';
-import { getOutboxRepository } from '../../repositories/outbox';
+import {
+  getOutboxRepository,
+  isOutboxConnectionLost,
+} from '../../repositories/outbox';
 import type {
   OutboxEventRow,
   OutboxInsertStream,
@@ -26,6 +29,7 @@ import type {
 import { onOutboxAppended } from '../../repositories/outbox/wake';
 import { mongoStoreMoving } from '../../repositories/fence';
 import { openOutboxInserts } from '../../repositories/outbox/mongo';
+import { OUTAGE_ERROR_AFTER_MS, OutageLevel } from '../../utils/outage-level';
 import { isReplicaSet } from '../../utils/replica-set';
 import { docStore, fallbackList } from '../../repositories/store-select';
 
@@ -211,6 +215,10 @@ export class OutboxDispatcher {
   private readonly batch: number;
   private readonly name: string;
   private unsubscribe: (() => void) | undefined;
+  /** The database being away, shared by the parallel passes: a claim that succeeds ends it. */
+  private readonly storeOutage = new OutageLevel(OUTAGE_ERROR_AFTER_MS, {
+    seesRecovery: true,
+  });
 
   constructor(
     private readonly producer: IMessageProducer,
@@ -327,6 +335,7 @@ export class OutboxDispatcher {
         // a store move (F3): no claim while the fence is not active; what is unsent is copied with its state at the cut
         if (this.stopped || (await mongoStoreMoving())) break;
         const events = await this.claim();
+        this.storeOutage.recovered();
         if (events.length === 0) {
           if (!this.rerun) break;
           this.rerun = false;
@@ -337,9 +346,17 @@ export class OutboxDispatcher {
     } catch (error) {
       // The loop itself failing (the database is unreachable, say) is not the
       // same as an event failing, and must not stop future ticks.
-      this.logger.error('Outbox dispatcher pass failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      const message = error instanceof Error ? error.message : String(error);
+      if (isOutboxConnectionLost(error)) {
+        // The next tick tries again: a WARNING each, one ERROR if the database stays away.
+        const level = this.storeOutage.failed();
+        this.logger[level]('Outbox dispatcher pass failed', {
+          error: message,
+          down_ms: this.storeOutage.downMs(),
+        });
+      } else {
+        this.logger.error('Outbox dispatcher pass failed', { error: message });
+      }
     } finally {
       this.running -= 1;
     }

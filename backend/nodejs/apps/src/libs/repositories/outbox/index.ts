@@ -1,9 +1,17 @@
 import { MongoOutboxRepository } from './mongo';
 import { PgOutboxRepository } from './pg';
+import { ConnectionLost, PoolTimeout } from '../../db/errors';
+import { isMongoConnectionLost } from '../mongo';
 import { pickStore } from '../store-select';
 import type { OutboxRepository } from './types';
 
 export type * from './types';
+
+/** Whether an outbox call failed because its database, MongoDB or PostgreSQL, could not be reached. */
+export const isOutboxConnectionLost = (error: unknown): boolean =>
+  error instanceof ConnectionLost ||
+  error instanceof PoolTimeout ||
+  isMongoConnectionLost(error);
 
 let repo: OutboxRepository | undefined;
 
