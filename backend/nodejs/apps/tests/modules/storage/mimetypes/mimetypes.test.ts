@@ -33,6 +33,8 @@ const ADDED_SINCE_MAIN: Record<string, string> = {
   p7m: 'application/pkcs7-mime',
   // TIFF's second extension, indexed with the raster image types (gif, bmp and tiff were stored before).
   tif: 'image/tiff',
+  // A zsh script joins the shell type (sh and bash were stored before).
+  zsh: 'application/x-sh',
 }
 
 // Extensions stored under another mime since the fixture: a new .log upload is read as capped
