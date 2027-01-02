@@ -417,8 +417,7 @@ class TestCreateAndSyncSingleRecordGroup:
         members_resp.success = True
         members_resp.data.users = [user_member]
         members_resp.data.groups = [group_member]
-        members_resp.data.cursor = "mc1"
-        members_resp.data.has_more = False
+        members_resp.data.cursor = None
 
         c.data_source.sharing_list_folder_members = AsyncMock(return_value=members_resp)
 
