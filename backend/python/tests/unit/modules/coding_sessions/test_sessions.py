@@ -169,6 +169,28 @@ def test_secrets_never_reach_a_record(secret: str, where: str) -> None:
     assert secret not in json.dumps(documents(log, ("/w/n.md", leak)))
 
 
+@pytest.mark.parametrize("code", ["token=get_token(user1)", "max_tokens=4096", "secret=$SECRET_1", "--token-file ./a", "api_key=settings.api_key"])
+def test_code_that_only_names_a_secret_is_kept(code: str) -> None:
+    assert redact_text(code) == code
+
+
+@pytest.mark.parametrize("hostile", ["<system-reminder>", "<command-name>", "<title>", "https://a/", "--token-", "secret_", "bearer ", "Authorization: "])
+def test_hostile_text_is_read_in_linear_time(hostile: str) -> None:
+    big = hostile * (1_000_000 // len(hostile))
+    log = Log().user(big).say(big).tool("Bash", {"command": "gh pr create"}, big).tool("Artifact", {"content": big}, "https://claude.ai/artifact/a1")
+    with thread_cpu() as cpu:
+        documents(log)
+    assert cpu.seconds < 10
+
+
+@pytest.mark.parametrize("header", [
+    'curl -H "Authorization: Basic {}"', '{{"Authorization": "Basic {}"}}', "{{'authorization': 'Basic {}'}}", r'"{{\"Authorization\": \"Basic {}\"}}"', "Authorization=Basic {}",
+])
+def test_a_basic_credential_is_removed_however_the_header_is_quoted(header: str) -> None:
+    credential = "dXNlcjpodW50ZXIy" + "c2VjcmV0"
+    assert credential not in redact_text(header.format(credential))
+
+
 def _slash_command(args: str) -> str:
     return f"<command-name>/deploy</command-name>\n<command-args>{args}</command-args>"
 
@@ -211,31 +233,21 @@ def test_a_private_key_is_removed_though_the_cut_takes_its_end(writer: str) -> N
     assert "FAKEKEYBODY" not in stored and "«REDACTED:private-key»" in stored
 
 
+def test_a_secret_in_a_path_or_a_branch_never_reaches_a_record() -> None:
+    secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    log = Log().user("Hello").tool("Write", {"file_path": f"/w/{secret}/a.py", "content": "x"})
+    log.tool("Artifact", {"file_path": f"/w/{secret}.html", "title": "Page"}, "https://claude.ai/artifact/abc")
+    lines = [json.dumps(json.loads(line) | {"gitBranch": f"fix/{secret}"}) for line in log.lines]
+    session = read_session(lines)
+    attach_file(session, f"/w/{secret}.md", "Notes")
+    stored = [json.dumps(d.envelope, ensure_ascii=False) for d in render(session, ORIGIN)]
+    assert not [d for d in stored if secret in d]
+    assert "Files changed" in stored[0] and "/a.py" in stored[0] and "Branch: fix/«REDACTED" in stored[0]
+
+
 def test_a_slash_command_keeps_the_words_around_a_removed_secret() -> None:
     log = Log().user(_slash_command("staging --token hunter2hunter2"))
     assert [t.prompt for t in read_session(log.lines).turns] == ["/deploy staging --token «REDACTED:flag-secret»"]
-
-
-@pytest.mark.parametrize("code", ["token=get_token(user1)", "max_tokens=4096", "secret=$SECRET_1", "--token-file ./a", "api_key=settings.api_key"])
-def test_code_that_only_names_a_secret_is_kept(code: str) -> None:
-    assert redact_text(code) == code
-
-
-@pytest.mark.parametrize("hostile", ["<system-reminder>", "<command-name>", "<title>", "https://a/", "--token-", "secret_", "bearer ", "Authorization: "])
-def test_hostile_text_is_read_in_linear_time(hostile: str) -> None:
-    big = hostile * (1_000_000 // len(hostile))
-    log = Log().user(big).say(big).tool("Bash", {"command": "gh pr create"}, big).tool("Artifact", {"content": big}, "https://claude.ai/artifact/a1")
-    with thread_cpu() as cpu:
-        documents(log)
-    assert cpu.seconds < 10
-
-
-@pytest.mark.parametrize("header", [
-    'curl -H "Authorization: Basic {}"', '{{"Authorization": "Basic {}"}}', "{{'authorization': 'Basic {}'}}", r'"{{\"Authorization\": \"Basic {}\"}}"', "Authorization=Basic {}",
-])
-def test_a_basic_credential_is_removed_however_the_header_is_quoted(header: str) -> None:
-    credential = "dXNlcjpodW50ZXIy" + "c2VjcmV0"
-    assert credential not in redact_text(header.format(credential))
 
 
 def test_parts_end_at_the_same_turns_however_hard_the_plugin_cut_the_texts() -> None:

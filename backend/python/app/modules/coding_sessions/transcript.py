@@ -402,4 +402,4 @@ def attach_file(session: Session, path: str, content: str) -> None:
     if not found and text.strip():
         key = short_hash("file:" + path)
         name = path.replace("\\", "/").rsplit("/", 1)[-1]
-        session.artifacts[key] = Artifact(key, "plan" if is_plan_path(path) else "file", name[:150], session.ended, path=path, text=text)
+        session.artifacts[key] = Artifact(key, "plan" if is_plan_path(path) else "file", redact_text(name)[:150], session.ended, path=path, text=text)
