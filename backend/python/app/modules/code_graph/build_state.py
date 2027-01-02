@@ -9,6 +9,8 @@ overwritten (O-6).
 """
 from __future__ import annotations
 
+import json
+import logging
 import random
 import time
 from dataclasses import dataclass
@@ -18,7 +20,8 @@ from uuid import uuid4
 
 from app.config.constants.arangodb import CollectionNames
 from app.modules.code_graph.version import EDGE_RULES_VERSION
-from app.utils.env_config import env_int
+from app.utils.env_config import env_int, env_positive_int
+from app.utils.error_class import failure_reason, log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -63,6 +66,11 @@ _SETTLE_ATTEMPTS = 3
 _OWED_FILES_RETRY_MS = 10 * 60_000
 _WAITING_RETRY_MAX_MS = 10 * 60_000        # a build waiting for memory or scratch disk is tried again within this
 _OWED_FILES_RETRY_MAX_MS = 6 * 3_600_000
+# Unfinished records whose count has not moved across this service's deferred checks for this long have stopped moving: the build
+# goes ahead without them (their re-sends are the indexing side's job) instead of waiting on them for ever.
+STUCK_AFTER_HOURS = env_positive_int("CODE_EDGE_BUILD_STUCK_AFTER_HOURS", 6)
+STUCK_AFTER_MS = STUCK_AFTER_HOURS * 3_600_000
+GAP_SAMPLE_MAX = 5
 
 
 class BuildOutcome(str, Enum):
@@ -135,9 +143,19 @@ class BuildState(NamedTuple):
     # When the last build that ran to the end started, including one that found nothing new and so kept the watermark
     # (``last_build``) where it was: the graph has seen every change made before this time.
     last_check: int | None = None
-    # The graph covers at least this commit: ``lastSyncedCommit`` when the last build that left no file out began (read before its
-    # drain check). A sync that lands during the build can add some of its own edges too.
+    # The graph covers at least this commit: ``lastSyncedCommit`` when the last build that left no file out (FAILED files aside)
+    # began (read before its drain check). A sync that lands during the build can add some of its own edges too.
     graph_commit: str | None = None
+    # The lowest count of the group's unfinished records across its deferred builds, and since when no check went below it: a
+    # floor that holds for ``STUCK_AFTER_MS`` is records that stopped moving, and the build goes ahead without them.
+    unfinished: int | None = None
+    unfinished_since: int | None = None
+    # What the last settled build left out for good, until a later build finds it gone: FAILED code files and stuck records it built
+    # around, and up to ``GAP_SAMPLE_MAX`` of them as {"path", "status"}, ordered by record key (stored as JSON strings: a Neo4j
+    # property cannot hold a map).
+    failed_files: int = 0
+    stuck_files: int = 0
+    gap_sample: tuple[dict[str, str], ...] = ()
 
 
 class PendingBuild(NamedTuple):
@@ -293,7 +311,8 @@ _STATE_FIELDS = (
     "edgeBuildLastError", "edgeBuildLeaseToken", "lastFullEdgeBuildAt", "edgeBuildVersion",
     "edgeBuildSelection", "edgeBuildSkipped", "edgeBuildFullDurationMs", "edgeBuildIncDurationMs",
     "edgeBuildIncRecords", "edgeBuildGeneration", "edgeBuildOwedAttempts",
-    "edgeBuildWaitedAttempts", "lastEdgeCheckAt", "graphCommit",
+    "edgeBuildWaitedAttempts", "lastEdgeCheckAt", "graphCommit", "edgeBuildUnfinished", "edgeBuildUnfinishedSince",
+    "edgeBuildFailedFiles", "edgeBuildStuckFiles", "edgeBuildGapSample",
 )
 
 
@@ -329,7 +348,24 @@ def _state_from_row(row: dict[str, Any]) -> BuildState:
         _ms_or_none(row.get("edgeBuildWaitedAttempts")) or 0,
         _ms_or_none(row.get("lastEdgeCheckAt")),
         _str_or_none(row.get("graphCommit")),
+        _ms_or_none(row.get("edgeBuildUnfinished")),
+        _ms_or_none(row.get("edgeBuildUnfinishedSince")),
+        _ms_or_none(row.get("edgeBuildFailedFiles")) or 0,
+        _ms_or_none(row.get("edgeBuildStuckFiles")) or 0,
+        _gap_sample(row.get("edgeBuildGapSample")),
     )
+
+
+def _gap_sample(value: object) -> tuple[dict[str, str], ...]:
+    out = []
+    for item in _str_tuple(value)[:GAP_SAMPLE_MAX]:
+        try:
+            entry = json.loads(item)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            out.append(entry)
+    return tuple(out)
 
 
 def _str_tuple(value: object) -> tuple[str, ...]:
@@ -516,6 +552,16 @@ class BuildStateStore:
             from app.modules.code_graph.edge_build_trigger import LeaseLostError
             raise LeaseLostError(f"the build of {record_group_id} lost the state before it could keep its selection")
 
+    async def forget_unfinished(self, record_group_id: str, *, lease_token: str) -> None:
+        """No record is unfinished: drop the stuck clock and the stuck count, while this lease still owns the state."""
+        applied = await self._graph.update_sync_point_if(
+            sync_point_key=sync_point_key_for(record_group_id), expected={"edgeBuildLeaseToken": lease_token},
+            sync_point_data={"edgeBuildUnfinished": None, "edgeBuildUnfinishedSince": None, "edgeBuildStuckFiles": None},
+            collection=CollectionNames.SYNC_POINTS.value)
+        if not applied:
+            from app.modules.code_graph.edge_build_trigger import LeaseLostError
+            raise LeaseLostError(f"the build of {record_group_id} lost the state before it could clear its stuck clock")
+
     async def settle_waiting(self, org_id: str, record_group_id: str, *, lease_token: str, now_ms: int,
                              outcome: BuildOutcome, reason: str, retry_after_ms: int = 60_000, waited: int = 0) -> bool:
         """No memory or scratch disk for a build now: it stays owed and is tried again, never counted as a failure.
@@ -534,22 +580,30 @@ class BuildStateStore:
     async def settle_built(self, org_id: str, record_group_id: str, *, lease_token: str,
                            start: BuildState, started_at_ms: int, advance_watermark: bool,
                            full: bool, result: EdgeBuildResult | None = None,
-                           skipped: Iterable[str] | None = None, graph_commit: str | None = None) -> bool:
+                           skipped: Iterable[str] | None = None, graph_commit: str | None = None,
+                           failed: int = 0, stuck: int = 0, gap_sample: Iterable[dict[str, str]] = ()) -> bool:
         """A build ran to the end (or found nothing to do).
 
         ``skipped`` files could not be processed: the repo is reported partial, stays owed, and they join the next
         selection. ``None`` means this settle built nothing and knows nothing new about them, so the persisted list is
         kept as it is; an empty list says every one was built. ``graph_commit`` is stamped only when no file is owed;
-        otherwise the commit of the last complete build stays.
+        otherwise the commit of the last complete build stays. ``failed`` FAILED code files and ``stuck`` records the build went
+        around also make it partial, but not owed: a reindex or a delete of one asks for its own build, which counts again.
         """
         owed_files = tuple(sorted(set(start.skipped if skipped is None else skipped)))
+        sample = [json.dumps(g, ensure_ascii=False) for g in list(gap_sample)[:GAP_SAMPLE_MAX]]
 
         owed_attempts = (start.owed_attempts + 1) if owed_files else 0
         gap_ms = min(_OWED_FILES_RETRY_MAX_MS, _OWED_FILES_RETRY_MS * 2 ** min(max(owed_attempts - 1, 0), 10))
 
         def data(now: BuildState) -> dict[str, Any]:
             out: dict[str, Any] = {
-                "edgeBuildStatus": (BuildOutcome.PARTIAL if owed_files else BuildOutcome.READY).value,
+                "edgeBuildStatus": (BuildOutcome.PARTIAL if owed_files or failed or stuck else BuildOutcome.READY).value,
+                "edgeBuildFailedFiles": failed or None,
+                "edgeBuildStuckFiles": stuck or None,
+                "edgeBuildGapSample": sample or None,
+                "edgeBuildUnfinished": None,
+                "edgeBuildUnfinishedSince": None,
                 "edgeBuildOwedAttempts": owed_attempts,
                 "edgeBuildWaitedAttempts": 0,
                 "edgeBuildSelection": None,       # the build completed: its persisted selection is spent
@@ -559,12 +613,16 @@ class BuildStateStore:
                 # Left-out files are retried by the reconciler later, not on the very next sweep.
                 "edgeBuildNextAttemptAt": int(time.time() * 1000) + gap_ms if owed_files else None,
                 # Surfaced: which state the repo is in and when it is tried next (never a file name or a path).
-                "edgeBuildLastError": (f"{len(owed_files)} file(s) have no readable facts; attempt {owed_attempts}, "
-                                       f"next in {gap_ms // 60_000} min") if owed_files else None,
+                "edgeBuildLastError": "; ".join(filter(None, (
+                    (f"{len(owed_files)} file(s) have no readable facts; attempt {owed_attempts}, "
+                     f"next in {gap_ms // 60_000} min") if owed_files else None,
+                    f"{failed} file(s) failed indexing" if failed else None,
+                    f"{stuck} file(s) stuck in indexing for over {STUCK_AFTER_HOURS} h" if stuck else None))) or None,
             }
             if skipped is not None:
                 out["edgeBuildSkipped"] = list(owed_files) or None
-            if graph_commit is not None and not owed_files:
+            # A build around stuck records does not cover the commit; FAILED files are reported, not waited for.
+            if graph_commit is not None and not owed_files and not stuck:
                 out["graphCommit"] = graph_commit
             # Also when the watermark stays: a check that found nothing new still saw every change made before it began.
             out["lastEdgeCheckAt"] = started_at_ms
@@ -586,19 +644,40 @@ class BuildStateStore:
                 out["edgeBuildLastEdgesRemoved"] = result.edges_removed
                 out["edgeBuildLastFilesReresolved"] = result.files_reresolved
             return out
-        return await self._settle(org_id, record_group_id, lease_token, data)
+        try:
+            return await self._settle(org_id, record_group_id, lease_token, data)
+        except Exception as exc:
+            if not sample:
+                raise
+            # The sample only names files for the agent note: a build that ran is not failed for it, so it settles without one.
+            if self._log:
+                log_failure(self._log, "code_edge_build.gap_sample_not_saved", exc, level=logging.WARNING,
+                            include_error_text=False, record_group_id=record_group_id)
+            sample = []
+            return await self._settle(org_id, record_group_id, lease_token, data)
 
     async def settle_deferred(self, org_id: str, record_group_id: str, *, lease_token: str,
-                              now_ms: int) -> bool:
-        """Files are still indexing; the last one to finish asks again."""
+                              now_ms: int, unfinished: int | None = None, since: int | None = None,
+                              error: str | None = None) -> bool:
+        """Files are still indexing; the last one to finish asks again. ``unfinished`` and ``since`` keep the stuck clock;
+        ``error`` says why a wait past it goes on (never a file name or a path)."""
         return await self._settle(org_id, record_group_id, lease_token, lambda _: {
             "edgeBuildStatus": BuildOutcome.WAITING_ON_INDEXING.value,
             "edgeBuildNextAttemptAt": now_ms + _DEFER_MS,
+            "edgeBuildUnfinished": unfinished,
+            "edgeBuildUnfinishedSince": since,
+            "edgeBuildLastError": error,
         })
 
     async def settle_failed(self, org_id: str, record_group_id: str, *, lease_token: str,
                             now_ms: int, error: BaseException) -> bool:
         """Count the failure and schedule the retry, or give up (O-5). The build stays owed."""
+        # Lazy: edge_builder is a heavy module.
+        from app.modules.code_graph.edge_builder import EdgeBuildAbortedError
+
+        # Our own abort message holds counts only; any other error's text can quote what a store was sent (file paths).
+        reason = str(error)[:500] if isinstance(error, EdgeBuildAbortedError) else failure_reason(error)
+
         def data(now: BuildState) -> dict[str, Any]:
             failures = now.attempts + 1
             retry_at = self._retry.next_attempt_at(failures, now_ms)
@@ -608,7 +687,7 @@ class BuildStateStore:
                 "edgeBuildPending": True,
                 "edgeBuildAttempts": failures,
                 "edgeBuildNextAttemptAt": retry_at,
-                "edgeBuildLastError": f"{type(error).__name__}: {error}"[:500],
+                "edgeBuildLastError": reason,
             }
         return await self._settle(org_id, record_group_id, lease_token, data)
 
