@@ -38865,7 +38865,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The OAuth access token lacks the `conversation:chat` scope (`HTTP_FORBIDDEN`).
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the OAuth access token lacks the `conversation:chat` scope (`HTTP_FORBIDDEN`).
           content:
             application/json:
               schema:
@@ -38910,7 +38910,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The OAuth access token lacks the `conversation:chat` scope (`HTTP_FORBIDDEN`).
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the OAuth access token lacks the `conversation:chat` scope (`HTTP_FORBIDDEN`).
           content:
             application/json:
               schema:
@@ -38995,7 +38995,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `conversation:chat`.
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `conversation:chat`.
           content:
             application/json:
               schema:
@@ -39092,7 +39092,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `conversation:chat`.
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `conversation:chat`.
           content:
             application/json:
               schema:
@@ -39165,7 +39165,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:read`, or the caller has no access (the knowledge base answer,
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:read`, or the caller has no access (the knowledge base answer,
             passed through).
           content:
             application/json:
@@ -39223,7 +39223,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:upload`, `kb:read`, `kb:write`, or the caller has no access (the
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:upload`, `kb:read`, `kb:write`, or the caller has no access (the
             knowledge base answer, passed through).
           content:
             application/json:
@@ -39276,7 +39276,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:read`, or the caller has no access (the knowledge base answer,
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:read`, or the caller has no access (the knowledge base answer,
             passed through).
           content:
             application/json:
@@ -39320,7 +39320,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:delete`, or the caller has no access (the knowledge base answer,
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:delete`, or the caller has no access (the knowledge base answer,
             passed through).
           content:
             application/json:
@@ -39361,7 +39361,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:read`, or the caller has no access (the knowledge base answer,
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:read`, or the caller has no access (the knowledge base answer,
             passed through).
           content:
             application/json:
@@ -39422,7 +39422,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:read`, or the caller has no access (the knowledge base answer,
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:read`, or the caller has no access (the knowledge base answer,
             passed through).
           content:
             application/json:
@@ -39477,7 +39477,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:upload`, `kb:read`, `kb:write`, or the caller has no access (the
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:upload`, `kb:read`, `kb:write`, or the caller has no access (the
             knowledge base answer, passed through).
           content:
             application/json:
@@ -39527,7 +39527,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:read`, or the caller has no access (the knowledge base answer,
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:read`, or the caller has no access (the knowledge base answer,
             passed through).
           content:
             application/json:
@@ -39582,7 +39582,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:write`, `kb:read`, or the caller has no access (the knowledge
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:write`, `kb:read`, or the caller has no access (the knowledge
             base answer, passed through).
           content:
             application/json:
@@ -39627,7 +39627,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:delete`, or the caller has no access (the knowledge base answer,
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:delete`, or the caller has no access (the knowledge base answer,
             passed through).
           content:
             application/json:
@@ -39702,7 +39702,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:read`, or the caller has no access (the knowledge base answer,
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:read`, or the caller has no access (the knowledge base answer,
             passed through).
           content:
             application/json:
@@ -39765,7 +39765,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:upload`, `kb:read`, or the caller has no access (the knowledge
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:upload`, `kb:read`, or the caller has no access (the knowledge
             base answer, passed through).
           content:
             application/json:
@@ -39832,7 +39832,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:read`, or the caller has no access (the knowledge base answer,
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:read`, or the caller has no access (the knowledge base answer,
             passed through).
           content:
             application/json:
@@ -39891,7 +39891,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:delete`, `kb:read`, or the caller has no access (the knowledge
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:delete`, `kb:read`, or the caller has no access (the knowledge
             base answer, passed through).
           content:
             application/json:
@@ -39959,7 +39959,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:upload`, `kb:read`, or the caller has no access (the knowledge
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:upload`, `kb:read`, or the caller has no access (the knowledge
             base answer, passed through).
           content:
             application/json:
@@ -40023,7 +40023,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:read`, or the caller has no access (the knowledge base answer,
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:read`, or the caller has no access (the knowledge base answer,
             passed through).
           content:
             application/json:
@@ -40074,7 +40074,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:read`, or the caller has no access (the knowledge base answer,
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:read`, or the caller has no access (the knowledge base answer,
             passed through).
           content:
             application/json:
@@ -40154,7 +40154,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `kb:read`, or the caller has no access (the knowledge base answer,
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `kb:read`, or the caller has no access (the knowledge base answer,
             passed through).
           content:
             application/json:
@@ -40220,7 +40220,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `project:read`, or the caller has no access (the knowledge base answer,
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `project:read`, or the caller has no access (the knowledge base answer,
             passed through).
           content:
             application/json:
@@ -40264,7 +40264,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token lacks `project:read`, or the caller has no access (the knowledge base answer,
+          description: The OpenAI-compatible API is turned off in Labs (`openai_api_disabled`), or the token lacks `project:read`, or the caller has no access (the knowledge base answer,
             passed through).
           content:
             application/json:

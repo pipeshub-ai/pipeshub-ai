@@ -2085,6 +2085,8 @@ export function createScheduledTurnPipelines(
           extensions.requestFields('firstSend'),
         ),
       ),
+      // A schedule saved while the choice was on stops carrying its effort once an admin turns the choice off.
+      reasoningEffortChoice,
       defaultChatModel,
       ...extensions.firstSend(container),
       guards.caller(),
@@ -2100,6 +2102,7 @@ export function createScheduledTurnPipelines(
           extensions.requestFields('firstSend'),
         ),
       ),
+      reasoningEffortChoice,
       ...extensions.firstSend(container),
       guards.caller(),
       legacyTurnMetrics('agent', prometheusChatPathMetrics),

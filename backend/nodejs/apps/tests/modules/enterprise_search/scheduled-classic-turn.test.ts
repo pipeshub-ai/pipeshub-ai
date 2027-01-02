@@ -25,6 +25,7 @@ import { CONVERSATION_TYPES } from '../../../src/modules/enterprise_search/servi
 import { realGuards } from './helpers/guarded-chat'
 import { turnDeps } from './helpers/turn-deps'
 import { forOrg } from '../../../src/libs/context/orgContext'
+import { reasoningEffortChoice } from '../../../src/modules/configuration_manager/utils/labs-flag'
 
 const MINTED = 'Bearer minted-for-alice'
 // An hour on: the turn's stream is stopped at its deadline, so a deadline already past would stop it at once.
@@ -140,6 +141,14 @@ describe('ADR-SCH-02 D3: a scheduled classic turn', () => {
     expect(
       await forOrg('0000000000000000000000ff', 'schedule', () => runner.status('0000000000000000000000ff', String(session._id), DEADLINE)),
     ).to.equal(null)
+  })
+
+  it('both routes drop a stored reasoning effort while an admin has turned the choice off', () => {
+    const pipelines = createScheduledTurnPipelines(container())
+    expect(pipelines.assistant).to.include(reasoningEffortChoice)
+    expect(pipelines.agent).to.include(reasoningEffortChoice)
+    // Before the route takes a model: the effort is gone before anything reads it.
+    expect(pipelines.assistant.indexOf(reasoningEffortChoice)).to.be.lessThan(pipelines.assistant.length - 1)
   })
 
   it('an agent schedule takes the agent chat route', async () => {
