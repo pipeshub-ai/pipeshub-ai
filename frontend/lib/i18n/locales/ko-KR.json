@@ -237,6 +237,7 @@
     "uploadFailedDefault": "업로드 실패",
     "uploadIncomplete": "업로드 미완료",
     "serverError": "서버에서 업로드에 실패했습니다",
+    "pictureNeedsModel": "이미지를 읽으려면 AI 모델이 필요합니다. 모델이 연결되면 이 이미지를 다시 업로드하세요.",
     "skippedFolderFailed": "건너뜀: 폴더 생성 실패",
     "genericFailureHint": "업로드에 실패했습니다. 다시 시도하거나 지원되는 파일 형식을 사용하세요.",
     "ariaFailed": "{{name}}, 업로드 실패",

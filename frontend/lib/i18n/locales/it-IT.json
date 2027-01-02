@@ -239,6 +239,7 @@
     "uploadFailedDefault": "Caricamento non riuscito",
     "uploadIncomplete": "Caricamento incompleto",
     "serverError": "Caricamento non riuscito sul server",
+    "pictureNeedsModel": "Per leggere le immagini serve un modello di IA. Quando ne sarà collegato uno, carica di nuovo questa immagine.",
     "skippedFolderFailed": "Ignorato: creazione della cartella non riuscita",
     "genericFailureHint": "Caricamento non riuscito. Riprova o usa un tipo di file supportato.",
     "ariaFailed": "{{name}}, caricamento non riuscito",

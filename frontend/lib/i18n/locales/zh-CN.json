@@ -237,6 +237,7 @@
     "uploadFailedDefault": "上传失败",
     "uploadIncomplete": "上传未完成",
     "serverError": "服务器端上传失败",
+    "pictureNeedsModel": "读取图片需要 AI 模型。连接模型后，请重新上传此图片。",
     "skippedFolderFailed": "已跳过：文件夹创建失败",
     "genericFailureHint": "上传失败。请重试或使用受支持的文件类型。",
     "ariaFailed": "{{name}}，上传失败",

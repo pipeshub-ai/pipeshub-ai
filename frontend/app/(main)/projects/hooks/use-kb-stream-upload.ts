@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { KnowledgeBaseApi } from '@/knowledge-base/api';
 import { useUploadStore, generateUploadId, dropRefusedUpload } from '@/lib/store/upload-store';
 import { SETUP_REQUIRED } from '@/lib/api/setup-required';
+import { refusedPictures } from '@/lib/api/upload-readiness';
 import { onSessionEnd } from '@/lib/api/session-cache';
 
 interface StreamedFileEventData {
@@ -44,8 +45,8 @@ export function useKbStreamUpload({ getKbId, onUploaded, projectId }: UseKbStrea
   const { t } = useTranslation();
 
   /**
-   * Resolves `false` when a sign-out cancelled the upload: the caller must then do nothing
-   * more for it (a follow-up request would run in the next person's session).
+   * Resolves `false` when nothing was sent or a sign-out cancelled the upload: the caller must then do
+   * nothing more for it (after a sign-out, a follow-up request would run in the next person's session).
    */
   const uploadFiles = useCallback(
     async (files: File[]): Promise<boolean> => {
@@ -82,7 +83,7 @@ export function useKbStreamUpload({ getKbId, onUploaded, projectId }: UseKbStrea
       }
 
       const uploadId = generateUploadId();
-      const entries = files.map((file) => ({ storeId: generateUploadId(), file }));
+      let entries = files.map((file) => ({ storeId: generateUploadId(), file }));
 
       useUploadStore.getState().upsertSession({
         uploadId,
@@ -110,6 +111,21 @@ export function useKbStreamUpload({ getKbId, onUploaded, projectId }: UseKbStrea
       );
       entries.forEach((e) => useUploadStore.getState().startUpload(e.storeId));
 
+      // Signing out cancels the upload: its result belongs to the person who started it.
+      const upload = new AbortController();
+      const stopOnSessionEnd = onSessionEnd(() => upload.abort());
+
+      const refused = await refusedPictures(entries);
+      if (!upload.signal.aborted) {
+        refused.forEach((e) => useUploadStore.getState().failUpload(e.storeId, t('uploadProgress.pictureNeedsModel')));
+        entries = entries.filter((e) => !refused.includes(e));
+        if (entries.length === 0) useUploadStore.getState().finalizeSession(uploadId);
+      }
+      if (upload.signal.aborted || entries.length === 0) {
+        stopOnSessionEnd();
+        return false;
+      }
+
       // `streamUpload` falls back to each file's own `.name` as its
       // `filePath` when no `filesMetadata` is passed — matches the key used
       // here to correlate streamed per-file events back to a tracker row.
@@ -119,9 +135,6 @@ export function useKbStreamUpload({ getKbId, onUploaded, projectId }: UseKbStrea
       let gotError: string | null = null;
       let streamError: Error | null = null;
       let anySuccess = false;
-      // Signing out cancels the upload: its result belongs to the person who started it.
-      const upload = new AbortController();
-      const stopOnSessionEnd = onSessionEnd(() => upload.abort());
 
       try {
         await KnowledgeBaseApi.streamUpload(
