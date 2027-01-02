@@ -151,6 +151,8 @@ class AgentContext(BaseModel):
     web_scope: Literal["answer", "run"] = "answer"
     # No provider is set up org-wide: the prompt says so, so the model answers instead of hunting for a web tool.
     web_search_unset: bool = False
+    # Listing tools the last tool load held back (`PeopleListGate`): each as ``(binding or None, path, reason)``.
+    held_tools: list[tuple[Any, str, str]] = Field(default_factory=list, exclude=True)
 
     # MCP servers — parallel to the toolset fields above. `mcp_servers` is the
     # attached/authenticated instance metadata (from `agent.py`'s chat handler);

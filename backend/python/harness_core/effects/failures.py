@@ -27,6 +27,10 @@ class ToolFailure(Exception):
         self.code: ToolErrorCode = code
 
 
+class ToolCallRefused(ToolFailure):
+    """A call refused on purpose before it ran: expected, so it is logged as a denial and not as a fault."""
+
+
 # Type names, matched anywhere in the MRO, of clients the harness reaches without importing them here.
 _UNREACHABLE_TYPES = frozenset({
     "ConnectError",  # httpx
@@ -160,4 +164,4 @@ def known_code(value: object) -> ToolErrorCode | None:
     return value if isinstance(value, str) and value in TOOL_ERROR_CODES else None  # pyright: ignore[reportReturnType]
 
 
-__all__ = ["ToolFailure", "known_code", "payload_error_code", "retry_after_s", "tool_error_code"]
+__all__ = ["ToolFailure", "ToolCallRefused", "known_code", "payload_error_code", "retry_after_s", "tool_error_code"]
