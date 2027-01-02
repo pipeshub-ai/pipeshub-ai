@@ -325,6 +325,7 @@ on:
       - 'backend/python/tests/unit/connectors/sources/test_salesforce_files_follow_their_record.py'
       - 'backend/python/tests/unit/connectors/sources/test_salesforce_private_files.py'
       - 'backend/python/tests/unit/connectors/sources/test_salesforce_restored_items.py'
+      - 'backend/python/tests/unit/connectors/attributes/box_world.py'
       - 'backend/python/tests/unit/connectors/attributes/cases.py'
       - 'backend/python/tests/unit/connectors/attributes/conformance.py'
       - 'backend/python/tests/unit/connectors/attributes/fakes.py'
