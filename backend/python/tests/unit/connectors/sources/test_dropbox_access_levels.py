@@ -247,8 +247,10 @@ class TestListingVersion:
 
         ((record, grants),) = team.data_entities_processor.on_new_records.await_args.args[0]
         assert grants_by_email(grants) == {"ann@x.com": PermissionType.READ}
+        # The row the earlier listing wrote for the same file: the same fields, indexed.
+        written_before = record.model_copy(update={"indexing_status": ProgressStatus.COMPLETED.value, "md5_hash": "stored-md5"})
         store = AsyncMock()
-        store.get_record_by_external_id = AsyncMock(return_value=stored)
+        store.get_record_by_external_id = AsyncMock(return_value=written_before)
         store.get_record_group_by_external_id = AsyncMock(return_value=None)
         processor = DataSourceEntitiesProcessor(MagicMock(), MagicMock(), AsyncMock())
         processor.org_id = "org-1"
