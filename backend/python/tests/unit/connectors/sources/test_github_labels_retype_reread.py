@@ -287,6 +287,7 @@ async def test_a_retype_sweep_under_a_modified_window_stays_out_of_coverage(
     from datetime import datetime, timezone
 
     window = datetime(2024, 1, 1, tzinfo=timezone.utc) if windowed else None
+    monkeypatch.setattr(la, "sync_window_start", lambda _filters: window)
     c = _connector()
     repo, sync, store = _owing_sweep(c, {"last_sync_time": 1_700_000_000_000, la.REREAD_OWED: True})
 
