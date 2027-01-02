@@ -8,6 +8,7 @@ from app.connectors.sources.google.drive.utils.drive_mime import (
     download_filename,
     drive_content_changed,
     export_extension_for,
+    export_mime_for,
     is_not_exportable,
     permission_for_drive_item,
     permission_for_shared_drive,
@@ -46,6 +47,43 @@ def test_resolve_extension(metadata: dict, extension: str | None) -> None:
 def test_a_native_file_is_still_exported_in_its_office_format(mime: str, export: str) -> None:
     assert export_extension_for(mime) == export
     assert export_extension_for(mime, pdf=True) == "pdf"
+
+
+DRAWING = "application/vnd.google-apps.drawing"
+SCRIPT = "application/vnd.google-apps.script"
+SCRIPT_JSON = "application/vnd.google-apps.script+json"
+
+
+@pytest.mark.parametrize(
+    ("mime", "export", "pdf"),
+    [
+        # https://developers.google.com/workspace/drive/api/guides/ref-export-formats
+        (DRAWING, "application/pdf", "application/pdf"),
+        (SCRIPT, SCRIPT_JSON, SCRIPT_JSON),  # JSON is Apps Script's only export format: no PDF
+    ],
+)
+def test_drawings_and_apps_script_are_exported_in_a_listed_format(mime: str, export: str, pdf: str) -> None:
+    assert classify_drive_mime(mime) is DriveNativeKind.EXPORTABLE
+    assert is_not_exportable(mime) is False
+    assert export_mime_for(mime) == export
+    assert export_mime_for(mime, pdf=True) == pdf
+
+
+@pytest.mark.parametrize(
+    "mime",
+    [FORM, "application/vnd.google-apps.site", "application/vnd.google-apps.map", "application/vnd.google-apps.jam",
+     "application/vnd.google-apps.vid", "application/vnd.google-apps.unknown"],
+)
+def test_types_the_export_table_does_not_list_stay_not_exportable(mime: str) -> None:
+    assert classify_drive_mime(mime) is DriveNativeKind.NOT_EXPORTABLE
+    assert export_mime_for(mime) is None
+
+
+@pytest.mark.parametrize("mime", [DOC, SHEET, SLIDES, DRAWING, SCRIPT])
+def test_the_indexer_reads_a_native_file_as_the_format_it_is_exported_in(mime: str) -> None:
+    from app.config import file_types
+
+    assert file_types.read_extension(mime, None) == export_extension_for(mime)
 
 
 def test_native_types_are_classified() -> None:

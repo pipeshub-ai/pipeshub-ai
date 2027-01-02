@@ -66,3 +66,23 @@ def test_a_native_doc_is_read_and_scheduled_as_before(name: str) -> None:
         assert file_types.tier(read, mime) == file_types.tier(ext, mime)
         assert file_types.kind(read, mime) == file_types.kind(ext, mime)
         assert file_types.labels_route(read, mime, record_name=name) == file_types.labels_route(ext, mime, record_name=name)
+
+
+DRAWING = "application/vnd.google-apps.drawing"
+SCRIPT = "application/vnd.google-apps.script"
+
+
+@pytest.mark.parametrize(("mime", "read", "route"), [(DRAWING, "pdf", file_types.Route.PDF),
+                                                      (SCRIPT, "json", file_types.Route.JSON)])
+def test_a_drawing_and_an_apps_script_file_are_read_as_their_export(mime: str, read: str, route: object) -> None:
+    payload = StreamMessage(eventType="newRecord", payload={"recordId": "r1", "mimeType": mime, "extension": None,
+                                                           "recordName": "Sketch.py"}).payload
+    assert payload["extension"] == read
+    dispatch = file_types.labels_route(payload["extension"], mime, record_name="Sketch.py")
+    assert dispatch is not None and dispatch.route is route
+    assert file_types.parse_format(mime, read) == read
+    decision = file_types.gate_decision(mime=mime, extension=read, record_name="Sketch.py", is_code_file=False,
+                                        code_file_extension=None)
+    assert decision.supported
+    assert parser_identity.parser_key(mime, None, "Sketch.py", "FILE") == parser_identity.parser_key(
+        "application/pdf" if mime == DRAWING else "application/json", read, "Sketch", "FILE")

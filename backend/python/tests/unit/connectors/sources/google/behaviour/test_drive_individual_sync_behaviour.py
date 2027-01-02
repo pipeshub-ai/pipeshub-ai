@@ -1416,6 +1416,30 @@ async def test_a_google_doc_named_like_source_code_stores_no_extension_and_expor
     assert await _body(export) == b"exported:doc body"
 
 
+@pytest.mark.parametrize(
+    ("mime", "export"),
+    [
+        ("application/vnd.google-apps.drawing", "application/pdf"),
+        ("application/vnd.google-apps.script", "application/vnd.google-apps.script+json"),
+    ],
+)
+async def test_a_drawing_and_an_apps_script_file_are_indexed_as_their_export(
+    drive: Harness, mime: str, export: str
+) -> None:
+    # ref-export-formats lists PDF for Drawings and JSON for Apps Script.
+    drive.world.add_item("native", "Sketch.py", parent=ROOT, owner=ME, mime=mime, content=b"native body")
+
+    await drive.sync()
+
+    record = drive.records.records["native"]
+    assert record.indexing_status != "AUTO_INDEX_OFF"
+    assert record.extension is None
+    connector = await drive.connector_()
+    response = await connector.stream_record(record)
+    assert response.media_type == export
+    assert await _body(response) == b"exported:native body"
+
+
 async def test_a_form_stays_visible_and_cannot_be_exported(drive: Harness) -> None:
     from fastapi import HTTPException
 

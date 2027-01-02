@@ -945,6 +945,49 @@ async def test_drive_native_doc_is_found_by_media_type_not_as_a_word_file(
     assert await stored_extension(native["id"]) is None
 
 
+async def test_drive_drawing_and_apps_script_are_indexed_as_their_export(
+    org: Org, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ref-export-formats lists PDF (among others) for Drawings and JSON for Apps Script: both are synced for indexing
+    and streamed as that export; a Form, which the table does not list, stays out of indexing."""
+    from app.connectors.sources.google.drive.team.connector import (
+        GoogleDriveTeamConnector,
+    )
+
+    point_google_at(monkeypatch, SIM)
+    sim = Sim()
+    await sim.call("DELETE", "/_sim/faults")
+    people = [p for p in await sim.call("GET", "/_sim/google/users") if p["active"]]
+    admin = next(p["email"] for p in people if p["is_admin"])
+    owner = next(p["email"] for p in people if not p["is_admin"])
+    await org.setup([(p["email"], p["display_name"]) for p in people])
+    as_owner = {"Authorization": f"Bearer sim:{owner}"}
+    folder = await sim.call("POST", "/drive/v3/files", {"name": f"Exports {uuid.uuid4().hex[:6]}", "parents": ["root"],
+                                                        "mimeType": "application/vnd.google-apps.folder"},
+                            headers=as_owner)
+    made = {}
+    for name, mime in (("Sketch", "application/vnd.google-apps.drawing"),
+                       ("Macros", "application/vnd.google-apps.script"),
+                       ("Survey", "application/vnd.google-apps.form")):
+        made[name] = (await sim.call("POST", "/drive/v3/files", {"name": name, "parents": [folder["id"]],
+                                                                 "mimeType": mime}, headers=as_owner))["id"]
+
+    connector = await org.add_connector(
+        GoogleDriveTeamConnector, Connectors.GOOGLE_DRIVE_WORKSPACE.value, "Google Workspace",
+        auth={"adminEmail": admin, "connectorScope": "team", "serviceAccountJson": GOOGLE_KEY},
+        sync={"folder_ids": {"operator": "in", "type": "list", "value": [folder["id"]]}})
+    await org.full_sync(connector)
+    docs = {str(d["externalRecordId"]): d for d in await org.records(connector.connector_id)}
+    assert {made["Sketch"], made["Macros"], made["Survey"]} <= set(docs), sorted(docs)
+    assert docs[made["Survey"]].get("indexingStatus") == "AUTO_INDEX_OFF"
+    for name in ("Sketch", "Macros"):
+        assert docs[made[name]].get("indexingStatus") != "AUTO_INDEX_OFF", (name, docs[made[name]].get("indexingStatus"))
+    streamed = await org.index(connector, kinds={"FILE"}, skip={made["Survey"]})
+    assert {docs[made["Sketch"]]["id"], docs[made["Macros"]]["id"]} <= set(streamed)
+    script_text = org.text.text[docs[made["Macros"]].get("virtualRecordId") or f"vr-{docs[made['Macros']]['id']}"]
+    assert "SERVER_JS" in script_text  # the Apps Script project as JSON, not a refusal
+
+
 # ---- Gmail -----------------------------------------------------------------------------------------------------
 
 def _service_account_key() -> tuple[str, str]:
