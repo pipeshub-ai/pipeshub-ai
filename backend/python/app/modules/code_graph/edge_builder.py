@@ -4412,7 +4412,7 @@ def _go_package_importers(index: SymbolIndex, imports: ImportResolution, touched
 
 def _vote_kept(repo_globals: RepoGlobals, prior: dict[str, str] | None) -> dict[str, str] | None:
     """The vote this build's Go edges stand under: the stored one when every Go file is held (an unreadable Go file, so
-    no Go edge is written under the vote just taken), else that vote. Relies on the vote holding every Go file (CG42)."""
+    no Go edge is written under the vote just taken), else that vote. Relies on the vote holding every Go file."""
     return prior if repo_globals.held else (repo_globals.go_modules or {})
 
 

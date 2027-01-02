@@ -442,7 +442,7 @@ async def test_python_an_intermediate_class_removed_rebinds_a_caller_through_a_s
                                                    + [f"+ {line}" for line in describe(graph, _edges(graph) - incremental)])
 
 
-# ---- the vote kept while every Go file is held (an unreadable Go file: CG42 writes no Go edge under that vote) ---------
+# ---- the vote kept while every Go file is held (an unreadable Go file: no Go edge is written under that vote) ------
 
 def test_a_held_vote_keeps_the_stored_one() -> None:
     stored, taken = {"": "example.com/app"}, {"": "other.org/x"}
