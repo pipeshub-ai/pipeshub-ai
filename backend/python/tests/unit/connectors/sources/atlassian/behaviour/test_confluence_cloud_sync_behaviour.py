@@ -80,6 +80,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from tests.support.log_capture import (
@@ -4384,10 +4385,13 @@ class TestArchivedPagesOnTheIncrementalPermissionPaths:
 
         assert "11" not in db.records, "the filters leave it out, so the full sync removes it as it does a current page"
 
+    @pytest.mark.parametrize("soft_delete", [False, True], ids=["hard-delete", "soft-delete"])
     async def test_an_archived_page_the_filters_leave_out_stays_removed_through_the_restriction_recheck(
-        self, api, db, checkpoints, search
+        self, api, db, checkpoints, search, soft_delete: bool,
     ) -> None:
-        """Removed during the listing, it is not there for the same sync's restriction re-check to read and save again."""
+        """Removed during the listing, it is not there for the same sync's restriction re-check to read and save again.
+        With soft delete it is still stored, in the connector's trash, and the re-check leaves it there."""
+        db.soft_delete = soft_delete
         connector = await self._archived_page_restricted_to_ana(api, db, checkpoints, search)
         self._exclude(connector, "11")
         checkpoints.sync_points.clear()
@@ -4398,7 +4402,10 @@ class TestArchivedPagesOnTheIncrementalPermissionPaths:
         await connector._sync_spaces_content([ENG])
         await connector._sync_permission_changes_from_audit_log([ENG])
 
-        assert "11" not in db.records
+        if soft_delete:
+            assert in_connector_trash(db.records["11"]), "the re-check does not restore it"
+        else:
+            assert "11" not in db.records
 
     @pytest.mark.parametrize("excluded", ["99", "11"])
     async def test_a_full_sync_keeps_an_archived_page_a_lagging_search_cannot_find_and_stays_owed(

@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
+from app.config.constants.arangodb import DeleteSource
 from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
 from app.models.permission import EntityType
 from app.services.graph_db.common.record_visibility import (
@@ -233,6 +234,8 @@ class FakeRecordsDb:
         # Records whose write the processor quarantined (schema refused): not stored, not raised, not seen.
         self.quarantined: set[str] = set()
         self.fail_delete_for: set[str] = set()
+        # True: a delete puts the record in the connector's trash, as the default soft delete does; a save restores it.
+        self.soft_delete = False
         self.fail_stored_permission_reads = False
         self.kept_records: list[str] = []
         # Stored content state by record id, and each batch the connector asked to write.
@@ -440,7 +443,11 @@ class FakeRecordsDb:
         self.deleted.append(record_id)
         for external_id, record in list(self.records.items()):
             if record.id == record_id:
-                del self.records[external_id]
+                if self.soft_delete:
+                    self.records[external_id] = record.model_copy(
+                        update={"is_deleted": True, "deleted_at": 1, "delete_source": DeleteSource.CONNECTOR})
+                else:
+                    del self.records[external_id]
 
     async def on_record_content_update(
         self, record: Record, permissions: list[Any] | None = None, *, content_changed: bool = True,
