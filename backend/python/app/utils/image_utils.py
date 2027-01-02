@@ -510,6 +510,26 @@ def _looks_like_svg(b64: str) -> bool:
     return "<svg" in head or "<?xml" in head
 
 
+def is_damaged_image(image_uri: str) -> bool:
+    """Whether a ``data:`` URI is a picture of a type indexing reads whose data does not decode (cut short, corrupt).
+
+    An SVG is not decoded here and a type indexing does not read (EMF, HEIC) is not damaged: neither counts. Nor does a
+    picture over ``MAX_DECODED_PIXELS``, which is not decoded. CPU-bound: run it off the event loop.
+    """
+    if check_data_uri(image_uri) is not ImageCheck.UNREADABLE:
+        return False
+    b64 = normalize_image_to_base64(image_uri) or ""
+    try:
+        if get_mime_type_from_base64(b64) is not None:
+            return True
+        if _looks_like_svg(b64):
+            return False
+    except Exception:  # not base64 at all: only the declared type is left to go by
+        logger.debug("Could not read the first bytes of an inline image", exc_info=True)
+    declared = image_uri.partition(",")[0].removeprefix("data:").split(";", 1)[0].strip().lower()
+    return declared == "image/jpg" or declared in LLM_IMAGE_MEDIA_TYPES
+
+
 def _rasterize_svg(b64: str, max_long_edge_px: int) -> str:
     """PNG base64 for an SVG.
 

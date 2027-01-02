@@ -17,6 +17,7 @@ from app.utils.image_utils import (
     get_image_info_from_url,
     get_mime_type_from_base64,
     is_below_content_size,
+    is_damaged_image,
     is_decorative_image,
     is_extreme_aspect_ratio,
     mime_to_extension,
@@ -108,6 +109,37 @@ class TestToLlmImageFormat:
     ])
     def test_supported_images_and_urls_pass_through(self, uri: str) -> None:
         assert to_llm_image_format(uri, max_long_edge_px=1568) == uri
+
+
+def _raster(fmt: str, *, cut: bool = False) -> bytes:
+    buffer = io.BytesIO()
+    Image.effect_noise((80, 80), 60).convert("RGB").save(buffer, format=fmt)
+    content = buffer.getvalue()
+    return content[: len(content) // 2] if cut else content
+
+
+def _uri(media_type: str, content: bytes) -> str:
+    return f"data:{media_type};base64,{base64.b64encode(content).decode()}"
+
+
+class TestIsDamagedImage:
+    @pytest.mark.parametrize(("fmt", "media_type"), [
+        ("PNG", "image/png"), ("JPEG", "image/jpeg"), ("JPEG", "image/jpg"), ("BMP", "image/bmp"),
+    ])
+    def test_a_picture_cut_short_is_damaged_and_a_whole_one_is_not(self, fmt: str, media_type: str) -> None:
+        assert is_damaged_image(_uri(media_type, _raster(fmt, cut=True))) is True
+        assert is_damaged_image(_uri(media_type, _raster(fmt))) is False
+
+    @pytest.mark.parametrize(("uri", "damaged"), [
+        (_uri("image/png", b"not a picture at all"), True),
+        ("data:image/png;base64,", True),
+        (_svg_uri(b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'), False),
+        (_uri("image/png", b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'), False),
+        ("data:image/svg+xml,%3Csvg%3E%3C/svg%3E", False),
+        (_uri("image/x-emf", b"\x01\x00\x00\x00" + b"\x00" * 40), False),
+    ], ids=["not-an-image", "empty", "svg", "svg-named-png", "svg-as-text", "type-not-read"])
+    def test_what_is_not_a_raster_image(self, uri: str, damaged: bool) -> None:
+        assert is_damaged_image(uri) is damaged
 
 
 class TestNormalizeImageToBase64:

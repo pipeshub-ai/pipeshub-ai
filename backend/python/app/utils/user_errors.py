@@ -395,7 +395,7 @@ _UNREAD_PICTURES_NOTE = (
 
 
 def unread_pictures_note() -> str:
-    """The note on a Word file's record when some of its pictures could not be read; a clean re-parse clears it."""
+    """The note on a file's record when some of its pictures could not be read; a clean re-parse clears it."""
     return _UNREAD_PICTURES_NOTE
 
 
