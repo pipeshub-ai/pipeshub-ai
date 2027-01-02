@@ -502,6 +502,20 @@
       "hint": "Der Inhalt wurde entfernt, weil eine Quelle, aus der er stammt, gelöscht wurde. Führe den Chat erneut aus, um ihn neu zu erstellen."
     }
   },
+  "pins": {
+    "title": "Angeheftete Dateien und Dashboards",
+    "seeAll": "Alle anzeigen",
+    "pin": "Anheften",
+    "unpin": "Lösen",
+    "pinNamed": "{{name}} anheften",
+    "unpinNamed": "{{name}} lösen",
+    "pinFailed": "Konnte nicht angeheftet werden",
+    "unpinFailed": "Konnte nicht gelöst werden",
+    "incomplete": "Einige angeheftete Elemente konnten nicht geladen werden. Sie sind weiterhin angeheftet.",
+    "loadFailed": "Ihre angehefteten Elemente konnten nicht geladen werden",
+    "dashboard": "Dashboard",
+    "file": "Datei"
+  },
   "notifications": {
     "title": "Benachrichtigungen",
     "close": "Benachrichtigungen schließen",

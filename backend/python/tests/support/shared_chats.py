@@ -15,12 +15,14 @@ if TYPE_CHECKING:
 
 class SharedChats:
     """Stands in for Node's route: ``opens`` holds the (org, reader's user id, record id) a live chat opens now,
-    ``undecided`` the record ids that are in more chats than it looks through. The check asks Node only where a chat's
+    ``undecided`` the record ids that are in more chats than it looks through, ``held_for`` the one owner a record's chats
+    hold it for, as Node opens a file only through a chat that holds it for the owner it is told (none said: any). The check asks Node only where a chat's
     grant counts, so that access is set here and not taken from what the build installs."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.opens: set[tuple[str, str, str]] = set()
         self.undecided: set[str] = set()
+        self.held_for: dict[str, str] = {}
         self.asked: list[dict[str, Any]] = []
         self.failure: BaseException | None = None
         monkeypatch.setattr(shared_chat_files, "get_chat_content_access", NoChatContentAccess)
@@ -33,7 +35,7 @@ class SharedChats:
         self.asked.append({"orgId": org_id, **body})
         if self.failure:
             raise self.failure
-        asked = [file["recordId"] for file in body["files"]]
+        asked = [f["recordId"] for f in body["files"] if self.held_for.get(f["recordId"], f["ownerId"]) == f["ownerId"]]
         return {
             "readable": [rid for rid in asked if (org_id, body["readerId"], rid) in self.opens],
             "undecided": [rid for rid in asked if rid in self.undecided],
