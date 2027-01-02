@@ -24,9 +24,14 @@ if TYPE_CHECKING:
 _WEB_LINK = re.compile(r"<https?://[^\s|>]+(?:\|[^>]*)?>", re.IGNORECASE)
 
 
+def live_file(file: dict[str, Any]) -> bool:
+    # A deleted file stays on its message as a tombstone: history serves it with mode "tombstone", and the file object
+    # documents the state as is_tombstoned (https://docs.slack.dev/reference/objects/file-object, read 2027-01-02).
+    return file.get("mode") != "tombstone" and file.get("is_tombstoned") is not True
+
+
 def has_attachments(messages: Iterable[dict[str, Any]]) -> bool:
-    # A deleted file stays on its message as a tombstone.
-    return any(f.get("mode") != "tombstone" for m in messages for f in m.get("files") or [] if isinstance(f, dict))
+    return any(live_file(f) for m in messages for f in m.get("files") or [] if isinstance(f, dict))
 
 
 def _web_address(value: object) -> bool:
@@ -74,4 +79,4 @@ def message_flags(messages: Iterable[dict[str, Any]]) -> dict[str, bool]:
     return {"has_attachments": has_attachments(held), "has_links": has_links(held), "has_edits": has_edits(held)}
 
 
-__all__ = ["has_attachments", "has_edits", "has_links", "message_flags"]
+__all__ = ["has_attachments", "has_edits", "has_links", "live_file", "message_flags"]

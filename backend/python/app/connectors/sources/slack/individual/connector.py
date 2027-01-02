@@ -114,6 +114,7 @@ from app.connectors.sources.slack.common.bursts import (
     thread_group_id,
     thread_record_ids,
 )
+from app.connectors.sources.slack.common.file_types import file_extension
 from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
 from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
 from app.connectors.sources.slack.common.message_flags import message_flags
@@ -2590,26 +2591,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
     def _resolve_file_extension(
         filename: str, slack_filetype: Optional[str]
     ) -> Optional[str]:
-        """
-        Determine the best extension for a Slack file.
-
-        Slack's ``filetype`` field sometimes returns ``'binary'`` for files it
-        doesn't recognise (e.g. .md, .yaml).  When that happens we derive the
-        extension from the filename instead.
-        """
-        UNRELIABLE_FILETYPES = {None, "", "binary", "undefined"}
-
-        # Always prefer filename-derived extension when Slack's is unreliable
-        fname_ext = None
-        if filename and "." in filename:
-            parts = filename.rsplit(".", 1)
-            if len(parts) > 1 and parts[1]:
-                fname_ext = parts[1].lower()
-
-        if slack_filetype and slack_filetype not in UNRELIABLE_FILETYPES:
-            return slack_filetype.lower()
-
-        return fname_ext
+        return file_extension(filename, slack_filetype)
 
     async def _process_file_raw(
         self,

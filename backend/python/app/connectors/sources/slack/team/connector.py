@@ -116,12 +116,13 @@ from app.connectors.sources.slack.common.bursts import (
     thread_record_ids,
     unsaved_ts,
 )
+from app.connectors.sources.slack.common.file_types import file_extension
 from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
 from app.connectors.sources.slack.common.full_sync_keep import (
     AppSkipBoundNotStoredError,
     SlackFullSyncKeepMixin,
 )
-from app.connectors.sources.slack.common.message_flags import message_flags
+from app.connectors.sources.slack.common.message_flags import live_file, message_flags
 from app.connectors.sources.slack.common.people import file_uploader, message_authors
 from app.connectors.sources.slack.common.rate_limits import Tier
 from app.connectors.sources.slack.common.stream_errors import (
@@ -2859,26 +2860,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
     def _resolve_file_extension(
         filename: str, slack_filetype: Optional[str]
     ) -> Optional[str]:
-        """
-        Determine the best extension for a Slack file.
-
-        Slack's ``filetype`` field sometimes returns ``'binary'`` for files it
-        doesn't recognise (e.g. .md, .yaml).  When that happens we derive the
-        extension from the filename instead.
-        """
-        UNRELIABLE_FILETYPES = {None, "", "binary", "undefined"}
-
-        # Always prefer filename-derived extension when Slack's is unreliable
-        fname_ext = None
-        if filename and "." in filename:
-            parts = filename.rsplit(".", 1)
-            if len(parts) > 1 and parts[1]:
-                fname_ext = parts[1].lower()
-
-        if slack_filetype and slack_filetype not in UNRELIABLE_FILETYPES:
-            return slack_filetype.lower()
-
-        return fname_ext
+        return file_extension(filename, slack_filetype)
 
     def _shared_conversation_ids(self, fd: dict[str, Any]) -> list[str]:
         """Conversation ids a file is shared into. Slack lists them under shares."""
@@ -3181,7 +3163,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # A deleted file keeps its id as a tombstone: it is marked, so the record loses it (and its
                 # has_file) at the next read, and a live file's part is what it always was.
                 "files": [
-                    {"tombstone": f.get("id")} if f.get("mode") == "tombstone" else f.get("id")
+                    f.get("id") if live_file(f) else {"tombstone": f.get("id")}
                     for f in m.get("files") or []
                 ],
             }

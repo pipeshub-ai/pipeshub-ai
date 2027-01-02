@@ -271,9 +271,9 @@ class TestResolveFileMimeType:
 
 
 class TestResolveFileExtension:
-    def test_normal_slack_filetype(self):
+    def test_name_wins_over_slack_type_code(self):
         from app.connectors.sources.slack.team.connector import SlackConnector
-        assert SlackConnector._resolve_file_extension("file.py", "python") == "python"
+        assert SlackConnector._resolve_file_extension("file.py", "python") == "py"
 
     def test_binary_filetype_falls_back_to_filename(self):
         from app.connectors.sources.slack.team.connector import SlackConnector
