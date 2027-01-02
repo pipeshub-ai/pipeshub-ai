@@ -1470,7 +1470,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self._mark_incomplete("Updating a connected person's Notion access failed.")
                 self._log_user_pass(connection.user_id, complete=False, skipped="update_failed")
 
-        others = await self._link_members_without_an_account({c.source_user_id for c in connections})
+        try:
+            others = await self._link_members_without_an_account({c.source_user_id for c in connections})
+        except Exception:
+            await self._withdraw_stale_connections()  # as above: no pass runs this time
+            raise
         await self._link_connected_users(connected, also_keep=others)
         await self._send_due_reminders({connection.user_id for connection, _ in connected})
         if not connected:

@@ -913,8 +913,12 @@ class TestPerUserRun:
         assert dropped == ["n3", "n9"]
 
     @pytest.mark.parametrize("failing", ["members", "active_users"])
-    async def test_a_failed_read_of_the_members_or_the_users_unlinks_nobody(self, failing: str) -> None:
-        connector, p1, p2, p3 = _run_setup([], {}, {})
+    async def test_a_failed_read_of_the_members_or_the_users_takes_only_stale_access(self, failing: str) -> None:
+        users = {"u1": SimpleNamespace(id="n1", email="ann@acme.com", full_name="Ann"),
+                 "u2": SimpleNamespace(id="n2", email="bob@acme.com", full_name="Bob")}
+        stale = _connection("u1", last_complete_listing_at=1, connected_at=1)
+        fresh = _connection("u2", email="bob@acme.com", last_complete_listing_at=10**13)
+        connector, p1, p2, p3 = _run_setup([stale, fresh], users, {})
         dep = connector.data_entities_processor
         dep.get_all_app_users.return_value = [SimpleNamespace(id="n4", email="new@acme.com")]
         down = ConnectionError("store")
@@ -924,6 +928,10 @@ class TestPerUserRun:
         with p1, p2, p3, patch(f"{_MOD}.get_members", new=members), pytest.raises(ConnectionError):
             await connector._run_per_user_sync()
         dep.withdraw_app_user_access.assert_not_awaited()
+        if failing == "active_users":  # without the flag a failed read answers []
+            dep.get_all_active_users.assert_awaited_once_with(raise_on_error=True)
+        # A view too old to trust still loses access, and only that one.
+        dep.withdraw_user_from_connector.assert_awaited_once_with("notion-1", "n1")
 
     async def test_members_that_cannot_be_stored_do_not_stop_the_connected_ones(self) -> None:
         _, dropped = await self._run_with_members(active=["ann@acme.com"], linked=[("n3", "bo@acme.com")], store_fails=True)
