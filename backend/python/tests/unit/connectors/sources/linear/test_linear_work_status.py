@@ -161,7 +161,8 @@ class TestIssueWorkStatus:
 
         ticket = connector._transform_issue_to_ticket_record(_issue(state=state), "team-1", None)
         stub = connector._build_ancestor_stub(
-            _issue(state=state), MagicMock(external_record_group_id="team-1", external_record_id=ISSUE["id"]))
+            _issue(state=state),
+            MagicMock(external_record_group_id="team-1", external_record_id=ISSUE["id"], id="node-1", version=0))
 
         assert ticket.status == status
         assert stub.status == status
