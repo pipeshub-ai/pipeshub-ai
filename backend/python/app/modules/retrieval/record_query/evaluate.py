@@ -922,9 +922,9 @@ def settle(conditions: list[Condition], row: Row, *, recall: bool = False) -> Ve
     the record holds no value of it either way, so where lacking it and the key not applying give the same answer
     (``in``, a range or ``missing: false``: a miss both ways) that answer is exact, and only where they differ
     (``missing: true``, a negation) does the record stay unknown. A store's attribute prune drops such a record for the
-    same reason, so the scan and the evaluator agree, past ``_MAX_UNDECIDED_READINGS`` keys too (``_either``, then
-    ``_misses_either_way``). Up to that many keys every joint reading is tried: a key named twice is read the same way
-    in both places, which ``_either``'s one pass cannot tell."""
+    same reason, so the scan and the evaluator agree, past ``_MAX_UNDECIDED_READINGS`` keys too (``_either``). Up to
+    that many keys every joint reading is tried: a key named twice is read the same way in both places, which
+    ``_either``'s one pass cannot tell."""
     verdict = _settle_carried(conditions, row, recall=recall)
     # Every undecided key the conditions name, not only those the verdict is open for: a definite part (a false
     # sibling in an all_of) may hide one whose readings would change the answer under a negation.
@@ -939,13 +939,11 @@ def settle(conditions: list[Condition], row: Row, *, recall: bool = False) -> Ve
             return verdict if verdict.value is value else Verdict(value)
         return verdict if verdict.value is None else Verdict(None, frozenset(keys))
     # Too many keys to read every way at once. Read each undecided key both ways at once instead, in one pass over the
-    # conditions (``_either``): an answer it gives holds under every reading. Else the prune's rule: a condition that
-    # must hold (or an any_of of them) missing under both readings of its own keys, one condition at a time.
+    # conditions (``_either``): an answer it gives holds under every reading. It finds every miss the prune drops a
+    # record for (a condition that must hold, or an any_of of them, missing under both readings of its own keys).
     either = _either(conditions, row, frozenset(keys), recall=recall)
     if either is not None:
         return verdict if verdict.value is either else Verdict(either)
-    if any(_misses_either_way(c, row, recall=recall) for c in _joined(conditions)):
-        return verdict if verdict.value is False else Verdict(False)
     return verdict if verdict.value is None else Verdict(None, frozenset(keys))
 
 
@@ -1032,27 +1030,6 @@ def _readings(conditions: list[Condition], row: Row, keys: list[str], *, recall:
     return [_settle_carried(conditions, attr.read_as(row, [k for i, k in enumerate(keys) if mask >> i & 1],
                                                      [k for i, k in enumerate(keys) if not mask >> i & 1]),
                             recall=recall) for mask in range(1 << len(keys))]
-
-
-def _misses_either_way(cond: Condition, row: Row, *, recall: bool) -> bool:
-    """Whether ``cond``, one condition that must hold, is a miss under every reading of the undecided keys it is open
-    for: an ``any_of`` when every branch is, an ``all_of`` when one part is, a double negation when what it negates is,
-    anything else by its own readings while they stay within the cap."""
-    verdict = _settle_carried([cond], row, recall=recall)
-    if verdict.value is not None:
-        return verdict.value is False
-    keys = [k for k in attr.undecided(row) if k in verdict.unknown_fields]
-    if not keys:
-        return False
-    if isinstance(cond, AnyOf):
-        return all(_misses_either_way(branch, row, recall=recall) for branch in cond.any_of)
-    if isinstance(cond, AllOf):
-        return any(_misses_either_way(part, row, recall=recall) for part in _joined(cond.all_of))
-    if isinstance(cond, Not) and isinstance(cond.not_, Not):
-        return _misses_either_way(cond.not_.not_, row, recall=recall)
-    if len(keys) > _MAX_UNDECIDED_READINGS:
-        return False
-    return {r.value for r in _readings([cond], row, keys, recall=recall)} == {False}
 
 
 def _settle_carried(conditions: list[Condition], row: Row, *, recall: bool = False) -> Verdict:

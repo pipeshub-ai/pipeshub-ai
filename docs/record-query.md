@@ -1157,10 +1157,10 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   and `evaluate.settle` judges the conditions
   under both readings (every reading of up to `_MAX_UNDECIDED_READINGS` such
   keys at once; past that each key read both ways wherever it is named, in
-  one pass, `evaluate._either`, so a sibling that decides every reading still
-  decides, and then each condition that must hold, or an `any_of` of them,
-  under the readings of its own keys: every record a prune drops is still
-  found a miss), so it is an exact miss where both leave it out (`in`, a
+  one pass, `evaluate._either`, exact where each key is named once, so a
+  sibling that decides every reading still decides and every record a prune
+  drops is still found a miss; a key named twice may then leave a record
+  unknown whose readings agree, never answered otherwise), so it is an exact miss where both leave it out (`in`, a
   range, `missing: false`) and unknown only where they differ (`missing: true`,
   a negation), and unknown when grouped by the key; a key not answering is unknown on every record inside the floor,
   never applying everywhere; at most `MAX_APPLICABILITY_CONTEXTS` contexts a
