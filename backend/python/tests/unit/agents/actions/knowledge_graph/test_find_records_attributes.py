@@ -1300,8 +1300,9 @@ async def test_a_group_whose_aggregate_leaves_out_an_unreadable_value_is_not_exa
     assert low == "- Low: 1, sum 8 (exact)", low
 
 
-async def test_records_whose_value_is_not_known_are_told_from_those_without_one_by_their_own_types(world: dict[str, Any]) -> None:
-    """Grouped by the key: each line without a group counts, types and values its own records, and the two add up."""
+async def test_records_whose_value_is_not_known_are_told_from_those_outside_the_key_by_their_own_types(world: dict[str, Any]) -> None:
+    """Grouped by the key: each line without a group counts, types and values its own records. A Jira file holds no
+    Jira field, whatever its stored claims say: it is outside the key, summed and lacking nothing, never ``(no <key>)``."""
     rows = world["provider"].rows
     rows[4]["recordType"] = rows[6]["recordType"] = "FILE"
     rows[4]["sourceAttributes"] = encode_map({SEVERITY: unreadable(Unreadable.READ_FAILED), POINTS: 13})
@@ -1309,12 +1310,13 @@ async def test_records_whose_value_is_not_known_are_told_from_those_without_one_
     rows[6]["sourceAttributes"] = encode_map({POINTS: 2})
     ok, text = await _find(world, group_by={"field": SEVERITY}, limit=0)
     lines = text.splitlines()
-    assert ok and f"- (no {SEVERITY}): 1 (exact): 1 FILE" in lines, text
-    assert f"- unknown ({SEVERITY} not read): 2 (exact): 1 FILE, 1 TICKET" in lines
+    assert ok and f"- ({SEVERITY} does not apply): 2 (exact): 2 FILE" in lines, text
+    assert f"- unknown ({SEVERITY} not read): 1 (exact): 1 TICKET" in lines
+    assert not any(line.startswith(f"- (no {SEVERITY})") for line in lines)
     ok, text = await _find(world, aggregate={"op": "sum", "field": POINTS}, group_by={"field": SEVERITY}, limit=0)
     lines = text.splitlines()
-    assert ok and f"- (no {SEVERITY}): 1, sum 2 (exact): 1 FILE" in lines, text
-    assert f"- unknown ({SEVERITY} not read): 2, sum 13, 1 with Story points not known (not exact): 1 FILE, 1 TICKET" in lines
+    assert ok and f"- ({SEVERITY} does not apply): 2 (exact): 2 FILE" in lines, text
+    assert f"- unknown ({SEVERITY} not read): 1, 1 with Story points not known (not exact): 1 TICKET" in lines
 
 
 async def test_an_unknown_value_of_a_key_that_answers_never_names_one_cause_or_promises_a_later_answer(

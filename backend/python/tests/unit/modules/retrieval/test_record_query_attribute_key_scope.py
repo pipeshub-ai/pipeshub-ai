@@ -1,7 +1,8 @@
 """A key applies only to the records in the scope it names (``app/modules/retrieval/attribute_key_scope.py``): a Notion key to the
 rows of its own data source, a Salesforce key to the records of its object. A record of the key's connector outside that
-scope is in neither ``missing`` nor ``missing: false``, is not unknown and is not counted as empty; a key that names no
-narrower scope (Jira's) applies to every record of its connector, as before (``docs/record-query.md``)."""
+scope is in neither ``missing`` nor ``missing: false``, is not unknown and is not counted as empty. So is a record of a
+type its connector writes no values on (``KEY_RECORD_TYPES``): a Jira attachment or comment holds no Jira key, while a
+Jira ticket is judged as before (``docs/record-query.md``)."""
 
 from __future__ import annotations
 
@@ -14,20 +15,28 @@ import pytest
 
 from app.config.constants.arangodb import Connectors
 from app.connectors.sources.notion.property_attributes import attribute_kit_for
+from app.models.entities import RecordType
 from app.modules.attributes.claims import encode_map
 from app.modules.attributes.definition import AttributeDefinition, AttributeType
 from app.modules.retrieval.attribute_key_scope import (
+    GROUP_ROW_KEY,
+    KEY_RECORD_TYPES,
+    KEYS_CONNECTOR_WIDE,
+    KEYS_FOR_EVERY_RECORD,
     KEYS_SCOPED_BY_OBJECT,
     KEYS_SCOPED_BY_PARENT,
+    KEYS_SCOPED_BY_REPOSITORY,
     in_key_scope,
 )
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.evaluate import (
     NO_VALUE,
     NOT_KEPT,
+    VALUE_UNKNOWN,
     aggregate_value,
     tally,
     unassigned,
+    without_group,
 )
 from app.modules.retrieval.record_query.model import RecordQuery
 from tests.unit.connectors.attributes import notion_world as world
@@ -145,13 +154,133 @@ def _jira(i: int, values: dict[str, Any] | None, *, record_type: str = "TICKET")
             "sourceAttributes": json.dumps(values) if values else None, "people": [], "organizations": [], "links": []}
 
 
-def test_a_connector_wide_key_is_missing_on_every_record_of_its_connector_as_before() -> None:
-    key = "jira-app/customfield_10001"
-    d = AttributeDefinition(key=key, label="Team", type=AttributeType.KEYWORD, connector_name="JIRA",
-                            connector_id="jira-app")
-    rows = [_jira(1, {key: "Web"}), _jira(2, None), _jira(3, None)]
-    assert _ask([{"field": key, "missing": True}], rows, {key: d}) == ({"j2", "j3"}, {})
-    assert in_key_scope("JIRA", key, {"recordType": "FILE"})
+JIRA_KEY = "jira-app/customfield_10001"
+JIRA_DEF = AttributeDefinition(key=JIRA_KEY, label="Team", type=AttributeType.KEYWORD, connector_name="JIRA",
+                               connector_id="jira-app")
+
+
+def test_a_jira_key_is_missing_on_every_ticket_of_its_connector_as_before() -> None:
+    rows = [_jira(1, {JIRA_KEY: "Web"}), _jira(2, None), _jira(3, None)]
+    assert _ask([{"field": JIRA_KEY, "missing": True}], rows, {JIRA_KEY: JIRA_DEF}) == ({"j2", "j3"}, {})
+    assert _ask([{"field": JIRA_KEY, "missing": False}], rows, {JIRA_KEY: JIRA_DEF}) == ({"j1"}, {})
+    assert in_key_scope("JIRA", JIRA_KEY, {"recordType": "TICKET"})
+    assert not in_key_scope("JIRA", JIRA_KEY, {"recordType": "FILE"})
+
+
+def _jira_world() -> list[dict[str, Any]]:
+    """A ticket with the key, one without, and an attachment and a comment of the same site, which Jira stores no field
+    values on."""
+    return [_jira(1, {JIRA_KEY: "Web"}), _jira(2, None), _jira(3, None, record_type="FILE"),
+            _jira(4, None, record_type="COMMENT")]
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_jira_file_or_comment_is_in_neither_missing_nor_its_negation(answered: bool) -> None:
+    rows = _jira_world()
+    defs = {JIRA_KEY: JIRA_DEF}
+    if answered:
+        assert _ask([{"field": JIRA_KEY, "missing": True}], rows, defs) == ({"j2"}, {})
+        assert _ask([{"field": JIRA_KEY, "missing": False}], rows, defs) == ({"j1"}, {})
+    else:
+        # While the key's values are read, only the tickets are unknown.
+        assert _ask([{"field": JIRA_KEY, "missing": True}], rows, defs, answered=False) == (set(), {JIRA_KEY: 2})
+    for name in ("j3", "j4"):
+        resolved = attr.resolve_row(dict(next(r for r in rows if r["_key"] == name)),
+                                    attr.AttributeBinding(defs, frozenset(defs) if answered else frozenset()))
+        assert not attr.applies(resolved, JIRA_KEY)
+
+
+def test_a_jira_file_or_comment_is_not_counted_as_lacking_the_key() -> None:
+    rows = _jira_world()
+    binding = attr.AttributeBinding({JIRA_KEY: JIRA_DEF}, frozenset({JIRA_KEY}))
+    found = tally(RecordQuery.model_validate({"where": [{"field": JIRA_KEY, "in": ["Web"]}]}),
+                  [attr.resolve_row(dict(r), binding) for r in rows])
+    assert {r["_key"] for r in found.matched} == {"j1"}
+    # Only the ticket without a value lacks it; the attachment and the comment are counted as outside the key.
+    assert dict(found.lacking) == {JIRA_KEY: 1}
+    assert dict(found.never_carried) == {JIRA_KEY: 2}
+    assert not found.unknown
+
+
+def test_grouped_by_a_jira_key_a_file_or_comment_is_apart_from_those_without_a_value() -> None:
+    rows = _jira_world()
+    binding = attr.AttributeBinding({JIRA_KEY: JIRA_DEF}, frozenset({JIRA_KEY}))
+    resolved = [attr.resolve_row(dict(r), binding) for r in rows]
+    query = RecordQuery.model_validate({"group_by": {"field": JIRA_KEY}})
+    by_why = {why: sorted(r["_key"] for r in lacking) for why, lacking in without_group(query, resolved).items()}
+    assert by_why == {NO_VALUE: ["j2"], NOT_KEPT: ["j3", "j4"]}
+    labels = {g.key: (g.label, g.count) for g in unassigned(query, resolved)}
+    assert labels == {NO_VALUE: (f"(no {JIRA_KEY})", 1), NOT_KEPT: (f"({JIRA_KEY} does not apply)", 2)}
+    unread = attr.AttributeBinding({JIRA_KEY: JIRA_DEF}, frozenset())
+    by_why = {why: sorted(r["_key"] for r in lacking) for why, lacking in
+              without_group(query, [attr.resolve_row(dict(r), unread) for r in rows]).items()}
+    assert by_why == {VALUE_UNKNOWN: ["j1", "j2"], NOT_KEPT: ["j3", "j4"]}
+
+
+POINTS_KEY = "jira-app/customfield_10016"
+POINTS_DEF = AttributeDefinition(key=POINTS_KEY, label="Points", type=AttributeType.NUMBER, connector_name="JIRA",
+                                 connector_id="jira-app")
+
+
+def test_an_aggregate_of_a_jira_key_neither_sums_nor_misses_a_file_or_comment() -> None:
+    rows = [_jira(1, {POINTS_KEY: 3}), _jira(2, None), _jira(3, None, record_type="FILE"),
+            _jira(4, None, record_type="COMMENT")]
+    binding = attr.AttributeBinding({POINTS_KEY: POINTS_DEF}, frozenset({POINTS_KEY}))
+    resolved = [attr.resolve_row(dict(r), binding) for r in rows]
+    query = RecordQuery.model_validate({"aggregate": {"op": "sum", "field": POINTS_KEY}})
+    assert aggregate_value(query, resolved) == (3.0, 1, 0)
+    unread = attr.AttributeBinding({POINTS_KEY: POINTS_DEF}, frozenset())
+    assert aggregate_value(query, [attr.resolve_row(dict(r), unread) for r in rows]) == (None, 0, 2)
+    # Grouped, the bucket of records outside the key sums nothing and lacks nothing.
+    outside = [r for r in resolved if r["_key"] in ("j3", "j4")]
+    assert aggregate_value(query, outside) == (None, 0, 0)
+
+
+# -- GitHub: one repository's labels
+
+
+GH_APP = "gh-app"
+
+
+def _issue(name: str, repo: str | None, values: dict[str, Any] | None) -> dict[str, Any]:
+    return {"_key": name, "recordName": name, "recordType": "TICKET", "connectorName": "GITHUB", "connectorId": GH_APP,
+            GROUP_ROW_KEY: f"{repo}-work-items" if repo else None,
+            "sourceAttributes": json.dumps(values) if values else None, "people": [], "organizations": [], "links": []}
+
+
+def test_a_github_label_key_applies_only_to_the_issues_of_its_repository() -> None:
+    from app.connectors.sources.github.issue_labels import (
+        attribute_kit_for as github_kit,
+    )
+
+    kit = github_kit(GH_APP, Connectors.GITHUB.value)
+    found = kit.definitions([{"repository_id": "101", "full_name": "acme/web", "labels": [{"id": 7, "name": "bug"}]},
+                             {"repository_id": "202", "full_name": "acme/api", "labels": []}])
+    defs = {d.key: d for d in found.definitions}
+    (web,) = [k for k, d in defs.items() if d.label == "Labels (acme/web)"]
+    rows = [_issue("web-bug", "101", {web: ["7"]}), _issue("web-none", "101", None), _issue("api-1", "202", None),
+            _issue("api-2", "202", None), _issue("nowhere", None, None)]
+    assert _ask([{"field": web, "missing": True}], rows, defs) == ({"web-none"}, {})
+    assert _ask([{"field": web, "missing": False}], rows, defs) == ({"web-bug"}, {})
+    # While the key is read, only its repository's issues are unknown.
+    assert _ask([{"field": web, "missing": True}], rows, defs, answered=False) == (set(), {web: 2})
+    query = RecordQuery.model_validate({"group_by": {"field": web}})
+    binding = attr.AttributeBinding(defs, frozenset(defs))
+    by_why = {why: sorted(r["_key"] for r in lacking)
+              for why, lacking in without_group(query, [attr.resolve_row(dict(r), binding) for r in rows]).items()}
+    assert by_why == {NO_VALUE: ["web-none"], NOT_KEPT: ["api-1", "api-2", "nowhere"]}
+    assert in_key_scope("GITHUB", web, {"recordType": "TICKET", GROUP_ROW_KEY: "101-work-items"})
+    assert not in_key_scope("GITHUB", web, {"recordType": "TICKET", GROUP_ROW_KEY: "1010-work-items"})
+
+
+def test_the_repository_groups_are_the_ones_github_files_records_in() -> None:
+    from app.connectors.sources.github_teams.repo_scope import REPO_CHILD_GROUP_SUFFIXES
+    from app.modules.retrieval import attribute_key_scope
+
+    from app.connectors.sources.github.issue_labels import KIND
+
+    assert attribute_key_scope._REPOSITORY_GROUP_SUFFIXES == REPO_CHILD_GROUP_SUFFIXES
+    assert attribute_key_scope._REPOSITORY_KEY_KIND == KIND
 
 
 # -- Salesforce: one object's field
@@ -184,9 +313,55 @@ def test_every_source_whose_field_ids_are_unique_only_per_kind_names_how_a_recor
     assert {Connectors.NOTION.value, Connectors.NOTION_PERSONAL.value} <= KEYS_SCOPED_BY_PARENT
 
 
-@pytest.mark.parametrize("name", sorted({*KEYS_SCOPED_BY_PARENT, *KEYS_SCOPED_BY_OBJECT}))
+@pytest.mark.parametrize("name", sorted({*KEYS_SCOPED_BY_PARENT, *KEYS_SCOPED_BY_OBJECT, *KEY_RECORD_TYPES,
+                                         *KEYS_FOR_EVERY_RECORD, *KEYS_SCOPED_BY_REPOSITORY, *KEYS_CONNECTOR_WIDE}))
 def test_every_scoped_connector_is_a_connector(name: str) -> None:
     assert name in {c.value for c in Connectors}
+
+
+#: Every source folder that writes a record's ``source_attributes`` (on the record, or as a values chunk), to the
+#: connector names its records carry. The Jira Cloud folder is also the personal connector's (a subclass).
+SOURCE_ATTRIBUTE_WRITERS: dict[str, set[str]] = {
+    "atlassian/jira_cloud": {Connectors.JIRA.value, Connectors.JIRA_PERSONAL.value, Connectors.JIRA_CLOUD_PERSONAL.value},
+    "custom_source": {Connectors.CUSTOM_SOURCE.value},
+    "github": {Connectors.GITHUB.value},
+    "linear": {Connectors.LINEAR.value},
+    "notion": {Connectors.NOTION.value, Connectors.NOTION_PERSONAL.value},
+    "salesforce": {Connectors.SALESFORCE.value},
+    "zendesk": {Connectors.ZENDESK.value},
+}
+_WRITES = re.compile(r"\bsource_attributes\s*=(?!=)|\bChunkRead\(")
+
+
+def test_every_connector_that_writes_source_attributes_is_in_a_scope_table() -> None:
+    """A connector missing from every table would have its keys read as missing on records it never writes values on
+    (a file, a comment): a new writer must say which of its records hold its keys."""
+    found: set[str] = set()
+    for path in SOURCES.rglob("*.py"):
+        if _WRITES.search(path.read_text(encoding="utf-8")):
+            parts = path.relative_to(SOURCES).parts
+            found.add("/".join(parts[:2]) if parts[0] == "atlassian" else parts[0])
+    assert found == set(SOURCE_ATTRIBUTE_WRITERS)
+    tables = {*KEY_RECORD_TYPES, *KEYS_SCOPED_BY_PARENT, *KEYS_SCOPED_BY_OBJECT, *KEYS_FOR_EVERY_RECORD}
+    for folder, names in SOURCE_ATTRIBUTE_WRITERS.items():
+        assert names <= tables, f"{folder}: {sorted(names - tables)} in no scope table"
+
+
+def test_every_writer_says_whether_its_keys_name_a_scope_narrower_than_the_connector() -> None:
+    """Each connector that writes values is in exactly one key-grammar table: its keys name a parent, an object or a
+    repository, or they are connector-wide for a stated reason. A new writer whose keys encode a scope cannot be left
+    reading every other scope's records as missing."""
+    grammar = [set(KEYS_SCOPED_BY_PARENT), set(KEYS_SCOPED_BY_OBJECT), set(KEYS_SCOPED_BY_REPOSITORY),
+               set(KEYS_CONNECTOR_WIDE)]
+    for folder, names in SOURCE_ATTRIBUTE_WRITERS.items():
+        for name in names:
+            assert sum(name in table for table in grammar) == 1, f"{folder}: {name} is in {sum(name in t for t in grammar)} key-grammar tables"
+    assert all(reason.strip() for reason in KEYS_CONNECTOR_WIDE.values())
+
+
+@pytest.mark.parametrize(("name", "types"), sorted(KEY_RECORD_TYPES.items()))
+def test_the_record_types_are_record_types(name: str, types: frozenset[RecordType]) -> None:
+    assert types and all(isinstance(t, RecordType) for t in types), name
 
 
 def test_the_salesforce_objects_are_the_ones_its_fields_are_read_for() -> None:
