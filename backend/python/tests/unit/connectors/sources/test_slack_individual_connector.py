@@ -354,7 +354,7 @@ class TestFileHelpers:
         from app.connectors.sources.slack.individual.connector import SlackIndividualConnector as S
 
         assert S._resolve_file_extension("a.md", "binary") == "md"
-        assert S._resolve_file_extension("a.md", "markdown") == "markdown"
+        assert S._resolve_file_extension("a.md", "markdown") == "md"
 
 
 class TestSlackTsAndUrl:

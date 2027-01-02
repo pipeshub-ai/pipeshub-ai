@@ -109,3 +109,8 @@ def test_a_file_deleted_in_place_changes_the_revision_and_a_live_one_keeps_it() 
     # Slack keeps a deleted file's id on its message; the reconcile compares revisions, so has_file must move it.
     assert SlackConnector._content_revision([gone]) != SlackConnector._content_revision([live])
     assert has_attachments([gone]) is False
+
+
+def test_a_file_marked_tombstoned_is_no_attachment() -> None:
+    assert has_attachments([{"files": [{"id": "F1", "is_tombstoned": True}]}]) is False
+    assert has_attachments([{"files": [{"id": "F1", "is_tombstoned": False}]}]) is True
