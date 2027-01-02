@@ -34,6 +34,7 @@ DATA_RETENTION_DEFAULTS: dict[str, int] = {
     "orphanGraphNodeMinAgeDays": 7,
     "tempDirMaxAgeHours": 24,
     "skillCandidateMaxAgeDays": 90,
+    "chatRetentionDays": 365,
 }
 
 # Floors keep a typo from emptying a store: userActivitiesDays stays above the 30-day refresh token lifetime,
@@ -50,6 +51,7 @@ BOUNDS: dict[str, tuple[int, int]] = {
     "orphanGraphNodeMinAgeDays": (1, 365),
     "tempDirMaxAgeHours": (1, 720),
     "skillCandidateMaxAgeDays": (1, 3650),
+    "chatRetentionDays": (7, 3650),
 }
 
 COUNT_KEYS = frozenset({"fileVersionsKeep"})

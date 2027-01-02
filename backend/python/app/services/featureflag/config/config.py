@@ -29,6 +29,7 @@ class CONFIG:
     # Defaults to enabled; admins may opt out from Labs. Agent Builder agents
     # use their own per-agent `sendUserContext` field instead of this flag.
     ENABLE_USER_CONTEXT = "ENABLE_USER_CONTEXT"
+    ENABLE_DEEP_RESEARCH = "ENABLE_DEEP_RESEARCH"
     ENABLE_KNOWLEDGE_PUBLICATIONS = "ENABLE_KNOWLEDGE_PUBLICATIONS"
     # The knowledge tab of the graph page. Defaults to disabled; admins turn it on in Labs.
     ENABLE_KNOWLEDGE_GRAPH_VIEW = "ENABLE_KNOWLEDGE_GRAPH_VIEW"

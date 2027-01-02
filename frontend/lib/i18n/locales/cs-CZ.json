@@ -4731,7 +4731,28 @@
         "message": "Během vašich úprav změnil Labs někdo jiný. Stránka teď ukazuje, co uložil, a vaše neuložené změny jsou zachovány navrch. Zkontrolujte je a uložte znovu.",
         "badge": "Změněno někým jiným"
       },
-      "loadError": "Nastavení Labs se nepodařilo načíst. Zkuste to znovu."
+      "loadError": "Nastavení Labs se nepodařilo načíst. Zkuste to znovu.",
+      "chatRetention": {
+        "title": "Mazat staré chaty",
+        "description": "Maže chaty, které nikdo nepoužil po stanovený počet dní, pro všechny v organizaci.",
+        "enabledLabel": "Mazat staré chaty automaticky",
+        "daysLabel": "Dny bez použití, po kterých se chat smaže",
+        "daysInvalid": "Zadejte celé číslo od {{min}} do {{max}}.",
+        "dryRunLabel": "Nejprve jen zkontrolovat, nic nemazat",
+        "dryRunHint": "Úloha jen spočítá chaty, které by smazala (nejvýše 500 za běh), a počet zapíše do protokolu serveru. Nastavení serveru může tento přepínač přepsat.",
+        "keeps": "Připnuté, archivované a dočasné chaty se nikdy nemažou. Sdílené a projektové chaty se počítají, pokud je jejich vlastník nepoužil.",
+        "afterwards": "Smazaný chat zmizí hned. Jeho soubory a data se vymažou po ochranné lhůtě, ale jen když úklid konverzací běží naostro, ne v náhledu.",
+        "save": "Uložit",
+        "saved": "Uloženo.",
+        "saveError": "Uchování chatů se nepodařilo uložit.",
+        "confirmTitle": "Smazat staré chaty?",
+        "confirmMessage": "Chaty nepoužité {{days}} dní se smažou pro všechny v organizaci. Smazané chaty nelze z aplikace obnovit. Připnuté, archivované a dočasné chaty zůstanou.",
+        "confirmButton": "Zapnout mazání",
+        "confirmPreviewTitle": "Zapnout náhled?",
+        "confirmPreviewMessage": "Náhled jen spočítá chaty nepoužité {{days}} dní a počet zapíše do protokolu serveru. Nic se nemaže, dokud náhled nevypnete.",
+        "confirmPreviewButton": "Zapnout náhled",
+        "readOnlyNote": "Toto nastavení platí pro celou instalaci. Změnit ho mohou jen správci, kteří instalaci spravují."
+      }
     },
     "authentication": {
       "loading": "Načítání nastavení ověřování…",

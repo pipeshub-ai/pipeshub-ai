@@ -4483,7 +4483,28 @@
         "message": "Jemand anderes hat Labs geändert, während Sie bearbeitet haben. Die Seite zeigt jetzt den gespeicherten Stand, Ihre ungespeicherten Änderungen bleiben erhalten. Prüfen Sie und speichern Sie erneut.",
         "badge": "Von jemand anderem geändert"
       },
-      "loadError": "Die Labs-Einstellungen konnten nicht geladen werden. Versuchen Sie es erneut."
+      "loadError": "Die Labs-Einstellungen konnten nicht geladen werden. Versuchen Sie es erneut.",
+      "chatRetention": {
+        "title": "Alte Chats löschen",
+        "description": "Chats löschen, die seit einer festgelegten Zahl von Tagen niemand genutzt hat, für alle in der Organisation.",
+        "enabledLabel": "Alte Chats automatisch löschen",
+        "daysLabel": "Tage ohne Nutzung, bevor ein Chat gelöscht wird",
+        "daysInvalid": "Geben Sie eine ganze Zahl von {{min}} bis {{max}} ein.",
+        "dryRunLabel": "Zuerst nur prüfen, nichts löschen",
+        "dryRunHint": "Die Aufgabe zählt nur die Chats, die sie löschen würde (höchstens 500 pro Lauf), und protokolliert die Zahl auf dem Server. Eine Servereinstellung kann diesen Schalter überschreiben.",
+        "keeps": "Angeheftete, archivierte und temporäre Chats werden nie gelöscht. Geteilte und Projekt-Chats zählen mit, wenn ihr Eigentümer sie nicht genutzt hat.",
+        "afterwards": "Ein gelöschter Chat verschwindet sofort. Seine Dateien und Daten werden nach der Schonfrist gelöscht, aber nur, solange die Bereinigung der Unterhaltungen echt läuft und nicht in der Vorschau.",
+        "save": "Speichern",
+        "saved": "Gespeichert.",
+        "saveError": "Die Chat-Aufbewahrung konnte nicht gespeichert werden.",
+        "confirmTitle": "Alte Chats löschen?",
+        "confirmMessage": "Chats, die {{days}} Tage nicht genutzt wurden, werden für alle in der Organisation gelöscht. Gelöschte Chats lassen sich in der App nicht wiederherstellen. Angeheftete, archivierte und temporäre Chats bleiben erhalten.",
+        "confirmButton": "Löschen aktivieren",
+        "confirmPreviewTitle": "Vorschau aktivieren?",
+        "confirmPreviewMessage": "Die Vorschau zählt nur die Chats, die {{days}} Tage nicht genutzt wurden, und protokolliert die Zahl auf dem Server. Es wird nichts gelöscht, bis Sie die Vorschau ausschalten.",
+        "confirmPreviewButton": "Vorschau aktivieren",
+        "readOnlyNote": "Diese Einstellung gilt für die gesamte Installation. Nur die Administratoren, die die Installation verwalten, können sie ändern."
+      }
     },
     "authentication": {
       "loading": "Authentifizierungseinstellungen werden geladen…",

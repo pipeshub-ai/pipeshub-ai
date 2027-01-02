@@ -19,6 +19,7 @@ export const DATA_RETENTION_DEFAULTS = {
   orphanGraphNodeMinAgeDays: 7,
   tempDirMaxAgeHours: 24,
   skillCandidateMaxAgeDays: 90,
+  chatRetentionDays: 365,
 } as const;
 
 export type DataRetentionKey = keyof typeof DATA_RETENTION_DEFAULTS;
@@ -39,6 +40,8 @@ export const DATA_RETENTION_BOUNDS: Readonly<
   orphanGraphNodeMinAgeDays: [1, 365],
   tempDirMaxAgeHours: [1, 720],
   skillCandidateMaxAgeDays: [1, 3650],
+  // Live chats are deleted only once the chatRetention task is turned on; a week is the shortest window.
+  chatRetentionDays: [7, 3650],
 };
 
 export const DATA_RETENTION_KEYS = Object.keys(
@@ -90,6 +93,7 @@ export const NODE_JANITOR_TASKS: readonly string[] = [
   'conversationDeletedAtBackfill',
   'legacyConversationDrop',
   'temporaryChatSweep',
+  'chatRetention',
   'interruptedChats',
   'projectFileAccess',
   'fileVersions',

@@ -32,7 +32,16 @@ import { RESPONSE_LANGUAGES } from './response-languages';
 
 // Radix Select items cannot have an empty value, so "no language set" travels as this.
 const NO_LANGUAGE = '__none__';
-import { LabsApi, MAX_FILE_SIZE_LIMIT_MB, bytesToMb, isLabsChanged, mbToBytes, type AvailableFlag } from './api';
+import {
+  LabsApi,
+  MAX_FILE_SIZE_LIMIT_MB,
+  bytesToMb,
+  isLabsChanged,
+  mbToBytes,
+  type AvailableFlag,
+  type DataRetentionPayload,
+} from './api';
+import { ChatRetentionSection } from './components/chat-retention-section';
 import { isBetaFlag } from './beta';
 import { LABS_SETTINGS_CHANGED } from '../components/durable-default-notice';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
@@ -321,6 +330,9 @@ export default function LabsPage() {
   const isDirty = useLabsStore((s) => s.isDirty);
   // Settings that cannot be read are one note; the admin's way out is to save the form again as a replacement.
   const [settingsError, setSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+  // The retention settings read with the rest of the page; the chat retention section saves them on its own.
+  const [retention, setRetention] = useState<DataRetentionPayload | null>(null);
+  const [retentionEditable, setRetentionEditable] = useState(true);
   const [replacing, setReplacing] = useState(false);
   const conflicts = useLabsStore((s) => s.conflicts);
   const savedFileUploadBytes = useLabsStore((s) => s.savedFileUploadBytes);
@@ -383,6 +395,8 @@ export default function LabsPage() {
         const settings = settingsResult.status === 'fulfilled' ? settingsResult.value : null;
         const flags = flagsResult.value;
         setLoadFailed(false);
+        setRetention(settings?.dataRetention ?? null);
+        setRetentionEditable(settings?.dataRetentionEditable !== false);
 
         // Merge server-provided flag values with descriptor defaults so every
         // available flag has an effective boolean value in the form.
@@ -689,6 +703,9 @@ export default function LabsPage() {
                 </Flex>
               </SettingsSection>
             </Box>
+
+            {/* ── Chat retention: delete chats nobody has used for a set time ── */}
+            <ChatRetentionSection retention={retention} editable={retentionEditable} onSaved={setRetention} />
 
             {/* ── Feature Flags Section ── */}
             {availableFlags.length > 0 && (

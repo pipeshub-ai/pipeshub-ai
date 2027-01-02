@@ -4594,6 +4594,27 @@
       }
     },
     "labs": {
+      "chatRetention": {
+        "title": "Elimina le chat vecchie",
+        "description": "Elimina le chat che nessuno usa da un certo numero di giorni, per tutti nell'organizzazione.",
+        "enabledLabel": "Elimina automaticamente le chat vecchie",
+        "daysLabel": "Giorni senza uso prima che una chat venga eliminata",
+        "daysInvalid": "Inserisci un numero intero da {{min}} a {{max}}.",
+        "dryRunLabel": "Prima solo controlla, non eliminare nulla",
+        "dryRunHint": "L'attività conta soltanto le chat che eliminerebbe (al massimo 500 per esecuzione) e registra il numero sul server. Un'impostazione del server può sovrascrivere questo interruttore.",
+        "keeps": "Le chat fissate, archiviate e temporanee non vengono mai eliminate. Le chat condivise e di progetto sono incluse se il proprietario non le ha usate.",
+        "afterwards": "Una chat eliminata scompare subito. I suoi file e dati vengono cancellati dopo il periodo di tolleranza, ma solo mentre la pulizia delle conversazioni è in esecuzione davvero, non in anteprima.",
+        "save": "Salva",
+        "saved": "Salvato.",
+        "saveError": "Impossibile salvare la conservazione delle chat.",
+        "confirmTitle": "Eliminare le chat vecchie?",
+        "confirmMessage": "Le chat non usate da {{days}} giorni verranno eliminate per tutti nell'organizzazione. Le chat eliminate non si possono ripristinare dall'app. Le chat fissate, archiviate e temporanee vengono mantenute.",
+        "confirmButton": "Attiva l'eliminazione",
+        "confirmPreviewTitle": "Attivare l'anteprima?",
+        "confirmPreviewMessage": "L'anteprima conta soltanto le chat non usate da {{days}} giorni e registra il numero sul server. Non viene eliminato nulla finché non disattivi l'anteprima.",
+        "confirmPreviewButton": "Attiva anteprima",
+        "readOnlyNote": "Questa impostazione vale per l'intera installazione. Solo gli amministratori che gestiscono l'installazione possono modificarla."
+      },
       "semanticCacheNotice": {
         "title": "Risposte coerenti con la cache semantica",
         "description": "Riutilizza i risultati di una ricerca precedente simile per risposte coerenti e ricerche ripetute più veloci. Ogni riutilizzo viene verificato rispetto a ciò che la persona è autorizzata a vedere."

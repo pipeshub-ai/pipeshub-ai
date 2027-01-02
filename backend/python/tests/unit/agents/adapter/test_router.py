@@ -283,6 +283,27 @@ class TestSelectLoopAndGoal:
         assert mode.compose_domain_agents is True
         assert captured["include_routing"] is False
 
+    async def test_deep_runs_as_react_while_deep_research_is_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Labs ENABLE_DEEP_RESEARCH off: an asked-for deep turn, and one the router would route to deep, run as react."""
+
+        async def _fake_parse_intent(*_args: object, **_kwargs: object) -> IntentRouteDecision:
+            return IntentRouteDecision(reasoning="r", rewritten_query="hello", route="deep")
+
+        monkeypatch.setattr("app.agents.agent_loop.router.parse_intent_and_route", _fake_parse_intent)
+        for chat_mode in ("deep", "auto"):
+            context = make_context(llm=FakeChatModel())
+            loop, _goal, _clarifying, mode = await select_loop_and_goal(
+                chat_mode=chat_mode, query="hello", llm=context.llm, context=context, deep_allowed=False,
+            )
+            assert mode.name == "react", chat_mode
+            assert not isinstance(loop, OrchestratorLoop), chat_mode
+        # On (the default) the router's own deep choice stands.
+        context = make_context(llm=FakeChatModel())
+        _loop, _goal, _clarifying, mode = await select_loop_and_goal(
+            chat_mode="auto", query="hello", llm=context.llm, context=context,
+        )
+        assert mode.name == "deep"
+
     async def test_auto_mode_requests_routing_classification_and_threads_tool_names(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:

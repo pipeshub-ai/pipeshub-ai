@@ -4538,7 +4538,28 @@
         "message": "Otra persona cambió Labs mientras editabas. La página muestra ahora lo que guardó, con tus cambios sin guardar conservados encima. Revísalos y vuelve a guardar.",
         "badge": "Cambiado por otra persona"
       },
-      "loadError": "No se pudo cargar la configuración de Labs. Inténtalo de nuevo."
+      "loadError": "No se pudo cargar la configuración de Labs. Inténtalo de nuevo.",
+      "chatRetention": {
+        "title": "Eliminar chats antiguos",
+        "description": "Elimina los chats que nadie ha usado durante un número de días, para todos en la organización.",
+        "enabledLabel": "Eliminar chats antiguos automáticamente",
+        "daysLabel": "Días sin uso antes de eliminar un chat",
+        "daysInvalid": "Introduce un número entero de {{min}} a {{max}}.",
+        "dryRunLabel": "Primero solo comprobar, sin eliminar nada",
+        "dryRunHint": "La tarea solo cuenta los chats que eliminaría (hasta 500 por ejecución) y registra el número en el servidor. Un ajuste del servidor puede anular este interruptor.",
+        "keeps": "Los chats fijados, archivados y temporales nunca se eliminan. Los chats compartidos y de proyecto cuentan si su propietario no los ha usado.",
+        "afterwards": "Un chat eliminado desaparece al instante. Sus archivos y datos se borran tras el periodo de gracia, pero solo mientras la limpieza de conversaciones se ejecute de verdad, no en vista previa.",
+        "save": "Guardar",
+        "saved": "Guardado.",
+        "saveError": "No se pudo guardar la retención de chats.",
+        "confirmTitle": "¿Eliminar chats antiguos?",
+        "confirmMessage": "Los chats sin uso durante {{days}} días se eliminarán para todos en la organización. Los chats eliminados no se pueden recuperar desde la aplicación. Los chats fijados, archivados y temporales se conservan.",
+        "confirmButton": "Activar la eliminación",
+        "confirmPreviewTitle": "¿Activar la vista previa?",
+        "confirmPreviewMessage": "La vista previa solo cuenta los chats sin uso durante {{days}} días y registra el número en el servidor. No se elimina nada hasta que desactives la vista previa.",
+        "confirmPreviewButton": "Activar vista previa",
+        "readOnlyNote": "Este ajuste se aplica a toda la instalación. Solo pueden cambiarlo los administradores que gestionan la instalación."
+      }
     },
     "authentication": {
       "loading": "Cargando ajustes de autenticación…",

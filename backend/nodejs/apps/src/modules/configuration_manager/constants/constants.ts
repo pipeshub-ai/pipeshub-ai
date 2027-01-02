@@ -320,6 +320,14 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     advanced: true,
   },
   {
+    key: 'ENABLE_DEEP_RESEARCH',
+    label: 'Deep Research',
+    description:
+      'Let chats use deep research and the deep mode, where the assistant plans the work and hands parts of it to sub-agents. When off, a deep turn (asked for, or picked by the assistant) runs in the standard mode instead; other modes are unchanged. Agent-harness runs are not covered yet.',
+    defaultEnabled: true,
+    advanced: true,
+  },
+  {
     key: 'ENABLE_SCHEDULED_RUNS',
     label: 'Scheduled and Triggered Agent Runs (Experimental)',
     description:

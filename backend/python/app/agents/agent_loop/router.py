@@ -237,6 +237,7 @@ async def select_loop_and_goal(
     transport_registry: "TransportRegistry | None" = None,
     intent_logger: logging.Logger | None = None,
     resume: bool = False,
+    deep_allowed: bool = True,
 ) -> tuple[LoopStrategy, Goal, list[AskUserQuestionItemInput], ModeDefinition]:
     """Single entry point `PipesHubAgentFactory.create()` calls to resolve
     `chatMode` to a concrete `LoopStrategy` AND the `Goal` the agent runs
@@ -303,6 +304,9 @@ async def select_loop_and_goal(
     still runs, because its tier picks the loop and the tools.
     """
     mode = resolve_mode(chat_mode)
+    if not deep_allowed and mode is not None and mode.name == "deep":
+        # Labs ENABLE_DEEP_RESEARCH off: an asked-for deep turn runs as react.
+        mode = resolve_mode("react") or _FALLBACK_MODE
 
     attachments = context.tool_state.get("attachments") or []
     settled = resume or context.tool_approval is not None or await get_chat_extension().before_goal(context, query, llm)
@@ -371,6 +375,8 @@ async def select_loop_and_goal(
             # caller ever reaches here without it (mirrors `classify_route()`'s
             # own failure fallback).
             mode = resolve_mode(decision.route or "react") or _FALLBACK_MODE
+            if not deep_allowed and mode.name == "deep":
+                mode = resolve_mode("react") or _FALLBACK_MODE
 
     loop = _build_loop(
         mode.loop_kind, llm, tool_names,

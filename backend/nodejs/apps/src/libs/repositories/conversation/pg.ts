@@ -2799,6 +2799,45 @@ export class PgConversationRepository
     );
   }
 
+  async softDeleteInactiveBefore(
+    orgId: string,
+    cutoff: number,
+    limit: number,
+    dryRun = false,
+  ): Promise<number> {
+    // A janitor run binds no org of its own: bind this one, in a fresh unit, as the other cross-org purges do.
+    return asOrg(orgId, () =>
+      inUnit(undefined, { write: !dryRun, fresh: true }, async (k) => {
+        assertOrg(k, orgId);
+        // shortcut: no (org_id, last_activity_at) index, so each org's run scans its chats; add one if orgs grow large.
+        if (dryRun) {
+          const { rows } = await k.query<{ n: string }>(
+            `/* pipeshub:conversation.inactive_sessions */ SELECT count(*)::text AS n FROM (SELECT id
+              FROM conversation.chat_sessions WHERE org_id = $1 AND NOT is_deleted AND NOT is_pinned
+              AND NOT is_temporary AND NOT is_archived AND last_activity_at < $2 ORDER BY last_activity_at LIMIT $3) picked`,
+            [k.orgId, new Date(cutoff), limit],
+          );
+          return Number(rows[0]?.n ?? 0);
+        }
+        const now = new Date();
+        const { rows } = await k.query<{ id: string }>(
+          `/* pipeshub:conversation.soft_delete_inactive */ UPDATE conversation.chat_sessions s SET is_deleted = true,
+            last_activity_at = $4, updated_at = $4, deleted_at = $5
+            FROM (SELECT id FROM conversation.chat_sessions WHERE org_id = $1 AND NOT is_deleted AND NOT is_pinned
+              AND NOT is_temporary AND NOT is_archived AND last_activity_at < $2 ORDER BY last_activity_at LIMIT $3 FOR UPDATE SKIP LOCKED) picked
+            WHERE s.org_id = $1 AND s.id = picked.id RETURNING s.id`,
+          [k.orgId, new Date(cutoff), limit, now, now.getTime()],
+        );
+        await this.sessionsChanged(
+          k,
+          'session.deleted',
+          rows.map((r) => r.id),
+        );
+        return rows.length;
+      }),
+    );
+  }
+
   private async softDeleteWhere(
     orgId: string,
     by: 'agent' | 'project' | 'owner',

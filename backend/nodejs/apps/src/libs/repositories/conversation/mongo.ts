@@ -2404,6 +2404,32 @@ export class MongoConversationRepository implements ConversationRepository {
     );
   }
 
+  async softDeleteInactiveBefore(
+    orgId: string,
+    cutoff: number,
+    limit: number,
+    dryRun = false,
+  ): Promise<number> {
+    if (!validIds(orgId)) return 0;
+    const inactive = {
+      orgId: oid(orgId),
+      isDeleted: { $ne: true },
+      lastActivityAt: { $lt: cutoff },
+      isPinned: { $ne: true },
+      isTemporary: { $ne: true },
+      isArchived: { $ne: true },
+    };
+    const ids = (
+      await ChatSession.find(inactive, { _id: 1 })
+        .sort({ lastActivityAt: 1 })
+        .limit(limit)
+        .lean()
+    ).map((r) => String(r._id));
+    if (dryRun || ids.length === 0) return ids.length;
+    // The conditions again: a chat pinned or used between the read and the write stays.
+    return this.softDeleteWhere({ ...inactive, _id: { $in: oids(ids) } }, null);
+  }
+
   private async softDeleteWhere(
     filter: Record<string, unknown>,
     deletedBy: string | null,

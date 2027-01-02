@@ -4597,7 +4597,28 @@
         "message": "Someone else changed Labs while you were editing. The page now shows what they saved, with your unsaved changes kept on top. Review and save again.",
         "badge": "Changed by someone else"
       },
-      "loadError": "Could not load Labs settings. Try again."
+      "loadError": "Could not load Labs settings. Try again.",
+      "chatRetention": {
+        "title": "Delete old chats",
+        "description": "Delete chats that nobody has used for a set number of days, for everyone in the organization.",
+        "enabledLabel": "Delete old chats automatically",
+        "daysLabel": "Days without use before a chat is deleted",
+        "daysInvalid": "Enter a whole number from {{min}} to {{max}} days.",
+        "dryRunLabel": "Preview first, delete nothing",
+        "dryRunHint": "The task only counts the chats it would delete (up to 500 per run) and logs the count on the server. A server setting can override this switch.",
+        "keeps": "Pinned, archived and temporary chats are never deleted. Shared and project chats are included when their owner has not used them.",
+        "afterwards": "A deleted chat disappears at once. Its files and data are erased after the grace period, but only while the conversation cleanup is running for real, not in preview.",
+        "save": "Save",
+        "saved": "Saved.",
+        "saveError": "Couldn't save chat retention.",
+        "confirmTitle": "Delete old chats?",
+        "confirmMessage": "Chats not used for {{days}} days will be deleted for everyone in the organization. Deleted chats can't be brought back from the app. Pinned, archived and temporary chats are kept.",
+        "confirmButton": "Turn on deletion",
+        "confirmPreviewTitle": "Turn on the preview?",
+        "confirmPreviewMessage": "The preview only counts the chats not used for {{days}} days and logs the number on the server. Nothing is deleted until you turn the preview off.",
+        "confirmPreviewButton": "Turn on preview",
+        "readOnlyNote": "This setting applies to the whole deployment. Only the administrators who manage the deployment can change it."
+      }
     },
     "authentication": {
       "loading": "Loading authentication settings…",
