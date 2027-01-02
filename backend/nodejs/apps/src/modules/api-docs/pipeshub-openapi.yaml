@@ -61459,7 +61459,9 @@ paths:
 
         Requires a valid bearer token. For OAuth tokens the `kb:read` scope
         must be present; regular JWT bearer tokens pass through without scope
-        enforcement. Only nodes the caller can access are listed.
+        enforcement. Only nodes the caller can access are listed. A token
+        without `connector:read` lists collections only, and `origins=CONNECTOR`
+        alone is refused with `403`.
 
         **Request checking**
 
@@ -61603,7 +61605,7 @@ paths:
             Valid values: `COLLECTION`, `CONNECTOR`
           schema:
             type: string
-          example: CONNECTOR
+          example: COLLECTION
         - name: connectorIds
           in: query
           required: false
@@ -62025,7 +62027,8 @@ paths:
 
         Requires a valid bearer token. For OAuth tokens the `kb:read` scope
         must be present; regular JWT bearer tokens pass through without scope
-        enforcement.
+        enforcement. A token without `connector:read` cannot open a connector's
+        nodes, and `origins=CONNECTOR` alone is refused with `403`.
 
         A parent the caller may not see, one in the trash, and one that does not
         exist are all answered `404` with the same body, so the route does not reveal
@@ -62186,7 +62189,7 @@ paths:
             Valid values: `COLLECTION`, `CONNECTOR`
           schema:
             type: string
-          example: "CONNECTOR"
+          example: "COLLECTION"
         - name: connectorIds
           in: query
           required: false
@@ -80887,6 +80890,14 @@ paths:
 
         **Permission scoping:**
 
+        An OAuth token or personal access token needs `connector:read` for
+        every record, and `kb:read` as well for a record in a collection (a
+        file uploaded to a knowledge base). A token without them is refused
+        with `403`. The operation lists both scopes, so an SDK using client
+        credentials always asks for both: its app must be granted both, even
+        to read only connector records, or the token request fails with
+        `invalid_scope`.
+
         The requesting user/token must have access to the record; access is
         verified via the knowledge graph before content is returned — a
         caller with a valid scope but no access to this specific record gets
@@ -80907,7 +80918,7 @@ paths:
       x-pipeshub-sdk: true
       security:
         - bearerAuth: []
-        - oauth2: [connector:read]
+        - oauth2: [kb:read, connector:read]
       parameters:
         - name: recordId
           in: path
@@ -81014,7 +81025,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            OAuth token is missing the `connector:read` scope; or, for a
+            OAuth token is missing the `connector:read` scope, or the
+            `kb:read` scope for a record in a collection; or, for a
             whole-record read, the caller reaches the record only through a
             publication for answers, which allows no raw read (the code
             `publication_answer_only`).

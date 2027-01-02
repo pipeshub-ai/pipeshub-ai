@@ -19,25 +19,15 @@ interface State {
 
 const RELOAD = '/api/v1/mail/updateSmtpConfig';
 
-const freePort = async (): Promise<number> => {
-  const server = http.createServer().listen(0, '127.0.0.1');
-  await new Promise((resolve) => server.once('listening', resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-};
-
 // Real processes: the parent, and the two it starts (api-processes.child.ts), behind one port.
 describe('several API processes behind one port', function () {
   this.timeout(90_000);
 
   let parent: ChildProcess;
-  let port = 0;
   let output = '';
   let exitCode: Promise<number | null>;
 
   const run = async (env: NodeJS.ProcessEnv = {}): Promise<void> => {
-    port = await freePort();
     output = '';
     parent = spawn(
       process.execPath,
@@ -50,7 +40,6 @@ describe('several API processes behind one port', function () {
         env: {
           ...process.env,
           TS_NODE_TRANSPILE_ONLY: 'true',
-          TEST_PORT: String(port),
           TEST_SLOW_START_MS: '0',
           ...env,
         },
@@ -78,6 +67,9 @@ describe('several API processes behind one port', function () {
     }
   };
 
+  // The port the processes share. The system picks it as the first one listens, so no other test can take it in between.
+  const port = (): number => Number(/^port (\d+) /m.exec(output)![1]);
+
   // A connection of its own per call: which process answers is decided when a connection opens.
   const call = (
     method: string,
@@ -87,7 +79,14 @@ describe('several API processes behind one port', function () {
     new Promise((resolve, reject) => {
       http
         .request(
-          { host: '127.0.0.1', port, method, path: url, headers, agent: false },
+          {
+            host: '127.0.0.1',
+            port: port(),
+            method,
+            path: url,
+            headers,
+            agent: false,
+          },
           (res) => {
             let body = '';
             res.on('data', (data: Buffer) => {
