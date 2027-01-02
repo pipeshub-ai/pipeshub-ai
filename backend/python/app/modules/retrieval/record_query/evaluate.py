@@ -716,13 +716,20 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
 
 
 def _without_branches_outside_their_keys(parts: list[Verdict]) -> list[Verdict]:
-    """An ``any_of``'s branches with a branch whose attribute keys all do not apply to the record read as no match, while
-    another branch does apply: the record is judged by the keys it is in, so ``not(any_of(a, b))`` over two scopes' keys
-    matches each scope's records that its own branch misses. With no branch applying the record stays outside."""
-    outside = [p.value is None and bool(p.unknown_fields) and all(_outside_key(f) for f in p.unknown_fields) for p in parts]
+    """An ``any_of``'s branches without those whose attribute keys all do not apply to the record, while another branch
+    does apply: such a branch is no branch of the record's, so ``not(any_of(a, b))`` over two scopes' keys judges each
+    scope's records by their own branch alone, what it lacks and matches on included. With no branch applying the
+    record stays outside. An ``all_of`` keeps them: a condition on a key the record is outside of cannot hold, as the
+    store's prune reads it."""
+    outside = [_outside_mark(p) for p in parts]
     if not any(outside) or all(outside):
         return parts
-    return [Verdict(False) if out else p for p, out in zip(parts, outside, strict=True)]
+    return [p for p, out in zip(parts, outside, strict=True) if not out]
+
+
+def _outside_mark(verdict: Verdict) -> bool:
+    """A verdict left open only because the record is outside the attribute keys it reads (``_outside_attribute``)."""
+    return verdict.value is None and bool(verdict.unknown_fields) and all(_outside_key(f) for f in verdict.unknown_fields)
 
 
 def _outside_key(name: str) -> bool:
