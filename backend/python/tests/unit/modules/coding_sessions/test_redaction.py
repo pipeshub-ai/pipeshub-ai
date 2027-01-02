@@ -145,6 +145,11 @@ def test_a_curl_password_may_start_as_code_or_hold_a_line_break(password: str) -
 
 @pytest.mark.parametrize("command", [
     r'curl -H "foo\\" -u app:{} https://x.test', r"curl -H 'foo\\' -u app:{} https://x.test", r'curl -H "X: C:\\" -u app:{} https://x.test', r"curl -H 'foo\' -u app:{} https://x.test",
+    r'curl -H "don\"t" -u app:{} https://x.test', r"curl -H 'don'\''t' -u app:{} https://x.test", r"curl -H $'a\'b' -u app:{} x", r'curl -H a\"b -u app:{} x',
+    r'curl -H "x: \`" -u app:{} x', r'curl -H "don\"t" https://x.test; docker run -u 1000:1000 img; curl -u app:{} x',
+    r'curl -H "x: \$(" https://x.test; docker run -u 1000:1000 img; curl -u app:{} x',
+    "curl -u user:$(curl -u app:{} https://x.test) https://y.test", "curl -u user:`curl -u app:{} https://x.test` https://y.test",
+    'curl -u "$(curl -u app:{} https://x.test)" https://y.test',
     'curl -H "x: $(" -u app:{} https://x.test', r'curl -H "x: \$(" -u app:{} https://x.test', "curl -H $'x: $(' -u app:{} https://x.test", 'curl -H "x: `" -u app:{} x',
     "curl -H 'x: $(' https://x.test; docker run -u 1000:1000 img; curl -u app:{} x",
     "curl -H 'x: $(' -u app:{} https://x.test", "curl -H 'x: `' -u app:{} https://x.test",
@@ -162,7 +167,7 @@ def test_a_sentence_under_the_name_of_a_secret_is_removed(value: str) -> None:
     assert redact_text(f'{{"password": "{value}"}}') == '{"password": "«REDACTED:named-secret»"}'
 
 
-@pytest.mark.parametrize("user", ['"app user":', "'app user':", r"app\ user:", "'a;b':", "$(echo $(whoami)):", "$(echo $(id -un)):", "$(id -un):", "`whoami`:", '"$(whoami)":', "${USER}:"])
+@pytest.mark.parametrize("user", ['"app user":', "'app user':", r"app\ user:", "'a;b':", "$(echo $(whoami)):", "$(echo $(id -un)):", "`echo `whoami``:", "$(id -un):", "`whoami`:", '"$(whoami)":', "${USER}:"])
 @pytest.mark.parametrize("option", ["-u", "'-u'", '"--user"', "-ksU"])
 def test_a_curl_password_is_removed_behind_any_user(option: str, user: str) -> None:
     command = "curl " + option + " " + user + "%s https://x.test"
@@ -194,8 +199,27 @@ def test_what_is_no_curl_password_is_kept(code: str) -> None:
 @pytest.mark.parametrize("hostile", [
     "X-Api-Key: ", "token:", "curl ", "curl -u ", "curl -u a:", "curl \\\n", 'CURL -u "a:\\"', 'curl -u \\"a:\\\\\\"', 'curl -u a:"', 'curl -u "a":',
     "curl,-u", 'curl,-u"a:$b"', "curl $(`\"'", 'token:"', 'token:\\"', 'token:"a\\\\\\" ', "token:\"x token:'", 'token:\\"\\\\',
-   "curl -u a:\'\'", 'curl "-u", "a:" + ', 'curl -u "a:\n', "curl -u a:\\\\", "curl $(-u $(", "curl -u `a:$("])
+    "curl -u a:\'\'", 'curl "-u", "a:" + ', 'curl -u "a:\n', "curl -u a:\\\\", "curl $(-u $(", "curl -u `a:$(",
+    'curl -u "$(', "curl -u $(curl ", "curl -u `curl -u ",
+])
 def test_hostile_curl_text_is_read_in_linear_time(hostile: str) -> None:
     with thread_cpu() as cpu:
         redact_text(hostile * (1_000_000 // len(hostile)))
     assert cpu.seconds < 10
+
+
+@pytest.mark.parametrize("header", [
+    "", '-H "a: b" ', r'-H "don\"t" ', r"-H 'don'\''t' ", r"-H $'a\'b' ", "-H 'x: $(' ", r'-H "x: \$(" ', "-H 'C:\\' ", r'-H "C:\\" ', '-d \'{"a": "b; c"}\' ',
+    r'-d "{\"a\": \"b; c\"}" ', '-H "d: $(date)" ', '-H "it\'s" ', '-H "t: `date`" ', r'-H a\"b ', "-A \"$(echo 'x y')\" ",
+])
+@pytest.mark.parametrize("place", [
+    "curl {} https://x.test", "x=$(curl {} https://x.test)", 'x="$(curl {} https://x.test)"', "curl {} https://x.test; docker run -u 1000:1000 img",
+])
+def test_header_place_and_strings_around_do_not_matter_together(place: str, header: str) -> None:
+    for word in ("app:{}", '"app:{}"', "'app:{}'", '"$USER":{}', "$(whoami):{}", '"app user:{}"'):
+        command = place.replace("{}", header + "-u " + word)
+        for password in ("hunter2hunter2", r"foo\ bar99" if word[-1] == "}" else "foo bar99"):
+            plain, clean = command.replace("{}", password), command.replace("{}", "«REDACTED:curl-password»")
+            for _ in range(3):
+                assert redact_text(plain) == clean
+                plain, clean = (json.dumps({"c": text}, ensure_ascii=False) for text in (plain, clean))
