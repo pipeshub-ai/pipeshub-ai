@@ -39,9 +39,10 @@ LINE_MONTHS: Final = GROUPS
 _NO_RESULT: Final[Mapping[Ended, Reason]] = MappingProxyType(
     {"timed_out": "too_slow", "failed": "unavailable", "too_broad": "too_broad"})
 _NOTHING: Final[Mapping[str, int]] = MappingProxyType({})
-# What the record query says when a source does not tell everybody who holds a role: a record may be missing from the count, and
+# What the record query says when a source does not tell everybody who holds a role, or does not yet: a record may be missing from the count, and
 # none is in it that should not be. Any other of its lines is about a source that is read again, whose number can go either way.
-_MAY_BE_MORE: Final = frozenset({policy.COMMENTERS_NOT_ALL_READ, policy.ROLES_STILL_CHECKED, *PARTIAL_ROLE_NOTES.values()})
+_MAY_BE_MORE: Final = frozenset({
+    policy.COMMENTERS_NOT_ALL_READ, policy.CHAT_AUTHORS_NOT_ALL_READ, policy.ROLES_STILL_CHECKED, *PARTIAL_ROLE_NOTES.values()})
 
 
 @dataclass(frozen=True)

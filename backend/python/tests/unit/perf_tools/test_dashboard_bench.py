@@ -10,9 +10,10 @@ import functools
 import inspect
 import json
 import logging
+import re
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -22,6 +23,7 @@ from app.modules.dashboards.evaluator import apart
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.engine import SCAN_CAP
 from app.modules.retrieval.record_query.model import MAX_GROUPS, RecordQuery
+from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from tests.perf.dashboards import many_people, tiles
 from tests.perf.dashboards.big_source import CLOCK, Source, spread
 from tests.unit.modules.retrieval.record_query_reference import world as w
@@ -36,7 +38,7 @@ if TYPE_CHECKING:
     from app.models.entities import TicketRecord
 
 
-@pytest.mark.parametrize(("store", "variable"), [("neo4j", "NEO4J_IT_URI"), ("arango", "ARANGO_IT_URL")])
+@pytest.mark.parametrize(("store", "variable"), [("neo4j", "NEO4J_IT_URI"), ("arango", "ARANGO_IT_URL"), ("postgres", "PG_CORE_URL")])
 def test_the_bench_stops_with_an_error_when_its_store_is_not_given(
     store: str, variable: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -480,9 +482,18 @@ async def test_a_wrong_number_in_any_page_is_an_exit_code(monkeypatch: pytest.Mo
     monkeypatch.setattr(many_people, "chatting", beside)
     monkeypatch.setattr(many_people, "open_store", store)
     monkeypatch.setattr(many_people, "IDLE_SECONDS", 0)
-    args = SimpleNamespace(store="neo4j", reuse="org-bench-1000-x", size=1_000, people=2, alone=2, turns=[0, 8], json=None)
+    args = SimpleNamespace(each=False, store="neo4j", reuse="org-bench-1000-x", size=1_000, people=2, alone=2, turns=[0, 8], json=None)
     try:
         assert await many_people.bench(args) == (wrong_at is not None)
     finally:
         logging.disable(logging.NOTSET)
     assert calls == 7
+
+
+def test_a_source_in_postgresql_has_an_id_that_store_takes_and_is_reused_with_its_size_only() -> None:
+    graph = PostgresGraphProvider(logging.getLogger("test"), MagicMock())
+    source = Source.new(graph, None, 1_000)
+    assert re.fullmatch("[0-9a-f]{24}", source.org)
+    assert Source.new(graph, source.org, 1_000).org == source.org
+    with pytest.raises(SystemExit, match="not written with the size asked for"):
+        Source.new(graph, source.org, 10_000)

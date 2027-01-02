@@ -80,6 +80,33 @@ async def test_a_refused_key_alerts_once_and_its_repeated_table_summaries_warn(c
     assert [(r.error_class, r.levelno) for r in lines] == [("misconfigured", logging.ERROR), ("misconfigured", logging.WARNING)]
 
 
+_STRUCTURED_CALL = "app.utils.streaming.invoke_with_structured_output_and_reflection"
+
+
+@pytest.mark.parametrize(("error", "error_class", "level"), [*_ERRORS, (_outage, "upstream_5xx", logging.WARNING)])
+async def test_a_failed_csv_header_generation_falls_back_with_one_text_free_line(caplog, error, error_class, level) -> None:
+    caplog.set_level(logging.DEBUG)
+    with patch(_STRUCTURED_CALL, AsyncMock(side_effect=error())):
+        headers = await CSVParser(config_service=None).generate_headers_with_llm([["a", "1"]], 2, MagicMock())
+
+    assert headers == ["Column_1", "Column_2"]
+    fields = failure_line(caplog.records, "csv.header_generation_failed", error_class, level, *SENTINELS)
+    assert (fields["fallback"], fields["columns"]) == ("generic_headers", 2)
+    assert_text_free(caplog.records, *SENTINELS)
+
+
+@pytest.mark.parametrize(("error", "error_class", "level"), [*_ERRORS, (_outage, "upstream_5xx", logging.WARNING)])
+async def test_a_failed_csv_header_detection_falls_back_with_one_text_free_line(caplog, error, error_class, level) -> None:
+    caplog.set_level(logging.DEBUG)
+    with patch(_STRUCTURED_CALL, AsyncMock(side_effect=error())):
+        detection = await CSVParser(config_service=None).detect_headers_with_llm([["a", "1"], ["b", "2"]], MagicMock())
+
+    assert (detection.has_headers, detection.num_header_rows) == (False, 0)
+    fields = failure_line(caplog.records, "csv.header_detection_failed", error_class, level, *SENTINELS)
+    assert fields["fallback"] == "no_headers"
+    assert_text_free(caplog.records, *SENTINELS)
+
+
 def _vlm(monkeypatch: pytest.MonkeyPatch, invoke: AsyncMock, pages: int = 1) -> VLMOCRStrategy:
     monkeypatch.setattr(vlm_module, "get_llm_gateway", lambda: SimpleNamespace(invoke=invoke))
     strategy = VLMOCRStrategy(logging.getLogger("test.vlm"), MagicMock())

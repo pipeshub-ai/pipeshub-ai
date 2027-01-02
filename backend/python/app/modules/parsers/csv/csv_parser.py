@@ -797,7 +797,7 @@ class CSVParser:
         except STOPS_THE_RECORD:
             raise
         except Exception as e:
-            logger.warning(f"Error in header detection: {error_text(e)}, defaulting to no headers")
+            log_failure(logger, "csv.header_detection_failed", e, include_error_text=False, fallback="no_headers")
             return CSVHeaderDetection(
                 has_headers=False,
                 num_header_rows=0,
@@ -848,7 +848,9 @@ class CSVParser:
         except STOPS_THE_RECORD:
             raise
         except Exception as e:
-            logger.warning(f"Error in header generation: {error_text(e)}, using generic headers")
+            # Generic headers stand in: an LLM outage is a WARNING, a refused model key follows the model-key gate.
+            log_failure(logger, "csv.header_generation_failed", e, include_error_text=False, fallback="generic_headers",
+                        columns=column_count)
             return [f"Column_{i+1}" for i in range(column_count)]
 
     async def get_table_summary(self, llm, rows: List[Dict[str, Any]]) -> str:

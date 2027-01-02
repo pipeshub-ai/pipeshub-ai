@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -47,6 +48,7 @@ from app.modules.dashboards.limits import (
     LimitsUnavailable,
     OverLimit,
 )
+from app.modules.dashboards.source import RecordsSource
 from app.modules.dashboards.viewer import Viewer
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.services.graph_db.interface.graph_db_provider import (
@@ -114,7 +116,8 @@ async def evaluate(request: Request, graph_provider: IGraphDBProvider = Depends(
         asked = _asked(_definition(body), body)
         if asked.keyed is not None:
             leave_out_duration(request)
-        return await answer(asked, who.viewer(_zone(body)), who.limits, org_id=who.org_id, user_id=who.user_id, started=started)
+        return await answer(asked, who.viewer(_zone(body)), who.limits, org_id=who.org_id, user_id=who.user_id, started=started,
+                            source_of=partial(RecordsSource, folded=True))  # the page shows numbers, never which records made them
 
     return await _answered(request, graph_provider, made)
 
