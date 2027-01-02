@@ -683,9 +683,11 @@ class TestStoredValues:
         world = _Indexed()
         rows = world.org.rows
         rows["Product2"][PRODUCT].update(Family="Pumps")
-        rows["Opportunity"][DEAL].update(Type="New Business", IsWon=True, IsClosed=True)
-        rows["Case"][CASE].update(Type="Problem", IsClosed=True, Status="Handed over")
-        rows["Task"][TASK].update(Priority="High", ActivityDate="2024-06-01", TaskSubtype="Email", Status="Completed")
+        rows["Opportunity"][DEAL].update(Type="New Business", IsWon=True, IsClosed=True, CreatedById=BO, LastModifiedById=BO)
+        rows["Case"][CASE].update(Type="Problem", IsClosed=True, Status="Handed over",
+                                  ClosedDate="2024-06-02T09:00:00.000+0000", LastModifiedById=BO)
+        rows["Task"][TASK].update(Priority="High", ActivityDate="2024-06-01", TaskSubtype="Email", Status="Completed",
+                                  LastModifiedById=BO)
         return world
 
     def held(self, world: _Indexed, sobject: str) -> dict[str, Any]:

@@ -44,7 +44,9 @@ KEPT_IN: dict[str, dict[str, tuple[str, ...]]] = {
         "amount": ("amount",), "expectedrevenue": ("expectedRevenue",), "closedate": ("expectedCloseDate", "closeDate"),
         "probability": ("conversionProbability",), "type": ("type",), "iswon": ("isWon",), "isclosed": ("isClosed",),
     },
-    "Case": _TICKET, "Task": _TICKET,
+    # A case's resolved date is kept only while it is closed, so it says what IsClosed says.
+    "Case": {**_TICKET, "isclosed": ("stateCategory", "resolvedAtTimestamp"), "closeddate": ("resolvedAtTimestamp",)},
+    "Task": _TICKET,
 }
 # The links to a deal that hold one, by edge collection, and those a case or task has to a person by their email.
 _LINKS_TO_DEAL = {
@@ -55,7 +57,8 @@ _BY_EMAIL = {
     "owner.email": EntityRelations.ASSIGNED_TO.value, "contact.email": EntityRelations.REPORTED_BY.value,
     "createdby.email": EntityRelations.CREATED_BY.value,
 }
-_LINKS_TO_PEOPLE = {"Case": _BY_EMAIL, "Task": _BY_EMAIL}
+_BY_ID = {"createdbyid": EntityRelations.CREATED_BY.value, "lastmodifiedbyid": EntityRelations.LAST_MODIFIED_BY.value}
+_LINKS_TO_PEOPLE = {"Opportunity": _BY_ID, "Case": {**_BY_EMAIL, **_BY_ID}, "Task": {**_BY_EMAIL, **_BY_ID}}
 _CASE_WITHOUT_SUBJECT = re.compile(r"Case \S*\d\S*")      # a number the org writes in its own way, as CS-0012
 
 

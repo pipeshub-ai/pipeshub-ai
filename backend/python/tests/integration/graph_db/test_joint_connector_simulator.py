@@ -15,7 +15,7 @@ with ``-k``:
   rtest-remote.sh --stores neo4j,postgres --sim main --sim-serve jira oss <branch> <label> -- \\
     tests/integration/graph_db/test_joint_connector_simulator.py -m integration -k jira
 
-Served names (``connsim list``): jira, linear, github, confluence, notion, zendesk, slack.
+Served names (``connsim list``): jira, linear, github, confluence, notion, zendesk, slack, salesforce.
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ import logging
 import time
 import uuid
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -62,7 +63,7 @@ LABEL = "joint-sim-flag"
 SERVED = {"jira": "jira", "linear": "linear", "github": "github", "confluence": "confluence", "notion": "notion",
           "zendesk": "zendesk", "slack": "slack", "box": "box",
           "dropbox": "dropbox", "drive": "google", "gmail": "gmail",
-          "outlook": "graph"}
+          "outlook": "graph", "salesforce": "salesforce"}
 
 
 class Sim:
@@ -1084,3 +1085,125 @@ async def test_outlook_mail_fields_with_text(org: Org, monkeypatch: pytest.Monke
                 lambda m: "outside.example" in {addr(r).rsplit("@", 1)[-1] for r in m["toRecipients"] + m["ccRecipients"]},
                 "recipient domain")
     await check(alice, [{"field": "content_state", "in": ["draft"]}], lambda m: m["isDraft"], "draft")
+
+
+# ---- Salesforce ------------------------------------------------------------------------------------------------
+
+# The address guard resolves the name before the router sends it to the simulator, so it must resolve; nothing is
+# sent to it.
+SALESFORCE_HOST = "acme.my.salesforce.com"
+# 2026-03-10 and 2026-05-01, 12:00 UTC, as the scenario takes dates (epoch ms).
+MARCH_10_MS, MAY_1_MS = 1773144000000, 1777636800000
+
+
+def _salesforce_scenario(user_ids: dict[str, str]) -> dict[str, Any]:
+    """Cases with a status, a priority, a closed date and a last editor, and deals with a creator and a last editor,
+    some of them saying the phrase; ``user_ids`` names the editors (empty on the load that only reads the ids)."""
+    def by(key: str) -> dict[str, str]:
+        return {"LastModifiedById": user_ids[key]} if user_ids else {}
+
+    def made(key: str) -> dict[str, str]:
+        return {"CreatedById": user_ids[key]} if user_ids else {}
+
+    said, plain = f"Seen near the dock: {PHRASE}.", "Nothing of note."
+    cases = [("c0", "Closed", "High", MARCH_10_MS, "maya", said), ("c1", "Closed", "High", MARCH_10_MS, "raj", plain),
+             ("c2", "Working", "High", None, "maya", said), ("c3", "Closed", "Low", MAY_1_MS, "maya", said)]
+    deals = [("o0", "raj", "maya", said), ("o1", "maya", "raj", plain), ("o2", "raj", "raj", said)]
+    return {
+        "domain": "acme.com", "clock": "wall", "connector_user": "admin",
+        "roles": [{"key": "ceo", "name": "CEO"}, {"key": "rep", "name": "Sales Rep", "parent": "ceo"}],
+        "users": [{"key": "admin", "first": "admin", "last": "Integration", "role": "ceo", "view_all": True,
+                   "modify_all": True},
+                  {"key": "maya", "first": "maya", "last": "Rao", "role": "rep"},
+                  {"key": "raj", "first": "raj", "last": "Iyer", "role": "rep"}],
+        "accounts": [{"key": "acme", "name": "Acme Corp", "owner": "maya"}],
+        "cases": [{"key": key, "subject": f"Joint case {key}", "owner": "admin", "account": "acme", "description": text,
+                   "fields": {"Status": status, "Priority": priority, **by(editor),
+                              **({"ClosedDate": closed} if closed else {})}}
+                  for key, status, priority, closed, editor, text in cases],
+        "opportunities": [{"key": key, "name": f"Joint deal {key}", "owner": "maya", "account": "acme",
+                           "description": text, "fields": {**made(creator), **by(editor)}}
+                          for key, creator, editor, text in deals],
+    }
+
+
+async def test_salesforce_case_and_deal_fields_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A case's resolved date, priority and last editor, and a deal's creator and last editor, each asked with the
+    phrase, against the rows the simulator serves."""
+    from unittest.mock import AsyncMock
+
+    from app.connectors.sources.salesforce.connector import SalesforceConnector
+
+    Router(monkeypatch, lambda h: (h or "").lower().endswith(".salesforce.com")).install()
+    sim = Sim({"Host": SALESFORCE_HOST})
+    await sim.call("DELETE", "/_sim/faults")
+    # One scenario loaded twice gives the same ids: the first load names the users the second sets as editors.
+    first = await sim.call("PUT", "/_sim/salesforce/scenario", _salesforce_scenario({}))
+    users = {key: first["ids"][key] for key in ("admin", "maya", "raj")}
+    loaded = await sim.call("PUT", "/_sim/salesforce/scenario", _salesforce_scenario(users))
+    assert {key: loaded["ids"][key] for key in users} == users
+    oauth = loaded["oauth"]
+    token = await sim.http.post("/services/oauth2/token", data={
+        "grant_type": "refresh_token", "client_id": oauth["client_id"], "client_secret": oauth["client_secret"],
+        "refresh_token": oauth["refresh_token"]}, headers={"Host": SALESFORCE_HOST})
+    assert token.status_code == 200, token.text
+    api = {"Authorization": f"Bearer {token.json()['access_token']}"}
+
+    async def soql(q: str) -> list[dict[str, Any]]:
+        return (await sim.call("GET", f"/services/data/v59.0/query?q={quote(q)}", headers=api))["records"]
+
+    served_cases = await soql("SELECT Id, Subject, Priority, IsClosed, ClosedDate, LastModifiedById, Description FROM Case")
+    served_deals = await soql("SELECT Id, Name, CreatedById, LastModifiedById, Description FROM Opportunity")
+    await org.setup([(f"{key}@acme.com", key) for key in users])
+
+    connector = await org.add_connector(
+        SalesforceConnector, Connectors.SALESFORCE.value, "Salesforce", auth={"oauthConfigId": "joint-sim"},
+        credentials={"access_token": token.json()["access_token"], "refresh_token": oauth["refresh_token"]},
+        created_by=f"user-{org.user_key['admin@acme.com']}", init=False)
+    connector._fetch_oauth_config_by_id = AsyncMock(return_value={"config": {
+        "instance_url": f"https://{SALESFORCE_HOST}", "clientId": oauth["client_id"],
+        "clientSecret": oauth["client_secret"]}})
+    assert await connector.init() is not False
+    try:
+        await org.full_sync(connector)
+    finally:
+        # A query the simulator does not model answers 501: name it, so the gap is not read as a connector fault.
+        assert await sim.call("GET", "/_sim/salesforce/unmodeled") == []
+    docs = await org.records(connector.connector_id)
+    ids = _by_external([d for d in docs if d.get("recordType") in ("CASE", "DEAL")])
+    assert {c["Id"] for c in served_cases} | {o["Id"] for o in served_deals} <= set(ids), sorted(ids)
+    await org.index(connector, kinds={"CASE", "DEAL"})
+    apps, asker = [connector.connector_id], "admin@acme.com"
+    person = {key: org.user_key[f"{key}@acme.com"] for key in users}
+
+    def phrased(rows: list[dict[str, Any]]) -> set[str]:
+        return {r["Id"] for r in rows if PHRASE in str(r.get("Description"))}
+
+    def pick(rows: list[dict[str, Any]], test: Any) -> set[str]:  # noqa: ANN401
+        return {r["Id"] for r in rows if test(r)}
+
+    march = pick(served_cases, lambda r: r["IsClosed"] and str(r["ClosedDate"]).startswith("2026-03"))
+    assert len(march) == 2, served_cases
+    await _ask_and_check(org, asker, apps, [{"field": "record_type", "in": ["CASE"]},
+                                            {"field": "resolved", "from": "2026-03-01", "to": "2026-03-31"}],
+                         want={ids[e] for e in march}, marked={ids[e] for e in march & phrased(served_cases)},
+                         label="case resolved in March")
+    maya_high = pick(served_cases, lambda r: r["Priority"] == "High" and r["LastModifiedById"] == users["maya"])
+    assert len(maya_high) == 2, served_cases
+    await _ask_and_check(org, asker, apps, [{"field": "priority", "in": ["HIGH"]},
+                                            {"person": {"role": "editor", "ids": [person["maya"]]}}],
+                         want={ids[e] for e in maya_high}, marked={ids[e] for e in maya_high & phrased(served_cases)},
+                         label="high priority, last changed by maya")
+    made_by_raj = pick(served_deals, lambda r: r["CreatedById"] == users["raj"])
+    assert len(made_by_raj) == 2, served_deals
+    await _ask_and_check(org, asker, apps, [{"field": "record_type", "in": ["DEAL"]},
+                                            {"person": {"role": "creator", "ids": [person["raj"]]}}],
+                         want={ids[e] for e in made_by_raj}, marked={ids[e] for e in made_by_raj & phrased(served_deals)},
+                         label="deals raj created")
+    changed_by_maya = pick(served_deals, lambda r: r["LastModifiedById"] == users["maya"])
+    assert len(changed_by_maya) == 1, served_deals
+    await _ask_and_check(org, asker, apps, [{"field": "record_type", "in": ["DEAL"]},
+                                            {"person": {"role": "editor", "ids": [person["maya"]]}}],
+                         want={ids[e] for e in changed_by_maya},
+                         marked={ids[e] for e in changed_by_maya & phrased(served_deals)},
+                         label="deals maya last changed")

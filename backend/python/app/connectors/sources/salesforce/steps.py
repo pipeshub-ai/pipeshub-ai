@@ -47,7 +47,7 @@ PRODUCT_SOQL = (
 )
 OPPORTUNITY_SOQL = (
     "SELECT Id, Name, AccountId, Account.Name, StageName, Amount, ExpectedRevenue, CloseDate, "
-    "Probability, Type, Description, OwnerId, Owner.Name, IsWon, IsClosed, "
+    "Probability, Type, Description, OwnerId, Owner.Name, IsWon, IsClosed, CreatedById, LastModifiedById, "
     "CreatedDate, LastModifiedDate, SystemModstamp FROM Opportunity"
 )
 LINE_ITEM_SOQL = (
@@ -57,12 +57,12 @@ LINE_ITEM_SOQL = (
 CASE_SOQL = (
     "SELECT Id, CaseNumber, Subject, Status, Priority, Type, OwnerId, Owner.Email, "
     "Owner.Name, AccountId, Contact.Email, Contact.Name, CreatedBy.Email, "
-    "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp, IsClosed FROM Case"
+    "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp, IsClosed, ClosedDate, LastModifiedById FROM Case"
 )
 TASK_SOQL = (
     "SELECT Id, Subject, Status, Priority, ActivityDate, Description, WhoId, WhatId, What.Name, "
     "What.Type, OwnerId, TaskSubtype, Owner.Name, Owner.Email, CreatedBy.Name, CreatedBy.Email, "
-    "CreatedDate, LastModifiedDate, SystemModstamp FROM Task"
+    "LastModifiedById, CreatedDate, LastModifiedDate, SystemModstamp FROM Task"
 )
 FILE_SOQL = (
     "SELECT Id, ContentDocumentId, Title, PathOnClient, ContentSize, "
@@ -116,7 +116,7 @@ _PARENT_LOOKUPS: dict[str, tuple[str, ...]] = {
 }
 # Lookups read for a value only (a person's name or email, a flag), never as a stored parent.
 _VALUE_LOOKUPS = frozenset({
-    "id", "ownerid", "owner", "createdbyid", "createdby", "whoid", "contact",
+    "id", "ownerid", "owner", "createdbyid", "createdby", "lastmodifiedbyid", "whoid", "contact",
     "convertedcontactid", "contentdocumentid", "contentdocument",
 })
 

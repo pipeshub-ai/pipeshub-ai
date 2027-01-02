@@ -59,6 +59,7 @@ FIELDS: dict[str, dict[str, tuple[str, bool]]] = {
         "NextStep": ("Next Step", True), "OwnerId": ("Owner ID", False), "IsWon": ("Won", False), "IsClosed": ("Closed", False),
         "CreatedDate": ("Created Date", False), "LastModifiedDate": ("Last Modified Date", False),
         "SystemModstamp": ("System Modstamp", False), "Margin__c": ("Margin", True),
+        "CreatedById": ("Created By ID", False), "LastModifiedById": ("Last Modified By ID", False),
     },
     "OpportunityLineItem": {
         "Id": ("Line Item ID", False), "OpportunityId": ("Opportunity ID", False), "Product2Id": ("Product ID", False),
@@ -71,6 +72,7 @@ FIELDS: dict[str, dict[str, tuple[str, bool]]] = {
         "OwnerId": ("Owner ID", False), "AccountId": ("Account ID", True), "ContactId": ("Contact ID", True),
         "CreatedById": ("Created By ID", False), "CreatedDate": ("Opened Date", False),
         "LastModifiedDate": ("Last Modified Date", False), "SystemModstamp": ("System Modstamp", False), "IsClosed": ("Closed", False),
+        "ClosedDate": ("Closed Date", False), "LastModifiedById": ("Last Modified By ID", False),
     },
     "Task": {
         "Id": ("Activity ID", False), "Subject": ("Subject", True), "Status": ("Status", True), "Priority": ("Priority", True),
@@ -78,6 +80,7 @@ FIELDS: dict[str, dict[str, tuple[str, bool]]] = {
         "WhatId": ("Related To ID", True), "OwnerId": ("Assigned To ID", False), "TaskSubtype": ("Task Subtype", False),
         "CreatedById": ("Created By ID", False), "CreatedDate": ("Created Date", False),
         "LastModifiedDate": ("Last Modified Date", False), "SystemModstamp": ("System Modstamp", False),
+        "LastModifiedById": ("Last Modified By ID", False),
     },
     "Product2": {
         "Id": ("Product ID", False), "Name": ("Product Name", False), "ProductCode": ("Product Code", True),
