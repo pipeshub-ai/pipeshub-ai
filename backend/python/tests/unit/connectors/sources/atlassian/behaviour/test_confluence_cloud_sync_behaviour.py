@@ -4611,6 +4611,44 @@ class TestPageLabels:
         assert end is not None and end.projection_floor is True
 
     @pytest.mark.usefixtures("writing")
+    async def test_units_are_counted_before_reading_spends_the_pass_and_read_with_their_count(
+        self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A large site is the one whose reading spends the pass: the counts go first, and each unit is read from the
+        progress that holds its count, which the read writes back."""
+        connector = await self._held_units(api, db, checkpoints, search, monkeypatch, page={}, blog={})
+        asked = self._counts(api)
+        given: list[dict[str, Any]] = []
+
+        async def spends_the_pass(space_key: str, record_type: Any, key: str, point: dict, pacer: Any) -> tuple[int, int]:  # noqa: ANN401
+            given.append(point)
+            pacer.stopped = True
+            return 0, 0
+        monkeypatch.setattr(connector, "_rotate_page_labels_of", spends_the_pass)
+        await connector._rotate_page_labels(["ENG"])
+
+        assert len(asked) == 2, "both units counted before the read"
+        assert given and given[0].get("sizedPages") == 30
+
+    @pytest.mark.usefixtures("writing")
+    async def test_a_pass_that_ends_clears_its_count(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("20"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        self._listing(search, v1_page("20"))
+        search.by_created = {None: search_page([labelled(v1_page("20"), "ops")])}
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        key = next(k for k in checkpoints.sync_points if "labels_rotation" in k and "CONFLUENCE_PAGE" in k)
+        checkpoints.sync_points[key] = {"cursor": "", "sizedPages": 99, "sizings": 2}
+
+        await connector._rotate_page_labels(["ENG"])
+
+        point = checkpoints.sync_points[key]
+        assert point["lastPassPages"] == 1
+        assert not point.get("sizedPages") and not point.get("sizings"), "the next pass is sized by this one"
+
+    @pytest.mark.usefixtures("writing")
     async def test_a_count_is_charged_to_the_pass_and_a_spent_pass_asks_for_none(
         self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
