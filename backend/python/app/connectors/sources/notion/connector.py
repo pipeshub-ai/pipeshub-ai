@@ -2706,6 +2706,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             else:
                 # Indexed and kept as it was, with its mark: a later run reads it again.
                 self._mark_read_failed("The comments on the blocks of some pages could not be read yet.")
+                await self._keep_unread_owed_page(stored[obj_id])
         if batch and not await self._save_content_records(batch):
             self._mark_read_failed(_ROW_VALUES_UNSTORED)
         log_event(self.logger, "notion.block_comments.owed_pass", connector_id=self.connector_id,
@@ -2718,6 +2719,21 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             saved = (await self.pages_sync_point.read_sync_point(self._recheck_sync_point_key())) or {}
             self._recheck_read_at = (saved.get("at"),)
         return self._recheck_read_at[0]
+
+    async def _keep_unread_owed_page(self, record: Record) -> None:
+        """During a full sync, note a listed owed page the pass failed to read, and its files, as kept: nothing wrote
+        them, and a read failure leaves the run complete, so the unlink after it would strip them. The rotation, which
+        owed pages are left out of, marks the run incomplete for such a page instead."""
+        if not self.data_entities_processor.full_sync_running(self.connector_id):
+            return
+        try:
+            self._note_kept([record.id])
+            await self._note_stored_files_kept(record.external_record_id)
+        except Exception as e:
+            error_class.log_failure(self.logger, "notion.block_comments.owed_keep_failed", e,
+                                    include_error_text=False, connector_id=self.connector_id,
+                                    page_id=record.external_record_id)
+            self._mark_incomplete("Some pages whose block comments could not be read could not be kept linked.")
 
     async def _owed_request_budget(self) -> int:
         """Half the requests Notion allows in the time since the comment re-check last ran, within one cycle."""
@@ -4694,10 +4710,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return out
 
         # Only a page never read in full, or still owing them: one read in full keeps its block comments in
-        # its text, and a re-check reads them all.
+        # its text, and a re-check reads them all. Not one whose comments a refusal left unknown: the re-check that
+        # kept its mark read some blocks' comments, and its stream shows them; read without them, they would drop out.
         owed = not recheck_comments and (
             existing is None or getattr(existing, "is_placeholder", False)
-            or _owes_block_comments(existing.external_revision_id)
+            or (_owes_block_comments(existing.external_revision_id) and _comments_read(existing.external_revision_id))
         )
         try:
             page_url = obj_data.get("url", "")

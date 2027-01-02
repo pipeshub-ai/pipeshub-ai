@@ -463,10 +463,25 @@ async def test_an_owed_page_edited_again_still_owes_them() -> None:
     notion = _Notion(blocks=10, comments={"b3": ["inline note"]})
     connector = _workspace(notion)
     connector.data_entities_processor.get_record_by_external_id.return_value = _known(
-        "2025-12-01T00:00:00.000Z|bc:owed")
+        "2025-12-01T00:00:00.000Z|comments:none|bc:owed")
     revision = await _sync(connector)
     assert notion.requests["comments"] == 1
     assert revision == f"{_EDITED}|comments:none|bc:owed"
+
+
+@pytest.mark.asyncio
+async def test_an_edited_owed_page_whose_comments_a_refusal_left_unknown_is_read_in_full() -> None:
+    """A refused re-check kept its mark after reading some blocks' comments, which its stream shows. Its next edit
+    reads them again: read without them, the page would store its comments as read and its stream drop them."""
+    notion = _Notion(blocks=4, comments={"b1": ["readable note"]})
+    connector = _workspace(notion)
+    connector.data_entities_processor.get_record_by_external_id.return_value = _known(
+        "2025-12-01T00:00:00.000Z|bc:owed")
+    revision = await _sync(connector)
+    assert notion.requests["comments"] == 5
+    assert "bc:owed" not in revision and "|comments:" in revision
+    connector._sync_comments.clear()
+    assert "readable note" in await _stream(connector, revision)
 
 
 @pytest.mark.asyncio
