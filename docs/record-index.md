@@ -280,9 +280,11 @@ log rows. The counter never goes back on any store. A write or delete made while
 feed, so once the projector has run, the switch is not turned off again without this recovery when it is turned back on.
 Clearing the projector's watermarks is not enough: the full pass that follows writes a record changed meanwhile at the
 fence its document already holds, which the writer skips as superseded, and never visits a record deleted meanwhile,
-which logged no row. Remove each affected connector's documents from the index instead (`RecordIndexWriter.purge`):
-the projector reads an emptied index as a reset and projects every record still in the graph again, and a deleted
-record's document is gone with the rest. The copy to PostgreSQL
+which logged no row. What does bring both back is removing each affected connector's documents from the index
+(`IndexWriterV2.purge(org_id, connector_id)`, `app/services/vector_db/record_index.py`): the projector reads an emptied
+index as a reset and projects every record still in the graph again, and a deleted record's document is gone with the
+rest. No command or route runs that purge on its own yet (the projector calls it only when a connector is deleted), so
+until one ships, the switch stays on once the projector has run. The copy to PostgreSQL
 (`app/migrations/graph_to_pg/`) leaves the deletion log out while the projector is off and refuses it once it is on.
 
 - **Coverage is an overlay.** The coverage document (`attributes/coverage.py`) keeps the values pass's states in `keys`
