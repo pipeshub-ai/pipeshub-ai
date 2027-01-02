@@ -12,6 +12,7 @@ from app.utils.before_consumers import (
     register_before_consumers,
     run_before_consumers,
 )
+from tests.support.settle import settle
 
 INDEXING_MAIN = Path(__file__).resolve().parents[3] / "app" / "indexing_main.py"
 
@@ -69,11 +70,11 @@ async def test_the_call_returns_only_once_a_waiting_step_is_done() -> None:
 
     register_before_consumers("indexing", waits)
     run = asyncio.create_task(run_before_consumers("indexing", object()))
-    await asyncio.wait_for(entered.wait(), timeout=1)
+    await settle(entered.wait())
     assert not run.done()
 
     ready.set()
-    await asyncio.wait_for(run, timeout=1)
+    await settle(run)
 
 
 @pytest.mark.asyncio
