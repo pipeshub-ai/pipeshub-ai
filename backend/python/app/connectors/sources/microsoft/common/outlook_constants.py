@@ -170,6 +170,10 @@ class OutlookAPIFields:
         "bodyPreview",
         "changeKey",
         "isDraft",
+        # The mail's state (app.models.mail_state): a read or flag change moves no content revision, so it re-indexes nothing.
+        "isRead",
+        "flag",
+        "importance",
     ]
 
     FOLDER_SELECT_FIELDS: list[str] = ["id", "displayName"]
@@ -315,6 +319,9 @@ class OutlookSyncPointKeys:
     # Whether a folder's delta link carries the Received Date filter. Only a filtered round can be cut at Graph's
     # cap; a link saved without this key counts as filtered.
     LINK_FILTERED = "link_filtered"
+    # Set on a folder's delta link whose query selects each mail's state (read, flag, importance). A link saved without
+    # it keeps its old $select, so the mail it lists never carries the state.
+    SELECTS_MAIL_STATE = "selects_mail_state"
     ENCRYPT_FIELD_DELTA_LINK = "delta_link"
     
     # Team connector - Group conversations sync point keys

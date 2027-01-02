@@ -1691,7 +1691,7 @@ class TestFolderInventoryAndFullReads:
             (db.records["m1"].id, db.records["r1"].id), ("stored-parent", db.records["r2"].id),
         }
 
-    async def test_an_unchanged_mail_is_not_rewritten_and_its_attachments_not_listed(
+    async def test_a_read_change_writes_the_mails_state_alone_and_lists_no_attachments(
         self, connector, api, db, checkpoints,
     ) -> None:
         serve_delta(api, {
@@ -1707,7 +1707,9 @@ class TestFolderInventoryAndFullReads:
         await connector.run_sync()
 
         assert len(api.calls("GET", attachments)) == 1
-        assert len(db.record_batches) == writes
+        assert [r.external_record_id for r in db.record_batches[writes]] == ["m1"], "the mail alone, not its attachment"
+        assert len(db.record_batches) == writes + 1
+        assert (db.records["m1"].is_read, db.records["m1"].version) == (True, 0)
         assert await folder_link(connector) == delta_url("D2")
 
         checkpoints.sync_points.clear()  # what a full sync does first
@@ -1718,6 +1720,19 @@ class TestFolderInventoryAndFullReads:
         checkpoints.sync_points.clear()
         await connector.run_sync()
         assert db.records["m1"].inherit_permissions is True, "nobody could open it without"
+
+    async def test_a_mail_read_again_without_any_state_is_not_rewritten(self, connector, api, db) -> None:
+        serve_delta(api, {
+            None: page([message("m1", "Plan", attachments=True)], delta_link=delta_url("D1")),
+            "D1": page([message("m1", "Plan", attachments=True, change_key="ck2")], delta_link=delta_url("D2")),
+        })
+        api.on("GET", "/v1.0/users/u-ana/messages/m1/attachments", page([file_attachment("a1")]))
+        await connector.run_sync()
+        writes = len(db.record_batches)
+
+        await connector.run_sync()
+
+        assert len(db.record_batches) == writes
 
     async def test_an_attachment_listed_without_a_content_type_keeps_its_record(self, connector, api, db) -> None:
         draft = {**message("m1", "Plan", attachments=True), "isDraft": True}

@@ -51,6 +51,7 @@ from app.models.mail_fields import (
     address_fields,
     mailbox_id_or_none,
 )
+from app.models.mail_state import MAIL_STATE_PROPERTIES, writes_mail_state
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
@@ -325,6 +326,35 @@ def mail_core_fields(message: Message, mailbox_id: str | None, tally: RecipientP
     fields["received_at_timestamp"] = datetime_to_epoch_ms(message.received_date_time)
     fields["mailbox_id"] = mailbox_id_or_none(mailbox_id)
     return fields
+
+
+# Graph's followupFlagStatus and importance values (learn.microsoft.com/graph/api/resources/followupflag, .../message),
+# in the stored form of app.models.mail_state.
+_FLAG_STATUSES = {"flagged": "FLAGGED", "complete": "COMPLETE", "notflagged": "NONE"}
+_IMPORTANCES = {"high": "HIGH", "normal": "NORMAL", "low": "LOW"}
+
+
+def _graph_enum(value: object) -> str:
+    raw = getattr(value, "value", value)
+    return raw.casefold() if isinstance(raw, str) else ""
+
+
+def mail_state_fields(message: Message) -> dict[str, Any]:
+    """A Graph message's own state, from fields the delta read selects. A value Graph did not return, or one outside
+    the values it documents, stays unknown; ``NONE`` is a mail read with no flag."""
+    return {
+        "is_read": message.is_read if isinstance(message.is_read, bool) else None,
+        "flag_status": _FLAG_STATUSES.get(_graph_enum(getattr(message.flag, "flag_status", None))),
+        "importance": _IMPORTANCES.get(_graph_enum(message.importance)),
+    }
+
+
+def carries_mail_state(record: object) -> bool:
+    """Whether ``record`` is a mail whose state was read and goes to the store. Delta lists a stored mail again when its
+    read, flag or importance changed, and the stored record cannot show which, so such a mail is written even when its
+    content and folder are the same: without a listing of its attachments, and with nothing re-indexed."""
+    return writes_mail_state(getattr(record, "connector_name", None)) and any(
+        getattr(record, attribute, None) is not None for attribute in MAIL_STATE_PROPERTIES)
 
 
 def mail_sent_at(message: Message) -> int | None:
@@ -875,12 +905,18 @@ class OutlookFolderInventoryMixin:
         continue a round that was cut there: its later rounds list only changes, so the mail left out never
         comes back. The folder is read again in full once, whatever its size, as the mail stored cannot show
         whether it was cut. The full read goes past the cap, so its cleanup sees every mail in the window.
+
+        A link saved before the read selected each mail's state keeps its old ``$select``, so the folder is read again
+        in full once: each stored mail is written with its state, and re-indexed only where its content changed.
         """
         if not sync_point or sync_point.get(OutlookSyncPointKeys.ID_TYPE) != IMMUTABLE_ID_TYPE:
             return None
         link = sync_point.get(OutlookSyncPointKeys.DELTA_LINK)
         if link and not sync_point.get(OutlookSyncPointKeys.READ_PAST_FILTER_CAP) and self._received_window_ms()[0] is not None:
             log_event(self.logger, "outlook.folder_read.link_before_cap_fix", folder_id=sync_point.get(OutlookSyncPointKeys.FOLDER_ID))
+            return None
+        if link and not sync_point.get(OutlookSyncPointKeys.SELECTS_MAIL_STATE):
+            log_event(self.logger, "outlook.folder_read.link_before_mail_state", folder_id=sync_point.get(OutlookSyncPointKeys.FOLDER_ID))
             return None
         return link
 
@@ -896,7 +932,7 @@ class OutlookFolderInventoryMixin:
         save = functools.partial(
             self.email_delta_sync_point.update_sync_point, sync_point_key,
             {**sync_point_data, OutlookSyncPointKeys.ID_TYPE: IMMUTABLE_ID_TYPE, OutlookSyncPointKeys.HELD_BACK_RUNS: 0,
-             OutlookSyncPointKeys.READ_PAST_FILTER_CAP: True},
+             OutlookSyncPointKeys.READ_PAST_FILTER_CAP: True, OutlookSyncPointKeys.SELECTS_MAIL_STATE: True},
             encrypt_fields=[OutlookSyncPointKeys.ENCRYPT_FIELD_DELTA_LINK],
         )
         pending = self._pending_removals

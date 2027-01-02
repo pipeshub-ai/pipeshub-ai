@@ -3713,6 +3713,52 @@ async def test_an_outlook_mail_answers_each_mail_field_from_its_own_write_and_an
     assert (told.total, _names(g, told), told.unknown) == (2, ["o-new", "o-personal"], {"content_state": 2})
 
 
+
+@every_start
+async def test_an_outlook_mail_read_again_replaces_what_it_read_and_keeps_what_it_could_not_on_every_backend(
+        seeded: Graph) -> None:
+    """A later read replaces each value it read, a known empty or false one included; a value it could not read is
+    left out of the write, so the store keeps the one read before. The stored value is the mail's last known one."""
+    g = seeded
+
+    def mail(**read: Any) -> MailRecord:  # noqa: ANN401
+        return MailRecord(id=g.rid("o-mail"), org_id=g.org, external_record_id=g.rid("o-mail"), record_name="o-mail",
+                          origin=OriginTypes.CONNECTOR, connector_name=Connectors.OUTLOOK, connector_id=g.app(JIRA),
+                          version=1, source_created_at=1, source_updated_at=1,
+                          extraction_status=ProgressStatus.COMPLETED.value, indexing_status=ProgressStatus.COMPLETED.value,
+                          record_group_id=g.gid("jira"), record_type=RecordType.MAIL, subject="Offer", thread_id="T1",
+                          **read)
+
+    first = {**_OUTLOOK_READ, "cc_addresses": [_ANN_MAIL], "is_read": False, "flag_status": "FLAGGED",
+             "importance": "HIGH"}
+    await _add_to_jira(g, [mail(**first)], {"o-mail"})
+
+    async def stored() -> dict[str, Any]:
+        doc = await g.graph.get_document(g.rid("o-mail"), C.MAILS.value)
+        assert doc is not None
+        return doc
+
+    # Read again after the mail was read, unflagged and its Cc emptied (a draft): every change replaces the old value.
+    changed = {**first, "cc_addresses": [], "has_attachments": False, "is_read": True, "flag_status": "NONE",
+               "importance": "NORMAL"}
+    await g.graph.batch_upsert_records([mail(**changed)])
+    doc = await stored()
+    assert (doc["ccAddresses"], doc["hasAttachments"], doc["isRead"], doc["flagStatus"], doc["importance"]) == (
+        [], False, True, "NONE", "NORMAL")
+
+    # Read again with the Cc list, the flag and the read state unknown: the write leaves them out and the store keeps them.
+    unknown = {**changed, "cc_addresses": None, "recipient_domains": None, "is_read": None, "flag_status": None,
+               "recipients_partial": True}
+    await g.graph.batch_upsert_records([mail(**unknown)])
+    doc = await stored()
+    assert (doc["ccAddresses"], doc["recipientDomains"], doc["isRead"], doc["flagStatus"]) == (
+        [], _OUTLOOK_READ["recipient_domains"], True, "NONE")
+    # The partial mark it did read is written, so a recipient the kept lists lack reads as unknown, never a miss.
+    assert doc["recipientsPartial"] is True
+    told = await _told(g, {"field": "recipient_address", "in": ["zed@else.example"]})
+    assert (told.total, told.unknown) == (0, {"recipient_address": 1})
+
+
 # ------------------------------------------------- Linear "No priority" rewrite
 
 # Linear tickets as the connector stored them before "No priority" became no value: n0 holds UNKNOWN for priority 0,

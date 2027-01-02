@@ -31,7 +31,7 @@ from app.models.blocks import (
 )
 from app.models.citation_source import is_live_record_id
 from app.models.mail_fields import MAIL_FIELD_PROPERTIES, writes_mail_fields
-from app.models.mail_state import MAIL_STATE_PROPERTIES
+from app.models.mail_state import MAIL_STATE_PROPERTIES, writes_mail_state
 from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     SOURCE_VERSION_FIELDS,
@@ -1640,8 +1640,8 @@ class MailRecord(Record):
     received_at_timestamp: int | None = None
     mailbox_id: str | None = None
     recipients_partial: bool | None = None
-    # The mail's own state (app.models.mail_state); None is unknown. Not written to the store yet: the rule that
-    # accepts them ships a release before any connector writes them, and a writer leaves out every None.
+    # The mail's own state (app.models.mail_state); None is unknown. Only a connector in MAIL_STATE_WRITERS writes
+    # them, and it leaves out every None.
     is_read: bool | None = None
     flag_status: str | None = None
     importance: str | None = None
@@ -1692,6 +1692,11 @@ class MailRecord(Record):
         }
         if writes_mail_fields(self.connector_name):
             for attribute, prop in MAIL_FIELD_PROPERTIES.items():
+                value = getattr(self, attribute)
+                if value is not None:
+                    doc[prop] = value
+        if writes_mail_state(self.connector_name):
+            for attribute, prop in MAIL_STATE_PROPERTIES.items():
                 value = getattr(self, attribute)
                 if value is not None:
                     doc[prop] = value

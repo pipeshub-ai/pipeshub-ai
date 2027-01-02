@@ -210,8 +210,12 @@ class TestTheModel:
         absent = MailRecord.from_arango_record(dict(GEN1_MAIL), record_doc)
         assert all(getattr(absent, attribute) is None for attribute in MAIL_STATE_PROPERTIES)
         assert absent.recipients_partial is None, "absent beside a stored list is read as partial by the readers, never as false here"
-        for record in (read, absent):
-            assert not set(STATE) & set(record.to_arango_record()), "no writer yet: never stored, and never as null"
+        # An Outlook mail is a state writer's: it stores what it read, and never an absent value as null.
+        written = read.to_arango_record()
+        assert {prop: written[prop] for prop in STATE} == {prop: GEN2_STATE[prop] for prop in STATE}
+        assert not set(STATE) & set(absent.to_arango_record())
+        gmail = MailRecord.from_arango_record({**GEN1_MAIL, **GEN2_STATE}, {**record_doc, "connectorName": "GMAIL"})
+        assert not set(STATE) & set(gmail.to_arango_record()), "a connector not listed stores no state"
         # The partial mark is a shared mail field: an Outlook record (a listed writer) stores it when known, never as null.
         assert read.to_arango_record()["recipientsPartial"] is True
         assert "recipientsPartial" not in absent.to_arango_record()
