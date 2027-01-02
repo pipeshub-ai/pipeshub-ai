@@ -94,7 +94,7 @@ async def test_a_create_of_a_record_that_shows_no_comments_or_of_another_source_
     store = _store()
     file = Record(**{**BASE, "record_type": RecordType.FILE})
     await link_record_people(file, store, LOG, may_have_edges=False)
-    await link_record_people(_ticket(None, connector_name=Connectors.LINEAR), store, LOG, may_have_edges=False)
+    await link_record_people(_ticket(None, connector_name=Connectors.ZENDESK), store, LOG, may_have_edges=False)
     assert _marks(store) == []
 
 

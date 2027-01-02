@@ -75,15 +75,18 @@ class TestConnectorsKeepTheirDifferences:
         ("bots_indexed", "is_bot", "skipped"),
         [(False, True, True), (True, True, False), (False, False, False)],
     )
-    def test_team_stops_retrying_a_bot_parent_only_while_bots_are_not_indexed(
+    async def test_team_stops_retrying_a_bot_parent_only_while_bots_are_not_indexed(
         self, bots_indexed: bool, is_bot: bool, skipped: bool,
     ) -> None:
         host = SimpleNamespace(
             indexing_filters=MagicMock(is_enabled=MagicMock(return_value=bots_indexed)),
-            _is_bot_message=MagicMock(return_value=is_bot),
             logger=MagicMock(),
+            _note_app_skip=AsyncMock(),
         )
-        assert SlackConnector._pending_parent_skipped(host, "C1", "5.0", {"ts": "5.0"}) is skipped
+        parent = {"ts": "5.0", "bot_id": "B1"} if is_bot else {"ts": "5.0", "user": "U1"}
+        assert await SlackConnector._pending_parent_skipped(host, "C1", "5.0", parent) is skipped
+        # A parent no longer retried is left with no record, so it lowers the skipped-from bound.
+        assert host._note_app_skip.await_args_list == ([((parent,),)] if skipped else [])
 
     def test_individual_retries_every_parent(self) -> None:
         assert SlackIndividualConnector._pending_parent_skipped is SlackFullSyncKeepMixin._pending_parent_skipped
@@ -216,7 +219,7 @@ class TestRetryPendingThread:
         h.ds.conversations_history = AsyncMock(
             return_value=_resp(data={"messages": [{"ts": "5.0", "reply_count": 2}]})
         )
-        h._pending_parent_skipped = MagicMock(return_value=True)
+        h._pending_parent_skipped = AsyncMock(return_value=True)
         assert await h._retry_pending_thread("C1", "5.0") is True
         h._handle_new_thread.assert_not_awaited()
 
@@ -286,6 +289,8 @@ class TestFinishChannelMessages:
         assert h.config_service.set_config.call_args.args[1] == {"thread_ts": ["5.0"]}
         h.audit_log_sync_point.update_sync_point.assert_not_awaited()
         h.messages_sync_point.update_sync_point.assert_awaited_once_with("key", {"last_sync_time": "9.0"})
+        # Nothing failed, but the thread's replies are unread: a run that counts what it read must not count it.
+        assert h._threads_left_pending is True and not h._full_sync_read_failed
 
     async def test_a_read_thread_saves_its_reply_checkpoint_and_leaves_pending(self) -> None:
         h = _Host()
@@ -298,6 +303,7 @@ class TestFinishChannelMessages:
         h.audit_log_sync_point.update_sync_point.assert_awaited_once()
         assert h.audit_log_sync_point.update_sync_point.call_args.args[1] == {"last_reply_ts": "7.0"}
         assert h.config_service.set_config.call_args.args[1] == {"thread_ts": []}
+        assert h._threads_left_pending is False
 
     async def test_a_refused_channel_holds_its_checkpoint_and_records_how_far_it_read(self) -> None:
         h = _Host()

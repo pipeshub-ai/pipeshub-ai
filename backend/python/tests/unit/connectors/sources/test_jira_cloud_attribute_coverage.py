@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.config.constants.arangodb import Connectors
 from app.connectors.sources.atlassian.jira import custom_attributes as ca
 from app.models import entities
 from app.modules.attributes import coverage as cov
@@ -22,7 +23,7 @@ class _Project:
 
 @pytest.mark.asyncio
 async def test_a_field_past_the_fetched_window_reads_building_never_absent(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
     connector = _connector(_make_mock_response(200, SITE))
     await connector._load_attribute_fields()

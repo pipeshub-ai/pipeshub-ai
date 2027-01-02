@@ -38,6 +38,9 @@ COMMENTERS_NOT_ALL_READ = "at least: not every commenter of a source in scope is
 # authors (``chat_authors``): older records not backfilled, or one the asker can open marked ``authorsPartial``. It names no
 # record and no person, so it tells nothing about what the asker cannot open.
 CHAT_AUTHORS_NOT_ALL_READ = "at least: some chat records of a source in scope may not name every author"
+APP_MESSAGES_NOT_INDEXED = "messages posted only by apps are not indexed for this source"
+# Qualifiers that say what the source holds, not how far the count got: a count that stopped early still says them.
+SHOWN_WHEN_STOPPED: frozenset[str] = frozenset({APP_MESSAGES_NOT_INDEXED})
 # The same, when a condition that an unlinked author makes true (nobody wrote it, not written by someone) is asked: the copy of
 # such an author can take a record out, so the total is no lower bound either.
 CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND = "not exact: some chat records of a source in scope may not name every author"
@@ -67,6 +70,13 @@ PERSON_NOT_MEMBER_ZERO = ("Person {person_id} is not a member's id, and this que
 # People say "open" for all that is not done; the state ``open`` holds only what its source calls neither started nor not
 # started. Said when a question names some of those states and reads as asking for all; counts of records the asker can open.
 OPEN_LEFT_OUT = 'Left out: {counts} (not done either: for everyday "open" ask for not_started, in_progress and open together).'
+
+# --- types of tickets -------------------------------------------------------------------------------------------------
+
+# People call every ticket of a tracker an issue; the stored type ISSUE holds only those their source gave no other type.
+# Said when a question names that type and reads as asking for all; counts of records the asker can open.
+ISSUES_LEFT_OUT = ('Left out: {n} more tickets of other types ({counts}). The type ISSUE holds only tickets whose source gives '
+                   'them no other type: for everyday "issues" ask for record_type TICKET without item_type.')
 
 # --- links ------------------------------------------------------------------------------------------------------------
 
@@ -195,6 +205,7 @@ __all__ = [
     "HIERARCHY_GUIDE",
     "INSIDE_NOT_OFFERED_MSG",
     "INSIDE_ZERO_GUARD",
+    "ISSUES_LEFT_OUT",
     "LINKED_ZERO_GUARD",
     "MAX_GROUP_KEYS",
     "MAX_ZERO_GUARD_ROOTS",
